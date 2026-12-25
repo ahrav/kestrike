@@ -2720,7 +2720,7 @@ fn begun_over(raised: impl Fn(u64) -> bool, ticks: u64) -> Vec<ZonePart> {
             clock,
         );
         parts.push(builder.finish());
-        if raised(tick) {
+        for _host in 0..if raised(tick) { 2 } else { 0 } {
             memory.alarmed((Alarmed::Fence, shard(1)), (tick, clock.now_us), true);
         }
     }

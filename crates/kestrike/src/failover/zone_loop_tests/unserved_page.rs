@@ -15,6 +15,7 @@ use super::takeover_fence::{FRESH_US, nominating};
 /// 109 ticks of 10 s are the first to pass the default bound of 60 + 63 + 900 + 60 = 1083 s.
 pub(super) const BOUND_TICKS: usize = 109;
 const FENCE_TICKS: usize = 3 * 300 / 10;
+pub(super) const SERVED_TICKS: usize = 30;
 pub(super) const UNSERVED: &str = "shard-unserved";
 
 pub(super) fn fires_first_at(row: &str, parts: &[ZonePart], at: usize) {
@@ -92,13 +93,33 @@ fn a_second_shard_unserved_behind_the_first_pages_beside_it() {
 fn a_restart_that_ends_inside_the_bound_pages_nobody_and_the_next_one_counts_from_its_own_start() {
     let mut cell = served_cell(1);
     let mut parts = rounds(&mut cell, &[1], BOUND_TICKS);
-    parts.extend(rounds(&mut cell, &[], 1));
+    parts.extend(rounds(&mut cell, &[], SERVED_TICKS));
     let again = parts.len();
     parts.extend(rounds(&mut cell, &[1], BOUND_TICKS));
     assert_eq!(fired_on_parts(UNSERVED, &parts), 0);
     parts.extend(rounds(&mut cell, &[1], 1));
     fires_first_at(UNSERVED, &parts, again + BOUND_TICKS);
     cell.clean();
+}
+
+#[test]
+fn a_shard_served_for_less_than_thirty_surveys_inside_each_bound_adds_its_outages_up() {
+    for served in [1, SERVED_TICKS - 1] {
+        let mut cell = served_cell(1);
+        let mut parts = Vec::new();
+        for _ in 0..2 {
+            parts.extend(rounds(&mut cell, &[1], 50));
+            parts.extend(rounds(&mut cell, &[], served));
+        }
+        // Two outages of 50 surveys count 490 s each, so 110 s of the third pass the bound of 1083 s.
+        let third = parts.len();
+        parts.extend(rounds(&mut cell, &[1], 50));
+        fires_first_at(UNSERVED, &parts, third + 11);
+        parts.extend(rounds(&mut cell, &[], served));
+        parts.extend(rounds(&mut cell, &[1], 50));
+        assert_eq!(fired_on_parts(UNSERVED, &parts), 1, "{served}: one alarm");
+        cell.clean();
+    }
 }
 
 #[test]
@@ -133,7 +154,7 @@ fn a_takeover_that_serves_inside_the_bound_pages_nobody_and_one_that_never_serve
         assert!((settled as usize..BOUND_TICKS).contains(&taken), "{taken}");
         match serves {
             true => assert_eq!(fired_on_parts(UNSERVED, &parts), 0),
-            // The lost owner's last report stays fresh for 30 s, three ticks.
+            // The lost owner's last report stays fresh for three ticks.
             false => fires_first_at(UNSERVED, &parts, 3 + BOUND_TICKS),
         }
         cell.clean();
@@ -204,7 +225,6 @@ fn an_unread_stretch_adds_no_time_to_the_clock_and_keeps_what_it_counted() {
         assert_eq!(fired_on_parts(UNSERVED, &parts), 0, "{unread:?}");
         let back = parts.len();
         parts.extend(rounds(&mut cell, &[1], BOUND_TICKS));
-        // The hosts' last reports stay fresh for 30 s of their silence, three ticks.
         let counted = ahead - 1 + if unread == Unread::Silence { 3 } else { 0 };
         fires_first_at(UNSERVED, &parts, back + BOUND_TICKS - counted);
         assert_eq!(fired_on_parts(UNSERVED, &parts), 1, "{unread:?}");

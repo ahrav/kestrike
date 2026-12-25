@@ -848,7 +848,6 @@ fn a_park_under_another_shard_s_name_pages_shard_unserved_and_the_zone_s_row_nam
         (named_at_the_role_read, plain, "Retired"),
         (|| World::warm(false), named_in_the_vet, "Retire("),
     ];
-    // The bound is 60 + 63 + 3 * settle + 60 seconds, and a tick takes 10 s.
     for (settle_s, turned, bound_ticks) in [(150, 90, 64), (300, 120, 109)] {
         for (world, customize, exit) in parks {
             let world = world();

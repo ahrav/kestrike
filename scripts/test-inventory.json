@@ -2734,6 +2734,7 @@
             "failover::zone_loop::tests::unserved_end::a_pair_cap_beside_an_owner_that_does_not_serve_ends_nothing_and_pages_at_the_unserved_bound",
             "failover::zone_loop::tests::unserved_page::a_second_shard_unserved_behind_the_first_pages_beside_it",
             "failover::zone_loop::tests::unserved_page::a_restart_that_ends_inside_the_bound_pages_nobody_and_the_next_one_counts_from_its_own_start",
+            "failover::zone_loop::tests::unserved_page::a_shard_served_for_less_than_thirty_surveys_inside_each_bound_adds_its_outages_up",
             "failover::zone_loop::tests::unserved_page::a_takeover_that_serves_inside_the_bound_pages_nobody_and_one_that_never_serves_counts_from_the_loss",
             "failover::zone_loop::tests::unserved_page::an_unread_stretch_adds_no_time_to_the_clock_and_keeps_what_it_counted",
             "failover::zone_loop::tests::unserved_page::an_unread_stretch_past_the_bound_keeps_the_alarm_and_pages_no_second_time",

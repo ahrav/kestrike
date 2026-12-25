@@ -1114,8 +1114,9 @@ The files:
   `PairCap`, `OwnEntry` or `KeyTaken`; `null` otherwise), `target`
   (`generation`, `owner`, `attempts`), `exposure_us`, `overdue`,
   `unserved_us` (the time the loop has counted with nobody serving the
-  shard, `null` for a served shard), `unserved_past` (whether that time is
-  past the bound of the alarm `shard-unserved`) and `class`
+  shard, `null` once 30 ticks in a row have read it served),
+  `unserved_past` (whether nobody serves the shard and that time is past
+  the bound of the alarm `shard-unserved`) and `class`
   (the serving class the tick's status builder counted for the shard:
   `Served`, `Recovering`, `Withdrawn`, `Blocked`, `Silent`, `Cold` or
   `Fresh`). The rows of one class number what the same tick's

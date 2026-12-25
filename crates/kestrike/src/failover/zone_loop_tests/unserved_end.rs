@@ -23,7 +23,7 @@ use super::takeover_detach::{Table, lists, local_of, plane, restart_of, seeded, 
 use super::takeover_fence::{
     FRESH_US, TICKS, advanced_end, detach_calls, marked, nominated_tick, requested, verdict_of,
 };
-use super::unserved_page::{BOUND_TICKS, UNSERVED, fires_first_at};
+use super::unserved_page::{BOUND_TICKS, SERVED_TICKS, UNSERVED, fires_first_at};
 
 type Transfer = Box<dyn FnOnce() -> Result<(), StoreError>>;
 
@@ -439,13 +439,10 @@ fn two_planned_handoffs_in_a_row_each_inside_the_bound_never_add_up_to_a_page() 
             let standby = cell.shard(1).standby;
             standby.is_some_and(|standby| cell.volume(1).enrolled(standby).is_some())
         };
-        for _ in 0..TICKS {
+        for served in 1..=SERVED_TICKS {
             let (unserved, part) = acted(&mut handed.cell);
-            assert_eq!(unserved, None, "{handoff}: the target serves");
+            assert_eq!(unserved.is_none(), served == SERVED_TICKS, "{handoff}");
             parts.push(part);
-            if named(&handed.cell) {
-                break;
-            }
         }
         assert!(named(&handed.cell), "{handoff}: a standby for the next");
         cell = handed.cell;

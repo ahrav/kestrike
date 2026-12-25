@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use crate::failover::records::Host;
-use crate::failover::report::status::serves;
+use crate::failover::report::status::{CLEAR_TICKS, serves};
 use crate::failover::zone_loop::evidence::ReportMemory;
 use crate::failover::zone_loop::observe::{Observation, ShardRecords};
 use crate::failover::zone_loop::status::Unserved;
@@ -16,6 +16,7 @@ use crate::net::ownership::Shard;
 struct Clock {
     counted_us: u64,
     read_us: Option<u64>,
+    served: u64,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -29,7 +30,7 @@ impl Clocks {
     pub(super) fn of(&self, shard: Shard, bound_us: u64) -> Option<Unserved> {
         self.0.get(&shard).map(|clock| Unserved {
             counted_us: clock.counted_us,
-            past: clock.counted_us > bound_us,
+            past: clock.served == 0 && clock.counted_us > bound_us,
             judged: clock.read_us.is_some(),
         })
     }
@@ -38,10 +39,21 @@ impl Clocks {
         let clock = self.0.entry(shard).or_insert(Clock {
             counted_us: 0,
             read_us: None,
+            served: 0,
         });
         let since = clock.read_us.map_or(0, |read| now_us.saturating_sub(read));
         clock.counted_us = clock.counted_us.saturating_add(since.min(fresh_us));
-        clock.read_us = Some(now_us);
+        (clock.read_us, clock.served) = (Some(now_us), 0);
+    }
+
+    fn serve(&mut self, shard: Shard) {
+        let Some(clock) = self.0.get_mut(&shard) else {
+            return;
+        };
+        (clock.read_us, clock.served) = (None, clock.served + 1);
+        if clock.served >= CLEAR_TICKS {
+            self.0.remove(&shard);
+        }
     }
 
     pub(super) fn survey(
@@ -70,8 +82,10 @@ impl Clocks {
             let owner_read = records.is_some_and(|held| reports.read_at(held.record.owner, now_us));
             let absent = matches!(held.records, Ok(None))
                 && (view.census.as_ref()).is_ok_and(|census| !held.unread(census));
-            if absent || records.is_some_and(|records| served(records, fresh)) {
+            if absent {
                 self.0.remove(&shard);
+            } else if records.is_some_and(|records| served(records, fresh)) {
+                self.serve(shard);
             } else if owner_read {
                 self.run(shard, fresh_us, now_us);
             } else if let Some(clock) = self.0.get_mut(&shard) {

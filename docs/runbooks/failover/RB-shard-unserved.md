@@ -13,7 +13,7 @@
 | Decision authority | `{oncall}` |
 | Highest effect and overlays | READ-ONLY |
 | Execution ownership | `{oncall}` executes. |
-| Verification | The shard row reads `unserved_us` null and class `Served` on two documents in a row; or the runbook step 2 named holds the shard; or the escalation is acknowledged. |
+| Verification | The shard row reads `unserved_past` false and class `Served` on two documents in a row; or the runbook step 2 named holds the shard; or the escalation is acknowledged. |
 | Escalation | `{escalation_owner}` |
 | Entry points | `shard-unserved` (page). |
 | Evidence | The shard rows, the records read and the runbook opened, in `{evidence_store}`. |
@@ -27,7 +27,9 @@ The loop keeps one clock a shard (`failover/zone_loop/unserved.rs`). The shard i
 record's owner is fresh and holds a serving entry, with no refusal, for the active volume at the record's tenure. An
 owner that is lost, parked, starting, recovering or withdrawn, or whose report holds no entry for the shard, does not
 serve. The clock starts with the first survey that reads the shard so, keeps its count when the record changes its
-owner, and ends when the shard is served again.
+owner, and ends once 30 surveys in a row have read the shard served. A shard that serves for less than that between
+two outages adds them up. A shard that serves for 30 surveys in a row inside each bound raises no page, however long
+that lasts: its class rows ticket it.
 
 The bound is `ZoneBounds::unserved_us` (`failover/zone_loop/config.rs`): one silent window, 63 s for a restart, three
 detach settle times for a takeover's fence, and one more silent window. At the default configuration it is 1083 s, 18
@@ -134,10 +136,11 @@ tick raise one page together. A monitor that starts behind a page hears that sha
 - **Precondition:** the runbook that step 2 named reports its outcome, or step 1 found the shard served.
 - **Target proof:** the shard's row.
 - **Action:** read the row in two documents of `status.json` whose `tick` differs.
-- **Expected invariant:** `unserved_us` reads null and `class` reads `Served` in both, and
-  `part.events.alarms.unserved` stands still between them where no other shard is past the bound.
+- **Expected invariant:** `unserved_past` reads false and `class` reads `Served` in both, and
+  `part.events.alarms.unserved` stands still between them where no other shard is past the bound. `unserved_us` keeps
+  its number until 30 ticks in a row have read the shard served, and reads null from then on.
 - **Timeout:** three tick periods.
-- **Deviation:** `unserved_us` is a number: the shard counts from its new start. Take step 2 again.
+- **Deviation:** `unserved_past` reads true again, or `unserved_us` rises: the shard is down again. Take step 2 again.
 - **Retry or reconcile:** read the next document.
 - **Rollback or roll-forward:** none.
 - **Evidence:** both rows.
