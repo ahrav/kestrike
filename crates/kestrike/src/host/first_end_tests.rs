@@ -197,6 +197,7 @@ pub(crate) struct Census {
     /// Commands whose range covers the activation unit.
     pub(crate) at_activation_unit: u64,
     faulted: u64,
+    overflowed: bool,
 }
 
 /// Counts the medium commands of each serving round until [`counted`], completing the writes `faulting` names
@@ -209,7 +210,7 @@ pub(crate) fn counting(faulting: Faulting) -> Rc<RefCell<Census>> {
             let unit = IO_UNIT as u64;
             let mut census = counted.borrow_mut();
             let capture = control.capture();
-            assert!(!capture.overflow, "the capture holds every command");
+            census.overflowed |= capture.overflow;
             for event in capture.events {
                 let Captured::Submitted {
                     token,
@@ -243,9 +244,13 @@ pub(crate) fn counting(faulting: Faulting) -> Rc<RefCell<Census>> {
     census
 }
 
-/// Ends the count [`counting`] began.
-pub(crate) fn counted() {
+/// Ends the count [`counting`] began, and panics when a capture of that count overflowed.
+pub(crate) fn counted(census: &RefCell<Census>) {
     ROUND_START.with(|observer| observer.replace(None));
+    assert!(
+        !census.borrow().overflowed,
+        "a capture overflowed, so the census misses commands"
+    );
 }
 
 /// Runs the role read, the restart through `recover` and the bring-up over `volume`, then passes `body` the
@@ -292,7 +297,7 @@ fn second_start<R>(
         },
         |staged| body(staged, &census),
     );
-    counted();
+    counted(&census);
     result
 }
 
