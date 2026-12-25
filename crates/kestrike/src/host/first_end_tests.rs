@@ -208,7 +208,9 @@ pub(crate) fn counting(faulting: Faulting) -> Rc<RefCell<Census>> {
         observer.replace(Some(Box::new(move |_, control| {
             let unit = IO_UNIT as u64;
             let mut census = counted.borrow_mut();
-            for event in control.capture().events {
+            let capture = control.capture();
+            assert!(!capture.overflow, "the capture holds every command");
+            for event in capture.events {
                 let Captured::Submitted {
                     token,
                     operation,
@@ -496,6 +498,10 @@ fn a_late_landing_of_an_outstanding_activation_write_changes_nothing_the_restart
         );
         assert!(record.iter().any(|byte| *byte != 0));
         assert_eq!(volume.media.borrow()[at..at + RECORD_LEN], record);
+        assert!(
+            census.writes > 0,
+            "ahead of the restart: {ahead_of_the_restart}: the census counted the tenure's writes"
+        );
         assert_eq!(census.at_activation_unit, 0);
     }
 }
