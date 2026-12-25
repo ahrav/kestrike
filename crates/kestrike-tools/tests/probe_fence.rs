@@ -478,12 +478,15 @@ fn a_command_that_cannot_start_and_an_identity_that_fails_each_end_with_no_recei
 /// on the 4,000th code point the tool writes a receipt and the validator states no finding on
 /// the fence; where it ends one code point later the probe was not refused, and a judgment on
 /// the whole output would write a receipt whose kept output lacks the text. The filler holds
-/// two bytes a code point, so a cut at 4,000 bytes keeps none of the text in either run.
+/// two bytes a code point, so a cut at 4,000 bytes keeps none of the text in either run. The
+/// stand-in writes more behind the expected text, and the receipt of the first run holds none
+/// of it: a tool that judges the first 4,000 code points and stores the whole output writes it
+/// there.
 #[test]
 fn a_refusal_is_read_from_the_output_a_receipt_keeps() {
     let fits = 4000 - EXPECT.len();
     let tree = tree(IDENTITY, "/bin/sh  long.sh", EXPECT);
-    let script = format!("/bin/cat filler\nprintf '{EXPECT}' >&2\nexit 3\n");
+    let script = format!("/bin/cat filler\nprintf '{EXPECT} beyond the cut' >&2\nexit 3\n");
     scripted(&tree.0, "long.sh", &script);
     let written = |filled: usize| {
         fs::write(tree.0.join("filler"), "\u{e9}".repeat(filled)).expect("the filler is written");
@@ -491,6 +494,8 @@ fn a_refusal_is_read_from_the_output_a_receipt_keeps() {
     written(fits);
     assert_eq!(probed(&tree.0, FENCE).status.code(), Some(0));
     assert_eq!(judged(&tree.0, FENCE), NONE);
+    let stored = kept(&tree.0, PLACE).expect("the receipt reads");
+    assert!(!stored.contains("beyond"), "{stored}");
     written(fits + 1);
     let row = "a refusal that ends behind the kept output";
     ended(&probed(&tree.0, FENCE), &tree.0, 1, row);
