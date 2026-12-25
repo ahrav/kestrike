@@ -1016,7 +1016,7 @@ fn attach_and_release_in_one_call(behind: impl Fn(&mut Cell, Host)) -> (Option<R
         let fresh = steps.iter().any(attaches) && steps.iter().any(releases);
         let requests = cell.attach_calls().len();
         if fresh {
-            assert!(cell.zone.clean.contains_key(&(volume(1), seq)));
+            assert!(cell.zone.clean.contains_key(&(shard(1), volume(1), seq)));
             behind(&mut cell, first);
         }
         let outcomes = cell.actuate(&survey);
@@ -1025,7 +1025,7 @@ fn attach_and_release_in_one_call(behind: impl Fn(&mut Cell, Host)) -> (Option<R
                 let found = outcomes.iter().find(|outcome| wanted(&outcome.step));
                 found.map(|outcome| outcome.verdict)
             };
-            let kept = cell.zone.clean.contains_key(&(volume(1), seq));
+            let kept = cell.zone.clean.contains_key(&(shard(1), volume(1), seq));
             let sent = cell.attach_calls().len() - requests;
             read = Some((verdict(&attaches), verdict(&releases), kept, sent));
             break;
@@ -1646,7 +1646,7 @@ fn a_release_reads_the_listing_its_volume_s_attach_step_left_unread_at_a_spent_c
             }
             continue;
         }
-        assert!(cell.zone.clean.contains_key(&(volume(1), seq)));
+        assert!(cell.zone.clean.contains_key(&(shard(1), volume(1), seq)));
         cell.fixture.world.attach(volume(1), shown);
         let from = cell.fixture.world.events().len();
         let outcomes = cell.actuate(&survey);
@@ -1654,7 +1654,7 @@ fn a_release_reads_the_listing_its_volume_s_attach_step_left_unread_at_a_spent_c
             let found = outcomes.iter().find(|outcome| wanted(&outcome.step));
             found.map(|outcome| outcome.verdict)
         };
-        let kept = cell.zone.clean.contains_key(&(volume(1), seq));
+        let kept = cell.zone.clean.contains_key(&(shard(1), volume(1), seq));
         let sent = calls_since(&cell, from);
         read = Some((sent, verdict(&attaches), verdict(&releases), kept));
         break;
