@@ -1864,8 +1864,8 @@ While the remedy is open, the operator does not:
   this rule as well: step M3 charges that receipt and its flip as one unit and counts the other shards' units
   beside it.
 - **Expected invariant:** on a shard of shared reach a bring-up that parked with its request over a
-  `foreign-format` root leaves the record at the same `(g, owner, E)`: no bump follows until the request is
-  served, and the park publishes no entry. A held entry rises by
+  `foreign-format` root issues no bump while it stays parked: the record stays at the same `(g, owner, E)`
+  until the request is served or the park ends, and a restart that follows the park's end bumps again. The park publishes no entry. A held entry rises by
   one `E` each incarnation and reads the same refusal; a `foreign-format` entry that held rises the same way,
   until an incarnation whose authority stands at the refusal parks with the request on a shard of shared reach.
   On a shard of single reach that incarnation ends as a fault with no request, and the rise goes on: the next
