@@ -9,21 +9,18 @@
 //! target's refusal and sends the store no write, and the table stands as it was. The same holder's request over
 //! the second shard's record is served by that shard, so the refusal turns on the issuing shard alone.
 //!
-//! Each row runs on a table of its own and counts the store writes of the one call it judges.
-
-use std::cell::Cell;
-use std::rc::Rc;
+//! Each row runs on a table of its own and records the store requests of the one call it judges.
 
 use super::attachments::InstanceId;
 use super::fresh::tests::{holder, shard_record, store_naming, volume_record};
 use super::poll::{Holder, Reads, Verdict, fresh, spare};
 use super::poll_tests::{FOREIGN, listed};
 use super::reconcile::{Flip, OperatorRelease, ReconcileError, Reconciler};
-use super::records::{Namespace, ShardRecord, VolumeRecord, VolumeState};
+use super::records::{Record, ShardRecord, VolumeRecord, VolumeState};
 use super::retire::{Admitted, Retirement, Role, Stale, Target};
-use crate::net::ownership::Shard;
-use crate::storage::store::sim::{MemLog, Shared};
-use crate::storage::store::{Client, Item, Key, Outcome, Store, StoreError, Unavailable, Write};
+use crate::net::ownership::{Shard, ShardGeneration};
+use crate::storage::store::sim::{MemLog, Recorder, Request, Shared};
+use crate::storage::store::{Client, Key, Outcome, Store, StoreError, Write};
 use crate::storage::store_tests::{client, seed_shard, shard};
 
 /// The shard whose holder issues the requests.
@@ -100,35 +97,16 @@ fn spare_request(table: &Shared, record: &ShardRecord) -> Retirement {
     }
 }
 
-/// A store that counts the writes sent through it.
-struct Counted {
-    inner: Shared,
-    writes: Rc<Cell<usize>>,
+/// A client on `table` and the record of the requests it sends the store.
+fn recorded(table: &Shared) -> (Client<Recorder, MemLog>, Recorder) {
+    let recorder = Recorder::new(table);
+    let client = Client::open(recorder.clone(), MemLog::default()).unwrap();
+    (client, recorder)
 }
 
-impl Store for Counted {
-    fn namespace(&self) -> Namespace {
-        self.inner.namespace()
-    }
-
-    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
-        self.inner.read(key)
-    }
-
-    fn write(&mut self, key: &Key, write: &Write) -> Outcome {
-        self.writes.set(self.writes.get() + 1);
-        self.inner.write(key, write)
-    }
-}
-
-/// A client on `table` and the count of the writes it sends.
-fn counted(table: &Shared) -> (Client<Counted, MemLog>, Rc<Cell<usize>>) {
-    let writes = Rc::new(Cell::new(0));
-    let store = Counted {
-        inner: table.clone(),
-        writes: Rc::clone(&writes),
-    };
-    (Client::open(store, MemLog::default()).unwrap(), writes)
+fn wrote(requests: &[Request]) -> bool {
+    let write = |request: &Request| matches!(request, Request::Write(..));
+    requests.iter().any(write)
 }
 
 /// The version and the value of both shard records and of both volume records.
@@ -156,6 +134,24 @@ fn rewrite_other(table: &Shared, next: impl FnOnce(ShardRecord) -> ShardRecord) 
     writer.replace(&read, next).unwrap();
 }
 
+/// Puts the record the table holds for [`other`] one generation later: a store write, since the client admits
+/// a later generation from a flip alone and the row asks what the step answers over such a record, whichever
+/// write left it.
+fn advance_other(table: &Shared) {
+    let read = client(table).read::<ShardRecord>(Key::Shard(other()));
+    let read = read.unwrap();
+    let next = ShardRecord {
+        generation: ShardGeneration::new(read.value().generation.get() + 1).unwrap(),
+        ..*read.value()
+    };
+    let exact = Write::Exact {
+        expect: read.version(),
+        value: next.encode(),
+    };
+    let wrote = table.clone().write(&Key::Shard(other()), &exact);
+    assert!(matches!(wrote, Outcome::Committed(_)), "{wrote:?}");
+}
+
 /// Writes the retired state on the spare's record, as another writer of the table.
 fn retire_spare_record(table: &Shared) {
     let mut writer = client(table);
@@ -169,42 +165,46 @@ fn retire_spare_record(table: &Shared) {
 }
 
 /// One step of [`other`] over a request of [`issuing`]: what the step returned, in the refusal's words, the
-/// writes it sent, and whether the table stands as it was.
+/// requests it sent the store, and whether the table stands as it was.
 fn routed<T: std::fmt::Debug, E: std::fmt::Debug>(
     prepare: impl FnOnce(&Shared),
     request: impl FnOnce(&Shared) -> Retirement,
-    step: impl FnOnce(Client<Counted, MemLog>, &Retirement) -> Result<T, E>,
-) -> (String, usize, bool) {
+    step: impl FnOnce(Client<Recorder, MemLog>, &Retirement) -> Result<T, E>,
+) -> (String, Vec<Request>, bool) {
     let table = table();
     prepare(&table);
     let request = request(&table);
     let before = snapshot(&table);
-    let (client, writes) = counted(&table);
+    let (client, recorder) = recorded(&table);
     let returned = match step(client, &request) {
         Ok(served) => format!("served: {served:?}"),
         Err(refused) => format!("{refused:?}"),
     };
-    (returned, writes.get(), snapshot(&table) == before)
+    (returned, recorder.take(), snapshot(&table) == before)
 }
 
 /// STALE-REQUEST-REFUSED across shards. The first shard's request is refused by the second shard's admission and
 /// by each of its writes: the flip, the spare retirement where the volume record reads retired, where the shard
 /// record names the spare and where it names the volume in no role, and the store client's spare removal. Each
-/// refusal is the stale target's, ahead of every write, and the table stands as it was. An admission that
-/// compares `(g, owner, E)` and the volume alone admits the request under each row, since the two records are
-/// equal in both, and each step then writes: the flip moves the second shard to its spare, and the retirement
-/// clears that shard's spare and retires the volume. `admit` is the admission the first two rows judge.
+/// refusal is the stale target's, ahead of every write, and the table stands as it was. The flip and the spare
+/// retirement refuse ahead of their first store request, so the flip gives the stale refusal also where the
+/// second shard's record stands a generation later, which a flip that read that record first would answer as a
+/// flip already made. The removal's one request is the row's own read of the record it judges. An admission that
+/// compares `(g, owner, E)` and the volume alone admits the request under each row but that one, since the two
+/// records are equal in both, and each step then writes: the flip moves the second shard to its spare, and the
+/// retirement clears that shard's spare and retires the volume. `admit` is the admission the first two rows
+/// judge.
 fn another_shard_s_request_is_refused_before_any_write(
     admit: fn(&Retirement, &ShardRecord) -> Result<Admitted, Stale>,
 ) {
     let issued = record_of(issuing());
     let active = |_: &Shared| active_request(&issued);
     let spare = |table: &Shared| spare_request(table, &issued);
-    // The admission is a judgment of two values: it sends the store nothing, so its row holds no write and the
-    // table as it was by its form.
+    // The admission is a judgment of two values: it sends the store nothing, so its row holds no request and
+    // the table as it was by its form.
     let admitted = |request: Retirement| {
         let judged = admit(&request, &record_of(other()));
-        (format!("{judged:?}"), 0, true)
+        (format!("{judged:?}"), Vec::new(), true)
     };
     let unadmitted = format!("{:?}", Err::<Admitted, _>(Stale::Target));
     let stale = format!("{:?}", ReconcileError::Stale);
@@ -219,46 +219,56 @@ fn another_shard_s_request_is_refused_before_any_write(
     };
     let retire =
         |client, request: &Retirement| Reconciler::new(client).retire_spare(other(), request);
-    let removal = |mut client: Client<Counted, MemLog>, request: &Retirement| {
+    let removal = |mut client: Client<Recorder, MemLog>, request: &Retirement| {
         let read = client.read::<ShardRecord>(Key::Shard(other())).unwrap();
         client.retire(&read, request)
     };
+    let judged = vec![Request::Read(Key::Shard(other()))];
     let rows = [
         (
             "the admission of the active request",
             admitted(active(&table())),
-            unadmitted.clone(),
+            (unadmitted.clone(), Vec::new()),
         ),
         (
             "the admission of the spare request",
             admitted(spare(&table())),
-            unadmitted,
+            (unadmitted, Vec::new()),
         ),
-        ("the flip", routed(|_| (), active, flip), stale.clone()),
+        (
+            "the flip",
+            routed(|_| (), active, flip),
+            (stale.clone(), Vec::new()),
+        ),
+        (
+            "the flip over a record a generation later",
+            routed(advance_other, active, flip),
+            (stale.clone(), Vec::new()),
+        ),
         (
             "the spare retirement over a retired volume record",
             routed(retire_spare_record, spare, retire),
-            stale.clone(),
+            (stale.clone(), Vec::new()),
         ),
         (
             "the spare retirement of the spare the shard record names",
             routed(|_| (), spare, retire),
-            stale.clone(),
+            (stale.clone(), Vec::new()),
         ),
         (
             "the spare retirement of a volume the shard record names in no role",
             routed(unnamed, spare, retire),
-            stale,
+            (stale, Vec::new()),
         ),
         (
             "the store client's spare removal",
             routed(|_| (), spare, removal),
-            format!("{:?}", StoreError::Stale(Stale::Target)),
+            (format!("{:?}", StoreError::Stale(Stale::Target)), judged),
         ),
     ];
     let wrong: Vec<String> = rows
         .into_iter()
-        .filter(|(_, seen, refusal)| *seen != (refusal.clone(), 0, true))
+        .filter(|(_, seen, (refusal, requests))| *seen != (refusal.clone(), requests.clone(), true))
         .map(|(row, seen, _)| format!("{row}: {seen:?}"))
         .collect();
     assert!(
@@ -324,11 +334,11 @@ fn a_request_is_admitted_and_served_by_the_shard_whose_record_it_was_issued_over
         (Role::Active, Target::of(&own))
     );
     let table = table();
-    let (client, writes) = counted(&table);
+    let (client, recorder) = recorded(&table);
     let flipped =
         Reconciler::new(client).flip_for(&OperatorRelease::diagnosed(), other(), &request);
     assert!(matches!(flipped, Ok(Flip::Flipped(_))), "{flipped:?}");
-    assert!(writes.get() > 0);
+    assert!(wrote(&recorder.take()));
     let ([_, (_, after)], _) = snapshot(&table);
     assert_eq!(
         after.active,
@@ -338,10 +348,10 @@ fn a_request_is_admitted_and_served_by_the_shard_whose_record_it_was_issued_over
 
     let table = self::table();
     let request = spare_request(&table, &own);
-    let (client, writes) = counted(&table);
+    let (client, recorder) = recorded(&table);
     let retired = Reconciler::new(client).retire_spare(other(), &request);
     assert!(retired.is_ok(), "{retired:?}");
-    assert!(writes.get() > 0);
+    assert!(wrote(&recorder.take()));
     let ([_, (_, after)], [_, (_, spare)]) = snapshot(&table);
     assert_eq!(
         (after.spare, spare.state),

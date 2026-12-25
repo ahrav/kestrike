@@ -292,7 +292,8 @@
 //!   which can never enroll on such a volume: the steps that take a zone (`end_attach_bound`, `detachable`,
 //!   `relisted`, and `release_attach` through its witness) act on an entry that pins no pair, of the host that the
 //!   zone's census lists on the shard's slot and not on the named shard's, where the named shard's record names
-//!   that host in no role (`Reconciler::entry_exits`). A fenced end takes no such entry.
+//!   that host in no role, neither owner, standby nor holder of its spare (`Reconciler::entry_exits`). A fenced
+//!   end takes no such entry.
 //! - FLIP-ONCE-PER-TENURE: `Reconciler::flip` flips the shard from the `(g, owner, E)` its caller names, and
 //!   [`Reconciler::flip_for`] writes each flip over a read its request admits, rereading after a lost version
 //!   condition. A retry after an unknown outcome therefore repeats the same flip, refuses on a record that moved
@@ -2331,13 +2332,16 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// that names another shard passes for one entry alone, the exit of the shard's own candidate, which three
     /// tests prove:
     ///
-    /// - `held` pins no pair to the host's latest entry. An owner's attach and a standby's hold an enrolled pair,
-    ///   so the exit takes neither, whatever the two reads below return: the step's write stands on the version of
-    ///   `held`, and these reads stand on none.
+    /// - `held` pins no pair to the host's latest entry. A standby's attach holds an enrolled pair, and an owner's
+    ///   holds one once the owner enrolled, so the exit takes neither of those, whatever the two reads below
+    ///   return: the step's write stands on the version of `held`, and these reads stand on none. An owner's attach
+    ///   that holds no pair is refused by the third test alone.
     /// - The census of `zone`, read here, lists `shard`'s slot on `host`, and lists the slot of the shard `held`
-    ///   names on another host or not at all. An attach entry names a host and no shard, so the census is what
-    ///   shows the entry as the attach this shard's enrollment recorded, and as none the named shard's waits on.
-    /// - The record of the shard `held` names, read behind the census, names `host` neither owner nor standby.
+    ///   names on another host or not at all ([`exit_slot`]). An attach entry names a host and no shard, so the
+    ///   census is what shows the entry as the attach this shard's enrollment recorded, and shows, as of this
+    ///   read, that the named shard reserved the host for none of its own.
+    /// - The record of the shard `held` names, read behind the census, names `host` neither owner, standby nor
+    ///   holder of its spare ([`exit_unnamed`]).
     ///
     /// # Errors
     ///
@@ -2362,14 +2366,13 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             Err(StoreError::Absent) => return Err(ReconcileError::ForeignVolume),
             census => census?,
         };
-        let slot = |of: Shard| census.value().slot(of).map(|slot| slot.host);
-        let own = slot(shard) == Some(host) && slot(named) != Some(host);
+        let own = exit_slot(census.value(), shard, named, host);
         self.census = Some(census.into_value());
         if !own {
             return Err(ReconcileError::ForeignVolume);
         }
         match self.client.read::<ShardRecord>(Key::Shard(named)) {
-            Ok(other) if !names(other.value(), host) => Ok(()),
+            Ok(other) if exit_unnamed(other.value(), host) => Ok(()),
             Ok(_) | Err(StoreError::Absent) => Err(ReconcileError::ForeignVolume),
             Err(error) => Err(error.into()),
         }
@@ -4382,6 +4385,20 @@ fn named(record: &ShardRecord, volume: VolumeId) -> bool {
 
 fn names(record: &ShardRecord, host: Host) -> bool {
     record.owner == host || record.standby == Some(host)
+}
+
+/// The census test of the exit under HOLD-UNDER-NAMED-SHARD (`Reconciler::entry_exits`): `census` lists `shard`'s
+/// slot on `host`, and lists the slot of `named`, the shard the volume's record names, on another host or not at
+/// all.
+pub(crate) fn exit_slot(census: &Census, shard: Shard, named: Shard, host: Host) -> bool {
+    let slot = |of: Shard| census.slot(of).map(|slot| slot.host);
+    slot(shard) == Some(host) && slot(named) != Some(host)
+}
+
+/// The record test of that exit: `other`, the record of the shard the volume's record names, names `host` in no
+/// role, neither owner, standby nor holder of its spare.
+pub(crate) fn exit_unnamed(other: &ShardRecord, host: Host) -> bool {
+    !names(other, host) && other.spare.is_none_or(|(_, holder)| holder != host)
 }
 
 fn deposes(record: &ShardRecord, witness: &Deposition) -> bool {

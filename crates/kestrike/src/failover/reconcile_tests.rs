@@ -15059,6 +15059,8 @@ enum Beside {
     OtherStandby,
     /// The other shard's record names the candidate owner.
     OtherOwner,
+    /// The other shard's record names the candidate holder of its spare.
+    OtherSpare,
     /// No record of the other shard stands.
     OtherAbsent,
     /// The candidate's entry pins a pair, as an enrolled attach does.
@@ -15090,6 +15092,7 @@ fn stand_beside(store: &Shared, row: Beside) {
     let named = ShardRecord {
         shard: other,
         standby: None,
+        spare: None,
         ..shard_held(store)
     };
     let named = match row {
@@ -15100,6 +15103,10 @@ fn stand_beside(store: &Shared, row: Beside) {
         }),
         Beside::OtherOwner => Some(ShardRecord {
             owner: candidate,
+            ..named
+        }),
+        Beside::OtherSpare => Some(ShardRecord {
+            spare: Some((vol("vol-0c"), candidate)),
             ..named
         }),
         _ => Some(named),
@@ -15117,9 +15124,9 @@ fn stand_beside(store: &Shared, row: Beside) {
 /// `detachable` gives its witness, `release_attach` marks the entry gone over that witness and two settled
 /// listings, and `relisted` gives the witness of the gone entry. In every other row each step refuses
 /// `ForeignVolume` and writes nothing: with no census, with the shard's slot on another host, with the other
-/// shard's slot on the host as well, with the other shard's record naming the host standby or owner, with no
-/// record of the other shard, and with a pair pinned to the entry. `end_attach`, which takes no zone, refuses the
-/// live entry in the row of the exit too.
+/// shard's slot on the host as well, with the other shard's record naming the host standby, owner or holder of
+/// its spare, with no record of the other shard, and with a pair pinned to the entry. `end_attach`, which takes
+/// no zone, refuses the live entry in the row of the exit too.
 #[test]
 fn under_another_shard_s_name_the_steps_on_an_attach_entry_act_for_the_shard_s_own_candidate_alone()
 {
@@ -15163,6 +15170,7 @@ fn under_another_shard_s_name_the_steps_on_an_attach_entry_act_for_the_shard_s_o
         Beside::OtherSlot,
         Beside::OtherStandby,
         Beside::OtherOwner,
+        Beside::OtherSpare,
         Beside::OtherAbsent,
         Beside::Pinned,
     ];

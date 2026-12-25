@@ -2192,6 +2192,7 @@
             "failover::zone_loop::tests::reclaim::a_shard_ends_detaches_and_releases_its_own_candidate_s_entry_on_a_volume_whose_record_names_another_shard",
             "failover::zone_loop::tests::reclaim::negative_control_a_plan_that_ends_the_candidate_s_entry_under_any_name_fails_the_row_of_the_other_shard_s_standby",
             "failover::zone_loop::tests::reclaim::the_exit_under_another_shard_s_name_leaves_an_entry_that_the_other_shard_names_or_that_holds_a_pair",
+            "failover::zone_loop::tests::reclaim::the_exit_under_another_shard_s_name_keeps_the_shard_s_census_slot_until_the_candidate_s_entry_reads_gone",
             "failover::zone_loop::tests::reclaim::the_loop_ends_no_attach_of_a_volume_whose_record_names_another_shard",
             "failover::zone_loop::tests::reclaim::a_first_record_that_no_directory_row_can_fill_parks_its_slot_with_no_unit_and_no_record",
             "failover::zone_loop::tests::replace::a_correlated_hold_is_written_on_a_tick_whose_budget_is_spent",

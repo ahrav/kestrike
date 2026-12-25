@@ -320,7 +320,7 @@ use crate::failover::attachments::{InstanceId, Peer};
 use crate::failover::loss::{self, Decision, Health, Phase, Receipt, Request};
 use crate::failover::reconcile::{
     self, ReconcileError, bind_listed, bindings_hold, bound, detach_ready, end_binds, end_ready,
-    end_refused, flip_pends, foreign, relist_ready, reservable,
+    end_refused, exit_slot, exit_unnamed, flip_pends, foreign, relist_ready, reservable,
 };
 use crate::failover::records::{
     AttachmentEvent, EventKind, Host, LayoutRefusal, MAX_ATTACHED, MIN_ERA, Reach, RecordedPair,
@@ -1983,24 +1983,22 @@ impl<'a> Zone<'a> {
     /// and the gone mark of `host`'s attach entry of `records`' active volume while that volume's record names
     /// another shard. It holds them for the shard's own candidate alone, by the three tests of
     /// `Reconciler::entry_exits`, which each of those steps repeats on its own reads: the entry pins no pair; the
-    /// census lists the shard's slot on `host` and the named shard's slot on another host or not at all; and the
-    /// named shard's record, which this survey read, names `host` neither owner nor standby. A named shard that
-    /// the view does not hold, whose read failed or that has no record gives no exit: the plan holds no step that
-    /// the reconciler would refuse on a record the survey could not show.
+    /// census lists the shard's slot on `host` and the named shard's slot on another host or not at all
+    /// (`exit_slot`); and the named shard's record, which this survey read, names `host` in no role
+    /// (`exit_unnamed`). A named shard that the view does not hold, whose read failed or that has no record gives
+    /// no exit: the plan holds no step that the reconciler would refuse on a record the survey could not show.
     fn exits(&self, records: &ShardRecords, host: Host) -> bool {
         let (record, volume) = (&records.record, &records.active);
         let Some(named) = volume.shard.filter(|&named| named != record.shard) else {
             return false;
         };
-        let slot = |shard| self.census.slot(shard).map(|slot| slot.host);
         let unpinned = |(seq, _): (u32, &AttachmentEvent)| volume.pinned(host, seq).is_none();
         let unnamed = || {
             let found = self.ordered.binary_search_by_key(&named, |held| held.shard);
             let other = self.ordered[found.ok()?].records.as_ref().ok()?.as_ref()?;
-            Some(other.record.owner != host && other.record.standby != Some(host))
+            Some(exit_unnamed(&other.record, host))
         };
-        slot(record.shard) == Some(host)
-            && slot(named) != Some(host)
+        exit_slot(self.census, record.shard, named, host)
             && volume.latest_entry(host).is_some_and(unpinned)
             && unnamed() == Some(true)
     }
@@ -2021,8 +2019,8 @@ impl<'a> Zone<'a> {
     /// shard's name (`Zone::ends`), which is decided the same way. Returns whether its end has an instance
     /// to bind (`Zone::binds`); where it has none, the entry's `End` joins the refused list, so every entry
     /// `Zone::ends` leaves out for that reason is one `Zone::refused` names, and no other. The function stands
-    /// outside `Zone::ended` and is marked cold: it runs only for a stuck entry, and its instructions stay out of
-    /// the path of every other attach.
+    /// outside `Zone::ended` and is marked cold: it runs only for a stuck entry and for that candidate's, and its
+    /// instructions stay out of the path of every other attach.
     #[cold]
     #[inline(never)]
     fn ends_stuck(&mut self, records: &ShardRecords, host: Host) -> bool {
@@ -2781,9 +2779,24 @@ impl<'a> Zone<'a> {
     /// Whether the plan releases the census entry of `records`' shard: [`Census::releases`] under the survey's loss
     /// evidence and each host's entries of the active volume. A host that reads `Lost` or meets
     /// [`standbys::own_entry_closed`] releases the entry; every other host keeps it.
+    ///
+    /// HOLD-UNDER-NAMED-SHARD: a host whose entry is on the exit of `Zone::exits` keeps the census entry from the
+    /// plan that ends the attach entry until that entry reads gone. The exit's detach and its gone mark prove
+    /// the entry by the shard's slot on the host, so a slot released behind the end would leave the ended entry
+    /// and its attachment with no step.
     fn releasing(&self, records: &ShardRecords) -> bool {
         let active = &records.active;
-        let stays = |host| !self.lost(host) && !standbys::own_entry_closed(active, host);
+        let exiting = |host| {
+            let ended = |(_, entry): (u32, &AttachmentEvent)| entry.kind == EventKind::Ended;
+            let ends = || {
+                active.live(host).is_some()
+                    && reclaimable(&records.record, host)
+                    && self.binds(active, host)
+            };
+            self.exits(records, host) && (active.latest_entry(host).is_some_and(ended) || ends())
+        };
+        let stays =
+            |host| exiting(host) || (!self.lost(host) && !standbys::own_entry_closed(active, host));
         records.record.reach == Reach::Shared
             && records.record.storable()
             && self.census.releases(&records.record, stays)
