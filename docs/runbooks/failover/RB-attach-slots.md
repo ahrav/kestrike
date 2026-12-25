@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 33 |
+| Revision | 34 |
 | Status | DRAFT |
 | Outcome | The stall's cause is named and removed by the act its section states, and the loop's own reclamation frees the slot; this runbook has no reclaim command. |
 | Applies to / excludes | A shard whose standby attach is closed by an attach bound, and the three stalls an operator can act on. Excludes a full census ([RB-census](RB-census.md)). |
@@ -293,12 +293,18 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
       end runs while `holds.warm_up` reads true: a plan under warm-up holds no step (`plan` in
       `failover/zone_loop/plan.rs`). On this tree both ends are behind `StandbyGate`
       (`TBD - BLOCKS EXECUTION`) and no process runs them: do not wait for the end, and escalate to
-      `{escalation_owner}` with the record.
+      `{escalation_owner}` with the record. On a volume whose record names another shard than the shard
+      record's (HOLD-UNDER-NAMED-SHARD in `failover/flip.rs`) the loop ends no attach, detaches nothing and
+      releases no entry: `Zone::ends`, `Zone::crowded` and `Zone::unwinds` plan nothing over a survey that
+      shows the name, and an end that meets the name behind the survey raises `Step(ForeignVolume)`. Such a
+      shard's row reads `NamedElsewhere` and not `Closed`: the row `volume-named-elsewhere` of
+      [RB-route-ownership](RB-route-ownership.md) says what to read.
     - none of them is: each binds no instance, or its pair carries another key that is not spent. An attach
       with no enrolled pair that binds no instance is ended once it is in the planner's stuck set
       ([RB-host-replacement](RB-host-replacement.md) states when an entry enters it), with the instance the
-      directory lists for its host bound to it. Until then no step of the shard is planned for that attach,
-      and the shard shows its `LiveCap` row alone. Only where that host holds the shard's census slot, which
+      directory lists for its host bound to it. On a volume whose record names another shard no entry is
+      ended, a stuck one included. Until then no step of the shard is planned for that attach, and the shard
+      shows its `LiveCap` row alone. Only where that host holds the shard's census slot, which
       is no shard that reads `LiveCap`, its attach step alarms `Binding` on every tick outside warm-up.
       Where the directory lists no entry for that host, another attach or ended entry of the record binds
       the instance it lists, or the volume's listing refuses the directory's rows (BIND-LISTED, the two
@@ -644,12 +650,14 @@ serving owner whose `entries.registrants` reads `ended-registrant` over 6 report
   record, as for the owner. Where it reads `Ended`, the process publishes `entries.role` `unrecorded` and starts
   no takeover, since the `standby` role of its status and the takeover both ask for the host's enrolled pair on a
   live attach (`standing` and `stand_by` in `host/recover.rs`): the shard has no standby that can take it over.
-  The loop counts a named standby with no live attach of the active volume lost and opens the shard's need for
-  another host (`need_of` in `failover/standbys.rs`), and the owner drops the pair only after a designation names
-  another host: until then the pair stays, and the stall with it. The roll-forward ends at the escalation:
-  escalate to `{escalation_owner}` with the records and the report. Where the host holds a live attach again
-  under a new entry, the process takes a nomination once its `standby` status is fresh (`nominate` in
-  `host/agent.rs`). Until a host report shows that
+  A standby whose pair stays enrolled reads `unrecorded` where the volume's record names another shard than the
+  shard record's (the `entries.role` unit of `failover/report/contract.json`). The loop counts a named standby
+  with no live attach of the active volume lost and opens the shard's need for another host (`need_of` in
+  `failover/standbys.rs`), and the owner drops the pair only after a designation names another host: until then
+  the pair stays, and the stall with it. The roll-forward ends at the escalation: escalate to
+  `{escalation_owner}` with the records and the report. Where the host holds a live attach again under a new
+  entry, the process takes a nomination once its `standby` status is fresh (`nominate` in `host/agent.rs`).
+  Until a host report shows that
   status, start no planned transfer of the shard to this host ([RB-handoff](RB-handoff.md) step 1 reads the
   target's report entry): the transfer's checks read the records and no status of the target's process
   (`transferred` in `failover/flip.rs`), so a planned transfer names the host owner while its process is

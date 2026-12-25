@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 51 |
+| Revision | 52 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -325,10 +325,12 @@
   `planned`) submits the transfer write, in the same turn. Even after a refused or unknown transfer write,
   a later tenure of this shard can yield `exited` (`host/duties_roll.rs`). For any
   other withdrawal cause this owner submitted no transfer write. That says nothing of where the shard record
-  stands: `flipped`, `newer-fence` and `later-tenure` mean the withdrawal observed a later tenure of the shard
-  (`Cause::shows_successor`), and a retirement cause (`report`, `force-detach`, `attachment`, `modification`,
-  `restart-check`, `exhausted`) requests the flip (`Cause::requests_flip`). Read the shard record and follow that
-  cause's runbook.
+  stands: `newer-fence` and `later-tenure` mean the withdrawal observed a later tenure of the shard, and so does
+  `flipped` (`Cause::shows_successor`), except where the owner's view read its own volume's record retired, or
+  naming another shard than the session's beside a shard read that returned no value (`OwnerView::observe` in
+  `net/owner_view.rs`): the shard record then holds no later tenure, and a retirement cause (`report`,
+  `force-detach`, `attachment`, `modification`, `restart-check`, `exhausted`) requests the flip
+  (`Cause::requests_flip`). Read the shard record and follow that cause's runbook.
 - **Timeout:** `{handoff_deadline}` while the status reads `received` or `draining`: a deadline that passes there
   resumes the owner in place, `resumed-deadline` (`Planned::draining` in `failover/planned/machine.rs`). From
   `withdrawn` on the deadline bounds nothing, and a passed deadline is no signal there (`Planned::status`,

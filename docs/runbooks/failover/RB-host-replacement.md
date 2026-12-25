@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 60 |
+| Revision | 61 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -44,10 +44,13 @@
   attach whose enrolled pair the record holds once the record's owner serves (`end_deferred` in `failover/zone_loop/plan.rs`), releases its census entries by their recorded rule and enrolls new standbys (`Reconciler::end_attach`,
   `release`, `reserve`, `designate`). Beside a shard record of single reach the loop keeps both: `end_attach`
   and `release` refuse `SingleReach`, so the host's live attach of that shard's active volume stays live and its
-  census entry stays listed. On this tree each of those steps takes `StandbyGate`, whose constructors compile
-  in test builds and, under the lab cfg `kestrike_lab`, in a lab build, which no shipped binary is, so the
-  reconciler service runs none of them: every expectation of the loop below reads
-  `TBD - BLOCKS EXECUTION` here.
+  census entry stays listed. On a volume whose record names another shard than the shard record's
+  (HOLD-UNDER-NAMED-SHARD in `failover/flip.rs`) the loop ends no attach, detaches nothing and releases no
+  entry, and an end that meets the name behind the survey raises `Step(ForeignVolume)`; the shard's row reads
+  `NamedElsewhere` ([RB-route-ownership](RB-route-ownership.md), row `volume-named-elsewhere`). On this tree
+  each of those steps takes `StandbyGate`, whose constructors compile in test builds and, under the lab cfg
+  `kestrike_lab`, in a lab build, which no shipped binary is, so the reconciler service runs none of them:
+  every expectation of the loop below reads `TBD - BLOCKS EXECUTION` here.
 
 ### Step 1: Drain the host
 
@@ -652,4 +655,6 @@ For the shard of each role, the named host:
    and the gauge's free slots are at least what the host owes: the loop reads that entry as the gauge's count
    of the live attach. The listing is an entry of that shard and that volume whose `entries.role` reads
    `standby`, in the same report as the gauge; an entry whose `entries.phase` alone reads `standby` is no such
-   listing. A host that passes neither case can pass in the loop once its debts have ended.
+   listing. A standby whose pair stays enrolled reads `unrecorded` where the volume's record names another
+   shard than the shard record's (the `entries.role` unit of `failover/report/contract.json`). A host that
+   passes neither case can pass in the loop once its debts have ended.
