@@ -161,7 +161,8 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     /// A call with no room for a poll asks the driver here (`CommandTable::lost`), so a call of a turn asks an open table's driver whether or not its output has room.
     #[inline]
     fn lost_at_turn(&self, out: &Vec<ReadEvent<'a>>) -> bool {
-        self.table.recorded_loss() || (spare(out) < 2 && self.table.lost())
+        self.table.recorded_loss()
+            || (((spare(out) < 2) | (spare(&self.scratch) == 0)) && self.table.lost())
     }
 
     /// When `observe_recorded_loss` first observes a recorded loss, it sets `self.lost` and calls `halt_metadata`. Later calls return `true` immediately.
@@ -234,15 +235,21 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         }
     }
 
+    /// `pick` returns `true` when a poll with a positive limit finds zero completions and the driver reports its queue drained.
+    #[inline(always)]
+    pub(super) fn pick(&mut self) -> bool {
+        let picked = self.table.poll(&mut self.scratch);
+        self.report.stale += picked.stale as u64;
+        picked.limit > 0 && picked.delivered + picked.stale == 0 && picked.drained
+    }
+
     fn tick(&mut self, now: u64, out: &mut Vec<ReadEvent<'a>>) -> TickReport {
         let (flushed, full) = self.flush_runs();
         self.mark_waiting_at_full_share();
         let room = spare(out) >= 2;
         let mut drained = false;
         if room {
-            let picked = self.table.poll(&mut self.scratch);
-            self.report.stale += picked.stale as u64;
-            drained = picked.limit > 0 && picked.delivered + picked.stale == 0 && picked.drained;
+            drained = self.pick();
             self.observe_recorded_loss();
         }
         self.pick_drained.set(drained);
