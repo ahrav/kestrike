@@ -3997,10 +3997,10 @@ fn a_restart_held_on_an_unknown_bump_is_taken_over_by_its_standby_at_the_record_
         drawn: Kinds::ELEVEN.with(Kind::RestartUnknown),
         ..Config::large(6)
     };
-    let shard_6 = |report: &Report| {
+    let shard_of = |report: &Report, id: u32| {
         let mut shards = report.shards.iter();
-        let shard = shards.find(|shard| shard.placement.shard.get() == 6);
-        shard.expect("shard 6").clone()
+        let shard = shards.find(|shard| shard.placement.shard.get() == id);
+        shard.unwrap_or_else(|| panic!("shard {id}")).clone()
     };
     let tenures = |shard: &ShardReport| -> Vec<(u64, u64)> {
         let activated = shard.activated.iter();
@@ -4031,7 +4031,7 @@ fn a_restart_held_on_an_unknown_bump_is_taken_over_by_its_standby_at_the_record_
         "{}",
         report.summary()
     );
-    let shard = shard_6(&report);
+    let shard = shard_of(&report, 6);
     assert!(
         shard.blockers.iter().any(|blocker| blocker == "Bump"),
         "{:?}",
@@ -4068,7 +4068,7 @@ fn a_restart_held_on_an_unknown_bump_is_taken_over_by_its_standby_at_the_record_
         "{}",
         planted.summary()
     );
-    let shard = shard_6(&planted);
+    let shard = shard_of(&planted, 6);
     assert_eq!(shard.blockers, ["Bump"]);
     assert_eq!(tenures(&shard), [(10, 1003)]);
     assert_eq!(shard.attempts, 6);
@@ -4080,11 +4080,9 @@ fn a_restart_held_on_an_unknown_bump_is_taken_over_by_its_standby_at_the_record_
         (held.iter()).any(|&(_, host, shard)| (host, shard) == (1001, 3)),
         "{held:?}"
     );
-    let mut shards = planted.shards.iter();
-    let shard = shards.find(|shard| shard.placement.shard.get() == 3);
-    let shard = shard.expect("shard 3");
+    let shard = shard_of(&planted, 3);
     assert_eq!(shard.blockers, ["Bump"]);
-    assert_eq!(tenures(shard), [(10, 1001)]);
+    assert_eq!(tenures(&shard), [(10, 1001)]);
     assert_eq!(shard.attempts, 6);
     println!("fleet: scheduled unknown-bump standby-takeover root 6: pass");
 }
