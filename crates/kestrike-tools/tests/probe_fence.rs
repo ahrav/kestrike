@@ -29,7 +29,8 @@ use crate::scratch_support::scratch_root;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 
-/// The bound of one run of the tool; each stand-in ends at once.
+/// The bound of one run of the tool. A stand-in ends at once, but for those that wait on a gate
+/// of their case.
 const RUN: Duration = Duration::from_secs(60);
 
 const FENCE: &str = "one-fence";
@@ -417,7 +418,8 @@ fn an_unknown_fence_and_a_probe_that_exits_0_each_end_with_one_line_and_no_recei
 /// a file to a shell, as the C library's search does behind a failed `execve`, runs its text,
 /// which as the identity lets the refused probe through to a receipt and as the probe ends the
 /// tool with status 1. The line of a failed and of a silent identity holds what the identity
-/// printed, as a receipt keeps it and in the escaped form that keeps it one line: the failed
+/// printed, cut as a receipt cuts it and with the white space at its ends, which a receipt
+/// strips, in the escaped form that keeps it one line: the failed
 /// identity's text and the silent one's blanks, each with its line feed as `\n`.
 #[test]
 fn a_command_that_cannot_start_and_an_identity_that_fails_each_end_with_no_receipt() {
@@ -710,10 +712,12 @@ fn only_a_claimed_wrapper_start_plays_the_traced_stand_in() {
 /// signal and no receipt, with the earlier receipt gone: a tool that reads the stop's signal as
 /// a status other than 0 records a refusal with that child alive. The tool leaves the stopped
 /// child, which runs on behind the tool's end: it makes its file and then waits on a gate the
-/// case holds. The case waits for that file, so a child that stayed stopped or was ended fails
-/// it and a loaded host does not; it holds the child by a process descriptor, reads through it
-/// that it runs, and ends it. The gate is declared ahead of the tool's start, so a case that
-/// fails ahead of the child's guard drops it and the child's read ends. On a host that refuses
+/// case holds. The case waits for that file inside the bound of a wait, ten seconds, so a child
+/// that stayed stopped or was ended fails it; it holds the child by a process descriptor, reads
+/// through it that it runs, and ends it. The gate is declared ahead of the tool's start, so a
+/// case that fails ahead of the child's guard drops it, which ends the read of a child that
+/// waits on it; a child that found the gate's name ahead of the drop and opens it behind the
+/// close waits on, as the gate's text states. On a host that refuses
 /// the stand-in's request to be traced the case holds nothing: it prints the refusal and
 /// returns, as the pre-push cases that stop a tool by a trace do.
 #[test]
@@ -757,8 +761,8 @@ fn a_command_that_stops_under_the_tool_s_trace_ends_the_tool_with_no_receipt() {
 /// started no longer runs. The stand-in probe writes its own
 /// `/proc` record to a marker and waits for a line of the case's gate, which the case never
 /// writes; a case that fails ahead of the stand-in's guard drops the gate, which ends the
-/// read of a stand-in that waits on it: the sleeper of ten minutes that such a case left is
-/// gone. The case opens a
+/// read of a stand-in that waits on it, and a stand-in that found the gate's name ahead of the
+/// drop and opens it behind the close waits on, as the gate's text states. The case opens a
 /// process descriptor on the id of that record while the stand-in waits, and holds the descriptor
 /// to a process that carries the case's marker in its environment and whose record names the
 /// tool as its parent. A process descriptor names one process for good, so the answer the case
@@ -787,7 +791,7 @@ fn a_signal_to_the_tool_ends_the_command_it_started_and_leaves_no_receipt() {
         defaulted(&mut command, &[libc::SIGINT, libc::SIGTERM, libc::SIGHUP]);
         // The gate and the stand-in's guard are declared ahead of the tool's, so a failing arm
         // drops the tool first, the stand-in behind it, and the gate last, whose drop ends the
-        // read of a stand-in that no guard holds yet.
+        // read of a stand-in that waits on it with no guard yet.
         let _gate = Gate::at(&tree.0.join("gated.record.gate"));
         let waiting;
         let tool = started(&mut command);
@@ -876,7 +880,7 @@ fn a_signal_ends_the_tool_whose_line_waits_on_a_pipe_that_takes_nothing() {
         defaulted(&mut command, &[libc::SIGINT, libc::SIGTERM, libc::SIGHUP]);
         // The gate and the stand-in's guard are declared ahead of the tool's, so a failing row
         // drops the tool first, the stand-in behind it, and the gate last, whose drop ends the
-        // read of a stand-in that no guard holds.
+        // read of a stand-in that waits on it with no guard.
         let _gate = Gate::at(&tree.0.join("gated.record.gate"));
         let waiting;
         let tool = started(&mut command);
