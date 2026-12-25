@@ -162,24 +162,25 @@
 //!   the keys do not take and two more. The placeable ceiling is the storage's count for the empty payload,
 //!   the floor is the low-unit mark, and `c` is the units of the largest object's first extent, which is that
 //!   object where it holds one extent and the largest object the storage places where `object_bytes` spans
-//!   more: each resident of `c` units lowers the most placeable units by `c`, and maintenance evicts while the
-//!   placeable units lie under the mark. That term is a most: the free units reach it where they lie in one
-//!   run, and free runs apart each lose a remainder of their own, so fewer can rest behind a history of fills
-//!   and evictions than on a fresh volume. The lab configuration keeps 1,022 of its 1,024 keys, and a volume
-//!   whose units bind first keeps fewer than its keys: `object_bytes` is one object's cap and `keys_max` the
-//!   configured key count, which sizes the layout's entries and the free-slot floor, and the plan holds no
-//!   volume to the product of the two. Fewer rest while a PUT holds a slot. More than the count stay resident
-//!   for as long as maintenance cannot evict them: an object under a lease is not evicted, and a tenure whose
-//!   journal stands at its bound refuses each removal that needs a record, as the text on the delta region
-//!   says, until the tenure ends. A fresh tenure ahead of its first publication records no removal and evicts.
+//!   more: each resident of `c` units lowers the most placeable units by `c`, and maintenance looks for a
+//!   victim while the placeable units and the units of evictions in flight lie under the mark. That term is a
+//!   most: the free units reach it where they lie in one run, and free runs apart each lose a remainder of
+//!   their own, so fewer can rest behind a history of fills and evictions than on a fresh volume. The lab
+//!   configuration keeps 1,022 of its 1,024 keys, and a volume whose units bind first keeps fewer than its
+//!   keys: `object_bytes` is one object's cap and `keys_max` the configured key count, which sizes the layout's
+//!   entries and the free-slot floor, and the plan holds no volume to the product of the two. Fewer rest while
+//!   a PUT holds a slot. More than the count stay resident for as long as maintenance cannot evict them: an
+//!   object under a lease is not evicted, and a tenure whose journal stands at its bound refuses each removal
+//!   that needs a record, as the text on the delta region says, until the tenure ends. A fresh tenure ahead of
+//!   its first publication records no removal and evicts.
 //! - The plan refuses a sizing whose count by that rule is zero: beside one resident of `c` units the most
-//!   placeable units lie under the mark, so every placement of such an object reads short of units, and
-//!   maintenance evicts it once its lease ends. The check shows that one object of the largest size the
-//!   storage places can rest, where the free units beside it lie in one run, as on a fresh volume, and no
-//!   more: it does not show that the object rests behind every history of fills. A payload between
-//!   the structural floor and that point, on which a smaller object would stay, is refused with it. A sizing
-//!   of one key or of two does not pass the cap and is refused by the storage's own validation of the free-slot
-//!   floor, and one of no key by its validation of the slot count.
+//!   placeable units lie under the mark, so every placement of such an object reads short of units while no
+//!   eviction is in flight, and maintenance takes the object for a victim once its lease ends. The check shows
+//!   that one object of the largest size the storage places can rest, where the free units beside it lie in
+//!   one run, as on a fresh volume, and no more: it does not show that the object rests behind every history
+//!   of fills. A payload between the structural floor and that point, on which a smaller object would stay, is
+//!   refused with it. A sizing of one key or of two does not pass the cap and is refused by the storage's own
+//!   validation of the free-slot floor, and one of no key by its validation of the slot count.
 //! - The retired allowance stands at the cap's count of largest charges for the window between a victim's
 //!   retirement and the return of its units: at one charge, one retired victim of the largest size stops every
 //!   claim until its units return. A case holds the admitted side of that window: a PUT whose claim arrives
@@ -540,9 +541,9 @@ fn owner(endpoint: u32) -> OwnerConfig {
 /// - The retired allowance is `puts` charges of the largest object. The storage refuses every claim while the
 ///   retired units stand at the allowance or above, so a claim passes beside one retired victim of the largest
 ///   size fewer than the cap's PUTs.
-/// - The free-slot floor is the slots the keys do not take and `puts` more, so maintenance evicts while more
-///   object slots are in use than `keys` less `puts`, where it can evict: the module's text names what holds
-///   an eviction.
+/// - The free-slot floor is the slots the keys do not take and `puts` more, so maintenance looks for a victim
+///   while more object slots are in use than `keys` less `puts`, the slots of evictions in flight counted as
+///   free. The module's text names what holds an eviction.
 ///
 /// The low-unit mark is the structural floor the storage states for that cap and that allowance, found by the
 /// procedure that floor's own text gives a deployer ([`ValidatedConfig::structural_floor`]), which the storage
@@ -552,8 +553,8 @@ fn owner(endpoint: u32) -> OwnerConfig {
 /// each free run, `c` the units of the largest object's first extent, which is the largest object this storage
 /// places. With one such object resident the placeable units are at most the storage's count for it
 /// ([`ValidatedConfig::placeable_beside_largest`]), which one free run attains. Where that count lies under the
-/// mark, every placement of such an object reads short of units and maintenance evicts the object once its
-/// lease ends, so the volume keeps nothing of that size.
+/// mark, every placement of such an object reads short of units while no eviction is in flight, and maintenance
+/// takes the object for a victim once its lease ends, so the volume keeps nothing of that size at rest.
 ///
 /// # Errors
 ///

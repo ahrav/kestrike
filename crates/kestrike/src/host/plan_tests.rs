@@ -673,11 +673,11 @@ fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
 }
 
 /// A sizing that keeps no object of the largest size at rest is refused with the sizing keys, in the plan's
-/// words. Maintenance evicts while the placeable units lie under the low-unit mark, and headroom counts the
-/// whole charges of the largest object's first extent in each free run. Beside one resident of that charge the
-/// most placeable units are the free units less their remainder by the charge, which the free units reach where
-/// they lie in one run; the figures below are that most. Each sizing holds six keys,
-/// whose prefix spans 276 units, and a payload of the units written out:
+/// words. Maintenance looks for a victim while the placeable units and the units of evictions in flight lie
+/// under the low-unit mark, and headroom counts the whole charges of the largest object's first extent in each
+/// free run. Beside one resident of that charge the most placeable units are the free units less their
+/// remainder by the charge, which the free units reach where they lie in one run; the figures below are that
+/// most. Each sizing holds six keys, whose prefix spans 276 units, and a payload of the units written out:
 ///
 /// - Objects of 16 KiB charge five units, and the mark is the floor of 21, the reserve's unit and four
 ///   charges. On 29 units the 24 beside one object place 20, under the mark; on 30 the 25 beside it place 25.
