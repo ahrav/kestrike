@@ -1321,20 +1321,25 @@ fn a_listed_line_rewritten_together_with_its_row_fails_the_hosted_step() {
 }
 
 /// For a row that enters, the comparison reads of the first parent the file at the row's path
-/// and no other. The first parent of the range here holds the starting line twice and, beside
-/// it, a Rust source of 4,000,014 pieces, more than the limit on one source holds, so the tool
-/// has no verdict on it. The first commit deletes that source and lists the line once, so its
-/// own tree fails for the line it does not list and its row enters; the second lists the line
-/// a second time, and that row enters against the first commit, which the chain holds. A
-/// comparison that reads the parent's whole tree once a row enters ends with the parent's
-/// refusal, and one that asks a first parent of the chain for its list alone faults the second
-/// commit's row. A piece's slot is four words, so the pieces pass the limit at 32 bytes a slot
-/// and fit it where a pointer has 32 bits, where the tool has a verdict on that parent.
+/// and no other, and it reads that parent's own tree, in the range or outside it. The first
+/// parent of the range here holds the starting line three times and, beside it, a Rust source
+/// of 4,000,014 pieces, more than the limit on one source holds, so the tool has no verdict on
+/// it. The first commit deletes that source, holds the line twice and lists it once, so its
+/// own tree fails for the line it does not list and its row enters. The second holds the line
+/// three times and lists it three times, so its own tree passes; its first parent, which the
+/// chain holds, lists the line once and holds it twice, so one of its two new rows enters and
+/// the other is a fault, written by hand. A comparison that reads the parent's whole tree once
+/// a row enters ends with the parent's refusal; one that asks a first parent of the chain for
+/// its list alone faults both of the second commit's new rows; and one that reads, for a first
+/// parent of the chain, the commit's own tree or the tree of the range's base, which each hold
+/// the line three times, admits both. A piece's slot is four words, so the pieces pass the
+/// limit at 32 bytes a slot and fit it where a pointer has 32 bits, where the tool has a
+/// verdict on that parent.
 #[cfg(target_pointer_width = "64")]
 #[test]
 fn a_row_that_enters_has_the_first_parent_read_at_the_row_s_path_alone() {
     let repo = passing("no-python-range-entered");
-    added(&repo, WORKFLOW, &started(2));
+    added(&repo, WORKFLOW, &started(3));
     let start = "fn run() {\n    Command::new(\"python3\");\n}\n";
     added(
         &repo,
@@ -1346,20 +1351,16 @@ fn a_row_that_enters_has_the_first_parent_read_at_the_row_s_path_alone() {
         "src/wide.rs: the pieces of the Rust source and the lists read from them take more";
     no_verdict(&repo, &["--commit", &parent], "", refusal);
     repo.git(&["rm", "-q", "--", "src/wide.rs"]);
+    added(&repo, WORKFLOW, &started(2));
     added(&repo, LEFT_PATH, &with_row(WORKFLOW, START));
     let first = repo.commit(NOTHING);
-    added(
-        &repo,
-        LEFT_PATH,
-        &with_rows(&[(WORKFLOW, START), (WORKFLOW, START)]),
-    );
+    added(&repo, WORKFLOW, &started(3));
+    added(&repo, LEFT_PATH, &with_rows(&[(WORKFLOW, START); 3]));
     let tip = repo.commit(NOTHING);
     assert_eq!(read(tool(&repo, &["--commit", &tip], "")), passed(&tip));
     let fault = format!("{WORKFLOW}: the line starts a Python interpreter: {START}");
-    assert_eq!(
-        read(step(&repo, &parent)),
-        (Some(1), String::new(), lines(&first, &[&fault]))
-    );
+    let faults = lines(&first, &[&fault]) + &lines(&tip, &[&gained(WORKFLOW, START)]);
+    assert_eq!(read(step(&repo, &parent)), (Some(1), String::new(), faults));
 }
 
 /// The lists that the comparison keeps for a row that enters stand in the room of the commit's
