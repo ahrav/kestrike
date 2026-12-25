@@ -1006,6 +1006,73 @@ fn a_takeover_s_attach_error_is_its_cause_where_its_check_names_none() {
     }
 }
 
+/// A takeover whose attach refuses for a recorded size or sector size other than the volume's, behind its
+/// acknowledged compare-and-swap, asks the same-host restart, and its report alone names the cause: the attempt's
+/// recovery part, sealed in an entry and decoded, reads kind `takeover`, the check `geometry-mismatch` and the
+/// next step `restart`. The attempt ends in a rerun and not held, its entry fires no `hold-device`, and the next
+/// role read is the restart, which holds on the same error by its own rule. Controls: a kernel binding reads
+/// `driver` and a connect that the transport fails reads `ready`, each with the same next step and no firing. A
+/// sequence that reads the size error as no driver condition reports it as `ready`.
+#[test]
+fn a_takeover_whose_attach_refuses_a_changed_size_reruns_and_its_sealed_entry_names_the_mismatch() {
+    use crate::failover::report::alarm_tests::{controls, fired_on_entries, view_of_entry};
+    use crate::storage::SpdkAttachError;
+    let rows = [
+        (
+            SpdkAttachError::KernelBinding,
+            "driver",
+            "takeover::Check::Driver driver=KernelBinding",
+        ),
+        (
+            SpdkAttachError::Connect,
+            "ready",
+            "SpdkAttachError::Connect",
+        ),
+        (
+            SpdkAttachError::Geometry,
+            "geometry-mismatch",
+            "takeover::Check::Driver driver=GeometryMismatch",
+        ),
+    ];
+    for (refused, check, text) in rows {
+        let store = store(shard_record(), with_c());
+        fence_owner(&store);
+        let registry = own_holds();
+        let witness = witness_of(&store);
+        let now = Cell::new(0);
+        let run = Standby {
+            refused: Some(refused.clone()),
+            ..standby(c_host(), c_record(), &registry, &now)
+        };
+        let stood = stood(&store, &run, &mut |_, _| Some(witness), &no_persist);
+        assert_eq!(
+            stood.exit,
+            Some(Exit::Rerun(Rerun::Takeover)),
+            "{refused:?}"
+        );
+        let entry = crate::failover::report::VolumeEntry {
+            recovery: stood.recovery,
+            ..controls::owner()
+        };
+        let view = view_of_entry("a refused takeover", entry);
+        let part = &view["entries"][0]["recovery"];
+        let word = |field: &str| part[field].as_str();
+        assert_eq!(
+            (word("kind"), word("check"), word("next")),
+            (Some("takeover"), Some(check), Some("restart")),
+            "{refused:?}"
+        );
+        assert_eq!(fired_on_entries("hold-device", &[entry]), 0, "{refused:?}");
+        let cause = stood
+            .cause
+            .as_ref()
+            .expect("a refused takeover names its cause");
+        assert_eq!(cause.to_string(), text, "{refused:?}");
+        let next = role(&mut client(&store), shard(), &holder_of(c_host()));
+        assert_eq!(next, Ok(Role::Restart), "{refused:?}");
+    }
+}
+
 /// A takeover whose compare-and-swap was acknowledged and whose first Report is accepted and never completes ends
 /// the incarnation `Rerun(Takeover)` with the fencer's table, which still owns that Report and which the harness
 /// ends through a proven stop.
