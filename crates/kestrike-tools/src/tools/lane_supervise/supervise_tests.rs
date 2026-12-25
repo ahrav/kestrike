@@ -3014,25 +3014,18 @@ fn a_close_of_an_end_file_with_no_line_keeps_the_run_s_code_and_its_failure_give
     assert_eq!(stated, "");
 }
 
-/// `STALL` exceeds `PROMPT`, so a run that waits for the scripted create fails the timing
-/// assertion.
+/// The scripted create only sleeps and returns an error, so scratch-directory cleanup can proceed while the thread
+/// sleeps. `STALL` exceeds `PROMPT`, so a run that waits for the scripted create fails the timing assertion.
 #[test]
 fn a_create_of_the_end_file_that_outlasts_its_bound_starts_no_command() {
-    static RELEASED: AtomicBool = AtomicBool::new(false);
-    static CREATED: AtomicBool = AtomicBool::new(false);
     let scratch = Scratch::new("lane-supervise");
     let (end, mark) = (scratch.0.join("end"), scratch.0.join("ran"));
     let (lines, prepared) = (RefCell::new(Vec::new()), Cell::new(false));
     let kernel = Kernel {
         prepare: &|_| prepared.set(true),
-        create: |path| {
-            let held = Instant::now();
-            while !RELEASED.load(Ordering::SeqCst) && held.elapsed() < STALL {
-                thread::sleep(Duration::from_millis(1));
-            }
-            let file = File::create_new(path);
-            CREATED.store(file.is_ok(), Ordering::SeqCst);
-            file
+        create: |_| {
+            thread::sleep(STALL);
+            Err(io::Error::other("the scripted create makes no file"))
         },
         say: &|line| lines.borrow_mut().push(line),
         ..Kernel::REAL
@@ -3052,20 +3045,13 @@ fn a_create_of_the_end_file_that_outlasts_its_bound_starts_no_command() {
     let began = Instant::now();
     let code = supervised(&request, &kernel, &Interrupt::new());
     let took = began.elapsed();
-    RELEASED.store(true, Ordering::SeqCst);
-    let released = Instant::now();
-    while !CREATED.load(Ordering::SeqCst) && released.elapsed() < HANG {
-        thread::sleep(Duration::from_millis(1));
-    }
     let said = format!(
         "deadline: the end file {} of sh was not created: the call did not return within 5s; sh is not started",
         end.display()
     );
     assert_eq!((code, lines.into_inner()), (UNREAD, vec![said]));
     assert!(at_the_bound((Duration::ZERO, took)), "{took:?}");
-    let created = CREATED.load(Ordering::SeqCst);
-    assert!(created, "the scripted create outlives the case");
-    assert_eq!(end_text(&end), "", "the late create's file");
+    assert!(!end.exists(), "the run left an end file");
     assert!(!prepared.get(), "the run prepared a launch");
     assert!(!mark.exists(), "the command's program ran");
 }
