@@ -11503,7 +11503,17 @@ fn a_standby_attach_counts_a_listed_instance_that_a_row_gives_another_unbound_en
             assert_eq!(held, before, "{listing:?}");
             let seq = before.live(host(third)).unwrap();
             let ended = reconciler(&store)
-                .end_attach_bound(&gate, ZONE, sid(), active, host(third), seq, rows, &listing)
+                .end_attach_bound(
+                    &gate,
+                    ZONE,
+                    sid(),
+                    active,
+                    host(third),
+                    seq,
+                    rows,
+                    &listing,
+                    crate::failover::reconcile::Judged::Exempt,
+                )
                 .map(drop);
             assert_eq!(ended, Err(ReconcileError::RowUnlisted), "{listing:?}");
             assert_eq!(stored_volume(&store, active), before, "{listing:?}");
@@ -11882,7 +11892,15 @@ fn detach_and_release(store: &Shared, h: u64) {
         },
     ];
     reconciler(store)
-        .release_attach(&gate, &shard_held(store), &witness, &listings, SETTLE, &[])
+        .release_attach(
+            &gate,
+            &shard_held(store),
+            &witness,
+            &listings,
+            SETTLE,
+            &[],
+            || Err(crate::failover::attachments::Unlisted),
+        )
         .unwrap();
     assert_eq!(
         stored_volume(store, active)
@@ -12555,6 +12573,7 @@ fn end_attach_bound_binds_a_free_instance_to_an_unbound_entry_and_ends_it() {
                 seq,
                 &row(host(h), lookup),
                 &[],
+                crate::failover::reconcile::Judged::Exempt,
             )
             .map(drop)
     };
@@ -12644,6 +12663,7 @@ fn end_attach_bound_ends_an_unbound_entry_only_under_a_listing_that_admits_the_r
                 entry,
                 rows,
                 &ids(listing),
+                crate::failover::reconcile::Judged::Exempt,
             )
             .map(drop);
         let stored = stored_volume(&store, active);
@@ -12739,6 +12759,7 @@ fn end_attach_bound_refuses_a_listing_row_that_is_no_instance_id_for_an_unbound_
                 entry,
                 &rows,
                 &listing,
+                crate::failover::reconcile::Judged::Exempt,
             )
             .map(drop);
         let stored = stored_volume(&store, active);
@@ -12776,7 +12797,17 @@ fn end_attach_bound_ends_a_listed_and_an_omitted_unbound_entry_in_either_order()
         for (ended, h) in order.into_iter().enumerate() {
             let seq = latest_seq(&store, h);
             let end = reconciler(&store)
-                .end_attach_bound(&gate, ZONE, sid(), active, host(h), seq, &rows, &listing)
+                .end_attach_bound(
+                    &gate,
+                    ZONE,
+                    sid(),
+                    active,
+                    host(h),
+                    seq,
+                    &rows,
+                    &listing,
+                    crate::failover::reconcile::Judged::Exempt,
+                )
                 .map(drop);
             assert_eq!(end, Ok(()), "{order:?}");
             assert_eq!(commits(&store, Key::Volume(active)), before + ended + 1);
@@ -12837,6 +12868,7 @@ fn a_row_that_names_the_relisted_instance_of_another_host_s_gone_entry_binds_no_
                 entry,
                 &rows,
                 &listing,
+                crate::failover::reconcile::Judged::Exempt,
             )
             .map(drop);
         let stored = stored_volume(&store, active);
@@ -12980,6 +13012,7 @@ fn true_rows_refuse_no_binding_write_and_one_wrong_row_binds_no_entry_that_the_l
                     seq,
                     &rows,
                     &listing,
+                    crate::failover::reconcile::Judged::Exempt,
                 )
                 .map(drop);
             let stored = stored_volume(&store, active);
@@ -13096,6 +13129,7 @@ fn end_attach_bound_reads_no_listed_instance_from_two_rows_of_a_host_that_disagr
                 entry,
                 rows,
                 &listing,
+                crate::failover::reconcile::Judged::Exempt,
             )
             .map(drop);
         assert_eq!(ended, expected, "{rows:?}");
@@ -13145,8 +13179,15 @@ fn an_ended_entry_that_names_no_instance_takes_no_witness_no_gone_mark_and_no_in
         settle: 300,
     };
     let two = [clean(400), clean(700)];
-    let released =
-        reconciler(&store).release_attach(&gate, &shard_held(&store), &forged, &two, timing, &[]);
+    let released = reconciler(&store).release_attach(
+        &gate,
+        &shard_held(&store),
+        &forged,
+        &two,
+        timing,
+        &[],
+        || Err(crate::failover::attachments::Unlisted),
+    );
     assert_eq!(released.map(drop), Err(ReconcileError::Conflict));
     for lookup in [None, Some(own)] {
         let rows = row(host(third), lookup);
@@ -13159,6 +13200,7 @@ fn an_ended_entry_that_names_no_instance_takes_no_witness_no_gone_mark_and_no_in
             entry,
             &rows,
             &[],
+            crate::failover::reconcile::Judged::Exempt,
         );
         assert_eq!(ended.map(drop), Ok(()));
     }
@@ -13351,6 +13393,7 @@ fn the_binding_end_writes_exactly_where_end_binds_admits() {
             entry,
             &row(host(of), Some(lookup)),
             &[],
+            crate::failover::reconcile::Judged::Exempt,
         );
         let wrote = commits(&store, Key::Volume(active)) - before;
         assert_eq!(wrote, usize::from(admitted), "{what}: {ended:?}");
@@ -13690,7 +13733,8 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
             &early,
             &settled,
             SETTLE,
-            &[]
+            &[],
+            || Err(crate::failover::attachments::Unlisted)
         ),
         Err(ReconcileError::Conflict),
         "a live entry"
@@ -13720,7 +13764,8 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
             &early,
             &settled,
             SETTLE,
-            &[]
+            &[],
+            || Err(crate::failover::attachments::Unlisted)
         ),
         Err(ReconcileError::Conflict),
         "an ended entry that keeps its pair"
@@ -13823,7 +13868,8 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
                 &witness,
                 &listings,
                 settle,
-                &[]
+                &[],
+                || Err(crate::failover::attachments::Unlisted)
             ),
             Err(ReconcileError::Conflict),
             "{what}"
@@ -13832,11 +13878,27 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
     assert_eq!(commits(&store, Key::Volume(active)), before);
     let listings = [at(700, &clean), at(400, &clean)];
     reconciler(&store)
-        .release_attach(&gate, &shard_held(&store), &witness, &listings, SETTLE, &[])
+        .release_attach(
+            &gate,
+            &shard_held(&store),
+            &witness,
+            &listings,
+            SETTLE,
+            &[],
+            || Err(crate::failover::attachments::Unlisted),
+        )
         .unwrap();
     assert_eq!(commits(&store, Key::Volume(active)), before + 1);
     reconciler(&store)
-        .release_attach(&gate, &shard_held(&store), &witness, &listings, SETTLE, &[])
+        .release_attach(
+            &gate,
+            &shard_held(&store),
+            &witness,
+            &listings,
+            SETTLE,
+            &[],
+            || Err(crate::failover::attachments::Unlisted),
+        )
         .unwrap();
     assert_eq!(commits(&store, Key::Volume(active)), before + 1);
     let other = Detachable::forged(
@@ -13853,7 +13915,8 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
             &other,
             &listings,
             SETTLE,
-            &[]
+            &[],
+            || Err(crate::failover::attachments::Unlisted)
         ),
         Err(ReconcileError::Conflict),
         "a witness of another instance under the gone entry's number"
@@ -13922,7 +13985,8 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
             &witness,
             &listings,
             SETTLE,
-            &[]
+            &[],
+            || Err(crate::failover::attachments::Unlisted)
         ),
         Err(ReconcileError::Conflict),
         "the witness of the earlier entry"
@@ -13953,7 +14017,8 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
             &mismatched,
             &listings,
             SETTLE,
-            &[]
+            &[],
+            || Err(crate::failover::attachments::Unlisted)
         ),
         Err(ReconcileError::Conflict),
         "a witness of another instance under the ended entry's number"
@@ -13964,11 +14029,27 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
         settle: 300,
     };
     reconciler(&store)
-        .release_attach(&gate, &shard_held(&store), &fresh, &late, after, &[])
+        .release_attach(
+            &gate,
+            &shard_held(&store),
+            &fresh,
+            &late,
+            after,
+            &[],
+            || Err(crate::failover::attachments::Unlisted),
+        )
         .unwrap();
     let gone = commits(&store, Key::Volume(active));
     assert_eq!(
-        reconciler(&store).release_attach(&gate, &shard_held(&store), &witness, &late, after, &[]),
+        reconciler(&store).release_attach(
+            &gate,
+            &shard_held(&store),
+            &witness,
+            &late,
+            after,
+            &[],
+            || Err(crate::failover::attachments::Unlisted)
+        ),
         Err(ReconcileError::Conflict),
         "the earlier witness against the later gone entry"
     );
@@ -14017,7 +14098,8 @@ fn an_unknown_gone_write_leaves_one_gone_entry() {
                 &witness,
                 &listings,
                 SETTLE,
-                &[]
+                &[],
+                || Err(crate::failover::attachments::Unlisted)
             ),
             Err(ReconcileError::Store(StoreError::Unknown)),
             "commit {commit}"
@@ -14033,7 +14115,15 @@ fn an_unknown_gone_write_leaves_one_gone_entry() {
             })
         );
         reconciler(&store)
-            .release_attach(&gate, &shard_held(&store), &witness, &listings, SETTLE, &[])
+            .release_attach(
+                &gate,
+                &shard_held(&store),
+                &witness,
+                &listings,
+                SETTLE,
+                &[],
+                || Err(crate::failover::attachments::Unlisted),
+            )
             .unwrap();
         assert_eq!(
             commits(&store, Key::Volume(active)),
@@ -14372,7 +14462,8 @@ fn a_failed_attach_ends_and_goes_only_after_clean_listings() {
                 }
             ],
             SETTLE,
-            &[]
+            &[],
+            || Err(crate::failover::attachments::Unlisted)
         ),
         Err(ReconcileError::Conflict),
         "the listing still shows the late attachment"
@@ -14617,7 +14708,8 @@ fn a_failed_attach_that_lands_after_its_detach_request_blocks_the_gone_mark() {
                 &witness,
                 &listings,
                 SETTLE,
-                &[]
+                &[],
+                || Err(crate::failover::attachments::Unlisted)
             ),
             Err(ReconcileError::Conflict),
             "{what}"
@@ -15051,6 +15143,7 @@ fn the_steps_on_an_attach_entry_refuse_a_volume_whose_record_names_another_shard
             &settled,
             SETTLE,
             &[],
+            || Err(crate::failover::attachments::Unlisted),
         );
         let expected = match passes {
             true => (Ok(()), Ok(witness), Ok(()), EventKind::Gone, before + 1),
@@ -15082,7 +15175,15 @@ fn the_steps_on_an_attach_entry_refuse_a_volume_whose_record_names_another_shard
             .detachable(ZONE, &shard_held(&gone), active, third, &[])
             .unwrap();
         reconciler(&gone)
-            .release_attach(gate, &shard_held(&gone), &witness, &settled, SETTLE, &[])
+            .release_attach(
+                gate,
+                &shard_held(&gone),
+                &witness,
+                &settled,
+                SETTLE,
+                &[],
+                || Err(crate::failover::attachments::Unlisted),
+            )
             .unwrap();
         name_the_active_volume(&gone, named);
         let before = written(&gone);
@@ -15214,11 +15315,14 @@ fn stand_beside(store: &Shared, row: Beside) {
 #[test]
 fn under_another_shard_s_name_the_steps_on_an_attach_entry_act_for_the_shard_s_own_candidate_alone()
 {
+    use crate::failover::reconcile::Judged;
     use crate::storage::store::sim::{Recorder, Request};
     let gate = &StandbyGate::qualified();
     let active = record().active;
     let third = host(SPARE);
     let clean = owner_listing();
+    // The last listing a gone mark asks for where the owner holds no live attach: none is read here.
+    let unlisted = || Err(crate::failover::attachments::Unlisted);
     let settled = [400, 700].map(|at| Listing {
         at,
         instances: &clean,
@@ -15335,8 +15439,17 @@ fn under_another_shard_s_name_the_steps_on_an_attach_entry_act_for_the_shard_s_o
         );
         let end = |store: &Shared| {
             let (mut step, sent) = recorded(store);
-            let ended =
-                step.end_attach_bound(gate, ZONE, sid(), active, third, seq, &peers, &shown);
+            let ended = step.end_attach_bound(
+                gate,
+                ZONE,
+                sid(),
+                active,
+                third,
+                seq,
+                &peers,
+                &shown,
+                Judged::Exempt,
+            );
             (ended.map(drop), writes(&sent))
         };
         let expected = match exits {
@@ -15359,7 +15472,8 @@ fn under_another_shard_s_name_the_steps_on_an_attach_entry_act_for_the_shard_s_o
         let release = |store: &Shared| {
             let (mut step, sent) = recorded(store);
             let held = shard_held(store);
-            let released = step.release_attach(gate, &held, &witness, &settled, SETTLE, &[]);
+            let released =
+                step.release_attach(gate, &held, &witness, &settled, SETTLE, &[], unlisted);
             (released, writes(&sent))
         };
         let released = release(&ended);
@@ -15397,7 +15511,7 @@ fn under_another_shard_s_name_the_steps_on_an_attach_entry_act_for_the_shard_s_o
         let witness = Detachable::forged(ZONE, active, third, seq, instance);
         let (mut step, sent) = recorded(&gone);
         let held = shard_held(&gone);
-        let retried = step.release_attach(gate, &held, &witness, &settled, SETTLE, &[]);
+        let retried = step.release_attach(gate, &held, &witness, &settled, SETTLE, &[], unlisted);
         let retried = (retried, writes(&sent));
         let expected = match exits {
             true => (Ok(()), vec![]),
@@ -15447,8 +15561,17 @@ fn a_volume_write_behind_the_exit_s_reads_refuses_the_end_and_the_gone_mark_on_t
                 .unwrap()
         });
     };
-    let ended =
-        racing(&live, enroll).end_attach_bound(gate, ZONE, sid(), active, third, seq, &[], &[]);
+    let ended = racing(&live, enroll).end_attach_bound(
+        gate,
+        ZONE,
+        sid(),
+        active,
+        third,
+        seq,
+        &[],
+        &[],
+        crate::failover::reconcile::Judged::Exempt,
+    );
     assert_eq!(ended.map(drop), moved);
     assert_eq!(kind(&live), Some(EventKind::Attach));
     assert!(stored_volume(&live, active).enrolled(third).is_some());
@@ -15473,6 +15596,7 @@ fn a_volume_write_behind_the_exit_s_reads_refuses_the_end_and_the_gone_mark_on_t
         &settled,
         SETTLE,
         &[],
+        || Err(crate::failover::attachments::Unlisted),
     );
     assert_eq!(released, moved);
     assert_eq!(commits(&ended, Key::Volume(active)), before + 1);
@@ -15504,7 +15628,8 @@ fn a_slot_of_the_named_shard_that_moves_onto_the_host_behind_the_exit_s_reads_me
         census.replace(&read, moved).unwrap();
     });
     let mut racing = Reconciler::new(Client::open(AsReconciler(hook), MemLog::default()).unwrap());
-    let ended = racing.end_attach_bound(gate, ZONE, sid(), active, third, seq, &[], &[]);
+    let judged = crate::failover::reconcile::Judged::Exempt;
+    let ended = racing.end_attach_bound(gate, ZONE, sid(), active, third, seq, &[], &[], judged);
     assert_eq!(ended.map(drop), Ok(()));
     let kind = (stored_volume(&store, active).latest(third)).map(|(_, event)| event.kind);
     assert_eq!(kind, Some(EventKind::Ended));

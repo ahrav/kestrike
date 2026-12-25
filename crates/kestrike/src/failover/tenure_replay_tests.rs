@@ -1271,7 +1271,7 @@ impl Replay {
                 requested: 0,
                 settle: 1,
             };
-            reconciler.mark_deposed(&gate, &witness, &[], &listings, timing)
+            reconciler.mark_deposed(&gate, &witness, &[], &listings, timing, || Ok(Vec::new()))
         } else {
             let lookup = Some(takeover_tests::instance_of(host(h)));
             let instance = takeover_tests::instance_of(standby);
