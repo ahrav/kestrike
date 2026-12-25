@@ -427,9 +427,9 @@ fn a_bench_line_is_read_whatever_work_tree_and_pathspec_mode_the_caller_names() 
     ];
     for (repo, commit) in [(&refusing, &head), (&clean, &clean.base)] {
         let failed = format!(
-            "{TOOL}: git --no-literal-pathspecs grep --no-color --no-column --text --full-name -z -n -E \
-             -e {PATTERN} {commit} -- :(top): fatal: global 'glob' and 'noglob' pathspec settings are \
-             incompatible\n"
+            "{TOOL}: git --no-literal-pathspecs grep --threads=8 --no-color --no-column --text --full-name \
+             -z -n -E -e {PATTERN} {commit} -- :(top): fatal: global 'glob' and 'noglob' pathspec \
+             settings are incompatible\n"
         );
         for (run, context) in scans(repo, &both, "both pathspec modes") {
             assert_eq!(
@@ -441,6 +441,63 @@ fn a_bench_line_is_read_whatever_work_tree_and_pathspec_mode_the_caller_names() 
             assert!(run.stderr.starts_with(&failed), "{context}: {}", run.stderr);
         }
     }
+}
+
+/// The scan's `git grep` takes its count of threads from the scan's own word and not from
+/// `grep.threads`. The scan starts with its soft address-space limit at 805,306,368 bytes and its soft
+/// stack limit at 8 MiB, each lowered to an inherited limit below it, and the repository's
+/// configuration names one thread more than the address-space limit holds stacks of that size. Under
+/// glibc each thread Git starts maps a stack of the soft stack limit's size, so a `git grep` that took
+/// the configured count would fail to start a thread and end 128, and the scan would exit 2; the scan
+/// refuses the tree's one bench line. The case holds the count to no value: a count whose stacks pass
+/// the limit fails it, and each smaller count passes.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_bench_line_is_refused_within_a_memory_bound_under_a_grep_threads_whose_stacks_pass_the_bound()
+{
+    use std::os::unix::process::CommandExt;
+
+    use crate::pre_push_checks::file_size::started;
+
+    let repo = Repo::new("threads");
+    let bench = format!("{HASH}[bench]\nfn hot() {{}}\n");
+    let head = repo.commit(&[("crates/demo/src/hot.rs", bench.as_str())]);
+    let mut space = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    let mut stack = space;
+    // SAFETY: `space` and `stack` are each writable for one `rlimit`, which `getrlimit` fills.
+    let read = unsafe {
+        (
+            libc::getrlimit(libc::RLIMIT_AS, &mut space),
+            libc::getrlimit(libc::RLIMIT_STACK, &mut stack),
+        )
+    };
+    assert_eq!(read, (0, 0), "{}", std::io::Error::last_os_error());
+    space.rlim_cur = space.rlim_cur.min(805_306_368);
+    stack.rlim_cur = stack.rlim_cur.min(8 << 20);
+    let threads = space.rlim_cur / stack.rlim_cur + 1;
+    repo.git(&["config", "grep.threads", &threads.to_string()]);
+    let mut command = repo.tool(&[], &repo.repo);
+    started(&mut command, libc::SIG_DFL, None);
+    // SAFETY: The closure runs in the child before `execve`, so it relies on the target libc's
+    // `setrlimit` implementation being async-signal-safe. The error path reads `errno` into a value
+    // that needs no allocation.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::setrlimit(libc::RLIMIT_AS, &space) == 0
+                && libc::setrlimit(libc::RLIMIT_STACK, &stack) == 0
+            {
+                Ok(())
+            } else {
+                Err(std::io::Error::last_os_error())
+            }
+        });
+    }
+    let run = finished(spawn_with_input(&mut command, ""));
+    let lines = ["bench-line:crates/demo/src/hot.rs line 1 holds #[bench]"];
+    assert_refused(&run, &head, &lines, &format!("grep.threads={threads}"));
 }
 
 /// The pattern the scan hands `git grep`, as its failure lines name it.
@@ -501,8 +558,8 @@ fn a_malformed_or_failed_git_grep_gives_no_verdict() {
     repo.git(&["tag", "v\u{fffd}", &repo.base]);
     let failed = |head: &str| {
         format!(
-            "{TOOL}: git --no-literal-pathspecs grep --no-color --no-column --text --full-name -z -n -E \
-             -e {PATTERN} {head} -- :(top): fatal: stand-in\n"
+            "{TOOL}: git --no-literal-pathspecs grep --threads=8 --no-color --no-column --text --full-name \
+             -z -n -E -e {PATTERN} {head} -- :(top): fatal: stand-in\n"
         )
     };
     let malformed =
