@@ -821,28 +821,33 @@ fn a_marker_that_is_no_process_id_fails_the_look_at_its_process() {
     assert!(!running(&reaped), "a reaped child reads as running");
 }
 
-/// The tool refuses the limit `1line`, writes one line and exits 125 with no command started, so
-/// no process writes `leader`: the wait ends at the tool's exit, and its failure holds the tool's
-/// status and that line.
+/// The child stands in for the tool: it writes one line to the case's log, exits 23 where that
+/// write succeeded, and writes no `leader`. The wait ends at the child's exit, and its failure is
+/// the child's status and that line, whole. The failure comes inside [`HANG`], which a wait that
+/// reads the child's state at its own bound alone does not keep; the time does not show which
+/// reading of the wait found the exit.
 #[test]
 fn a_tool_that_ends_ahead_of_an_awaited_file_fails_the_wait_with_its_status_and_error_text() {
     let case = Case::new();
-    let mut command = case.tool(&["1line", "bash", "-c", MARKING]);
-    command.stdout(Stdio::null()).stderr(case.log());
+    let mut command = Command::new("sh");
+    command
+        .args(["-c", "echo kept >&2 && exit 23"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(case.log());
     let mut tool = Tool::started(command);
+    let began = Instant::now();
     let wait = std::panic::AssertUnwindSafe(|| case.awaited_beside(&mut tool, "leader"));
     let failed = std::panic::catch_unwind(wait).expect_err("the wait fails");
+    let took = began.elapsed();
     let said = failed
         .downcast_ref::<String>()
         .expect("the failure is a sentence");
-    assert!(
-        said.starts_with("the tool ended ahead of leader with exit status: 125: "),
-        "{said}"
+    assert_eq!(
+        said,
+        "the tool ended ahead of leader with exit status: 23: Some(\"kept\\n\")"
     );
-    assert!(
-        said.contains("the limit 1line of bash is no count"),
-        "{said}"
-    );
+    assert!(took < HANG, "the wait failed {took:?} behind its start");
 }
 
 /// The run's bound is two seconds and the command's limit ten minutes. The case fails at the
