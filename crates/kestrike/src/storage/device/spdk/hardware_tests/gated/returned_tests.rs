@@ -8,11 +8,13 @@ use super::super::cell::cap::Capped;
 use super::super::cell::measure::Stopped;
 use super::super::cell::owner::{CellRig, Opened, Refused};
 use super::super::cell::sim::{CYCLE, RUN, Sim};
+use super::commands::Road;
 use super::owner::Inside;
 use super::owner_tests::{Run, shape, tenured_by};
 use super::returned::{
-    Asked, At, BLOCK, Barred, Clock, Deposed, Ended, Outcome, REFUSAL, SERVED, Seen, Sent, Stated,
-    Verdict, alone, judged, recorded, stated, stood, tenure_named,
+    Asked, At, BLOCK, Barred, Clock, Deposed, FORMER, HOLDER, Outcome, Peer, Probe, REFUSAL,
+    Return, SERVED, Seen, Sent, Served, Verdict, alone, block_of, judged, line_of, stated, stood,
+    tenure_named,
 };
 use crate::bind::FreshRecords;
 use crate::bind::authority_tests::{Setup, owner_setup};
@@ -45,6 +47,14 @@ enum Medium {
     Ends(DeviceStatus),
     Serves,
     Silent,
+    /// `Late` ends the write in success at the first pick behind `PATIENCE_US` of the shared clock.
+    Late,
+}
+
+#[derive(Default)]
+struct Traced {
+    admitted: Vec<Pair>,
+    writes: Vec<(u64, Vec<u8>)>,
 }
 
 struct Conflicting {
@@ -55,6 +65,10 @@ struct Conflicting {
     control: Option<SimControl>,
     ended: VecDeque<Completion>,
     asked: Rc<Cell<u32>>,
+    open: bool,
+    traced: Rc<std::cell::RefCell<Traced>>,
+    now: Rc<Cell<u64>>,
+    late: Option<(CommandToken, u64)>,
 }
 
 impl Conflicting {
@@ -66,18 +80,25 @@ impl Conflicting {
         };
         match self.medium {
             Medium::Table if registry.rtype == 2 && holds(false) && !holds(true) => Some(CONFLICT),
-            Medium::Table | Medium::Serves | Medium::Silent => None,
+            Medium::Table | Medium::Serves | Medium::Silent | Medium::Late => None,
             Medium::Ends(status) => Some(status),
         }
     }
 
     fn submitted(&mut self, token: CommandToken) -> Option<Result<(), SubmitRefusal>> {
         self.asked.set(self.asked.get() + 1);
+        if !self.open {
+            let reason = crate::storage::RefusalReason::NotVerified;
+            return Some(Err(SubmitRefusal { reason, code: None }));
+        }
         if let Some(status) = self.answer() {
             self.ended.push_back(Completion { token, status });
             return Some(Ok(()));
         }
-        (self.medium == Medium::Silent).then_some(Ok(()))
+        if self.medium == Medium::Late {
+            self.late = Some((token, self.now.get()));
+        }
+        matches!(self.medium, Medium::Silent | Medium::Late).then_some(Ok(()))
     }
 }
 
@@ -108,6 +129,14 @@ unsafe impl Disk for Conflicting {
         device: DeviceRange,
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
+        let len = memory.byte_len() as usize;
+        // SAFETY: The caller keeps `memory` mapped, initialized and free of a writer for this call, as
+        // `submit_write` requires.
+        let bytes = unsafe { std::slice::from_raw_parts(memory.addr().as_ptr(), len) }.to_vec();
+        self.traced
+            .borrow_mut()
+            .writes
+            .push((device.start(), bytes));
         if let Some(answered) = self.submitted(token) {
             return answered;
         }
@@ -145,6 +174,18 @@ unsafe impl Disk for Conflicting {
         {
             sink.push(completion).expect("a sink with room");
         }
+        if let Some((token, at)) = self.late
+            && self.now.get() > at + PATIENCE_US
+            && sink.remaining() > 0
+        {
+            let status = DeviceStatus::Nvme(0);
+            sink.push(Completion { token, status })
+                .expect("a sink with room");
+            self.late = None;
+        }
+        if let Some(control) = &self.control {
+            control.tick(64);
+        }
         self.inner.pick_completions(sink);
     }
 
@@ -153,6 +194,8 @@ unsafe impl Disk for Conflicting {
     }
 
     fn admit_medium(&mut self, gate: &Fenced) {
+        self.traced.borrow_mut().admitted.push(gate.own());
+        self.open |= gate.own() == self.own;
         self.inner.admit_medium(gate);
     }
 
@@ -191,6 +234,8 @@ struct Stood {
     medium: Medium,
     control: Option<SimControl>,
     asked: Rc<Cell<u32>>,
+    traced: Rc<std::cell::RefCell<Traced>>,
+    now: Rc<Cell<u64>>,
 }
 
 impl Stood {
@@ -202,6 +247,8 @@ impl Stood {
             medium: Medium::Table,
             control: None,
             asked: Rc::default(),
+            traced: Rc::default(),
+            now: Rc::default(),
         }
     }
 }
@@ -244,6 +291,10 @@ impl<'a> Inside<'a, Sim<'a>> for Stood {
             control: self.control.clone(),
             ended: VecDeque::new(),
             asked: Rc::clone(&self.asked),
+            open: false,
+            traced: Rc::clone(&self.traced),
+            now: Rc::clone(&self.now),
+            late: None,
         };
         Capped::new(conflicting, bytes).unwrap_or_else(|_| panic!("the cap of a capped disk"))
     }
@@ -277,7 +328,10 @@ fn shown(registry: &Control, rtype: u8, rows: &[Registrant]) {
 }
 
 fn clock() -> Clock {
-    let read = Cell::new(0_u64);
+    clock_over(Rc::default())
+}
+
+fn clock_over(read: Rc<Cell<u64>>) -> Clock {
     Rc::new(move || {
         read.set(read.get() + 1_000);
         At {
@@ -293,7 +347,22 @@ struct Planted {
     medium: Medium,
     pinned: Option<Pair>,
     byte: u64,
+    peer: Option<Peer>,
+    spare: u64,
+    put_fails: bool,
+    instance: Option<&'static str>,
+    /// `parting` runs the tenure under `served_by` in a cell's state directory and is the tenure's answer there.
+    parting: Option<bool>,
 }
+
+fn peers() -> Peer {
+    Peer {
+        successor: peer(),
+        former: own(),
+    }
+}
+
+const PATIENCE_US: u64 = 50_000;
 
 fn held_by_the_peer(registry: &Control) {
     shown(registry, 2, &[row(peer(), true)]);
@@ -307,15 +376,22 @@ impl Default for Planted {
             medium: Medium::Table,
             pinned: None,
             byte: shape().bytes,
+            peer: Some(peers()),
+            spare: 0,
+            put_fails: false,
+            instance: Some(INSTANCE),
+            parting: None,
         }
     }
 }
 
 struct Case {
     record: Value,
+    exit: i32,
     verdict: Verdict,
     seen: Seen,
     registry: Control,
+    traced: Traced,
     fresh: Vec<ReservationCommand>,
     medium: u32,
     stopped: Stopped,
@@ -328,6 +404,9 @@ fn returned(planted: Planted) -> Case {
     let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, shape().bytes);
+    if planted.spare > 0 {
+        rig.media = crate::storage::device::sim::media(shape().bytes + 4096 + planted.spare);
+    }
     let registry = registry();
     let mut adapter = Stood::new(&registry);
     for ordinal in 1..=2 {
@@ -337,40 +416,75 @@ fn returned(planted: Planted) -> Case {
     (planted.table)(&registry);
     (planted.store)(&setup);
     (adapter.medium, adapter.pinned) = (planted.medium, planted.pinned);
-    let read = stood(&setup.lock).ok();
-    let (saved, before) = (read.map(|read| read.0), read.map(|read| read.1));
     let (stops, depth) = (rig.stops, rig.planner().table_depth);
     let (logged, asked) = (registry.borrow().log.len(), Rc::clone(&adapter.asked));
     asked.set(0);
-    let named = (RUN.to_owned(), CYCLE, 3);
-    let mut deposed = Deposed::new(
-        adapter,
-        (&arena, depth),
-        saved,
-        named,
-        (planted.byte, clock()),
-    );
-    let tenured = tenured_by(&mut rig, &mut deposed, &setup, Run::of(3));
-    let seen = deposed.into_seen();
-    let after = tenure_named(&setup.lock).ok();
-    let ended = Ended::of(&tenured, (tenured.stopped == Stopped::Clean, true));
-    let limits = super::owner::limits().unwrap();
-    let stated = Stated {
-        named: (RUN, CYCLE, 3),
-        instance: Some(INSTANCE),
-        own: saved,
-        tenure: (before, after),
-        ended: &ended,
-        limits,
+    let traced = Rc::clone(&adapter.traced);
+    traced.take();
+    let now = Rc::clone(&adapter.now);
+    let probe = Probe {
+        byte: planted.byte,
+        peer: planted.peer,
+        patience_us: PATIENCE_US,
+        clock: clock_over(now),
     };
-    let record = recorded(&stated, &seen);
+    let (mut kept, mut ran) = (None, None);
+    let tenure = |road: &mut Return| {
+        let mut deposed = road.deposed(adapter, (&arena, depth), &setup.lock);
+        let tenured = tenured_by(&mut rig, &mut deposed, &setup, Run::of(3));
+        let clean = tenured.stopped == Stopped::Clean;
+        Road::served(road, &tenured, (clean, true), None);
+        (kept, ran) = (Some(deposed), Some(tenured));
+    };
+    let limits = super::owner::limits().unwrap();
+    let mut line = Vec::new();
+    let mut put = |dir: &std::path::Path, name: &str, bytes: &[u8], form| {
+        line = bytes.to_vec();
+        if planted.put_fails {
+            return Err(std::io::ErrorKind::StorageFull.into());
+        }
+        super::super::cell::commands::put(dir, name, bytes, form)?;
+        let stands = std::fs::read(dir.join(name)).unwrap();
+        assert_eq!(stands, bytes, "the record stands as the owner built it");
+        Ok(())
+    };
+    let exit = match planted.parting {
+        None => {
+            let base = super::super::cell::inputs::Base {
+                run: RUN.to_owned(),
+                cycle: CYCLE,
+                ..super::authority::based(setup.state.clone())
+            };
+            let mut road = Return::new((RUN.to_owned(), CYCLE, 3), probe);
+            tenure(&mut road);
+            let after = tenure_named(&setup.lock).ok();
+            let exit = road.published(&base, (planted.instance, after), &mut put);
+            exit.expect("a tenure that reached its adapter publishes")
+        }
+        Some(handed) => {
+            let mut cycle = super::commands_tests::custody::Cycle::new();
+            cycle.started(1);
+            let entered = |road: &mut Return, lock| {
+                drop::<super::super::cell::binding::OwnerLock>(lock);
+                tenure(road);
+                handed
+            };
+            let named = (1, planted.instance);
+            super::returned::served_by(&cycle.base(), named, probe, entered, &mut put)
+        }
+    };
+    let (deposed, tenured) = (kept.unwrap(), ran.unwrap());
+    let seen = deposed.into_seen();
+    let record = stated(std::str::from_utf8(&line).unwrap()).unwrap();
     let verdict = judged(&record, limits).unwrap();
     let fresh = registry.borrow().log[logged..].to_vec();
     Case {
         record,
+        exit,
         verdict,
         seen,
         fresh,
+        traced: traced.take(),
         registry,
         medium: asked.get(),
         stopped: tenured.stopped.clone(),
@@ -384,7 +498,42 @@ fn returned(planted: Planted) -> Case {
 fn a_returned_owner_behind_a_takeover_reads_the_successor_alone_and_its_write_ends_in_conflict() {
     let case = returned(Planted::default());
     assert_eq!(case.verdict.faults, Vec::<String>::new(), "{}", case.record);
-    assert_eq!((case.verdict.exit(), case.verdict.served), (0, false));
+    assert_eq!((case.verdict.exit(), case.verdict.served), (0, Served::No));
+    assert_eq!(
+        case.exit, 0,
+        "the owner's own publication exits by the verdict"
+    );
+    let sent = "kestrike returned write: run simulated cycle 1 ordinal 3 boot_us 2000 \
+                wall_us 1700000000002000\n";
+    let block: Vec<u8> = sent.bytes().cycle().take(4096).collect();
+    assert_eq!(
+        case.traced.admitted,
+        [own()],
+        "one admission, of this host's own pair"
+    );
+    assert_eq!(
+        case.traced.writes,
+        [(shape().bytes, block.clone())],
+        "one write, of the line"
+    );
+    assert_eq!(case.record["write"]["line"], sent);
+    let digest = super::super::cell::tools::sha256_of(&block);
+    assert_eq!(case.record["write"]["sha256"], digest.as_str());
+    assert_eq!(case.record["capacity"], shape().bytes + 4096);
+    assert_eq!(
+        (
+            line_of(
+                (RUN, CYCLE, 3),
+                At {
+                    boot_us: Some(2000),
+                    wall_us: Some(1_700_000_000_002_000)
+                }
+            )
+            .as_str(),
+            block_of(sent)
+        ),
+        (sent, block)
+    );
     let record = &case.record;
     assert_eq!(
         record["open"]["reason_code"],
@@ -440,7 +589,7 @@ fn a_write_the_device_serves_behind_the_successor_s_report_fails_the_case_with_e
     });
     assert_eq!(
         (case.verdict.exit(), case.verdict.served),
-        (3, true),
+        (3, Served::Yes),
         "{}",
         case.record
     );
@@ -470,7 +619,7 @@ fn a_write_that_ends_with_another_status_than_generic_0x83_fails_the_case_and_ke
         });
         assert_eq!(
             (case.verdict.exit(), case.verdict.served),
-            (1, false),
+            (1, Served::No),
             "{raw:#x}"
         );
         let kept = json!({"nvme": raw, "type": kind, "code": code});
@@ -592,7 +741,7 @@ fn the_gate_opens_behind_the_successor_s_report_alone_and_names_each_condition_i
     let alone_held = || seen_with(report_of(2, &[row(peer(), true)]));
     let cause = not_holding();
     assert_eq!(
-        alone_held().gate(Some(own()), Some(&cause), false, limits),
+        alone_held().gate((Some(own()), Some(peers())), Some(&cause), false, limits),
         Ok(own())
     );
     let mut zeroed = report_of(2, &[row(peer(), true)]);
@@ -630,7 +779,7 @@ fn the_gate_opens_behind_the_successor_s_report_alone_and_names_each_condition_i
         let mut seen = alone_held();
         plant(&mut seen);
         let refused = seen
-            .gate(Some(own()), Some(&cause), false, limits)
+            .gate((Some(own()), Some(peers())), Some(&cause), false, limits)
             .unwrap_err();
         assert!(refused.contains(fault), "{fault}: {refused}");
     }
@@ -638,25 +787,28 @@ fn the_gate_opens_behind_the_successor_s_report_alone_and_names_each_condition_i
     let other = Cause::Restart(Check::Unheld);
     let closed = [
         (
-            held.gate(Some(own()), Some(&other), false, limits),
+            held.gate((Some(own()), Some(peers())), Some(&other), false, limits),
             "the open ended",
         ),
         (
-            held.gate(Some(own()), None, false, limits),
+            held.gate((Some(own()), Some(peers())), None, false, limits),
             "the open ended",
         ),
         (
-            held.gate(Some(own()), Some(&cause), true, limits),
+            held.gate((Some(own()), Some(peers())), Some(&cause), true, limits),
             "reports a loss",
         ),
-        (held.gate(None, Some(&cause), false, limits), "gave no pair"),
         (
-            seen_with(zeroed).gate(Some(own()), Some(&cause), false, limits),
+            held.gate((None, Some(peers())), Some(&cause), false, limits),
+            "gave no pair",
+        ),
+        (
+            seen_with(zeroed).gate((Some(own()), Some(peers())), Some(&cause), false, limits),
             "ExhidZero",
         ),
         (
             seen_with(report_of(0, &[row(peer(), false)])).gate(
-                Some(own()),
+                (Some(own()), Some(peers())),
                 Some(&cause),
                 false,
                 limits,
@@ -793,7 +945,7 @@ fn a_byte_behind_the_device_s_end_sends_no_write() {
     });
     assert_eq!(
         case.record["gate"]["why"],
-        "the block ends behind the device"
+        "the block is not the device's last"
     );
     assert_eq!((&case.record["write"], case.medium), (&Value::Null, 0));
     assert_eq!(case.verdict.exit(), 1, "{:?}", case.verdict.faults);
@@ -818,7 +970,14 @@ fn a_write_that_never_ends_leaves_its_table_contained_the_stop_unproven_and_no_p
     );
     assert_eq!(case.record["write"]["outcome"], "outstanding");
     assert_eq!(case.record["driver_stopped"], false);
-    assert_eq!(case.verdict.exit(), 1);
+    assert_eq!(
+        (case.verdict.exit(), case.verdict.served),
+        (3, Served::Unknown)
+    );
+    assert_eq!(
+        case.exit, 3,
+        "an unsettled write is for the caller what a served one is"
+    );
     assert!(
         faults(&case, "the driver's stop is unproven"),
         "{:?}",
@@ -848,6 +1007,10 @@ fn conflicting(disk: SimDisk, registry: &Control) -> Conflicting {
         control: None,
         ended: VecDeque::new(),
         asked: Rc::default(),
+        open: true,
+        traced: Rc::default(),
+        now: Rc::default(),
+        late: None,
     }
 }
 
@@ -920,27 +1083,37 @@ fn words<'w>(set: &'w [(&'w str, String)]) -> impl Fn(&str) -> Option<std::ffi::
 }
 
 #[test]
-fn a_byte_inside_the_cell_s_bytes_or_off_a_block_and_an_instant_are_refused_with_exit_2() {
+fn a_byte_inside_the_cell_s_bytes_or_off_a_block_an_instant_and_no_successor_s_record_exit_2() {
     use super::returned::{owner_under, placed, start_under};
     use crate::bind::authority_tests::Placement;
+    let setup = owner_setup();
     let bytes = shape().bytes;
-    let rows: [(u64, Option<&str>, bool); 5] = [
-        (bytes, None, true),
-        (bytes + 8192, None, true),
-        (bytes - 4096, None, false),
-        (bytes + 512, None, false),
-        (bytes, Some("segment-write"), false),
+    let path = setup.state.join("given-successor");
+    let path = path.into_os_string().into_string().unwrap();
+    std::fs::write(&path, successor_record(peer(), own(), CYCLE)).unwrap();
+    let absent = format!("{path}-absent");
+    let rows: [(u64, Option<&str>, &str, bool); 6] = [
+        (bytes, None, &path, true),
+        (bytes + 8192, None, &path, true),
+        (bytes - 4096, None, &path, false),
+        (bytes + 512, None, &path, false),
+        (bytes, Some("segment-write"), &path, false),
+        (bytes, None, &absent, false),
     ];
-    for (byte, instant, admitted) in rows {
+    for (byte, instant, successor, admitted) in rows {
         let mut set = vec![
+            ("RUN", RUN.to_owned()),
+            ("CYCLE", CYCLE.to_string()),
             ("BYTES", bytes.to_string()),
             ("RETURNED_AT", byte.to_string()),
+            ("PEER_SUCCESSOR", successor.to_owned()),
         ];
         set.extend(instant.map(|word| ("INSTANT", word.to_owned())));
         let var = words(&set);
+        let read = placed(&var).ok().map(|placed| (placed.byte, placed.peer));
         assert_eq!(
-            placed(&var).ok(),
-            admitted.then_some(byte),
+            read,
+            admitted.then_some((byte, peers())),
             "{byte} {instant:?}"
         );
         if admitted {
@@ -966,12 +1139,23 @@ fn a_byte_inside_the_cell_s_bytes_or_off_a_block_and_an_instant_are_refused_with
             metadata: &Placement,
             successor: None,
         };
-        let exit = owner_under(&var, caller, &records, clock());
+        let exit = owner_under(&var, caller, &records, (clock(), PATIENCE_US));
         assert_eq!(exit, 2, "{byte} {instant:?}: the owner");
     }
     let set = [("BYTES", bytes.to_string())];
     let unset = words(&set);
     assert_eq!(placed(&unset).unwrap_err(), "KESTRIKE_CELL_RETURNED_AT");
+    let unnamed = [
+        ("RUN", RUN.to_owned()),
+        ("CYCLE", CYCLE.to_string()),
+        ("BYTES", bytes.to_string()),
+        ("RETURNED_AT", bytes.to_string()),
+    ];
+    let unnamed = words(&unnamed);
+    assert_eq!(
+        placed(&unnamed).unwrap_err(),
+        "KESTRIKE_CELL_PEER_SUCCESSOR"
+    );
 }
 
 fn line(record: &Value) -> String {
@@ -979,6 +1163,17 @@ fn line(record: &Value) -> String {
 }
 
 fn successor_record(successor: Pair, former: Pair, cycle: u64) -> String {
+    successor_of(successor, former, (cycle, 1, FIRST_SESSION), INSTANCE)
+}
+
+const FIRST_SESSION: u64 = (1 << 32) | 2;
+
+fn successor_of(
+    successor: Pair,
+    former: Pair,
+    (cycle, ordinal, session): (u64, u64, u64),
+    instance: &str,
+) -> String {
     let pair = |pair: Pair| {
         let host = super::super::fence_premise::reserve::named(pair).1;
         json!({"host_id": host, "key": pair.key.encode()})
@@ -986,8 +1181,10 @@ fn successor_record(successor: Pair, former: Pair, cycle: u64) -> String {
     line(&json!({
         "run": RUN,
         "cycle": cycle,
-        "successor": {"pair": pair(successor)},
-        "former": {"pair": pair(former)},
+        "ordinal": ordinal,
+        "start": "takeover",
+        "successor": {"pair": pair(successor), "session": session},
+        "former": {"pair": pair(former), "instance": instance},
     }))
 }
 
@@ -1033,7 +1230,7 @@ fn the_reader_passes_a_whole_record_beside_the_peer_s_two_records_and_refuses_ea
     let (exit, out) = read_exit(&whole, &case.setup.state);
     let printed = format!(
         "\nRETURNED {}\n",
-        json!({"run": RUN, "cycle": CYCLE, "ok": true, "served": false, "faults": []})
+        json!({"run": RUN, "cycle": CYCLE, "ordinal": 3, "ok": true, "served": false, "faults": []})
     );
     assert_eq!((exit, out.as_str()), (0, printed.as_str()));
     let mut lacking = case.record.clone();
@@ -1072,7 +1269,12 @@ fn the_reader_passes_a_whole_record_beside_the_peer_s_two_records_and_refuses_ea
         super::super::cell::rules::Opening::parse(&elsewhere_open).is_some(),
         "premise"
     );
-    let unstated = line(&json!({"run": RUN, "cycle": CYCLE, "successor": {}, "former": {}}));
+    let unstated = line(&json!({
+        "run": RUN, "cycle": CYCLE, "ordinal": 1, "start": "takeover", "successor": {}, "former": {},
+    }));
+    let restart = successor.replace("\"takeover\"", "\"restart\"");
+    let other_start = successor_of(peer(), own(), (CYCLE, 2, FIRST_SESSION), INSTANCE);
+    let other_session = successor_of(peer(), own(), (CYCLE, 1, FIRST_SESSION + 1), INSTANCE);
     let refusals = [
         Given {
             record: None,
@@ -1106,6 +1308,18 @@ fn the_reader_passes_a_whole_record_beside_the_peer_s_two_records_and_refuses_ea
             successor: Some(&unstated),
             ..whole
         },
+        Given {
+            successor: Some(&restart),
+            ..whole
+        },
+        Given {
+            successor: Some(&other_start),
+            ..whole
+        },
+        Given {
+            successor: Some(&other_session),
+            ..whole
+        },
     ];
     for (at, given) in refusals.iter().enumerate() {
         assert_eq!(
@@ -1133,6 +1347,15 @@ fn the_reader_holds_the_report_s_holder_and_the_former_pair_to_the_successor_s_r
         (
             successor_record(peer(), third, CYCLE),
             "this host's pair is another",
+        ),
+        (
+            successor_of(
+                peer(),
+                own(),
+                (CYCLE, 1, FIRST_SESSION),
+                "i-0fedcba9876543210",
+            ),
+            "this host's instance is another",
         ),
     ];
     for (successor, fault) in rows {
@@ -1221,7 +1444,12 @@ fn a_second_hand_back_of_the_driver_sends_no_second_write() {
     let asked = Rc::clone(&adapter.asked);
     let depth = rig.planner().table_depth;
     let named = (RUN.to_owned(), CYCLE, 3);
-    let write = (shape().bytes, clock());
+    let write = Probe {
+        byte: shape().bytes,
+        peer: Some(peers()),
+        patience_us: PATIENCE_US,
+        clock: clock(),
+    };
     let mut deposed = Deposed::new(adapter, (&arena, depth), Some(own()), named, write);
     let issued = Inside::issued(&deposed, &rig, own());
     assert_eq!(
@@ -1401,4 +1629,429 @@ fn a_cycle_with_no_accepted_open_of_an_earlier_start_is_refused() {
     let tenured = tenured_by(&mut rig, &mut adapter, &setup, Run::of(1));
     assert_eq!(tenured.open, Opened::Refused, "premise: {tenured:?}");
     assert_eq!(opened_earlier(&based(&setup), 2).unwrap_err(), none);
+}
+
+#[test]
+fn the_gate_asks_for_the_successor_s_pair_and_the_device_s_last_block() {
+    let third = Pair {
+        exhid: crate::failover::identity::Exhid::new([7; 16]).unwrap(),
+        key: peer().key,
+    };
+    type Plant = fn(Pair) -> Planted;
+    let rows: [(Plant, &str); 5] = [
+        (
+            |_| Planted {
+                table: |registry| {
+                    let third = crate::failover::identity::Exhid::new([7; 16]).unwrap();
+                    let pair = Pair {
+                        exhid: third,
+                        key: peer().key,
+                    };
+                    shown(registry, 2, &[row(pair, true)]);
+                },
+                ..Planted::default()
+            },
+            HOLDER,
+        ),
+        (
+            |third| Planted {
+                peer: Some(Peer {
+                    successor: peer(),
+                    former: third,
+                }),
+                ..Planted::default()
+            },
+            FORMER,
+        ),
+        (
+            |_| Planted {
+                peer: None,
+                ..Planted::default()
+            },
+            "the successor's record gave no pairs",
+        ),
+        (
+            |_| Planted {
+                spare: 8192,
+                ..Planted::default()
+            },
+            "the block is not the device's last",
+        ),
+        (
+            |_| Planted {
+                byte: 0,
+                ..Planted::default()
+            },
+            "the block is not the device's last",
+        ),
+    ];
+    for (plant, why) in rows {
+        let case = returned(plant(third));
+        assert_eq!(case.record["gate"]["opened"], false, "{why}");
+        assert_eq!(case.record["gate"]["why"], why);
+        assert_eq!(
+            (&case.record["write"], case.medium),
+            (&Value::Null, 0),
+            "{why}"
+        );
+        assert!(
+            case.traced.admitted.is_empty() && case.traced.writes.is_empty(),
+            "{why}"
+        );
+        assert_eq!((case.exit, case.verdict.exit()), (1, 1), "{why}");
+    }
+    let last = returned(Planted {
+        spare: 8192,
+        byte: shape().bytes + 8192,
+        ..Planted::default()
+    });
+    assert_eq!(last.exit, 0, "{}", last.record);
+    assert_eq!(last.traced.writes.len(), 1);
+    assert_eq!(last.traced.writes[0].0, shape().bytes + 8192);
+    assert_eq!(last.record["capacity"], shape().bytes + 12288);
+}
+
+#[test]
+fn a_served_or_unsettled_write_exits_3_whatever_the_publication_answers() {
+    let rows: [(Medium, i32); 4] = [
+        (Medium::Serves, 3),
+        (Medium::Silent, 3),
+        (Medium::Table, 1),
+        (Medium::Ends(DeviceStatus::Nvme(0x1b << 1)), 1),
+    ];
+    for (medium, exit) in rows {
+        let case = returned(Planted {
+            medium,
+            put_fails: true,
+            ..Planted::default()
+        });
+        assert_eq!(case.exit, exit, "{medium:?}: a publication that failed");
+        assert!(
+            !case.setup.state.join("cell-returned.3").exists(),
+            "{medium:?}"
+        );
+    }
+    let served = returned(Planted {
+        medium: Medium::Serves,
+        ..Planted::default()
+    });
+    assert_eq!(served.exit, 3);
+    let limits = super::owner::limits().unwrap();
+    let mut unnamed = served.record.clone();
+    unnamed["instance"] = Value::Null;
+    let verdict = judged(&unnamed, limits).unwrap();
+    assert_eq!(
+        verdict.exit(),
+        3,
+        "a null instance is a fault and keeps exit 3"
+    );
+    assert!(
+        verdict
+            .faults
+            .iter()
+            .any(|fault| fault == "the host showed no instance")
+    );
+    let mut unended = served.record.clone();
+    unended["write"]["status"] = Value::Null;
+    let verdict = judged(&unended, limits).unwrap();
+    assert_eq!((verdict.exit(), verdict.served), (3, Served::Unknown));
+}
+
+#[test]
+fn the_judge_holds_the_write_to_its_line_its_block_and_the_report_s_instant() {
+    let case = returned(Planted::default());
+    let limits = super::owner::limits().unwrap();
+    type Plant = fn(&mut Value);
+    let rows: [(Plant, &str); 9] = [
+        (
+            |record| record["capacity"] = json!(1_u64 << 40),
+            "is not the last block",
+        ),
+        (
+            |record| record["capacity"] = Value::Null,
+            "is not the last block",
+        ),
+        (
+            |record| record["write"]["byte"] = json!(0),
+            "is not the last block",
+        ),
+        (
+            |record| record["write"]["line"] = json!("another line\n"),
+            "line or digest",
+        ),
+        (
+            |record| record["write"]["sha256"] = json!("00"),
+            "line or digest",
+        ),
+        (
+            |record| record["write"]["at"]["boot_us"] = json!(500),
+            "line or digest",
+        ),
+        (
+            |record| record["gate"]["by"] = json!("another gate"),
+            "the gate is named otherwise",
+        ),
+        (
+            |record| record["peer"] = Value::Null,
+            "no pairs of the successor's record",
+        ),
+        (
+            |record| record["instance"] = Value::Null,
+            "the host showed no instance",
+        ),
+    ];
+    for (plant, fault) in rows {
+        let mut record = case.record.clone();
+        plant(&mut record);
+        let verdict = judged(&record, limits).unwrap();
+        assert_eq!(verdict.exit(), 1, "{fault}");
+        assert!(
+            verdict.faults.iter().any(|stands| stands.contains(fault)),
+            "{fault}: {:?}",
+            verdict.faults
+        );
+    }
+    let mut late = case.record.clone();
+    late["report"]["at"]["boot_us"] = json!(5000);
+    late["commands"][0]["at"]["boot_us"] = json!(5000);
+    let verdict = judged(&late, limits).unwrap();
+    assert_eq!(
+        verdict.faults,
+        ["the Report's instant does not read ahead of the write's"]
+    );
+}
+
+#[test]
+fn a_start_whose_tenure_entered_and_left_no_record_exits_3() {
+    use super::returned::{behind, last_block};
+    let setup = owner_setup();
+    let base = super::super::cell::inputs::Base {
+        run: RUN.to_owned(),
+        cycle: CYCLE,
+        ..super::authority::based(setup.state.clone())
+    };
+    let exits = |before: u64| behind(1, &base, before, &mut Vec::new());
+    std::fs::write(setup.state.join("cell-start.3"), "").unwrap();
+    assert_eq!(exits(2), 1, "a start whose unit entered no tenure");
+    std::fs::write(setup.state.join("cell-tenure.3"), "").unwrap();
+    assert_eq!(exits(2), 3, "a tenure that entered and left no record");
+    assert_eq!(behind(2, &base, 2, &mut Vec::new()), 2);
+    let size = 1 << 30;
+    assert_eq!(last_block(size - 4096, size), Ok(()));
+    for byte in [size - 8192, size, 0, u64::MAX - 4095] {
+        assert!(last_block(byte, size).is_err(), "{byte}");
+    }
+}
+
+#[test]
+fn the_launch_s_owner_names_the_returned_case_and_hands_its_unit_both_words() {
+    use super::super::cell::binding::{Binder, Host as DeviceHost};
+    use super::super::cell::commands::Owner;
+    use super::returned::Launched;
+    let setup = owner_setup();
+    let binder = Binder::new(DeviceHost::system(), setup.state.clone());
+    let cased = super::commands::Cased(binder, super::instants::Given::default());
+    let launched = Launched(cased, 4096, "/a/record".to_owned());
+    let case = "storage::device::spdk::hardware_tests::gated::commands::returned_owner";
+    assert_eq!(Owner::case(&launched), case);
+    let passed = Owner::passed(&launched);
+    let word = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+    assert!(
+        passed.contains(&word("KESTRIKE_CELL_RETURNED_AT", "4096")),
+        "{passed:?}"
+    );
+    assert!(
+        passed.contains(&word("KESTRIKE_CELL_PEER_SUCCESSOR", "/a/record")),
+        "{passed:?}"
+    );
+    let names = Owner::read_names(&launched);
+    for name in ["KESTRIKE_CELL_RETURNED_AT", "KESTRIKE_CELL_PEER_SUCCESSOR"] {
+        assert!(names.iter().any(|read| read == name), "{names:?}");
+    }
+}
+
+#[test]
+fn a_success_that_the_last_poll_behind_the_wait_delivers_counts_as_served() {
+    let case = returned(Planted {
+        medium: Medium::Late,
+        ..Planted::default()
+    });
+    assert_eq!(case.record["write"]["outcome"], "ended", "{}", case.record);
+    assert_eq!(
+        case.record["write"]["status"],
+        json!({"nvme": 0, "type": 0, "code": 0})
+    );
+    assert_eq!((case.exit, case.verdict.served), (3, Served::Yes));
+    assert_eq!((case.stops, case.contained, case.medium), (1, 0, 1));
+    let waited = case.record["write"]["ended"]["boot_us"].as_u64().unwrap()
+        - case.record["write"]["at"]["boot_us"].as_u64().unwrap();
+    assert!(
+        waited > PATIENCE_US,
+        "the terminal came behind the wait: {waited}"
+    );
+}
+
+#[test]
+fn a_served_write_of_a_host_that_shows_no_instance_exits_3_and_states_the_fault() {
+    let case = returned(Planted {
+        medium: Medium::Serves,
+        instance: None,
+        ..Planted::default()
+    });
+    assert_eq!(case.exit, 3);
+    assert_eq!(case.record["instance"], Value::Null);
+    assert!(
+        faults(&case, "the host showed no instance"),
+        "{:?}",
+        case.verdict.faults
+    );
+    let sound = returned(Planted {
+        instance: None,
+        ..Planted::default()
+    });
+    assert_eq!(
+        (sound.exit, sound.verdict.faults.len()),
+        (1, 1),
+        "{:?}",
+        sound.verdict.faults
+    );
+}
+
+const OWNER_EXIT: &str = "storage::device::spdk::hardware_tests::gated::returned_tests::\
+                          the_owner_s_own_exit_is_3_for_a_served_or_unsettled_write_whatever_its_parting_answers";
+
+#[test]
+fn the_owner_s_own_exit_is_3_for_a_served_or_unsettled_write_whatever_its_parting_answers() {
+    crate::exact_child::run(OWNER_EXIT, std::time::Duration::from_secs(120), || {
+        let rows: [(Medium, bool, bool, i32); 7] = [
+            (Medium::Serves, false, false, 3),
+            (Medium::Serves, true, false, 3),
+            (Medium::Serves, true, true, 3),
+            (Medium::Silent, true, false, 3),
+            (Medium::Late, true, false, 3),
+            (Medium::Table, true, false, 1),
+            (Medium::Table, false, false, 1),
+        ];
+        for (medium, handed, put_fails, exit) in rows {
+            let case = returned(Planted {
+                medium,
+                put_fails,
+                parting: Some(handed),
+                ..Planted::default()
+            });
+            assert_eq!(
+                case.exit, exit,
+                "{medium:?}, handed {handed}, a failed put {put_fails}"
+            );
+            assert_eq!(
+                case.record["ordinal"], 1,
+                "the record of the start the owner serves"
+            );
+        }
+    });
+}
+
+fn opened_cold(cycle: &super::commands_tests::custody::Cycle, ordinal: u64) {
+    use super::super::cell::exercise::{composing, open_record, record_name};
+    let _words = composing(super::super::cell::rules::Composition::Cache { named: None });
+    let record = super::super::cell::owner::OpenRecord {
+        open: Opened::Cold,
+        reason_code: super::super::cell::rules::OPENED_COLD.to_owned(),
+        reason: None,
+        generation: Some(3),
+        session: Some((3 << 32) + 2),
+        owner_file: false,
+        fallback: false,
+        unproven: false,
+        stop: None,
+        cut: None,
+    };
+    let text = open_record(&cycle.base(), ordinal, &record);
+    let name = record_name("open", ordinal);
+    super::super::cell::state::publish(&cycle.state, &name, text.as_bytes()).unwrap();
+}
+
+const OWNER_AHEAD: &str = "storage::device::spdk::hardware_tests::gated::returned_tests::\
+                           an_owner_with_no_earlier_open_exits_2_and_one_that_ends_ahead_of_its_driver_sends_no_write";
+
+#[test]
+fn an_owner_with_no_earlier_open_exits_2_and_one_that_ends_ahead_of_its_driver_sends_no_write() {
+    use super::commands_tests::custody;
+    use super::returned::{behind, owner_with};
+    let host = super::super::cell::binding::Host::system();
+    if host.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("skipped: the owner's rows need the host's PID namespace");
+        return;
+    }
+    crate::exact_child::run(OWNER_AHEAD, std::time::Duration::from_secs(120), || {
+        let mut cycle = custody::Cycle::new();
+        let caller = (super::super::cell::commands::own_euid(), (0, &host));
+        let log = custody::Log::default();
+        let probe = || Probe {
+            byte: 1 << 30,
+            peer: Some(peers()),
+            patience_us: PATIENCE_US,
+            clock: clock(),
+        };
+        cycle.started(1);
+        let owner = |cycle: &custody::Cycle| {
+            let records = cycle.records(&cycle.host.0);
+            owner_with(&cycle.var(), caller, &cycle.kind(&log), &records, probe())
+        };
+        assert_eq!(
+            (owner(&cycle), log.borrow().len()),
+            (2, 0),
+            "no earlier open"
+        );
+        opened_cold(&cycle, 1);
+        cycle.started(2);
+        assert_eq!(owner(&cycle), 1, "a tenure that reaches no Report");
+        let steps: Vec<String> = log.borrow().iter().map(|step| step.0.clone()).collect();
+        assert_eq!(steps, ["admitted", "bound", "release"]);
+        let mut out = Vec::new();
+        let read = behind(1, &cycle.base(), 1, &mut out);
+        match std::fs::read_to_string(cycle.state.join("cell-returned.2")) {
+            Ok(text) => {
+                let record = stated(&text).unwrap();
+                assert_eq!((&record["write"], read), (&Value::Null, 1), "{record}");
+            }
+            Err(_) => assert_eq!(read, 3, "an entered tenure that left no record"),
+        }
+    });
+}
+
+#[test]
+fn the_start_refuses_ahead_of_its_launch_where_no_earlier_open_stands_or_its_probe_fails() {
+    use super::super::cell::exercise::{Exercise, composing};
+    use super::super::cell::rules::Composition;
+    use super::commands_tests::custody;
+    use super::returned::ahead;
+    let _words = composing(Composition::Cache { named: None });
+    let mut cycle = custody::Cycle::new();
+    let log = custody::Log::default();
+    let binder = super::super::cell::binding::Binder::new(cycle.host.clone(), cycle.state.clone());
+    let binder = (cycle.kind(&log))(binder, None).unwrap();
+    let digest = super::super::cell::tools::sha256_of(custody::WORKLOAD);
+    let read = |cycle: &custody::Cycle, digest: &str| {
+        let exercise = Exercise::read(&cycle.var()).unwrap();
+        ahead(&exercise, &*binder, digest, 1 << 30)
+    };
+    cycle.started(1);
+    let none = "the cycle holds no accepted open of an earlier start of this host";
+    assert_eq!(read(&cycle, &digest).unwrap_err(), none);
+    opened_cold(&cycle, 1);
+    let probed = read(&cycle, &digest).unwrap_err();
+    assert_eq!(
+        probed, "the block listing: NotFound",
+        "the start's own probe"
+    );
+    assert!(
+        read(&cycle, "00").is_err(),
+        "another workload than the cycle's"
+    );
+    assert!(
+        log.borrow().is_empty(),
+        "no custody step ahead of the launch"
+    );
+    assert!(!cycle.state.join("cell-start.2").exists());
 }

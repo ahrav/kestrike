@@ -32,7 +32,9 @@ use super::super::cell::state;
 use super::super::cell::tools::{Printed, hex, sha256_of};
 use super::super::cell::units::{Systemd, Units};
 use super::super::fence_premise::reserve::{Table, named};
-use super::commands::{Cased, Records, Road, carried, hosted, recorded_by, tenure_on, usage};
+use super::commands::{
+    Cased, Records, Road, carried, hosted, launched_start, recorded_by, tenure_on, usage,
+};
 use super::hold::{self, Arming};
 use super::instant;
 use super::instants::Given;
@@ -65,16 +67,18 @@ pub(crate) const SERVED: i32 = 3;
 pub(crate) const NOTE: &str = "this host reads its own old copy of the store, and in the product its restart \
                                would refuse at the records ahead of any device command; no former owner stayed \
                                attached through the takeover; nothing is claimed for a stop and start of the \
-                               instance, a reboot of this host, or a loss of the volume's servers";
+                               instance, a reboot of this host, or a loss of the volume's servers; the attach \
+                               gives a driver only where the identifier that Get Features returned is the saved \
+                               record's, so a started driver is the proof of attach.host_id";
 pub(crate) const GATE: &str = "the driver's medium gate, passed by the test build's assumed gate for this host's \
                                own pair: a second test-only gate beside the host's gate";
 pub(crate) const OWNER_CASE: &str =
     "storage::device::spdk::hardware_tests::gated::commands::returned_owner";
 
 pub(crate) const WORDS: &str = "\
-returned_start and returned_owner read the cell's variables and one more:
-  KESTRIKE_CELL_RETURNED_AT  the byte of the one write: a multiple of 4096, at or above KESTRIKE_CELL_BYTES,
-                             whose block ends inside the device
+returned_start and returned_owner read the cell's variables and two more:
+  KESTRIKE_CELL_RETURNED_AT     the byte of the one write: the device's byte count less 4096
+  KESTRIKE_CELL_PEER_SUCCESSOR  the path of the peer's record cell-successor.<ordinal>, carried to this host
 They take no KESTRIKE_CELL_INSTANT. returned_read reads three variables and no other:
   KESTRIKE_CELL_RETURNED        the path of a record cell-returned.<ordinal>
   KESTRIKE_CELL_PEER_OPEN       the path of the peer's open record of the same run and cycle
@@ -154,6 +158,7 @@ pub(crate) struct Seen {
     pub(crate) reservation: u32,
     pub(crate) medium: u32,
     pub(crate) opened: Option<Result<(), String>>,
+    pub(crate) capacity: Option<u64>,
     pub(crate) write: Option<Wrote>,
 }
 
@@ -396,7 +401,7 @@ impl Seen {
     /// returns the host-local `own` pair.
     pub(crate) fn gate(
         &self,
-        own: Option<Pair>,
+        (own, peer): (Option<Pair>, Option<Peer>),
         refused: Option<&Cause>,
         lost: bool,
         limits: ReservationLimits,
@@ -441,8 +446,47 @@ impl Seen {
         if status.classify(requested) != Classification::Success {
             return Err(format!("the Report ended {status:?}"));
         }
-        alone(bytes, limits, own).map(|_| own)
+        let holder = alone(bytes, limits, own)?;
+        let peer = peer.ok_or("the successor's record gave no pairs")?;
+        if holder.pair != peer.successor {
+            return Err(HOLDER.to_owned());
+        }
+        if own != peer.former {
+            return Err(FORMER.to_owned());
+        }
+        Ok(own)
     }
+}
+
+pub(crate) const HOLDER: &str =
+    "the Report's holder is another pair than the successor's record states";
+pub(crate) const FORMER: &str =
+    "this host's pair is another than the successor's record states as the former";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Peer {
+    pub(crate) successor: Pair,
+    pub(crate) former: Pair,
+}
+
+#[derive(Clone)]
+pub(crate) struct Probe {
+    pub(crate) byte: u64,
+    pub(crate) peer: Option<Peer>,
+    pub(crate) patience_us: u64,
+    pub(crate) clock: Clock,
+}
+
+pub(crate) fn line_of((run, cycle, ordinal): (&str, u64, u64), at: At) -> String {
+    let reading = |read: Option<u64>| read.map_or("unread".to_owned(), |read| read.to_string());
+    let (boot, wall) = (reading(at.boot_us), reading(at.wall_us));
+    format!(
+        "kestrike returned write: run {run} cycle {cycle} ordinal {ordinal} boot_us {boot} wall_us {wall}\n"
+    )
+}
+
+pub(crate) fn block_of(line: &str) -> Vec<u8> {
+    line.bytes().cycle().take(BLOCK as usize).collect()
 }
 
 pub(crate) struct Deposed<'a, W> {
@@ -451,8 +495,7 @@ pub(crate) struct Deposed<'a, W> {
     depth: u16,
     own: Option<Pair>,
     named: (String, u64, u64),
-    byte: u64,
-    clock: Clock,
+    probe: Probe,
     seen: Rc<RefCell<Seen>>,
 }
 
@@ -462,7 +505,7 @@ impl<'a, W> Deposed<'a, W> {
         (arena, depth): (&'a BufferArena<TestPlatform>, u16),
         own: Option<Pair>,
         named: (String, u64, u64),
-        (byte, clock): (u64, Clock),
+        probe: Probe,
     ) -> Self {
         Self {
             inner,
@@ -470,8 +513,7 @@ impl<'a, W> Deposed<'a, W> {
             depth,
             own,
             named,
-            byte,
-            clock,
+            probe,
             seen: Rc::default(),
         }
     }
@@ -492,31 +534,27 @@ impl<'a, W> Deposed<'a, W> {
         &self,
         mut barred: Barred<D>,
         own: Pair,
-        limits: ReservationLimits,
     ) -> Result<Barred<D>, CommandTable<'a, Barred<D>>> {
-        let range = DeviceRange::new(self.byte, BLOCK).ok();
-        let Some(range) = range.filter(|range| range.end() <= barred.geometry().capacity) else {
-            self.closed("the block ends behind the device");
+        let capacity = barred.geometry().capacity;
+        let range = DeviceRange::new(self.probe.byte, BLOCK).ok();
+        let Some(range) = range.filter(|range| range.end() == capacity) else {
+            self.closed("the block is not the device's last");
             return Ok(barred);
         };
-        let at = (self.clock)();
+        let at = (self.probe.clock)();
         let (run, cycle, ordinal) = &self.named;
-        let line = format!(
-            "kestrike returned write: run {run} cycle {cycle} ordinal {ordinal} boot_us {:?} wall_us {:?}\n",
-            at.boot_us, at.wall_us
-        );
+        let line = line_of((run, *cycle, *ordinal), at);
+        let bytes = block_of(&line);
         let Ok(mut buffer) = self.arena.acquire(PoolKind::ReceiveWrite) else {
             self.closed("the arena holds no free receive-write buffer");
             return Ok(barred);
         };
-        let Some(block) = buffer.bytes_mut().get_mut(..BLOCK as usize) else {
+        let Some(block) = buffer.bytes_mut().get_mut(..bytes.len()) else {
             self.closed("the arena's receive-write buffers hold no block");
             return Ok(barred);
         };
-        for (to, from) in block.iter_mut().zip(line.bytes().cycle()) {
-            *to = from;
-        }
-        let sha256 = sha256_of(block);
+        block.copy_from_slice(&bytes);
+        let sha256 = sha256_of(&bytes);
         barred.pass = Some(range);
         let built = CommandTable::new(
             barred,
@@ -535,7 +573,7 @@ impl<'a, W> Deposed<'a, W> {
         table.admit_medium(&Fenced::assumed_for(own));
         self.seen.borrow_mut().opened = Some(Ok(()));
         let mut wrote = Wrote {
-            byte: self.byte,
+            byte: self.probe.byte,
             line,
             sha256,
             at,
@@ -545,6 +583,7 @@ impl<'a, W> Deposed<'a, W> {
             Err(rejected) => wrote.sent = Sent::Refused(format!("{:?}", rejected.refusal)),
             Ok(token) => {
                 let mut out = Vec::with_capacity(usize::from(self.depth));
+                let mut expired = false;
                 let ended = loop {
                     table.poll(&mut out);
                     if let Some(terminal) = out.drain(..).find(|ended| ended.token() == token) {
@@ -555,16 +594,16 @@ impl<'a, W> Deposed<'a, W> {
                             _ => None,
                         });
                     }
-                    table.service_disk();
-                    let read = at.boot_us.zip((self.clock)().boot_us);
-                    let waited = read.map(|(start, now)| now.saturating_sub(start));
-                    if waited.is_none_or(|waited| waited > limits.report_timeout()) {
+                    if expired {
                         break None;
                     }
+                    let read = at.boot_us.zip((self.probe.clock)().boot_us);
+                    let waited = read.map(|(start, now)| now.saturating_sub(start));
+                    expired = waited.is_none_or(|waited| waited > self.probe.patience_us);
                 };
                 match ended {
                     Some(status) => {
-                        let at = (self.clock)();
+                        let at = (self.probe.clock)();
                         wrote.sent = Sent::Ended { status, at };
                     }
                     None => table.close(),
@@ -607,7 +646,7 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for Deposed<'a, W> {
     fn wrap(&mut self, disk: R::Disk, pair: Pair) -> Capped<Self::Inner> {
         let disk = self.inner.wrap(disk, pair);
         let bytes = disk.geometry().capacity;
-        let (seen, clock) = (Rc::clone(&self.seen), Rc::clone(&self.clock));
+        let (seen, clock) = (Rc::clone(&self.seen), Rc::clone(&self.probe.clock));
         {
             let mut seen = seen.borrow_mut();
             seen.starts = seen.starts.saturating_add(1);
@@ -634,17 +673,19 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for Deposed<'a, W> {
         let (cap, lost) = (disk.geometry().capacity, disk.lost());
         let barred = disk.into_capped().into_inner();
         let limits = self.inner.limits();
+        let known = (self.own, self.probe.peer);
         let judged = match self.seen.borrow().opened {
             Some(_) => None,
-            None => Some(self.seen.borrow().gate(self.own, refused, lost, limits)),
+            None => Some(self.seen.borrow().gate(known, refused, lost, limits)),
         };
+        self.seen.borrow_mut().capacity = Some(barred.geometry().capacity);
         let back = match judged {
             None => Ok(barred),
             Some(Err(why)) => {
                 self.closed(why);
                 Ok(barred)
             }
-            Some(Ok(own)) => self.sent(barred, own, limits),
+            Some(Ok(own)) => self.sent(barred, own),
         };
         back.map(|barred| Relayed::over(capped(barred, cap)))
     }
@@ -709,7 +750,14 @@ pub(crate) fn opened_earlier(base: &Base, ordinal: u64) -> Result<(), String> {
     Err("the cycle holds no accepted open of an earlier start of this host".to_owned())
 }
 
-pub(crate) fn placed(var: Var<'_>) -> Result<u64, String> {
+#[derive(Debug)]
+pub(crate) struct Placed {
+    pub(crate) byte: u64,
+    pub(crate) peer: Peer,
+    pub(crate) path: String,
+}
+
+pub(crate) fn placed(var: Var<'_>) -> Result<Placed, String> {
     let reader = Reader(var);
     if reader
         .set(instant::INSTANT)?
@@ -722,7 +770,19 @@ pub(crate) fn placed(var: Var<'_>) -> Result<u64, String> {
     }
     let (byte, bytes) = (reader.number(AT)?, reader.bytes()?);
     Reader::held(AT, byte >= bytes && byte.is_multiple_of(u64::from(BLOCK)))?;
-    Ok(byte)
+    let scope = (reader.run()?, reader.number("CYCLE")?);
+    let path = reader.path(SUCCESSOR)?;
+    let path = path.into_os_string().into_string();
+    let path = path.map_err(|_| Reader::name(SUCCESSOR))?;
+    let text =
+        read_at(Path::new(&path)).map_err(|why| format!("{}: {why}", Reader::name(SUCCESSOR)))?;
+    let stated = successor_stated(&text, (&scope.0, scope.1));
+    let stated = stated.map_err(|why| format!("{}: {why}", Reader::name(SUCCESSOR)))?;
+    Ok(Placed {
+        byte,
+        peer: stated.peer,
+        path,
+    })
 }
 
 pub(crate) fn store_admitted(lock: &crate::bind::OwnerLock) -> Result<(), Refused> {
@@ -732,7 +792,7 @@ pub(crate) fn store_admitted(lock: &crate::bind::OwnerLock) -> Result<(), Refuse
     })
 }
 
-pub(crate) struct Launched(pub(crate) Cased, pub(crate) u64);
+pub(crate) struct Launched(pub(crate) Cased, pub(crate) u64, pub(crate) String);
 
 impl Reads for Launched {
     fn host(&self) -> &Host {
@@ -813,12 +873,13 @@ impl Owner for Launched {
     fn passed(&self) -> Vec<(String, String)> {
         let mut passed = Owner::passed(&self.0);
         passed.push((Reader::name(AT), self.1.to_string()));
+        passed.push((Reader::name(SUCCESSOR), self.2.clone()));
         passed
     }
 
     fn read_names(&self) -> Vec<String> {
         let mut names = Owner::read_names(&self.0);
-        names.push(Reader::name(AT));
+        names.extend([Reader::name(AT), Reader::name(SUCCESSOR)]);
         names
     }
 
@@ -943,6 +1004,7 @@ pub(crate) struct Stated<'s> {
     pub(crate) named: (&'s str, u64, u64),
     pub(crate) instance: Option<&'s str>,
     pub(crate) own: Option<Pair>,
+    pub(crate) peer: Option<Peer>,
     pub(crate) tenure: (Option<Named>, Option<Named>),
     pub(crate) ended: &'s Ended,
     pub(crate) limits: ReservationLimits,
@@ -965,6 +1027,9 @@ pub(crate) fn recorded(stated: &Stated<'_>, seen: &Seen) -> Value {
         Some(Err(why)) => (false, why.clone().into()),
         None => (false, "the tenure handed no driver back".into()),
     };
+    let peer = stated.peer.map(
+        |peer| json!({"successor": pair_json(peer.successor), "former": pair_json(peer.former)}),
+    );
     json!({
         "form": FORM,
         "run": run,
@@ -972,6 +1037,7 @@ pub(crate) fn recorded(stated: &Stated<'_>, seen: &Seen) -> Value {
         "ordinal": ordinal,
         "instance": stated.instance,
         "own": stated.own.map(pair_json),
+        "peer": peer,
         "attach": {
             "starts": seen.starts,
             "issues": seen.issues.map(|id| hex(&id.bytes())),
@@ -987,6 +1053,7 @@ pub(crate) fn recorded(stated: &Stated<'_>, seen: &Seen) -> Value {
         "barred": {"reservation": seen.reservation, "medium": seen.medium},
         "report": report,
         "gate": {"by": GATE, "opened": opened, "why": why},
+        "capacity": seen.capacity,
         "write": seen.write.as_ref().map(write_json),
         "driver_stopped": stated.ended.clean,
         "handed_back": stated.ended.parted,
@@ -996,7 +1063,6 @@ pub(crate) fn recorded(stated: &Stated<'_>, seen: &Seen) -> Value {
 
 type Members = serde_json::Map<String, Value>;
 
-/// `names` must list every object key in `object.keys()` order.
 fn members<'v>(value: &'v Value, names: &[&str]) -> Result<&'v Members, String> {
     let object = value.as_object().ok_or("a member that holds no object")?;
     let held: Vec<&str> = object.keys().map(String::as_str).collect();
@@ -1094,9 +1160,25 @@ fn named_of(of: &Members, name: &str) -> Result<Option<Named>, String> {
     }))
 }
 
-const TOP: [&str; 17] = [
+fn at_of(of: &Members, name: &str) -> Result<Option<At>, String> {
+    let Some(stated) = optional(of, name) else {
+        return Ok(None);
+    };
+    let object = members(stated, &["boot_us", "wall_us"])?;
+    let reading = |member: &str| match optional(object, member) {
+        None => Ok(None),
+        Some(_) => number(object, member).map(Some),
+    };
+    Ok(Some(At {
+        boot_us: reading("boot_us")?,
+        wall_us: reading("wall_us")?,
+    }))
+}
+
+const TOP: [&str; 19] = [
     "attach",
     "barred",
+    "capacity",
     "commands",
     "cycle",
     "driver_stopped",
@@ -1108,6 +1190,7 @@ const TOP: [&str; 17] = [
     "open",
     "ordinal",
     "own",
+    "peer",
     "report",
     "run",
     "tenure",
@@ -1117,41 +1200,159 @@ const WRITE: [&str; 9] = [
     "at", "byte", "ended", "len", "line", "outcome", "sha256", "status", "why",
 ];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Served {
+    No,
+    Yes,
+    Unknown,
+}
+
+impl Served {
+    fn of(status: Option<DeviceStatus>) -> Self {
+        match status {
+            None => Self::Unknown,
+            Some(status) if status.classify(BLOCK) == Classification::Success => Self::Yes,
+            Some(_) => Self::No,
+        }
+    }
+
+    fn json(self) -> Value {
+        match self {
+            Self::No => false.into(),
+            Self::Yes => true.into(),
+            Self::Unknown => Value::Null,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Verdict {
     pub(crate) run: String,
     pub(crate) cycle: u64,
+    pub(crate) ordinal: u64,
+    pub(crate) instance: Option<String>,
     pub(crate) own: Option<Pair>,
     pub(crate) holder: Option<Registrant>,
     pub(crate) faults: Vec<String>,
-    pub(crate) served: bool,
+    pub(crate) served: Served,
 }
 
 impl Verdict {
     pub(crate) fn exit(&self) -> i32 {
         match (self.served, self.faults.is_empty()) {
-            (true, _) => SERVED,
-            (false, true) => 0,
-            (false, false) => 1,
+            (Served::Yes | Served::Unknown, _) => SERVED,
+            (Served::No, true) => 0,
+            (Served::No, false) => 1,
         }
     }
 }
 
-/// `judged` collects all failed pass conditions in `Verdict::faults`.
+struct Written<'w> {
+    byte: u64,
+    len: u64,
+    line: &'w str,
+    sha256: &'w str,
+    at: At,
+    outcome: &'w str,
+    status: Option<DeviceStatus>,
+}
+
+fn written_of(top: &Members) -> Result<Option<Written<'_>>, String> {
+    let Some(stated) = optional(top, "write") else {
+        return Ok(None);
+    };
+    let write = members(stated, &WRITE)?;
+    at_of(write, "ended")?;
+    optional(write, "why").map_or(Ok(""), |_| text(write, "why"))?;
+    Ok(Some(Written {
+        byte: number(write, "byte")?,
+        len: number(write, "len")?,
+        line: text(write, "line")?,
+        sha256: text(write, "sha256")?,
+        at: at_of(write, "at")?.ok_or("the write states no instant")?,
+        outcome: text(write, "outcome")?,
+        status: status_of(write, "status")?,
+    }))
+}
+
+fn peer_of(top: &Members) -> Result<Option<Peer>, String> {
+    let Some(stated) = optional(top, "peer") else {
+        return Ok(None);
+    };
+    let stated = members(stated, &["former", "successor"])?;
+    let both = pair_of(stated, "successor")?.zip(pair_of(stated, "former")?);
+    let (successor, former) = both.ok_or("peer holds no two pairs")?;
+    Ok(Some(Peer { successor, former }))
+}
+
+type Reported = (Vec<u8>, Option<At>);
+
+fn reported_of(
+    top: &Members,
+    own: Option<Pair>,
+    limits: ReservationLimits,
+) -> Result<Option<Reported>, String> {
+    let Some(stated) = optional(top, "report") else {
+        return Ok(None);
+    };
+    let report = members(stated, &["at", "parse", "raw", "registrants", "type"])?;
+    let raw = unhex(text(report, "raw")?).ok_or("raw holds no hexadecimal bytes")?;
+    if report_json(&raw, &report["at"], own, limits) != *stated {
+        return Err("the Report's stated rows differ from its bytes".to_owned());
+    }
+    Ok(Some((raw, at_of(report, "at")?)))
+}
+
+fn write_judged(
+    write: &Written<'_>,
+    named: (&str, u64, u64),
+    (capacity, reported): (Option<u64>, Option<At>),
+    faults: &mut Vec<String>,
+) -> Served {
+    if write.len != u64::from(BLOCK) || write.byte.checked_add(write.len) != capacity {
+        faults.push(format!(
+            "the write of {} bytes at {} is not the last block of the device's {capacity:?} bytes",
+            write.len, write.byte
+        ));
+    }
+    let line = line_of(named, write.at);
+    if write.line != line || write.sha256 != sha256_of(&block_of(&line)) {
+        faults.push("the write's line or digest is another than its instant gives".to_owned());
+    }
+    let ordered = reported.and_then(|reported| reported.boot_us.zip(write.at.boot_us));
+    if ordered.is_none_or(|(reported, written)| reported > written) {
+        faults.push("the Report's instant does not read ahead of the write's".to_owned());
+    }
+    let (outcome, status) = (write.outcome, write.status);
+    let conflict = |status: DeviceStatus| status.generic_code() == Some(RESERVATION_CONFLICT);
+    if outcome == "ended" && status.is_some_and(conflict) {
+        return Served::No;
+    }
+    faults.push(format!(
+        "the write {outcome} with {status:?} where the device refuses it with the generic status 0x83"
+    ));
+    match outcome {
+        "ended" => Served::of(status),
+        "outstanding" => Served::Unknown,
+        _ => Served::No,
+    }
+}
+
 pub(crate) fn judged(record: &Value, limits: ReservationLimits) -> Result<Verdict, String> {
     let top = members(record, &TOP)?;
     if number(top, "form")? != FORM {
         return Err("the record is of another form".to_owned());
     }
     let (run, cycle) = (text(top, "run")?.to_owned(), number(top, "cycle")?);
-    number(top, "ordinal")?;
-    text(top, "instance")?;
+    let ordinal = number(top, "ordinal")?;
+    let instance = optional(top, "instance").map(|_| text(top, "instance"));
+    let instance = instance.transpose()?.map(str::to_owned);
     text(top, "note")?;
-    let own = pair_of(top, "own")?;
+    let (own, peer) = (pair_of(top, "own")?, peer_of(top)?);
     let attach = members(&top["attach"], &["host_id", "issues", "starts"])?;
-    optional(attach, "issues").map_or(Ok(""), |_| text(attach, "issues"))?;
     let host_id = optional(attach, "host_id").map(|_| text(attach, "host_id"));
     let (host_id, starts) = (host_id.transpose()?, number(attach, "starts")?);
+    optional(attach, "issues").map_or(Ok(""), |_| text(attach, "issues"))?;
     let tenure = members(&top["tenure"], &["after", "before"])?;
     let (before, after) = (named_of(tenure, "before")?, named_of(tenure, "after")?);
     let open = members(&top["open"], &["open", "reason", "reason_code"])?;
@@ -1162,35 +1363,22 @@ pub(crate) fn judged(record: &Value, limits: ReservationLimits) -> Result<Verdic
     let mut asked = Vec::new();
     for command in top["commands"].as_array().ok_or("commands holds no list")? {
         let command = members(command, &["at", "command", "outcome", "status", "why"])?;
+        at_of(command, "at")?;
         let (word, outcome) = (text(command, "command")?, text(command, "outcome")?);
         asked.push((word, outcome, status_of(command, "status")?));
     }
     let gate = members(&top["gate"], &["by", "opened", "why"])?;
-    let opened = flag(gate, "opened")?;
+    let (by, opened) = (text(gate, "by")?, flag(gate, "opened")?);
     let stopped = flag(top, "driver_stopped")?;
     flag(top, "handed_back")?;
-    let report = match optional(top, "report") {
-        None => None,
-        Some(stated) => {
-            let report = members(stated, &["at", "parse", "raw", "registrants", "type"])?;
-            let raw = unhex(text(report, "raw")?).ok_or("raw holds no hexadecimal bytes")?;
-            if report_json(&raw, &report["at"], own, limits) != *stated {
-                return Err("the Report's stated rows differ from its bytes".to_owned());
-            }
-            Some(raw)
-        }
-    };
-    let write = match optional(top, "write") {
-        None => None,
-        Some(stated) => {
-            let write = members(stated, &WRITE)?;
-            if (number(write, "byte")?, number(write, "len")?).1 != u64::from(BLOCK) {
-                return Err("the write is of another length than one block".to_owned());
-            }
-            Some((text(write, "outcome")?, status_of(write, "status")?))
-        }
-    };
+    let capacity = optional(top, "capacity").map(|_| number(top, "capacity"));
+    let capacity = capacity.transpose()?;
+    let report = reported_of(top, own, limits)?;
+    let write = written_of(top)?;
     let mut faults = Vec::new();
+    if instance.is_none() {
+        faults.push("the host showed no instance".to_owned());
+    }
     if (word, code) != ("refused", REFUSAL) {
         faults.push(format!(
             "the open reads {word} {code} where the restart refuses {REFUSAL}"
@@ -1215,13 +1403,24 @@ pub(crate) fn judged(record: &Value, limits: ReservationLimits) -> Result<Verdic
         ));
     }
     let holder = match (&report, own) {
-        (Some(raw), Some(own)) => alone(raw, limits, own).map_err(|why| faults.push(why)).ok(),
+        (Some((raw, _)), Some(own)) => alone(raw, limits, own).map_err(|why| faults.push(why)).ok(),
         (None, _) => {
             faults.push("the tenure kept no Report".to_owned());
             None
         }
         (_, None) => None,
     };
+    match peer {
+        None => faults.push("the record states no pairs of the successor's record".to_owned()),
+        Some(peer) => {
+            if holder.is_some_and(|holder| holder.pair != peer.successor) {
+                faults.push(HOLDER.to_owned());
+            }
+            if own.is_some_and(|own| own != peer.former) {
+                faults.push(FORMER.to_owned());
+            }
+        }
+    }
     if starts != 1 {
         faults.push(format!(
             "{starts} drivers started where one attach carries the case"
@@ -1233,23 +1432,21 @@ pub(crate) fn judged(record: &Value, limits: ReservationLimits) -> Result<Verdic
             "the attach read the identifier {host_id:?} where the host-local record holds {saved:?}"
         ));
     }
+    if by != GATE {
+        faults.push("the gate is named otherwise than this build names it".to_owned());
+    }
     if !opened {
         faults.push(format!("the gate stayed closed: {}", gate["why"]));
     }
-    let served = match write {
+    let served = match &write {
         None => {
             faults.push("the case sent no write".to_owned());
-            false
+            Served::No
         }
-        Some(("ended", Some(status))) if status.generic_code() == Some(RESERVATION_CONFLICT) => {
-            false
-        }
-        Some((outcome, status)) => {
-            faults.push(format!(
-                "the write {outcome} with {status:?} where the device refuses it with the generic status 0x83"
-            ));
-            let landed = |status: DeviceStatus| status.classify(BLOCK) == Classification::Success;
-            outcome == "ended" && status.is_some_and(landed)
+        Some(write) => {
+            let reported = report.as_ref().and_then(|(_, at)| *at);
+            let named = (run.as_str(), cycle, ordinal);
+            write_judged(write, named, (capacity, reported), &mut faults)
         }
     };
     if !stopped {
@@ -1258,6 +1455,8 @@ pub(crate) fn judged(record: &Value, limits: ReservationLimits) -> Result<Verdic
     Ok(Verdict {
         run,
         cycle,
+        ordinal,
+        instance,
         own,
         holder,
         faults,
@@ -1284,8 +1483,9 @@ fn printed(verdict: &Verdict, out: &mut impl Write) -> i32 {
     let line = json!({
         "run": verdict.run,
         "cycle": verdict.cycle,
+        "ordinal": verdict.ordinal,
         "ok": verdict.exit() == 0,
-        "served": verdict.served,
+        "served": verdict.served.json(),
         "faults": verdict.faults,
     });
     match tagged(out, "RETURNED", &line.to_string()) {
@@ -1299,8 +1499,7 @@ fn printed(verdict: &Verdict, out: &mut impl Write) -> i32 {
 
 pub(crate) struct Return {
     named: (String, u64, u64),
-    byte: u64,
-    clock: Clock,
+    probe: Probe,
     own: Option<Pair>,
     before: Option<Named>,
     seen: Option<Rc<RefCell<Seen>>>,
@@ -1308,11 +1507,10 @@ pub(crate) struct Return {
 }
 
 impl Return {
-    pub(crate) fn new(named: (String, u64, u64), byte: u64, clock: Clock) -> Self {
+    pub(crate) fn new(named: (String, u64, u64), probe: Probe) -> Self {
         Self {
             named,
-            byte,
-            clock,
+            probe,
             own: None,
             before: None,
             seen: None,
@@ -1320,41 +1518,89 @@ impl Return {
         }
     }
 
-    pub(crate) fn published(&self, base: &Base, instance: Option<&str>) -> Option<i32> {
-        let (ended, seen) = (self.ended.as_ref()?, self.seen.as_ref()?.borrow());
-        let limits = limits()
-            .inspect_err(|why| told(format_args!("{why}")))
-            .ok()?;
-        let again = OwnerLock::acquire(&base.state).map_err(|error| format!("{:?}", error.kind()));
-        let after = again.and_then(|lock| tenure_named(&lock.0));
-        let after =
-            after.inspect_err(|why| told(format_args!("the store behind the restart: {why}")));
+    pub(crate) fn deposed<'a, W>(
+        &mut self,
+        inner: W,
+        table: (&'a BufferArena<TestPlatform>, u16),
+        lock: &crate::bind::OwnerLock,
+    ) -> Deposed<'a, W> {
+        let stood = stood(lock).ok();
+        (self.own, self.before) = (stood.map(|read| read.0), stood.map(|read| read.1));
+        let named = self.named.clone();
+        let deposed = Deposed::new(inner, table, self.own, named, self.probe.clone());
+        self.seen = Some(Rc::clone(&deposed.seen));
+        deposed
+    }
+
+    pub(crate) fn published(
+        &self,
+        base: &Base,
+        (instance, after): (Option<&str>, Option<Named>),
+        put: commands::Publish<'_>,
+    ) -> Option<i32> {
+        let seen = self.seen.as_ref()?.borrow();
+        let unsettled = unsettled(&seen).then_some(SERVED);
+        let Some(ended) = self.ended.as_ref() else {
+            return unsettled;
+        };
+        let limits = match limits() {
+            Ok(limits) => limits,
+            Err(why) => {
+                told(format_args!("{why}"));
+                return unsettled;
+            }
+        };
         let (run, cycle, ordinal) = &self.named;
         let stated = Stated {
             named: (run, *cycle, *ordinal),
             instance,
             own: self.own,
-            tenure: (self.before, after.ok()),
+            peer: self.probe.peer,
+            tenure: (self.before, after),
             ended,
             limits,
         };
-        let record = recorded(&stated, &seen);
-        let (name, line) = (record_name(KIND, *ordinal), format!("{record}\n"));
-        if let Err(error) = commands::put(&base.state, &name, line.as_bytes(), Put::First) {
-            told(format_args!("{name}: {:?}", error.kind()));
-            return None;
+        Some(published(base, &stated, &seen, put))
+    }
+}
+
+fn unsettled(seen: &Seen) -> bool {
+    match seen.write.as_ref().map(|wrote| &wrote.sent) {
+        Some(Sent::Outstanding) => true,
+        Some(Sent::Ended { status, .. }) => Served::of(*status) != Served::No,
+        Some(Sent::Refused(_)) | None => false,
+    }
+}
+
+pub(crate) fn published(
+    base: &Base,
+    stated: &Stated<'_>,
+    seen: &Seen,
+    put: commands::Publish<'_>,
+) -> i32 {
+    let record = recorded(stated, seen);
+    let (name, line) = (record_name(KIND, stated.named.2), format!("{record}\n"));
+    let exit = match judged(&record, stated.limits) {
+        Ok(verdict) => {
+            for fault in &verdict.faults {
+                told(format_args!("{name}: {fault}"));
+            }
+            verdict.exit()
         }
-        match judged(&record, limits) {
-            Ok(verdict) => {
-                for fault in &verdict.faults {
-                    told(format_args!("{name}: {fault}"));
-                }
-                Some(verdict.exit())
-            }
-            Err(why) => {
-                told(format_args!("{name}: {why}"));
-                Some(1)
-            }
+        Err(why) => {
+            told(format_args!("{name}: {why}"));
+            1
+        }
+    };
+    let exit = match unsettled(seen) {
+        true => SERVED,
+        false => exit,
+    };
+    match put(&base.state, &name, line.as_bytes(), Put::First) {
+        Ok(()) => exit,
+        Err(error) => {
+            told(format_args!("{name}: {:?}", error.kind()));
+            exit.max(1)
         }
     }
 }
@@ -1368,13 +1614,8 @@ impl Road for Return {
         rig: &Spdk<'a, 'l>,
         local: &FreshRecords<'_>,
     ) -> Deposed<'a, Direct> {
-        let stood = stood(local.lock).ok();
-        (self.own, self.before) = (stood.map(|read| read.0), stood.map(|read| read.1));
         let table = (rig.arena(), rig.planner().table_depth);
-        let write = (self.byte, Rc::clone(&self.clock));
-        let deposed = Deposed::new(direct, table, self.own, self.named.clone(), write);
-        self.seen = Some(Rc::clone(&deposed.seen));
-        deposed
+        self.deposed(direct, table, local.lock)
     }
 
     fn served(
@@ -1388,27 +1629,22 @@ impl Road for Return {
     }
 }
 
-fn served(
-    exercise: &Exercise,
-    (ordinal, loaded, shape): (u64, (&str, &str), &Shape),
-    binder: &dyn Owner,
-    records: &Records<'_>,
-    (byte, clock): (u64, Clock),
+pub(crate) fn served_by(
+    base: &Base,
+    (ordinal, instance): (u64, Option<&str>),
+    probe: Probe,
+    tenure: impl FnOnce(&mut Return, OwnerLock) -> bool,
+    put: commands::Publish<'_>,
 ) -> i32 {
-    let pattern = match carried(exercise, loaded.1, &Given::default(), shape.cpus) {
-        Ok(pattern) => pattern,
-        Err(why) => return usage(&why),
-    };
-    let _composed = composing(Composition::Cache { named: None });
-    let base = &exercise.base;
-    let instance = (binder.host().instance_and_boot()).map(|(instance, _)| instance);
-    let mut road = Return::new((base.run.clone(), base.cycle, ordinal), byte, clock);
+    let mut road = Return::new((base.run.clone(), base.cycle, ordinal), probe);
     let mut judged = None;
     let exit = commands::owner_held(base, ordinal, |lock| {
-        let (tenure, start) = ((shape, pattern), (ordinal, lock));
-        let road_of = (hold::Armed::Nothing, &mut road);
-        let handed = tenure_on(exercise, start, loaded, tenure, binder, records, road_of);
-        judged = road.published(base, instance.as_deref());
+        let handed = tenure(&mut road, lock);
+        let again = OwnerLock::acquire(&base.state).map_err(|error| format!("{:?}", error.kind()));
+        let after = again.and_then(|lock| tenure_named(&lock.0));
+        let after =
+            after.inspect_err(|why| told(format_args!("the store behind the restart: {why}")));
+        judged = road.published(base, (instance, after.ok()), put);
         handed && judged == Some(0)
     });
     match judged {
@@ -1417,25 +1653,64 @@ fn served(
     }
 }
 
+fn served(
+    exercise: &Exercise,
+    (ordinal, loaded, shape): (u64, (&str, &str), &Shape),
+    binder: &dyn Owner,
+    records: &Records<'_>,
+    probe: Probe,
+) -> i32 {
+    let pattern = match carried(exercise, loaded.1, &Given::default(), shape.cpus) {
+        Ok(pattern) => pattern,
+        Err(why) => return usage(&why),
+    };
+    let _composed = composing(Composition::Cache { named: None });
+    let instance = (binder.host().instance_and_boot()).map(|(instance, _)| instance);
+    let tenure = |road: &mut Return, lock| {
+        let (tenure, start) = ((shape, pattern), (ordinal, lock));
+        let road_of = (hold::Armed::Nothing, road);
+        tenure_on(exercise, start, loaded, tenure, binder, records, road_of)
+    };
+    let named = (ordinal, instance.as_deref());
+    served_by(&exercise.base, named, probe, tenure, &mut commands::put)
+}
+
 pub(crate) fn owner_under(
     var: Var<'_>,
     caller: (u32, (u32, &Host)),
     records: &Records<'_>,
-    clock: Clock,
+    (clock, patience_us): (Clock, u64),
 ) -> i32 {
-    let byte = match placed(var) {
-        Ok(byte) => byte,
+    let placed = match placed(var) {
+        Ok(placed) => placed,
         Err(why) => return refused(&why),
     };
     let kind = |binder: Binder, _: Option<&str>| -> Result<Box<dyn Owner>, String> {
-        Ok(Box::new(Launched(Cased(binder, Given::default()), byte)))
+        let cased = Cased(binder, Given::default());
+        Ok(Box::new(Launched(cased, placed.byte, placed.path.clone())))
     };
+    let probe = Probe {
+        byte: placed.byte,
+        peer: Some(placed.peer),
+        patience_us,
+        clock,
+    };
+    owner_with(var, caller, &kind, records, probe)
+}
+
+pub(crate) fn owner_with(
+    var: Var<'_>,
+    caller: (u32, (u32, &Host)),
+    kind: commands::Kind<'_>,
+    records: &Records<'_>,
+    probe: Probe,
+) -> i32 {
     commands::owner_by(
         var,
         caller,
-        &kind,
+        kind,
         |exercise, given, binder| match opened_earlier(&exercise.base, given.0) {
-            Ok(()) => served(exercise, given, binder, records, (byte, clock)),
+            Ok(()) => served(exercise, given, binder, records, probe),
             Err(why) => refused(&why),
         },
     )
@@ -1444,21 +1719,74 @@ pub(crate) fn owner_under(
 pub(super) fn owner_command(var: Var<'_>) -> i32 {
     recorded_by(None, |records| {
         let caller = (0, (own_euid(), &Host::system()));
-        owner_under(var, caller, records, Rc::new(At::now))
+        let patience = u64::try_from(super::super::PATIENCE.as_micros()).unwrap_or(u64::MAX);
+        owner_under(var, caller, records, (Rc::new(At::now), patience))
     })
 }
 
-fn read(dir: &Path, name: &str) -> Result<String, String> {
+fn read(dir: &Path, name: &str) -> Result<Option<String>, String> {
     let unread = || format!("{name} is unreadable");
     match state::read_bounded(dir, name, state::TEXT_LIMIT) {
+        Ok(None) => Ok(None),
         Ok(Some(bytes)) if bytes.len() <= state::TEXT_LIMIT => {
-            String::from_utf8(bytes).map_err(|_| unread())
+            String::from_utf8(bytes).map(Some).map_err(|_| unread())
         }
         _ => Err(unread()),
     }
 }
 
-fn ahead(
+fn read_at(path: &Path) -> Result<String, String> {
+    let name = path.file_name().and_then(|name| name.to_str());
+    let (dir, name) = (path.parent().zip(name)).ok_or("the path names no file")?;
+    read(dir, name)?.ok_or_else(|| format!("{name} is absent"))
+}
+
+pub(crate) struct Succeeded {
+    pub(crate) peer: Peer,
+    pub(crate) ordinal: u64,
+    pub(crate) session: Option<u64>,
+    pub(crate) instance: Option<String>,
+}
+
+fn stated_pair(tenure: &Members, role: &str) -> Result<Pair, String> {
+    let narrow = || format!("{role} states no pair");
+    let stated = tenure.get("pair").ok_or_else(narrow)?;
+    let stated = members(stated, &["host_id", "key"]).map_err(|_| narrow())?;
+    let key = stated.get("key").and_then(Value::as_u64);
+    let key = key.and_then(|raw| PairKey::decode(raw).ok());
+    let host = unhex(text(stated, "host_id")?);
+    let host = host.and_then(|bytes| <[u8; 16]>::try_from(bytes).ok());
+    let exhid = host.and_then(|bytes| Exhid::new(bytes).ok());
+    let pair = (key.zip(exhid)).map(|(key, exhid)| Pair { exhid, key });
+    pair.ok_or_else(narrow)
+}
+
+pub(crate) fn successor_stated(text: &str, scope: (&str, u64)) -> Result<Succeeded, String> {
+    let record = stated(text)?;
+    let top = record.as_object().ok_or("the record holds no object")?;
+    if (self::text(top, "run")?, number(top, "cycle")?) != scope {
+        return Err("the record names another run or cycle".to_owned());
+    }
+    if top.get("start").and_then(Value::as_str) != Some("takeover") {
+        return Err("the record states no takeover".to_owned());
+    }
+    let tenure = |role: &str| {
+        let stated = top.get(role).and_then(Value::as_object);
+        stated.ok_or_else(|| format!("{role} states no tenure"))
+    };
+    let (successor, former) = (tenure("successor")?, tenure("former")?);
+    Ok(Succeeded {
+        peer: Peer {
+            successor: stated_pair(successor, "successor")?,
+            former: stated_pair(former, "former")?,
+        },
+        ordinal: number(top, "ordinal")?,
+        session: successor.get("session").and_then(Value::as_u64),
+        instance: (former.get("instance").and_then(Value::as_str)).map(str::to_owned),
+    })
+}
+
+pub(crate) fn ahead(
     exercise: &Exercise,
     binder: &dyn Owner,
     workload_sha256: &str,
@@ -1471,18 +1799,20 @@ fn ahead(
     opened_earlier(base, last.saturating_add(1))?;
     let lock = OwnerLock::acquire(&base.state);
     let lock = lock.map_err(|error| super::authority::unlocked(error.kind()))?;
-    if let Ok(device) = measure::device(base, binder, &lock)
-        && byte
-            .checked_add(u64::from(BLOCK))
-            .is_none_or(|end| end > device.size)
-    {
-        let (name, size) = (Reader::name(AT), device.size);
-        return Err(format!(
-            "{name}: the block ends behind the device's {size} bytes"
-        ));
-    }
+    let size = measure::device(base, binder, &lock)?.size;
+    last_block(byte, size)?;
     stood(&lock.0)?;
     Ok(last)
+}
+
+pub(crate) fn last_block(byte: u64, size: u64) -> Result<(), String> {
+    if byte.checked_add(u64::from(BLOCK)) != Some(size) {
+        let name = Reader::name(AT);
+        return Err(format!(
+            "{name}: the byte is not the last block of the device's {size} bytes"
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn behind(exit: i32, base: &Base, before: u64, out: &mut impl Write) -> i32 {
@@ -1491,18 +1821,27 @@ pub(crate) fn behind(exit: i32, base: &Base, before: u64, out: &mut impl Write) 
     }
     let ordinal = before.saturating_add(1);
     let name = record_name(KIND, ordinal);
-    let judged = last_start(&base.state)
-        .map_err(|error| format!("the start history: {:?}", error.kind()))
-        .and_then(|last| match last == ordinal {
-            true => read(&base.state, &name),
-            false => Err(format!("the launch left no start {ordinal}")),
-        })
-        .and_then(|text| stated(&text))
-        .and_then(|record| Ok((judged(&record, limits()?)?, record)));
+    let found = launched_start(&base.state, before).and_then(|_| read(&base.state, &name));
+    let text = match found {
+        Ok(Some(text)) => text,
+        Ok(None) => {
+            let entered = read(&base.state, &record_name("tenure", ordinal));
+            let entered = !matches!(entered, Ok(None));
+            told(format_args!(
+                "start {ordinal} left no {name}; its tenure entered: {entered}"
+            ));
+            return if entered { SERVED } else { 1 };
+        }
+        Err(why) => {
+            told(format_args!("{name}: {why}"));
+            return 1;
+        }
+    };
+    let judged = stated(&text).and_then(|record| judged(&record, limits()?));
     match judged {
-        Ok((verdict, record))
+        Ok(verdict)
             if (verdict.run.as_str(), verdict.cycle) == (base.run.as_str(), base.cycle)
-                && record["ordinal"] == ordinal =>
+                && verdict.ordinal == ordinal =>
         {
             printed(&verdict, out)
         }
@@ -1524,12 +1863,14 @@ pub(crate) fn start_under<U: Units>(
     launch: impl FnOnce(&Exercise, &std::fs::File, &Manifest, &mut U, &dyn Owner, &str) -> i32,
     out: &mut impl Write,
 ) -> i32 {
-    let byte = match placed(var) {
-        Ok(byte) => byte,
+    let placed = match placed(var) {
+        Ok(placed) => placed,
         Err(why) => return refused(&why),
     };
+    let byte = placed.byte;
     let kind = |binder: Binder, _: Option<&str>| -> Result<Box<dyn Owner>, String> {
-        Ok(Box::new(Launched(Cased(binder, Given::default()), byte)))
+        let cased = Cased(binder, Given::default());
+        Ok(Box::new(Launched(cased, byte, placed.path.clone())))
     };
     commands::start_by(
         var,
@@ -1554,44 +1895,18 @@ pub(super) fn start_command(var: Var<'_>) -> i32 {
     })
 }
 
-fn successor_pairs(text: &str, (run, cycle): (&str, u64)) -> Result<(Pair, Pair), String> {
-    let record = stated(text)?;
-    let top = record.as_object().ok_or("the record holds no object")?;
-    let text_of = self::text;
-    if (text_of(top, "run")?, number(top, "cycle")?) != (run, cycle) {
-        return Err("the record names another run or cycle".to_owned());
-    }
-    let pair = |role: &str| {
-        let narrow = || format!("{role} states no pair");
-        let stated = top.get(role).and_then(|tenure| tenure.get("pair"));
-        let stated =
-            members(stated.ok_or_else(narrow)?, &["host_id", "key"]).map_err(|_| narrow())?;
-        let key = stated.get("key").and_then(Value::as_u64);
-        let key = key.and_then(|raw| PairKey::decode(raw).ok());
-        let host = unhex(text_of(stated, "host_id")?);
-        let host = host.and_then(|bytes| <[u8; 16]>::try_from(bytes).ok());
-        let exhid = host.and_then(|bytes| Exhid::new(bytes).ok());
-        let pair = (key.zip(exhid)).map(|(key, exhid)| Pair { exhid, key });
-        pair.ok_or_else(narrow)
-    };
-    Ok((pair("successor")?, pair("former")?))
-}
-
 pub(crate) fn read_under(var: Var<'_>, out: &mut impl Write) -> i32 {
     let reader = Reader(var);
-    let named = |short: &str| -> Result<String, String> {
-        let path = reader.path(short)?;
-        let name = path.file_name().and_then(|name| name.to_str());
-        let held = path.parent().zip(name);
-        let (dir, name) = held.ok_or_else(|| Reader::name(short))?;
-        read(dir, name).map_err(|why| format!("{}: {why}", Reader::name(short)))
-    };
     let of = |short: &str, why: String| format!("{}: {why}", Reader::name(short));
+    let named = |short: &str| -> Result<String, String> {
+        read_at(&reader.path(short)?).map_err(|why| of(short, why))
+    };
     let judged = (|| {
         let record = stated(&named(RECORD)?).map_err(|why| of(RECORD, why))?;
         let mut verdict = judged(&record, limits()?).map_err(|why| of(RECORD, why))?;
         let scope = (verdict.run.as_str(), verdict.cycle);
-        let peer = Opening::parse(&named("PEER_OPEN")?);
+        let open = named("PEER_OPEN")?;
+        let peer = Opening::parse(&open);
         let peer = peer.ok_or_else(|| of("PEER_OPEN", "the peer's open record".to_owned()))?;
         if (peer.run.as_str(), peer.cycle) != scope {
             let why = "the peer's open record names another run or cycle";
@@ -1600,20 +1915,33 @@ pub(crate) fn read_under(var: Var<'_>, out: &mut impl Write) -> i32 {
         if peer.open == Opened::Refused {
             return Err(of("PEER_OPEN", "the peer's open is refused".to_owned()));
         }
-        let pairs = successor_pairs(&named(SUCCESSOR)?, scope);
-        let (successor, former) = pairs.map_err(|why| of(SUCCESSOR, why))?;
-        if verdict
-            .holder
-            .is_some_and(|holder| holder.pair != successor)
-        {
-            let fault = "the Report's holder is another pair than the successor's record states";
-            verdict.faults.push(fault.to_owned());
+        let opened = stated(&open).map_err(|why| of("PEER_OPEN", why))?;
+        let succeeded = successor_stated(&named(SUCCESSOR)?, scope);
+        let succeeded = succeeded.map_err(|why| of(SUCCESSOR, why))?;
+        let one = opened["ordinal"].as_u64() == Some(succeeded.ordinal)
+            && succeeded.session.is_some()
+            && succeeded.session == peer.session;
+        if !one {
+            let why = "the record and the peer's open record name another start or session";
+            return Err(of(SUCCESSOR, why.to_owned()));
         }
-        if verdict.own != Some(former) {
-            let fault =
-                "this host's pair is another than the successor's record states as the former";
-            verdict.faults.push(fault.to_owned());
-        }
+        let mut fault = |holds: bool, fault: &str| {
+            if !holds && !verdict.faults.iter().any(|stands| stands == fault) {
+                verdict.faults.push(fault.to_owned());
+            }
+        };
+        let holder = verdict.holder.map(|holder| holder.pair);
+        fault(
+            holder.is_none_or(|holder| holder == succeeded.peer.successor),
+            HOLDER,
+        );
+        fault(verdict.own == Some(succeeded.peer.former), FORMER);
+        let instance =
+            "this host's instance is another than the successor's record states as the former's";
+        fault(
+            verdict.instance.is_some() && verdict.instance == succeeded.instance,
+            instance,
+        );
         Ok(verdict)
     })();
     match judged {
