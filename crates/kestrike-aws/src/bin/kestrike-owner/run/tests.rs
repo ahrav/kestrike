@@ -28,6 +28,7 @@ use kept_threads::child::{self, ExactChild, Launch, Launched};
 use kestrike::bind::{Host, Metadata, OwnerLock};
 use kestrike::failover::records::{Namespace, VolumeId};
 use kestrike::failover::report::Ended as Label;
+use kestrike::failover::restart::Check;
 use kestrike::failover::retire::Target;
 use kestrike::host::config::Config;
 use kestrike::host::cycle::CycleEnd;
@@ -35,7 +36,7 @@ use kestrike::host::lab::LabStop;
 use kestrike::host::link::Incarnation;
 use kestrike::host::plan::{self, Plan};
 use kestrike::host::recover::Role;
-use kestrike::host::{Exit, Rerun};
+use kestrike::host::{Exit, Refusal, Rerun};
 use kestrike::native::{
     Cause, DataplaneError, Ended, EnvError, Held, PortError, RegistrationError, RegistrationStep,
     ReleaseReport, ReleaseStage, StartError,
@@ -1078,8 +1079,8 @@ fn target() -> Target {
     }
 }
 
-/// Each exit ends the run by its label, and an exit that parks by its park's end: a stop, a rerun, or, where
-/// no park ran, the rerun of a process that lost its store client.
+/// Each exit ends the run by its label, and each of the three exits that park by its park's end: a stop, a
+/// rerun, or, where no park ran, the rerun of a process that lost its store client.
 #[test]
 fn an_exit_ends_the_run_by_its_label_and_a_park_by_its_own_end() {
     let rerun = Exit::Rerun(Rerun::Records);
@@ -1094,7 +1095,8 @@ fn an_exit_ends_the_run_by_its_label_and_a_park_by_its_own_end() {
         assert!(!exit.parks());
         assert_eq!(End::of(&exit, None), end, "{exit:?}");
     }
-    for parked in [Exit::Retired, Exit::Retire(target())] {
+    let refused = Exit::Refused(Refusal::Restart(Check::Unheld));
+    for parked in [Exit::Retired, Exit::Retire(target()), refused] {
         assert!(parked.parks());
         assert_eq!(End::of(&parked, Some(&Exit::Stopped)), End::Stopped);
         let changed = Exit::Rerun(Rerun::RoleChanged);
