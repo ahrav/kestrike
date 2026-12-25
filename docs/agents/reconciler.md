@@ -20,6 +20,15 @@ kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candid
 kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candidate /etc/kestrike-reconciler/directory.json.new --prior /etc/kestrike-reconciler/directory.json.kept
 ```
 
+A command's options stand in the order shown, each as one word with its
+file as the next: `--config=<file>` and `check --candidate <file> --config
+<file>` are refused. A command line the program refuses for its words exits
+2 with one sentence and the usage behind it. The sentence names what the
+line was refused at: the first word that stands where the command takes
+another or none, as ``"--candidate" stands where check takes `--config` ``,
+the option that no file follows, or the required option the line ends
+ahead of.
+
 - `init` validates the configuration and every file it names, creates the
   state directory with mode 0700 when it is absent (its parent must exist),
   syncs the directory's parent, takes the directory's lock and records the

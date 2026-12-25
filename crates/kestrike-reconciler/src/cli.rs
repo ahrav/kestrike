@@ -50,49 +50,79 @@ pub enum Command {
     },
 }
 
-fn check(args: &[String]) -> Result<Command, String> {
-    let (config, candidate, prior) = match args {
-        [flag, config, second, candidate] if flag == "--config" && second == "--candidate" => {
-            (config, candidate, None)
-        }
-        [flag, config, second, candidate, third, prior]
-            if flag == "--config" && second == "--candidate" && third == "--prior" =>
-        {
-            (config, candidate, Some(prior))
-        }
-        _ => {
-            return Err(
-                "expected `--config <file> --candidate <file>` and an optional `--prior <file>` after check"
-                    .to_owned(),
-            );
-        }
-    };
-    Ok(Command::Check {
-        config: PathBuf::from(config),
-        candidate: PathBuf::from(candidate),
-        prior: prior.map(PathBuf::from),
-    })
-}
-
-/// The command `args`, the arguments after the program name, name.
+/// The file behind `option`, read from the next two words of `words`: the option, then its file. `None` where
+/// the words have ended.
 ///
 /// # Errors
 ///
-/// A message naming an unknown command, or stating the expected `--config <file>` for any other refused shape.
+/// A sentence that names another word that stands in the option's place, or the option that no word follows.
+fn file<'w>(
+    command: &str,
+    option: &str,
+    words: &mut impl Iterator<Item = &'w String>,
+) -> Result<Option<PathBuf>, String> {
+    match words.next() {
+        None => Ok(None),
+        Some(word) if word == option => match words.next() {
+            Some(file) => Ok(Some(PathBuf::from(file))),
+            None => Err(format!("`{option}` takes a file, and no word follows it")),
+        },
+        Some(word) => Err(format!("{word:?} stands where {command} takes `{option}`")),
+    }
+}
+
+/// [`file`] for an option `command` requires.
+///
+/// # Errors
+///
+/// [`file`]'s, and a sentence that names the option where the words end ahead of it.
+fn required<'w>(
+    command: &str,
+    option: &str,
+    words: &mut impl Iterator<Item = &'w String>,
+) -> Result<PathBuf, String> {
+    file(command, option, words)?.ok_or_else(|| {
+        format!("{command} takes `{option} <file>`, and the command line ends ahead of it")
+    })
+}
+
+/// The command `args`, the arguments after the program name, name. A command's options stand in the usage's
+/// order, each as one word with its file as the next.
+///
+/// # Errors
+///
+/// A sentence that names what the command line was refused at: that it holds no command, an unknown command, the
+/// first word that stands where the command takes another or none, an option that no file follows, or the
+/// required option the words end ahead of.
 pub fn parse(args: &[String]) -> Result<Command, String> {
-    let Some(command) = args.first() else {
-        return Err("expected `--config <file>` after the command".to_owned());
+    let Some((command, words)) = args.split_first() else {
+        return Err(
+            "no command is given: the first word is init, run, verdict or check".to_owned(),
+        );
     };
-    let make: fn(PathBuf) -> Command = match command.as_str() {
-        "init" => |config| Command::Init { config },
-        "run" => |config| Command::Run { config },
-        "verdict" => |config| Command::Verdict { config },
-        "check" => return check(&args[1..]),
+    let mut words = words.iter();
+    let parsed = match command.as_str() {
+        "init" => Command::Init {
+            config: required(command, "--config", &mut words)?,
+        },
+        "run" => Command::Run {
+            config: required(command, "--config", &mut words)?,
+        },
+        "verdict" => Command::Verdict {
+            config: required(command, "--config", &mut words)?,
+        },
+        "check" => Command::Check {
+            config: required(command, "--config", &mut words)?,
+            candidate: required(command, "--candidate", &mut words)?,
+            prior: file(command, "--prior", &mut words)?,
+        },
         other => return Err(format!("unknown command {other:?}")),
     };
-    match &args[1..] {
-        [flag, config] if flag == "--config" => Ok(make(PathBuf::from(config))),
-        _ => Err("expected `--config <file>` after the command".to_owned()),
+    match words.next() {
+        None => Ok(parsed),
+        Some(word) => Err(format!(
+            "{word:?} stands behind the last word {command} takes"
+        )),
     }
 }
 

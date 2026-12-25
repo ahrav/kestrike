@@ -713,7 +713,7 @@ mod init {
         assert!(output.stdout.is_empty());
         assert_eq!(
             stderr(&output),
-            "kestrike-reconciler: expected `--config <file>` after the command\n\
+            "kestrike-reconciler: verdict takes `--config <file>`, and the command line ends ahead of it\n\
              usage: kestrike-reconciler init --config <file>\n       \
              kestrike-reconciler run --config <file>\n       \
              kestrike-reconciler verdict --config <file>\n       \
@@ -856,29 +856,38 @@ mod check {
         assert!(!scratch.path().join("state").exists());
     }
 
+    /// Each refused line of `check` names the word it was refused at, ahead of the usage.
     #[test]
     fn check_without_a_candidate_exits_2_with_the_usage() {
         let scratch = Scratch::new("check-usage");
         let config = scratch.config(|_| {});
-        let usage = "kestrike-reconciler: expected `--config <file> --candidate <file>` and an optional `--prior \
-                     <file>` after check\n\
-                     usage: kestrike-reconciler init --config <file>\n       \
+        let usage = "usage: kestrike-reconciler init --config <file>\n       \
                      kestrike-reconciler run --config <file>\n       \
                      kestrike-reconciler verdict --config <file>\n       \
                      kestrike-reconciler check --config <file> --candidate <file> [--prior <file>]\n";
         let candidate = scratch.path().join("directory.json");
         let (config, candidate) = (config.as_os_str(), candidate.as_os_str());
         let head: [&std::ffi::OsStr; 3] = ["check".as_ref(), "--config".as_ref(), config];
-        let tails: [&[&std::ffi::OsStr]; 3] = [
-            &[],
-            &["--directory".as_ref(), candidate],
-            &["--candidate".as_ref(), candidate, "--prior".as_ref()],
+        let tails: [(&[&std::ffi::OsStr], &str); 3] = [
+            (
+                &[],
+                "check takes `--candidate <file>`, and the command line ends ahead of it",
+            ),
+            (
+                &["--directory".as_ref(), candidate],
+                "\"--directory\" stands where check takes `--candidate`",
+            ),
+            (
+                &["--candidate".as_ref(), candidate, "--prior".as_ref()],
+                "`--prior` takes a file, and no word follows it",
+            ),
         ];
-        for tail in tails {
+        for (tail, sentence) in tails {
             let output = binary(&[&head[..], tail].concat());
             assert_eq!(output.status.code(), Some(2), "{tail:?}");
             assert!(output.stdout.is_empty(), "{tail:?}");
-            assert_eq!(stderr(&output), usage, "{tail:?}");
+            let lines = format!("kestrike-reconciler: {sentence}\n{usage}");
+            assert_eq!(stderr(&output), lines, "{tail:?}");
         }
     }
 }

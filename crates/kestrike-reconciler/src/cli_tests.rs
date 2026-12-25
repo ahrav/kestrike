@@ -103,3 +103,90 @@ fn the_unit_restarts_every_exit_but_the_three_that_wait_for_an_operator() {
         .collect();
     assert_eq!(kept, [Ok(EXIT_CONFIG), Ok(EXIT_WITHDRAWN), Ok(EXIT_STATE)]);
 }
+
+fn parsed(words: &[&str]) -> Result<Command, String> {
+    let words: Vec<String> = words.iter().copied().map(str::to_owned).collect();
+    parse(&words)
+}
+
+/// Each refused command line reads the sentence of its own slip, which names the word the line was refused at. A
+/// parser that answers every refused shape of a command with one sentence, the expected shape, fails each row
+/// but the unknown command's.
+#[test]
+fn a_refused_command_line_names_the_word_it_was_refused_at() {
+    let refused: [(&[&str], &str); 14] = [
+        (
+            &[],
+            "no command is given: the first word is init, run, verdict or check",
+        ),
+        (&["--config", "/c", "init"], "unknown command \"--config\""),
+        (
+            &["init"],
+            "init takes `--config <file>`, and the command line ends ahead of it",
+        ),
+        (
+            &["run", "--config"],
+            "`--config` takes a file, and no word follows it",
+        ),
+        (
+            &["init", "--config=/c"],
+            "\"--config=/c\" stands where init takes `--config`",
+        ),
+        (
+            &["verdict", "--bogus", "/c"],
+            "\"--bogus\" stands where verdict takes `--config`",
+        ),
+        (
+            &["init", "--config", "/c", "--config", "/d"],
+            "\"--config\" stands behind the last word init takes",
+        ),
+        (
+            &["run", "--config", "/c", "now"],
+            "\"now\" stands behind the last word run takes",
+        ),
+        (
+            &["check", "--config", "/c"],
+            "check takes `--candidate <file>`, and the command line ends ahead of it",
+        ),
+        (
+            &["check", "--candidate", "/d", "--config", "/c"],
+            "\"--candidate\" stands where check takes `--config`",
+        ),
+        (
+            &[
+                "check",
+                "--config",
+                "/c",
+                "--prior",
+                "/k",
+                "--candidate",
+                "/d",
+            ],
+            "\"--prior\" stands where check takes `--candidate`",
+        ),
+        (
+            &["check", "--config", "/c", "--candidate", "/d", "--prior"],
+            "`--prior` takes a file, and no word follows it",
+        ),
+        (
+            &["check", "--config", "/c", "--candidate", "/d", "/k"],
+            "\"/k\" stands where check takes `--prior`",
+        ),
+        (
+            &[
+                "check",
+                "--config",
+                "/c",
+                "--candidate",
+                "/d",
+                "--prior",
+                "/k",
+                "/e",
+            ],
+            "\"/e\" stands behind the last word check takes",
+        ),
+    ];
+    for (words, sentence) in refused {
+        assert_eq!(parsed(words), Err(sentence.to_owned()), "{words:?}");
+    }
+}
