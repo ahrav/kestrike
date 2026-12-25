@@ -597,15 +597,17 @@ fn an_own_holder_report_is_rejected_in_each_state(dispatch: Dispatch) {
     };
     on_a_record_window_opened_at_ten(|volume| {
         let token = volume.serving_token().expect("a serving token");
-        let report = Event::OwnHolder(OwnReport {
-            pair: super::gate_fixture::own(),
-            lineage: token.lineage,
-            submitted_at: 10,
-            certified_at: 10,
-        });
-        let judge = |volume: &mut super::volume_tests::TestVolume<'_, '_>| {
+        let report = |at| {
+            Event::OwnHolder(OwnReport {
+                pair: super::gate_fixture::own(),
+                lineage: token.lineage,
+                submitted_at: at,
+                certified_at: at,
+            })
+        };
+        let judge = |volume: &mut super::volume_tests::TestVolume<'_, '_>, at| {
             let (state, window) = (volume.authority_state(), volume.serving_window());
-            let outcome = dispatch(volume, report);
+            let outcome = dispatch(volume, report(at));
             let kept = (volume.authority_state(), volume.serving_window()) == (state, window);
             (state, outcome, kept)
         };
@@ -614,18 +616,18 @@ fn an_own_holder_report_is_rejected_in_each_state(dispatch: Dispatch) {
             Serving::Recovering,
             "premise: the crossing left the machine recovering"
         );
-        let mut judged = vec![judge(volume)];
+        let mut judged = vec![judge(volume, 11)];
         let ready = volume.authority_event(Event::Readiness(Readiness::ReadReady { token }));
         assert_eq!(
             volume.authority_state(),
             Serving::Serving,
             "premise: the read readiness under the same token moved the machine to Serving: {ready:?}"
         );
-        judged.push(judge(volume));
+        judged.push(judge(volume, 12));
         volume.authority_event(Event::Withdraw(Cause::Planned));
-        judged.push(judge(volume));
+        judged.push(judge(volume, 13));
         volume.authority_event(Event::Close);
-        judged.push(judge(volume));
+        judged.push(judge(volume, 14));
         let rejected = |state| {
             (
                 state,
@@ -641,7 +643,8 @@ fn an_own_holder_report_is_rejected_in_each_state(dispatch: Dispatch) {
                 rejected(Serving::Withdrawn),
                 rejected(Serving::Closed)
             ],
-            "(state, outcome, window and state kept) of each own-holder Report: the record-basis dispatcher rejects \
+            "(state, outcome, window and state kept) of each own-holder Report, each submitted at a sample of \
+             its own past the window's opening sample: the record-basis dispatcher rejects \
              every own-holder Report as unsupported in each state past the crossing"
         );
     });
