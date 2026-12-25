@@ -28,6 +28,9 @@ use crate::run::tests::{
 };
 use crate::run::{ENDS, Words, exited};
 
+/// The unit file of the supervisor, beside the binary's crate.
+const UNIT: &str = include_str!("../../../kestrike-owner@.service");
+
 /// Each of the eleven statuses of `run` names its label and whether the supervisor starts no child behind
 /// it: a stop, a rerun, a hold, a deposal and a fault name theirs, the cycle's end names a fault, a start
 /// that ended short, a refusal and a start the mark of the boot refused keep the label the start carried,
@@ -111,10 +114,13 @@ fn the_supervisor_s_command_line_is_the_one_run_reads_back() {
 /// each with the line that says what the next start waits for; and 1 behind a supervision that ended short,
 /// with its reason, for a second supervisor of one state directory and for each error behind which a child
 /// may still stand. A word that ended with status 0 or 1 behind a child's refusal would be started again by
-/// its unit, which restarts behind every status but 2 and 9.
+/// its unit: the unit's list of the statuses it does not restart behind holds the word's 2 and 9 and no
+/// other.
 #[test]
 fn a_supervision_s_end_names_the_word_s_status() {
     assert_eq!((STOPPED, FAILED, REFUSED, CYCLE), (0, 1, 2, 9));
+    let listed = format!("\nRestartPreventExitStatus={REFUSED} {CYCLE}\n");
+    assert_eq!(UNIT.matches(&listed).count(), 1, "{listed:?}");
     assert_eq!(ended_as(&Ok(Stopped::Requested)), (0, None));
     let refused = "the child ended with status 2, a refusal of its command line, its configuration, its key \
                    file or a value of its start: no next child is started, and the next start follows its \
