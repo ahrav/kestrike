@@ -2120,9 +2120,13 @@ fn each_successive_rule_fails_an_altered_report_and_each_witness_needs_its_event
     let row = rows.find(|(shard, host, ..)| (*shard, *host) == (SHARD, H0));
     let (_, _, tenure, from) = row.expect("the zone log's row of H0's restart of s2");
     (tenure.a, *from) = (tenure.a + 2, *from + 1);
+    let failed = |judged: Option<Verdict>| judged.and_then(|verdict| verdict.rule());
     assert_eq!(
-        hosts::expected(&unadmitted).rule(),
-        Some(oracles::SUCCESSIVE_MINTED),
+        (
+            failed(hosts::zone_outcome(&unadmitted)),
+            failed(oracles::degraded(&unadmitted))
+        ),
+        (Some(hosts::NO_BUMP), Some(oracles::SUCCESSIVE_MINTED)),
         "a restart whose record history holds no version at the count it read"
     );
     // One of H0's two waits, s0's, logged as a standby's wait: the other alone does not reach the witness.
@@ -4762,6 +4766,19 @@ fn prewritten(
         ..first
     };
     records.insert(at, earlier);
+    let read = records[at - 1];
+    if read.owner == first.owner {
+        let renamed = ShardRecord {
+            standby: earlier.standby,
+            ..read
+        };
+        records[at - 1] = renamed;
+        for of in &mut r.degraded.restarts.incarnations {
+            if of.shard == shard && of.replied == Some(read) {
+                of.replied = Some(renamed);
+            }
+        }
+    }
     let stored = r.evidence.shard_versions.iter_mut();
     let (_, versions) = (stored.into_iter())
         .find(|(of, _)| of.get() == shard)

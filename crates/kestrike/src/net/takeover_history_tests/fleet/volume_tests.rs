@@ -1480,6 +1480,32 @@ fn a_restart_row_at_a_boot_tenure_fails_the_zone_rule_where_it_stands_in_for_ano
     assert_eq!(stood_in, Verdict::Fail(hosts::NO_BUMP, at));
 }
 
+#[test]
+fn a_restart_whose_first_version_is_no_bump_of_the_version_ahead_of_it_fails_the_zone_rule() {
+    let zone = passing(&Config::zone_loss(1));
+    let (shard, host, tenure, _) = zone.zones.restarts[0];
+    let at = shard as usize - 1;
+    let mut outrun = zone.clone();
+    let (_, versions) = &mut outrun.evidence.histories[at];
+    let bump = versions.iter().position(|version| {
+        (version.generation.get(), u64::from(version.attempts) * 2) == (tenure.g, tenure.a)
+    });
+    let bump = bump.expect("the restart's bump");
+    let ahead = versions[bump - 1];
+    assert_eq!(crate::failover::flip::bumped(&ahead), Ok(versions[bump]));
+    let later = crate::failover::records::ShardRecord {
+        attempts: ahead.attempts + 2,
+        ..ahead
+    };
+    versions.insert(bump, later);
+    let stored = &mut outrun.evidence.shard_versions[at].1;
+    let last = *stored.last().expect("a stored version");
+    stored.push(last + 1);
+    assert_eq!(hosts::zone_outcome(&zone), None);
+    let unbumped = Verdict::Fail(hosts::NO_BUMP, format!("shard {shard} host {host}"));
+    assert_eq!(hosts::zone_outcome(&outrun), Some(unbumped));
+}
+
 /// `zones.restarts`, `volumes.lost` and `volumes.stalled` use one-based shard IDs to reference `report.shards`.
 #[test]
 fn a_shard_id_that_names_no_row_fails_the_unrowed_rule_from_each_log_that_names_it() {

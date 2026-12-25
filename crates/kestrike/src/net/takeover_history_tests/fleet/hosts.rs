@@ -1988,10 +1988,19 @@ pub(crate) fn zone_outcome(report: &super::Report) -> Option<super::Verdict> {
 /// version, a shard the report holds no history row of included: the zone rule reads such a restart as one with
 /// no bump, whatever its sweep counted.
 fn bump_of(report: &super::Report, shard: u32, tenure: Tenure) -> Option<&ShardRecord> {
-    let bumped = |version: &&ShardRecord| {
-        version.generation.get() == tenure.g && u64::from(version.attempts) * 2 == tenure.a
+    let versions = versions_of(report, shard);
+    bump_at(versions, tenure).map(|at| &versions[at])
+}
+
+/// `bump_at` recognizes the start of `tenure` only when its first matching record equals
+/// [`crate::failover::flip::bumped`] applied to the preceding record.
+fn bump_at(versions: &[ShardRecord], tenure: Tenure) -> Option<usize> {
+    let named = |version: &ShardRecord| {
+        super::owners::tenure_at(crate::failover::retire::Target::of(version)) == tenure
     };
-    versions_of(report, shard).iter().find(bumped)
+    let at = versions.iter().position(named)?;
+    let ahead = versions.get(at.checked_sub(1)?)?;
+    (crate::failover::flip::bumped(ahead).ok()? == versions[at]).then_some(at)
 }
 
 /// Whether a returning owner of `shard` owes a nonempty retained set: `bump`, the version of the shard record
@@ -3689,11 +3698,14 @@ pub(super) fn fallback_witnesses(
         let reopened = drop.zip(last).is_some_and(|(clear, last)| {
             let cleared = &versions[clear];
             let (g, a) = tenure(cleared);
-            // A cold restart must reopen `cleared` with only the attempt incremented by one.
-            let reopening = crate::failover::flip::bumped(cleared).ok();
-            let bumped = versions.get(clear + 1).is_some_and(|record| {
-                let whole = Some(*record) == reopening;
-                whole && record.owner == last.host
+            let redesignated = |record: &ShardRecord| {
+                let standby = cleared.standby;
+                ShardRecord { standby, ..*record } == *cleared
+            };
+            let bumped = bump_at(versions, last.tenure).is_some_and(|bump| {
+                let between = versions.get(clear + 1..bump);
+                between.is_some_and(|between| between.iter().all(redesignated))
+                    && versions[bump].owner == last.host
             });
             let ended = versions.last().is_some_and(|record| {
                 tenure(record) == (last.tenure.g, last.tenure.a) && record.owner == last.host
@@ -3711,9 +3723,8 @@ pub(super) fn fallback_witnesses(
         ];
     }
     let restored = last.is_some_and(|last| {
-        let bump = versions.iter().find(|record| {
-            tenure(record) == (last.tenure.g, last.tenure.a) && record.owner == last.host
-        });
+        let bump = bump_at(versions, last.tenure).map(|bump| &versions[bump]);
+        let bump = bump.filter(|bump| bump.owner == last.host);
         let served =
             (last.sweep).is_some_and(|(eligible, served)| eligible > 0 && served == eligible);
         served && bump.is_some_and(certified)

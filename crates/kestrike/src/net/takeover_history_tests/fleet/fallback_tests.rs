@@ -1188,6 +1188,69 @@ fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses
 }
 
 #[test]
+fn a_restart_witness_reads_the_bump_of_the_version_directly_ahead_of_it() {
+    let inserted = |of: &Report, at: usize, ahead: ShardRecord| {
+        let mut report = of.clone();
+        report.evidence.histories[FAULTED].1.insert(at, ahead);
+        let stored = &mut report.evidence.shard_versions[FAULTED].1;
+        let last = *stored.last().expect("a stored version");
+        stored.push(last + 1);
+        report.verdicts = report.judged();
+        report
+    };
+    let damaged = run_shared(&Config::cold_fallback(1, true)).expect("a run that ends");
+    let [_, _, cleared, bump, ..] = *versions(&damaged) else {
+        panic!("{:?}", versions(&damaged));
+    };
+    assert_eq!(crate::failover::flip::bumped(&cleared), Ok(bump));
+    assert!(cleared.standby.is_some());
+    // The clearing tenure writes `between`, and every version behind it keeps the field `between` changed.
+    let rewritten = |edit: &dyn Fn(&mut ShardRecord)| {
+        let mut between = cleared;
+        edit(&mut between);
+        assert_ne!(between, cleared);
+        let mut report = inserted(&damaged, 3, between);
+        report.evidence.histories[FAULTED].1[4..]
+            .iter_mut()
+            .for_each(edit);
+        report
+    };
+    let cold = |reopened: bool| {
+        [
+            (true, hosts::CHECKPOINT_DROPPED),
+            (reopened, hosts::COLD_REOPENED),
+        ]
+    };
+    let undesignated = rewritten(&|record| record.standby = None);
+    let recapped = rewritten(&|record| record.page_cap = record.page_cap.saturating_add(1));
+    assert_eq!(
+        hosts::situations(&undesignated),
+        cold(true),
+        "a write of the clearing tenure that changes the standby alone"
+    );
+    assert_eq!(
+        hosts::situations(&recapped),
+        cold(false),
+        "a write of the clearing tenure that changes the page cap"
+    );
+    let intact = run_shared(&Config::cold_fallback(1, false)).expect("a run that ends");
+    let [seed, bump, ..] = *versions(&intact) else {
+        panic!("{:?}", versions(&intact));
+    };
+    assert_eq!(crate::failover::flip::bumped(&seed), Ok(bump));
+    assert_eq!(hosts::situations(&intact), [(true, hosts::SUFFIX_RESTORED)]);
+    let later = ShardRecord {
+        attempts: bump.attempts + 1,
+        ..seed
+    };
+    assert_eq!(
+        hosts::situations(&inserted(&intact, 1, later)),
+        [(false, hosts::SUFFIX_RESTORED)],
+        "a version of a later attempt between the seed and the bump"
+    );
+}
+
+#[test]
 fn a_conforming_drop_of_any_generation_passes_the_checkpoint_rule_and_an_altered_one_fails() {
     type Edit<'e> = &'e dyn Fn(&mut Report);
     let legal = run_shared(&Config::cold_fallback(1, true)).expect("a run that ends");

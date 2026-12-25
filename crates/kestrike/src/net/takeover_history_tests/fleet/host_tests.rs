@@ -6912,9 +6912,14 @@ fn control_a_returning_restart_over_a_replacement_fails_the_zone_rule_when_it_ow
         let histories = &mut report.evidence.histories;
         let checkpoint = histories[0].1[0].checkpoint;
         assert!(checkpoint.is_some(), "a seeded record names its checkpoint");
-        let versions = histories[hosts::FAULTED].1.iter_mut();
-        let version = versions.into_iter().find(|version| bumped(version));
-        version.expect("the restart's bump").checkpoint = checkpoint;
+        let versions = &mut histories[hosts::FAULTED].1;
+        let bump = versions
+            .iter()
+            .position(bumped)
+            .expect("the restart's bump");
+        for version in &mut versions[bump - 1..=bump] {
+            version.checkpoint = checkpoint;
+        }
     };
     let (zone, _) = cold("Some((0, 0))");
     assert_eq!(judged(named), (zone, Some(hosts::CHECKPOINT)));
