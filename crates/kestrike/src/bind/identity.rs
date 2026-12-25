@@ -2423,6 +2423,26 @@ impl Host {
     /// that of [`Mounts::of`] for a table it rejects, and that of
     /// [`shown`](Self::shown) where a mount covers either attribute.
     pub(crate) fn function_attributes(&self, bdf: &str) -> io::Result<(PathBuf, PathBuf)> {
+        let [config, reset] = self.function_entries(bdf, ["config", "reset"])?;
+        Ok((config, reset))
+    }
+
+    /// The `config` attribute of the PCI function at `bdf` alone, the kernel's own as [`shown`](Self::shown) judges it under one read of the calling thread's mount table. A caller that clears the function's bus mastering and reads the clear back needs `config` and nothing else of the function, so this judges no other entry: a mount over the function's `reset` refuses [`function_attributes`](Self::function_attributes) and not this.
+    ///
+    /// # Errors
+    ///
+    /// As [`function_attributes`](Self::function_attributes), for `config` alone.
+    pub(crate) fn function_config(&self, bdf: &str) -> io::Result<PathBuf> {
+        let [config] = self.function_entries(bdf, ["config"])?;
+        Ok(config)
+    }
+
+    /// The entries `names` of the PCI function at `bdf`, in their order, each judged by [`shown`](Self::shown) under one read of the calling thread's mount table, which follows the check of the address.
+    fn function_entries<const N: usize>(
+        &self,
+        bdf: &str,
+        names: [&str; N],
+    ) -> io::Result<[PathBuf; N]> {
         if !canonical_bdf(bdf) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -2432,10 +2452,11 @@ impl Host {
         let table = self.mount_table()?;
         let mounts = Mounts::of(&table, self)?;
         let function = self.pci(bdf);
-        let (config, reset) = (function.join("config"), function.join("reset"));
-        self.shown(&mounts, &config)?;
-        self.shown(&mounts, &reset)?;
-        Ok((config, reset))
+        let entries = names.map(|name| function.join(name));
+        for entry in &entries {
+            self.shown(&mounts, entry)?;
+        }
+        Ok(entries)
     }
 
     /// Candidates are mounts that path lookup reaches and whose mount points

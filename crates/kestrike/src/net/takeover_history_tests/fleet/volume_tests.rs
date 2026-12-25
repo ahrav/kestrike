@@ -566,7 +566,7 @@ fn a_reread_behind_a_held_restart_s_bump_lets_the_standby_take_the_shard_over_on
             .next()
     };
     let ended = fenced(
-        &|step| matches!(step, Step::End { shard, host } if (shard.get(), host.get()) == (S3, H3)),
+        &|step| matches!(step, Step::End { shard, host, .. } if (shard.get(), host.get()) == (S3, H3)),
     );
     let detached = fenced(
         &|step| matches!(step, Step::Detach { shard, host } if (shard.get(), host.get()) == (S3, H3)),
@@ -1655,6 +1655,25 @@ fn the_volume_scenarios_fail_their_rules_by_name_and_read_a_missing_witness_unru
     let rule = "a replacement receipt's create made a second volume";
     let second = altered(&correlated, |r| r.volumes.made = 2);
     assert_eq!(second.rule(), Some(rule));
+    let doubled = altered(&correlated, |r| {
+        let first = r.volumes.provided[0].clone();
+        r.volumes.provided.push(first);
+    });
+    assert_eq!(doubled.rule(), Some(rule));
+    let retried = |r: &mut Report, made: usize| {
+        let at = r.volumes.lost[0] as usize - 1;
+        let receipt = r.evidence.receipts[at].as_mut().unwrap();
+        receipt.attempt = 2;
+        let volume = receipt.phase.volume().unwrap();
+        r.volumes.provided.push((receipt.token(), volume));
+        r.volumes.made = made;
+        r.evidence.replaced = vec![(1, made)];
+    };
+    let third = altered(&correlated, |r| retried(r, 3));
+    assert_eq!(third.rule(), Some(rule));
+    assert_eq!(altered(&correlated, |r| retried(r, 2)), Verdict::Pass);
+    let twice = altered(&correlated, |r| r.evidence.replaced = vec![(1, 2)]);
+    assert_eq!(twice, missing(hosts::FLIPS));
     let rule = "a create reached the provider before the operator released the correlated hold";
     let early = altered(&correlated, |r| r.volumes.calls_at_release = Some(1));
     assert_eq!(early.rule(), Some(rule));
@@ -2770,8 +2789,8 @@ fn a_flip_across_a_standby_s_attach_record_leaves_its_entry_and_returns_no_witne
         .map(|row| (row.round, row.verdict))
         .collect();
     assert_eq!(records, [(across.round, refused)]);
-    // One flip moved s3, to the spare on the host the step recorded, and the displaced volume's stored record reads
-    // retired with that host's attach entry, which the step's write left there.
+    // The operator flips s3 to the spare. The step commits the standby's attach entry on the displaced volume before
+    // the operator retires that volume.
     assert_eq!(flips(&report, S3), 1);
     let versions = history(&report, S3);
     let (first, last) = (versions[0], versions[versions.len() - 1]);
@@ -2785,7 +2804,7 @@ fn a_flip_across_a_standby_s_attach_record_leaves_its_entry_and_returns_no_witne
         .filter_map(|(_, versions)| versions.last())
         .map(|(_, held)| (held.state, held.live(across.host).is_some()))
         .collect::<Vec<_>>();
-    assert_eq!(displaced, [(VolumeState::Retired, true)]);
+    assert_eq!(displaced, [(VolumeState::Retired, false)]);
 }
 
 /// Controls of the standby-across-flip outcome, each over the passing report of root 1 with one field altered: a

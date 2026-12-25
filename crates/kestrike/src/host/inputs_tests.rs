@@ -406,7 +406,6 @@ fn the_poll_admits_a_bound_peer_and_retires_on_an_unbound_recorded_attach() {
     assert_eq!(retirement.trigger(), &Trigger::Events);
 }
 
-/// Resolving B's instance lets [`takeover`] proceed while B's pair enrollment is pending.
 #[test]
 fn a_takeover_over_the_computed_peers_admits_a_bound_unenrolled_attach() {
     let record = takeover_tests::shard_record();
@@ -415,7 +414,7 @@ fn a_takeover_over_the_computed_peers_admits_a_bound_unenrolled_attach() {
     let nominated = published[0];
     let volume = b_unenrolled();
     let store = store(record, volume.clone());
-    takeover_tests::fence_owner(&store);
+    takeover_tests::fence_among(&store, shard(), |host| host == owner_host());
 
     let unbound = without_b(c_host(), &volume);
     let mut card = card_after_cas(&store, c_pair(), c_host(), &a_holds_c_registered());
@@ -438,6 +437,17 @@ fn a_takeover_over_the_computed_peers_admits_a_bound_unenrolled_attach() {
         "an unhealthy observer mints no witness"
     );
     assert!(build(witness.until_us).is_none(), "an expired witness");
+    let mut card = card_after_cas(&store, c_pair(), c_host(), &a_holds_c_registered());
+    let refused = (build(40).unwrap())
+        .run(&mut client(&store), &stored_c(), &mut card)
+        .unwrap_err();
+    assert_eq!(
+        (refused.check, refused.recovery),
+        (takeover::Check::Unfenced, None)
+    );
+    assert!(card.log.is_empty());
+    assert_eq!(shard_now(&store), record);
+    takeover_tests::fence_owner(&store);
     let mut card = card_after_cas(&store, c_pair(), c_host(), &a_holds_c_registered());
     build(40)
         .unwrap()

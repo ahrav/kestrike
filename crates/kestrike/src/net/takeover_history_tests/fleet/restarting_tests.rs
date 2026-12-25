@@ -1053,7 +1053,7 @@ fn the_report_logged_after_a_refused_incarnation_carries_the_incarnations_pair()
     fleet.cells[AT].world.reservation.borrow_mut().entries =
         vec![registrant(foreign, 1, true), registrant(pair, 2, false)];
 
-    let grounds = [Grounds::over(storage_shared(1, fleet.share_on(member)))];
+    let grounds = [Grounds::shared(fleet.share_on(member))];
     let pools = [Pools::new(&grounds[0])];
     let mut slots = Slots {
         grounds: &grounds,
