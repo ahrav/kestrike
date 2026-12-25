@@ -134,13 +134,15 @@ Compound values can share a line. Collections print a count and item lines:
 Hosts print by their fleet number, volumes and instances by their IDs. A
 session prints as the number g * 2^32 + a of its generation g and epoch a,
 with the two behind it: `session 12884901894 (g 3, a 6)` is 3 * 2^32 + 6.
-Hold g against a shard record's `generation` line, and a against the tenure
-the record names, whose a is twice its `attempts`. A volume's nonzero fence
-prints in the same form; a volume's fence of 0 is no fence yet and prints as
-0. A page's fence prints in that form as well, from the number the page
-stores: the page's decoder holds it to no session, so its halves say nothing
-more than the number does. `kestrike-inspect` prints a record's session and
-a root's generation in the same form.
+The tenure a shard record names has the g of its `generation` line and an a
+of twice its `attempts`: `generation: 3` and `attempts: 4` name (g 3, a 8).
+The decoder holds each suffix's session to that g and to an even a from 2 to
+twice the attempts, and it holds a checkpoint's session to no rule. A
+volume's nonzero fence prints in the same form; a volume's fence of 0 is no
+fence yet and prints as 0. A page's fence prints in that form as well: a
+tenure writes its session as the page's fence, and the page's decoder does
+not check that. `kestrike-inspect` prints a record's session and a root's
+generation in the same form.
 
 A coverage page holds no shard and no page number of its own, so a page's
 value read under another page's key decodes and prints as that key's page.

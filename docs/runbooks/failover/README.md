@@ -642,9 +642,10 @@ prints `shard:`, `generation:` (`g`), `active:`, `owner:`, `attempts:` (`E`),
 execution, or `none`); formats 2 and 3 print `reach: shared`, `label: none` and
 `binding: none`. A session, in the `checkpoint:` line and in each `suffix:`
 line, prints as its number with the generation `g` and the epoch `a` it packs
-behind it, as `session 12884901894 (g 3, a 6)` for `3 * 2^32 + 6`, and so does
-a fence that is not 0: hold `g` against the `generation:` line, and `a`
-against the tenure the record names, whose `a` is twice its `attempts:`. A
+behind it, as `session 12884901894 (g 3, a 6)` for `3 * 2^32 + 6`, and a fence
+that is not 0 prints in the same form. The tenure a shard record names has the
+`g` of its `generation:` line and an `a` of twice its `attempts:`, so
+`generation: 3` and `attempts: 4` name `(g 3, a 8)`. A
 volume record prints `volume:`, `state:`, `shard:`, one `pair:`
 line for each recorded pair and one `event:` line for each attachment event
 (its number, kind, host, era and instance) among its fields. A census prints
