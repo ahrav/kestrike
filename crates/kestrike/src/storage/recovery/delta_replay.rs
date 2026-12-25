@@ -523,7 +523,7 @@ pub fn replayed<'a>(
 }
 
 /// Replays `ancestry` over `entries`, the named checkpoint's, from `cut`, as [`records`] reads it; the batch form of
-/// [`patch`] and [`Patch::fate`], which resolves the checkpoint's entries with the suffix's.
+/// [`patch`] and [`Patch::fate`]. Only checkpoint entries that pass both `shaped` and [`ranged`] reach [`records`].
 #[cfg(test)]
 pub fn replay(
     reader: (Crc32c, Shard, u64),

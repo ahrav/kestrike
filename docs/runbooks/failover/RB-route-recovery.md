@@ -301,6 +301,8 @@ differs from the present build's, or cannot be read, open RB-blocker at step 1 f
 step 3 sends the entry to step M1, which tells such a volume from a stale write on a slot of a volume of the
 present build's format, which stays this guide's observation. On an `nvme` or `hdd` device an equal write version
 leaves a second cause beside damage: a block-write verdict that changed between attaches, which step M1 names.
+On every device kind an equal write version leaves one more: a suffix insert that the load refuses, which step M1
+names with the entry's `entries.load_cause` and `entries.retention`, the fields that show it.
 
 ## A warm load refused `unrestorable`
 
@@ -311,10 +313,15 @@ warm install refused a pair the clock withholds, and `saved` or `limit` for ever
 `load-refused-clock` fires on the cause `clock`. The clock's verdict gives the refusal only where no earlier
 refusal stands, so an earlier refusal keeps its own label and cause, or none, under an untrusted
 clock: where the slot's verdict refuses nothing, a load with an unread unit and a clock error reads `unreadable`,
-and a load whose slot decode withheld an entry reads `unrestorable` with the cause `saved`. The label `units` for
-restored entries past the pool's capacity is judged behind the clock's verdict, so a load past the capacity that
-may hold a present pair reads `unrestorable` with the cause `clock` under an untrusted clock and is held, and under
-a trusted reading it opens where that reading omits what made it too large and reads `units` where it does not.
+and a load whose slot decode withheld an entry reads `unrestorable` with the cause `saved`. The label `units`
+reads at two places. Where the checkpoint's own rows hold more units than the pool's capacity, the slot's verdict
+refuses `units` with the cause `limit` ahead of the clock's verdict, under either clock; that total counts every
+row of the checkpoint, also one that a later stage would omit. Where those rows fit, the `units` of the restored
+entries is judged behind the clock's verdict and behind the conversion: a load whose restored entries pass the
+capacity and that may hold a present pair reads `unrestorable` with the cause `clock` under an untrusted clock and
+is held where no earlier refusal stands. Under a trusted reading the conversion can still refuse a pair
+`unrestorable` with the cause `clock` or `saved`; behind it the restored entries read `units` with the cause
+`limit` while they pass the capacity, and a set within the capacity still meets the load's later checks.
 [RB-activation step 12](RB-activation.md#step-12-a-warm-restart-reads-a-trusted-clock) states the clock's
 prerequisite and its preflight. On AArch64 the shipped reader trusts a reading only behind a recorded daemon
 executable whose digest is an entry of its table of audited executables, which holds no entry at this revision:

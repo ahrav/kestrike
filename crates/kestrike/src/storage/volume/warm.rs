@@ -66,6 +66,7 @@
 //!   It does so before any clock verdict on the entry, so every load omits the entry at any reading.
 //!   Every later loader omits each entry whose stored pair is [`PortableExpiry::ABSENT`], whatever lifetime it
 //!   could assign: a checkpoint stays readable after a later fill reuses the units it names.
+//!   Incarnation 0 in a kept checkpoint entry indicates corrupt saved data.
 //!   Every other admitted entry restores, or the attempt refuses before any table write:
 //!   a sequence entry, a record length or session the tenure does not admit, a malformed pair other than the absent
 //!   one, a pair the clock withholds, or an entry the slot decode or the suffix withheld, whatever its expiry or
@@ -519,8 +520,7 @@ pub(super) fn convert(job: Convert) -> Converted {
                 break;
             }
             // The stored absent pair identifies a live-only binding at every clock reading, so every load omits its
-            // entry. `retained` returns `Expired` only if every later load omits the entry or keeps it expired, so a
-            // later fill can reuse the units either omission frees.
+            // entry.
             let pair = (entry.deadline_ns, entry.lifetime_ms);
             if live_only(pair) {
                 out.omitted += 1;
@@ -539,6 +539,10 @@ pub(super) fn convert(job: Convert) -> Converted {
             {
                 out.omitted += 1;
                 continue;
+            }
+            if AllocationId::of_record_tag(named.allocation).incarnation() == 0 {
+                out.refuse(LoadRefusal::Unrestorable, Some(LoadCause::Saved));
+                break;
             }
             let (1, Some(&bits), Ok(expires_at_s)) = (extents.len(), extents.first(), deadline)
             else {

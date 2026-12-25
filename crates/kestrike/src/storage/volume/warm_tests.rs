@@ -2739,7 +2739,8 @@ fn a_torn_counts_unit_opens_a_load_of_absent_pairs_under_a_refused_clock() {
 }
 
 #[test]
-fn a_checkpoint_row_that_no_writer_makes_ends_as_a_sound_row_of_its_pair_and_coverage_does() {
+fn a_checkpoint_row_that_no_writer_makes_is_omitted_as_a_sound_row_is_or_refused_at_the_conversion()
+{
     use super::super::super::recovery::LoadCause::Saved;
     let (store, written, _) = written(2);
     let ended = |entries: &[CaptureEntry], covered: &[[u8; 32]]| {
@@ -2791,9 +2792,18 @@ fn a_checkpoint_row_that_no_writer_makes_ends_as_a_sound_row_of_its_pair_and_cov
         "a row of the incarnation 0 with the absent pair is omitted as a sound row of that pair is"
     );
     assert_eq!(
-        ended(&unissued, &[]).0,
-        MetadataOutcome::Unloadable(LoadRefusal::Slot),
-        "a kept row of the incarnation 0 with a present pair is refused at the install"
+        ended(&unissued, &[]),
+        (
+            MetadataOutcome::Unloadable(LoadRefusal::Unrestorable),
+            Some(Saved),
+            (0, 0)
+        ),
+        "a kept row of the incarnation 0 with a present pair is refused at the conversion"
+    );
+    assert_eq!(
+        ended(&unissued, &[unissued[0].key]),
+        open(1, 1),
+        "a row of the incarnation 0 whose key the coverage holds is omitted as a sound covered row is"
     );
     assert_eq!(
         ended(&written, &[]),
@@ -2816,17 +2826,22 @@ fn a_load_past_the_unit_capacity_waits_for_the_clock_and_a_trusted_reading_opens
     use super::super::super::extent::ExtentLocator;
     use super::super::super::portable::scripted::{ScriptedClock, TEST_EARLIEST};
     use super::super::super::recovery::LoadCause::{Clock, Limit};
-    let (store, alive, _) = written(3);
+    let (store, mut alive, _) = written(4);
     let units = alive.iter().flat_map(|entry| &entry.extents);
     let units = units.map(|&bits| ExtentLocator::from_bits(bits).len_units());
     assert!(
-        units.eq([1, 1, 1])
+        units.eq([1, 1, 1, 1])
             && (alive.iter())
-                .all(|entry| entry.lifetime_ms > 0 && entry.deadline_ns > TEST_EARLIEST),
-        "premise: three entries of one unit each, whose pairs outlive the fixture's reading: {alive:?}"
+                .all(|entry| entry.lifetime_ms > 0 && entry.deadline_ns > TEST_EARLIEST + 2_000_000),
+        "premise: four entries of one unit each, whose pairs outlive the fixture's reading: {alive:?}"
     );
+    let fourth = alive.pop().expect("premise: four entries");
     let mut lapsed = alive.clone();
     (lapsed[0].deadline_ns, lapsed[0].lifetime_ms) = (TEST_EARLIEST - 1, 1_000);
+    let mut passing = alive.clone();
+    (passing[0].deadline_ns, passing[0].lifetime_ms) = (TEST_EARLIEST + 1_000_000, 1_000);
+    let mut mixed = lapsed.clone();
+    mixed.push(fourth);
     let ended = |entries: &[CaptureEntry], untrusted: bool| {
         relaunch_in(
             two_units_usable,
@@ -2878,6 +2893,22 @@ fn a_load_past_the_unit_capacity_waits_for_the_clock_and_a_trusted_reading_opens
         ended(&lapsed, false),
         (MetadataOutcome::Open, None, false, (2, 1)),
         "under a trusted reading that omits the lapsed entry the two restored units fill the two usable ones"
+    );
+    let past = (
+        MetadataOutcome::Unloadable(LoadRefusal::Units),
+        Some(Limit),
+        true,
+    );
+    assert_eq!(
+        ended(&passing, false),
+        (past.0, past.1, past.2, (0, 0)),
+        "an entry whose deadline lies inside the reading's bounds restores as an expired member and keeps its \
+         unit, so three restored units pass the two usable ones"
+    );
+    assert_eq!(
+        ended(&mixed, false),
+        (past.0, past.1, past.2, (0, 1)),
+        "three restored units beside one omitted entry pass the two usable ones"
     );
 }
 

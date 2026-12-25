@@ -916,7 +916,9 @@ The drop is issued exactly when all of these hold (`decide` and `fall_back`, mod
   stays held by its coverage page, the one holder of it there. The load's `WarmReport` counts such a suffix in
   `suffix_closed`, apart from `suffix_tails`; the host report's `entries.retention` and the recovery line carry
   `suffix_tails` and no count of closed suffixes. Where the REMOVE of a covered entry stands at or above such an
-  end, each later load omits that entry again by its coverage and counts no unit for it;
+  end, each later load of a build that holds its unit total to the entries it restores omits that entry again by
+  its coverage and counts no unit for it ([RB-rollback](RB-rollback.md#what-the-code-does) states what a build
+  without that rule does over such a history);
 - the tenure's authority neither withdrew nor closed;
 - the device's identity stands: the volume the sequence checked on `ebs`, and on single reach a committed label
   that the valid roots carry;
@@ -1299,14 +1301,15 @@ The code tells a volume of another format from a damaged one by the root pair:
   is neither absent nor well-formed among them. The load reads the cause `Limit` where the first failed block of each damaged suffix whose
   block was read has the class `Limit` and no earlier refusal ended the load, and `Saved` otherwise. So a suffix
   whose first failed block is of the other encoding reads `Limit`, a block of this build's encoding whose first
-  failed record is an insert past this build's load limits reads `Limit` as well, and a block whose checksum fails
-  reads `Saved`. A block at or above the certified end that the start reads and that passes every identity and checksum
+  failed record is an insert that fails only this build's load limits reads `Limit` as well, and a block whose
+  checksum fails reads `Saved`. A block at or above the certified end that the start reads and that passes every identity and checksum
   check of the other encoding, the sealed sector identities among them, ends the warm load
   `Unloadable(OtherEncoding)` before any install (row `attach-other-encoding`). The attach takes the first
   refusal that applies, in the corruption table's order: the slot's verdict, `Unreadable`, `OtherEncoding`,
   `StaleWrite`, then `Unrestorable`, with one exception: a slot's verdict of `Entries` by the rule of
   the final set, the slot's entries and its suffix's together, yields to `Unreadable` where a block of the suffix
-  failed its read (row `attach-unreadable`) or its two reads returned other bytes. So a load that holds a failed block below the certified end and also such a
+  failed its read (row `attach-unreadable`) or its two reads returned other bytes. The `Unloadable(Units)` of the
+  restored entries stands outside that order, behind it and behind the conversion, at the restore. So a load that holds a failed block below the certified end and also such a
   block at or above it refuses `Unloadable(OtherEncoding)`, and the `StaleWrite` refusals of the sentence before
   stand for a load with no unread unit or block and no such block. For `OtherEncoding` the entry reads
   `entries.load_refusal` `other-encoding`, which names a block whose bytes verify under the encoding of the other
@@ -1657,7 +1660,10 @@ While the remedy is open, the operator does not:
   `unloadable` with `stale-write`, and for a `foreign-format` entry whose root version is unread, read also which
   build last served the volume: the `build.digest` of the last host report in which an entry read `serving` for
   it, and that build's declared `recovery block` write version beside this build's (the write range of `Family::RecoveryBlock` in
-  `failover/rollout/formats.rs`, the set [RB-rollback](RB-rollback.md) step 1 compares). The tool that prints a
+  `failover/rollout/formats.rs`, the set [RB-rollback](RB-rollback.md) step 1 compares). For an entry that reads
+  `unloadable` with `stale-write`, read also `entries.load_cause` and, where the entry carries it,
+  `entries.retention` (`first_damage`, `failed_units`, `unread_units`, `suffix_damage`) from the same entry, and
+  record each as read or unread. The tool that prints a
   build's format set reads `TBD - BLOCKS EXECUTION`. A changed digest alone shows a deploy: every rebuild changes
   it, also one that keeps the root version.
 - **Expected invariant:** one of six readings. A volume of another format: `entries.metadata` `foreign-format`,
@@ -1763,11 +1769,13 @@ While the remedy is open, the operator does not:
   `unloadable` names a slot, which the recovery guide's row `load-refused` covers. A `stale-write` entry whose
   `entries.retention` reads `first_damage` null and `failed_units` 0 and counts `suffix_damage` above 0 can come
   from a suffix insert, or the new entry of a REPLACE, of the incarnation 0 or of an expiry pair that is neither
-  absent nor well-formed: the load refuses it with the cause `saved`, and its block passes its identity and
+  absent nor well-formed: the load refuses it with the cause `saved` where that insert is the first failed record
+  of its block, and its block passes its identity and
   checksum checks, so a read of the device shows no damaged block behind it. Read the device's persistence
-  unit where it can be read, and escalate to `{escalation_owner}` with the label and both readings. Where the last
+  unit where it can be read, and escalate to `{escalation_owner}` with the label, both readings and, for a
+  `stale-write` entry, `entries.load_cause` and the `entries.retention` account as read or unread. Where the last
   serving build or its format set cannot be read, an `unsupported` or `unloadable` entry has an unknown cause:
-  record that and escalate with both readings. An `entries.ended` `fault` beside any `entries.metadata` label
+  record that and escalate with the same readings. An `entries.ended` `fault` beside any `entries.metadata` label
   other than the single-reach `foreign-format` fault above, or
   whose exit text names no `RootArea` or `Layout` with a unit above 16384 bytes: another setup fault, which this
   procedure does not cover; escalate to `{escalation_owner}` with the text, and do not return to step 3, whose

@@ -2006,15 +2006,26 @@ fn an_insert_or_a_new_entry_that_no_writer_makes_is_a_saved_hole_and_supersedes_
         identity: named,
         cause: Cause::Evict,
     };
-    let load = loaded(removal);
+    let load = loaded(removal.clone());
     let excluding = SuffixReport {
         excluded: vec![named],
         ..SuffixReport::default()
     };
     assert_eq!(
-        (load.entries, load.report),
-        (vec![p.clone()], excluding),
-        "a REMOVE of the incarnation 0 excludes the identity it names and leaves no hole"
+        (load.entries, &load.report),
+        (vec![p.clone()], &excluding),
+        "a REMOVE of the incarnation 0 leaves no hole, and P, of another incarnation, stays"
+    );
+    let mut target = p.clone();
+    target.allocation = named.allocation;
+    let mut medium = Medium::default();
+    let head = medium.write(0, packed(0, &[removal]));
+    let (live, report, patch) = medium.patch(0, &[suffix(0, head, head)]);
+    assert_eq!((live, report), (vec![], excluding));
+    assert_eq!(
+        (patch.fate_of(&target), patch.fate_of(&p)),
+        (Fate::Excluded, Fate::Kept),
+        "the suffix-only replay excludes the row of the incarnation 0 that the REMOVE names, and keeps P"
     );
 }
 
@@ -2034,6 +2045,12 @@ fn a_replace_whose_new_entry_fails_the_limits_excludes_its_old_identity_and_its_
     let mut foreign = owner(1, &[(8, 1)]);
     foreign.key[9] = 3;
     foreign.session += 1 << 32;
+    let mut unissued = owner(1, &[(8, 1)]);
+    unissued.key[9] = 4;
+    unissued.allocation &= !0xFFFF_FFFF;
+    let mut unpaired = owner(1, &[(8, 1)]);
+    unpaired.key[9] = 5;
+    (unpaired.deadline_ns, unpaired.lifetime_ms) = (5_000_000_000, 0);
     // One block with the one REPLACE, certified or standing at the certified end, replayed over a checkpoint that
     // holds the old entry and alone for its patch.
     let replayed = |new: &CaptureEntry, certified: bool| {
@@ -2067,6 +2084,8 @@ fn a_replace_whose_new_entry_fails_the_limits_excludes_its_old_identity_and_its_
     let cases = [
         ("limits", &past_payload, 1, LoadCause::Limit),
         ("session", &foreign, 0, LoadCause::Saved),
+        ("incarnation", &unissued, 0, LoadCause::Saved),
+        ("pair", &unpaired, 0, LoadCause::Saved),
     ];
     for (case, new, limited, cause) in cases {
         // Valid checkpoint entries that share only the rejected entry's key, its slot or its unit inside the limits.
