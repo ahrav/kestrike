@@ -1762,6 +1762,9 @@ fn each_refusal_maps_to_the_one_exit_its_class_names() {
         Check::Coverage(FenceRefused::Fence(exhausted)),
         Check::Coverage(FenceRefused::Fence(absent)),
         Check::Coverage(FenceRefused::Fencing(page_cap)),
+        // The two other refusals of the fencing, as the sequence would leave them with no flip and no hint.
+        Check::Coverage(FenceRefused::Fencing(FencingRefusal::Shard)),
+        Check::Coverage(FenceRefused::Fencing(FencingRefusal::Generation)),
         Check::Named,
         Check::PastLimit(crate::failover::restart::tests::past_limit(4)),
     ];
@@ -1772,7 +1775,15 @@ fn each_refusal_maps_to_the_one_exit_its_class_names() {
     let holder = *inputs().holder();
     let key = (&holder, inputs().shard(), crate::host::link::tests::run(2));
     for check in restart_parks {
-        let unbumped = matches!(check, Check::Local(_) | Check::Named | Check::PastLimit(_));
+        let unbumped = matches!(
+            check,
+            Check::Local(_)
+                | Check::Named
+                | Check::PastLimit(_)
+                | Check::Coverage(FenceRefused::Fencing(
+                    FencingRefusal::Shard | FencingRefusal::Generation
+                ))
+        );
         let recovery = (!unbumped).then_some(at);
         let refused = restart_seq::Refused {
             check: check.clone(),
@@ -1782,13 +1793,27 @@ fn each_refusal_maps_to_the_one_exit_its_class_names() {
         let exit = restart_exit(&refused);
         assert_eq!(exit, parked(&check), "{check:?}");
         assert!(exit.parks(), "{check:?}");
-        let published = uncompletable_status(key, &exit, &RecoveryStatus::NO_ATTEMPT).is_some();
+        // The recovery status as the sequence leaves it: one restart, refused with this refusal.
+        let mut attempt = RecoveryStatus::NO_ATTEMPT;
+        attempt.start(RecoveryKind::Restart, 0);
+        attempt.refuse(RecoveryRefusal::from(&refused));
+        let published = uncompletable_status(key, &exit, &attempt).map(|status| {
+            let entry = status.entry.expect("the parked status carries an entry");
+            (status.phase, status.ended, entry.recovery.check)
+        });
+        let on = on_the_record.contains(&check);
+        let label = match check {
+            Check::Named => RecoveryCheck::Named,
+            _ => RecoveryCheck::Coverage,
+        };
+        let parked_on = (
+            crate::failover::report::Phase::Parked,
+            Some(crate::failover::report::Ended::Refused),
+            Some(label),
+        );
         assert_eq!(
             (uncompletable(&exit), published),
-            (
-                on_the_record.contains(&check),
-                on_the_record.contains(&check)
-            ),
+            (on, on.then_some(parked_on)),
             "{check:?}: whether the park publishes the status of such a record and ends on a repaired one"
         );
     }
