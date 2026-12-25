@@ -17,6 +17,29 @@ const DEVICE_FAILURE_SERVES: Replacement = (
     "val deviceFailureServes = false",
     "val deviceFailureServes = true",
 );
+const MARK_ENDS_COMMANDS: Replacement = (
+    r#"advance("fenceMark", i), unchangedRestart, unchangedShard,"#,
+    concat!(
+        r#"advance("fenceMark", i), unchangedShard, holding' = holding, holder' = holder, preempts' = preempts, "#,
+        "landed' = landed, fb' = fb, recordsRead' = recordsRead, deviceActs' = deviceActs, fencing' = fencing, ",
+        "writes' = writes, held' = if (endedAt(a.host)) 0 else held, ",
+        "queued' = if (endedAt(a.host)) 0 else queued,",
+    ),
+);
+const ENDED_AT: Replacement = (
+    "  action fenceMark(h: str): bool = {",
+    concat!(
+        "  def endedAt(h: str): bool = procs.keys().exists(p => procs.get(p).host == h ",
+        "and procs.get(p).phase == \"ended\")\n",
+        "  action fenceMark(h: str): bool = {",
+    ),
+);
+const EXIT_DRAINS: Replacement = (
+    "or procs.get(p).prkey == NOBODY or procs.get(p).phase",
+    "or procs.get(p).phase",
+);
+const LANDING_STEP: &str = "any { unheldStep, land, landQueued }";
+const LANDING_TURNS: usize = 16;
 const REPORT_SKIPS_MARK: Replacement = (
     "carries(p), known, fencedBeside(q.host),",
     r#"carries(p), known, rc.attaches.keys().forall(i => newest(q.host) == i or not(live(rc.attaches.get(i).host))),"#,
@@ -229,5 +252,58 @@ pub(super) fn cases() -> Result<Vec<Case>, Refusal> {
         );
         cases.push(violated(directed(f, recipe), recipe.len() + 1)?);
     }
+
+    let drains = "NoPredecessorEffectAfterFB";
+    let ended = acts(&[r#"midTenure(1, "reset", false)"#]);
+    let ends = then(&ended, &[r#"fenceEnd("h1")"#, r#"fenceEnd("h3")"#]);
+    let premised = [MARK_ENDS_COMMANDS, ENDED_AT];
+    let unreached = "  val unreached = not(witnessUnheldExitFb)\n";
+    for (name, invariant, extra, mutations) in [
+        (
+            "tenure-unheldExit-exclusion",
+            drains,
+            "",
+            [&premised[..], &[EXIT_DRAINS]].concat(),
+        ),
+        (
+            "tenure-unheldExit-exclusion-reach-witnessUnheldExitFb",
+            "unreached",
+            unreached,
+            premised.to_vec(),
+        ),
+    ] {
+        let edits = mutations.into_iter().map(edit).collect();
+        let opened = format!(
+            "{RECLAIM_INIT}{}{extra}",
+            prefixed(&ends, Some(LANDING_STEP))
+        );
+        let mut f = declared(name, invariant, edits, opened);
+        f.step = Some("prefixed".into());
+        let bound = bounded(name, ends.len(), LANDING_TURNS)?;
+        f.settings.insert("BOUND".into(), bound.to_string());
+        if invariant != drains {
+            f.expected = crate::quint_check::Expected::Violation;
+            f.after = Some(Integer::from(ends.len() + 1));
+        }
+        cases.push(Case::try_from(f)?);
+    }
+    let taken = acts(&[
+        r#"takeoverStart("h2")"#,
+        "decideAny",
+        "reply(2)",
+        "takeoverReport1(2)",
+    ]);
+    let landed = then(&ended, &["land"]);
+    let landed = [
+        &landed[..],
+        &fence(&["h1", "h3"]),
+        &taken,
+        &exited[refused.len()..],
+    ]
+    .concat();
+    let landed = then(&landed, &["landQueued"]);
+    let name = "tenure-mutant-unheld-exit-without-exclusion";
+    let f = declared(name, drains, vec![edit(EXIT_DRAINS)], RECLAIM_INIT.into());
+    cases.push(violated(directed(f, &landed), landed.len() + 1)?);
     Ok(cases)
 }

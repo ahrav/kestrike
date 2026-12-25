@@ -26031,7 +26031,7 @@
       "id": "tenure-unheld-exit-model",
       "property": "NO-HOLDER-HOLD; UnheldExitBehindFence; UnheldExitBehindOwnTakeover; UnheldExitFbConfirmed; OwnBumpBeforePreempt; InterruptedTakeoverRetainsVolume",
       "transition": "a restart whose Report #1 shows nobody holding, behind its own host's takeover that refused at its Report #1, in the tenure model under unheldStep from the state behind that refusal, at four hosts, EMAX 5 and five requests, and as recipes: further attaches and their ends, designations, fences and takeovers of other hosts, bumps, rereads, Registers, Acquires, Reports #2, failed device steps and retirements",
-      "invariant": "a restart takes the exit at Report #1 only where the host's newest attempt before it is a takeover that activated the tenure the restart read and refused, every registrant is the own key or a recorded pair, and every entry of another host is gone or ended behind the takeover fence's mark; the refusal refusedUnheld stays enabled in each such state; the exit's reread, behind its acknowledged bump, goes on only where the shard record names the bumped tenure, the own attach is live and every entry of another host is gone or ended behind the mark; every FB of the exit follows the attempt's own Report #2, which shows the own key holding with the attach live and the record at the bumped tenure; an Acquire over a table that another host holds refuses with no FB and no retirement; the exit issues no preempt. LIMITS: the search is exhaustive to 20 turns behind the refused takeover and says nothing past them; the model holds no reservation type, no bound of the registration table, no instance under two hosts and no volume record that names another shard, which are the Rust cases of no-holder-hold-retains-volume; that no command of a marked host reaches the volume is the premise EXCLUSION of takeover-reservation-provider-premises, so NoPredecessorEffectAfterFB leaves an attempt of the exit out",
+      "invariant": "a restart takes the exit at Report #1 only where the host's newest attempt before it is a takeover that activated the tenure the restart read and refused, every registrant is the own key or a recorded pair, and every entry of another host is gone or ended behind the takeover fence's mark; the refusal refusedUnheld stays enabled in each such state; the exit's reread, behind its acknowledged bump, goes on only where the shard record names the bumped tenure, the own attach is live and every entry of another host is gone or ended behind the mark; every FB of the exit follows the attempt's own Report #2, which shows the own key holding with the attach live and the record at the bumped tenure; an Acquire over a table that another host holds refuses with no FB and no retirement; the exit issues no preempt. LIMITS: the search is exhaustive to 20 turns behind the refused takeover and says nothing past them; the model holds no reservation type, no bound of the registration table, no instance under two hosts and no volume record that names another shard, which are the Rust cases of no-holder-hold-retains-volume; that no command of a marked host reaches the volume is the premise EXCLUSION of takeover-reservation-provider-premises, so for an attempt of the exit the model shows no predecessor effect behind its FB only as that premise gives it: NoPredecessorEffectAfterFB leaves such an attempt out, and what stands in its place is that at the exit's reread every entry of another host is gone or ended behind the mark, and that behind the exit's Acquire the table names the own key as the one holder; behind that Acquire the device refuses a host that is not registered, so what the model leaves open is a command of a marked host that is on its way ahead of the Acquire; where the model is given the premise, as a mark that ends the outstanding writes of the marked host's ended incarnation, NoPredecessorEffectAfterFB holds for the exit too over every order of the marks, the landings and the exit to 16 turns behind the ends of the owner's and the third host's entries (tenure-unheldExit-exclusion), and without the premise the owner's queued write lands behind the exit's FB and breaks it (tenure-mutant-unheld-exit-without-exclusion)",
       "job": "quint",
       "tests": [
         "tenure-unheldExit-safety",
@@ -26041,7 +26041,9 @@
         "tenure-run-unheldExitRereadRefusesALaterAttach",
         "tenure-run-unheldExitRereadRefusesALaterAttach-reached",
         "tenure-run-unheldExitMeetsASecondSuccessorsHolding",
-        "tenure-run-unheldExitMeetsASecondSuccessorsHolding-reached"
+        "tenure-run-unheldExitMeetsASecondSuccessorsHolding-reached",
+        "tenure-unheldExit-exclusion",
+        "tenure-unheldExit-exclusion-reach-witnessUnheldExitFb"
       ],
       "controls": [
         {
@@ -26059,6 +26061,10 @@
         {
           "test": "tenure-mutant-unheld-exit-serves-without-report2",
           "violation": "violation UnheldExitFbConfirmed"
+        },
+        {
+          "test": "tenure-mutant-unheld-exit-without-exclusion",
+          "violation": "violation NoPredecessorEffectAfterFB"
         }
       ],
       "reference": "quint/tenure.qnt restartReport1Exits, restartUnheldReread and restartAcquire; the section on the unheld exit of quint/README.md; crates/kestrike-tools/src/quint_check/tenure/exits.rs; the exit's link to the code is the trace takeover_unheld_then_exit (tenure-fencer-trace-correspondence)"

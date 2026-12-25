@@ -175,6 +175,7 @@
 {"family": "tenure", "name": "tenure-handoff-reach-witnessArmRereadRefused", "after": 5, "trace": null},
 {"family": "tenure", "name": "tenure-handoff-reach-witnessArmReport2Refused", "after": 11, "trace": null},
 {"family": "tenure", "name": "tenure-reach-witnessUnheldExitFb", "after": 12, "trace": null},
+{"family": "tenure", "name": "tenure-unheldExit-exclusion-reach-witnessUnheldExitFb", "after": 4, "trace": null},
 {"family": "preserve", "name": "preserve-fallback-reach-witnessColdRecovered", "after": 9, "trace": null},
 {"family": "preserve", "name": "preserve-fallback-reach-witnessColdTenurePublished", "after": 9, "trace": null},
 {"family": "suffix", "name": "suffix-handoff-reach-witnessHandoffRecovered", "after": 5, "trace": null},

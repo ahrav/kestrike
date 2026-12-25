@@ -1298,7 +1298,15 @@ hold: the reservation's type, a full registration table, one instance under two
 hosts and a volume record that names another shard. `NoPredecessorEffectAfterFB`
 leaves out an attempt on the exit as it leaves out a takeover: that no command
 of a fenced host reaches the volume is the premise FENCE-EXCLUSION of
-`docs/storage-assumptions.md`, and the model takes it from the mark.
+`docs/storage-assumptions.md`. `tenure-unheldExit-exclusion` gives the model that
+premise: the mark ends the outstanding writes of the marked host's ended
+incarnation, and the property then holds for the exit as well, over every order
+of the marks, the landings and the exit for 16 turns behind a reset that ended
+the owner's registration and the ends of the owner's and the third host's
+entries. `tenure-unheldExit-exclusion-reach-witnessUnheldExitFb` reaches the exit's FB there, and
+`tenure-mutant-unheld-exit-without-exclusion`, which asks the property of the
+exit without the premise, breaks it: the owner's queued write lands behind the
+exit's FB.
 
 The lineage arm (D20) is the one sequence by which a host the record names
 owner reaches FB while a recorded pair of another host holds: a handoff
