@@ -19,7 +19,7 @@ use crate::restart::executable;
 use crate::rust_lane::Lane;
 
 #[derive(Clone, Copy, Debug)]
-pub(super) enum Left {
+pub(in crate::rust_lane_checkers) enum Left {
     Symbolic,
     Hard,
     Dangling,
@@ -27,7 +27,8 @@ pub(super) enum Left {
 }
 
 impl Left {
-    pub(super) const ALL: [Left; 4] = [Left::Symbolic, Left::Hard, Left::Dangling, Left::Fifo];
+    pub(in crate::rust_lane_checkers) const ALL: [Left; 4] =
+        [Left::Symbolic, Left::Hard, Left::Dangling, Left::Fifo];
 
     pub(super) fn plant(self, kept: &Path, planted: &Path, text: &str) {
         match self {
@@ -53,7 +54,7 @@ impl Left {
     }
 }
 
-pub(super) fn fifo(path: &Path) {
+pub(in crate::rust_lane_checkers) fn fifo(path: &Path) {
     let planted = Command::new("mkfifo")
         .arg(path)
         .status()
@@ -229,7 +230,7 @@ pub(super) fn assert_evidence_unlinked_by_the_standard_rm(lane: &Lane, evidence:
 
 /// On `SIGTERM` during the lock digest, the lane must replace the planted `exit.txt` entry and
 /// preserve the contents or absence of `kept`.
-pub(super) fn assert_stopped_in_the_lock_digest(
+pub(in crate::rust_lane_checkers) fn assert_stopped_in_the_lock_digest(
     lane: &Lane,
     evidence: &Path,
     command: Command,
