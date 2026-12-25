@@ -237,27 +237,21 @@ fn an_attach_error_that_names_no_driver_condition_is_the_cause_of_the_restart_it
     assert_eq!(cause, Some(Cause::Open(OpenReason::Driver(locked))));
 }
 
-/// An owner entry that carries the recovery part a status reads for a restart that `refusal` ended, with the check
-/// and the next step the contract view reads from it: the entry is sealed in a report and the report accepted, so
-/// the two words are the decoded report's.
-fn reported(refusal: RecoveryRefusal) -> (VolumeEntry, String, String) {
+/// An owner entry that carries the recovery part a status reads for a restart that `refusal` ended.
+fn held_entry(refusal: RecoveryRefusal) -> VolumeEntry {
     let mut status = RecoveryStatus::NO_ATTEMPT;
     status.start(RecoveryKind::Restart, 0);
     status.refuse(refusal);
-    let entry = VolumeEntry {
+    VolumeEntry {
         recovery: status.recovery(0),
         ..controls::owner()
-    };
-    let view = view_of_entry("a refused restart", entry);
-    let part = &view["entries"][0]["recovery"];
-    let word = |field: &str| part[field].as_str().expect("a label").to_owned();
-    (entry, word("check"), word("next"))
+    }
 }
 
 /// A restart of the owner its record names, whose attach refuses for a recorded size or sector size other than
-/// the volume's, holds, and its report alone names the cause: the sealed entry of the refusal decodes to the
-/// check `geometry-mismatch` with the next step `hold` and fires `hold-device` once, and the restart's own check
-/// is its typed cause. Controls: a kernel binding and a held device lock read `driver`, and a connect that the
+/// the volume's, holds, and its report alone names the cause: the entry of the refusal, sealed in a report,
+/// accepted and decoded, reads the check `geometry-mismatch` with the next step `hold` and fires `hold-device`
+/// once, and the restart's own check is its typed cause. Controls: a kernel binding and a held device lock read `driver`, and a connect that the
 /// transport fails reads `ready`, the label of the ready wait that fails behind it; each holds and fires the row
 /// once. A sequence that reads the size error as no driver condition reports it as `ready`, and a mapping that
 /// gives every driver condition one label reports it as `driver`.
@@ -294,12 +288,11 @@ fn a_restart_whose_attach_refuses_a_changed_size_holds_and_its_sealed_entry_name
             "{refused:?}: {exit:?}"
         );
         assert!(unconnected, "{refused:?}: the connect left nothing to stop");
-        let (entry, read, next) = reported(refusal.expect("a refused restart names its class"));
-        assert_eq!(
-            (read.as_str(), next.as_str()),
-            (check, "hold"),
-            "{refused:?}"
-        );
+        let entry = held_entry(refusal.expect("a refused restart names its class"));
+        let view = view_of_entry("a refused restart", entry);
+        let part = &view["entries"][0]["recovery"];
+        assert_eq!(part["check"], check, "{refused:?}");
+        assert_eq!(part["next"], "hold", "{refused:?}");
         assert_eq!(fired_on_entries("hold-device", &[entry]), 1, "{refused:?}");
         let cause = cause.expect("a refused restart names its cause");
         assert_eq!(cause.to_string(), text, "{refused:?}");

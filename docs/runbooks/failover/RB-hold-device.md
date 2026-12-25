@@ -84,10 +84,14 @@ the device acceptance record, so no hold stands on that record's refusal.
   tells that cause from `driver`, the label of the driver check's other values, and from `ready`, in a restart, in
   a takeover and in a single-reach sequence alike (`driver_check` in `failover/report/recovery.rs`). A takeover
   that refuses at it reads `next` `restart` and fires no row; the restart behind it holds. The entry carries
-  neither size. A hold on `geometry-mismatch` goes to a release and a new bind on each host that attaches the
-  volume, by the item on that refusal in the Deviation of
+  neither size. An install on a withheld attachment, which the test build and a lab build alone compile, hands
+  the fencer no reason, so a size that changed between that attach and the install still reads `ready`. Beside a
+  shard record of shared reach, a hold on `geometry-mismatch` goes to a release and a new bind on each host
+  whose attach refuses, by the item on that refusal in the Deviation of
   [RB-bind-volume step 3](RB-bind-volume.md#step-3-bind), ahead of any provider case and never to a resize: the
-  product repairs no changed size and refreshes no recorded capacity. `host-id` the host ID set; `first-report` and `second-report` a Report that did not complete;
+  product repairs no changed size and refreshes no recorded capacity. Beside a shard record of single reach
+  that runbook serves no bind of the device's kind: make no release by that item, retain the volume and
+  escalate to `{escalation_owner}` with the entry and the record. `host-id` the host ID set; `first-report` and `second-report` a Report that did not complete;
   `not-holding` and `not-sole` a Report that was no observation; `preempt` the self Preempt-and-Abort;
   `unobserved` a Report that counts more than `owner.registrant_max` registrants while the recorded pairs and the
   registrations under ended keys, with the own pair, account for every listed one, so the Report is no observation
@@ -123,7 +127,7 @@ the device acceptance record, so no hold stands on that record's refusal.
   neither line keeps the routes below.", is for a check `driver` on a shard whose record states single reach;
   every other entry goes on behind that sentence. A check `driver` on a shard whose record states single
   reach (`Reach::Instance` or `Reach::Attached`): the single-reach sequence reports each attach error the driver
-  returned as `driver` (`failover/report/recovery.rs`), a held address, lock or binding among them, which the
+  returned but the size error as `driver` (`failover/report/recovery.rs`), a held address, lock or binding among them, which the
   entry does not tell apart. Outside the crate's test build and its `measure` build the build attaches no `nvme` or `hdd` kind: the
   single-reach fencer's constructor refuses `SingleReachCheck::Unsupplied` before any sequence runs, no host path
   publishes an entry for that refusal, so it reaches this step by no route, and the held owner's host formed
@@ -245,7 +249,7 @@ the device acceptance record, so no hold stands on that record's refusal.
   escalate to `{escalation_owner}` with the entry, the device line where the mode printed one and the slot line
   where one was read. A record with neither line keeps the routes
   below. Any other check outside the
-  nine above, such as `bump` with a store label or `coverage`, names no device step: the planner prints this blocker
+  ten above, such as `bump` with a store label or `coverage`, names no device step: the planner prints this blocker
   for every held entry but a recorded holder's, one of an `unheld` or `unverified` withdrawal, one whose recovery
   check reads `unheld` and the diagnostic entry of an unknown bump (`device_hold` in `failover/zone_loop/plan.rs`).
   Route it by [RB-blocker step 3](RB-blocker.md#step-3-open-the-section-of-the-check) and leave this section. An entry
@@ -330,10 +334,13 @@ the device acceptance record, so no hold stands on that record's refusal.
   [step V3](#step-v3-open-the-provider-case). Steps V1 to V3 read an EBS volume and do not apply to instance
   storage (`Reach::Instance`): escalate a suspected device there to `{escalation_provider}`.
   `geometry-mismatch` recurs on every rerun, beside a shard record of shared or of single reach: each attach
-  under the bind's record refuses until that record holds the volume's size, so the hold recurs until a release
-  and a new bind on each host that attaches the volume, by the item on that refusal in the Deviation of
-  [RB-bind-volume step 3](RB-bind-volume.md#step-3-bind). It is no entry of "another check" below: take it to
-  that item ahead of any provider case, and never to a resize.
+  under the bind's record refuses until that record holds the volume's size. It is no entry of "another check"
+  below, and it goes ahead of any provider case and never to a resize. Beside a shard record of shared reach,
+  take it to a release and a new bind on each host whose attach refuses, by the item on that refusal in the
+  Deviation of [RB-bind-volume step 3](RB-bind-volume.md#step-3-bind); a `geometry-mismatch` that reads again
+  on a host behind its new bind is that item's second refusal, so run no second release and escalate to
+  `{escalation_owner}`. Beside a shard record of single reach, which that runbook's bind does not serve, make
+  no release by that item, retain the volume and escalate to `{escalation_owner}` with the entry and the record.
   Another check recurs on every rerun, or a
   hold with no check recurs with no check, and no standby takes over: suspect the device; read the
   volume's EC2 status as in [step V1](#step-v1-confirm-the-impairment-and-the-hold), and open a provider case

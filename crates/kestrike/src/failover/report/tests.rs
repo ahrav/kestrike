@@ -1476,6 +1476,15 @@ fn fields_and_fixtures() {
     }
     assert!(!debug.contains("key"));
     assert_labels_match(&contract);
+    // The check table's standing labels keep their places, so `driver` and `ready` keep the codes 10 and 11, and
+    // the label of a changed size stands behind the last of them as code 48.
+    let checks = contract["labels"]["recovery.check"].as_array().unwrap();
+    let placed = [9, 10, 46, 47].map(|at| checks[at].as_str().unwrap());
+    assert_eq!(
+        (checks.len(), placed),
+        (48, ["driver", "ready", "unfenced", "geometry-mismatch"])
+    );
+    assert_eq!(contract["label_first_code"]["recovery.check"], 1);
     let (state, entries) = owner_serving();
     let base = entries[0];
     let labelled = STATES

@@ -757,6 +757,7 @@
    "document": "crates/kestrike/src/failover/rollout/formats.rs",
    "region": [],
    "in": ["Family::Report => Versions::one(version(report::SCHEMA)),",
+          "Family::Link => Versions::one(version(crate::host::link::VERSION)),",
           "self.reads.0 <= writer.writes.0 && writer.writes.1 <= self.reads.1",
           "return Err(FormatRefusal::PresentReads(family));",
           "return Err(FormatRefusal::TargetReads(family));"]},

@@ -1200,6 +1200,7 @@
             "failover::restart::tests::negative_control_a_restart_that_skips_its_preflights_takes_a_checkpoint_outside_the_layout",
             "failover::restart::tests::negative_control_an_unrecorded_holder_fails_the_recorded_holder_refusal",
             "failover::restart::tests::refuse_at_each_check",
+            "failover::restart::tests::the_attach_s_size_error_is_a_driver_condition_of_its_own",
             "failover::restart::tests::report_two_is_judged_under_the_bumped_tenure",
             "failover::restart::tests::restart_ignores_a_conflicting_assignment",
             "failover::restart::tests::restart_reads_no_assignment",

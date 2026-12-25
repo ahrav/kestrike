@@ -19931,6 +19931,7 @@
         "host::standby_tests::a_takeover_that_unwinds_leaves_its_attempt_running",
         "host::cause::tests::a_restart_whose_attach_refuses_a_changed_size_holds_and_its_sealed_entry_names_the_mismatch",
         "host::standby_tests::a_takeover_whose_attach_refuses_a_changed_size_reruns_and_its_sealed_entry_names_the_mismatch",
+        "failover::restart::tests::the_attach_s_size_error_is_a_driver_condition_of_its_own",
         "failover::report::recovery::tests::each_single_reach_check_reports_its_label_and_store_class"
       ],
       "controls": [],
