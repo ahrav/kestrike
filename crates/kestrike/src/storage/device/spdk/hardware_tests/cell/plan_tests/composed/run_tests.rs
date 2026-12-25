@@ -817,6 +817,27 @@ fn the_digest_line_names_the_bytes_ahead_of_it_and_the_samples_as_the_sealed_gol
     assert_eq!(sha256_of(GOLDEN_SAMPLES.as_bytes()), samples);
     assert_eq!(seal(&mut text, samples), Ok(()));
     assert_eq!(text, include_str!("fixtures/composed-sealed.jsonl"));
+    let mut short = GOLDEN_COMPOSED.to_owned();
+    assert_eq!(
+        seal(&mut short, &samples[1..]),
+        Err("cell-composed: its digest line holds 170 bytes in place of 171".to_owned())
+    );
+    assert_eq!(short, GOLDEN_COMPOSED);
+    let mut of_a_cut_run = GOLDEN_COMPOSED.to_owned();
+    assert_eq!(
+        super::file::closing(&mut of_a_cut_run, samples, true),
+        Ok(())
+    );
+    assert_eq!(
+        of_a_cut_run, GOLDEN_COMPOSED,
+        "a cut run's text takes no digest line"
+    );
+    let mut of_a_whole_run = GOLDEN_COMPOSED.to_owned();
+    assert_eq!(
+        super::file::closing(&mut of_a_whole_run, samples, false),
+        Ok(())
+    );
+    assert_eq!(of_a_whole_run, text);
     let line = text.strip_prefix(GOLDEN_COMPOSED).unwrap();
     let composed = "a0971d9d0dfe6c8a78c88a886e15c72012b9907d7c3d3fcac55bf09fb7b64df1";
     let stated =

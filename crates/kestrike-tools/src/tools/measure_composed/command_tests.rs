@@ -228,6 +228,41 @@ fn files_of_another_digest_run_seed_or_member_and_a_run_short_of_five_phases_are
         composed(retired).refusal(),
         "the composed file states another retired_units or attach_budget_bytes than the workload's"
     );
+    let budgeted = changed(
+        &whole.composed,
+        "\"attach_budget_bytes\":268435456",
+        "\"attach_budget_bytes\":536870912",
+    );
+    assert_eq!(
+        composed(budgeted).refusal(),
+        "the composed file states another retired_units or attach_budget_bytes than the workload's"
+    );
+    let two_seeds = of_workload(&whole, "\"seeds\": [34]", "\"seeds\": [34, 35]");
+    assert!(
+        two_seeds.judged(None).is_ok(),
+        "the control: both files name seed 34"
+    );
+    let two_runs = "the samples file and the composed file name two runs, kinds or seeds";
+    let of_the_composed = Files {
+        composed: changed(&two_seeds.composed, "\"seed\":34", "\"seed\":35"),
+        samples: two_seeds.samples.clone(),
+        workload: two_seeds.workload.clone(),
+    };
+    assert_eq!(
+        of_the_composed.refusal(),
+        two_runs,
+        "the composed file's seed alone"
+    );
+    let of_the_samples = Files {
+        samples: changed(&two_seeds.samples, "\"seed\":34", "\"seed\":35"),
+        composed: two_seeds.composed.clone(),
+        workload: two_seeds.workload.clone(),
+    };
+    assert_eq!(
+        of_the_samples.refusal(),
+        two_runs,
+        "the samples file's seed alone"
+    );
     let cut = whole.composed.lines().count() - 1;
     let short: String = (whole.composed.split_inclusive('\n').take(cut)).collect();
     assert_eq!(
@@ -277,7 +312,7 @@ fn files_of_another_digest_run_seed_or_member_and_a_run_short_of_five_phases_are
         composed(unacked).refusal(),
         "the composed file counts the rows of phase steady otherwise than the files hold them"
     );
-    let outside = "the composed file holds a row of phase steady intended ahead of the phase's command in the samples, or of its begin where it holds none, or ended behind its end, of a key outside the population or of a size of no class";
+    let outside = "the composed file holds a row of phase steady intended ahead of the phase's command in the samples, or of its begin where it holds none, or ended behind its end, of a key outside the population or of a size of no class with a weight";
     for (from, to) in [
         ("[6856833,6858500,6860250,", "[6856833,6858500,6860251,"),
         ("[5023500,5024250,5026500,", "[5023499,5023499,5026500,"),
@@ -536,7 +571,7 @@ fn a_mutation_row_intended_ahead_of_its_phase_s_command_is_refused_and_one_at_th
     };
     assert_eq!(
         between.refusal(),
-        "the composed file holds a row of phase restart intended ahead of the phase's command in the samples, or of its begin where it holds none, or ended behind its end, of a key outside the population or of a size of no class",
+        "the composed file holds a row of phase restart intended ahead of the phase's command in the samples, or of its begin where it holds none, or ended behind its end, of a key outside the population or of a size of no class with a weight",
         "a replace of key 4 acknowledged between the restart's begin at 7871250 and its command"
     );
 }
@@ -844,5 +879,260 @@ fn the_first_recovered_hit_leaves_out_the_keys_of_an_acknowledged_fill_and_of_an
         judged.lines.contains(&recovered("1.683250")),
         "key 0's hit at 8873750 stands behind its fill and key 4's behind its replace, so key 5's at 9555000 is the first: {}",
         judged.lines
+    );
+}
+
+fn of_workload(files: &Files, from: &str, to: &str) -> Files {
+    let workload = changed(&files.workload, from, to);
+    let (was, is) = (
+        sha256::hex(files.workload.as_bytes()),
+        sha256::hex(workload.as_bytes()),
+    );
+    Files {
+        samples: changed(&files.samples, &was, &is),
+        composed: changed(&files.composed, &was, &is),
+        workload,
+    }
+}
+
+#[test]
+fn restarted_fills_stand_in_the_load_alone_and_a_closed_load_acknowledges_the_population_s_fills() {
+    let whole = files();
+    let judged = whole.judged(None).unwrap();
+    let composed = |composed: String| Files {
+        composed,
+        ..files()
+    };
+    for (line, phase, history) in [
+        (10, "steady", None),
+        (11, "saturation", None),
+        (20, "restart", Some(("\"history\":9", "\"history\":10"))),
+        (21, "refill", None),
+    ] {
+        let other = lined(&whole.composed, line, "\"restarted\":0", "\"restarted\":1");
+        let other = match history {
+            Some((from, to)) => lined(&other, line, from, to),
+            None => lined(
+                &other,
+                line,
+                "\"refused\":{}",
+                "\"refused\":{\"begin InProgress\":1}",
+            ),
+        };
+        assert_eq!(
+            composed(other).refusal(),
+            format!(
+                "the composed file counts restarted fills in phase {phase}, and the load alone starts a refused fill again"
+            )
+        );
+    }
+    let retried = lined(&whole.composed, 2, "\"restarted\":0", "\"restarted\":2");
+    let retried = lined(
+        &retried,
+        2,
+        "\"refused\":{}",
+        "\"refused\":{\"reserve CleanReserve\":2}",
+    );
+    assert_eq!(
+        composed(retried).judged(None).as_ref(),
+        Ok(&judged),
+        "a load that started two refused fills again and acknowledged every fill"
+    );
+
+    let unfilled = "the composed file holds a closed load that issued another count of fills than the population, or that ended one of them unacknowledged";
+    let first = "[5005500,5005500,5007750,\"fill\",0,4096,\"acked\"]";
+    for (outcome, cause) in [("refused", "{\"reserve CleanReserve\":1}"), ("error", "{}")] {
+        let tallied = lined(
+            &whole.composed,
+            2,
+            "\"fill\":{\"acked\":8,\"error\":0,\"hit\":0,\"mismatched\":0,\"miss\":0,\"refused\":0}",
+            &match outcome {
+                "refused" => {
+                    "\"fill\":{\"acked\":7,\"error\":0,\"hit\":0,\"mismatched\":0,\"miss\":0,\"refused\":1}"
+                }
+                _ => {
+                    "\"fill\":{\"acked\":7,\"error\":1,\"hit\":0,\"mismatched\":0,\"miss\":0,\"refused\":0}"
+                }
+            },
+        );
+        let ended = Files {
+            samples: changed(&whole.samples, first, &first.replace("acked", outcome)),
+            composed: lined(
+                &tallied,
+                2,
+                "\"refused\":{}",
+                &format!("\"refused\":{cause}"),
+            ),
+            ..files()
+        };
+        assert_eq!(ended.refusal(), unfilled, "a load fill that ends {outcome}");
+    }
+    let fewer = Files {
+        samples: changed(&whole.samples, &format!("{first}\n"), ""),
+        composed: lined(
+            &lined(&whole.composed, 2, "\"acked\":8,", "\"acked\":7,"),
+            2,
+            "\"issued\":{\"fill\":8,",
+            "\"issued\":{\"fill\":7,",
+        ),
+        ..files()
+    };
+    assert_eq!(
+        fewer.refusal(),
+        unfilled,
+        "a load of seven fills for eight objects"
+    );
+}
+
+#[test]
+fn a_refill_at_its_cap_a_saturation_short_of_its_span_and_other_opens_or_absent_counts_are_refused()
+{
+    let whole = files();
+    let judged = whole.judged(None).unwrap();
+    let ending = |end_us: u64| Files {
+        samples: changed(
+            &whole.samples,
+            "{\"phase\":\"refill\",\"end_us\":10732750}",
+            &format!("{{\"phase\":\"refill\",\"end_us\":{end_us}}}"),
+        ),
+        composed: lined(
+            &whole.composed,
+            21,
+            "\"elapsed_us\":19000",
+            &format!("\"elapsed_us\":{}", end_us - 10_713_750),
+        ),
+        ..files()
+    };
+    let cap = 10_714_250 + 60_000_000;
+    assert_eq!(
+        ending(cap - 1).judged(None).as_ref(),
+        Ok(&judged),
+        "a refill that ends one microsecond inside 60 s from its command at 10714250"
+    );
+    let capped = "the composed file holds a closed refill that ends at or behind refill_cap_s from its command, where the run is cut";
+    assert_eq!(ending(cap).refusal(), capped);
+    assert_eq!(ending(cap + 1).refusal(), capped);
+
+    let longer = of_workload(&whole, "\"saturation_s\": 1", "\"saturation_s\": 2");
+    assert_eq!(
+        longer.refusal(),
+        "the composed file holds a closed saturation that ends ahead of saturation_s from its begin",
+        "the saturation spans 1009750 us"
+    );
+
+    let composed = |composed: String| Files {
+        composed,
+        ..files()
+    };
+    let absent = lined(&whole.composed, 20, "\"absent\":1", "\"absent\":2");
+    assert_eq!(
+        composed(absent).refusal(),
+        "the composed file counts more absent keys in phase restart than acknowledged invalidations"
+    );
+    let revoked = "the composed file counts more revoked writes in phase steady than its refused fills and replaces, or one in a phase that replays no invalidation";
+    let two = "[5690166,5691250,5693500,\"replace\",2,4096,\"acked\"]";
+    let refused = changed(&whole.composed, two, &two.replace("acked", "refused"));
+    let refused = lined(
+        &refused,
+        10,
+        "\"replace\":{\"acked\":4,\"error\":0,\"hit\":0,\"mismatched\":0,\"miss\":0,\"refused\":0}",
+        "\"replace\":{\"acked\":3,\"error\":0,\"hit\":0,\"mismatched\":0,\"miss\":0,\"refused\":1}",
+    );
+    let one = lined(
+        &refused,
+        10,
+        "\"refused\":{}",
+        "\"refused\":{\"revoked\":1}",
+    );
+    assert_eq!(
+        composed(one).judged(None).as_ref(),
+        Ok(&judged),
+        "one refused replace, revoked"
+    );
+    let gets = lined(
+        &whole.composed,
+        10,
+        "\"hit\":2,\"mismatched\":0,\"miss\":3,\"refused\":0}",
+        "\"hit\":1,\"mismatched\":0,\"miss\":3,\"refused\":1}",
+    );
+    let gets = lined(&gets, 10, "\"refused\":{}", "\"refused\":{\"revoked\":1}");
+    let read = Files {
+        samples: changed(
+            &whole.samples,
+            "[5523500,5524500,5540250,\"get\",4,200000,\"hit\"]",
+            "[5523500,5524500,5540250,\"get\",4,200000,\"refused\"]",
+        ),
+        composed: gets,
+        ..files()
+    };
+    assert_eq!(
+        read.refusal(),
+        revoked,
+        "a refused get under the cause revoked"
+    );
+    let refill = lined(
+        &whole.composed,
+        21,
+        "\"refused\":{}",
+        "\"refused\":{\"revoked\":1}",
+    );
+    let refill = lined(
+        &refill,
+        21,
+        "\"fill\":{\"acked\":8,\"error\":0,\"hit\":0,\"mismatched\":0,\"miss\":0,\"refused\":0}",
+        "\"fill\":{\"acked\":7,\"error\":0,\"hit\":0,\"mismatched\":0,\"miss\":0,\"refused\":1}",
+    );
+    let last = "[10730000,10730000,10732750,\"fill\",7,200000,\"acked\"]";
+    let refilled = Files {
+        samples: changed(&whole.samples, last, &last.replace("acked", "refused")),
+        composed: refill,
+        ..files()
+    };
+    assert_eq!(
+        refilled.refusal(),
+        revoked.replace("steady", "refill"),
+        "a refused fill of the refill under the cause revoked"
+    );
+    let opens = "the composed file names other opens for its phases than the first for load, steady and saturation, the second for the restart and the third for the refill";
+    for (line, from, to) in [
+        (20, "\"open\":1,", "\"open\":2,"),
+        (21, "\"open\":2,", "\"open\":1,"),
+        (10, "\"open\":0,", "\"open\":1,"),
+    ] {
+        assert_eq!(
+            composed(lined(&whole.composed, line, from, to)).refusal(),
+            opens,
+            "{to}"
+        );
+    }
+}
+
+#[test]
+fn a_row_of_a_word_with_a_share_of_zero_and_a_size_of_a_class_with_no_weight_are_refused() {
+    let whole = files();
+    let disabled = |phase: &str| {
+        format!(
+            "the composed file holds a row of phase {phase} of a word whose share in the workload's composition is 0"
+        )
+    };
+    for zero in ["0", "0.0", "0.000000000"] {
+        let invalidates = of_workload(
+            &whole,
+            "\"invalidate_share\": 0.25",
+            &format!("\"invalidate_share\": {zero}"),
+        );
+        assert_eq!(invalidates.refusal(), disabled("steady"), "{zero}");
+        let replaces = of_workload(
+            &whole,
+            "\"replace_share\": 0.3",
+            &format!("\"replace_share\": {zero}"),
+        );
+        assert_eq!(replaces.refusal(), disabled("steady"), "{zero}");
+    }
+    let unweighted = of_workload(&whole, "\"weights\": [1, 3]", "\"weights\": [1, 0]");
+    assert_eq!(
+        unweighted.refusal(),
+        "the composed file holds a row of phase steady intended ahead of the phase's command in the samples, or of its begin where it holds none, or ended behind its end, of a key outside the population or of a size of no class with a weight",
+        "a replace of 200000 bytes, the class of weight 0"
     );
 }

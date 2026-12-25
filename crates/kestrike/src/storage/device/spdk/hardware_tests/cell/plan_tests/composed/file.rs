@@ -9,7 +9,13 @@ use super::ops::{OUTCOMES, Tally, Word};
 pub(super) const COMPOSED: &str = "cell-composed";
 pub(super) const FORM: u64 = 1;
 pub(super) const FILE_LIMIT: usize = 1 << 30;
-pub(super) const SEAL_BYTES: usize = 171;
+const SEAL_TEXT: [&str; 3] = [
+    "{\"composed_sha256\":\"",
+    "\",\"samples_sha256\":\"",
+    "\"}\n",
+];
+pub(super) const SEAL_BYTES: usize =
+    SEAL_TEXT[0].len() + SEAL_TEXT[1].len() + SEAL_TEXT[2].len() + 2 * 64;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Figures {
@@ -131,12 +137,24 @@ impl Lines {
 }
 
 pub(super) fn seal(text: &mut String, samples_sha256: &str) -> Result<(), String> {
-    let line = format!(
-        "{{\"composed_sha256\":\"{}\",\"samples_sha256\":\"{samples_sha256}\"}}\n",
-        sha256_of(text.as_bytes())
-    );
+    let [opening, between, closing] = SEAL_TEXT;
+    let own = sha256_of(text.as_bytes());
+    let line = format!("{opening}{own}{between}{samples_sha256}{closing}");
+    if line.len() != SEAL_BYTES {
+        return Err(format!(
+            "{COMPOSED}: its digest line holds {} bytes in place of {SEAL_BYTES}",
+            line.len()
+        ));
+    }
     let short = |_| format!("{COMPOSED}: no memory for its digest line");
     text.try_reserve(line.len()).map_err(short)?;
     text.push_str(&line);
     Ok(())
+}
+
+pub(super) fn closing(text: &mut String, samples_sha256: &str, cut: bool) -> Result<(), String> {
+    match cut {
+        true => Ok(()),
+        false => seal(text, samples_sha256),
+    }
 }

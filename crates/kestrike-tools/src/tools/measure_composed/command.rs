@@ -44,8 +44,13 @@ command_us in the samples file, or of its begin_us where the phase holds none, w
 phase's end_us, or that names a key outside the population or a size that is none of sizes.object_bytes. It
 refuses a phase that issued other counts of rows than it ended, whose refusals by cause and for history sum
 otherwise than its refused rows and its restarted fills, or whose elapsed_us is another span than the samples
-file holds for it, and an invalidate or replace row in load, saturation or refill. It refuses a samples file
-whose first line is longer than 4096 bytes or ends with no line feed. It
+file holds for it, and an invalidate or replace row in load, saturation or refill. It refuses restarted fills
+outside the load, a load that issued another count of fills than the population or ended one unacknowledged,
+more absent keys than acknowledged invalidations, a refill that ends at or behind refill_cap_s from its
+command, a saturation that ends ahead of saturation_s from its begin, other opens than 0, 0, 0, 1 and 2 for
+the five phases, a row of a word whose share is 0, and a row's size of a class whose weight is 0. It refuses a samples file
+that holds a line longer than 4096 bytes ahead of its line feed, or a last line with no line feed; it reads
+that bound on the first line ahead of every other reading. It
 then prints the MEASURE lines of measure-judge samples for the samples file: each measure that the run's
 phases give a line for, or with --targets those of them that the file's rows name for the workload's kind. Where the restart phase holds an
 acknowledged replace that ends inside the restart's span, it prints first-recovered-hit over the hits that no
@@ -147,6 +152,16 @@ pub fn judged(
     if third.phases.len() != 5 || third.phases.iter().any(|phase| phase.elapsed_us.is_none()) {
         return stated("holds fewer than five closed phases");
     }
+    if third
+        .phases
+        .iter()
+        .map(|phase| phase.open)
+        .ne([0, 0, 0, 1, 2])
+    {
+        return stated(
+            "names other opens for its phases than the first for load, steady and saturation, the second for the restart and the third for the refill",
+        );
+    }
     let bounded = &samples[..samples.len().min(LINE_MAX_BYTES + 1)];
     let Some(end) = bounded.iter().position(|&byte| byte == b'\n') else {
         let problem = match samples.len() > LINE_MAX_BYTES {
@@ -211,12 +226,59 @@ pub fn judged(
                 "counts the issued rows or the refusals of phase {word} otherwise than its ended rows: a closed phase ends each row it issued, and its refusals by cause and for history sum to its refused rows and its restarted fills"
             ));
         }
+        let load = phase.name == PhaseName::Load;
+        if !load && phase.restarted != 0 {
+            return stated(&format!(
+                "counts restarted fills in phase {word}, and the load alone starts a refused fill again"
+            ));
+        }
+        let fills = phase.issued[1];
+        if load && (fills != read.population_objects() || ended[1][ACKED] != fills) {
+            return stated(
+                "holds a closed load that issued another count of fills than the population, or that ended one of them unacknowledged",
+            );
+        }
+        if phase.absent > ended[2][ACKED] {
+            return stated(&format!(
+                "counts more absent keys in phase {word} than acknowledged invalidations"
+            ));
+        }
+        let replays = matches!(phase.name, PhaseName::Steady | PhaseName::Restart);
+        let revocable = match replays {
+            true => ended[1][REFUSED].checked_add(ended[3][REFUSED]),
+            false => Some(0),
+        };
+        if revocable.is_none_or(|writes| phase.revoked > writes) {
+            return stated(&format!(
+                "counts more revoked writes in phase {word} than its refused fills and replaces, or one in a phase that replays no invalidation"
+            ));
+        }
         if held.map(|phase| phase.end_us() - phase.begin_us()) != phase.elapsed_us {
             return stated(&format!(
                 "states another elapsed_us for phase {word} than the span the samples hold"
             ));
         }
-        let replays = matches!(phase.name, PhaseName::Steady | PhaseName::Restart);
+        let spanned = |from: u64, end: u64| u128::from(end.saturating_sub(from));
+        let capped = phase.name == PhaseName::Refill
+            && held.is_some_and(|phase| {
+                let command = phase.command_us().unwrap_or(phase.begin_us());
+                spanned(command, phase.end_us()) >= u128::from(read.refill_cap_s()) * 1_000_000
+            });
+        if capped {
+            return stated(
+                "holds a closed refill that ends at or behind refill_cap_s from its command, where the run is cut",
+            );
+        }
+        let short = phase.name == PhaseName::Saturation
+            && held.is_some_and(|phase| {
+                spanned(phase.begin_us(), phase.end_us())
+                    < u128::from(read.saturation_s()) * 1_000_000
+            });
+        if short {
+            return stated(
+                "holds a closed saturation that ends ahead of saturation_s from its begin",
+            );
+        }
         if !replays && !phase.rows.is_empty() {
             return stated(&format!(
                 "holds an invalidate or a replace row in phase {word}, which replays no open row"
@@ -229,12 +291,22 @@ pub fn judged(
         let within = |row: &Row| {
             span.is_some_and(|(from, end)| from <= row.intended_us && row.end_us <= end)
         };
-        let loaded = |row: &Row| {
-            row.key < read.population_objects() && read.object_bytes().contains(&row.bytes)
+        let classed = |bytes: u64| {
+            let classes = read.object_bytes().iter().zip(read.weights());
+            classes
+                .into_iter()
+                .any(|(&size, &weight)| weight > 0 && size == bytes)
         };
+        let loaded = |row: &Row| row.key < read.population_objects() && classed(row.bytes);
         if !phase.rows.iter().all(|row| within(row) && loaded(row)) {
             return stated(&format!(
-                "holds a row of phase {word} intended ahead of the phase's command in the samples, or of its begin where it holds none, or ended behind its end, of a key outside the population or of a size of no class"
+                "holds a row of phase {word} intended ahead of the phase's command in the samples, or of its begin where it holds none, or ended behind its end, of a key outside the population or of a size of no class with a weight"
+            ));
+        }
+        let shares = [member.invalidate_share.0, member.replace_share.0];
+        if (phase.rows.iter()).any(|row| shares[usize::from(row.replace)] == 0) {
+            return stated(&format!(
+                "holds a row of phase {word} of a word whose share in the workload's composition is 0"
             ));
         }
     }

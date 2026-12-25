@@ -29,7 +29,7 @@ use super::cell::tools::{
     Clock, MEASURES, MEASURES_BYTES, Pinned, Printed, TAPE, Tools, Unpinned, built,
     children_awaited, limits_as_errors, relayed, tool,
 };
-use super::file::{COMPOSED, seal};
+use super::file::{COMPOSED, closing};
 use super::input::Composed;
 use super::run::{self, Bench, Given, Runner};
 use super::tape::Taped;
@@ -103,13 +103,14 @@ poll of the phase's loop applied as failed, which counts no write refused at its
 publication; maintained, the calls and their microseconds by
 result; and elapsed_us, the phase's span in the samples, null where the phase's loop was cut. A restart's and a
 refill's span begins ahead of their open and the counts beside it begin behind it, and a phase whose open is
-refused has no line. The BUSY line's busy_ns sums the busy turns, those whose poll found a read event: it
-counts a maintenance call, an absence lookup, a restart and a second call behind a refusal where the turn they
+refused has no line. The BUSY line is the saturation loop's, and its busy_ns sums the busy turns, those whose
+poll found a read event: it counts a maintenance call and a second call behind a refusal where the turn they
 run in is busy, and none of an idle turn. cell-composed holds at most 1073741824 bytes, its
 digest line of 171 bytes among them: a row or a phase line that would leave that line no room cuts the run, and the file of such a run can end in rows with no line for their
-phase. The last line of a published cell-composed states the SHA-256 of the bytes ahead of it and of the
-published cell-samples, as composed_sha256 and samples_sha256, and measure-composed judge holds both files to
-it. The input check refuses an entry at cell-samples.tmp, cell-record.tmp, cell-owner-scope.tmp or
+phase. The last line of the published cell-composed of a run that no cut ended states the SHA-256 of the bytes
+ahead of it and of the published cell-samples, as composed_sha256 and samples_sha256, and measure-composed
+judge holds both files to it. The file of a cut run ends with no such line, so the judge refuses it. With no
+targets file, a judge that prints no MEASURE line fails the judgment. The input check refuses an entry at cell-samples.tmp, cell-record.tmp, cell-owner-scope.tmp or
 cell-owner.tmp in the state directory, which the run's writes of those four files would meet, and leaves it as
 it is. An admitted run removes
 cell-composed of an earlier run ahead of the bind. The judge is measure-composed judge over the workload file,
@@ -443,7 +444,11 @@ pub(super) fn judged(
     if code != 0 {
         return Err(format!("measure-composed judge exited {code}"));
     }
-    relayed(&text, kind)
+    let lines = relayed(&text, kind)?;
+    match inputs.targets.is_none() && lines.is_empty() {
+        true => Err("measure-composed judge printed no MEASURE line".to_owned()),
+        false => Ok(lines),
+    }
 }
 
 fn measured(var: Var<'_>, kind: Kind<'_>) -> i32 {
@@ -600,8 +605,9 @@ fn measured(var: Var<'_>, kind: Kind<'_>) -> i32 {
     let text = ran.as_ref().ok().map(|ran| ran.samples.text());
     let (sealing, copy) = published_pinned(&inputs.state, &claim, &mut custody, text);
     provenance.samples_sha256 = copy.as_ref().ok().map(|copy| copy.sha256().to_owned());
+    let cut = !ran.as_ref().is_ok_and(|ran| ran.cut.is_none());
     let lines = match (sealing.as_ref(), third.take(), &copy) {
-        (Some(lock), Some(mut text), Ok(copy)) => seal(&mut text, copy.sha256())
+        (Some(lock), Some(mut text), Ok(copy)) => closing(&mut text, copy.sha256(), cut)
             .and_then(|()| published(&binding::held_state(lock), &text)),
         _ => Err(format!("{COMPOSED} was not published")),
     };

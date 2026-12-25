@@ -26,6 +26,8 @@ use super::measure::{
 use super::tape::Taped;
 
 const PLAIN: &str = include_str!("../../fixtures/workload.json");
+const MEASURED: &str =
+    r#"MEASURE {"target": "made-composed.steady-p99", "value": 2, "low": 1, "high": 3}"#;
 
 fn composed_inputs(scratch: &Scratch) -> HashMap<String, String> {
     let workload = scratch.path().join("composed.json");
@@ -474,6 +476,39 @@ fn the_tape_and_the_judge_start_measure_composed_with_their_words_and_refuse_a_n
 }
 
 #[test]
+fn a_judge_that_prints_no_measure_line_fails_the_judgment_where_no_targets_file_is_given() {
+    let scratch = Scratch::new();
+    let mut inputs = inputs(scratch.path());
+    inputs.seed = 34;
+    let [samples, lines, targets] =
+        ["samples", "lines", "targets"].map(|name| scratch.path().join(name));
+    let judge = |inputs: &Inputs| {
+        let files = (samples.as_path(), lines.as_path());
+        judged(
+            (inputs, &sh()),
+            "made-composed",
+            files,
+            (&mut clock(), u64::MAX),
+        )
+    };
+    stand_in(&inputs, "true");
+    assert_eq!(inputs.targets, None);
+    assert_eq!(
+        judge(&inputs),
+        Err("measure-composed judge printed no MEASURE line".to_owned())
+    );
+    let targeted = Inputs {
+        targets: Some(targets.clone()),
+        ..inputs.clone()
+    };
+    assert_eq!(
+        judge(&targeted),
+        Ok(Vec::new()),
+        "a targets file that holds no row of the kind gives no line"
+    );
+}
+
+#[test]
 fn the_tape_and_the_judge_read_the_bytes_the_input_check_read_behind_an_edit_and_a_replacement() {
     let scratch = Scratch::new();
     let whole = composed_inputs(&scratch);
@@ -509,12 +544,12 @@ fn the_tape_and_the_judge_read_the_bytes_the_input_check_read_behind_an_edit_and
         );
         assert_eq!(opened().as_deref(), Some(WORKLOAD), "the tape's word");
         assert_eq!(tape, Taped::read(TAPE, None));
-        handed("true");
+        handed(&format!("echo '{MEASURED}'"));
         let files = (golden.as_path(), golden.as_path());
         let judging = (&read.inputs, &sh());
         let lines = judged(judging, "made-composed", files, (&mut clock(), u64::MAX));
         assert_eq!(opened().as_deref(), Some(WORKLOAD), "the judge's word");
-        assert_eq!(lines, Ok(Vec::new()));
+        assert_eq!(lines, Ok(vec![MEASURED.to_owned()]));
     }
 }
 
@@ -555,7 +590,7 @@ fn a_tool_s_capture_stages_in_the_admitted_directory_where_the_state_path_names_
     let tape = taped((&staging, &sh()), &composed, (&mut clock(), u64::MAX));
     staged("cell-tape");
     assert_eq!(tape, Taped::read(TAPE, None));
-    stand_in("true");
+    stand_in(&format!("echo '{MEASURED}'"));
     let files = (golden.as_path(), golden.as_path());
     let lines = judged(
         (&staging, &sh()),
@@ -564,7 +599,7 @@ fn a_tool_s_capture_stages_in_the_admitted_directory_where_the_state_path_names_
         (&mut clock(), u64::MAX),
     );
     staged("cell-measures");
-    assert_eq!(lines, Ok(Vec::new()));
+    assert_eq!(lines, Ok(vec![MEASURED.to_owned()]));
     assert_eq!((listed(&state), listed(&aside)), (Vec::new(), Vec::new()));
 
     let other = captured_in(&inputs, &std::fs::File::open(&state), admitted);

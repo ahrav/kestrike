@@ -195,7 +195,7 @@
   },
   {
    "path": "verification/measurement/targets/value-rules-ebs-full.md",
-   "sha256": "f75e40a537fe32d2165f780e85b6c54fdf5d2bcbe00c3de0282b307841ee6648"
+   "sha256": "119d34f319fe4fa404125ec0f599f73918dda3eaafd9660f8c9be9bcfb7dcc63"
   },
   {
    "path": "crates/kestrike/src/bin/kestrike-measure.rs",
@@ -215,7 +215,7 @@
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/plan_tests/composed/file.rs",
-   "sha256": "94a9b42a289a3b9f09cc1d12ba8cf99274fa23500bd074c8efa8df2571eef6b5"
+   "sha256": "224fb065fecf7a30258ded2ec41d537c0eb2006abc6536ad32439bd773c22541"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/plan_tests/composed/input.rs",
@@ -223,7 +223,7 @@
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/plan_tests/composed/measure.rs",
-   "sha256": "2c63557b24cafdbf30d5c73c99c589a727fd8f1f36f3631a5d571e01fc228929"
+   "sha256": "8e7c2a4bdbed59367905939320eeaca4e0036e0d7a73e78ba88b4d8520418456"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/plan_tests/composed/mod.rs",
@@ -251,7 +251,7 @@
   },
   {
    "path": "crates/kestrike-tools/src/tools/measure_composed/command.rs",
-   "sha256": "e35c47832356ea2a66be47cdc641dfddad4ee9ced63b3ed66b55385f1b7158db"
+   "sha256": "90563d7fbeda4ec7eeec2cfb37ebc1f9ae06a6a65fa3c1e7ff0e258edd2b8ea7"
   },
   {
    "path": "crates/kestrike-tools/src/tools/measure_composed/member.rs",
