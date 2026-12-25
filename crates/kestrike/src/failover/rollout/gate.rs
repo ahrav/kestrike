@@ -2631,7 +2631,11 @@ impl Gate {
             Some(row.action.shard.0)
         };
         match (compared, reason) {
-            (0, Some(Reason::Takeover)) => graded(),
+            (0, Some(Reason::Takeover)) => {
+                let shard = graded();
+                self.began.against |= shard.is_some();
+                shard
+            }
             _ => raised.map(|fact| fact.shard),
         }
     }

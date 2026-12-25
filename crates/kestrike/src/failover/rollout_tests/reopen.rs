@@ -3547,3 +3547,60 @@ fn a_handoff_that_a_rebuild_ended_verifies_only_beside_a_standby_that_writes_the
         );
     }
 }
+
+fn taken_by_its_owner(world: &mut World, at: u32) {
+    let record = world.records.get_mut(&shard(at)).unwrap();
+    record.attempts += 1;
+    let mut entry = serving_entry(record);
+    entry.recovery.kind = Some(RecoveryKind::Takeover);
+    world.entries.insert(shard(at), entry);
+}
+
+#[test]
+fn an_abandon_and_a_resume_on_the_tick_that_first_grades_a_restart_a_takeover_leave_it_latched() {
+    for resume_first in [false, true] {
+        let mut world = World::new();
+        world.put(shard_record(6, 2, Some(3)));
+        let mut gate = gate_with(2, 2);
+        let canary = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]).admitted[0];
+        world.later(20);
+        world.complete(&canary);
+        let first = tick(&mut gate, &mut world, Vec::new()).admitted[0];
+        world.later(1);
+        let second = tick(&mut gate, &mut world, Vec::new()).admitted[0];
+        assert_eq!(
+            (pairs(&[canary, first, second]), gate.halt()),
+            (vec![(1, 1), (1, 5), (2, 2)], None),
+            "ticks 1 to 3: the canary of color A verifies, and the restarts of host 1 for shard 5 and \
+             of host 2 for shard 2 stand unreleased with no halt"
+        );
+        taken_by_its_owner(&mut world, 2);
+        world.later(1);
+        let abandon = Command::Abandon { id: second.id };
+        let commands = match resume_first {
+            true => vec![Command::Resume, abandon],
+            false => vec![abandon, Command::Resume],
+        };
+        let read_first = tick(&mut gate, &mut world, commands);
+        assert_eq!(
+            (
+                read(&read_first),
+                read_first.decisions,
+                pairs(&read_first.admitted)
+            ),
+            (TAKEOVER, vec![Decision::Accepted; 2], vec![]),
+            "tick 4, resume first {resume_first}: the record names host 2 owner of shard 2 one attempt \
+             higher and host 2 reports that tenure's recovery as a takeover, on a tick with an abandon of \
+             the restart and a resume. The takeover that this tick first grades stays latched, and the \
+             tick admits nothing"
+        );
+        world.later(1);
+        let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+        assert_eq!(
+            (resumed.decisions, gate.halt()),
+            (vec![Decision::Accepted], None),
+            "tick 5, resume first {resume_first}: one further resume ends the halt, with the report \
+             unchanged and the restart abandoned"
+        );
+    }
+}
