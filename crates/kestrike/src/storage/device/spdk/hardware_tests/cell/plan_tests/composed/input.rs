@@ -233,6 +233,17 @@ impl Composed {
                 need.div_ceil(weights.max(1))
             )));
         }
+        self.roomed(plan)
+    }
+
+    pub(super) fn attached(&self, plan: &Plan) -> Result<(), String> {
+        let named = |error: String| format!("KESTRIKE_CELL_WORKLOAD: {error}");
+        watermarked(&plan.shape, false, self.member.retired_units).map_err(named)?;
+        self.roomed(plan)
+    }
+
+    fn roomed(&self, plan: &Plan) -> Result<(), String> {
+        let named = |error: String| format!("KESTRIKE_CELL_WORKLOAD: {error}");
         let room = self.member.room(plan.population).ok_or_else(|| {
             named(format!(
                 "composition.attach_budget_bytes: the invalidation history of {} keys, a coverage table of {} bytes, exceeds the budget of {} bytes",

@@ -58,8 +58,9 @@ place. Each attach takes as its budget attach_budget_bytes less the invalidation
 coverage table of one entry for each key of sizes.population_objects: the input check holds the dry charge to it, and the clean stop ahead
 of the restart holds the warm envelope to it. A history above attach_budget_bytes is refused. The input check
 holds sizes.population_objects to at most the largest count whose weighted mean charge fits a tenure's payload
-less its reserve. It holds both for the population's own keys;
-behind the tape the command holds both again with the tape's new keys counted, ahead of the first tenure.
+less its reserve. It holds both for the population's own keys. Behind the tape, ahead of the first tenure, the
+command holds the plan that the tape's new keys size to its watermarks and to the dry charge; the population
+rule stays with the population's own keys.
 Each open makes two storages: the one the cell's open plans, which stays unused, and the one with the
 watermarks, which the tenure attaches and which stays mapped to the process's end. The second is made at the
 session draw, ahead of the attach reading: warm at a restart of a shape that has a warm guard, cold otherwise.
@@ -362,7 +363,7 @@ pub(super) fn begun_composed(
 
 pub(super) fn tenured(composed: &Composed, plan: &Plan, tape: &Taped) -> Result<Plan, String> {
     let plan = composed.sized(plan, tape)?;
-    composed.held(&plan).map(|()| plan)
+    composed.attached(&plan).map(|()| plan)
 }
 
 pub(super) fn captured_in(
