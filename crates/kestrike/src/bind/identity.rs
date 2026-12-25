@@ -35,7 +35,7 @@ use super::changes::{Changes, Pass};
 use super::held_directory::Place;
 use super::host::{Host, MOUNT_TABLE_BYTES, device_number, is_cache_volume, serial_of};
 use super::kind::{DeviceKind, DeviceRequest, is_serial};
-use super::mappings::canonical_bdf;
+use super::mappings::{canonical_bdf, canonical_number};
 use super::tool::{Word, raw};
 use super::walk::{Directory, Node, RECORDS, Unanswered, traces_every_process};
 use crate::failover::records::Reach;
@@ -445,10 +445,10 @@ impl Host {
     /// covers (`Host::shown`) is unreadable.
     ///
     /// The resolver counts the controller's entries whose names are
-    /// `nvme<c>n` followed by ASCII digits, and returns `Namespaces` with
-    /// the count unless it is one. It then returns `Namespaces(0)` when the
-    /// digits of the one entry fail `is_kernel_number`, as those of
-    /// `nvme1n01` do.
+    /// `nvme<c>n` followed by ASCII digits. For zero or multiple entries it
+    /// returns `Namespaces` with the count. For a single entry whose name
+    /// `character_names` rejects, such as `nvme1n01` or `nvme01n1`, it
+    /// returns `Attribute("namespace")`.
     pub fn resolve(&self, device: &DeviceRequest<'_>) -> Result<Controller, IdentityError> {
         let volume_serial = serial_of(device.volume).ok_or(IdentityError::VolumeId)?;
         // A stated serial identifies the controller, so resolution validates
@@ -558,8 +558,8 @@ impl Host {
             .collect();
         let [namespace] = <[String; 1]>::try_from(namespaces)
             .map_err(|found| IdentityError::Namespaces(found.len()))?;
-        if !(namespace.strip_prefix(&prefix)).is_some_and(is_kernel_number) {
-            return Err(IdentityError::Namespaces(0));
+        if character_names(&namespace).is_none() {
+            return Err(IdentityError::Attribute("namespace"));
         }
         let attr = |relative: &'static str| -> Result<u64, IdentityError> {
             shown(&controller.join(&namespace).join(relative))
@@ -3343,23 +3343,17 @@ fn built_in_layout_driver(table: &Path) -> Option<bool> {
     )
 }
 
-/// Whether `text` is an unpadded decimal integer, the form in which the
-/// kernel prints the numbers of a device's name: `0`, or ASCII digits that
-/// start with `1` to `9`.
-fn is_kernel_number(text: &str) -> bool {
-    text == "0"
-        || (text.starts_with(|first: char| matches!(first, '1'..='9'))
-            && text.bytes().all(|byte| byte.is_ascii_digit()))
-}
-
 /// The controller `nvme<c>` and the generic device `ng<c>n<n>` of the
-/// namespace `nvme<c>n<n>`, or `None` for another name. The kernel names all
-/// three from the same two numbers, and [`is_kernel_number`] must admit
-/// each.
+/// namespace `nvme<c>n<n>`, or `None` for another name. For a namespace
+/// that sysfs lists under its controller, the kernel uses the controller
+/// number in all three names and the namespace number in both namespace
+/// device names. Both numbers must use canonical decimal spelling and fit
+/// in an `i32`.
 fn character_names(namespace: &str) -> Option<(String, String)> {
     let numbers = namespace.strip_prefix("nvme")?;
     let (controller, id) = numbers.split_once('n')?;
-    (is_kernel_number(controller) && is_kernel_number(id))
+    let spelled = |digits: &str| canonical_number::<i32>(digits.as_bytes()).is_some();
+    (spelled(controller) && spelled(id))
         .then(|| (format!("nvme{controller}"), format!("ng{numbers}")))
 }
 

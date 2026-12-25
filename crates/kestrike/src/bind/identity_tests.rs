@@ -215,38 +215,51 @@ fn ambiguous_foreign_and_malformed_identities_refuse() {
 #[test]
 fn a_namespace_name_with_a_leading_zero_is_refused_alone_and_beside_the_kernel_s_own() {
     let fixture = Fixture::new(4096);
-    let resolved = |fixture: &Fixture| {
+    let class = fixture.host.sys.join("class/nvme");
+    let resolved = || {
         let found = fixture.host.resolve(&DeviceRequest::ebs(VOLUME));
         found.map(|controller| controller.namespace)
     };
-    assert_eq!(resolved(&fixture).as_deref(), Ok("nvme1n1"), "premise");
-    let controller = fixture.host.sys.join("class/nvme/nvme1");
-    fs::rename(controller.join("nvme1n1"), controller.join("nvme1n01")).unwrap();
-    assert_eq!(resolved(&fixture), Err(IdentityError::Namespaces(0)));
-    let own = "sys/class/nvme/nvme1/nvme1n1";
-    fixture.file(&format!("{own}/nsid"), "1\n");
-    fixture.file(&format!("{own}/size"), "134217728\n");
-    fixture.file(&format!("{own}/queue/logical_block_size"), "4096\n");
-    assert_eq!(resolved(&fixture), Err(IdentityError::Namespaces(2)));
-    fs::remove_dir_all(controller.join("nvme1n01")).unwrap();
-    assert_eq!(resolved(&fixture).as_deref(), Ok("nvme1n1"));
+    let renamed = |from: &str, to: &str| fs::rename(class.join(from), class.join(to)).unwrap();
+    fs::create_dir(class.join("nvme1/nvme1n01")).unwrap();
+    assert_eq!(resolved(), Err(IdentityError::Namespaces(2)));
+    fs::remove_dir(class.join("nvme1/nvme1n01")).unwrap();
+    assert_eq!(resolved().as_deref(), Ok("nvme1n1"));
+
+    let unnamed = Err(IdentityError::Attribute("namespace"));
+    renamed("nvme1/nvme1n1", "nvme1/nvme1n01");
+    assert_eq!(resolved(), unnamed);
+    renamed("nvme1/nvme1n01", "nvme1/nvme1n10");
+    assert_eq!(resolved().as_deref(), Ok("nvme1n10"));
+    renamed("nvme1/nvme1n10", "nvme1/nvme01n1");
+    renamed("nvme1", "nvme01");
+    assert_eq!(resolved(), unnamed);
 }
 
 #[test]
-fn a_leading_zero_in_either_number_of_a_namespace_names_no_character_node() {
-    let fixture = Fixture::new(4096);
-    let serial = "vol0123456789abcdef1";
-    let checked = |namespace: &str| fixture.host.check_unused(namespace).map(drop);
-    fixture.controller("nvme10", "0000:00:1d.0", serial, 4096);
-    assert_eq!(checked("nvme10n1"), Ok(()), "premise");
-    fixture.controller("nvme01", "0000:00:1e.0", serial, 4096);
-    let unnamed = Err(IdentityError::Unverifiable("devices"));
-    assert_eq!(checked("nvme01n1"), unnamed);
-    for entry in ["sys/block", "sys/class/block", "dev"] {
-        let entry = fixture.root.join(entry);
-        fs::rename(entry.join("nvme10n1"), entry.join("nvme10n01")).unwrap();
+fn a_namespace_with_a_number_the_kernel_does_not_print_names_no_character_node() {
+    let checked = |controller: &str, namespace: &str| {
+        let fixture = Fixture::new(4096);
+        fixture.controller(controller, "0000:00:1d.0", "vol0123456789abcdef1", 4096);
+        let class = format!("sys/class/nvme/{controller}");
+        for entry in [&*class, "sys/block", "sys/class/block", "dev"] {
+            let entry = fixture.root.join(entry);
+            let made = entry.join(format!("{controller}n1"));
+            fs::rename(made, entry.join(namespace)).unwrap();
+        }
+        fixture.host.check_unused(namespace).map(drop)
+    };
+    assert_eq!(checked("nvme90", "nvme90n10"), Ok(()));
+    for (controller, namespace) in [
+        ("nvme090", "nvme090n1"),
+        ("nvme90", "nvme90n01"),
+        ("nvme90", "nvme90n00"),
+        ("nvme90", "nvme90n"),
+        ("nvme90", "nvme90n1x"),
+    ] {
+        let unnamed = Err(IdentityError::Unverifiable("devices"));
+        assert_eq!(checked(controller, namespace), unnamed, "{namespace}");
     }
-    assert_eq!(checked("nvme10n01"), unnamed);
 }
 
 #[test]
