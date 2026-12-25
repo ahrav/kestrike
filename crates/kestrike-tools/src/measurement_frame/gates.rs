@@ -197,10 +197,13 @@ impl Walk<'_> {
 
     fn read(&self, file: &Path, what: &'static str) -> Result<Vec<u8>, Refusal> {
         #[cfg(test)]
-        READS
+        if let Some(reads) = READS
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push((self.sources.root().to_path_buf(), file.to_path_buf(), what));
+            .get_mut(self.sources.root())
+        {
+            reads.push((file.to_path_buf(), what));
+        }
         read_file(
             file,
             Form::Path,
@@ -652,9 +655,12 @@ pub(super) fn stopped_gates(sources: &mut Sources, target: &Text) -> Result<bool
 
 const WALK_STACK: usize = 16 << 20;
 
+/// The reads of the walks under each root that a case holds under trace, each as its file and what
+/// the read names. A walk records a read only where its root is a key here, so a walk of any other
+/// case leaves no entry.
 #[cfg(test)]
-static READS: std::sync::Mutex<Vec<(PathBuf, PathBuf, &'static str)>> =
-    std::sync::Mutex::new(Vec::new());
+static READS: std::sync::Mutex<std::collections::BTreeMap<PathBuf, Vec<(PathBuf, &'static str)>>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
 
 fn walked(sources: &mut Sources, target: &Text) -> Result<bool, Stopped> {
     let listed = tracked(sources)?;

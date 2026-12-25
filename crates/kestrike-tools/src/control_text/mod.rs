@@ -42,7 +42,7 @@ mod walk;
 mod walk_tests;
 
 pub use cfg::{Formula, Refusal, cfg_formula, cfg_truth, cfg_weigh};
-pub(crate) use declarations::inner_attributes;
+pub(crate) use declarations::{nested, outermost};
 pub use expected::ExpectedPanic;
 pub(crate) use generated::{attributed, spliced};
 pub(crate) use items::{body_opens_inner, listed_name, live_text};

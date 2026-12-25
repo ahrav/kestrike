@@ -5,7 +5,7 @@ use crate::bind::authority_tests::Setup;
 use crate::bind::{DeviceKind, NvmeBinding};
 use crate::failover::records::Reach;
 use crate::failover::single_reach::SingleReachCheck;
-use crate::soak::bound::{OperatorInputError, operator_reservations};
+use crate::soak::bound::{Input, OperatorInputError, operator_reservations};
 use crate::soak::bound_tests::{store_files, store_opened};
 use crate::storage::OpenReason;
 
@@ -173,8 +173,62 @@ fn the_reservation_inputs_stay_mandatory_whatever_the_mappings_record() {
         };
         assert_eq!(
             reservation_inputs(three),
-            Err(OperatorInputError::Invalid("KESTRIKE_N_RESV")),
+            Err(OperatorInputError::Invalid(Input::Commands)),
             "{kind}"
         );
     }
+}
+
+#[test]
+fn the_soak_admits_no_mapping_of_a_single_reach_row_while_the_recovery_block_writes_the_atomic_root_alone()
+ {
+    use crate::failover::rollout::{Family, FormatSet};
+    let setup = Setup::new();
+    let single = [
+        (DeviceKind::Nvme, (0x1d0f, 0xcd01), Reach::Instance),
+        (DeviceKind::Hdd, (0x1d0f, 0x8061), Reach::Attached),
+        (DeviceKind::Hdd, (0x1d0f, 0xcd02), Reach::Instance),
+    ];
+    let mut refused = Vec::new();
+    let mut opened = Vec::new();
+    for (kind, _, pci) in crate::bind::identities() {
+        let mut nvme = mapped(&setup, kind, pci);
+        if pci == (0x1d0f, 0x8061) {
+            nvme.serial = crate::bind::serial_of(&nvme.volume).unwrap();
+        }
+        assert!(
+            crate::storage::device::recorded_identity(&nvme).is_ok(),
+            "premise: {kind} at {pci:04x?} is a binding its identity row accepts"
+        );
+        match admitted(&nvme, crate::soak::store::reach(&nvme)) {
+            Ok(()) => opened.push((kind, pci)),
+            Err(Refused {
+                code: OpenReason::SingleReach(SingleReachCheck::Reach(reach)),
+                ..
+            }) => refused.push((kind, pci, reach)),
+            Err(other) => panic!("{kind} at {pci:04x?}: {other}"),
+        }
+    }
+    assert_eq!(
+        opened,
+        [(DeviceKind::Ebs, (0x1d0f, 0x8061))],
+        "outside the test entry the soak opens its store for the shared `ebs` row alone"
+    );
+    assert_eq!(
+        refused, single,
+        "the soak refuses each single-reach row by its own reach"
+    );
+    let versions = FormatSet::current().versions(Family::RecoveryBlock);
+    let atomic = u32::from(crate::storage::RECOVERY_BLOCK_VERSION);
+    let sealed = u32::from(crate::storage::RECOVERY_SEALED_VERSION);
+    let written = if cfg!(feature = "measure") {
+        sealed
+    } else {
+        atomic
+    };
+    assert_eq!(
+        versions.writes,
+        (atomic, written),
+        "the recovery block's declared write range holds the sealed version with the feature `measure` alone, beside a soak that opens no store for a single-reach row"
+    );
 }

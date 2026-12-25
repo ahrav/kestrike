@@ -5,10 +5,12 @@ use std::fs;
 use std::path::{Component, Path};
 
 use super::catalog::{Builds, Catalog, workflow_jobs};
+use super::checker::QUINT_DECLARATION;
 use super::fault::Fault;
 use super::lane::Mode;
 use super::placement::{Place, Resolved};
 use super::quint_cases_tests::{case, listing};
+use super::quint_declaration::QuintDeclaration;
 use crate::json::{self, Integer, Text, Value};
 use crate::paths::tests::Scratch;
 
@@ -117,6 +119,37 @@ fn a_credit_step_needs_the_tool_s_name_and_if_always() {
     assert!(!workflow_jobs(&script).unwrap()[1].1.credit);
 }
 
+/// A job starts the credit command where one of its steps holds the tool's credit words,
+/// under the exact condition, under another spelling of it and under none, and does not
+/// where no step holds them. `credit` stays the narrower reading, of the exact condition
+/// alone. A reader that took the two members for one would call the job of a step under
+/// another spelling, or under no condition, one that starts no credit command.
+#[test]
+fn a_job_starts_the_credit_command_under_any_condition_of_the_step_that_holds_it() {
+    let exact = "        if: always()\n        run: bash";
+    assert_eq!(WORKFLOW.matches(exact).count(), 1);
+    for (condition, credit) in [
+        ("        if: always()\n", true),
+        ("        if:  always()\n", false),
+        ("        if: ${{ always() }}\n", false),
+        ("", false),
+    ] {
+        let spelled = WORKFLOW.replace(exact, &format!("{condition}        run: bash"));
+        let (_, workspace) = &workflow_jobs(&spelled).unwrap()[1];
+        assert_eq!(
+            (workspace.credit, workspace.starts_credit),
+            (credit, true),
+            "{condition:?}"
+        );
+    }
+    let script = WORKFLOW.replace(
+        "tool.sh verify-receipts credit",
+        "verify-receipts.py credit",
+    );
+    let jobs = workflow_jobs(&script).unwrap();
+    assert!(!jobs[1].1.starts_credit && !jobs[2].1.starts_credit);
+}
+
 #[test]
 fn a_workflow_without_its_jobs_line_is_a_value_error() {
     let fault = workflow_jobs("name: checks\n  workspace:\n").unwrap_err();
@@ -176,7 +209,8 @@ fn judged_with(
     let inventory = json::parse(inventory).unwrap();
     let jobs = workflow_jobs(WORKFLOW).unwrap();
     let quint = listing(&top, "[]");
-    let mut judge = Catalog::new(&top.0, &quint, &inventory, &[], &[]);
+    let declaration = QuintDeclaration::new(&top.0);
+    let mut judge = Catalog::new(&top.0, &quint, &declaration, &inventory, &[], &[]);
     let refusals = judge
         .refusals(&json::parse(catalog).unwrap(), &jobs)
         .unwrap();
@@ -731,7 +765,8 @@ fn a_quint_control_s_test_id_that_holds_a_lone_surrogate_names_no_listed_case() 
     let cases = format!("[{}]", case("", "suffix", r#""invariant": "Safety""#));
     let quint = listing(&top, &cases);
     let inventory = json::parse(INVENTORY).unwrap();
-    let mut judge = Catalog::new(&top.0, &quint, &inventory, &[], &[]);
+    let declaration = QuintDeclaration::new(&top.0);
+    let mut judge = Catalog::new(&top.0, &quint, &declaration, &inventory, &[], &[]);
     let mut outcome = |test: Text| judge.runner_text(&test, "quint").unwrap().unwrap();
     assert_eq!(outcome(Text::from("")), "ok Safety");
     let lone = Text::from_code_points([0xd800]).unwrap();
@@ -764,7 +799,8 @@ fn a_quint_control_that_states_another_outcome_than_its_case_s_is_refused() {
             r#"{{"baseline": "b1", "records": [{}]}}"#,
             record("q", "quint", &tests, &control, "r")
         );
-        let mut judge = Catalog::new(&top.0, &quint, &inventory, &[], &[]);
+        let declaration = QuintDeclaration::new(&top.0);
+        let mut judge = Catalog::new(&top.0, &quint, &declaration, &inventory, &[], &[]);
         let refusals = judge.refusals(&json::parse(&catalog).unwrap(), &jobs);
         refusals
             .unwrap()
@@ -790,12 +826,65 @@ fn a_listing_that_fails_is_a_crash_for_a_test_id_that_holds_a_lone_surrogate() {
     let top = Scratch::new("catalog-quint-unlisted");
     let quint = listing(&top, "no listing");
     let inventory = json::parse(INVENTORY).unwrap();
-    let mut judge = Catalog::new(&top.0, &quint, &inventory, &[], &[]);
+    let declaration = QuintDeclaration::new(&top.0);
+    let mut judge = Catalog::new(&top.0, &quint, &declaration, &inventory, &[], &[]);
     let lone = Text::from_code_points([0xd800]).unwrap();
     for test in [Text::from("suffix-safety"), lone] {
         let fault = judge.runner_text(&test, "quint").unwrap_err();
         assert_eq!(fault.class(), "Crash", "{fault}");
     }
+}
+
+/// The catalog's lookup of the Quint declaration returns the parse its command lends. The lent
+/// parse is taken first here and the file then replaced by another valid text: a lookup that
+/// returned a read of its own would return the second text. The file is then removed, and a
+/// new catalog over the same lent parse still returns it: a lookup that read the path ahead of
+/// the lent parse and handed that read's fault on would end in the crash of an absent file.
+/// A declaration that repeats a member inside `blocked`, which the lookup of the names does not
+/// read, is the lent parse's crash at the lookup itself and in the catalog's judgment of a
+/// Quint record that cites a declared test, with no check of the mapping behind either. `credit`
+/// and `row` judge the catalog through that lookup and run no check of the mapping, so a
+/// lookup that fell back to a read that keeps the last value would pass the file for them. The
+/// refusal is kept as a parse is: once a valid text stands at the path, both calls of the same
+/// lent declaration still give the crash, where a reader that kept a parse and an absent open
+/// but read a refused file again would take the repaired text.
+#[test]
+fn the_quint_lookup_takes_the_parse_its_command_lends_and_its_refusal_of_a_repeated_member() {
+    let top = Scratch::new("catalog-quint-lent");
+    let file = top.0.join(QUINT_DECLARATION);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let quint = listing(&top, "[]");
+    let inventory = json::parse(INVENTORY).unwrap();
+    let first = json::parse(r#"{"tests": ["first"], "blocked": {}}"#).unwrap();
+    fs::write(&file, json::line(&first)).unwrap();
+    let lent = QuintDeclaration::new(&top.0);
+    assert_eq!(lent.value(), Ok(&first));
+    fs::write(&file, r#"{"tests": ["second"], "blocked": {}}"#).unwrap();
+    let mut judge = Catalog::new(&top.0, &quint, &lent, &inventory, &[], &[]);
+    assert_eq!(judge.checker_declaration("quint"), Ok(&first));
+    fs::remove_file(&file).unwrap();
+    let mut judge = Catalog::new(&top.0, &quint, &lent, &inventory, &[], &[]);
+    assert_eq!(judge.checker_declaration("quint"), Ok(&first));
+    let repeating = r#"{"tests": ["t"], "blocked": {"t": "one", "t": "two"}}"#;
+    fs::write(&file, repeating).unwrap();
+    let lent = QuintDeclaration::new(&top.0);
+    let crash = format!("Crash: unreadable {}: repeated member t", file.display());
+    let mut judge = Catalog::new(&top.0, &quint, &lent, &inventory, &[], &[]);
+    let fault = judge.checker_declaration("quint").unwrap_err();
+    assert_eq!(fault.to_string(), crash);
+    let control = r#"[{"test": "t", "violation": "v"}]"#;
+    let cited = format!(
+        r#"{{"baseline": "b1", "records": [{}]}}"#,
+        record("q", "quint", r#"["t"]"#, control, "r")
+    );
+    let jobs = workflow_jobs(WORKFLOW).unwrap();
+    let mut judge = Catalog::new(&top.0, &quint, &lent, &inventory, &[], &[]);
+    let judged = judge.refusals(&json::parse(&cited).unwrap(), &jobs);
+    let fault = judged.err().expect("the record's judgment asks the lookup");
+    assert_eq!(fault.to_string(), crash);
+    fs::write(&file, r#"{"tests": ["t"], "blocked": {}}"#).unwrap();
+    assert_eq!(lent.standing().unwrap_err().to_string(), crash);
+    assert_eq!(lent.value().unwrap_err().to_string(), crash);
 }
 
 #[test]
@@ -916,7 +1005,9 @@ fn judging(
     );
     let quint = listing(&top, "[]");
     let library = lane_library(inventory);
-    let mut judge = Catalog::new(&top.0, &quint, inventory, &[], &[]).running(&library);
+    let declaration = QuintDeclaration::new(&top.0);
+    let mut judge =
+        Catalog::new(&top.0, &quint, &declaration, inventory, &[], &[]).running(&library);
     let jobs = lane_jobs();
     let refusals = judge.refusals(&json::parse(&catalog).unwrap(), &jobs)?;
     let kept = refusals
@@ -1924,7 +2015,8 @@ fn a_tlc_control_is_judged_against_its_case_s_outcome_wherever_its_test_is_place
     fs::write(top.0.join("crates/aux/Cargo.toml"), manifest).unwrap();
     let quint = listing(&top, "[]");
     let inventory = json::parse(INVENTORY).unwrap();
-    let mut judge = Catalog::new(&top.0, &quint, &inventory, &[], &[]);
+    let declaration = QuintDeclaration::new(&top.0);
+    let mut judge = Catalog::new(&top.0, &quint, &declaration, &inventory, &[], &[]);
     let (krate, name) = (Text::from("aux"), Text::from(case.name.as_str()));
     let place = Place {
         krate: &krate,
@@ -1968,7 +2060,8 @@ fn a_tlc_control_is_judged_against_its_case_s_outcome_wherever_its_test_is_place
         let cited = record("t", "tlc", &tests, &control, "r");
         let cited = cited.replace(r#""job": "tlc""#, r#""job": "tlc", "module": "p""#);
         let catalog = format!(r#"{{"baseline": "b1", "records": [{cited}]}}"#);
-        let mut judge = Catalog::new(&top.0, &quint, &inventory, &[], &[]);
+        let declaration = QuintDeclaration::new(&top.0);
+        let mut judge = Catalog::new(&top.0, &quint, &declaration, &inventory, &[], &[]);
         let refusals = judge.refusals(&json::parse(&catalog).unwrap(), &jobs);
         let violations = refusals.unwrap().into_iter();
         violations
@@ -2859,7 +2952,8 @@ fn the_cases_that_each_build_of_a_lane_gives_alike_are_held_once_for_their_root(
     }
     let inventory = json::parse(KERNEL).unwrap();
     let quint = listing(&top, "[]");
-    let mut judge = Catalog::new(&top.0, &quint, &inventory, &[], &[]);
+    let declaration = QuintDeclaration::new(&top.0);
+    let mut judge = Catalog::new(&top.0, &quint, &declaration, &inventory, &[], &[]);
     let (krate, target) = (Text::from("k"), Text::from("sim_worker"));
     let place = Place {
         krate: &krate,
@@ -3068,7 +3162,9 @@ fn by_the_command(
     let catalog = format!(r#"{{"baseline": "b1", "records": [{record}]}}"#);
     let quint = listing(&top, "[]");
     let qualified: Vec<Text> = qualified.iter().map(|lane| Text::from(*lane)).collect();
-    let mut judge = Catalog::new(&top.0, &quint, &inventory, &[], &qualified).running(library);
+    let declaration = QuintDeclaration::new(&top.0);
+    let mut judge =
+        Catalog::new(&top.0, &quint, &declaration, &inventory, &[], &qualified).running(library);
     let jobs = lane_jobs();
     let refusals = judge.refusals(&json::parse(&catalog).unwrap(), &jobs);
     let kept = refusals.unwrap().into_iter().filter(|refusal| {
@@ -3646,7 +3742,8 @@ fn a_lane_s_record_is_read_for_the_one_build_its_command_compiles() {
     }
     let inventory = json::parse(ARCHED).unwrap();
     let quint = listing(&top, "[]");
-    let mut judge = Catalog::new(&top.0, &quint, &inventory, &[], &[]);
+    let declaration = QuintDeclaration::new(&top.0);
+    let mut judge = Catalog::new(&top.0, &quint, &declaration, &inventory, &[], &[]);
     let runner = lane_jobs().into_iter().find(|(job, _)| *job == "kani");
     let builds = judge.builds_of("kani", runner.and_then(|(_, job)| job.arch));
     let x86_64 = Build {

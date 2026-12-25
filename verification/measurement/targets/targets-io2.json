@@ -1,4 +1,1116 @@
 {
  "kind": "io2",
- "targets": []
+ "targets": [
+  {
+   "id": "io2.hit-latency-p50",
+   "measure": "hit-latency-p50",
+   "unit": "ms",
+   "direction": "below",
+   "value": 0.464,
+   "ceiling": {
+    "run": "characterize-1",
+    "value": 0.464
+   },
+   "limit": {
+    "value": 0.001964569091796875,
+    "combine": "tightest",
+    "terms": [
+     {
+      "resource": "the volume's throughput",
+      "rate": 4000,
+      "unit": "MiB a second, the stated maximum throughput of the volume",
+      "bound": 0.001964569091796875,
+      "derivation": "the object at the row's percentile of the sizes is the second smallest class by body plus metadata, 8240 bytes, and that many bytes at 4,000 x 1,048,576 bytes a second take 8240 x 1,000 / (4,000 x 1,048,576) ms; the assumption is that the stated maximum throughput caps the rate at which the bytes of one command move; the vendor states no span for that cap and no floor for the round trip of one command, so this limit is loose",
+      "evidence": [
+       {
+        "copy": "evidence/cells/c-io2-1/vendor-statements.a7ae74cd09d7e1eb.md",
+        "sha256": "a7ae74cd09d7e1eb7f6991560587abbf63d4de4d1e0d364b6d37f3f6d8fd7717",
+        "from": "the vendor's pages on the io2 volume type and on how a volume counts an operation, quoted by sentence with each page's address, read time and saved copy",
+        "fetched_at": 1797628481
+       }
+      ]
+     }
+    ],
+    "provisioned": {
+     "value": 0.001964569091796875,
+     "derivation": "the host's class states 720,000 operations a second and 18,750 MB a second to its volumes, both above the volume's rates, so the host sets no cap under them and the provisioned figure equals the limit",
+     "evidence": [
+      {
+       "path": "verification/measurement/targets/value-rules-io2.md",
+       "anchor": "The cell that measures the kind",
+       "blob": "03a3a51edeab4dace5c3a61543fbb1a9c9957b91"
+      },
+      {
+       "copy": "evidence/cells/c-io2-1/volume-describe.4596527f39f79599.json",
+       "sha256": "4596527f39f79599f353745bf4a729dd3be2879fd93bae3b92bbb13a2935ad9d",
+       "from": "the provider's description of the cell's volume, which states its type and its provisioned operations",
+       "fetched_at": 1797628370
+      }
+     ]
+    }
+   },
+   "fraction": 1,
+   "fraction_entry": "Q168",
+   "noise_floor": 0.0100,
+   "runs": 5,
+   "rule": "median",
+   "controlled_by": "both",
+   "evidence": [
+    {
+     "record": "runs.jsonl",
+     "id": "characterize-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-b-s01-2"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-b-s02-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-b-s03-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-b-s04-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-b-s05-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-a01-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-a02-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-a03-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-a04-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-a05-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-b01-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-b02-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-b03-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-b04-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-b05-1"
+    },
+    {
+     "path": "verification/measurement/targets/value-rules-io2.md",
+     "anchor": "## Inputs of a value",
+     "blob": "03a3a51edeab4dace5c3a61543fbb1a9c9957b91"
+    },
+    {
+     "path": "verification/measurement/targets/value-rules-io2.md",
+     "anchor": "## The value of a row",
+     "blob": "03a3a51edeab4dace5c3a61543fbb1a9c9957b91"
+    }
+   ]
+  },
+  {
+   "id": "io2.hit-latency-p99",
+   "measure": "hit-latency-p99",
+   "unit": "ms",
+   "direction": "below",
+   "value": 1.131,
+   "ceiling": {
+    "run": "characterize-1",
+    "value": 1.028
+   },
+   "limit": {
+    "value": 0.057472944259643555,
+    "combine": "tightest",
+    "terms": [
+     {
+      "resource": "the volume's throughput",
+      "rate": 4000,
+      "unit": "MiB a second, the stated maximum throughput of the volume",
+      "bound": 0.057472944259643555,
+      "derivation": "the object at the row's percentile of the sizes is the largest class by body plus metadata, 241059 bytes, and that many bytes at 4,000 x 1,048,576 bytes a second take 241059 x 1,000 / (4,000 x 1,048,576) ms; the assumption is that the stated maximum throughput caps the rate at which the bytes of one command move; the vendor states no span for that cap and no floor for the round trip of one command, so this limit is loose",
+      "evidence": [
+       {
+        "copy": "evidence/cells/c-io2-1/vendor-statements.a7ae74cd09d7e1eb.md",
+        "sha256": "a7ae74cd09d7e1eb7f6991560587abbf63d4de4d1e0d364b6d37f3f6d8fd7717",
+        "from": "the vendor's pages on the io2 volume type and on how a volume counts an operation, quoted by sentence with each page's address, read time and saved copy",
+        "fetched_at": 1797628481
+       }
+      ]
+     }
+    ],
+    "provisioned": {
+     "value": 0.057472944259643555,
+     "derivation": "the host's class states 720,000 operations a second and 18,750 MB a second to its volumes, both above the volume's rates, so the host sets no cap under them and the provisioned figure equals the limit",
+     "evidence": [
+      {
+       "path": "verification/measurement/targets/value-rules-io2.md",
+       "anchor": "The cell that measures the kind",
+       "blob": "03a3a51edeab4dace5c3a61543fbb1a9c9957b91"
+      },
+      {
+       "copy": "evidence/cells/c-io2-1/volume-describe.4596527f39f79599.json",
+       "sha256": "4596527f39f79599f353745bf4a729dd3be2879fd93bae3b92bbb13a2935ad9d",
+       "from": "the provider's description of the cell's volume, which states its type and its provisioned operations",
+       "fetched_at": 1797628370
+      }
+     ]
+    }
+   },
+   "fraction": 1.1001945525292,
+   "fraction_entry": "Q168",
+   "noise_floor": 0.196,
+   "runs": 5,
+   "rule": "median",
+   "controlled_by": "both",
+   "evidence": [
+    {
+     "record": "runs.jsonl",
+     "id": "characterize-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-b-s01-2"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-b-s02-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-b-s03-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-b-s04-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-b-s05-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-a01-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-a02-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-a03-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-a04-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-a05-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-b01-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-b02-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-b03-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-b04-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-b05-1"
+    },
+    {
+     "path": "verification/measurement/targets/value-rules-io2.md",
+     "anchor": "## Inputs of a value",
+     "blob": "03a3a51edeab4dace5c3a61543fbb1a9c9957b91"
+    },
+    {
+     "path": "verification/measurement/targets/value-rules-io2.md",
+     "anchor": "## The value of a row",
+     "blob": "03a3a51edeab4dace5c3a61543fbb1a9c9957b91"
+    }
+   ]
+  },
+  {
+   "id": "io2.fill-latency-p99",
+   "measure": "fill-latency-p99",
+   "unit": "ms",
+   "direction": "below",
+   "value": 1.031,
+   "ceiling": {
+    "run": "characterize-1",
+    "value": 0.937
+   },
+   "limit": {
+    "value": 0.057472944259643555,
+    "combine": "tightest",
+    "terms": [
+     {
+      "resource": "the volume's throughput",
+      "rate": 4000,
+      "unit": "MiB a second, the stated maximum throughput of the volume",
+      "bound": 0.057472944259643555,
+      "derivation": "the object at the row's percentile of the sizes is the largest class by body plus metadata, 241059 bytes, and that many bytes at 4,000 x 1,048,576 bytes a second take 241059 x 1,000 / (4,000 x 1,048,576) ms; the assumption is that the stated maximum throughput caps the rate at which the bytes of one command move; the vendor states no span for that cap and no floor for the round trip of one command, so this limit is loose",
+      "evidence": [
+       {
+        "copy": "evidence/cells/c-io2-1/vendor-statements.a7ae74cd09d7e1eb.md",
+        "sha256": "a7ae74cd09d7e1eb7f6991560587abbf63d4de4d1e0d364b6d37f3f6d8fd7717",
+        "from": "the vendor's pages on the io2 volume type and on how a volume counts an operation, quoted by sentence with each page's address, read time and saved copy",
+        "fetched_at": 1797628481
+       }
+      ]
+     }
+    ],
+    "provisioned": {
+     "value": 0.057472944259643555,
+     "derivation": "the host's class states 720,000 operations a second and 18,750 MB a second to its volumes, both above the volume's rates, so the host sets no cap under them and the provisioned figure equals the limit",
+     "evidence": [
+      {
+       "path": "verification/measurement/targets/value-rules-io2.md",
+       "anchor": "The cell that measures the kind",
+       "blob": "03a3a51edeab4dace5c3a61543fbb1a9c9957b91"
+      },
+      {
+       "copy": "evidence/cells/c-io2-1/volume-describe.4596527f39f79599.json",
+       "sha256": "4596527f39f79599f353745bf4a729dd3be2879fd93bae3b92bbb13a2935ad9d",
+       "from": "the provider's description of the cell's volume, which states its type and its provisioned operations",
+       "fetched_at": 1797628370
+      }
+     ]
+    }
+   },
+   "fraction": 1.1003201707577,
+   "fraction_entry": "Q168",
+   "noise_floor": 0.0670,
+   "runs": 5,
+   "rule": "median",
+   "controlled_by": "both",
+   "evidence": [
+    {
+     "record": "runs.jsonl",
+     "id": "characterize-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-b-s01-2"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-b-s02-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-b-s03-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-b-s04-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-b-s05-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-a01-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-a02-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-a03-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-a04-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-a05-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-b01-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-b02-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-b03-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-b04-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-b05-1"
+    },
+    {
+     "path": "verification/measurement/targets/value-rules-io2.md",
+     "anchor": "## Inputs of a value",
+     "blob": "03a3a51edeab4dace5c3a61543fbb1a9c9957b91"
+    },
+    {
+     "path": "verification/measurement/targets/value-rules-io2.md",
+     "anchor": "## The value of a row",
+     "blob": "03a3a51edeab4dace5c3a61543fbb1a9c9957b91"
+    }
+   ]
+  },
+  {
+   "id": "io2.hit-throughput",
+   "measure": "hit-throughput",
+   "unit": "bytes/s",
+   "direction": "above",
+   "value": 976100000,
+   "ceiling": {
+    "run": "characterize-1",
+    "value": 1084554347
+   },
+   "limit": {
+    "value": 1092088000,
+    "combine": "tightest",
+    "terms": [
+     {
+      "resource": "the volume's operations",
+      "rate": 16000,
+      "unit": "operations a second, provisioned",
+      "bound": 1092088000,
+      "derivation": "a hit is one request, and the vendor's rule counts a request of at most 262,144 bytes as one operation, so 16,000 operations a second carry 16,000 requests at the workload's mean body of 68,255.5 bytes: 16,000 x 68,255.5 body bytes a second; the assumption is that the volume counts one operation or more for each request",
+      "evidence": [
+       {
+        "copy": "evidence/cells/c-io2-1/volume-describe.4596527f39f79599.json",
+        "sha256": "4596527f39f79599f353745bf4a729dd3be2879fd93bae3b92bbb13a2935ad9d",
+        "from": "the provider's description of the cell's volume, which states its type and its provisioned operations",
+        "fetched_at": 1797628370
+       },
+       {
+        "copy": "evidence/cells/c-io2-1/vendor-statements.a7ae74cd09d7e1eb.md",
+        "sha256": "a7ae74cd09d7e1eb7f6991560587abbf63d4de4d1e0d364b6d37f3f6d8fd7717",
+        "from": "the vendor's pages on the io2 volume type and on how a volume counts an operation, quoted by sentence with each page's address, read time and saved copy",
+        "fetched_at": 1797628481
+       }
+      ]
+     },
+     {
+      "resource": "the volume's bytes",
+      "rate": 4000,
+      "unit": "MiB a second, the stated maximum throughput of the volume",
+      "bound": 4164983658,
+      "derivation": "4,000 x 1,048,576 device bytes a second, of which the measure counts the bodies: times 68,255.5 over the 68,736 bytes that the storage reads for a hit on average at the volume's block of 512 bytes, rounded up to a whole byte",
+      "evidence": [
+       {
+        "copy": "evidence/cells/c-io2-1/vendor-statements.a7ae74cd09d7e1eb.md",
+        "sha256": "a7ae74cd09d7e1eb7f6991560587abbf63d4de4d1e0d364b6d37f3f6d8fd7717",
+        "from": "the vendor's pages on the io2 volume type and on how a volume counts an operation, quoted by sentence with each page's address, read time and saved copy",
+        "fetched_at": 1797628481
+       }
+      ]
+     }
+    ],
+    "provisioned": {
+     "value": 1092088000,
+     "derivation": "the least of four figures, the two terms and the same two of the host; the host's class states 720,000 operations a second and 18,750 MB a second to its volumes, both above the volume's rates, so the host sets no cap under them and the provisioned figure equals the limit",
+     "evidence": [
+      {
+       "path": "verification/measurement/targets/value-rules-io2.md",
+       "anchor": "The cell that measures the kind",
+       "blob": "03a3a51edeab4dace5c3a61543fbb1a9c9957b91"
+      },
+      {
+       "copy": "evidence/cells/c-io2-1/volume-describe.4596527f39f79599.json",
+       "sha256": "4596527f39f79599f353745bf4a729dd3be2879fd93bae3b92bbb13a2935ad9d",
+       "from": "the provider's description of the cell's volume, which states its type and its provisioned operations",
+       "fetched_at": 1797628370
+      }
+     ]
+    }
+   },
+   "fraction": 0.9000010029004,
+   "fraction_entry": "Q168",
+   "noise_floor": 2250000,
+   "runs": 5,
+   "rule": "median",
+   "controlled_by": "both",
+   "evidence": [
+    {
+     "record": "runs.jsonl",
+     "id": "characterize-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-b-s01-2"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-b-s02-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-b-s03-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-b-s04-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-b-s05-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-a01-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-a02-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-a03-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-a04-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-a05-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-b01-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-b02-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-b03-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-b04-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-b05-1"
+    },
+    {
+     "path": "verification/measurement/targets/value-rules-io2.md",
+     "anchor": "## Inputs of a value",
+     "blob": "03a3a51edeab4dace5c3a61543fbb1a9c9957b91"
+    },
+    {
+     "path": "verification/measurement/targets/value-rules-io2.md",
+     "anchor": "## The value of a row",
+     "blob": "03a3a51edeab4dace5c3a61543fbb1a9c9957b91"
+    }
+   ]
+  },
+  {
+   "id": "io2.fill-throughput",
+   "measure": "fill-throughput",
+   "unit": "bytes/s",
+   "direction": "above",
+   "value": 947600000,
+   "ceiling": {
+    "run": "characterize-1",
+    "value": 1052839839
+   },
+   "limit": {
+    "value": 4111390118,
+    "combine": "tightest",
+    "terms": [
+     {
+      "resource": "the volume's operations",
+      "rate": 16000,
+      "unit": "operations a second, provisioned",
+      "bound": 4111390118,
+      "derivation": "a fill writes whole units of 4,096 bytes, and by the vendor's rule adjacent requests can count together as one operation of at most 262,144 bytes, so 16,000 operations a second carry at most 16,000 x 262,144 device bytes, of which the measure counts the bodies: times 68,255.5 over the 69,632 bytes that a fill writes on average, rounded up to a whole byte",
+      "evidence": [
+       {
+        "copy": "evidence/cells/c-io2-1/volume-describe.4596527f39f79599.json",
+        "sha256": "4596527f39f79599f353745bf4a729dd3be2879fd93bae3b92bbb13a2935ad9d",
+        "from": "the provider's description of the cell's volume, which states its type and its provisioned operations",
+        "fetched_at": 1797628370
+       },
+       {
+        "copy": "evidence/cells/c-io2-1/vendor-statements.a7ae74cd09d7e1eb.md",
+        "sha256": "a7ae74cd09d7e1eb7f6991560587abbf63d4de4d1e0d364b6d37f3f6d8fd7717",
+        "from": "the vendor's pages on the io2 volume type and on how a volume counts an operation, quoted by sentence with each page's address, read time and saved copy",
+        "fetched_at": 1797628481
+       }
+      ]
+     },
+     {
+      "resource": "the volume's bytes",
+      "rate": 4000,
+      "unit": "MiB a second, the stated maximum throughput of the volume",
+      "bound": 4111390118,
+      "derivation": "4,000 x 1,048,576 device bytes a second times 68,255.5 over 69,632, rounded up to a whole byte; equal to the operations term at the cell's provision, since 16,000 operations of 262,144 bytes move 4,000 MiB a second",
+      "evidence": [
+       {
+        "copy": "evidence/cells/c-io2-1/vendor-statements.a7ae74cd09d7e1eb.md",
+        "sha256": "a7ae74cd09d7e1eb7f6991560587abbf63d4de4d1e0d364b6d37f3f6d8fd7717",
+        "from": "the vendor's pages on the io2 volume type and on how a volume counts an operation, quoted by sentence with each page's address, read time and saved copy",
+        "fetched_at": 1797628481
+       }
+      ]
+     }
+    ],
+    "provisioned": {
+     "value": 4111390118,
+     "derivation": "the least of four figures, the two terms and the same two of the host; the host's class states 720,000 operations a second and 18,750 MB a second to its volumes, both above the volume's rates, so the host sets no cap under them and the provisioned figure equals the limit",
+     "evidence": [
+      {
+       "path": "verification/measurement/targets/value-rules-io2.md",
+       "anchor": "The cell that measures the kind",
+       "blob": "03a3a51edeab4dace5c3a61543fbb1a9c9957b91"
+      },
+      {
+       "copy": "evidence/cells/c-io2-1/volume-describe.4596527f39f79599.json",
+       "sha256": "4596527f39f79599f353745bf4a729dd3be2879fd93bae3b92bbb13a2935ad9d",
+       "from": "the provider's description of the cell's volume, which states its type and its provisioned operations",
+       "fetched_at": 1797628370
+      }
+     ]
+    }
+   },
+   "fraction": 0.9000419293594,
+   "fraction_entry": "Q168",
+   "noise_floor": 1440000,
+   "runs": 5,
+   "rule": "median",
+   "controlled_by": "both",
+   "evidence": [
+    {
+     "record": "runs.jsonl",
+     "id": "characterize-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-b-s01-2"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-b-s02-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-b-s03-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-b-s04-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-b-s05-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-a01-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-a02-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-a03-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-a04-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-a05-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-b01-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-b02-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-b03-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-b04-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-b05-1"
+    },
+    {
+     "path": "verification/measurement/targets/value-rules-io2.md",
+     "anchor": "## Inputs of a value",
+     "blob": "03a3a51edeab4dace5c3a61543fbb1a9c9957b91"
+    },
+    {
+     "path": "verification/measurement/targets/value-rules-io2.md",
+     "anchor": "## The value of a row",
+     "blob": "03a3a51edeab4dace5c3a61543fbb1a9c9957b91"
+    }
+   ]
+  },
+  {
+   "id": "io2.hit-latency-p50-capture",
+   "measure": "hit-latency-p50-capture",
+   "unit": "ms",
+   "direction": "below",
+   "value": 0.464,
+   "ceiling": {
+    "run": "characterize-1",
+    "value": 0.464
+   },
+   "limit": {
+    "value": 0.001964569091796875,
+    "combine": "tightest",
+    "terms": [
+     {
+      "resource": "the volume's throughput",
+      "rate": 4000,
+      "unit": "MiB a second, the stated maximum throughput of the volume",
+      "bound": 0.001964569091796875,
+      "derivation": "the object at the row's percentile of the sizes is the second smallest class by body plus metadata, 8240 bytes, and that many bytes at 4,000 x 1,048,576 bytes a second take 8240 x 1,000 / (4,000 x 1,048,576) ms; the assumption is that the stated maximum throughput caps the rate at which the bytes of one command move; the vendor states no span for that cap and no floor for the round trip of one command, so this limit is loose",
+      "evidence": [
+       {
+        "copy": "evidence/cells/c-io2-1/vendor-statements.a7ae74cd09d7e1eb.md",
+        "sha256": "a7ae74cd09d7e1eb7f6991560587abbf63d4de4d1e0d364b6d37f3f6d8fd7717",
+        "from": "the vendor's pages on the io2 volume type and on how a volume counts an operation, quoted by sentence with each page's address, read time and saved copy",
+        "fetched_at": 1797628481
+       }
+      ]
+     }
+    ],
+    "provisioned": {
+     "value": 0.001964569091796875,
+     "derivation": "the host's class states 720,000 operations a second and 18,750 MB a second to its volumes, both above the volume's rates, so the host sets no cap under them and the provisioned figure equals the limit",
+     "evidence": [
+      {
+       "path": "verification/measurement/targets/value-rules-io2.md",
+       "anchor": "The cell that measures the kind",
+       "blob": "03a3a51edeab4dace5c3a61543fbb1a9c9957b91"
+      },
+      {
+       "copy": "evidence/cells/c-io2-1/volume-describe.4596527f39f79599.json",
+       "sha256": "4596527f39f79599f353745bf4a729dd3be2879fd93bae3b92bbb13a2935ad9d",
+       "from": "the provider's description of the cell's volume, which states its type and its provisioned operations",
+       "fetched_at": 1797628370
+      }
+     ]
+    }
+   },
+   "fraction": 1,
+   "fraction_entry": "Q168",
+   "noise_floor": 0.00450,
+   "runs": 5,
+   "rule": "median",
+   "controlled_by": "both",
+   "evidence": [
+    {
+     "record": "runs.jsonl",
+     "id": "characterize-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-b-s01-2"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-b-s02-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-b-s03-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-b-s04-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-b-s05-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-a01-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-a02-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-a03-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-a04-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-a05-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-b01-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-b02-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-b03-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-b04-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-b05-1"
+    },
+    {
+     "path": "verification/measurement/targets/value-rules-io2.md",
+     "anchor": "## Inputs of a value",
+     "blob": "03a3a51edeab4dace5c3a61543fbb1a9c9957b91"
+    },
+    {
+     "path": "verification/measurement/targets/value-rules-io2.md",
+     "anchor": "## The value of a row",
+     "blob": "03a3a51edeab4dace5c3a61543fbb1a9c9957b91"
+    }
+   ]
+  },
+  {
+   "id": "io2.hit-latency-p99-capture",
+   "measure": "hit-latency-p99-capture",
+   "unit": "ms",
+   "direction": "below",
+   "value": 1.131,
+   "ceiling": {
+    "run": "characterize-1",
+    "value": 1.028
+   },
+   "limit": {
+    "value": 0.057472944259643555,
+    "combine": "tightest",
+    "terms": [
+     {
+      "resource": "the volume's throughput",
+      "rate": 4000,
+      "unit": "MiB a second, the stated maximum throughput of the volume",
+      "bound": 0.057472944259643555,
+      "derivation": "the object at the row's percentile of the sizes is the largest class by body plus metadata, 241059 bytes, and that many bytes at 4,000 x 1,048,576 bytes a second take 241059 x 1,000 / (4,000 x 1,048,576) ms; the assumption is that the stated maximum throughput caps the rate at which the bytes of one command move; the vendor states no span for that cap and no floor for the round trip of one command, so this limit is loose",
+      "evidence": [
+       {
+        "copy": "evidence/cells/c-io2-1/vendor-statements.a7ae74cd09d7e1eb.md",
+        "sha256": "a7ae74cd09d7e1eb7f6991560587abbf63d4de4d1e0d364b6d37f3f6d8fd7717",
+        "from": "the vendor's pages on the io2 volume type and on how a volume counts an operation, quoted by sentence with each page's address, read time and saved copy",
+        "fetched_at": 1797628481
+       }
+      ]
+     }
+    ],
+    "provisioned": {
+     "value": 0.057472944259643555,
+     "derivation": "the host's class states 720,000 operations a second and 18,750 MB a second to its volumes, both above the volume's rates, so the host sets no cap under them and the provisioned figure equals the limit",
+     "evidence": [
+      {
+       "path": "verification/measurement/targets/value-rules-io2.md",
+       "anchor": "The cell that measures the kind",
+       "blob": "03a3a51edeab4dace5c3a61543fbb1a9c9957b91"
+      },
+      {
+       "copy": "evidence/cells/c-io2-1/volume-describe.4596527f39f79599.json",
+       "sha256": "4596527f39f79599f353745bf4a729dd3be2879fd93bae3b92bbb13a2935ad9d",
+       "from": "the provider's description of the cell's volume, which states its type and its provisioned operations",
+       "fetched_at": 1797628370
+      }
+     ]
+    }
+   },
+   "fraction": 1.1001945525292,
+   "fraction_entry": "Q168",
+   "noise_floor": 0.104,
+   "runs": 5,
+   "rule": "median",
+   "controlled_by": "both",
+   "evidence": [
+    {
+     "record": "runs.jsonl",
+     "id": "characterize-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-b-s01-2"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-b-s02-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-b-s03-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-b-s04-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-b-s05-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-a01-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-a02-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-a03-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-a04-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-a05-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-b01-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-b02-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-b03-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-b04-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-b05-1"
+    },
+    {
+     "path": "verification/measurement/targets/value-rules-io2.md",
+     "anchor": "## Inputs of a value",
+     "blob": "03a3a51edeab4dace5c3a61543fbb1a9c9957b91"
+    },
+    {
+     "path": "verification/measurement/targets/value-rules-io2.md",
+     "anchor": "## The value of a row",
+     "blob": "03a3a51edeab4dace5c3a61543fbb1a9c9957b91"
+    }
+   ]
+  },
+  {
+   "id": "io2.hit-throughput-capture",
+   "measure": "hit-throughput-capture",
+   "unit": "bytes/s",
+   "direction": "above",
+   "value": 976100000,
+   "ceiling": {
+    "run": "characterize-1",
+    "value": 1084554347
+   },
+   "limit": {
+    "value": 1092088000,
+    "combine": "tightest",
+    "terms": [
+     {
+      "resource": "the volume's operations",
+      "rate": 16000,
+      "unit": "operations a second, provisioned",
+      "bound": 1092088000,
+      "derivation": "a hit is one request, and the vendor's rule counts a request of at most 262,144 bytes as one operation, so 16,000 operations a second carry 16,000 requests at the workload's mean body of 68,255.5 bytes: 16,000 x 68,255.5 body bytes a second; the assumption is that the volume counts one operation or more for each request",
+      "evidence": [
+       {
+        "copy": "evidence/cells/c-io2-1/volume-describe.4596527f39f79599.json",
+        "sha256": "4596527f39f79599f353745bf4a729dd3be2879fd93bae3b92bbb13a2935ad9d",
+        "from": "the provider's description of the cell's volume, which states its type and its provisioned operations",
+        "fetched_at": 1797628370
+       },
+       {
+        "copy": "evidence/cells/c-io2-1/vendor-statements.a7ae74cd09d7e1eb.md",
+        "sha256": "a7ae74cd09d7e1eb7f6991560587abbf63d4de4d1e0d364b6d37f3f6d8fd7717",
+        "from": "the vendor's pages on the io2 volume type and on how a volume counts an operation, quoted by sentence with each page's address, read time and saved copy",
+        "fetched_at": 1797628481
+       }
+      ]
+     },
+     {
+      "resource": "the volume's bytes",
+      "rate": 4000,
+      "unit": "MiB a second, the stated maximum throughput of the volume",
+      "bound": 4164983658,
+      "derivation": "4,000 x 1,048,576 device bytes a second, of which the measure counts the bodies: times 68,255.5 over the 68,736 bytes that the storage reads for a hit on average at the volume's block of 512 bytes, rounded up to a whole byte",
+      "evidence": [
+       {
+        "copy": "evidence/cells/c-io2-1/vendor-statements.a7ae74cd09d7e1eb.md",
+        "sha256": "a7ae74cd09d7e1eb7f6991560587abbf63d4de4d1e0d364b6d37f3f6d8fd7717",
+        "from": "the vendor's pages on the io2 volume type and on how a volume counts an operation, quoted by sentence with each page's address, read time and saved copy",
+        "fetched_at": 1797628481
+       }
+      ]
+     }
+    ],
+    "provisioned": {
+     "value": 1092088000,
+     "derivation": "the least of four figures, the two terms and the same two of the host; the host's class states 720,000 operations a second and 18,750 MB a second to its volumes, both above the volume's rates, so the host sets no cap under them and the provisioned figure equals the limit",
+     "evidence": [
+      {
+       "path": "verification/measurement/targets/value-rules-io2.md",
+       "anchor": "The cell that measures the kind",
+       "blob": "03a3a51edeab4dace5c3a61543fbb1a9c9957b91"
+      },
+      {
+       "copy": "evidence/cells/c-io2-1/volume-describe.4596527f39f79599.json",
+       "sha256": "4596527f39f79599f353745bf4a729dd3be2879fd93bae3b92bbb13a2935ad9d",
+       "from": "the provider's description of the cell's volume, which states its type and its provisioned operations",
+       "fetched_at": 1797628370
+      }
+     ]
+    }
+   },
+   "fraction": 0.9000010029004,
+   "fraction_entry": "Q168",
+   "noise_floor": 3120000,
+   "runs": 5,
+   "rule": "median",
+   "controlled_by": "both",
+   "evidence": [
+    {
+     "record": "runs.jsonl",
+     "id": "characterize-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-b-s01-2"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-b-s02-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-b-s03-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-b-s04-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-b-s05-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-a01-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-a02-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-a03-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-a04-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-a05-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-b01-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-b02-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-b03-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-b04-1"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "io2-1-n-b05-1"
+    },
+    {
+     "path": "verification/measurement/targets/value-rules-io2.md",
+     "anchor": "## Inputs of a value",
+     "blob": "03a3a51edeab4dace5c3a61543fbb1a9c9957b91"
+    },
+    {
+     "path": "verification/measurement/targets/value-rules-io2.md",
+     "anchor": "## The value of a row",
+     "blob": "03a3a51edeab4dace5c3a61543fbb1a9c9957b91"
+    }
+   ]
+  }
+ ]
 }
