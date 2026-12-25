@@ -597,13 +597,23 @@ fn the_aarch64_declaration_matches_its_litmus_files_and_names_its_own_model() {
         ("K4-clock-even-store-plain", "Sometimes"),
         ("K5-clock-writer-load-fence", "Sometimes"),
         ("K6-clock-writer-fenced-two-updates", "Never"),
+        ("K7-clock-second-update-load-fence", "Sometimes"),
     ]
     .map(|(name, outcome)| (name.to_owned(), outcome.to_owned()));
-    let outcomes: Vec<(String, String)> = tests(&expected)
+    let mut outcomes: Vec<(String, String)> = tests(&expected)
         .into_iter()
         .map(|(name, declared)| (name, string(declared, "outcome").expect("outcome")))
         .collect();
+    outcomes.sort();
     assert_eq!(outcomes, wanted);
+    for (never, declared) in tests(&expected) {
+        let condition = string(declared, "condition");
+        let reached = tests(&expected).into_iter().any(|(_, other)| {
+            string(other, "condition") == condition
+                && string(other, "outcome").as_deref() == Some("Sometimes")
+        });
+        assert!(reached, "no Sometimes test shares the condition of {never}");
+    }
     assert_eq!(
         stems,
         wanted

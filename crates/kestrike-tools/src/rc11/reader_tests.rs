@@ -426,17 +426,25 @@ fn an_aarch64_variant_drops_the_barriers_of_its_base_and_a_changed_instruction_i
 
 #[test]
 fn each_replacing_control_is_the_base_with_its_one_writer_instruction_replaced() {
-    let base = read_table(&table(K0));
-    for (control, at, from, to) in [
+    let two = "K6-clock-writer-fenced-two-updates";
+    for (base, control, at, from, to) in [
         (
+            K0,
             "K4-clock-even-store-plain",
             4,
             "STLRH W5,[X0]",
             "STRH W5,[X0]",
         ),
-        ("K5-clock-writer-load-fence", 1, "DMB ISH", "DMB ISHLD"),
+        (K0, "K5-clock-writer-load-fence", 1, "DMB ISH", "DMB ISHLD"),
+        (
+            two,
+            "K7-clock-second-update-load-fence",
+            5,
+            "DMB ISH",
+            "DMB ISHLD",
+        ),
     ] {
-        let mut wanted = base.clone();
+        let mut wanted = read_table(&table(base));
         assert_eq!(wanted.threads[0].body[at], from, "{control}");
         wanted.threads[0].body[at] = to.to_owned();
         assert_eq!(read_table(&table(control)), wanted, "{control}");

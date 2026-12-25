@@ -507,6 +507,7 @@ fn a_receipt_of_the_aarch64_set_names_its_module_and_binds_that_set_s_declaratio
         "K4-clock-even-store-plain",
         "K5-clock-writer-load-fence",
         "K6-clock-writer-fenced-two-updates",
+        "K7-clock-second-update-load-fence",
     ];
     assert_eq!(
         member(&receipt, &["executed"]),

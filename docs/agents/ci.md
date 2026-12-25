@@ -703,7 +703,9 @@ body that is not that generation's own, and that each of five controls
 reaches that outcome with one update: the writer without its fence, the
 reader without its opening load barrier, the reader without its closing one,
 a plain store of the even generation, and a load barrier in the fence's
-place.
+place. A sixth control reaches it with two updates, with a load barrier in
+the place of the second update's fence, so the condition of the test with two
+updates has its witness.
 
 A pass of the set `aarch64` leaves out:
 
@@ -715,19 +717,22 @@ A pass of the set `aarch64` leaves out:
   states the reader's premises on both;
 - the wrap of the 16-bit generation, a restart of the daemon, and freshness;
 - the body's size. The tests with one update hold it as two words, which the
-  model lets a reader see in either order, and the test with two updates as
+  model lets a reader see in either order, and the tests with two updates as
   one word;
 - the model itself and the processor's conformance to it. herd7 flags each
   run of the set `Assuming-common-inner-shareable-domain`: the model takes
   the writer and the reader to share one inner shareable domain, and the
   judge reads no `Flag` line.
 
-The slowest test of the set `aarch64` is
-`K6-clock-writer-fenced-two-updates`, the fenced writer with two updates. On
-an aarch64 host (Neoverse V2, 32 CPUs) it ran 3.07, 3.09 and 3.08 seconds of
+The slowest tests of the set `aarch64` are the two with two updates,
+`K6-clock-writer-fenced-two-updates` and its control
+`K7-clock-second-update-load-fence`. On
+an aarch64 host (Neoverse V2, 32 CPUs) the first ran 3.07, 3.09 and 3.08
+seconds and the second 3.09, 3.09 and 3.10 seconds of
 wall time in three runs under herd7 7.58, of the lane's limit of 1 minute a
-test, and each other test of the set under 1 second. It holds the body as one
-word: with two words it ran 27.70, 27.72 and 27.74 seconds there, close to
+test, and each other test of the set under 1 second. Both hold the body as
+one
+word: with two words the first ran 27.70, 27.72 and 27.74 seconds there, close to
 half the limit. Where a test of the set `aarch64` meets the limit and the
 judgment of the set `rc11` passes, the lane records exit 124 for the test,
 the judge reads the run as incomplete and exits 3, and the lane fails with

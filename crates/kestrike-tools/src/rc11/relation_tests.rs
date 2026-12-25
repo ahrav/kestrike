@@ -443,11 +443,11 @@ fn the_committed_aarch64_declaration_has_no_relation_defect() {
         fs::read_dir(checkout().join(AARCH64.litmus))
             .expect("lists")
             .count(),
-        7
+        8
     );
     assert_eq!(
         crate::rc11::test_support::tests(&declaration_of(&AARCH64)).len(),
-        7
+        8
     );
 }
 
@@ -477,7 +477,7 @@ fn the_relation_rules_hold_the_aarch64_base_to_a_variant_for_each_of_its_barrier
     let read_as_c = relation_defects(&declaration_of(&AARCH64), Form::C, &mut |name| {
         read_litmus(&checkout(), &AARCH64, name).map_err(|error| error.to_string())
     });
-    assert_eq!(read_as_c.len(), 7, "{read_as_c:?}");
+    assert_eq!(read_as_c.len(), 8, "{read_as_c:?}");
     assert_eq!(
         read_as_c[0],
         format!("{K0} has no readable litmus program: its first line is no `C NAME` line")

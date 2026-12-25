@@ -63,12 +63,6 @@ impl Top {
         let source = checkout();
         fs::create_dir_all(path.join(set.litmus)).expect("the litmus directory is made");
         fs::create_dir_all(path.join("scripts")).expect("the scripts directory is made");
-        fs::create_dir_all(
-            path.join(set.expected)
-                .parent()
-                .expect("a directory holds the declaration"),
-        )
-        .expect("the declaration's directory is made");
         for file in [
             set.expected,
             "scripts/test-inventory.json",

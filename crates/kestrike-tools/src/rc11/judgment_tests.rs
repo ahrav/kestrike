@@ -629,6 +629,7 @@ fn a_run_of_the_aarch64_set_is_credited_with_the_outcomes_its_own_declaration_st
         ("K4-clock-even-store-plain", "Sometimes"),
         ("K5-clock-writer-load-fence", "Sometimes"),
         ("K6-clock-writer-fenced-two-updates", "Never"),
+        ("K7-clock-second-update-load-fence", "Sometimes"),
     ]
     .map(|(name, outcome)| (name.to_owned(), outcome.to_owned()));
     assert_eq!(outcomes, wanted);
@@ -734,7 +735,9 @@ fn a_sometimes_result_over_no_final_state_is_refused_and_over_one_is_credited() 
     assert_eq!(outcome(SOMETIMES, &run("1"), 0), Ok(()));
 }
 
-fn rewritten(top: &Top, set: &crate::rc11::Set, change: &dyn Fn(&mut crate::json::Object)) {
+type Change<'a> = &'a dyn Fn(&mut crate::json::Object);
+
+fn rewritten(top: &Top, set: &crate::rc11::Set, change: Change<'_>) {
     let mut expected = declaration_of(set);
     let Value::Object(members) = &mut expected else {
         panic!("the declaration is an object");
@@ -843,7 +846,7 @@ fn a_declared_closure_without_the_declared_model_s_digest_is_refused_beside_an_e
                 closure.remove(model.as_str());
             }
         };
-        let rows: [(&dyn Fn(&mut crate::json::Object), &str); 3] = [
+        let rows: [(Change<'_>, &str); 3] = [
             (&|members| members.insert("closure", Value::Null), "None"),
             (
                 &|members| members.insert("closure", Value::Object(crate::json::Object::new())),
