@@ -982,28 +982,47 @@ fn an_unknown_fence_leaves_a_receipt_under_its_name_as_it_stands() {
 }
 
 /// The tool judges the place of the receipts' directory a second time, ahead of its write. The
-/// stand-in probe removes the fences' directory, which the tool's removal left empty, puts a
-/// link to a directory outside the tree in its place, writes the row's expected text and exits
-/// 3. The tool ends with status 2 and one line; the link stands, and the directory behind it
-/// holds no entry. A tool that judges the place ahead of its removal alone writes the receipt
-/// behind the link and ends with status 0.
+/// stand-in probe puts a link in the place of the fences' directory, writes the row's expected
+/// text and exits 3. In the first row it removes the directory, which the tool's removal left
+/// empty, and links its name to a directory outside the tree. In the second it moves the
+/// directory aside and links its name to it, so the directory behind the link is the one the
+/// tool's removal was synced through. The tool ends with status 2 and one line in both; the
+/// link stands, and the directory behind it holds no entry. A tool that judges the place ahead
+/// of its removal alone writes the receipt behind the link and ends with status 0. So does, in
+/// the second row, a tool whose second judgment follows the link and holds the directory
+/// behind it to the first by device and inode alone.
 #[test]
 fn a_fences_directory_put_behind_a_link_while_the_probe_runs_takes_no_receipt() {
     let outside = Scratch::within(scratch_root(), "probe-fence-outside");
-    let tree = tree(IDENTITY, "/bin/sh  moving.sh", EXPECT);
-    let fences = "chaos/receipts/fences";
-    let script = format!(
-        "/bin/rmdir {fences} && /bin/ln -s {} {fences} || exit 9\n\
-         echo 'stand-in: the caller {EXPECT}' >&2\nexit 3\n",
-        shell_word(&outside.0)
-    );
-    scripted(&tree.0, "moving.sh", &script);
-    earlier(&tree.0);
-    let name = "a link put at the fences' directory while the probe runs";
-    stopped(&probed(&tree.0, FENCE), 2, name);
-    let linked = fs::symlink_metadata(tree.0.join(fences)).is_ok_and(|entry| entry.is_symlink());
-    assert!(linked, "the stand-in put the link in place");
-    assert_eq!(listing_top(&outside.0), NONE);
+    let (fences, aside) = ("chaos/receipts/fences", "chaos/receipts/aside");
+    let rows = [
+        (
+            "a link to a directory outside the tree",
+            format!(
+                "/bin/rmdir {fences} && /bin/ln -s {} {fences}",
+                shell_word(&outside.0)
+            ),
+            None,
+        ),
+        (
+            "a link to the directory itself, moved aside",
+            format!("/bin/mv {fences} {aside} && /bin/ln -s aside {fences}"),
+            Some(aside),
+        ),
+    ];
+    for (name, moved, behind) in rows {
+        let tree = tree(IDENTITY, "/bin/sh  moving.sh", EXPECT);
+        let script =
+            format!("{moved} || exit 9\necho 'stand-in: the caller {EXPECT}' >&2\nexit 3\n");
+        scripted(&tree.0, "moving.sh", &script);
+        earlier(&tree.0);
+        stopped(&probed(&tree.0, FENCE), 2, name);
+        let linked =
+            fs::symlink_metadata(tree.0.join(fences)).is_ok_and(|entry| entry.is_symlink());
+        assert!(linked, "{name}: the stand-in put the link in place");
+        let target = behind.map_or(outside.0.clone(), |aside| tree.0.join(aside));
+        assert_eq!(listing_top(&target), NONE, "{name}");
+    }
 }
 
 /// `recorded` runs the tool for `fence` in `top`, whose ledger holds two fences, and holds the
