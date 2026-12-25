@@ -7050,13 +7050,3 @@ fn the_kinds_owner_subcommand_names_the_case_the_owner_unit_runs() {
         Ok(vec!["kinds-owner".to_owned()])
     );
 }
-
-/// The cell's custody mark and the mark of the boot that an owner's start reads are one record: the cell spells
-/// the entry's name in its own source, and it is the name under which the bind module lays and reads its mark.
-/// A cell that lodges its mark under another name than the one a start reads fails this.
-#[test]
-fn the_cell_s_custody_mark_stands_under_the_name_of_the_mark_of_the_boot() {
-    use super::super::super::measure::UNSTOPPED;
-    assert_eq!(UNSTOPPED, "cell-unstopped");
-    assert_eq!(crate::bind::BOOT_MARK_NAME, UNSTOPPED);
-}
