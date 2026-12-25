@@ -1015,6 +1015,7 @@
             "failover::report::alarm_tests::owner_states::each_owner_state_row_fires_at_the_window_it_ships_with_and_names_its_basis",
             "failover::report::alarm_tests::owner_states::each_owner_state_row_fires_on_the_values_it_ships_with_and_on_no_other",
             "failover::report::alarm_tests::owner_states::each_owner_state_row_stays_silent_on_another_label_and_outside_its_phases",
+            "failover::report::alarm_tests::owner_states::the_fault_row_fires_once_a_run_of_labelled_reports_across_tenures",
             "failover::report::alarm_tests::the_counters_follow_each_contract_resets_table",
             "failover::report::alarm_tests::the_lsn_budget_row_holds_its_siblings_form",
             "failover::report::alarm_tests::the_paging_rows_are_the_listed_ones_and_none_pages_on_missing_data",
