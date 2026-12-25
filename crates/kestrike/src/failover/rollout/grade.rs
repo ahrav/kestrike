@@ -280,7 +280,7 @@ fn at_record(entry: &VolumeEntry, record: &ShardRecord) -> bool {
     at_tenure(entry, record.generation, record.attempts)
 }
 
-fn at_tenure(entry: &VolumeEntry, generation: ShardGeneration, attempts: u32) -> bool {
+pub(crate) fn at_tenure(entry: &VolumeEntry, generation: ShardGeneration, attempts: u32) -> bool {
     entry
         .tenure
         .is_some_and(|(at, epoch)| at == generation && Some(epoch.get()) == attempts.checked_mul(2))

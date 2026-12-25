@@ -167,8 +167,8 @@ use crate::failover::report::{
 };
 use crate::failover::rollout::formats::{Family, FormatSet, compatible};
 use crate::failover::rollout::grade::{
-    Grade, active, admitted_entries, entry_of, exiting, exiting_entry, grade, graded, owner_entry,
-    standby_of, target,
+    Grade, active, admitted_entries, at_tenure, entry_of, exiting, exiting_entry, grade, graded,
+    owner_entry, standby_of, target,
 };
 use crate::failover::serving::State as Serving;
 use crate::failover::standbys::{MAX_SLOTS, Zone};
@@ -1902,10 +1902,12 @@ impl Gate {
         self.unreleased().chain(self.abandoned())
     }
 
-    fn cancels(&self, operation: ExitOperation, host: Host, shard: Shard) -> bool {
+    fn cancels(&self, operation: ExitOperation, host: Host, entry: &VolumeEntry) -> bool {
         (self.actions.iter()).any(|admitted| {
+            let (shard, generation, attempts) = admitted.action.shard;
             matches!(admitted.progress, Progress::Abandoned { .. })
-                && (admitted.action.host, admitted.action.shard.0) == (host, shard)
+                && (admitted.action.host, shard) == (host, entry.shard)
+                && at_tenure(entry, generation, attempts)
                 && cancel_identity(admitted.action.id) == operation
         })
     }
@@ -3963,7 +3965,9 @@ impl Gate {
                     continue;
                 };
                 let own = |admitted: &&Admitted| {
-                    (admitted.action.host, admitted.action.shard.0) == (fact.host, entry.shard)
+                    let (shard, generation, attempts) = admitted.action.shard;
+                    (admitted.action.host, shard) == (fact.host, entry.shard)
+                        && at_tenure(entry, generation, attempts)
                 };
                 let known = (self.find(exit.operation).map(|at| &self.actions[at])).filter(own);
                 let charged = match known {
@@ -3972,7 +3976,7 @@ impl Gate {
                             matches!(admitted.progress, Progress::Abandoned { spent: false, .. });
                         admitted.progress.ended() && target(&admitted.action).is_some() && !counted
                     }
-                    None => !self.cancels(exit.operation, fact.host, entry.shard),
+                    None => !self.cancels(exit.operation, fact.host, entry),
                 };
                 if charged {
                     foreign.insert((fact.host.get(), entry.shard.get(), exit.operation.bytes()));

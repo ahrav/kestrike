@@ -252,3 +252,33 @@ fn a_rollback_behind_an_abandon_is_installed_and_restarts_the_held_host_only_beh
     assert_ne!(freed.admitted[0].id, action.id);
     assert_eq!(freed.abandoned, []);
 }
+
+#[test]
+fn an_exit_at_another_tenure_than_a_row_s_own_is_no_exit_of_that_row_or_of_its_cancel_request() {
+    let mut world = solo();
+    let mut gate = gate_with(2, 2);
+    let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    let restart = first.admitted[0];
+    assert_eq!(admitted_pairs(&first), [(1, 1)]);
+    world.later(20);
+    world.complete(&restart);
+    tick(&mut gate, &mut world, Vec::new());
+    assert!(gate.unreleased().all(|action| action.id != restart.id));
+    let (_, before) = flying(&gate, &mut world);
+    world.entry(1).exit = exit(restart.id, ExitStatus::Draining);
+    let (_, later) = flying(&gate, &mut world);
+    assert_eq!(later, before + 1);
+    let (_, generation, attempts) = restart.shard;
+    let admitted = ActivatedEpoch::new(attempts * 2).unwrap();
+    world.entry(1).tenure = Some((generation, admitted));
+    assert_eq!(flying(&gate, &mut world).1, before);
+
+    let (mut gate, mut world, handoff) = abandoned_handoff();
+    record_past_the_tenure(&mut world, &handoff);
+    world.later(20);
+    let ended = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(ended.abandoned, []);
+    assert_eq!(flying(&gate, &mut world).1, 0);
+    cancel_received(&mut world, &handoff);
+    assert_eq!(flying(&gate, &mut world).1, 1);
+}
