@@ -8,8 +8,10 @@ the limit of a tenure's captures. A row restates what its cited places say and d
 promise that the places do not make.
 The cited places were read at commit `ea342c78d44abae181951be8b07d860c2f990bc4`, for the device kind `ebs`.
 One change adds this record, `docs/storage-assumptions.md` and the section of decisions that names them, so a
-citation of one of the three resolves in the tree that holds the citing text, and every other place resolves
-at the commit above. `bash scripts/tool.sh record-places pinned` holds each quotation of this record and of
+citation of one of the three resolves in the tree that holds the citing text. Four names of
+`crates/kestrike/src/failover/reconcile.rs` are later than the commit above and resolve in that tree as well:
+`Reconciler::barred_stands`, HOLD-BARRIER, `ReconcileError::HoldLost` and `reconcile::flip_pends`. Every other place
+resolves at the commit above. `bash scripts/tool.sh record-places pinned` holds each quotation of this record and of
 `docs/storage-assumptions.md` to that rule, and `bash scripts/tool.sh record-places moved` reports each
 quotation that stands on no line of its path in the working tree.
 
@@ -155,9 +157,10 @@ beside them, only a build under the lab cfg, which no manifest, Cargo configurat
   objects the new owner wrote to the displaced volume since its takeover go with that volume, as the cache
   contents every loss flip drops, which the origin serves again; the new owner's next rerun reads the later tenure
   and ends. Where the loss no longer reads, the fence waits under `Alarm(Fence)` behind its own detach, the new
-  owner holds, and the shard stays unavailable until the loss reads again or an operator, by the decision step of
-  `docs/runbooks/failover/RB-hold-device.md`, attaches the volume to the new owner's host again, whose rerun then
-  restarts warm from the volume. The gate that actuates the loss route stays closed outside tests and the lab until
+  owner holds, and the shard stays unavailable until the loss reads again or an operator
+  attaches the volume to the new owner's host again, whose rerun then
+  restarts warm from the volume. No runbook holds a procedure for that attach, and no production command sends
+  it. The gate that actuates the loss route stays closed outside tests and the lab until
   a takeover refuses while a loss attempt's barrier stands on its shard.
   An operator's hold on a created replacement counts from the commit of the shard record's write-back that the
   reconciler makes behind the receipt's hold (HOLD-BARRIER, `Reconciler::latch` in the same file). A flip that
@@ -165,11 +168,12 @@ beside them, only a build under the lab cfg, which no manifest, Cargo configurat
   the replacement, the receipt still reads held at the shard record's own generation, and the reconciler reports
   the loss by name (`ReconcileError::HoldLost`).
   At most one of the takeover's fence and the loss flip's fence runs on a shard. While the shard record names
-  the spare that the replacement receipt of the next generation records as created, held or not, the takeover's
-  fence neither ends the owner's attach nor marks it, and its two writers read both records again ahead of their
-  write (`reconcile::flip_pends`). One window stays open: a naming of the spare that commits between that read and
-  the write of the mark stands beside the mark, and the loss path then stays closed under `Alarm(Fence)` until the
-  takeover commits.
+  the spare that the replacement receipt of the next generation records as created, held or not, and the displaced
+  volume's record holds no mark of the owner, the takeover's fence neither ends nor marks the attach of any
+  displaced host, and its two writers read both records again ahead of their write (`reconcile::flip_pends`). The
+  owner's mark closes the loss path until the takeover commits, and behind it the fence ends and marks every other
+  displaced host. One window stays open: a naming of the spare that commits between that read and the write of the
+  mark stands beside the mark, and the loss path then stays closed under `Alarm(Fence)` until the takeover commits.
 - **A planned handoff.** The planned transfer of a serving tenure to its named standby: the owner drains,
   withdraws and writes the transfer (`crates/kestrike/src/failover/planned/machine.rs`, the module's
   documentation: "THE CUT RULE: the machine withdraws only on the acknowledgment of the certify it requested last, when the"
