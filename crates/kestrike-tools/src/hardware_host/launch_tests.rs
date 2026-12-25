@@ -515,8 +515,10 @@ fn facts(path: &OsStr) -> Option<String> {
 }
 
 /// The facts of a file's bytes: the first `format=` line's value, the sorted functions, the first
-/// volume and address, a `\x1c` as a line boundary, and each undecodable byte replaced by U+FFFD; an
-/// empty file holds no facts but its digest, and nulls. A link to the file gives its facts.
+/// volume and address, and each undecodable byte replaced by U+FFFD. A CRLF ends its line and
+/// leaves no CR. A `\x1c` is ordinary text of the value it stands in, so the `nvme.volume=v=1`
+/// behind it is a part of the function `a\x1cnvme.volume=v=1` and the volume is the next line's
+/// `v2`. An empty file holds no facts but its digest, and nulls. A link to the file gives its facts.
 #[test]
 fn the_mappings_facts_follow_the_bytes() {
     let scratch = Scratch::new("launch-mappings");
@@ -530,7 +532,7 @@ fn the_mappings_facts_follow_the_bytes() {
     assert_eq!(
         facts(path.as_os_str()).expect("facts"),
         format!(
-            r#"{{"path":{},"sha256":"6199ee948e32ca69a0d8feaeca6c555e0141ec9b159048dc9dc50dc370cc83eb","format":"3","functions":["a","b"],"volume":"v=1","address":"\ufffd1"}}"#,
+            r#"{{"path":{},"sha256":"6199ee948e32ca69a0d8feaeca6c555e0141ec9b159048dc9dc50dc370cc83eb","format":"3","functions":["a\u001cnvme.volume=v=1","b"],"volume":"v2","address":"\ufffd1"}}"#,
             quoted(path.as_os_str())
         )
     );

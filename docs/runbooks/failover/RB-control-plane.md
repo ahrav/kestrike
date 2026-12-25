@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 30 |
+| Revision | 31 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation, and its Action for two runs in a row that end by exit 1, by another status outside 2 to 4 or by a signal): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -232,7 +232,25 @@
   what `pages` of `{config}` covers for each action (the loop asks for 100 volumes a page of `DescribeVolumes`,
   1000 statuses a page of `DescribeVolumeStatus` and 1000 instances a page of `DescribeInstanceStatus`). That
   comparison reads `pages` of `{config}` as the file
-  stands at the read; the unit lists with the `pages` it loaded at its start. A first-item probe shows less: it
+  stands at the read; the unit lists with the `pages` it loaded at its start. So the value read is the unit's
+  only where `{config}` is shown unchanged since that start, by the readings of the Deviation's comparison
+  with the start, taken on both sides of the read, in this order: the unit's state, `InvocationID` and start
+  in one reply first; the two change times and then the resolution of the path; the read of `pages`; the two
+  change times and then the resolution of the path once more; and the same reply again last. The readings
+  ahead of the read decide whether the file is opened: where they do not show `{config}` unchanged since that
+  start, where a step of the wall clock between them cannot be ruled out, or where a run of `verdict`
+  refused `{config}`, read no content of it, since what stands at that path is
+  then not known to be the configuration the unit loaded. The readings behind the read decide whether the
+  value counts, and no reading ahead of it stands in for them: a change of `{config}` between a reading of
+  the times and the read of the value passes that reading, and a change with a restart of the unit between
+  the read of the value and a first reading of the start passes a start that is read behind the value alone.
+  Read the resolution of the path behind the two change times each time: a parent directory put back between
+  the two readings shows in its own change alone. Where the two replies do not read `active` with one
+  `InvocationID` and one start, where the readings on either side of the read do not show `{config}`
+  unchanged since that start, where a step of the wall clock between the readings cannot be ruled out, as
+  that comparison has it, or where a run of `verdict` refused `{config}`, hold `pages` as not read: compare
+  no count with it, name no page
+  bound as a cause from the counts alone and record that `pages` was not read. A first-item probe shows less: it
   can pass while a later page fails. The
   instance listing needs `--include-all-instances`: the loop lists stopped instances too
   (`crates/kestrike-aws/src/ec2/instances.rs`), and the CLI leaves them out by default.
@@ -265,7 +283,31 @@
   `{escalation_security}` by a protected channel or withhold it if none is available. The capture is the
   operator's own shell's and changes no `sudo` rule: make the file first (`mktemp` gives its owner alone
   access) and name it behind `2>` at the end of the command line, so that no run's standard error reaches the
-  terminal. Ahead of every run, the one permitted retry included, read `date -u +%s` on `{reconciler_host}`
+  terminal. Read the capture of a run that exits 2 or 1 by its label, with commands that show no part of a
+  line behind a label of `{config}`; in them `<capture>` stands for that file. They count only where the
+  path `{config}`, as the run's command line gives it, holds no colon and no control character: the program
+  prints that path as it was given, so a path that holds a label's words behind a colon, or a line's end,
+  has the reads name a label or a line that the program did not print. For such a path make none of them:
+  the capture is an unclassified diagnostic and stays unread. The first,
+  `grep -a -m 1 '^kestrike-reconciler: ' <capture> | grep -a -o -E '^kestrike-reconciler: [^:]+: (configuration file:|configuration field|zone configuration refused:|directory file:|status key file:)'`,
+  prints the opening words of the program's first line in the capture where that line opens so, the program's
+  name, the path it was given and one of the five labels, and no other part of the file; a line of `sudo`
+  ahead of the program's changes nothing of it. One of the first three labels is a
+  refused `{config}`: read the file with no further command. `directory file:` or `status key file:` is a
+  line this step reads whole. Where that command prints nothing, two reads that print their exit status and
+  nothing else tell two other lines this step reads whole, each by a 0:
+  `grep -a -m 1 '^kestrike-reconciler: ' <capture> | grep -q '^kestrike-reconciler: the boot clock: '; echo $?`,
+  a failed clock, by the program's first line as the first read takes it, so that a line of `sudo` ahead of
+  it hides no failed clock; and
+  `grep -q -x -F 'usage: kestrike-reconciler init --config <file>' <capture>; echo $?`, a refused command
+  line, by the first line of the usage under it. Behind an exit 1 alone, and where neither of the two names
+  its line, a third,
+  `head -n 1 <capture> | grep -q -v '^kestrike-reconciler: '; echo $?`, tells by a 0 a first line that is not
+  the program's, which is `sudo`'s own. Behind an exit 2 that read names nothing: a line of `sudo` can stand
+  ahead of the program's own, which may be a refused `{config}`. Show the file (`cat <capture>`)
+  only where one of these reads names a line this step reads whole; a capture that none of them names is an
+  unclassified diagnostic and stays unread. Ahead of every run, the one permitted retry included, read
+  `date -u +%s` on `{reconciler_host}`
   and record the count it prints: the Deviation's test of whether `{config}` changed after a run holds the
   change times of `{config}` to that reading. The command builds the volume listing with the service's
   constructor, from
@@ -405,9 +447,12 @@
   whose two changes read ahead of the start. So the comparison counts only where the resolution of the
   whole path is shown unchanged since the start: `sudo namei -l -- {config}` lists no symbolic link in a
   component, the name included, and `sudo stat -c '%Z' --` on each parent directory of the path prints a
-  change below the start's seconds. A parent's change moves with every entry made or removed in it, so this
-  rule stops on an unrelated change as well. Neither reading shows a mount made over a component since the
-  start: where the host's records do not rule one out, or a reading fails, `{config}` is not shown
+  change below the start's seconds less 1. Read the resolution behind the two changes, and each parent
+  directory from the nearest outward: a directory's change shows what was done to its entries, so each is
+  read behind the entry it holds. A parent's change moves with every entry made or removed in it, so this
+  rule stops on an unrelated change as well. Neither reading shows a mount made over a component, or taken
+  off one, since the
+  start: where the host's change record does not rule one out, or a reading fails, `{config}` is not shown
   unchanged, and each place that takes a value of `{config}` by this comparison takes its stop. Take the start
   once ahead of the document read before the run and once behind the last document this comparison uses,
   each time together with the unit's state and `InvocationID` in one reply, as step 1's rule for both steps
@@ -419,8 +464,10 @@
   run can have read another configuration than
   the unit's, or the documents can be of two runs of the unit, in each of six cases: the later change is at
   or after the start, which prints in whole seconds, so that a change inside the start's second counts as
-  after it, and on counts that is a later change that reads at or above the start's
-  seconds; the two readings of the start differ; a reading fails; a step of the wall clock between the
+  after it, and so does a change inside the second before it, since the kernel stamps a file's change from
+  a coarser clock than the start is read from and a change just behind the start can print the second
+  before it: on counts that is a later change that reads at or above the start's seconds less 1; the two
+  readings of the start differ; a reading fails; a step of the wall clock between the
   times cannot be ruled out, since each of these times is that clock's; a document this comparison uses
   is older than the start; or at either reading the unit does not read `active`, or its `InvocationID` at the
   second differs from the first reading's. Two equal readings of the start, with one `InvocationID` and the
@@ -457,7 +504,8 @@
   `crates/kestrike-reconciler/src/cli.rs`), so an exit 2 or 1 whose standard error is empty, cut short or
   none of the lines this step names shows no file, no clock and no `sudo`: it is an unclassified diagnostic,
   and the rule ahead of every run holds its standard error, for an exit 1 as for an exit 2, which may be a
-  refused `{config}`. Read no more of it than its classification takes, keep the status and standard output,
+  refused `{config}`. Read no more of it than its classification takes, by the Action's reads of the
+  capture, keep the status and standard output,
   and run the command once more, captured as every run is and never on the terminal, since the command only
   reads. Classify the further run by its own status and by the file and the failed check its line names,
   where the label stands as the program prints it, directly behind `kestrike-reconciler:` and the path of
@@ -538,7 +586,18 @@
   reading was taken, and where a step of the
   wall clock between that reading and the `stat` cannot be ruled out. The second of room covers the kernel,
   which stamps a file's change from a coarser clock than `date` reads: a change just behind the reading can
-  print the second before it. A file that its group
+  print the second before it. The two change times show nothing of the path above the name, as in the
+  comparison with the start: a parent directory that was replaced behind the run, or a link put into a
+  component, leads the same path to another file whose two changes read old. So read the resolution of the
+  path as well, behind the two change times, by that comparison's two commands and in its order,
+  `sudo namei -l -- {config}`
+  and `sudo stat -c '%Z' --` on each parent directory of the path: read behind the change times, the
+  parents' changes also show a directory that was put back between the two readings. Hold `{config}` to
+  have changed after the
+  run as well where a component is a symbolic link, the name included, where a parent directory's change
+  reads at or above that reading less 1, where one of these readings fails, where a change is one that a
+  file server stamped and so no reading of the host's clock, and where the host's change record does
+  not rule out a mount made over a component, or taken off one, since that reading. A file that its group
   or others could read was open to them: the report that step 3's case of a readable key file owes goes to
   `{escalation_security}` and `{key_custodian}`, with the owner and mode as found. The `stat` shows the file
   as it stands at that read, and the run's line keeps no mode. Where the line reads
@@ -547,15 +606,22 @@
   bits and the private rule on a descriptor that reads no data, and opens the file for its bytes only
   behind them (`file::read` of the reconciler crate). The line shows that at the run root owned the file, or
   the file granted its group or others a permission to read or execute it; it does not show that the run, or
-  any other process, read the file. The report to `{escalation_security}` and
-  `{key_custodian}` is owed for every such line, on the directory file and on the status key file, as a file
+  any other process, read the file. Where the line reads
+  `it belongs to a user other than root and this process's user` or
+  `its group or others may write it`, the run ended at that check, ahead of the one that reads the other
+  permissions: an account that is neither root nor `{reconciler_user}` owned the key file at the run, or its
+  mode granted its group or others a permission to write it, and the line shows nothing of who could read
+  it. The report to
+  `{escalation_security}` and `{key_custodian}` is owed for every such line, each of the three, on the
+  directory file and on the status key file, as a file
   that may have been readable, whatever owner and mode the reading shows now; it goes beside the routing of
-  the failed check, with the reading as evidence. Every other line of those
-  two files goes to the parties step 3 names for it, or to `{escalation_owner}` where step 3 names a repair
+  the failed check, with the reading as evidence. By that routing, every line of those two files other than
+  the first of the three goes to the parties step 3 names for it, or to
+  `{escalation_owner}` where step 3 names a repair
   and no party, with the line and that reading. Where step 3 names the party by the list that holds an entry
   or a line, which neither the run's line nor this step's reading shows, as for a `host 0` or a missing or
   repeated `host`, or by its rule on the components of the file's path, which the `stat` of the last file
-  does not show, as for a `Permission denied` or the line on a key file's owner and permissions, the line
+  does not show, as for a `Permission denied` or the first of those three lines, the line
   goes to `{escalation_owner}`, `{escalation_security}` and `{key_custodian}`.
 - **Retry or reconcile:** one further run of `verdict` for a run that exits 2 or 1 with no line this step
   names, captured as every run is and never with standard error on the terminal, a further run that
@@ -574,7 +640,7 @@
   with no line of it read as a first line or a verdict, and for standard error only its fixed label, or
   "diagnostic withheld", and its disposition, a further run that classifies itself being recorded as its own
   branch records it; with these, the reading of `date -u +%s` ahead of each run, or that none was taken, the
-  readings of the change times of `{config}` and the reply of
+  readings of the change times of `{config}` and of the resolution of its path, and the reply of
   `systemctl show` at each boundary (`ActiveState`, `InvocationID` and `ExecMainStartTimestamp`),
   each as read; for a
   `sudo` that started no run, its line; for a run that exits 2 over `{config}`, the directory file or the
@@ -583,8 +649,10 @@
   and, where the directory file's differs from `{directory_file}`, that it does; the file's owner, group,
   mode, type and size as found, or that the line named a path that is not absolute
   and no file was read, or that the metadata was not read and why; and for a key file found readable by its
-  group or others, or refused by the line
-  `a key file must belong to this process's user and grant no group or other permission`, whatever owner and
+  group or others, or refused by one of the three lines
+  `a key file must belong to this process's user and grant no group or other permission`,
+  `it belongs to a user other than root and this process's user` and `its group or others may write it`,
+  whatever owner and
   mode the reading shows, the report to `{escalation_security}` and `{key_custodian}` with that reading. No
   part of a key file's content reaches
   `{evidence_store}`.
@@ -923,13 +991,15 @@
         write it again with `version` raised by one and no other change, owned by `{reconciler_user}` at mode
         0600; then start. A path that fails the rule, a command that fails or a second reading that shows
         another file has no repair: keep the unit stopped and escalate to `{escalation_security}` and
-        `{key_custodian}` with the path's reading. A file that its group or others could read was open to them:
-        the case of a readable key file, the last under exit 2, applies.
+        `{key_custodian}` with the path's reading. A file that its group or others could read was open to them,
+        and a file that the unit refused by the first of these two lines may have been, whatever the reading
+        shows now: the case of a readable key file, the last under exit 2, applies to both.
       - A file that another user owns (`it belongs to a user other than root and this process's user`) or that
         its group or others may write (`its group or others may write it`) has no repair in this step. Its keys
         can be another writer's, a rewrite at mode 0600 would carry them to the service, and the approver's
         check of the change reads no key. Keep the unit stopped and escalate to `{escalation_security}` and
-        `{key_custodian}` with the owner, group and mode as found.
+        `{key_custodian}` with the owner, group and mode as found. The case of a readable key file, the last
+        under exit 2, applies to a file that the unit refused by either line, whatever the reading shows now.
       - `zone N, the configuration's zone is M` has no repair in this step. The file is another zone's, or
         `{config}` names another zone's file. A `zone` changed in the file would run this zone's service over
         the other zone's shards and keys with every check passed, and a change of `{config}`'s `zone` or
@@ -970,8 +1040,11 @@
       `{reconciler_user}` at mode 600. Then start. The owner as found undoes the repair; a mode that granted
       the group or others a permission is never put back. A path that fails the rule, a command that fails and
       a second reading that shows another file have no repair: keep the unit stopped and escalate to
-      `{escalation_security}`. A file that its group or others could read was open to them: the case of a
-      readable key file, the last under exit 2, applies. Every other reading has no repair in this step. A file
+      `{escalation_security}`. A file that its group or others could read was open to them, and a file that
+      the unit refused by one of the three lines on a key file's owner and permissions may have been, whatever
+      the reading shows now: the case of a
+      readable key file, the last under exit 2, applies to both. Every other reading has no repair in this
+      step. A file
       that another user owns
       (`it belongs to a user other than root and this process's user`), or that its group or others may write
       (`its group or others may write it`), can hold another key than the reconciler's, and a change of its
@@ -982,8 +1055,16 @@
       escalate to `{escalation_security}` and `{key_custodian}`. `the path is not absolute` names the value of
       `status_key` itself: it is the `{config}` case above.
     - A readable key file: a directory file or a status key file that its group or others could read was open
-      to them, on a stopped unit and on a running one. The repair above closes the file and not the exposure:
-      a copy taken before stays good until the keys are replaced where they are checked. Report the file to `{escalation_security}` and `{key_custodian}` with the owner
+      to them, on a stopped unit and on a running one. A key file that the unit refused by one of the three
+      lines on its owner and permissions,
+      `a key file must belong to this process's user and grant no group or other permission`,
+      `it belongs to a user other than root and this process's user` or `its group or others may write it`,
+      may have been open to them as well, whatever owner and mode the reading shows now: the unit read the
+      owner and mode at the read its line reports, the line keeps neither, and a mode narrowed since shows
+      nothing of who could read the file then. This case's report is owed for such a file as for one found
+      readable, as step 2 owes it for a run's line. The repair above closes the file and not the exposure:
+      a copy taken before stays good until the keys are replaced where they are checked. Report the file to
+      `{escalation_security}` and `{key_custodian}` with the owner
       and mode as found, whether or not the start succeeds, and ask `{key_custodian}` to replace the keys: the
       report key and the planned-request key of every listed host for the directory file, the reconciler key
       for the status key file. That replacement is `TBD - BLOCKS EXECUTION`: no step of these runbooks replaces
@@ -1190,7 +1271,8 @@
   For a `{config}` or a directory file that this step refuses for its owner or its write permission, the error
   and the file's owner, group, mode, type and size as found, and for a directory file or a `{config}` repaired
   in its owner or mode the reading of its path and the same reading of the file before and after. For a key
-  file found readable by its group or others, the report to
+  file found readable by its group or others, or refused by the unit by one of the three lines on a key
+  file's owner and permissions, whatever the reading shows, the report to
   `{escalation_security}` and `{key_custodian}` with its request to replace the keys. For a removed name of the
   watermark file, the link count and the listing of the names before, each removed name, both persons, and the
   count after. For each intended repair and each intended start not already refused by the table check, the

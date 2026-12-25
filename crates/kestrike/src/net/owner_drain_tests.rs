@@ -27,7 +27,7 @@ use crate::storage::store::{Client, Key};
 use crate::storage::store_tests::{record, shard};
 use crate::storage::{InvalidateError, WorkBudget};
 
-/// A planted defect that a control runs a stage test against.
+/// A planted defect that a control runs a stage test, or a case of the kept INVALIDATED answers, against.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Plant {
     /// The BEGIN admission check admits a PUT BEGIN in either drain stage.
@@ -39,6 +39,8 @@ pub(crate) enum Plant {
     HitsRefused,
     /// `ServeCore::put_results_queued` reads every queued PUT RESULT, a replay of a retained terminal included.
     ReplaysCounted,
+    /// `Owner::cover_end` keeps no INVALIDATED that its asker's full reply ring refuses.
+    RefusedAnswerDropped,
 }
 
 thread_local! {
@@ -90,7 +92,7 @@ fn commits(store: &Shared, name: u8) -> usize {
 }
 
 /// Sends an authenticated INVALIDATE of key `name` over `[3, 5]` from client 1 at slot `slot`.
-fn wire_invalidate(scene: &mut Scene<'_, '_>, slot: u16, name: u8) -> Header {
+pub(super) fn wire_invalidate(scene: &mut Scene<'_, '_>, slot: u16, name: u8) -> Header {
     let frame = scene.frame(1, Kind::Invalidate, request(slot, 1), name, |header| {
         header.allocation = 3;
         header.offset = 5;
@@ -101,7 +103,7 @@ fn wire_invalidate(scene: &mut Scene<'_, '_>, slot: u16, name: u8) -> Header {
 }
 
 /// The INVALIDATED frames the owner sent toward client 1 since the last read of its link, as their requests.
-fn invalidated(scene: &mut Scene<'_, '_>) -> Vec<u64> {
+pub(super) fn invalidated(scene: &mut Scene<'_, '_>) -> Vec<u64> {
     let sent = scene.sent(1);
     let acknowledged = sent.iter().filter(|frame| frame.kind == Kind::Invalidated);
     acknowledged.map(|frame| frame.request).collect()
