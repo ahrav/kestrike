@@ -116,7 +116,10 @@
 //!   request: a second name of it can be the entry of a device lock the
 //!   caller holds, and a request on that file would wait for the caller
 //!   itself. A file mounted at the entry is the caller's to keep out, as
-//!   the directory's entries are. It waits, where every other lock of
+//!   the directory's entries are: where a mount makes the entry one file
+//!   with a lock the caller holds, the request ends at the wait's bound
+//!   with the `network` step failed and the record kept, and does not
+//!   wait without end. It waits, where every other lock of
 //!   this module refuses at once: a refusal would come behind the driver
 //!   restores, and would fail all releases but one where every owner of a
 //!   host is stopped at once. The wait ends at 180 seconds
@@ -129,7 +132,9 @@
 //!   behind it, each `ip` run inside the tool runner's deadline and reap
 //!   (`LIMITS` in `tool.rs`), and, where the step fails, the read of the
 //!   device's state. A holder that is stopped and not ended keeps the
-//!   lock, and every other owner's replay waits that long. Each `ip` that
+//!   lock: while it does, each other owner's replay waits its 180
+//!   seconds and then fails its `network` step with its record kept.
+//!   Each `ip` that
 //!   writes a replay's routes is started holding the lock's open file
 //!   (`Kernel::run_holding`) and keeps it to its exit. So the lock stands
 //!   until the replay has returned and every such `ip` has exited, also

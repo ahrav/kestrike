@@ -554,9 +554,12 @@ rollback of a failed bind: a release waits there while another owner's
 release or rollback reads and writes its routes, for one route read and
 the route commands behind it, and then reads the routes that owner
 wrote. It waits for each holder ahead of it in turn, for 180 seconds at
-the most, prints nothing while it waits and keeps its owner lock and its
+the most in each replay of its network state, prints nothing while it
+waits and keeps its owner lock and its
 device locks that long; a release that is stopped and has not ended
-keeps the lock, and every other owner's release waits that long. So the
+keeps the lock, and while it does each other owner's release waits its
+180 seconds and then fails its `network` step with the mappings file
+kept. So the
 route commands of two owners released at once write over no route the
 other's wrote, where both reach that same entry: a
 release whose `/run/kestrike-bind` is another directory than the other
