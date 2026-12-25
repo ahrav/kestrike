@@ -12,7 +12,7 @@ use crate::measure::workload::Workload;
 use crate::tools::measure_raw_pair::allowance::Given;
 use crate::tools::measure_raw_pair::allowance::tests::given;
 use crate::tools::measure_raw_pair::raw::tests::{
-    BEGIN_US, WORKLOAD, armed, drained, part, plan_text, read, read_for, sample, samples,
+    BEGIN_US, WORKLOAD, armed, drained, part, part_of, plan_text, read, read_for, sample, samples,
     samples_at, samples_for, stamped, tape_sha256, taped, taped_for, with_part, workload,
     workload_at, workload_for,
 };
@@ -103,18 +103,6 @@ pub(crate) fn lost(loses: impl Fn(&str) -> bool) -> String {
     };
     let text = samples(Which::Wire, 3);
     text.lines().enumerate().map(rewritten).collect()
-}
-
-/// Where the part `name` of the depth `depth` stands in the fixture file `text`: the places of its opening line
-/// and of its closing line among the file's lines, counted from 0, and its begin.
-fn part_of(text: &str, name: &str, depth: u64) -> (usize, usize, u64) {
-    let opening = format!("{{\"part\":\"{name}\",\"depth\":{depth},\"begin_us\":");
-    let closing = format!("{{\"part\":\"{name}\",\"end_us\":");
-    let place = |head: &str| text.lines().position(|line| line.starts_with(head));
-    let at = place(&opening).expect("the part's opening line");
-    let closed = place(&closing).expect("the part's closing line");
-    let begin = stamped(text.lines().nth(at).expect("the part's opening line")).1;
-    (at, closed, begin)
 }
 
 /// The fixture file of `which` and seed 3 for the workload of the depth `depth`, whose part `name` at that depth

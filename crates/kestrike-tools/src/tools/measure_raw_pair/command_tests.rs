@@ -1801,7 +1801,7 @@ mod on_files {
     }
 
     /// `lines` ends at status 1 at a volume's rate part whose first rows, the part's depth of them, do not
-    /// all start ahead of the first end among them, with the file's path, the row's line and the sentence on
+    /// all start at or ahead of the first end among them, with the file's path, the row's line and the sentence on
     /// standard error, standard output unwritten and no record made. The volume's fixture file with the rows
     /// of its part `read`, at depth 4, one behind another is refused at the part's fourth row, at line 3,260.
     /// The fixture pair, whose volume starts the rows of that part in batches of four, gives the seven lines

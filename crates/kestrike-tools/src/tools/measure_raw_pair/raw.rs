@@ -1754,7 +1754,10 @@ impl<R: BufRead> Opened<R> {
         };
         // A volume's rate part has a first batch of its depth, and no other part has one.
         let mut batch = Batch {
-            depth: if drain.filled { depth } else { 0 },
+            depth: match self.which {
+                Which::Volume => depth,
+                Which::Wire => 0,
+            },
             started: 0,
             earliest_us: u64::MAX,
         };
