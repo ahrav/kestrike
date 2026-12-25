@@ -1395,21 +1395,21 @@ The code tells a volume of another format from a damaged one by the root pair:
   with no outcome and no answer; a confirming read whose completion never arrives ends the attach held with no
   outcome and no answer at a step in a drained tick, a tick whose pick ran with room, returned no completion and
   whose driver stated its queue empty, where a valid sample reads it outstanding strictly more than
-  `BOOTSTRAP_COMMAND_BOUND_US` (30,000,000 microseconds of awake time, assumed and unmeasured) past its stamp, unless a close or a device loss the volume
-  observes ends it first. The read's accepted submit leaves it without a stamp, and it takes as its stamp, once, the first valid sample at or above the
-  highest sample the bootstrap has observed that a check of the metadata step takes in a drained tick behind that submit. The count starts at that check,
-  behind the driver's poll of that tick, which on the SPDK driver rings the doorbell of each queue entry written before it: it omits the awake time
-  between the acceptance and the stamp, a stall of the owner ahead of that poll included, can run short of the read's awake age and never over it, and is
-  no admission age; a failed sample, and a sample below that highest one, starts no count and shows no expiry, nothing is rebased, and while samples keep
-  failing no count starts, no check reads an expiry and no finite time to the end holds, while the count of a stamped read is the next valid sample less
-  its stamp, so the time across failed samples counts in full at that check. The bound assumes faithful monotonic readings: a single false
+  `BOOTSTRAP_COMMAND_BOUND_US` (30,000,000 microseconds of awake time, assumed and unmeasured) past its stamp and one more pick behind that sample is empty and
+  drained as well, unless a close or a device loss the volume observes ends it first. The read's accepted submit leaves it without a stamp, and it takes as its
+  stamp, once, the first valid sample at or above the highest sample the bootstrap has observed that a check of the metadata step takes in a drained tick behind
+  that submit. The count starts at that check, behind the driver's poll of that tick, which on the SPDK driver rings the doorbell of each queue entry written
+  before it: it omits the awake time between the acceptance and the stamp, a stall of the owner ahead of that poll included, can run short of the read's awake
+  age and never over it, and is no admission age; a failed sample, and a sample below that highest one, starts no count and shows no expiry, nothing is rebased,
+  and while samples keep failing no count starts, no check reads an expiry and no finite time to the end holds, while the count of a stamped read is the next
+  valid sample less its stamp, so the time across failed samples counts in full at that check. The bound assumes faithful monotonic readings: a single false
   forward reading raises the highest sample, so every lower reading after it starts no count and shows no expiry
   until the clock reaches that reading. No finite time to that end holds without drained ticks and progress of the
   clock: not while every tick skips its pick, its pick returns a completion, a stale one among them, or its driver
   does not state the queue empty, and a driver that states nothing reads no expiry; the measurement cell's capped
   driver forwards its inner driver's statement, latched loss and loss word, and no run of the measurement cell
-  measures the deadline; with a standing authority, a stamp and valid advancing
-  samples the attach ends held at the first drained tick strictly past the bound with the read still outstanding.
+  measures the deadline; with a standing authority, a stamp and valid advancing samples the attach ends held at the first drained
+  tick strictly past the bound whose pick behind the sample is empty and drained as well, with the read still outstanding.
   On the SPDK driver the cases of [RB-activation](RB-activation.md) step 9 run the driver's own statement over
   scripted native work, a cold bootstrap through the command table and the tick over the native fake, and a sealed
   warm open over the native fake through the real tick. A withdrawal of the
