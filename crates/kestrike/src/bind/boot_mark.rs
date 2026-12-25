@@ -18,7 +18,8 @@
 //!   environment word or flag of its caller lifts a mark of the running boot.
 //! - CREATE-ONLY: [`OwnerLock::lay_boot_mark`] writes and syncs a file that has no name and links it at the
 //!   mark's name, so the lay replaces no entry and stages none: an entry that stands at the name stays as it
-//!   stood, and the lay refuses.
+//!   stood, and the lay refuses. Behind the directory's sync the lay looks at the name once more and answers
+//!   that the mark stands only where the name links the file it laid.
 //! - REMOVES-ITS-FILE: a removal names a file, the one [`OwnerLock::lift_boot_mark`]'s own lay wrote or the
 //!   one an admission read as stale, and never unlinks the mark's name. Behind a look at the name it renames
 //!   the entry to a name of its own process, with no entry replaced, and unlinks it there only where it is
@@ -106,7 +107,8 @@ pub enum BootMarkRefusal {
     Unformed,
     /// The mark's name links an entry at a lay, which stands as it stood.
     Taken,
-    /// The mark's name links another file than the one the removal names; what stands there stays.
+    /// The mark's name links another file than the one a removal names or a lay laid; what stands there
+    /// stays.
     Displaced,
     /// The named step on the mark's entry or on its directory failed.
     Step(&'static str, io::Error),
@@ -143,7 +145,7 @@ impl fmt::Display for BootMarkRefusal {
             ),
             Self::Displaced => write!(
                 f,
-                "{BOOT_MARK_NAME} is not removed: its name links another file than the one to remove"
+                "{BOOT_MARK_NAME}: its name links another file than this process's, which stays as it stands"
             ),
             Self::Step(step, error) => write!(f, "{BOOT_MARK_NAME}: {step}: {error}"),
         }
@@ -291,7 +293,10 @@ impl OwnerLock {
     /// linked.
     /// [`BootMarkRefusal::Taken`] where the name links an entry, which stands as it stood. `Step` for a
     /// directory sync that failed behind the link: the lay then removes its own mark, and where that fails
-    /// too the mark stands, which refuses the boot's later starts.
+    /// too the mark stands, which refuses the boot's later starts. Behind the directory's sync the lay looks
+    /// at the name once more and answers with the mark only where the name links the file it laid:
+    /// [`BootMarkRefusal::Displaced`] where it links another file, which stays, and `Step` where it links
+    /// nothing or the look fails, behind which the lay removes its own mark where that still stands.
     pub fn lay_boot_mark(&self, boot: &str) -> Result<BootMark, BootMarkRefusal> {
         if !formed_boot_id(boot) {
             return Err(BootMarkRefusal::Unformed);
@@ -310,11 +315,21 @@ impl OwnerLock {
                 _ => BootMarkRefusal::Step("link", error),
             }
         })?;
-        match Mappings::sync_in(directory) {
+        // The mark stands where the directory is synced and, behind that sync, the name links the file laid.
+        let stood = Mappings::sync_in(directory)
+            .map_err(at("directory sync"))
+            .and_then(
+                |()| match step(RecordStep::Probe, || directory.links(name(), &file)) {
+                    Ok(true) => Ok(()),
+                    Ok(false) => Err(BootMarkRefusal::Displaced),
+                    Err(error) => Err(BootMarkRefusal::Step("look", error)),
+                },
+            );
+        match stood {
             Ok(()) => Ok(BootMark(file)),
-            Err(error) => {
+            Err(refusal) => {
                 let _ = removed(directory, &file, None);
-                Err(BootMarkRefusal::Step("directory sync", error))
+                Err(refusal)
             }
         }
     }

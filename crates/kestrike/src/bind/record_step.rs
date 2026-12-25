@@ -56,7 +56,8 @@ use std::io::{self, Write};
 ///
 /// A lay of the mark of the boot (`OwnerLock::lay_boot_mark`) opens an
 /// unnamed file in the state directory (`Create`), writes it, syncs it,
-/// links it at the mark's name, and opens and syncs the directory. A removal
+/// links it at the mark's name, opens and syncs the directory, and reads
+/// the mark's name behind that sync as [`RecordStep::Probe`]. A removal
 /// of the mark reads the mark's name as [`RecordStep::Probe`], renames the
 /// entry to a name of its process as [`RecordStep::Rename`], reads that name,
 /// and removes the entry there through
