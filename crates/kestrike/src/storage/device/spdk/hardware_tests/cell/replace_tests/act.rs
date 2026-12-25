@@ -363,7 +363,7 @@ fn the_former_device_behind_the_change_is_refused_by_the_stores_record_and_takes
     }
 }
 
-fn admitted_on(setup: &mut Setup, reached: &Reached) -> (Base, Served, Admitted) {
+fn admitted_on(setup: &mut Setup, reached: &Reached) -> (Base, Served, Intent) {
     mapped(setup, reached, reached.a);
     let a = served(setup, reached.reach);
     let base = cycle_of(setup, reached.a.0, &a.open);
@@ -392,12 +392,21 @@ fn a_blank_successor_under_the_former_s_cache_name_reads_blank_device_and_the_st
     let _assumed = crate::storage::device::assume_supplies(reached.kind);
     let mut setup = Setup::new();
     let (base, a, admitted) = admitted_on(&mut setup, reached);
-    let expected = Admitted {
-        former: reached.a.0.to_owned(),
-        volume: reached.b.1.to_owned(),
-        ordinal: 2,
-    };
-    assert_eq!(admitted, expected);
+    let label: String = (a.label.unwrap().id.bytes().iter())
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let named = (
+        admitted.ordinal,
+        admitted.former.serial.as_str(),
+        admitted.active.as_str(),
+        admitted.successor.as_str(),
+        admitted.volume.as_str(),
+    );
+    assert_eq!(named, (2, reached.a.0, reached.a.1, reached.b.0, reached.b.1));
+    assert_eq!((admitted.former.generation, admitted.former.attempts), (1, 1));
+    assert_eq!(admitted.label, label);
+    assert_eq!(intended(&setup.state, 2, &base), Ok(Some(admitted.clone())));
+    assert!(unfinished(&base).is_err(), "the intent stands ahead of the step");
     let held = shard(&setup);
     assert_eq!((held.generation.get(), held.attempts), (1, 1), "the admission steps nothing");
 
@@ -410,6 +419,13 @@ fn a_blank_successor_under_the_former_s_cache_name_reads_blank_device_and_the_st
     assert_eq!(held.active.as_str(), reached.a.1);
 
     let now = Some(7_000_001);
+    mapped(&mut setup, reached, (reached.b.0, reached.a.1));
+    let standing = stored(&setup);
+    let bound = observed_by(&base, &setup.lock, &admitted, (BOOT, now), &STORE);
+    let stands = "a mappings record stands, so start 2 did not hand its device back";
+    assert_eq!(bound, Err(Unsuperseded::Refused(stands.to_owned())));
+    assert_eq!(stored(&setup), standing);
+    handed_back(&setup);
     assert_eq!(observed_by(&base, &setup.lock, &admitted, (BOOT, now), &STORE), Ok(()));
     let next = shard(&setup);
     assert_eq!((next.generation.get(), next.attempts, next.label), (2, 0, None));
@@ -431,6 +447,7 @@ fn a_blank_successor_under_the_former_s_cache_name_reads_blank_device_and_the_st
         elapsed_us: Some(7_000_000),
     };
     assert_eq!(change.report, report);
+    assert_eq!(unfinished(&base), Ok(()));
 
     mapped(&mut setup, reached, reached.b);
     let b = served(&mut setup, reached.reach);

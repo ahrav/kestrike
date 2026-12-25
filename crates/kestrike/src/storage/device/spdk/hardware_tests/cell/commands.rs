@@ -2377,6 +2377,7 @@ pub(crate) fn launched(
     let replaced = std::cell::Cell::new(None);
     let admission = admitted_start(base, owner, |lock| {
         let probed = super::measure::device(base, binder, lock);
+        let probed = probed.and_then(|device| super::replace::unfinished(base).map(|()| device));
         #[cfg(test)]
         let probed = {
             let (given, volume) = ((base, exercise.event), binder.stated_volume());
@@ -3019,6 +3020,7 @@ pub(crate) fn filled<C: Call>(
 ) -> i32 {
     let read = outside_state(&exercise.base.state, &inputs(exercise)).and_then(|()| {
         reserved(&exercise.base.state, "fill", FILL_RESERVE)?;
+        super::replace::unfinished(&exercise.base)?;
         let workload = exercise.snapshot()?;
         let (pattern, _) = exercise.shaped(&workload, None)?;
         let (last, opening) = last_open(exercise, &workload)?;
@@ -3336,6 +3338,7 @@ pub(crate) fn checked<'p, C: Call>(
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let taken = outside_state(&base.state, &inputs(exercise)).and_then(|()| {
         reserved(&base.state, "check", CHECK_RESERVE)?;
+        super::replace::unfinished(base)?;
         let workload = exercise.snapshot()?;
         let (pattern, _) = exercise.shaped(&workload, None)?;
         let (last, opening) = last_open(exercise, &workload)?;

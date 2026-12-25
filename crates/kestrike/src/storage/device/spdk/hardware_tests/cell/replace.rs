@@ -5,7 +5,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use super::exercise::{Exercise, held, opening, record_name};
+use super::exercise::{Exercise, held, opening, ordinals, record_name};
 use super::inputs::Base;
 use super::ledger::Ledger;
 use super::ops::Op;
@@ -13,6 +13,8 @@ use super::owner::{FORM, Opened};
 use super::rules::{Answer, Arm, Event, Opening};
 
 pub(crate) const GENERATION: &str = "generation";
+pub(crate) const INTENT: &str = "intent";
+const LOST: &str = "BlankDevice";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Side {
@@ -103,6 +105,89 @@ fn session_of(generation: u64, attempts: u32) -> Option<u64> {
     (generation < 1 << 32 && epoch < 1 << 32).then_some((generation << 32) | epoch)
 }
 
+fn standing(dir: &Path, base: &Base) -> Option<String> {
+    let text = super::state::read(dir, super::record::IDENTITY).ok()??;
+    let value: Value = serde_json::from_str(&text).ok()?;
+    let (serial, namespace) = (value["serial"].as_str()?, value["namespace"].as_str()?);
+    (super::record::identity(base, serial, namespace) == text).then(|| serial.to_owned())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Intent {
+    pub(crate) ordinal: u64,
+    pub(crate) former: Side,
+    pub(crate) active: String,
+    pub(crate) label: String,
+    pub(crate) successor: String,
+    pub(crate) volume: String,
+}
+
+pub(crate) fn intent_record(base: &Base, intent: &Intent) -> String {
+    let value = json!({
+        "form": FORM,
+        "run": base.run,
+        "cycle": base.cycle,
+        "ordinal": intent.ordinal,
+        "former": {
+            "serial": intent.former.serial,
+            "generation": intent.former.generation,
+            "owner": intent.former.owner,
+            "attempts": intent.former.attempts,
+            "volume": intent.active,
+            "label": intent.label,
+        },
+        "successor": {"serial": intent.successor, "volume": intent.volume},
+    });
+    format!("{value}\n")
+}
+
+pub(crate) fn intended(dir: &Path, ordinal: u64, base: &Base) -> Result<Option<Intent>, String> {
+    let Some(value) = held(dir, INTENT, ordinal, base)? else {
+        return Ok(None);
+    };
+    let text = |value: &Value, member: &str| Some(value.get(member)?.as_str()?.to_owned());
+    let (former, successor) = (&value["former"], &value["successor"]);
+    let intent = side(former).and_then(|side| {
+        Some(Intent {
+            ordinal,
+            former: side,
+            active: text(former, "volume")?,
+            label: text(former, "label")?,
+            successor: text(successor, "serial")?,
+            volume: text(successor, "volume")?,
+        })
+    });
+    intent
+        .filter(|intent| intent_record(base, intent) == format!("{value}\n"))
+        .map(Some)
+        .ok_or_else(|| format!("{} is no intent record", record_name(INTENT, ordinal)))
+}
+
+pub(crate) fn unfinished(base: &Base) -> Result<(), String> {
+    let dir = base.state.as_path();
+    let listed = |kind: &str| {
+        ordinals(dir, kind).map_err(|error| format!("the {kind} records: {:?}", error.kind()))
+    };
+    for ordinal in listed(INTENT)? {
+        let name = record_name(INTENT, ordinal);
+        let intent = intended(dir, ordinal, base)?.ok_or_else(|| format!("{name}: NotFound"))?;
+        let mut finished = false;
+        for made in listed(GENERATION)? {
+            let change = changed(dir, made, base)?;
+            finished |= change.is_some_and(|change| {
+                change.former.serial == intent.former.serial
+                    && change.successor.serial == intent.successor
+            });
+        }
+        if !finished {
+            return Err(format!(
+                "{name} stands with no generation record of its change: the cycle is cut"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// `changed` returns `None` where no entry stands at `cell-generation.<ordinal>`.
 ///
 /// # Errors
@@ -155,6 +240,7 @@ pub(crate) fn recorded(
         return Ok(None);
     }
     let named = change.zip(former).is_some_and(|(change, (former, _))| {
+        let (before, after) = (&change.former, &change.successor);
         let reported = match &change.report {
             Report::Harness => former.open != Opened::Refused,
             Report::Open {
@@ -164,14 +250,20 @@ pub(crate) fn recorded(
             } => {
                 Some(*first) == ordinal.checked_sub(1)
                     && former.open == Opened::Refused
-                    && former.reason_code == *code
+                    && code == LOST
+                    && former.reason_code == LOST
             }
         };
-        let tenure = session_of(change.former.generation, change.former.attempts);
-        reported
-            && Some(change.former.generation) == former.generation
-            && tenure == former.session
-            && Some(change.successor.generation) == open.generation
+        let stepped = before.generation.checked_add(1) == Some(after.generation)
+            && after.attempts == 0
+            && before.owner == after.owner
+            && before.serial != after.serial;
+        let tenures = Some(before.generation) == former.generation
+            && session_of(before.generation, before.attempts) == former.session
+            && Some(after.generation) == open.generation
+            && session_of(after.generation, 1) == open.session;
+        let identified = standing(dir, base).as_deref() == Some(after.serial.as_str());
+        reported && stepped && tenures && identified
     });
     Ok(Some(named))
 }
@@ -184,14 +276,29 @@ pub(crate) fn ruled(mut result: Value, recorded: Option<bool>) -> Value {
     result
 }
 
+pub(crate) fn invalidated(event: Event, ledger: &Ledger, keys: u64) -> Vec<u64> {
+    if event != Event::Replace {
+        return Vec::new();
+    }
+    let mut gone = vec![false; usize::try_from(keys).unwrap_or(0)];
+    for line in &ledger.lines {
+        if let Some(slot) = gone.get_mut(line.key as usize) {
+            *slot = line.op == Op::Invalidate;
+        }
+    }
+    (0..keys).filter(|&key| gone[key as usize]).collect()
+}
+
 pub(crate) fn unemptied(open: &Opening, ledger: &Ledger, answers: &[Answer]) -> bool {
-    let refilled = |key: usize| {
-        (ledger.lines.iter()).any(|line| {
-            line.key as usize == key && line.op == Op::Fill && Some(line.session) == open.session
-        })
-    };
-    (answers.iter().enumerate())
-        .any(|(key, answer)| matches!(answer, Answer::Hit(_)) && !refilled(key))
+    let mut refilled = vec![false; answers.len()];
+    for line in &ledger.lines {
+        let own = line.op == Op::Fill && Some(line.session) == open.session;
+        if let Some(slot) = refilled.get_mut(line.key as usize).filter(|_| own) {
+            *slot = true;
+        }
+    }
+    (answers.iter().zip(&refilled))
+        .any(|(answer, refilled)| matches!(answer, Answer::Hit(_)) && !refilled)
 }
 
 #[cfg(test)]
@@ -203,7 +310,7 @@ pub(crate) struct Held {
     pub(crate) active: String,
     pub(crate) own: bool,
     pub(crate) single: bool,
-    pub(crate) committed: bool,
+    pub(crate) label: Option<String>,
 }
 
 #[cfg(test)]
@@ -214,21 +321,13 @@ pub(crate) enum Unsuperseded {
 }
 
 #[cfg(test)]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Admitted {
-    pub(crate) former: String,
-    pub(crate) volume: String,
-    pub(crate) ordinal: u64,
-}
-
-#[cfg(test)]
 thread_local! {
     static SUCCESSOR: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
-    static ADMITTED: std::cell::Cell<Option<Admitted>> = const { std::cell::Cell::new(None) };
+    static ADMITTED: std::cell::Cell<Option<Intent>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]
-pub(crate) fn admitted_now() -> Option<Admitted> {
+pub(crate) fn admitted_now() -> Option<Intent> {
     ADMITTED.take()
 }
 
@@ -245,17 +344,6 @@ pub(crate) struct Store<'s, L> {
 }
 
 #[cfg(test)]
-const LOST: &str = "BlankDevice";
-
-#[cfg(test)]
-fn standing(dir: &Path, base: &Base) -> Option<String> {
-    let text = super::state::read(dir, super::record::IDENTITY).ok()??;
-    let value: Value = serde_json::from_str(&text).ok()?;
-    let (serial, namespace) = (value["serial"].as_str()?, value["namespace"].as_str()?);
-    (super::record::identity(base, serial, namespace) == text).then(|| serial.to_owned())
-}
-
-#[cfg(test)]
 fn admitted(held: &Held, volume: &str, (generation, session): (u64, u64)) -> Result<(), String> {
     let refusal = if !held.single {
         "states shared reach, whose volume the provisioning sequence replaces"
@@ -263,7 +351,7 @@ fn admitted(held: &Held, volume: &str, (generation, session): (u64, u64)) -> Res
         "names another host its owner"
     } else if held.active == volume {
         "names the successor's volume active"
-    } else if !held.committed {
+    } else if held.label.is_none() {
         "holds no committed label"
     } else if held.generation != generation
         || session_of(held.generation, held.attempts) != Some(session)
@@ -273,6 +361,20 @@ fn admitted(held: &Held, volume: &str, (generation, session): (u64, u64)) -> Res
         return Ok(());
     };
     Err(format!("the store's shard record {refusal}"))
+}
+
+#[cfg(test)]
+fn intended_of(held: &Held, intent: &Intent) -> Result<(), String> {
+    let same = held.generation == intent.former.generation
+        && held.active == intent.active
+        && held.label.as_deref() == Some(intent.label.as_str());
+    match same {
+        true => Ok(()),
+        false => Err(format!(
+            "the store's shard record names another generation, active volume or label than {}",
+            record_name(INTENT, intent.ordinal)
+        )),
+    }
 }
 
 #[cfg(test)]
@@ -288,7 +390,7 @@ fn unstaged(dir: &Path, names: &[&str]) -> Result<(), Unsuperseded> {
 #[cfg(test)]
 fn unchanged(dir: &Path) -> Result<(), Unsuperseded> {
     let refused = Unsuperseded::Refused;
-    let made = super::exercise::ordinals(dir, GENERATION)
+    let made = ordinals(dir, GENERATION)
         .map_err(|error| refused(format!("the generation records: {:?}", error.kind())))?;
     match made.first() {
         None => Ok(()),
@@ -311,7 +413,7 @@ fn last(dir: &Path) -> Result<(u64, u64), Unsuperseded> {
 
 #[cfg(test)]
 fn published(dir: &Path, name: &str, line: &str) -> Result<(), Unsuperseded> {
-    super::state::publish(dir, name, line.as_bytes())
+    super::state::lodged_first(dir, name, line.as_bytes())
         .map_err(|error| Unsuperseded::Failed(format!("{name}: {:?}", error.kind())))
 }
 
@@ -338,9 +440,14 @@ fn change<L>(
     let refused = Unsuperseded::Refused;
     let dir = base.state.as_path();
     let (last, ordinal) = last(dir)?;
-    let name = record_name(GENERATION, ordinal);
+    let made = match successor {
+        None => Some(ordinal),
+        Some(_) => ordinal.checked_add(1),
+    };
+    let made = made.ok_or_else(|| refused("the start history is full".to_owned()))?;
+    let (name, intent_name) = (record_name(GENERATION, made), record_name(INTENT, ordinal));
     unchanged(dir)?;
-    unstaged(dir, &[IDENTITY, name.as_str()])?;
+    unstaged(dir, &[IDENTITY, name.as_str(), intent_name.as_str()])?;
     if device.step != Binding::Bind || device.bound.is_some() {
         return Err(refused(
             "a mappings record stands, so the former device was not released".to_owned(),
@@ -369,35 +476,46 @@ fn change<L>(
             "the state directory holds no store directory".to_owned(),
         ));
     }
-    let line = identity(base, &device.serial, &device.namespace);
-    let Some(volume) = successor else {
-        let admit = |held: &Held| {
-            admitted(held, &stated, tenure)?;
-            Ok((held.generation, held.attempts, LOST.to_owned()))
-        };
-        let (before, after) = (store.superseded)(lock, &stated, &admit)?;
-        let change = Change {
-            former: side_of(former, &before),
-            successor: side_of(&device.serial, &after),
-            report: Report::Harness,
-        };
-        published(dir, &name, &change_record(base, ordinal, &change))?;
-        return published(dir, IDENTITY, &line);
-    };
     let held = (store.held)(lock).map_err(refused)?;
+    let volume = successor.clone().unwrap_or_else(|| stated.clone());
     admitted(&held, &volume, tenure).map_err(refused)?;
-    if held.active != stated {
+    if successor.is_some() && held.active != stated {
         return Err(refused(
             "the store's shard record names another volume than the cache's name".to_owned(),
         ));
     }
-    published(dir, IDENTITY, &line)?;
-    ADMITTED.set(Some(Admitted {
-        former: former.to_owned(),
-        volume,
+    let intent = Intent {
         ordinal,
-    }));
-    Ok(())
+        former: side_of(former, &held),
+        active: held.active.clone(),
+        label: held.label.clone().unwrap_or_default(),
+        successor: device.serial.clone(),
+        volume,
+    };
+    published(dir, &intent_name, &intent_record(base, &intent))?;
+    let line = identity(base, &device.serial, &device.namespace);
+    let replaced = |line: &str| {
+        super::state::publish(dir, IDENTITY, line.as_bytes())
+            .map_err(|error| Unsuperseded::Failed(format!("{IDENTITY}: {:?}", error.kind())))
+    };
+    if successor.is_some() {
+        replaced(&line)?;
+        ADMITTED.set(Some(intent));
+        return Ok(());
+    }
+    let admit = |held: &Held| {
+        admitted(held, &intent.volume, tenure)?;
+        intended_of(held, &intent)?;
+        Ok((held.generation, held.attempts, LOST.to_owned()))
+    };
+    let (before, after) = (store.superseded)(lock, &intent.volume, &admit)?;
+    let change = Change {
+        former: side_of(former, &before),
+        successor: side_of(&device.serial, &after),
+        report: Report::Harness,
+    };
+    published(dir, &name, &change_record(base, made, &change))?;
+    replaced(&line)
 }
 
 #[cfg(test)]
@@ -437,6 +555,9 @@ pub(crate) fn succeeded_by<L>(
     store: &Store<'_, L>,
 ) -> Result<super::measure::Device, String> {
     let device = probed?;
+    if !super::measure::fits(base.bytes, device.size) {
+        return Ok(device);
+    }
     let former = match standing(base.state.as_path(), base) {
         Some(former) if event == Event::Replace && former != device.serial => former,
         _ => return Ok(device),
@@ -454,7 +575,7 @@ pub(crate) fn succeeded_by<L>(
 pub(crate) fn observed_by<L>(
     base: &Base,
     lock: &L,
-    admitted_as: &Admitted,
+    intent: &Intent,
     (boot, now_us): (&str, Option<u64>),
     store: &Store<'_, L>,
 ) -> Result<(), Unsuperseded> {
@@ -463,13 +584,21 @@ pub(crate) fn observed_by<L>(
     let dir = base.state.as_path();
     let (first, ordinal) = last(dir)?;
     let name = record_name(GENERATION, ordinal);
-    let successor = standing(dir, base).filter(|serial| *serial != admitted_as.former);
-    let successor =
-        successor.ok_or_else(|| refused("the identity record names no successor".to_owned()))?;
-    if first != admitted_as.ordinal {
+    if standing(dir, base).as_deref() != Some(intent.successor.as_str()) {
+        return Err(refused(
+            "the identity record names another device than the successor".to_owned(),
+        ));
+    }
+    if first != intent.ordinal {
         return Err(refused(format!(
             "start {} is not the last start",
-            admitted_as.ordinal
+            intent.ordinal
+        )));
+    }
+    if intended(dir, first, base).map_err(refused)?.as_ref() != Some(intent) {
+        return Err(refused(format!(
+            "{} is not the record this start wrote",
+            record_name(INTENT, first)
         )));
     }
     unchanged(dir)?;
@@ -502,15 +631,15 @@ pub(crate) fn observed_by<L>(
     }
     let began = started(dir, first, base).map_err(refused)?;
     let elapsed_us = now_us.and_then(|now| now.checked_sub(began.monotonic_us));
-    let volume = admitted_as.volume.as_str();
     let admit = |held: &Held| {
-        admitted(held, volume, tenure)?;
+        admitted(held, &intent.volume, tenure)?;
+        intended_of(held, intent)?;
         Ok((held.generation, held.attempts, open.reason_code.clone()))
     };
-    let (before, after) = (store.superseded)(lock, volume, &admit)?;
+    let (before, after) = (store.superseded)(lock, &intent.volume, &admit)?;
     let change = Change {
-        former: side_of(&admitted_as.former, &before),
-        successor: side_of(&successor, &after),
+        former: side_of(&intent.former.serial, &before),
+        successor: side_of(&intent.successor, &after),
         report: Report::Open {
             ordinal: first,
             code: open.reason_code.clone(),
@@ -521,32 +650,49 @@ pub(crate) fn observed_by<L>(
 }
 
 #[cfg(test)]
-fn between(var: super::commands::Var<'_>, admitted_as: &Admitted) -> Result<(), Unsuperseded> {
+pub(crate) type Locked<'l> =
+    &'l dyn Fn(&super::binding::OwnerLock, &Base, &str) -> Result<(), Unsuperseded>;
+
+#[cfg(test)]
+pub(crate) fn between_by(
+    var: super::commands::Var<'_>,
+    (owner, boot): (u32, Option<String>),
+    locked: Locked<'_>,
+) -> Result<(), Unsuperseded> {
     use super::commands::{BUSY, LIFECYCLE, lifecycle, pinned, state_held, within};
     let refused = Unsuperseded::Refused;
     let exercise = Exercise::read(var).map_err(refused)?;
-    let held = state_held(&exercise.base.state, 0).map_err(refused)?;
+    let held = state_held(&exercise.base.state, owner).map_err(refused)?;
     let base = Base {
         state: pinned(&held),
         ..exercise.base
     };
-    let _cycle = lifecycle(&within(&held)).map_err(|error| match error.kind() {
+    let cycle = lifecycle(&within(&held)).map_err(|error| match error.kind() {
         std::io::ErrorKind::WouldBlock => refused(BUSY.to_owned()),
         kind => Unsuperseded::Failed(format!("{LIFECYCLE}: {kind:?}")),
     })?;
     let lock = super::binding::OwnerLock::acquire(&base.state)
         .map_err(|error| refused(format!("the owner lock: {:?}", error.kind())))?;
     super::device::held_dir(&lock, &base.state).map_err(|cut| refused(cut.what))?;
+    let boot = boot.ok_or_else(|| refused("the host's boot id is unreadable".to_owned()))?;
+    let ended = locked(&lock, &base, &boot);
+    drop(lock);
+    drop(cycle);
+    ended
+}
+
+#[cfg(test)]
+fn between(var: super::commands::Var<'_>, intent: &Intent) -> Result<(), Unsuperseded> {
     let host = super::binding::Host::system();
-    let (_, boot) = host
-        .instance_and_boot()
-        .ok_or_else(|| refused("the host's boot id is unreadable".to_owned()))?;
-    let store = Store {
-        held: &super::binding::shard_held,
-        superseded: &super::binding::superseded,
-    };
-    let now_us = super::measure::clock_us();
-    observed_by(&base, &lock.0, admitted_as, (&boot, now_us), &store)
+    let boot = host.instance_and_boot().map(|(_, boot)| boot);
+    between_by(var, (0, boot), &|lock, base, boot| {
+        let store = Store {
+            held: &super::binding::shard_held,
+            superseded: &super::binding::superseded,
+        };
+        let now_us = super::measure::clock_us();
+        observed_by(base, &lock.0, intent, (boot, now_us), &store)
+    })
 }
 
 #[cfg(test)]
@@ -557,7 +703,7 @@ pub(crate) fn started_by(
     var: super::commands::Var<'_>,
     pass: Pass<'_>,
     (named, successor): (&str, Result<Option<String>, String>),
-    between: &dyn Fn(&Admitted) -> Result<(), Unsuperseded>,
+    between: &dyn Fn(&Intent) -> Result<(), Unsuperseded>,
 ) -> i32 {
     let successor = match successor {
         Ok(successor) => successor,
@@ -567,13 +713,13 @@ pub(crate) fn started_by(
     SUCCESSOR.set(successor);
     let first = pass(var);
     SUCCESSOR.set(None);
-    let Some(admitted_as) = ADMITTED.take() else {
+    let Some(intent) = ADMITTED.take().filter(|_| first == 1) else {
         return first;
     };
-    if let Some((exit, why)) = told(between(&admitted_as)) {
+    if let Some((exit, why)) = told(between(&intent)) {
         return super::commands::exited(exit, &why);
     }
-    let volume = std::ffi::OsString::from(&admitted_as.volume);
+    let volume = std::ffi::OsString::from(&intent.volume);
     pass(&|name| match name == named {
         true => Some(volume.clone()),
         false => var(name),
@@ -586,5 +732,5 @@ pub(crate) fn started(
     pass: Pass<'_>,
     volume: (&str, Result<Option<String>, String>),
 ) -> i32 {
-    started_by(var, pass, volume, &|admitted_as| between(var, admitted_as))
+    started_by(var, pass, volume, &|intent| between(var, intent))
 }

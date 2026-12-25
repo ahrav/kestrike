@@ -1946,7 +1946,9 @@ fn shard_stepped(
                 active: record.active.as_str().to_owned(),
                 own: record.owner == host,
                 single: record.reach != Reach::Shared,
-                committed: (record.label).is_some_and(|label| label.state == LabelState::Committed),
+                label: (record.label)
+                    .filter(|label| label.state == LabelState::Committed)
+                    .map(|label| label.id.bytes().iter().map(|byte| format!("{byte:02x}")).collect()),
             };
             let read = client
                 .read::<ShardRecord>(Key::Shard(shard))
