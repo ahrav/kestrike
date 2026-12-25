@@ -1003,7 +1003,13 @@ fn turned_across_refusals(command: Command) -> Vec<Turned> {
                     return;
                 }
                 refusing_from.set(Some(turned.len()));
-                registry.borrow_mut().refuse = Some(RefusalReason::QueueFull);
+                // A Report the device's queue refuses as full ends the turn's submits, the payload and metadata ones
+                // behind it among them, so a tenure whose payload or metadata submit the device is to refuse holds its
+                // Reports back by a refusal the queue does not give.
+                registry.borrow_mut().refuse = Some(match command {
+                    Command::Payload | Command::Metadata => RefusalReason::InvalidRange,
+                    Command::Reservation => RefusalReason::QueueFull,
+                });
                 if command != Command::Reservation {
                     for _ in 0..3 {
                         rounds.control.refuse_next(full);
