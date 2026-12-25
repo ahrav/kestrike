@@ -336,7 +336,7 @@ fn the_start_and_the_owner_route_one_observed_value_and_hand_the_unit_one_reader
 
 /// `heard` runs `body` and returns it with what the process wrote to its standard error meanwhile. Its caller
 /// is a child that writes the cell's lines to its own descriptors.
-fn heard<T>(body: impl FnOnce() -> T) -> (Option<T>, String) {
+pub(super) fn heard<T>(body: impl FnOnce() -> T) -> (Option<T>, String) {
     use std::io::{Read, Seek};
     use std::os::fd::AsFd;
     let path = std::env::temp_dir().join(format!("kestrike-instant-{}", std::process::id()));

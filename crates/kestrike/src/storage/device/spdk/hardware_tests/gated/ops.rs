@@ -12,7 +12,7 @@
 //! - BOUNDED: A fill or get still pending when its turn-clock wait expires has `BACKSTOP_US` more to finish.
 //! - ENDING-KEPT: where a fill or an invalidation ends, the wire keeps what the end held ahead of its fold into
 //!   the outcome (its word, a failed put's status, the fill's stage) for the turn whose `settle` hands the
-//!   outcome out.
+//!   outcome out, or whose poll failed behind that end.
 
 use std::cell::RefCell;
 use std::num::NonZeroU32;
@@ -591,8 +591,9 @@ impl<'m, 'c> Wire<'m, 'c> {
         self.verified.take()
     }
 
-    /// What the fill or invalidation that `settle` last handed out held at its end, ahead of its fold into the
-    /// outcome. The serving turn takes it in the turn of that `settle`; a get leaves nothing to take.
+    /// What the last fill or invalidation to end held at its end, ahead of its fold into the outcome. An armed
+    /// serving turn takes it in the turn that settles that end, or that returns the wire's failure ahead of
+    /// the settle, so it finds none of an earlier end; a get leaves nothing to take.
     pub(super) fn take_ending(&mut self) -> Option<Ended> {
         self.ending.take()
     }

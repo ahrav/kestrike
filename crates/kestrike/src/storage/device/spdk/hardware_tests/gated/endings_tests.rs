@@ -8,47 +8,24 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::rc::Rc;
 
-use super::super::cell::binding::{Binder, Host};
+use super::super::cell::binding::{Binder, Host, RecordStep, SCRIPT, Script, Scripted};
 use super::super::cell::commands::{Owner, own_euid};
 use super::super::cell::ops::{Op, Request};
 use super::commands::{Cased, Worded, owner_under, start_under};
 use super::commands_tests::Lingering;
 use super::commands_tests::custody::Cycle;
-use super::endings::{Ended, Ending, Line, Phase, Read, Record, filed, read};
+use super::endings::{Ended, Ending, Line, Phase, Read, Record, filed, read, read_within};
 use super::hold::{self, Journal};
+use super::hold_tests::{Journaled, Kept};
 use super::instants::Given;
 use crate::bind::authority_tests::owner_setup;
 use crate::net::{Status, UploadOutcome};
 
-/// What the journal double of a case holds: the bytes appended to it, and whether its syncs fail.
-#[derive(Default)]
-pub(super) struct Kept {
-    pub(super) bytes: RefCell<Vec<u8>>,
-    pub(super) unsynced: Cell<bool>,
-}
-
-impl Kept {
-    pub(super) fn lines(&self) -> Vec<Line> {
-        let text = String::from_utf8(self.bytes.borrow().clone()).unwrap();
-        let line = |line| serde_json::from_str(line).unwrap();
-        text.lines().map(line).collect()
-    }
-}
-
-struct Journaled(Rc<Kept>);
-
-impl Journal for Journaled {
-    fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.0.bytes.borrow_mut().extend_from_slice(bytes);
-        Ok(())
-    }
-
-    fn sync(&mut self) -> io::Result<()> {
-        match self.0.unsynced.get() {
-            true => Err(io::ErrorKind::Other.into()),
-            false => Ok(()),
-        }
-    }
+/// The lines a journal double holds, each whole.
+pub(super) fn lines(kept: &Kept) -> Vec<Line> {
+    let text = String::from_utf8(kept.bytes.borrow().clone()).unwrap();
+    let line = |line| serde_json::from_str(line).unwrap();
+    text.lines().map(line).collect()
 }
 
 /// The creator of a record over `kept`, whatever directory and name the record states.
@@ -131,6 +108,7 @@ fn each_ending_s_line_holds_its_word_a_status_beside_failed_alone_and_a_stage_be
     assert_eq!(String::from_utf8(kept.bytes.take()).unwrap(), expected);
     // The stage is the operations' own: none for a put the client did not admit.
     assert_eq!(Phase::of(false, true, 3), None);
+    assert_eq!(Phase::of(false, false, 0), None);
     let stages = [(false, 0), (true, 0), (true, 1)].map(|(took, n)| Phase::of(true, took, n));
     assert_eq!(stages, [Some(begin), Some(reserve), Some(data)]);
     // The status is the number the owner sent.
@@ -175,7 +153,7 @@ fn a_request_handed_three_times_counts_1_2_3_and_another_key_version_or_operatio
         record.ended(request, None);
     }
     record.written(&journaled(&kept));
-    let lines = kept.lines();
+    let lines = lines(&kept);
     let counted: Vec<_> = lines.iter().map(|line| (line.seq, line.arrival)).collect();
     assert_eq!(
         counted,
@@ -185,7 +163,7 @@ fn a_request_handed_three_times_counts_1_2_3_and_another_key_version_or_operatio
 
 /// A line whose sync fails stands appended, and the record takes no line behind it: not the line its turn built
 /// beside it, and none of a later turn once a sync would pass again. A record whose journal is not created
-/// latches at its first line.
+/// latches at its first line and asks for no journal behind it, of a creator that would pass as well.
 #[test]
 fn a_line_that_does_not_sync_latches_the_record_which_takes_no_later_line_and_states_its_cause() {
     let (mut record, kept) = record();
@@ -193,7 +171,7 @@ fn a_line_that_does_not_sync_latches_the_record_which_takes_no_later_line_and_st
     let published = |key| ended(Op::Fill, key, Ending::Published, Some(Phase::Data));
     record.ended(published(1), None);
     record.written(&create);
-    assert_eq!((kept.lines().len(), record.latched()), (1, None));
+    assert_eq!((lines(&kept).len(), record.latched()), (1, None));
     kept.unsynced.set(true);
     record.ended(published(2), None);
     record.ended(published(3), None);
@@ -203,14 +181,95 @@ fn a_line_that_does_not_sync_latches_the_record_which_takes_no_later_line_and_st
     kept.unsynced.set(false);
     record.ended(published(4), None);
     record.written(&create);
-    let keys: Vec<u64> = kept.lines().iter().map(|line| line.key).collect();
+    let keys: Vec<u64> = lines(&kept).iter().map(|line| line.key).collect();
     assert_eq!(keys, [1, 2], "the unsynced line stands and none behind it");
     let (mut uncreated, kept) = self::record();
     uncreated.ended(published(5), None);
     uncreated.written(&|_, _| Err(io::ErrorKind::AlreadyExists.into()));
     let cause = "cell-endings.2: AlreadyExists; the record takes no later line of this tenure";
     assert_eq!(uncreated.latched(), Some(cause));
-    assert!(kept.bytes.borrow().is_empty());
+    let (asked, create) = (Cell::new(0), journaled(&kept));
+    uncreated.ended(published(6), None);
+    uncreated.written(&|dir, name| {
+        asked.set(asked.get() + 1);
+        create(dir, name)
+    });
+    assert_eq!((asked.get(), kept.bytes.borrow().len()), (0, 0));
+    assert_eq!(uncreated.latched(), Some(cause));
+}
+
+/// A creation, an append or a sync that unwinds latches the record as a failed one does: the unwind ends in
+/// the record, the cause names it, and the record asks nothing more of a creator or a journal.
+#[test]
+fn a_journal_that_unwinds_at_its_creation_its_append_or_its_sync_latches_the_record() {
+    struct Unwinding(Rc<Kept>, &'static str, Rc<Cell<u32>>);
+    impl Journal for Unwinding {
+        fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
+            self.2.set(self.2.get() + 1);
+            assert!(self.1 != "append", "the journal's append unwinds");
+            self.0.bytes.borrow_mut().extend_from_slice(bytes);
+            Ok(())
+        }
+
+        fn sync(&mut self) -> io::Result<()> {
+            self.2.set(self.2.get() + 1);
+            assert!(self.1 != "sync", "the journal's sync unwinds");
+            Ok(())
+        }
+    }
+    let published = |key| ended(Op::Fill, key, Ending::Published, Some(Phase::Data));
+    let cause =
+        "cell-endings.2: its journal unwound; the record takes no later line of this tenure";
+    for (at, calls, taken) in [("creation", 1, 0), ("append", 2, 0), ("sync", 3, 1)] {
+        let (mut record, kept) = record();
+        let called = Rc::new(Cell::new(0));
+        let create = |_: &Path, _: &str| -> io::Result<Box<dyn Journal>> {
+            called.set(called.get() + 1);
+            assert!(at != "creation", "the journal's creation unwinds");
+            let journal = Unwinding(Rc::clone(&kept), at, Rc::clone(&called));
+            Ok(Box::new(journal))
+        };
+        record.ended(published(1), None);
+        record.ended(published(2), None);
+        record.written(&create);
+        assert_eq!(record.latched(), Some(cause), "{at}");
+        record.ended(published(3), None);
+        record.written(&create);
+        assert_eq!((called.get(), lines(&kept).len()), (calls, taken), "{at}");
+    }
+}
+
+/// A line whose append ends part way latches the record as a failed sync does. The part the journal took
+/// stands with no line feed, the line its turn built beside it and the line of a later turn add no byte, and
+/// the reader takes the whole line ahead of it and tells the cut.
+#[test]
+fn a_line_whose_append_ends_part_way_latches_the_record_and_leaves_a_cut_the_reader_tells() {
+    let (mut record, kept) = record();
+    let create = journaled(&kept);
+    let published = |key| ended(Op::Fill, key, Ending::Published, Some(Phase::Data));
+    record.ended(published(1), None);
+    record.written(&create);
+    let whole = kept.bytes.borrow().len();
+    kept.torn.set(Some(9));
+    record.ended(published(2), None);
+    record.ended(published(3), None);
+    record.written(&create);
+    let cause = "cell-endings.2: WriteZero; the record takes no later line of this tenure";
+    assert_eq!(record.latched(), Some(cause));
+    record.ended(published(4), None);
+    record.written(&create);
+    assert_eq!(record.latched(), Some(cause));
+    let bytes = kept.bytes.borrow().clone();
+    assert_eq!(
+        bytes[whole..],
+        br#"{"form":1"#[..],
+        "nine bytes of the second line"
+    );
+    let setup = owner_setup();
+    std::fs::write(setup.state.join("cell-endings.2"), &bytes).unwrap();
+    let read = read(&setup.state, 2).unwrap().expect("the record");
+    let keys: Vec<u64> = read.lines.iter().map(|line| line.key).collect();
+    assert_eq!((keys, read.cut), (vec![1], true));
 }
 
 /// The form, through the record's own file: the reader returns each line as written, tells bytes that a cut left
@@ -261,9 +320,116 @@ fn the_reader_takes_each_written_line_refuses_an_unknown_member_and_tells_a_cut_
     assert_eq!(read(dir, 3), Ok(Some(absent)));
     std::fs::write(&path, format!("{short}}}\n{short},\"try\":1}}\n")).unwrap();
     let unknown = "cell-endings.3: line 2 is no line of the record".to_owned();
+    assert_eq!(read(dir, 3), Err(unknown.clone()));
+    // A whole line is an object of the members by name: their values in an array, in order, are no line.
+    let array = r#"[1,"run-a",4,3,77,0,"fill",9,6,1,"failed",5,"reserve",12]"#;
+    std::fs::write(&path, format!(" {failed}\n {array}\n")).unwrap();
     assert_eq!(read(dir, 3), Err(unknown));
+    // A record with no whole line stands: an empty file with no cut, a part of its first line with one.
+    for (bytes, cut) in [("", false), (&failed[..40], true)] {
+        std::fs::write(&path, bytes).unwrap();
+        let lines = Vec::new();
+        assert_eq!(read(dir, 3), Ok(Some(Read { lines, cut })), "{bytes:?}");
+    }
     let again = filed(dir, "cell-endings.3").err().map(|error| error.kind());
     assert_eq!(again, Some(io::ErrorKind::AlreadyExists));
+}
+
+/// The record's creation syncs its directory ahead of the first line. Where that sync fails, the created file
+/// stands empty and the record is latched, and a later line asks no creator and adds no byte. The scripted
+/// failure shows that the step is reached and its error honoured; it shows nothing of a power cut.
+#[test]
+fn a_creation_whose_directory_sync_fails_latches_the_record_ahead_of_its_first_line() {
+    let setup = owner_setup();
+    let dir = setup.state.as_path();
+    let mut record = Record::new(dir, ("run-a", 4), 7, 77);
+    let acked = |key| ended(Op::Invalidate, key, Ending::Acked, None);
+    record.ended(acked(1), None);
+    let failing = Scripted::Errno(libc::EIO);
+    SCRIPT.set(Some(Script {
+        outcomes: vec![(RecordStep::DirectorySync, failing)],
+        reached: Vec::new(),
+        observe: Box::new(|_| {}),
+    }));
+    record.written(&filed);
+    let reached = SCRIPT.take().expect("the script this case set").reached;
+    let failed = (RecordStep::DirectorySync, Some(failing));
+    assert_eq!(reached.last(), Some(&failed), "the directory's sync");
+    let latched = record.latched().unwrap_or_default();
+    assert!(latched.starts_with("cell-endings.7: "), "{latched}");
+    let asked = Cell::new(0);
+    record.ended(acked(2), None);
+    record.written(&|dir, name| {
+        asked.set(asked.get() + 1);
+        filed(dir, name)
+    });
+    let left = std::fs::read(dir.join("cell-endings.7")).unwrap();
+    assert_eq!((asked.get(), left.len()), (0, 0));
+}
+
+/// The reader takes a regular file inside its bound and nothing else at the record's name. A link, live or
+/// dangling, a directory and a FIFO with no writer each read as an error that names the record, and the reader
+/// waits on none of them; an absent name reads as no record. A record of one byte more than the bound is
+/// refused, not read as a cut one.
+#[test]
+fn the_reader_refuses_a_link_a_directory_a_fifo_and_a_record_past_its_bound_and_waits_on_none() {
+    let setup = owner_setup();
+    let dir = setup.state.as_path();
+    let mut record = Record::new(dir, ("run-a", 4), 1, 77);
+    record.ended(ended(Op::Invalidate, 9, Ending::Acked, None), None);
+    record.written(&filed);
+    let whole = read(dir, 1).unwrap().expect("the record");
+    let len = std::fs::read(dir.join("cell-endings.1")).unwrap().len();
+    assert_eq!(read_within(dir, 1, len), Ok(Some(whole)));
+    let past = format!("cell-endings.1 passes {} bytes", len - 1);
+    assert_eq!(read_within(dir, 1, len - 1), Err(past));
+    std::os::unix::fs::symlink(dir.join("cell-endings.1"), dir.join("cell-endings.2")).unwrap();
+    std::os::unix::fs::symlink(dir.join("absent"), dir.join("cell-endings.3")).unwrap();
+    std::fs::create_dir(dir.join("cell-endings.4")).unwrap();
+    let fifo = std::ffi::CString::new(dir.join("cell-endings.5").to_str().unwrap()).unwrap();
+    // SAFETY: `fifo` is a NUL-terminated path that lives across the call, which keeps no pointer to it.
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+    for start in 2..=5 {
+        let (answers, answer) = std::sync::mpsc::channel();
+        let at = dir.to_path_buf();
+        std::thread::spawn(move || drop(answers.send(read(&at, start))));
+        let read = answer.recv_timeout(std::time::Duration::from_secs(20));
+        let read = read.unwrap_or_else(|_| panic!("the reader waits on cell-endings.{start}"));
+        let refused = read.expect_err("no record reads at a name that holds no regular file");
+        let named = format!("cell-endings.{start}: ");
+        assert!(refused.starts_with(&named), "{refused}");
+    }
+    assert_eq!(read(dir, 6), Ok(None), "an absent name");
+}
+
+/// The road of the word on a cell, which no case without hardware runs to its end, held as text: the start
+/// and the owner keep the given words that `Given::recording` returns, the start hands them to its owner
+/// object and the owner to its tenure, and the unit's `Gated` takes the record's creator where those words
+/// arm it. This holds the wiring as written and shows no tenure that wrote a file.
+#[test]
+fn the_start_and_the_owner_carry_the_word_they_read_to_the_unit_s_gated_owner() {
+    let unit = include_str!("commands.rs");
+    let body = |from: &str| {
+        let (_, body) = unit.split_once(from).unwrap();
+        body.split_once("\n}\n").unwrap().0
+    };
+    let kept = "    let crash = match crash.recording(var) {\n        Ok(crash) => crash,\n";
+    let (start, owner) = (
+        body("pub(crate) fn start_under<"),
+        body("pub(crate) fn owner_under("),
+    );
+    let counted = |body: &str, text: &str| body.matches(text).count();
+    assert_eq!((counted(start, kept), counted(owner, kept)), (1, 1));
+    assert_eq!(counted(start, "worded(var, Cased(binder, crash))"), 1);
+    let handed = "served(exercise, given, binder, (records, &crash), armed)";
+    assert_eq!(counted(owner, handed), 1);
+    let served = body("pub(crate) fn served(");
+    assert_eq!(counted(served, "\n            (records, crash),\n"), 1);
+    let (_, gated) = unit.split_once("    let gated = Gated {\n").unwrap();
+    let (gated, _) = gated.split_once("\n    };\n").unwrap();
+    let armed =
+        "\n        endings: (crash.endings).then_some(&endings::filed as &endings::Create<'_>),";
+    assert!(gated.ends_with(armed), "{gated}");
 }
 
 /// The input: `record` arms the record, an unset or an empty variable leaves it off, and another word is

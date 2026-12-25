@@ -167,15 +167,14 @@ fn stream_admitted(rounds: u64, pace_ms: u64) -> Result<(), String> {
 impl Given {
     /// `read` takes the instant, and beside `streaming` the stream's two variables. An unset or empty variable takes
     /// its default: no instant, `DEFAULT_ROUNDS` and `DEFAULT_PACE_MS`. Beside a held instant or none the stream's
-    /// variables are not read, and the stream holds its defaults.
+    /// variables are not read, and the stream holds its defaults. `read` reads no word of the endings record and
+    /// returns it off: [`Given::recording`] reads that word.
     ///
     /// # Errors
     ///
     /// `read` returns the variable's name with the values it admits: for an instant of another word than the
     /// three, and beside `streaming` for text that is no whole number, for 0 rounds and for a pace above
     /// `MAX_PACE_MS`. A value that is not UTF-8 returns the name alone.
-    ///
-    /// `read` reads no word of the endings record and returns it off: [`Given::recording`] reads that word.
     pub(crate) fn read(var: Var<'_>) -> Result<Self, String> {
         let reader = Reader(var);
         let set = |short: &str| Ok::<_, String>(reader.set(short)?.filter(|text| !text.is_empty()));

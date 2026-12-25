@@ -22,8 +22,12 @@
 //! - FALLBACK: The gated tenure runs through [`incarnate`], which settles a bring-up that ended short of `Live`
 //!   with one call of the cold fallback.
 //! - LINE-BEHIND-CHANNEL: Where the start's words arm the endings record, a serving turn appends and syncs the
-//!   line of each fill and invalidation it settled at its end, behind the channel's turn. A record that latched
-//!   changes no reply and no turn; its cause is told once, behind the serving.
+//!   line of each fill and invalidation it settled at its end, behind the channel's turn; a turn that returns
+//!   the operations' fault writes the line of an end its poll had decided, with no reply. Each such line holds
+//!   the owner's turn for its append and its sync, and the tenure's first for the file's creation with its
+//!   directory's sync: the state directory's file system sets their length and nothing bounds it, so an armed
+//!   tenure's statuses and times are taken under that load. A record that latched changes no reply and no
+//!   turn; its cause is told once, behind the serving.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -2004,10 +2008,11 @@ impl Serving<'_, '_> {
         Ok(true)
     }
 
-    /// One serving turn, and behind it the lines of the ends it settled: each is appended and synced at the
-    /// turn's end, whatever the turn returns. A turn that ran the channel has given the stream a settled act's
-    /// reply, as much of it as the stream took, ahead of that act's line; a turn whose drain stood ahead of the
-    /// channel queues a reply that the drain's end drops.
+    /// One serving turn, and behind it the lines of the ends it settled, and of an end its poll decided where
+    /// it returns the operations' fault: each is appended and synced at the turn's end, whatever the turn
+    /// returns. A turn that ran the channel has given the stream a settled act's reply, as much of it as the
+    /// stream took, ahead of that act's line; a turn whose drain stood ahead of the channel queues a reply that
+    /// the drain's end drops, and a turn that returns the fault queues none.
     fn turn(
         &mut self,
         gated: &Gated<'_>,
@@ -2039,6 +2044,12 @@ impl Serving<'_, '_> {
             self.drain = Some(Drain::from((gated.clock_us)(), gated.limit_s));
         }
         if let Some(failure) = self.wire.failed() {
+            // The poll that failed may have ended an act ahead of its failure: that end has its line.
+            if let Some(record) = self.endings.as_mut()
+                && let Some(ended) = self.wire.take_ending()
+            {
+                record.ended(ended, (gated.clock_us)());
+            }
             return Err(format!("operations {failure}"));
         }
         let at_us = (gated.clock_us)();

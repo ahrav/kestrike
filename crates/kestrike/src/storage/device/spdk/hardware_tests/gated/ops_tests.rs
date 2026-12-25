@@ -11,7 +11,9 @@ use super::super::cell::owner::{Opened, Shape};
 use super::super::cell::pattern::{Fate, Pattern as Acts};
 use super::super::cell::sim::{CYCLE, RUN, Sim};
 use super::endings::{self, Line};
-use super::endings_tests::{Kept, journaled};
+use super::endings_tests::{journaled, lines};
+use super::hold_tests::{Ahead, Kept};
+use super::instant_tests::heard;
 use super::ops::{self, Link, PLANT, Plant, Seen};
 use super::owner::{Drain, Tenured, boot_ticks};
 use super::owner_tests::{
@@ -2582,9 +2584,10 @@ fn an_armed_stop_request_with_a_fill_in_flight_leaves_the_fill_s_line_and_its_cl
         (tenured.open, &tenured.stopped, &tenured.ended),
         (Opened::Cold, &Stopped::Clean, &None)
     );
-    assert!(
-        replies[0].is_err(),
-        "the drain closed the channel: {replies:?}"
+    assert_eq!(
+        replies[0].as_ref().map_err(String::as_str).err(),
+        Some("the channel ended"),
+        "the drain closed the channel with no whole reply"
     );
     let lines = recorded(&setup, 1);
     let published = ("fill", 3, 1, 1, "published", None, Some("data"));
@@ -2610,63 +2613,80 @@ fn a_tenure_whose_start_arms_no_record_leaves_no_endings_entry() {
     assert!(unarmed, "{names:?}");
 }
 
-/// A record whose line does not sync changes no reply: the client reads the reply of the fill whose line
-/// failed and of each later request as an unarmed tenure's client does, the tenure stops clean, and the record
-/// holds the one line that did not sync and none behind it.
+/// A record whose line does not sync, by a sync that fails or by one that unwinds, changes no reply: the
+/// client reads the reply of the fill whose line failed and of each later request as an unarmed tenure's
+/// client does, the tenure stops clean, and the record holds the one line that did not sync and none behind it.
 #[test]
 fn a_record_whose_line_does_not_sync_changes_no_reply_and_takes_no_later_line() {
-    let setup = owner_setup();
-    let arena = shape().arena(TestPlatform::heap(4096));
-    let (mut rig, _) = rig(&arena);
-    let kept = Rc::new(Kept::default());
-    kept.unsynced.set(true);
-    let create = journaled(&kept);
-    let armed = Run {
-        endings: Some(&create),
-        ..Run::of(1)
-    };
-    let requests = [fill(5, 1, 0), invalidate(5, 1), fill(5, 2, 0), get(5, 0)];
-    let rigged = (&mut rig, &mut Doubled::new(), &setup);
-    let (tenured, replies) = served(rigged, armed, Plant::default(), &requests);
-    assert_eq!(
-        (tenured.open, &tenured.stopped, &tenured.ended),
-        (Opened::Cold, &Stopped::Clean, &None),
-        "{tenured:?}"
-    );
-    let seen = replied(&replies);
-    let acked = [Replied::Acked, Replied::Acked, Replied::Acked];
-    assert_eq!(seen[..3], acked, "{seen:?}");
-    assert_eq!(hit(&seen[3]), Some(&bytes(5, 2, 0)[..]), "{seen:?}");
-    let unsynced = ("fill", 5, 1, 1, "published", None, Some("data"));
-    assert_eq!(ends(&kept.lines()), [unsynced]);
+    for unwinds in [false, true] {
+        let setup = owner_setup();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let kept = Rc::new(Kept::default());
+        match unwinds {
+            true => {
+                let unwind: Ahead = Box::new(|_| panic!("the journal's sync unwinds"));
+                *kept.ahead.borrow_mut() = Some(unwind);
+            }
+            false => kept.unsynced.set(true),
+        }
+        let create = journaled(&kept);
+        let armed = Run {
+            endings: Some(&create),
+            ..Run::of(1)
+        };
+        let requests = [fill(5, 1, 0), invalidate(5, 1), fill(5, 2, 0), get(5, 0)];
+        let rigged = (&mut rig, &mut Doubled::new(), &setup);
+        let (tenured, replies) = served(rigged, armed, Plant::default(), &requests);
+        assert_eq!(
+            (tenured.open, &tenured.stopped, &tenured.ended),
+            (Opened::Cold, &Stopped::Clean, &None),
+            "{tenured:?}"
+        );
+        let seen = replied(&replies);
+        let acked = [Replied::Acked, Replied::Acked, Replied::Acked];
+        assert_eq!(seen[..3], acked, "{seen:?}");
+        assert_eq!(hit(&seen[3]), Some(&bytes(5, 2, 0)[..]), "{seen:?}");
+        let unsynced = ("fill", 5, 1, 1, "published", None, Some("data"));
+        assert_eq!(ends(&lines(&kept)), [unsynced], "{unwinds}");
+    }
 }
 
-/// Where no drain stands and the stream takes the whole reply, the reply reaches the client ahead of the sync of
-/// its line: the record's sync here returns once the client has read its reply, or at the cases' span, and
-/// states which. A turn that synced the line ahead of the channel's turn would hold the reply behind that wait.
+/// Where no drain stands and the stream takes the whole reply, the reply reaches the client ahead of the
+/// creation of the record's file, of the line's append and of its sync. Each of the three here waits for the
+/// return of the client's call, or for an eighth of the client's span, and states which; the reply is held to
+/// `acked` beside them, so that return is the reply's read. A turn that created, appended or synced ahead of
+/// the channel's turn would hold the reply behind a wait that ends well inside the client's span.
 #[test]
 fn a_fill_s_reply_reaches_its_client_ahead_of_the_sync_of_its_line() {
-    struct Waiting(Arc<AtomicBool>, Rc<Cell<Option<bool>>>);
+    type Steps = Rc<RefCell<Vec<(&'static str, bool)>>>;
+    fn waited(answered: &AtomicBool, steps: &Steps, step: &'static str) {
+        let started = std::time::Instant::now();
+        while !answered.load(Ordering::Acquire) && started.elapsed() < SPAN / 8 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let read = answered.load(Ordering::Acquire);
+        steps.borrow_mut().push((step, read));
+    }
+    struct Waiting(Arc<AtomicBool>, Steps);
     impl super::hold::Journal for Waiting {
         fn append(&mut self, _: &[u8]) -> std::io::Result<()> {
+            waited(&self.0, &self.1, "append");
             Ok(())
         }
 
         fn sync(&mut self) -> std::io::Result<()> {
-            let started = std::time::Instant::now();
-            while !self.0.load(Ordering::Acquire) && started.elapsed() < SPAN {
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            self.1.set(Some(self.0.load(Ordering::Acquire)));
+            waited(&self.0, &self.1, "sync");
             Ok(())
         }
     }
     let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, _) = rig(&arena);
-    let (answered, ahead) = (Arc::new(AtomicBool::new(false)), Rc::new(Cell::new(None)));
+    let (answered, steps) = (Arc::new(AtomicBool::new(false)), Steps::default());
     let create = |_: &std::path::Path, _: &str| {
-        let waiting = Waiting(Arc::clone(&answered), Rc::clone(&ahead));
+        waited(&answered, &steps, "creation");
+        let waiting = Waiting(Arc::clone(&answered), Rc::clone(&steps));
         Ok(Box::new(waiting) as Box<dyn super::hold::Journal>)
     };
     let armed = Run {
@@ -2677,11 +2697,8 @@ fn a_fill_s_reply_reaches_its_client_ahead_of_the_sync_of_its_line() {
     let rigged = (&mut rig, &mut Doubled::new(), &setup);
     let (_, replies) = served(rigged, armed, Plant::default(), &[fill(6, 1, 0)]);
     assert_eq!(replied(&replies), [Replied::Acked]);
-    assert_eq!(
-        ahead.get(),
-        Some(true),
-        "the reply was read ahead of the sync"
-    );
+    let ahead = [("creation", true), ("append", true), ("sync", true)];
+    assert_eq!(*steps.borrow(), ahead, "the reply was read ahead of each");
 }
 
 /// The twin of the pattern's case with the record armed: every act is acknowledged as there, and the record
@@ -2696,11 +2713,7 @@ fn the_pattern_under_an_armed_record_is_acknowledged_and_leaves_one_line_for_eac
     let (mut rig, _) = rig(&arena);
     let mut doubled = Doubled::new();
     let acts = Acts::new(SEED, shape().keys, shape().classes.clone(), &[3, 1]).unwrap();
-    let counted = |op| acts.steps().filter(|act| act.op == op).count() as u64;
-    let pattern = Pattern {
-        fills: counted(Op::Fill),
-        invalidations: counted(Op::Invalidate),
-    };
+    let pattern = super::commands::counted(&acts);
     let requests: Vec<_> = (acts.steps())
         .map(|act| asked(act.op, act.key, act.version, acts.class(act.key)))
         .collect();
@@ -2735,10 +2748,245 @@ fn the_pattern_under_an_armed_record_is_acknowledged_and_leaves_one_line_for_eac
         .map(|key| get(key, acts.class(key)))
         .collect();
     let rigged = (&mut rig, &mut doubled, &setup);
-    let (tenured, _) = served(rigged, armed(2), Plant::default(), &gets);
+    let (tenured, replies) = served(rigged, armed(2), Plant::default(), &gets);
     assert_eq!(
         (tenured.open, &tenured.stopped),
         (Opened::Warm, &Stopped::Clean)
     );
+    let warm = replied(&replies);
+    assert_eq!(warm.len(), gets.len(), "one reply for each get");
+    for (key, replied) in (0..acts.keys).zip(warm) {
+        match acts.fate(key) {
+            Fate::Invalidated => assert_eq!(replied, Replied::Miss, "key {key}"),
+            Fate::Once | Fate::Twice => {
+                let held = acts.content(key, acts.issued(key));
+                assert_eq!(hit(&replied), Some(&held[..]), "key {key}");
+            }
+        }
+    }
     assert_eq!(endings::read(&setup.state, 2), Ok(None));
+}
+
+/// An act that ends in the poll in which the operations' link fails has its line. The invalidation's wait
+/// passes in the poll whose receive the link fails: that poll ends the act, the turn returns the operations'
+/// fault ahead of the settle and runs no channel, and the record holds the one line, `late`.
+#[test]
+fn an_armed_turn_whose_poll_ends_an_act_and_fails_the_link_leaves_the_act_s_line() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let (jump, shown) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+    let ticks = jumping(Rc::clone(&jump), shown);
+    let mut failed = false;
+    let link: Link = Box::new(move |(request, ended), net| {
+        let flying = ended.is_none() && request.is_some_and(|asked| asked.op == Op::Invalidate);
+        if flying && !std::mem::replace(&mut failed, true) {
+            let failing = Faults {
+                error: 100,
+                ..Faults::default()
+            };
+            net.set_faults(0, failing);
+            jump.set(2 * WAIT_US * 1_000);
+        }
+    });
+    let plant = Plant {
+        wait_us: Some(WAIT_US),
+        link: Some(link),
+        ..Plant::default()
+    };
+    let armed = Run {
+        ticks_ns: &ticks,
+        endings: Some(&endings::filed),
+        ..Run::of(1)
+    };
+    let rigged = (&mut rig, &mut Doubled::new(), &setup);
+    let (tenured, replies) = served(rigged, armed, plant, &[invalidate(9, 1)]);
+    let ended = tenured.ended.as_deref().unwrap_or_default();
+    assert!(ended.contains("operations the link failed"), "{tenured:?}");
+    assert!(replies[0].is_err(), "the faulted turn ran no channel");
+    let late = ("invalidate", 9, 1, 1, "late", None, None);
+    assert_eq!(ends(&recorded(&setup, 1)), [late]);
+}
+
+/// An armed turn stamps the line of the act it settled with the reading of the cell's clock it took behind
+/// the poll that ended the act, `null` where the clock gave none, and syncs the line within the turn. The
+/// cell's clock here is told its next reading in the poll that ends each act, and the fill's line is synced
+/// when a poll first shows the invalidation in flight.
+#[test]
+fn an_armed_turn_stamps_its_line_with_the_cell_clock_s_reading_behind_the_poll_and_syncs_it() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let kept = Rc::new(Kept::default());
+    let create = journaled(&kept);
+    let next = Rc::new(Cell::new(None::<Option<u64>>));
+    let synced = Rc::new(Cell::new(None::<usize>));
+    let (told, noted, journal) = (Rc::clone(&next), Rc::clone(&synced), Rc::clone(&kept));
+    let link: Link =
+        Box::new(
+            move |(request, ended), _| match (request.map(|asked| asked.op), ended) {
+                (Some(Op::Fill), Some(_)) => told.set(Some(Some(7))),
+                (Some(Op::Invalidate), Some(_)) => told.set(Some(None)),
+                (Some(Op::Invalidate), None) if noted.get().is_none() => {
+                    let durable = &journal.bytes.borrow()[..journal.durable.get()];
+                    let feeds = durable.iter().filter(|byte| **byte == b'\n').count();
+                    noted.set(Some(feeds));
+                }
+                _ => {}
+            },
+        );
+    let clock = || match next.take() {
+        Some(reading) => reading,
+        None => clock_us(),
+    };
+    let armed = Run {
+        clock_us: &clock,
+        endings: Some(&create),
+        ..Run::of(1)
+    };
+    let plant = Plant {
+        link: Some(link),
+        ..Plant::default()
+    };
+    let requests = [fill(7, 1, 0), invalidate(7, 1)];
+    let rigged = (&mut rig, &mut Doubled::new(), &setup);
+    let (tenured, replies) = served(rigged, armed, plant, &requests);
+    assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
+    assert_eq!(replied(&replies), [Replied::Acked, Replied::Acked]);
+    let stamps: Vec<_> = (lines(&kept).iter())
+        .map(|line| (line.op.clone(), line.turn_us))
+        .collect();
+    let read = [
+        ("fill".to_owned(), Some(7)),
+        ("invalidate".to_owned(), None),
+    ];
+    assert_eq!(stamps, read);
+    assert_eq!(
+        synced.get(),
+        Some(1),
+        "the fill's line is synced ahead of the invalidation's first poll"
+    );
+}
+
+/// The lines of one armed tenure over the journal double: each end's operation, ending and stage.
+fn worded(plant: Plant, requests: &[Request]) -> Vec<(String, String, Option<String>)> {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let kept = Rc::new(Kept::default());
+    let create = journaled(&kept);
+    let ticks = paced();
+    let armed = Run {
+        ticks_ns: &ticks,
+        endings: Some(&create),
+        ..Run::of(1)
+    };
+    let rigged = (&mut rig, &mut Doubled::new(), &setup);
+    let (tenured, _) = served(rigged, armed, plant, requests);
+    assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
+    let end = |line: Line| (line.op, line.ending, line.phase);
+    lines(&kept).into_iter().map(end).collect()
+}
+
+/// A plant whose link drops each frame of `kind` on its way to the client, under a wait that one backstop
+/// follows and a client's deadline past both.
+fn withholding(kind: Kind) -> Plant {
+    let mut ruled = false;
+    let link: Link = Box::new(move |_, net| {
+        if !std::mem::replace(&mut ruled, true) {
+            let frames = Selector::All(vec![Selector::Toward(0), Selector::Kind(kind)]);
+            let dropped = vec![Rule::new(frames, Effect::Drop)];
+            net.set_rules(Chain::new(dropped, &[], &MANIFEST).unwrap());
+        }
+    });
+    Plant {
+        wait_us: Some(BACKSTOP_WAIT_US),
+        deadline_past_us: PAST_THE_BACKSTOP_US,
+        link: Some(link),
+        ..Plant::default()
+    }
+}
+
+/// The words and stages the script does not reach, each through the wire of an armed tenure. A fill and an
+/// invalidation of no class of the shape read `unstarted`, and a get of none leaves no line. A wait that
+/// passes at once reads `late` for a fill, with no stage since the client never admitted it, and for an
+/// invalidation, and leaves the get that ends so no line. A fill whose replies are all lost reads the
+/// client's `unknown` at `begin`. A fill whose sends are blocked is still the client's one backstop past its
+/// wait and reads `cancelled` at `begin`; one whose READY never reaches the client ends at `reserve`, and
+/// one whose RESULT never does at `data`, each by the client's `unknown`. `shape` and `not-started` have no
+/// road through this rig: the case over plain values holds them.
+#[test]
+fn the_wire_s_other_ends_read_their_words_and_stages_in_an_armed_record() {
+    let line = |op: &str, ending: &str, phase: Option<&str>| {
+        let phase = phase.map(str::to_owned);
+        (op.to_owned(), ending.to_owned(), phase)
+    };
+    let outside = shape().classes.len();
+    let unclassed = [
+        asked(Op::Invalidate, 13, 1, outside),
+        fill(14, 1, outside),
+        get(14, outside),
+    ];
+    let unstarted = [
+        line("invalidate", "unstarted", None),
+        line("fill", "unstarted", None),
+    ];
+    assert_eq!(worded(Plant::default(), &unclassed), unstarted);
+    let at_once = Plant {
+        wait_us: Some(0),
+        ..Plant::default()
+    };
+    let requests = [fill(15, 1, 0), invalidate(15, 1), get(15, 0)];
+    let late = [line("fill", "late", None), line("invalidate", "late", None)];
+    assert_eq!(worded(at_once, &requests), late);
+    let unknown = [line("fill", "unknown", Some("begin"))];
+    assert_eq!(worded(lossy(Op::Fill, 0), &[fill(8, 1, 0)]), unknown);
+    let filling = |request: Option<Request>, ended: Option<Outcome>| {
+        ended.is_none() && request.is_some_and(|request| request.op == Op::Fill)
+    };
+    let unsent = Plant {
+        link: Some(blocking(filling)),
+        ..withholding(Kind::PutReady)
+    };
+    let held = [
+        (unsent, "cancelled", "begin"),
+        (withholding(Kind::PutReady), "unknown", "reserve"),
+        (withholding(Kind::PutResult), "unknown", "data"),
+    ];
+    let (mut ends, mut staged) = (Vec::new(), Vec::new());
+    for (plant, ending, stage) in held {
+        ends.push(worded(plant, &[fill(16, 1, 0)]));
+        staged.push(vec![line("fill", ending, Some(stage))]);
+    }
+    assert_eq!(ends, staged);
+}
+
+/// A latched record's cause is told once on the owner's error stream, behind the serving. The tenure runs in
+/// a child whose standard error the case reads; it serves three more requests behind the line that latched.
+#[test]
+fn a_latched_record_s_cause_is_told_once_on_the_owner_s_error_stream() {
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::gated::ops_tests::a_latched_record_s_cause_is_told_once_on_the_owner_s_error_stream",
+        Duration::from_secs(120),
+        || {
+            let setup = owner_setup();
+            let arena = shape().arena(TestPlatform::heap(4096));
+            let (mut rig, _) = rig(&arena);
+            let kept = Rc::new(Kept::default());
+            kept.unsynced.set(true);
+            let create = journaled(&kept);
+            let armed = Run {
+                endings: Some(&create),
+                ..Run::of(1)
+            };
+            let requests = [fill(5, 1, 0), invalidate(5, 1), fill(5, 2, 0), get(5, 0)];
+            let rigged = (&mut rig, &mut Doubled::new(), &setup);
+            let (ran, told) = heard(|| served(rigged, armed, Plant::default(), &requests));
+            let (tenured, replies) = ran.expect("the tenure returned");
+            assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
+            assert_eq!(replied(&replies).len(), requests.len());
+            let cause = "cell-endings.1: Other; the record takes no later line of this tenure";
+            assert_eq!(told.matches(cause).count(), 1, "{told}");
+        },
+    );
 }

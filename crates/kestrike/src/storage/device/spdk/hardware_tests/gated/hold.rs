@@ -283,15 +283,19 @@ pub(crate) fn preceded(dir: &Path, base: &Base, ordinal: u64) -> Result<Option<u
     Ok(None)
 }
 
-/// The kinds of the records that the cell's owner of a start writes behind that start's tenure record, and
-/// that no other command of the cell writes: the open record, accepted or refused; the ready record, behind
-/// an accepted open; the took record, once the owner holds the device; and the end record, behind the
-/// tenure's return.
-const OWNED: [&str; 4] = ["open", "ready", "took", "end"];
+/// Kinds of records that the cell's owner of a start writes behind that start's tenure record, and that no
+/// other command of the cell writes: the open record, accepted or refused; the ready record, behind an
+/// accepted open; the took record, once the owner holds the device; the end record, behind the tenure's
+/// return; and the endings record, which a gated owner whose start's words arm it creates behind its open
+/// record, at the first fill or invalidation it ends. An entry at such a name counts by its presence alone,
+/// whatever it holds, and its absence shows nothing. The first four are the cell's own list for its admission
+/// of an owner. The list is not every record that an owner alone writes: the gated start's record
+/// `cell-gated.<n>` stands outside it, as it stands outside the cell's.
+const OWNED: [&str; 5] = ["open", "ready", "took", "end", "endings"];
 
 /// `ran` is whether an owner of the start `ordinal` entered a tenure of `base`'s run and cycle, by the
 /// cell's records in `dir`: the start's tenure record stands, or, with no tenure record, an entry stands at
-/// the name of one of the records that only an owner that entered its tenure writes ([`OWNED`]). The cell's
+/// the name of one of the records of [`OWNED`], which only an owner that entered its tenure writes. The cell's
 /// owner publishes its tenure record first, under the owner lock, and each of those records behind it, so
 /// such an entry with no tenure record is what stands of a tenure whose own record is gone: the device may
 /// hold that tenure's writes as it may behind a tenure record. An entry of any kind at such a name counts,
