@@ -3436,7 +3436,7 @@ export attribute off `SHELLOPTS` and `BASHOPTS` (`export -n`), so a Bash that th
 no option from the script's `SHELLOPTS` or `BASHOPTS`: under an exported `SHELLOPTS` that held `monitor`, each batch's
 shell started with job control on and put its worker in a process group apart from the pool's, which
 the script's signal to the pool's group did not reach. The script turns job control off at
-its entry (`set +m`), so the supervisor stays in the script's process group, also where Bash started
+its entry (`builtin set +m`), so the supervisor stays in the script's process group, also where Bash started
 the script with `monitor` set (`bash -m`, or an exported `SHELLOPTS` that holds it), and
 starts the launcher of `reach-measure` at the head of a session and process group of its own. That
 session has no controlling terminal, so a write of the start to a terminal with `stty tostop` set gets
@@ -3459,7 +3459,12 @@ the tool. The
 tool checks that both descriptors are pipe ends of the right side, refuses an `O_PATH` descriptor and
 the two ends of one pipe with exit 2, takes the two descriptors once in a process and only where its
 words are the words behind `TOP reach-measure hold` on its own process's command line, with exit 2
-else, so an in-process call closes no descriptor of its caller, marks them close-on-exec, starts its command as its child with
+else, so a call in a process with another command line closes no descriptor of its caller. The entry
+is a safe function that adopts the status end on that evidence, so its caller passes it sole
+ownership of that descriptor. `main` of the tools binary is the one caller that meets the condition:
+it passes the words of its own command line, and the process inherited the descriptors they name. A
+process with a hold's command line that owns those two numbers itself would have its status end
+closed by a call of the entry; no code of the repository is such a caller. The tool marks the two descriptors close-on-exec, starts its command as its child with
 the tool's standard streams on a thread of its own and holds the child by a process descriptor from
 the start's return to its reap. That thread lives until the reap, since the kernel sends a child the
 parent-death signal it asked for when the thread that forked it ends. The tool keeps SIGHUP, SIGINT and SIGTERM blocked outside its waits,
@@ -3634,8 +3639,8 @@ ahead of it and one that it reads itself as the last line of the status end, and
 code: the tool answers a named stop with 125 or with 128 plus a signal's number. The trap returns to no line of the script, so the
 script keeps no record of a signal. Outside POSIX mode Bash runs a trap inside
 `read`, so the script turns POSIX mode off at its entry
-(`set +o posix`) and ends with 2 where it stays on. The
-script removes a function named `exec` at its entry (`unset -f exec`), so each move and close of a
+(`builtin set +o posix`) and ends with 2 where it stays on. The
+script removes a function named `exec` at its entry (`builtin unset -f exec`), so each move and close of a
 descriptor is the builtin's. At its entry the script also unsets 42 names: the 41 it assigns
 behind that point and `holder_PID`, which Bash assigns at each `coproc holder`.
 Among them are `status` and `line`,

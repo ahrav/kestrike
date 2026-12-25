@@ -6,6 +6,7 @@ use std::cell::RefCell;
 use crate::failover::evidence::Pair;
 use crate::failover::records::{Host, VolumeId};
 use crate::failover::report::VolumeEntry;
+use crate::failover::zone_loop::tests::world::{AttachFault, Event, World as ZoneDouble};
 use crate::host::link::Status;
 use crate::storage::Readiness;
 
@@ -51,6 +52,12 @@ pub(crate) struct Case {
     pub(crate) renamed: bool,
     /// For `(cell, rounds)`, [`dropped`] clears the entry of `cell`'s status starting at round `event + rounds`.
     pub(crate) drops: Option<(usize, u64)>,
+    pub(crate) unlisted: Option<(usize, usize, u64)>,
+    pub(crate) unlanded: bool,
+    pub(crate) sync: Option<u64>,
+    pub(crate) gone: bool,
+    pub(crate) refused: u32,
+    pub(crate) requested: usize,
     pub(crate) armed: Option<u64>,
     /// The round of the event.
     pub(crate) event: Option<u64>,
@@ -92,7 +99,18 @@ fn with<T>(read: impl FnOnce(&mut Case) -> T) -> Option<T> {
 }
 
 pub(super) fn absent(volume: VolumeId, host: Host) -> bool {
-    with(|case| case.target == Some((volume, host))).unwrap_or(false)
+    let absent = with(|case| {
+        let absent = case.target == Some((volume, host)) && (case.unlisted.is_none() || case.gone);
+        case.refused += u32::from(absent && case.unlisted.is_some());
+        absent
+    });
+    absent.unwrap_or(false)
+}
+
+pub(super) fn loss_due(fleet: &Fleet<'_>) -> bool {
+    let lead = with(|case| Some((case.armed, case.unlisted?.2))).flatten();
+    let due = lead.is_none_or(|(armed, lead)| armed.is_some_and(|at| fleet.round >= at + lead));
+    super::hosts::booted(fleet) && due
 }
 
 pub(super) fn silent() -> bool {
@@ -341,12 +359,59 @@ impl Fleet<'_> {
         }
     }
 
+    fn unlisted_round(&mut self, arming: bool) {
+        let Some((at, member, _)) = with(|case| case.unlisted).flatten() else {
+            return;
+        };
+        let round = self.round;
+        let volume = self.cells[at].placement.volume;
+        let of = self.topology.members[member];
+        let zone = self.zone_of(at);
+        let double = self.double(zone).expect("the case's zone double");
+        let listed = |double: &ZoneDouble| {
+            let mut rows = double.volumes.iter().filter(|row| row.volume == volume);
+            rows.any(|row| row.attachments.iter().any(|id| id == of.instance.as_str()))
+        };
+        if arming {
+            assert!(
+                listed(double),
+                "the standby's attachment is listed at arming"
+            );
+            double.detach(volume, of.instance);
+            assert!(
+                !listed(double),
+                "the drop takes the attachment off the listing"
+            );
+            if with(|case| case.unlanded) == Some(true) {
+                let unlanded = [AttachFault::Unlanded; 1024];
+                double.faults.attach.extend(unlanded);
+            }
+        }
+        let shown = listed(double);
+        let sent = Event::Attach(volume, of.instance);
+        let requested = (double.log.borrow().iter())
+            .filter(|event| **event == sent)
+            .count();
+        let sync = with(|case| {
+            (case.target, case.gone) = (Some((volume, of.host)), !shown);
+            case.requested = requested;
+            let since = round - case.armed.unwrap_or(round);
+            case.sync.is_some_and(|period| since.is_multiple_of(period))
+        });
+        if sync == Some(true) {
+            for cell in 0..self.cells.len() {
+                self.reread_hosts(cell);
+            }
+        }
+    }
+
     pub(super) fn ended_round(&mut self, live: &mut Live<'_>) {
         if with(|_| ()).is_none() {
             return;
         }
         let round = self.round;
-        if with(|case| case.armed.is_none()) == Some(true) {
+        let arming = with(|case| case.armed.is_none()) == Some(true);
+        if arming {
             if self.hosts.is_empty() || !super::hosts::booted(self) {
                 return;
             }
@@ -355,6 +420,7 @@ impl Fleet<'_> {
         if with(|case| case.event.is_none()) == Some(true) {
             self.ended_event(live, round);
         }
+        self.unlisted_round(arming);
         self.ended_handed();
         let members = self.topology.members.len();
         let ups: String = (self.hosts.iter())
