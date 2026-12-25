@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CString, OsStr, OsString};
 use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -21,6 +21,9 @@ use crate::red_green::tree::blob_id;
 
 const DOCUMENT: &str = include_str!("sweep_recorded.json");
 const PROGRAM: &str = include_str!("watermark_check_recorded.json");
+const TRACES: &str = include_str!("traces_recorded.json");
+const TENURE_WRITER: &str = include_str!("../../tests/tenure_fixtures_program_recorded.json");
+const WRITER_COMMIT: &str = "4494d456b96cb52fcb07f995ac13388bd4719ed1";
 const FROZEN_COMMIT: &str = "89124748728a9a149164b043544583082d89f2f3";
 const OVER_COMMIT: &str = "0bfaba22bc25f1423b80b7ae1a0d2228402707c0";
 const RUNNER_BLOB: &str = "8747df080ea10438b2836b802fe1524cc37038d0";
@@ -89,15 +92,13 @@ pub(super) fn frozen_blob(path: &str) -> &'static str {
     OVER.get(path).unwrap_or_else(|| &BLOBS[path])
 }
 
-#[test]
-fn the_program_document_holds_the_text_of_the_blob_the_recordings_name() {
-    let doc = json::parse_unique(PROGRAM).unwrap();
-    let (path, second) = OVER_WATERMARK[1];
+fn holds_its_program(document: &str, path: &str, (commit, base): (&str, &str), named: &str) {
+    let doc = json::parse_unique(document).unwrap();
     let head = get(&doc, "recorded");
     assert_eq!(text(get(head, "path")), path);
     let over = get(head, "over");
-    assert_eq!(text(get(over, "commit")), OVER_COMMIT);
-    assert_eq!(text(get(over, "blob")), second);
+    assert_eq!(text(get(over, "commit")), commit);
+    assert_eq!(text(get(over, "blob")), base);
     let lines = array(get(&doc, "lines"));
     assert!(!lines.is_empty());
     let mut program = String::new();
@@ -109,8 +110,29 @@ fn the_program_document_holds_the_text_of_the_blob_the_recordings_name() {
     }
     let id = blob_id::<sha1::Sha1>(program.as_bytes());
     assert_eq!(id, text(get(head, "blob")));
-    assert_eq!(id, frozen_blob(path));
-    assert_ne!(id, second);
+    assert_eq!(id, named);
+    assert_ne!(id, base);
+}
+
+#[test]
+fn the_program_document_holds_the_text_of_the_blob_the_recordings_name() {
+    let (path, second) = OVER_WATERMARK[1];
+    holds_its_program(PROGRAM, path, (OVER_COMMIT, second), frozen_blob(path));
+}
+
+#[test]
+fn the_tenure_writer_s_document_holds_the_text_of_the_blob_the_traces_recording_names() {
+    let path = "quint/tenure_fixtures.py";
+    let traces = json::parse_unique(TRACES).unwrap();
+    let again = array(get(get(&traces, "recorded"), "again"));
+    let named: Vec<&str> = (again.iter())
+        .filter_map(|entry| object(get(entry, "blobs")).get(path).map(text))
+        .collect();
+    let [named] = named[..] else {
+        panic!("one entry of the recording names the writer: {named:?}");
+    };
+    let base = (WRITER_COMMIT, frozen_blob(path));
+    holds_its_program(TENURE_WRITER, path, base, named);
 }
 
 pub(super) fn source_blob(top: &Path, path: &str) -> Result<String, String> {
@@ -256,8 +278,6 @@ fn held<T>(
     Ok(read(bytes))
 }
 
-/// The FIFO reads share one monotonic deadline: `FIFO_READS` after the worker starts. If the
-/// deadline expires before the worker reports every result, the panic message names the test.
 const FIFO_READS: Duration = Duration::from_secs(10);
 
 const FIFO_START: Duration = Duration::from_secs(10);
@@ -308,6 +328,22 @@ fn a_source_that_is_a_fifo_fails_before_its_read() {
         unfollowed(&top, OsStr::new("fifo.qnt")).map(|_| ())
     });
     assert_eq!(late, Err("fifo.qnt is no regular file".into()));
+    // A reader that reads ahead of its kind test takes the queued byte.
+    let mut queue = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&path)
+        .unwrap();
+    queue.write_all(b"q").unwrap();
+    let top = scratch.0.clone();
+    let queued = answered_within(&path, case, move || {
+        unfollowed(&top, OsStr::new("fifo.qnt")).map(|_| ())
+    });
+    assert_eq!(queued, Err("fifo.qnt is no regular file".into()));
+    let mut kept = [0; 2];
+    let read = queue.read(&mut kept).map(|count| kept[..count].to_vec());
+    assert_eq!(read.map_err(|error| error.kind()), Ok(b"q".to_vec()));
 }
 
 /// After the `FIFO_READS` timeout, `FIFO_RELEASE` sets the deadline for release attempts.
@@ -509,9 +545,10 @@ fn a_staged_copy_holds_the_source_bytes_and_refuses_a_link() {
     assert_eq!(fs::read(into.join(raw)).unwrap(), b"module raw {}\n");
     let missing = staged(&scratch.0, "missing.qnt", &into).unwrap_err();
     assert!(missing.starts_with("missing.qnt: "), "{missing}");
+    let taken = io::Error::from_raw_os_error(libc::EEXIST);
     assert_eq!(
-        staged(&scratch.0, "model.qnt", &into).map_err(|refusal| refusal.contains("exists")),
-        Err(true)
+        staged(&scratch.0, "model.qnt", &into),
+        Err(format!("{}: {taken}", into.join("model.qnt").display()))
     );
 }
 
@@ -621,17 +658,21 @@ fn a_refused_source_leaves_the_earlier_copy_as_it_stood() {
     );
     let taken = into.join("model.qnt.restaging");
     fs::write(&taken, b"taken").unwrap();
-    let refusal = restaged(&from, "model.qnt", &into).unwrap_err();
-    assert!(refusal.contains("exists"), "{refusal}");
+    let exists = io::Error::from_raw_os_error(libc::EEXIST);
+    assert_eq!(
+        restaged(&from, "model.qnt", &into),
+        Err(format!("{}: {exists}", taken.display()))
+    );
     assert_eq!(fs::read(&taken).unwrap(), b"taken");
     assert_eq!(fs::read(&copy).unwrap(), b"module later {}\n");
     fs::remove_file(&taken).unwrap();
     fs::remove_file(&copy).unwrap();
     fs::create_dir(&copy).unwrap();
-    let refusal = restaged(&from, "model.qnt", &into).unwrap_err();
-    let named = format!("{}: ", copy.display());
-    assert!(refusal.starts_with(&named), "{refusal}");
-    assert!(!refusal.contains("restaging"), "{refusal}");
+    let directory = io::Error::from_raw_os_error(libc::EISDIR);
+    assert_eq!(
+        restaged(&from, "model.qnt", &into),
+        Err(format!("{}: {directory}", copy.display()))
+    );
     assert_eq!(names(&into), ["model.qnt", "target.qnt"]);
 }
 

@@ -125,7 +125,7 @@ impl Fixture {
             attempt: text(&id).unwrap(),
             binding: Binding::Matching,
             bound: Some(BoundEvidence {
-                artifact: digest,
+                artifact: crate::record::Record::encoded_digest(&artifact),
                 attempt: text(&id).unwrap(),
                 bundle: artifact.bundle,
             }),
@@ -1449,6 +1449,7 @@ fn insufficient_rerun_settles_and_incomplete_identity_skips_reduction() {
         if index == 0 {
             f.store.delete(&retained, &name("bundle")).unwrap();
         }
+        rebound(&mut f.finding);
         f.store
             .replace_record(&retained, &name("finding.json"), &f.finding)
             .unwrap();
@@ -2212,6 +2213,7 @@ impl Fixture {
         self.store
             .create_once(&directory, &name("bundle"), b"bundle")
             .unwrap();
+        rebound(&mut finding);
         self.store
             .create_record(&directory, &name("finding.json"), &finding)
             .unwrap();
@@ -2829,6 +2831,7 @@ fn explicit_replay_without_bundle_refuses_without_spawn_mint_or_mutation() {
     f.finding.artifact.as_mut().unwrap().bundle = None;
     f.finding.finished.bound.as_mut().unwrap().bundle = None;
     let directory = executor::retained(&f.store, &f.id).unwrap();
+    rebound(&mut f.finding);
     f.store
         .replace_record(&directory, &name("finding.json"), &f.finding)
         .unwrap();
@@ -3406,6 +3409,7 @@ fn unreducible_requires_the_reproduced_baseline() {
         .store
         .copy_once(&retained, &name("input"), &mut bundle, 0o600)
         .unwrap();
+    rebound(&mut source.finding);
     source
         .store
         .replace_record(&retained, &name("finding.json"), &source.finding)
@@ -3490,6 +3494,7 @@ fn reduced_panic_requires_the_candidate_panic_line() {
             },
         );
     }
+    rebound(&mut f.finding);
     f.store
         .replace_record(&retained, &name("finding.json"), &f.finding)
         .unwrap();
@@ -3663,6 +3668,7 @@ fn triage_failure_identity_and_output_limit_controls() {
                 f.finding.artifact.as_mut().unwrap().summary = None;
             }
             let retained = executor::retained(&f.store, &f.id).unwrap();
+            rebound(&mut f.finding);
             f.store
                 .replace_record(&retained, &name("finding.json"), &f.finding)
                 .unwrap();
@@ -3715,6 +3721,7 @@ fn triage_failure_identity_and_output_limit_controls() {
                     .copy_once(&retained, &name("input"), &mut bundle, 0o600)
                     .unwrap();
             }
+            rebound(&mut f.finding);
             f.store
                 .replace_record(&retained, &name("finding.json"), &f.finding)
                 .unwrap();
@@ -4065,6 +4072,7 @@ fn malformed_original_panic_is_insufficient_evidence_and_remains_reconcilable() 
             },
         );
     }
+    rebound(&mut f.finding);
     f.store
         .replace_record(&retained, &name("finding.json"), &f.finding)
         .unwrap();
@@ -4479,6 +4487,16 @@ fn finding_view_refuses_changed_state_identity_before_listing() {
 }
 
 /// The lengths of the finding's retained replay inputs.
+fn rebound(finding: &mut Finding) {
+    let artifact = finding
+        .artifact
+        .as_ref()
+        .expect("the finding holds an artifact copy");
+    let digest = crate::record::Record::encoded_digest(artifact);
+    let bound = finding.finished.bound.as_mut();
+    bound.expect("the finish binds an artifact").artifact = digest;
+}
+
 fn retained_input_lengths(f: &Fixture) -> Vec<u64> {
     let retained = executor::retained(&f.store, &f.id).unwrap();
     crate::attempt::dependencies(&f.finding)
