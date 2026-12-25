@@ -2483,6 +2483,86 @@ fn an_invalidate_held_unoffered_to_its_deadline_ends_expired() {
     });
 }
 
+/// A put a send call was offered a frame of, whose deadline's turn is the turn that takes the READY replacing its session, ends `Expired` there with the admission its first session gave it: the deadline's `NotStarted` rests on the admission of the put's whole life, and an admission under an earlier session is one. A second put, submitted while the driver takes no turn so that this turn is its first, ends `NotStarted` there, never admitted. The owner's replies to the first put are cut, the driver's own opening replaces the session, and the driver takes no turn from the round behind which the replacing READY stands on the link until the deadline of both puts.
+#[test]
+fn a_put_due_in_the_turn_of_a_replacing_ready_ends_by_the_admission_of_its_whole_life() {
+    scene(0x2C, |mut scene| {
+        scene.open(1);
+        scene.cut_replies();
+        let (put, sent) = sessions::put_of(20_000, 4);
+        let admitted_us = scene.now();
+        let deadline_us = admitted_us + 30 * ROUND_US;
+        let first = scene.submit(key(2), put, &sent, 30 * ROUND_US);
+        // The first round admits the put, and the second's poll sends its BEGIN.
+        scene.round();
+        scene.round();
+        let now = scene.now();
+        scene.counted(|driver| driver.lose_session(now));
+        let mut standing = Vec::new();
+        for _ in 0..10 {
+            scene.round();
+            standing.clear();
+            sent_by_the_owner(&scene, &mut standing);
+            if standing.iter().any(|header| header.kind == Kind::Ready) {
+                break;
+            }
+        }
+        assert!(
+            standing.iter().any(|header| header.kind == Kind::Ready),
+            "premise: the replacing READY stands on the link, unread"
+        );
+        assert_eq!(
+            (
+                scene.take(first),
+                scene.driver.admitted_us(first),
+                scene.begins.len(),
+                scene.driver.session_generation(0)
+            ),
+            (Taken::Pending, Some(admitted_us), 1, 1),
+            "premise: the put is sent and pending under its first session"
+        );
+        scene.held = true;
+        let unoffered = scene.submit(key(3), put, &sent, deadline_us - scene.now());
+        while scene.now() < deadline_us {
+            scene.round();
+        }
+        scene.held = false;
+        scene.round();
+        assert_eq!(
+            scene.driver.session_generation(0),
+            2,
+            "the deadline's turn took the replacing READY"
+        );
+        let (Taken::Done(first), Taken::Done(unoffered)) =
+            (scene.take(first), scene.take(unoffered))
+        else {
+            panic!("the deadline's turn ends both puts");
+        };
+        assert_eq!(
+            (
+                first.outcome,
+                first.admitted_us,
+                first.endpoint,
+                first.decided_us
+            ),
+            (Outcome::Expired, Some(admitted_us), None, deadline_us)
+        );
+        assert_eq!(
+            (
+                unoffered.outcome,
+                unoffered.admitted_us,
+                unoffered.endpoint,
+                unoffered.decided_us
+            ),
+            (Outcome::NotStarted, None, None, deadline_us)
+        );
+        assert_eq!(scene.begins.len(), 1, "one BEGIN left, the first put's");
+        let open = Chain::new(Vec::new(), &[], &MANIFEST).expect("an empty chain");
+        scene.net.borrow_mut().set_rules(open);
+        scene.drain();
+    });
+}
+
 /// The session generation counts the activating READYs the engine accepted: none before the first session is active, one while it stands, none for an opening whose frames the link loses and which fails, and one more for each session that replaces the one before it: the one the policy opens by itself behind the failed opening's backoff, and one behind a lost session. An invalidate under the last session is acknowledged.
 #[test]
 fn the_session_generation_counts_each_activation_across_a_session_that_ends_and_a_new_one() {
