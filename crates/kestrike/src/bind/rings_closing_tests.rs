@@ -15,6 +15,12 @@
 //! FIFO, which each round's listing of the process table reads once, so
 //! the change a test makes at the fourth read stands behind the last
 //! listing of the rounds and ahead of the first closing pass.
+//!
+//! Two tests count what a closing pass holds for its listings, over
+//! fixture tables planted with processes, threads, descriptors and rings.
+//! The byte counts are those of the test allocator on the calling thread,
+//! which makes a closing pass alone, taken from before the pass, so the
+//! fixture's own text stands outside them.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -25,12 +31,14 @@ use std::time::{Duration, Instant};
 
 use super::entering_task_tests::{HOLDER, Step, played};
 use super::fixture::{Fixture, hold_ring, ring_info};
+use super::host::CHUNK;
 use super::identity::ring_label;
 use super::reading_label_tests::printed;
-use super::rings::Kernel;
+use super::rings::{CARRY, Kernel, SCRATCH};
 use super::tool_tests::refuse;
-use super::walk::{ENTRY, Unanswered};
+use super::walk::{CLOSINGS, ENTRY, RECORDS, Unanswered, closed};
 use crate::exact_child;
+use crate::instrument::{live_bytes, peak_bytes, reset_peak};
 
 /// Listings of the process table the rounds of one ring pass make over a
 /// table of one process: two runs of two rounds, the second of which lists
@@ -270,4 +278,230 @@ fn a_closing_pass_reads_a_table_of_many_processes_on_the_calling_thread() {
             "control: a round over this table starts reader threads, and the predicate counts them"
         );
     }
+}
+
+/// A process table planted for a count of what a closing pass holds:
+/// `processes` processes, each with `descriptors` descriptors on one file
+/// and `rings` rings in the table under its ID, each ring with one file
+/// registered, and with one more thread, on a table of its own, for each
+/// of `threads` above one.
+#[derive(Clone, Copy, Debug)]
+struct Planted {
+    processes: usize,
+    threads: usize,
+    descriptors: usize,
+    rings: usize,
+}
+
+/// The bytes a closing pass may hold for one listed process: its ID, four
+/// bytes, in a list with room for at most twice the IDs it holds.
+const LISTED: usize = 8;
+/// The bytes a closing pass may hold for one thread of the process it is
+/// reading: the thread's ID as a name in three sets at once, the threads
+/// read and the two listings of a pair, at most 96 bytes in each.
+const THREAD: usize = 288;
+/// The bytes a closing pass may hold for one ring of the table it is
+/// reading: the ring's number as a name in the rings two passes over the
+/// table found, at most 64 bytes in each.
+const RING: usize = 128;
+/// The paths a closing pass may hold of the one task it is reading, each
+/// as long as the process table's own path and at most 64 bytes more.
+const PATHS: usize = 16;
+/// The reads a closing pass makes of the record of a ring that stands in
+/// the table under its process's ID.
+const READS: usize = 4;
+
+impl Planted {
+    /// A fixture whose process table holds these counts, its processes
+    /// under the IDs from 3000 up.
+    fn table(self) -> Fixture {
+        let fixture = Fixture::new(4096);
+        let file = fixture.root.join("dev/held");
+        for process in 0..self.processes {
+            let pid = 3000 + u32::try_from(process).unwrap();
+            fixture.process(pid);
+            for _ in 0..self.descriptors {
+                fixture.open(pid, &file);
+            }
+            for ring in 0..self.rings {
+                let number = 100_000 + u32::try_from(ring).unwrap();
+                hold_ring(&fixture, &pid.to_string(), number, &ring_info(&["file"]));
+            }
+            for thread in 1..self.threads {
+                let tid = 10_000 * u32::try_from(thread).unwrap() + pid;
+                fixture.open_on_thread(pid, tid, &file);
+            }
+        }
+        fixture
+    }
+
+    /// The most bytes one closing pass may hold live at once over this
+    /// table in `fixture`: the buffer it lists a descriptor table through,
+    /// a reader's scratch for a ring's record, the list of the table's
+    /// processes, and of the one process it is reading the threads, the
+    /// rings of one table and the task's paths. No term counts a
+    /// descriptor: the pass reads each link as the listing returns it and
+    /// keeps none.
+    fn ceiling(self, fixture: &Fixture) -> usize {
+        let path = fixture.host.proc.as_os_str().len() + 64;
+        RECORDS
+            + SCRATCH
+            + LISTED * self.processes
+            + THREAD * self.threads
+            + RING * self.rings
+            + PATHS * path
+    }
+}
+
+/// What one closing pass over `fixture`'s table held: the most bytes live
+/// at once beside what the calling thread held before the pass, the bytes
+/// it left live behind it, and the slots it read of rings' records. The
+/// pass accepts no name, so it keeps none, and it reads each ring's
+/// record [`READS`] times: the table under a process's ID ahead of the
+/// process's threads and behind them, in two passes each.
+fn closing_pass_held(fixture: &Fixture) -> (usize, usize, usize) {
+    let kernel = Kernel::read(&fixture.host.proc);
+    let slots = AtomicUsize::new(0);
+    let counting = |_: &str| {
+        slots.fetch_add(1, Ordering::SeqCst);
+        false
+    };
+    let mut names = BTreeSet::new();
+    let before = live_bytes();
+    reset_peak();
+    let closing = fixture.host.ring_closing(kernel, &counting, &mut names);
+    let peak = peak_bytes().wrapping_sub(before);
+    let left = live_bytes().wrapping_sub(before);
+    assert_eq!(closing, Ok(()), "premise: the closing pass read the table");
+    (peak, left, slots.load(Ordering::SeqCst))
+}
+
+/// What a closing pass holds for its listings follows the table's count
+/// of processes, at four to eight bytes each, the threads of one process
+/// and the rings of one table, and no count of descriptors: the pass
+/// lists the process table into one list of IDs, holds the threads of the
+/// one process it is reading as names and the rings of one table by
+/// number, and reads each descriptor's link as the listing returns it. A
+/// pass that kept a path for each process, or a name for each descriptor
+/// of a table, would hold more than these rows allow.
+///
+/// Each row holds the bytes a pass held against the ceiling of its
+/// counts, and each row but the first against the first, which it differs
+/// from in one count: the bytes that count added against the count's own
+/// term. A closing pass is the calling thread's alone, so the counts are
+/// the pass's whole.
+#[test]
+fn a_closing_pass_holds_its_listings_under_a_ceiling_of_the_table_s_counts() {
+    let few = Planted {
+        processes: 64,
+        threads: 1,
+        descriptors: 4,
+        rings: 1,
+    };
+    let rows = [
+        (few, 0),
+        (
+            Planted {
+                processes: 1024,
+                ..few
+            },
+            LISTED * (1024 - 64),
+        ),
+        (Planted { threads: 64, ..few }, THREAD * (64 - 1)),
+        (
+            Planted {
+                descriptors: 256,
+                ..few
+            },
+            0,
+        ),
+        (Planted { rings: 16, ..few }, RING * (16 - 1)),
+    ];
+    let mut first = None;
+    for (row, added) in rows {
+        let fixture = row.table();
+        let (peak, left, slots) = closing_pass_held(&fixture);
+        let ceiling = row.ceiling(&fixture);
+        println!(
+            "a closing pass over {row:?}: {peak} bytes live at once, under a ceiling of {ceiling}"
+        );
+        assert_eq!(
+            slots,
+            READS * row.processes * row.rings,
+            "premise: the pass read every ring of {row:?}"
+        );
+        assert!(
+            peak >= RECORDS + CHUNK + CARRY + 4 * row.processes,
+            "premise: the {peak} bytes over {row:?} hold the pass's buffers and its list of IDs"
+        );
+        assert!(
+            peak <= ceiling,
+            "a closing pass over {row:?} held {peak} bytes live at once, above {ceiling}"
+        );
+        assert_eq!(left, 0, "a closing pass over {row:?} left bytes live");
+        let base = *first.get_or_insert(peak);
+        assert!(
+            peak.saturating_sub(base) <= added,
+            "a closing pass over {row:?} held {} bytes more than over {few:?}, above {added}",
+            peak.saturating_sub(base)
+        );
+    }
+}
+
+/// One try of the in-use check makes two ring readings, and each spends
+/// up to [`CLOSINGS`] closing passes while the host enters a task in each
+/// window: 600 passes a try, and 2,400 through the four tries of one
+/// check. A closing pass keeps nothing of its listings for the next, so
+/// the passes of a try hold at once what one pass holds, however many a
+/// reading makes. A pass that kept its list of IDs, or a reader, from one
+/// pass to the next would hold more with each.
+///
+/// The count of entered tasks the case supplies moves at every reading of
+/// it, and its wait returns at once, so each reading runs to its last
+/// window and takes no time by the clock.
+#[test]
+fn the_closing_passes_of_one_try_hold_at_once_what_one_pass_holds() {
+    let row = Planted {
+        processes: 64,
+        threads: 4,
+        descriptors: 4,
+        rings: 1,
+    };
+    let fixture = row.table();
+    let (one, _, slots) = closing_pass_held(&fixture);
+    assert_eq!(
+        slots,
+        READS * 64,
+        "premise: a pass reads every ring of {row:?}"
+    );
+    let kernel = Kernel::read(&fixture.host.proc);
+    let mut names = BTreeSet::new();
+    let (passes, entered) = (AtomicUsize::new(0), AtomicU64::new(0));
+    let before = live_bytes();
+    reset_peak();
+    for _ in 0..2 {
+        let pass = || {
+            passes.fetch_add(1, Ordering::SeqCst);
+            (fixture.host).ring_closing(kernel, &|_: &str| false, &mut names)
+        };
+        let count = || Some(entered.fetch_add(1, Ordering::SeqCst));
+        assert_eq!(
+            closed(pass, count, || Ok(())),
+            Err(Unanswered::Moving),
+            "premise: the reading spent every window on a count that moved"
+        );
+    }
+    let peak = peak_bytes().wrapping_sub(before);
+    let left = live_bytes().wrapping_sub(before);
+    assert_eq!(
+        passes.load(Ordering::SeqCst),
+        2 * CLOSINGS,
+        "premise: the two readings made the closing passes of one try"
+    );
+    println!("600 closing passes over {row:?}: {peak} bytes live at once, and one pass {one}");
+    assert_eq!(
+        peak, one,
+        "the bytes the closing passes of one try held live at once, against one pass's"
+    );
+    assert_eq!(left, 0, "the closing passes of one try left bytes live");
 }

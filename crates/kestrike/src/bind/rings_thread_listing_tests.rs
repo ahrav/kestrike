@@ -21,6 +21,11 @@
 //!
 //! Each case runs in a fresh child process that starts about 2,050 threads.
 //! The cases hold [`ONE_CHILD`], so one such child lives at a time.
+//!
+//! One more case stands here beside the helpers that make a real ring. It
+//! reads the record the kernel prints for a ring of this process at two
+//! sizes of its table, for the record's length against a ceiling of its
+//! slots, on the test's own thread and with no child.
 
 use std::collections::BTreeSet;
 use std::fs::{self, File};
@@ -73,6 +78,7 @@ const UNPAIRED: u32 = 1 << 22;
 const SYS_IO_URING_SETUP: libc::c_long = 425;
 const SYS_IO_URING_REGISTER: libc::c_long = 427;
 const IORING_REGISTER_FILES: libc::c_uint = 2;
+const IORING_UNREGISTER_FILES: libc::c_uint = 3;
 
 /// A thread of this process that stays until released.
 struct Staying {
@@ -81,9 +87,8 @@ struct Staying {
     thread: thread::JoinHandle<()>,
 }
 
-/// A ring with the file at `path` registered, and that file.
-fn ring_holding(path: &Path) -> (OwnedFd, File) {
-    let file = File::create(path).unwrap();
+/// A ring of this process with no file registered.
+pub(super) fn ring() -> OwnedFd {
     let mut params = [0u64; 15];
     // SAFETY: `params` is writable for the 120 bytes of `io_uring_params`.
     let ring = unsafe { libc::syscall(SYS_IO_URING_SETUP, 1 as libc::c_uint, params.as_mut_ptr()) };
@@ -93,16 +98,22 @@ fn ring_holding(path: &Path) -> (OwnedFd, File) {
         io::Error::last_os_error()
     );
     // SAFETY: a nonnegative result is a descriptor this thread now owns.
-    let ring = unsafe { OwnedFd::from_raw_fd(libc::c_int::try_from(ring).unwrap()) };
-    let files = [file.as_raw_fd()];
-    // SAFETY: `files` holds the one descriptor the count names.
+    unsafe { OwnedFd::from_raw_fd(libc::c_int::try_from(ring).unwrap()) }
+}
+
+/// Registers `files` with `ring` as its table of registered files, a slot
+/// each in their order.
+pub(super) fn register(ring: &OwnedFd, files: &[&File]) {
+    let files: Vec<_> = files.iter().map(|file| file.as_raw_fd()).collect();
+    let slots = libc::c_uint::try_from(files.len()).unwrap();
+    // SAFETY: `files` holds the descriptors the count names.
     let registered = unsafe {
         libc::syscall(
             SYS_IO_URING_REGISTER,
             ring.as_raw_fd(),
             IORING_REGISTER_FILES,
             files.as_ptr(),
-            1 as libc::c_uint,
+            slots,
         )
     };
     assert_eq!(
@@ -111,7 +122,35 @@ fn ring_holding(path: &Path) -> (OwnedFd, File) {
         "premise: register: {}",
         io::Error::last_os_error()
     );
-    (ring, file)
+}
+
+/// Takes from `ring` its table of registered files, so that the ring can
+/// register another.
+pub(super) fn unregister(ring: &OwnedFd) {
+    // SAFETY: the call reads no memory: its argument is null and its count 0.
+    let unregistered = unsafe {
+        libc::syscall(
+            SYS_IO_URING_REGISTER,
+            ring.as_raw_fd(),
+            IORING_UNREGISTER_FILES,
+            std::ptr::null::<libc::c_void>(),
+            0 as libc::c_uint,
+        )
+    };
+    assert_eq!(
+        unregistered,
+        0,
+        "premise: unregister: {}",
+        io::Error::last_os_error()
+    );
+}
+
+/// A ring with the file at `path` registered, and that file.
+fn ring_holding(path: &Path) -> (OwnedFd, File) {
+    let file = File::create(path).unwrap();
+    let holding = ring();
+    register(&holding, &[&file]);
+    (holding, file)
 }
 
 /// Starts a thread that stays until released. With `registered`, it takes a
@@ -463,5 +502,102 @@ fn a_process_whose_listings_hold_no_exact_pair_refuses_under_the_threads_label()
     assert_eq!(
         fixture.host.check_unused("nvme1n1").map(drop),
         Err(IdentityError::Unverifiable("rings-threads"))
+    );
+}
+
+/// The slots of the two tables the case of the kernel's record registers
+/// with one ring, one after the other. The kernel refuses a table of more
+/// slots than the caller may hold open files, 1,024 on a host that sets
+/// no limit of its own.
+const TABLES: [usize; 2] = [8, 1000];
+/// The most bytes the kernel prints of a ring at rest outside the lines of
+/// its table's slots: one page.
+const UNSLOTTED: usize = 4096;
+
+/// The kernel renders a ring's record into a buffer of its own, which the
+/// reader's bound does not cover and which grows with the ring's table.
+/// The record's length follows the table's slots: a slot's line is the
+/// slot's number in at least five places, a colon and a blank, the file's
+/// name or, from Linux 6.14, its path, with four bytes for each blank,
+/// tab, line feed and backslash of it, and a line feed, and the rest of a
+/// ring at rest is under a page. The kernel hands the record over from
+/// one buffer, the first of one page, two, four and so on that the record
+/// fits in with a byte to spare, so that buffer is under twice the
+/// record's length where the record is longer than a page, and under
+/// twice the ceiling.
+///
+/// The ring here is a real ring of this process with one file in each
+/// slot of its table, at two sizes of the table. One read with room for
+/// twice the ceiling returns the whole record, as a read from one buffer
+/// does, and the record holds a line for each slot. A kernel that printed
+/// more for a slot than the ceiling counts would fail the case.
+#[test]
+fn the_kernel_s_record_of_a_real_ring_stays_under_a_ceiling_of_its_slots() {
+    let fixture = Fixture::new(4096);
+    let path = fixture.root.join("registered");
+    let file = File::create(&path).unwrap();
+    let held = ring();
+    let info = format!("/proc/self/fdinfo/{}", held.as_raw_fd());
+    // SAFETY: `sysconf` takes a name alone.
+    let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap();
+    // The path as the kernel prints it from Linux 6.14: four bytes for a
+    // byte it escapes and one for any other.
+    let escaped = |byte: &u8| b" \t\n\\".contains(byte);
+    let printed: usize = (path.as_os_str().as_encoded_bytes().iter())
+        .map(|byte| if escaped(byte) { 4 } else { 1 })
+        .sum();
+    let mut lengths = Vec::new();
+    for slots in TABLES {
+        register(&held, &vec![&file; slots]);
+        let line = 5.max(slots.to_string().len()) + 2 + printed + 1;
+        let ceiling = UNSLOTTED + slots * line;
+        let mut whole = vec![0u8; 2 * ceiling];
+        let read = io::Read::read(&mut File::open(&info).unwrap(), &mut whole).unwrap();
+        let record = fs::read(&info).unwrap();
+        unregister(&held);
+        assert_eq!(
+            &whole[..read],
+            record,
+            "premise: one read returned the record of {slots} slots whole"
+        );
+        // A slot's line: blanks, the slot's number, a colon and a blank.
+        let slot = |line: &&[u8]| {
+            let number = line.trim_ascii_start();
+            let digits = number
+                .iter()
+                .take_while(|byte| byte.is_ascii_digit())
+                .count();
+            digits > 0 && number[digits..].starts_with(b": ")
+        };
+        let listed: Vec<&[u8]> = record.split(|byte| *byte == b'\n').filter(slot).collect();
+        assert_eq!(
+            listed.len(),
+            slots,
+            "premise: the record holds a line for each slot of the table"
+        );
+        let longest = listed.iter().map(|line| line.len() + 1).max().unwrap();
+        let unslotted = read - listed.iter().map(|line| line.len() + 1).sum::<usize>();
+        let mut buffer = page;
+        while buffer <= read {
+            buffer *= 2;
+        }
+        println!(
+            "the kernel's record of a ring of {slots} slots: {read} bytes, {unslotted} outside \
+             the slots' lines and at most {longest} a line, under a ceiling of {ceiling}; the \
+             kernel's buffer for it holds {buffer} bytes, under {}",
+            2 * ceiling
+        );
+        assert!(
+            longest <= line && unslotted <= UNSLOTTED,
+            "the record of {slots} slots holds a line of {longest} bytes, above {line}, or \
+             {unslotted} bytes outside its slots' lines, above {UNSLOTTED}"
+        );
+        assert!(read <= ceiling && buffer <= 2 * ceiling);
+        lengths.push(read);
+    }
+    assert!(
+        lengths[0] < page && page < lengths[1],
+        "premise: the record of the larger table passes a page, which that of the smaller \
+         does not: {lengths:?}"
     );
 }
