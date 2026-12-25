@@ -34,7 +34,7 @@ use crate::net::ownership::Shard;
 use super::super::allocation::AllocationId;
 use super::super::device::BlockWrite;
 use super::super::geometry::DIRECT_UNITS;
-use super::super::portable::recovery::malformed;
+use super::super::portable::recovery::{absent, malformed};
 use super::super::prefetch::hint_read;
 use super::super::record::{Crc32c, HeaderMismatch, admits};
 use super::capture::CaptureEntry;
@@ -66,6 +66,8 @@ pub struct SuffixReport {
     pub withheld: Vec<Identity>,
     /// The inserts behind their suffix's first hole, each in a whole record that passes its own checks.
     pub dropped: Vec<Identity>,
+    /// `paired` counts discarded inserts that store a present portable pair.
+    pub paired: u64,
     /// The first hole of each suffix that is damage.
     pub damage: Vec<Hole>,
     /// The first hole of each suffix that ends its unflushed tail.
@@ -93,8 +95,10 @@ impl SuffixReport {
     /// The warm install also refuses a load that withheld a slot or suffix entry. An unread
     /// unit may yield its records on a later read. Under a damage hole the entries are a partial history of the
     /// hole's suffix: they lack the inserts the hole lost and every insert behind it, and may keep an entry whose
-    /// REMOVE the hole held. Dropped inserts, tails, exclusions, supersessions and withheld entries are the replay's
+    /// REMOVE the hole held. Tails, exclusions, supersessions and withheld entries are the replay's
     /// outcome and leave the report installable; the warm install still refuses a load with a withheld entry.
+    /// A dropped insert belongs to a record that passes its checks after the suffix's first hole, so its report
+    /// contains damage.
     pub fn installable(&self) -> bool {
         self.unread.is_empty() && self.damage.is_empty() && self.other.is_empty()
     }
@@ -174,7 +178,7 @@ fn ranged(
             && extents.iter().all(inside)
             && last_fits(&pricer, last, entry.tail);
         let pair = (entry.deadline_ns, entry.lifetime_ms);
-        let unrestorable = pair != (0, 0) && malformed(pair);
+        let unrestorable = !absent(pair) && malformed(pair);
         let class = [LoadCause::Limit, LoadCause::Saved][usize::from(unrestorable)];
         fits.then_some(()).ok_or(class)
     })
@@ -880,7 +884,14 @@ fn resolve(
     let fated = |mark| entries.iter().zip(&fate).filter(move |e| *e.1 == mark);
     load.withheld.extend(fated(1).map(|e| identity_of(e.0)));
     load.superseded.extend(fated(2).map(|e| identity_of(e.0)));
-    let mut fates = fate.iter();
-    entries.retain(|_| fates.next() == Some(&0));
+    let (mut fates, mut at) = (fate.iter(), 0);
+    entries.retain(|entry| {
+        let live = fates.next() == Some(&0);
+        if !live && at >= levels[0] {
+            load.paired += u64::from(!absent((entry.deadline_ns, entry.lifetime_ms)));
+        }
+        at += 1;
+        live
+    });
     entries
 }
