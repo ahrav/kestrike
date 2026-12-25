@@ -38,6 +38,9 @@ use super::reconcile::{REPAIR_SETTLE_ROUNDS, Reclaim, ReconcilerActor, Repair, S
 use super::zones::ZONE_DOWN_ROUNDS;
 use super::{Fleet, Live, Plant, Purpose, Recovered, Slots, Stopped};
 use crate::failover::standbys::{Need, Zone};
+use crate::failover::zone_loop::directory::{
+    Color, DerivedKey, Directory, DirectoryState, HostEntry, HostProjection, Listing, Placement,
+};
 use crate::failover::zone_loop::evidence::InstanceState;
 use crate::failover::zone_loop::status::Blocker;
 
@@ -4017,22 +4020,50 @@ impl<'c> Fleet<'c> {
             .collect()
     }
 
-    /// `member`'s agent keys: its own heartbeat and probe keys and those of every other host of its zone, each
-    /// derived from the host's key.
     fn agent_keys(&self, member: usize) -> Keys {
         let of = self.topology.members[member];
-        let peers: Vec<Host> = (self.topology.members.iter())
-            .filter(|peer| peer.zone == of.zone && peer.host != of.host)
-            .map(|peer| peer.host)
-            .collect();
-        let beat = |host: Host| self.beat_keys[&host.get()];
-        let probe = |host: Host| ProbeKey::derive(&host_key(host));
         Keys {
-            own: beat(of.host),
-            probe: probe(of.host),
-            peers: peers.iter().map(|&host| (host, beat(host))).collect(),
-            probers: peers.iter().map(|&host| (host, probe(host))).collect(),
+            own: self.beat_keys[&of.host.get()],
+            probe: ProbeKey::derive(&host_key(of.host)),
         }
+    }
+
+    fn host_projection(&self, zone: Zone) -> HostProjection {
+        let hosts: Vec<HostEntry> = (self.topology.members.iter())
+            .filter(|of| of.zone == zone)
+            .map(|of| HostEntry {
+                host: of.host,
+                instance: of.instance,
+                placement: Placement {
+                    zone,
+                    partition: of.partition,
+                    color: Color(of.partition.0 as u16),
+                },
+                state: DirectoryState::Active,
+            })
+            .collect();
+        let keys = (hosts.iter())
+            .flat_map(|entry| {
+                let key = host_key(entry.host);
+                [
+                    (entry.host, DerivedKey::Heartbeat(BeatKey::derive(&key))),
+                    (entry.host, DerivedKey::Probe(ProbeKey::derive(&key))),
+                ]
+            })
+            .collect();
+        let listing = Listing {
+            version: 1,
+            zone,
+            zone_hold: false,
+            host_roles_max: self.config.shape.roles_max,
+            hosts,
+            shards: Vec::new(),
+        };
+        let directory = Directory::<HostProjection>::new(listing, keys);
+        directory
+            .expect("the fleet's host directory")
+            .keys()
+            .clone()
     }
 
     /// The build every agent's reports carry: in a scenario whose duties take planned requests, the wave's digest
@@ -4117,6 +4148,9 @@ impl<'c> Fleet<'c> {
             .collect();
         self.beat_keys = (self.topology.members.iter())
             .map(|of| (of.host.get(), BeatKey::derive(&host_key(of.host))))
+            .collect();
+        self.projections = (1..=self.config.shape.zones)
+            .map(|zone| (zone, self.host_projection(Zone(zone))))
             .collect();
         if self.config.scenario.repairs() {
             self.seed_census();
@@ -4211,6 +4245,7 @@ impl<'c> Fleet<'c> {
         let round = self.round;
         let since = round - self.host_start;
         let probe_keys = &self.probe_keys;
+        let keys = &self.projections[&zone.0];
         let host = &mut self.hosts[member];
         let own = host.host;
         let (heartbeats, later): (Vec<_>, Vec<_>) =
@@ -4240,7 +4275,9 @@ impl<'c> Fleet<'c> {
         let probe_bytes: Vec<&[u8]> = probes.iter().map(|(_, b)| b.as_slice()).collect();
         let sync = resync.then_some(Synced {
             records: &host.records,
+            version: 1,
             placement: &placement,
+            keys,
         });
         // The report codec carries a known gauge only at or below its limit, so the writer refuses a due report
         // of the planted sample.

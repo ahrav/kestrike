@@ -31,7 +31,9 @@ fn watched(own: Host, store: &Shared, link: &'static Link) -> (impl FnMut() + us
         let took: Vec<Status> = link.status.take().into_iter().collect();
         let synced = Synced {
             records: &[shard_now(&store)],
+            version: 1,
             placement: &placement,
+            keys: &projection(&placement),
         };
         let inputs = Turn {
             statuses: &took,

@@ -19,7 +19,11 @@ use crate::failover::report::{
 use crate::failover::report::{Ended, Phase};
 use crate::failover::retire::Target;
 use crate::failover::serving::State;
-use crate::failover::sim::host;
+use crate::failover::sim::{host, instance_of_host};
+use crate::failover::standbys::Zone;
+use crate::failover::zone_loop::directory::{
+    Color, DerivedKey, Directory, DirectoryState, HostEntry, HostProjection, Listing, Placement,
+};
 use crate::host::link::tests::{incarnation, run};
 use crate::host::link::{Inbound, Incarnation, Run, Status};
 use crate::host::{Exit, HostGate};
@@ -46,6 +50,7 @@ thread_local! {
     static KEPT_ORDER: Cell<bool> = const { Cell::new(false) };
     static EARLY_CREDIT: Cell<bool> = const { Cell::new(false) };
     static UNBOUNDED: Cell<bool> = const { Cell::new(false) };
+    static FIRST_KEYS: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The health rule's mutant: a held or silent process makes the host unhealthy whether or not its shard names a
@@ -64,6 +69,10 @@ pub(super) fn unordered(older: bool) -> bool {
 
 pub(super) fn unbounded(bounded: bool) -> bool {
     fire(&UNBOUNDED, bounded)
+}
+
+pub(super) fn first_keys(later: bool) -> bool {
+    fire(&FIRST_KEYS, later)
 }
 
 /// The plant under which a latched held restart seals only while its status is fresh.
@@ -125,6 +134,7 @@ pub(crate) fn armed() -> bool {
         &KEPT_ORDER,
         &EARLY_CREDIT,
         &UNBOUNDED,
+        &FIRST_KEYS,
     ]
     .into_iter()
     .any(|plant| plant.with(Cell::get))
@@ -152,6 +162,7 @@ fn cell_of(plant: &'static str) -> &'static std::thread::LocalKey<Cell<bool>> {
         "kept-order" => &KEPT_ORDER,
         "early-credit" => &EARLY_CREDIT,
         "unbounded" => &UNBOUNDED,
+        "first-keys" => &FIRST_KEYS,
         _ => panic!("no plant {plant}"),
     }
 }
@@ -206,14 +217,50 @@ pub(crate) fn probe_key(h: Host) -> ProbeKey {
     ProbeKey::derive(&host_key(h))
 }
 
-/// The keys of `own` and of each host of `peers`, derived from their host keys.
-pub(crate) fn keys(own: Host, peers: &[Host]) -> Keys {
+pub(crate) fn keys(own: Host) -> Keys {
     Keys {
         own: key(own).unwrap(),
         probe: probe_key(own),
-        peers: peers.iter().map(|&h| (h, key(h).unwrap())).collect(),
-        probers: peers.iter().map(|&h| (h, probe_key(h))).collect(),
     }
+}
+
+pub(crate) fn projection_of(
+    placement: &[(Host, Partition)],
+    host_key: impl Fn(Host) -> [u8; 32],
+) -> HostProjection {
+    let zone = Zone(1);
+    let entry = |&(host, partition): &(Host, Partition)| HostEntry {
+        host,
+        instance: instance_of_host(host),
+        placement: Placement {
+            zone,
+            partition,
+            color: Color(0),
+        },
+        state: DirectoryState::Active,
+    };
+    let listing = Listing {
+        version: 1,
+        zone,
+        zone_hold: false,
+        host_roles_max: 1,
+        hosts: placement.iter().map(entry).collect(),
+        shards: Vec::new(),
+    };
+    let derived = |&(host, _): &(Host, Partition)| {
+        let key = host_key(host);
+        [
+            (host, DerivedKey::Heartbeat(beat::BeatKey::derive(&key))),
+            (host, DerivedKey::Probe(ProbeKey::derive(&key))),
+        ]
+    };
+    let keys = placement.iter().flat_map(derived).collect();
+    let directory = Directory::<HostProjection>::new(listing, keys).unwrap();
+    directory.keys().clone()
+}
+
+pub(crate) fn projection(placement: &[(Host, Partition)]) -> HostProjection {
+    projection_of(placement, host_key)
 }
 
 pub(crate) const BUILD: BuildIdentity = BuildIdentity {
@@ -230,12 +277,11 @@ pub(crate) fn reporting(own: Host, period_us: u64) -> (Writer, BuildIdentity) {
 pub(crate) const REPORT_US: u64 = 3 * H;
 
 pub(crate) fn agent() -> Agent {
-    let peers: Vec<_> = [11, 12, 13, 14, 21, 22, 31].into_iter().map(host).collect();
     Agent::new(
         &HostGate::qualified(),
         (host(OWN), BOOT, 500),
         bounds(),
-        keys(host(OWN), &peers),
+        keys(host(OWN)),
         reporting(host(OWN), REPORT_US),
     )
     .unwrap()
@@ -279,7 +325,7 @@ pub(crate) fn status(shard: u32, phase: Phase) -> Status {
     }
 }
 
-fn synced(records: &[ShardRecord], statuses: &[Status]) -> Agent {
+pub(super) fn synced(records: &[ShardRecord], statuses: &[Status]) -> Agent {
     let mut agent = agent();
     let placement = placement();
     let out = agent.turn(
@@ -288,7 +334,9 @@ fn synced(records: &[ShardRecord], statuses: &[Status]) -> Agent {
             statuses,
             sync: Some(Synced {
                 records,
+                version: 1,
                 placement: &placement,
+                keys: &projection(&placement),
             }),
             clock: clock(0),
             ..Inputs::NONE
@@ -298,7 +346,7 @@ fn synced(records: &[ShardRecord], statuses: &[Status]) -> Agent {
     agent
 }
 
-fn at(agent: &mut Agent, now: u64, probes: &[Vec<u8>]) -> Outputs {
+pub(super) fn at(agent: &mut Agent, now: u64, probes: &[Vec<u8>]) -> Outputs {
     agent.turn(
         now,
         Inputs {
@@ -309,7 +357,7 @@ fn at(agent: &mut Agent, now: u64, probes: &[Vec<u8>]) -> Outputs {
     )
 }
 
-fn beat_to(out: &Outputs, peer: u64) -> (Header, Vec<beat::Entry>) {
+pub(super) fn beat_to(out: &Outputs, peer: u64) -> (Header, Vec<beat::Entry>) {
     let (_, bytes) = (out.heartbeats.iter())
         .find(|(to, _)| *to == host(peer))
         .unwrap_or_else(|| panic!("no heartbeat to {peer}: {:?}", out.heartbeats));
@@ -317,7 +365,7 @@ fn beat_to(out: &Outputs, peer: u64) -> (Header, Vec<beat::Entry>) {
     (header, entries.collect())
 }
 
-fn nominations(out: &Outputs) -> Vec<(VolumeId, Target, u64)> {
+pub(super) fn nominations(out: &Outputs) -> Vec<(VolumeId, Target, u64)> {
     (out.messages.iter())
         .filter_map(|(to, message)| match message {
             Inbound::Nominate(witness) => Some((*to, witness.target, witness.until_us)),
@@ -327,14 +375,14 @@ fn nominations(out: &Outputs) -> Vec<(VolumeId, Target, u64)> {
 }
 
 /// The DEAD replies of probers 21 and 22 to every open probe round of `agent` whose request `keep` selects.
-fn votes_on(agent: &Agent, keep: impl Fn(&ProbeRequest) -> bool) -> Vec<Vec<u8>> {
+pub(super) fn votes_on(agent: &Agent, keep: impl Fn(&ProbeRequest) -> bool) -> Vec<Vec<u8>> {
     let requests: Vec<_> = agent.watch().probes().filter(keep).collect();
     (requests.into_iter())
         .flat_map(|r| [21, 22].map(|prober| answer(r, prober, host(OWN), SILENT)))
         .collect()
 }
 
-fn dead_votes(agent: &Agent) -> Vec<Vec<u8>> {
+pub(super) fn dead_votes(agent: &Agent) -> Vec<Vec<u8>> {
     votes_on(agent, |_| true)
 }
 
@@ -659,7 +707,9 @@ fn the_published_only_mutant_fires_only_when_its_clear_changes_the_kept_nominati
         .collect();
     let sync = Some(Synced {
         records: &records,
+        version: 2,
         placement: &moved,
+        keys: &projection(&moved),
     });
     let out = agent.turn(
         50,
@@ -740,7 +790,9 @@ fn a_held_process_counts_only_while_its_shard_names_this_host_owner() {
         Inputs {
             sync: Some(Synced {
                 records: &moved,
+                version: 1,
                 placement: &placement,
+                keys: &projection(&placement),
             }),
             clock: clock(2 * H),
             ..Inputs::NONE
@@ -794,7 +846,9 @@ fn an_owned_role_with_no_status_past_the_restart_grace_makes_the_host_unhealthy(
             Inputs {
                 sync: Some(Synced {
                     records,
+                    version: 1,
                     placement: &placement,
+                    keys: &projection(&placement),
                 }),
                 clock: clock(now),
                 ..Inputs::NONE
@@ -920,7 +974,9 @@ fn a_sync_keeps_a_fresh_status_of_an_unlisted_role_and_its_progress_baseline() {
         Inputs {
             sync: Some(Synced {
                 records: &moved,
+                version: 1,
                 placement: &placement,
+                keys: &projection(&placement),
             }),
             clock: clock(H + 1),
             ..Inputs::NONE
@@ -1002,7 +1058,12 @@ fn a_kept_nomination_stays_until_a_sync_stops_listing_its_target() {
         let out = agent.turn(
             t,
             Inputs {
-                sync: Some(Synced { records, placement }),
+                sync: Some(Synced {
+                    records,
+                    version: 1,
+                    placement,
+                    keys: &projection(placement),
+                }),
                 clock: clock(t),
                 ..Inputs::NONE
             },
@@ -1047,7 +1108,9 @@ fn a_kept_nomination_is_sent_once_per_window_while_it_revalidates() {
             probes: &slices(&votes),
             sync: Some(Synced {
                 records: &unlisted,
+                version: 1,
                 placement: &placement,
+                keys: &projection(&placement),
             }),
             clock: clock(70),
             ..Inputs::NONE
@@ -1070,7 +1133,9 @@ fn a_new_observation_generation_ends_the_kept_nominations_messages() {
         Inputs {
             sync: Some(Synced {
                 records: &records,
+                version: 2,
                 placement: &moved,
+                keys: &projection(&moved),
             }),
             clock: clock(50),
             ..Inputs::NONE
@@ -1110,7 +1175,9 @@ fn a_nomination_of_a_new_observation_generation_replaces_the_kept_one() {
             statuses: &statuses,
             sync: Some(Synced {
                 records: &records,
+                version: 2,
                 placement: &moved,
+                keys: &projection(&moved),
             }),
             clock: clock(50),
             ..Inputs::NONE
@@ -1525,7 +1592,9 @@ fn each_peer_is_acknowledged_its_own_last_heartbeat_until_the_records_drop_it() 
             Inputs {
                 sync: Some(Synced {
                     records,
+                    version: 1,
                     placement: &placement,
+                    keys: &projection(&placement),
                 }),
                 clock: clock(t),
                 ..Inputs::NONE
@@ -1562,7 +1631,9 @@ fn a_second_sync_replaces_the_role_lists_of_the_first() {
         Inputs {
             sync: Some(Synced {
                 records: &second,
+                version: 1,
                 placement: &placement,
+                keys: &projection(&placement),
             }),
             clock: clock(1),
             ..Inputs::NONE
@@ -1609,7 +1680,7 @@ fn listed_then_unlisted_turns() -> (Outputs, Outputs) {
         &HostGate::qualified(),
         (host(OWN), BOOT, 500),
         wide,
-        keys(host(OWN), &[host(11)]),
+        keys(host(OWN)),
         reporting(host(OWN), REPORT_US),
     )
     .unwrap();
@@ -1629,7 +1700,9 @@ fn listed_then_unlisted_turns() -> (Outputs, Outputs) {
                 statuses: &statuses,
                 sync: Some(Synced {
                     records: &records,
+                    version: 1,
                     placement: &placement,
+                    keys: &projection(&placement),
                 }),
                 clock: clock(now),
                 ..Inputs::NONE
@@ -1733,7 +1806,9 @@ fn a_report_holds_one_entry_per_fresh_status_and_verifies_under_its_report_key()
     let placement = placement();
     let sync = Synced {
         records: &records,
+        version: 1,
         placement: &placement,
+        keys: &projection(&placement),
     };
     let out = agent.turn(
         0,
@@ -1875,39 +1950,32 @@ fn probing_placement() -> Vec<(Host, Partition)> {
 /// The agent of `own` in the probing scenario, synced with shard 1 owned by 11 and stood by by the observer.
 fn probing_agent(own: u64) -> Agent {
     let records = [record(1, 11, Some(OWN))];
-    probing_agent_over(own, &probing_placement(), &[], &records, &[])
+    probing_agent_over(own, &probing_placement(), &records, &[])
 }
 
-/// The agent of `own` synced with `records` over `placement`, keyed for every placed host but `keyless`, with
-/// `statuses` received.
+/// At time 0, the agent for `own` receives `statuses` in the same turn that it syncs `records` over `placement`.
 fn probing_agent_over(
     own: u64,
     placement: &[(Host, Partition)],
-    keyless: &[u64],
     records: &[ShardRecord],
     statuses: &[Status],
 ) -> Agent {
-    probing_agent_bounded(own, placement, keyless, records, statuses, bounds())
+    probing_agent_bounded(own, placement, records, statuses, bounds())
 }
 
 /// [`probing_agent_over`] with the detector bounds `watch`.
 fn probing_agent_bounded(
     own: u64,
     placement: &[(Host, Partition)],
-    keyless: &[u64],
     records: &[ShardRecord],
     statuses: &[Status],
     watch: WatchBounds,
 ) -> Agent {
-    let peers: Vec<_> = (placement.iter())
-        .map(|(h, _)| *h)
-        .filter(|h| *h != host(own) && !keyless.contains(&h.get()))
-        .collect();
     let mut agent = Agent::new(
         &HostGate::qualified(),
         (host(own), boot_of(host(own)), 500),
         watch,
-        keys(host(own), &peers),
+        keys(host(own)),
         reporting(host(own), REPORT_US),
     )
     .unwrap();
@@ -1915,7 +1983,12 @@ fn probing_agent_bounded(
         0,
         Inputs {
             statuses,
-            sync: Some(Synced { records, placement }),
+            sync: Some(Synced {
+                records,
+                version: 1,
+                placement,
+                keys: &projection(placement),
+            }),
             clock: clock(0),
             ..Inputs::NONE
         },
@@ -2120,19 +2193,31 @@ fn keys_from_a_host_projection_check_a_peers_probe_tags() {
     let hosts: Vec<Host> = listing.hosts.iter().map(|entry| entry.host).collect();
     let keys = hosts.iter().flat_map(derived).collect();
     let directory = Directory::<HostProjection>::new(listing, keys).unwrap();
-    let own = Keys::of(host(1), &listed_key(1), directory.keys());
-    assert_eq!(
-        own.probers.iter().map(|(h, _)| h.get()).collect::<Vec<_>>(),
-        [2, 3]
-    );
     let mut agent = Agent::new(
         &HostGate::qualified(),
         (host(1), BOOT, 500),
         bounds(),
-        own,
+        Keys::of(&listed_key(1)),
         reporting(host(1), REPORT_US),
     )
     .unwrap();
+    let placement: Vec<(Host, Partition)> = (directory.hosts().iter())
+        .map(|entry| (entry.host, entry.placement.partition))
+        .collect();
+    let synced = agent.turn(
+        0,
+        Inputs {
+            sync: Some(Synced {
+                records: &[],
+                version: directory.version(),
+                placement: &placement,
+                keys: directory.keys(),
+            }),
+            clock: clock(0),
+            ..Inputs::NONE
+        },
+    );
+    assert!(synced.refused.is_empty(), "{:?}", synced.refused);
     let request = ProbeRequest {
         suspect: host(3),
         ..sent_request(&probing().1, 50)
@@ -2161,14 +2246,12 @@ fn keys_from_a_host_projection_check_a_peers_probe_tags() {
 }
 
 #[test]
-fn requests_spread_over_partitions_before_a_second_prober_of_one_and_skip_a_host_without_a_probe_key()
- {
+fn requests_spread_over_partitions_before_a_second_prober_of_one() {
     let mut placement = vec![(host(OWN), Partition(9)), (host(11), Partition(1))];
     placement.extend((50..=54).map(|h| (host(h), Partition(2))));
     placement.extend((55..=58).map(|h| (host(h), Partition(h as u32))));
-    placement.push((host(59), Partition(7)));
     let records = [record(1, 11, Some(OWN))];
-    let mut agent = probing_agent_over(OWN, &placement, &[59], &records, &[]);
+    let mut agent = probing_agent_over(OWN, &placement, &records, &[]);
     let mut asked = Vec::new();
     for t in [10, 20, 30, 40] {
         let out = at(&mut agent, t, &[]);
@@ -2186,7 +2269,6 @@ fn requests_spread_over_partitions_before_a_second_prober_of_one_and_skip_a_host
     };
     for to in [first, second] {
         assert_eq!(to.len(), 8, "{to:?}");
-        assert!(!to.contains(&59), "host 59 holds no probe key: {to:?}");
         let partitions: Vec<u64> = (to[..5].iter())
             .map(|&prober| if prober <= 54 { 2 } else { prober })
             .collect();
@@ -2280,7 +2362,7 @@ fn an_alive_reply_in_the_judging_window_still_vetoes_the_cycle() {
 fn an_unhealthy_prober_answers_unknown() {
     let records = [record(1, 11, Some(OWN)), record(2, 50, Some(11))];
     let held = [status(2, Phase::Held)];
-    let mut prober = probing_agent_over(50, &probing_placement(), &[], &records, &held);
+    let mut prober = probing_agent_over(50, &probing_placement(), &records, &held);
     for t in [10, 20, 30] {
         let out = at(&mut prober, t, &[]);
         assert!(
@@ -2457,22 +2539,30 @@ fn a_retracked_prober_answers_unknown_until_it_admits_a_heartbeat_of_the_new_gen
         let (reading, refused) = answered(&mut prober, t + 1, &[beat]);
         assert_eq!((reading, refused), (Reading::Alive, vec![]), "{t}");
     }
-    let sync =
-        |prober: &mut Agent, now, records: &[ShardRecord], placement: &[(Host, Partition)]| {
-            let out = prober.turn(
+    let sync = |prober: &mut Agent,
                 now,
-                Inputs {
-                    sync: Some(Synced { records, placement }),
-                    clock: clock(now),
-                    ..Inputs::NONE
-                },
-            );
-            assert!(out.refused.is_empty(), "{:?}", out.refused);
-            assert_eq!(prober.watch().liveness(host(11)), Some(Liveness::Alive));
-        };
+                version,
+                records: &[ShardRecord],
+                placement: &[(Host, Partition)]| {
+        let out = prober.turn(
+            now,
+            Inputs {
+                sync: Some(Synced {
+                    records,
+                    version,
+                    placement,
+                    keys: &projection(placement),
+                }),
+                clock: clock(now),
+                ..Inputs::NONE
+            },
+        );
+        assert!(out.refused.is_empty(), "{:?}", out.refused);
+        assert_eq!(prober.watch().liveness(host(11)), Some(Liveness::Alive));
+    };
     // Suspect 11 gains a target the prober stands by for, which opens a newer observation generation.
     let gained = [record(1, 11, Some(OWN)), record(3, 11, Some(50))];
-    sync(&mut prober, 32, &gained, &probing_placement());
+    sync(&mut prober, 32, 1, &gained, &probing_placement());
     assert_eq!(
         answered(&mut prober, 33, &[]),
         (Reading::Unknown, vec![]),
@@ -2502,7 +2592,7 @@ fn a_retracked_prober_answers_unknown_until_it_admits_a_heartbeat_of_the_new_gen
     // arrives in the generation that boot opens.
     let mut moved = probing_placement();
     moved[1].1 = Partition(77);
-    sync(&mut prober, 55, &gained, &moved);
+    sync(&mut prober, 55, 2, &gained, &moved);
     assert_eq!(answered(&mut prober, 56, &[]), (Reading::Unknown, vec![]));
     let rebooted = sealed(&header(11, 2, 1), &[], 50);
     assert_eq!(
@@ -2526,7 +2616,7 @@ fn a_stalled_suspicion_that_grace_withholds_answers_unknown() {
         };
         vec![sealed(&beat, &[], 50)]
     };
-    let mut prober = probing_agent_bounded(50, &probing_placement(), &[], &records, &[], graced);
+    let mut prober = probing_agent_bounded(50, &probing_placement(), &records, &[], graced);
     for (sequence, t) in [(1, 5), (2, 11), (3, 21), (4, 31)] {
         assert_eq!(
             answered(&mut prober, t, &flat(sequence)),
@@ -2557,13 +2647,13 @@ fn an_alive_answer_needs_a_heartbeat_inside_both_age_limits() {
     // h = 10, jitter = 8, D = 2: D * h - tau - jitter = 12 is the lower limit, so 11 is the oldest ALIVE.
     let mut wide = bounds();
     (wide.detect.d, wide.detect.jitter) = (2, 8);
-    let mut prober = probing_agent_bounded(50, &probing_placement(), &[], &records, &[], wide);
+    let mut prober = probing_agent_bounded(50, &probing_placement(), &records, &[], wide);
     assert_eq!(answered(&mut prober, 9, &beat(1)).0, Reading::Alive);
     assert_eq!(answered(&mut prober, 20, &[]).0, Reading::Alive, "11 old");
     assert_eq!(answered(&mut prober, 21, &[]).0, Reading::Unknown, "12 old");
     // A clock error of tau = 1 lowers that limit to D * h - tau - jitter = 11, so 10 is the oldest ALIVE.
     wide.detect.tau = 1;
-    let mut prober = probing_agent_bounded(50, &probing_placement(), &[], &records, &[], wide);
+    let mut prober = probing_agent_bounded(50, &probing_placement(), &records, &[], wide);
     assert_eq!(answered(&mut prober, 9, &beat(1)).0, Reading::Alive);
     assert_eq!(answered(&mut prober, 19, &[]).0, Reading::Alive, "10 old");
     assert_eq!(answered(&mut prober, 20, &[]).0, Reading::Unknown, "11 old");
@@ -2573,15 +2663,11 @@ fn an_alive_answer_needs_a_heartbeat_inside_both_age_limits() {
 fn late_prober(at: u64, watch: WatchBounds) -> Agent {
     let records = [record(1, 11, Some(OWN))];
     let placement = probing_placement();
-    let peers: Vec<_> = (placement.iter())
-        .map(|(h, _)| *h)
-        .filter(|h| *h != host(50))
-        .collect();
     let mut prober = Agent::new(
         &HostGate::qualified(),
         (host(50), boot_of(host(50)), 500),
         watch,
-        keys(host(50), &peers),
+        keys(host(50)),
         reporting(host(50), REPORT_US),
     )
     .unwrap();
@@ -2590,7 +2676,9 @@ fn late_prober(at: u64, watch: WatchBounds) -> Agent {
         Inputs {
             sync: Some(Synced {
                 records: &records,
+                version: 1,
                 placement: &placement,
+                keys: &projection(&placement),
             }),
             clock: clock(at),
             ..Inputs::NONE
@@ -2832,7 +2920,7 @@ fn a_self_suspecting_prober_answers_unknown() {
         record(2, 12, Some(OWN)),
         record(3, 51, Some(OWN)),
     ];
-    let mut prober = probing_agent_over(50, &probing_placement(), &[], &records, &[]);
+    let mut prober = probing_agent_over(50, &probing_placement(), &records, &[]);
     let mut repaired = false;
     for t in [10, 20, 30] {
         repaired |= at(&mut prober, t, &[]).repair.is_some();
@@ -2872,7 +2960,7 @@ fn a_prober_stays_degraded_until_a_tick_at_or_after_its_self_suspicion_deadline(
         record(2, 12, Some(OWN)),
         record(3, 51, Some(OWN)),
     ];
-    let mut prober = probing_agent_over(50, &probing_placement(), &[], &records, &[]);
+    let mut prober = probing_agent_over(50, &probing_placement(), &records, &[]);
     for t in [10, 20] {
         at(&mut prober, t, &[]);
     }
@@ -2885,7 +2973,9 @@ fn a_prober_stays_degraded_until_a_tick_at_or_after_its_self_suspicion_deadline(
         Inputs {
             sync: Some(Synced {
                 records: &records[..1],
+                version: 1,
                 placement: &probing_placement(),
+                keys: &projection(&probing_placement()),
             }),
             clock: clock(32),
             ..Inputs::NONE
@@ -2908,22 +2998,20 @@ fn a_prober_stays_degraded_until_a_tick_at_or_after_its_self_suspicion_deadline(
 fn a_reply_to_a_request_of_an_earlier_boot_never_binds() {
     let records = [record(1, 11, Some(OWN))];
     let placement = probing_placement();
-    let peers: Vec<_> = (placement.iter())
-        .map(|(h, _)| *h)
-        .filter(|h| *h != host(OWN))
-        .collect();
     let booted = |boot: [u8; 16]| {
         let mut agent = Agent::new(
             &HostGate::qualified(),
             (host(OWN), boot, 500),
             bounds(),
-            keys(host(OWN), &peers),
+            keys(host(OWN)),
             reporting(host(OWN), REPORT_US),
         )
         .unwrap();
         let sync = Synced {
             records: &records,
+            version: 1,
             placement: &placement,
+            keys: &projection(&placement),
         };
         let synced = Inputs {
             sync: Some(sync),
@@ -3053,7 +3141,7 @@ fn a_report_before_any_accepted_sync_reads_its_producer_gauge_unavailable_and_a_
 fn a_degraded_prober_still_relays_an_alive_reading() {
     let records = [record(1, 11, Some(OWN)), record(2, 50, Some(11))];
     let held = [status(2, Phase::Held)];
-    let mut prober = probing_agent_over(50, &probing_placement(), &[], &records, &held);
+    let mut prober = probing_agent_over(50, &probing_placement(), &records, &held);
     for (sequence, t) in [10, 20, 30].into_iter().enumerate() {
         let beat = sealed(&header(11, 1, sequence as u64 + 1), &[], 50);
         prober.turn(
@@ -3102,7 +3190,9 @@ fn a_sync_that_moves_a_prober_drops_its_binding() {
         Inputs {
             sync: Some(Synced {
                 records: &records,
+                version: 2,
                 placement: &moved,
+                keys: &projection(&moved),
             }),
             clock: clock(31),
             ..Inputs::NONE
@@ -3126,7 +3216,9 @@ fn a_sync_that_keeps_a_probers_partition_keeps_its_binding() {
         Inputs {
             sync: Some(Synced {
                 records: &records,
+                version: 1,
                 placement: &placement,
+                keys: &projection(&placement),
             }),
             clock: clock(31),
             ..Inputs::NONE
@@ -3161,7 +3253,9 @@ fn a_moved_probers_alive_reply_still_vetoes() {
         Inputs {
             sync: Some(Synced {
                 records: &records,
+                version: 2,
                 placement: &moved,
+                keys: &projection(&moved),
             }),
             clock: clock(31),
             ..Inputs::NONE
@@ -3201,7 +3295,9 @@ fn the_detector_refuses_the_alive_reply_of_a_prober_a_sync_unplaced_or_moved_bes
             Inputs {
                 sync: Some(Synced {
                     records: &records,
+                    version: 2,
                     placement: &placement,
+                    keys: &projection(&probing_placement()),
                 }),
                 clock: clock(31),
                 ..Inputs::NONE
@@ -3232,7 +3328,7 @@ fn successive_requests_ask_every_partition_when_more_than_max_probers_are_placed
     let mut placement = vec![(host(OWN), Partition(9)), (host(11), Partition(1))];
     placement.extend((40..=49).map(|h| (host(h), Partition(h as u32))));
     let records = [record(1, 11, Some(OWN))];
-    let mut agent = probing_agent_over(OWN, &placement, &[], &records, &[]);
+    let mut agent = probing_agent_over(OWN, &placement, &records, &[]);
     let mut asked = std::collections::BTreeSet::new();
     let mut rounds = 0;
     for t in (10..=60).step_by(10) {
@@ -3256,7 +3352,7 @@ fn two_suspects_probed_in_the_same_windows_each_ask_every_partition() {
     // A request covers at most eight partitions, so each silent suspect needs at least two requests to reach all
     // nine.
     let records = [record(1, 11, Some(OWN)), record(2, 12, Some(OWN))];
-    let mut agent = probing_agent_over(OWN, &probing_placement(), &[], &records, &[]);
+    let mut agent = probing_agent_over(OWN, &probing_placement(), &records, &[]);
     let mut asked = [11, 12].map(|suspect| (suspect, std::collections::BTreeSet::new()));
     for t in (10..=120).step_by(10) {
         let out = at(&mut agent, t, &[]);
@@ -3278,20 +3374,6 @@ fn two_suspects_probed_in_the_same_windows_each_ask_every_partition() {
             "successive requests about suspect {suspect} cover all nine partitions"
         );
     }
-}
-
-#[test]
-fn an_agent_refuses_a_key_list_that_names_a_host_twice() {
-    let mut twice = keys(host(OWN), &[host(11), host(12)]);
-    twice.probers.push((host(11), probe_key(host(12))));
-    let built = Agent::new(
-        &HostGate::qualified(),
-        (host(OWN), BOOT, 500),
-        bounds(),
-        twice,
-        reporting(host(OWN), REPORT_US),
-    );
-    assert_eq!(built.err(), Some(WatchRefusal::Duplicate));
 }
 
 #[test]
@@ -3335,7 +3417,9 @@ fn sync_at(agent: &mut Agent, now: u64, records: &[ShardRecord], statuses: &[Sta
             statuses,
             sync: Some(Synced {
                 records,
+                version: 1,
                 placement: &placement,
+                keys: &projection(&placement),
             }),
             clock: clock(now),
             ..Inputs::NONE
@@ -3971,13 +4055,16 @@ fn sealed_entries(
     records: Option<&[ShardRecord]>,
 ) -> Vec<VolumeEntry> {
     let placement = placement();
+    let keys = projection(&placement);
     let out = agent.turn(
         now,
         Inputs {
             statuses,
             sync: records.map(|records| Synced {
                 records,
+                version: 1,
                 placement: &placement,
+                keys: &keys,
             }),
             clock: clock(now),
             ..Inputs::NONE
@@ -4218,7 +4305,9 @@ fn a_final_held_status_is_judged_against_the_sync_of_its_own_turn() {
     }];
     let refused = Synced {
         records: &unplaced,
+        version: 1,
         placement: &[],
+        keys: &projection(&[]),
     };
     let out = agent.turn(
         REPORT_US,
@@ -5428,6 +5517,7 @@ fn an_entry_whose_cause_and_class_do_not_pair_is_left_out_and_the_other_volume_s
         ),
     ];
     let placement = placement();
+    let keys = projection(&placement);
     let missing = Members::Known { used: 1, limit: 2 };
     for (name, status) in cases {
         let mut agent = agent();
@@ -5441,7 +5531,9 @@ fn an_entry_whose_cause_and_class_do_not_pair_is_left_out_and_the_other_volume_s
                 statuses,
                 sync: first.then_some(Synced {
                     records: &records,
+                    version: 1,
                     placement: &placement,
+                    keys: &keys,
                 }),
                 clock: clock(now),
                 ..Inputs::NONE
@@ -5463,11 +5555,14 @@ fn an_entry_whose_cause_and_class_do_not_pair_is_left_out_and_the_other_volume_s
 fn beside_a_sound_volume(status: Status) -> Outputs {
     let records = [record(1, OWN, Some(11)), record(2, OWN, Some(11))];
     let placement = placement();
+    let keys = projection(&placement);
     let inputs = Inputs {
         statuses: &[status, reporting_status(2)],
         sync: Some(Synced {
             records: &records,
+            version: 1,
             placement: &placement,
+            keys: &keys,
         }),
         clock: clock(0),
         ..Inputs::NONE

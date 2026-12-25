@@ -1950,16 +1950,15 @@ fn a_named_standby_whose_attach_ended_starts_no_takeover() {
 /// The agent of host C over `store`'s shard, owned by A with C named standby, tracking A and the probers 21 and 22
 /// in partitions other than A's, with a detector window of 10.
 fn c_agent(store: &Shared) -> super::Agent {
-    use super::agent::tests::{REPORT_US, keys, reporting};
+    use super::agent::tests::{REPORT_US, keys, projection, reporting};
     use crate::failover::arbiter::Partition;
     use crate::failover::detect::tests::{bounds, clock};
     use crate::failover::sim::host;
-    let peers = [owner_host(), host(21), host(22)];
     let mut agent = super::Agent::new(
         &HostGate::qualified(),
         (c_host(), super::agent::tests::boot_of(c_host()), 500),
         bounds(),
-        keys(c_host(), &peers),
+        keys(c_host()),
         reporting(c_host(), REPORT_US),
     )
     .unwrap();
@@ -1975,7 +1974,9 @@ fn c_agent(store: &Shared) -> super::Agent {
         super::agent::Inputs {
             sync: Some(super::agent::Synced {
                 records: &records,
+                version: 1,
                 placement: &placement,
+                keys: &projection(&placement),
             }),
             clock: clock(0),
             ..super::agent::Inputs::NONE

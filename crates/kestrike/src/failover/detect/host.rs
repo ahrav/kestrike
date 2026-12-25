@@ -9,8 +9,9 @@
 //!   the current boot with a sequence above the highest admitted one, a boot whose stamp is above every stamp admitted
 //!   from the host, or any other boot once the current boot is suspected and the heartbeat acknowledges one of the
 //!   observer's last `D` heartbeats of this observer boot, which a recording cannot carry. A peer with no
-//!   current boot, such as every peer of a new `Watch` and a host tracked again after leaving the records, admits
-//!   any authenticated boot, so the replay floor lasts as long as this table remembers the peer. A refused
+//!   current boot, such as every peer of a new `Watch`, a host tracked again after leaving the records and a peer
+//!   whose key a sync changed ([`Watch::sync_rekeyed`]), admits any authenticated boot, so the replay floor lasts as
+//!   long as this table remembers the peer under one key. A refused
 //!   heartbeat, probe reply, sync or tick leaves every table, counter and deadline as it was; a refused sync rewrites
 //!   only its `seen` and `roster` scratch.
 //! - NAMED-TARGET: a nomination names a shard the last sync listed with this observer as standby, the `(g, owner, E)`
@@ -154,6 +155,12 @@ pub enum WatchRefusal {
     /// The prober has no placement, is the observer or the suspect, sits in the suspect's partition, or the
     /// suspect's vote record is full.
     Prober,
+    /// The host agent's sync names a directory version below the version in force.
+    Version,
+    /// The host agent's sync names the version in force with a different placement or different keys.
+    Divergent,
+    /// The first host in placement order for which the host agent's sync supplies fewer than its two keys.
+    Unkeyed(Host),
 }
 
 /// An indirect prober's reading of a suspect.
@@ -527,21 +534,41 @@ impl Watch {
         placement: &[(Host, Partition)],
         now: u64,
     ) -> Result<(), WatchRefusal> {
+        self.sync_rekeyed(records, placement, &[], now)
+    }
+
+    /// [`Watch::sync`] with `rekeyed` listing the hosts whose keys the caller replaces during the sync. A tracked peer
+    /// among them gets a new row at `now`, as a host that left the records and returned does: a newer observation
+    /// generation in new-peer grace, an empty vote record, and admission of any authenticated boot. Each target it
+    /// owns reads unpublished. A peer that holds a vote of a rekeyed prober starts a new probe cycle.
+    ///
+    /// # Errors
+    ///
+    /// `sync_rekeyed` returns the refusals of [`Watch::sync`]. A refusal preserves every table, counter and
+    /// deadline; only the `seen` and `roster` scratch may change.
+    pub(crate) fn sync_rekeyed(
+        &mut self,
+        records: &[ShardRecord],
+        placement: &[(Host, Partition)],
+        rekeyed: &[Host],
+        now: u64,
+    ) -> Result<(), WatchRefusal> {
         self.check(records, placement, now)?;
         let own = self.own;
         let (detector, roster) = (&mut self.detector, &self.roster);
         self.peers.retain(|p| {
-            let keep = roster.iter().any(|(h, _)| *h == p.host);
+            let keep = roster.iter().any(|(h, _)| *h == p.host) && !rekeyed.contains(&p.host);
             if !keep {
                 detector.untrack(p.slot);
             }
             keep
         });
+        let stands = |h: Host| partition_of(placement, h).filter(|_| !rekeyed.contains(&h));
         for p in &mut self.peers {
             let moved = p.probers[..p.count]
                 .iter()
                 .zip(&p.votes)
-                .any(|(h, v)| h.and_then(|h| partition_of(placement, h)) != Some(v.partition));
+                .any(|(h, v)| h.and_then(stands) != Some(v.partition));
             if moved {
                 p.restart(Phase::Idle);
             }
@@ -554,7 +581,8 @@ impl Watch {
             let kept = self
                 .targets
                 .iter()
-                .find(|t| t.shard == r.shard && t.target == target);
+                .find(|t| t.shard == r.shard && t.target == target)
+                .filter(|_| !rekeyed.contains(&r.owner));
             self.scratch.push(StandbyTarget {
                 shard: r.shard,
                 target,

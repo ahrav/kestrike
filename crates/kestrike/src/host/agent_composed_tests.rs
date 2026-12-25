@@ -11,7 +11,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::agent::tests::{answer, keys, reader_key, reporting, slices};
+use super::agent::tests::{answer, keys, projection, reader_key, reporting, slices};
 use super::agent::{Agent, Inputs, Outputs, RESTART_GRACE_US, STALE_US, Synced};
 use super::duties::tests::{periods, records};
 use super::duties::{Duties, Linked, Records};
@@ -101,16 +101,12 @@ fn clock(now: u64) -> Clock {
 }
 
 fn agent_of(own: Host, store: &Shared) -> Agent {
-    let peers: Vec<_> = [a_host(), c_host(), host(21), host(22)]
-        .into_iter()
-        .filter(|peer| *peer != own)
-        .collect();
     let boot = super::agent::tests::boot_of(own);
     let mut agent = Agent::new(
         &HostGate::qualified(),
         (own, boot, 1_000),
         watch_bounds(),
-        keys(own, &peers),
+        keys(own),
         reporting(own, 3 * H),
     )
     .unwrap();
@@ -831,7 +827,9 @@ fn resync(agent: &mut Agent, store: &Shared, now: u64) {
         Inputs {
             sync: Some(Synced {
                 records: &records,
+                version: 1,
                 placement: &placement,
+                keys: &projection(&placement),
             }),
             clock: clock(now),
             ..Inputs::NONE

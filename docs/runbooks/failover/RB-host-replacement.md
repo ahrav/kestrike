@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 59 |
+| Revision | 60 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -125,16 +125,42 @@
   census entry and no live attach of the old host beside a shard record of single reach: where it found one, the
   procedure stopped ahead of this step, which adds a host number for good. The new machine has its
   instance, and `{key_custodian}` supplied its report and request keys; `{approver}` agrees.
+  The host agents hold the new version's keys first. This step's edit lists the host `active`, so enrollment can
+  give it a role at any tick, and from its first role its heartbeats and its probe requests count only at an agent
+  that holds its heartbeat key and its probe key. A running agent takes a host's two keys with the sync that brings
+  the directory version that lists the host, beside that version's placement, and at no other time
+  (KEYS-WITH-PLACEMENT in `host/agent.rs`). So before the edit, every running host agent of the zone has accepted
+  a sync at the new version, whose host projection lists the new host's heartbeat key and probe key. An agent
+  without them refuses each heartbeat and each probe message of the new host by its sender. At such agents the new
+  host reads silent, so its standbys take its shards from it, its own probe requests get no answer, so it takes
+  over none, and three such hosts make every such agent suspect itself, which stops every takeover of the zone
+  (`SELF_SUSPECT` in `host/agent.rs`).
+  What a person reads to know that an agent holds the new version: `TBD - BLOCKS EXECUTION`. No reading exists on
+  this tree. No shipped binary runs a host agent, an agent keeps the version of its last accepted sync in memory
+  alone, and no field of a host report or of `status.json` carries it.
   Single reach: this replacement host and wait-for-enrollment step is for a shard of shared reach (`Reach::Shared`);
   for a shard whose record states single reach (`Reach::Instance` or `Reach::Attached`), stop and escalate as
   [RB-blocker's single-reach stop](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one) states.
 - **Target proof:** a host number no directory version has listed, the new instance, and the proof
   [editing the directory file](README.md#editing-the-directory-file) asks.
-- **Action:** add the host with its `instance`, `zone`, `partition`, `color` and `state` `active`, its report key
+- **Action:** in this order. First, hand every running host agent of the zone the host projection of the new
+  directory version, which lists the new host with its heartbeat key and its probe key, and that version's
+  placement: `TBD - BLOCKS EXECUTION` (the composition that ships a host agent hands both in with the records of
+  each sync; an agent fetches no projection). Second, read that each of those agents accepted a sync at the new
+  version: `TBD - BLOCKS EXECUTION`, as the precondition states. Third, add the host with its `instance`, `zone`,
+  `partition`, `color` and `state` `active`, its report key
   and its request key, as [editing the directory file](README.md#editing-the-directory-file) states.
 - **Expected invariant:** the next document's `directory_version` reads the new version.
 - **Timeout:** one tick.
-- **Deviation:** a refusal: follow the README's rule.
+- **Deviation:** a refusal: follow the README's rule. An agent refuses the sync of the new version: it keeps the
+  records, the placement, the keys and the version of its last accepted sync, with no limit on their age, and its
+  heartbeats go on to that placement. It refuses a sync that names a lower version than the one in force, one that
+  names the version in force with another placement or other keys, and one whose projection lacks a key of a placed
+  host, each whole. Under a refused sync and under a store outage at that host the agent takes no new record, so the
+  two read alike in what the host does. The refusal that the agent's turn returns
+  (`Outputs::refused` in `host/agent.rs`) is the one reading that tells a wrong directory at one host from a store
+  outage there, and its reading reads `TBD - BLOCKS EXECUTION`: no shipped binary runs the agent or prints that
+  output. Until each running agent of the zone is shown to hold the new version, do not make the edit.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none for the number: it stays used, and retirement does not restore the earlier
   directory. To take the new host out, treat it as the host this procedure retires: set it `draining` (step 1),
