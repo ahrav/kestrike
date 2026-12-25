@@ -583,7 +583,11 @@ fn spells(held: &[u8]) -> (bool, bool) {
 /// - the one argument of a `Command::new`, behind any `&` and with or without a comma behind it:
 ///   a string literal that spells the name,
 ///   alone or as the last part of a path, or a constant or static of this source whose value is
-///   such a literal, named alone or by a path. A start by a constant is refused where any
+///   such a literal, named alone or by a path. A literal is the argument also where a method
+///   call stands directly behind it, a `.` being the piece behind the literal, as in
+///   `Command::new("python3".to_owned())`: the call is a start whatever the method is and
+///   whatever stands behind it, and a constant with a method call behind it is none. A start
+///   by a constant is refused where any
 ///   constant or static of this source under that name holds the interpreter's name, whatever
 ///   path names it: module paths do not tell two constants apart. A name that a `use` renames
 ///   with `as` counts as the name it was brought from, also where the path of the `use` holds
@@ -1019,7 +1023,11 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                 // A comma may stand behind the one argument, as rustfmt writes a call it
                 // breaks.
                 let closes = given + 1 + usize::from(mark(given + 1, b','));
-                if started && mark(closes, b')') {
+                // A literal stays the argument where a method call stands directly behind it,
+                // as `.to_owned()`: the call is a start whatever the method is and whatever
+                // stands behind it.
+                let called = text(given).is_some() && mark(given + 1, b'.');
+                if started && (called || mark(closes, b')')) {
                     kept(&mut named, pieces[given].0, &mut room)?;
                 }
             }

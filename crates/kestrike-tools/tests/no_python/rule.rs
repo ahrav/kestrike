@@ -2522,6 +2522,12 @@ fn an_exec_or_an_env_of_an_interpreter_in_a_source_s_code_is_a_starting_line() {
 /// of a literal's text. The class takes each line of the first table and passes each of the
 /// second: a reading that ends a literal at a quote behind a backslash, or a raw literal at its
 /// first quote, takes the last line of the second table or passes the last of the first.
+///
+/// A literal of the name with a method call directly behind it starts the interpreter as the
+/// bare literal does, so the line is a finding of the class in a source outside the rule's own
+/// two directories. A reader that asks for the call's close directly behind the literal passes
+/// it, and one that takes every literal with a method call behind it takes the line of the
+/// second table that calls the same method on another program's name.
 #[test]
 fn a_start_through_command_new_is_read_by_the_class_on_a_program_s_name() {
     for line in [
@@ -2546,6 +2552,7 @@ fn a_start_through_command_new_is_read_by_the_class_on_a_program_s_name() {
         "    Command::new(PYTHON)",
         r##"    plant("let child = Command::new(\"python3\");");"##,
         r##"    Command::new("/bin/sh").arg("-c").arg("python3")"##,
+        r##"    Command::new("git".to_owned())"##,
         r##"    Command::new("python3-config")"##,
         r##"    Command::new("pythonw")"##,
         r##"    Command::new("python3 x")"##,
@@ -2557,6 +2564,8 @@ fn a_start_through_command_new_is_read_by_the_class_on_a_program_s_name() {
             []
         );
     }
+    let owned = r##"    Command::new("python3".to_owned())"##;
+    assert_eq!(found(&around(owned)), [launching(SOURCE, owned)]);
 }
 
 /// The rule's own two directories hold the texts as the rule's words and its cases, so a
