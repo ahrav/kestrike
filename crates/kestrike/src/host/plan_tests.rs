@@ -592,6 +592,10 @@ const ROUNDS: u64 = 1_400_000;
 /// duties take each builder where the plan gives its inputs, as the incarnation's builder does, so a plan with no
 /// capture policy serves with none.
 ///
+/// The bring-up and the serve loop both run under the inline flag of the recovery helpers, so each helper's job,
+/// a capture pass's encode among them, runs on the case's thread: no thread is placed on the plan's recovery
+/// CPUs, and the round at which a pass publishes follows from the simulation alone.
+///
 /// Returns the tenure's exit and whether its authority carried a warm source into the bring-up.
 fn tenure(
     plan: &Plan,
@@ -780,34 +784,36 @@ fn tenure(
         duties
     });
     let stop = AtomicBool::new(false);
-    let served = serve(
-        &gate,
-        owner,
-        &stop,
-        || {
-            let now = round();
-            assert!(turn.get() < live + ROUNDS, "the tenure never ended");
-            set_clock(&storage, &[Some(now * 1_000)]);
-            script(&mut Round {
-                now,
-                clients: &mut clients,
-                storage: &storage,
-                control: &control,
-                stop: &stop,
-            });
-            for net in &nets {
-                net.borrow_mut().advance(turn.get());
-            }
-            for client in &mut clients {
-                client.poll(now);
-            }
-            control.tick(64);
-            now
-        },
-        |owner, now| duties.as_mut().and_then(|duties| duties.turn(owner, now)),
-        &mut std::io::sink(),
-        u64::MAX,
-    );
+    let served = inline(|| {
+        serve(
+            &gate,
+            owner,
+            &stop,
+            || {
+                let now = round();
+                assert!(turn.get() < live + ROUNDS, "the tenure never ended");
+                set_clock(&storage, &[Some(now * 1_000)]);
+                script(&mut Round {
+                    now,
+                    clients: &mut clients,
+                    storage: &storage,
+                    control: &control,
+                    stop: &stop,
+                });
+                for net in &nets {
+                    net.borrow_mut().advance(turn.get());
+                }
+                for client in &mut clients {
+                    client.poll(now);
+                }
+                control.tick(64);
+                now
+            },
+            |owner, now| duties.as_mut().and_then(|duties| duties.turn(owner, now)),
+            &mut std::io::sink(),
+            u64::MAX,
+        )
+    });
     let exit = match served {
         Served::Ended { exit, .. } => exit,
         Served::Kept { ending, .. } => panic!("the teardown kept the owner behind {ending:?}"),
