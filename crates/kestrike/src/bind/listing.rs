@@ -40,7 +40,10 @@
 //! object's `attached` array, an element of it and the element's `prog`
 //! object. A VLAN's priority map, a CAN device's `tdc` block and a virtual
 //! function's `vlan_list` reach the same depth, and nothing reaches a
-//! seventh.
+//! seventh. An address listing holds its device's object as a link
+//! listing prints it, with `addr_info` beside the other members: the
+//! array of addresses stands third and an address fourth, under the
+//! bound.
 //!
 //! One text the tool prints for a valid host stands outside the form: a
 //! control byte in a string of a device,
