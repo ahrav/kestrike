@@ -55,6 +55,8 @@ pub(super) struct Peer {
     routed: bool,
     /// Whether this turn's poll took an activating READY.
     pub(super) activated: bool,
+    /// Whether an INVALIDATE that this turn's offers made to the endpoint was not taken while the endpoint's session stood: the transport refused or failed it, or its frame failed to encode or tag. The turn offers the endpoint's engine no further INVALIDATE behind it; each turn's poll clears it.
+    pub(super) send_refused: bool,
 }
 
 /// One configured slot.
@@ -89,6 +91,7 @@ impl Router {
                 fault: None,
                 routed: false,
                 activated: false,
+                send_refused: false,
             })
             .collect();
         for (at, slot) in slots.iter().enumerate() {
