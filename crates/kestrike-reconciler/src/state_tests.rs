@@ -452,6 +452,70 @@ fn the_open_removes_a_whole_or_empty_staged_watermark_and_init_then_records() {
     }
 }
 
+/// An entry at `watermark.displaced` is read and removed by no open, and a conversion refuses over it by
+/// name. Beside a watermark that loads, an open takes the directory and its log reloads, and a file of the
+/// service's user at the displaced name stands byte for byte under its inode. Beside a watermark of the third
+/// format, which the open's reload converts, the reload refuses with an exit text that names the entry, and
+/// both files stand as they stood.
+#[test]
+fn an_open_reads_no_entry_at_watermark_displaced_and_a_conversion_refuses_over_it_by_name() {
+    use std::os::unix::fs::OpenOptionsExt;
+    const THIRD: &[u8] =
+        include_bytes!("../../kestrike/src/storage/store/fixtures/watermark-v3.marks");
+    let scratch = Counted::new("displaced");
+    let path = scratch.path().join("state");
+    State::create(&path).unwrap().init().unwrap();
+    let put = |name: &str| {
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path.join(name))
+            .and_then(|mut file| std::io::Write::write_all(&mut file, THIRD))
+            .unwrap();
+    };
+    put("watermark.displaced");
+    let displaced = path.join("watermark.displaced");
+    let stood = fs::metadata(&displaced).unwrap().ino();
+    let opened = State::open(&path);
+    let refusal = opened
+        .as_ref()
+        .map(drop)
+        .map_err(|error| format!("{error:?}"));
+    assert_eq!(
+        refusal,
+        Ok(()),
+        "the open beside the entry at the displaced name"
+    );
+    let mut log = opened.unwrap().log().unwrap();
+    assert_eq!(log.reload().unwrap(), Watermark::default());
+    let left = (
+        fs::read(&displaced).ok().map(|held| held == THIRD),
+        fs::metadata(&displaced)
+            .ok()
+            .map(|meta| meta.ino() == stood),
+    );
+    assert_eq!(
+        left,
+        (Some(true), Some(true)),
+        "the displaced name's file behind the open: its bytes and its inode"
+    );
+    drop(log);
+
+    fs::remove_file(path.join(WATERMARK)).unwrap();
+    put(WATERMARK);
+    let mut log = State::open(&path).unwrap().log().unwrap();
+    let refused = log.reload().unwrap_err();
+    let text = crate::run::Exit::State(StateError::Io(refused)).to_string();
+    let named = "the displaced name \"watermark.displaced\" holds an entry, and this write \
+                 changed nothing";
+    assert!(text.starts_with(named), "{text}");
+    for name in [WATERMARK, "watermark.displaced"] {
+        assert!(fs::read(path.join(name)).unwrap() == THIRD, "{name}");
+    }
+    assert!(!path.join("watermark.tmp").exists());
+}
+
 /// A watermark that its load or its reload refuses names the file and the condition the read met: bytes that do
 /// not decode, a mode other than 0600, a file longer than the longest log file and an entry that is no regular
 /// file. Each condition is made by hand on the file under its one name.

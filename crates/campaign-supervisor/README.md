@@ -18,9 +18,12 @@ fuzz target under libFuzzer from a corpus that stays on disk.
 prints the options of one command: a line `usage: campaign <command>`
 with each key its parser takes, or a written text for `corpus`, `admit`
 and `triage`. `campaign` with no command prints the list on standard
-error and exits 2. A count that parses and lies outside its option's
-range is refused with a line that names the option and the value, as in
-`--workers 0 is refused: it takes 1 to 1024 workers`; a value that does
+error and exits 2. A count of `sweep` or `fuzz` that parses and lies
+outside its option's range is refused with a line that names the option
+and the value, as in
+`--workers 0 is refused: it takes 1 to 1024 workers`; a count of another
+command that lies outside its range, as `admit --attempts 0` or a
+`--watchdog` above 86400, is refused with a text of its own; a value that does
 not parse as a count or a number of seconds is refused with a line that
 names no option.
 
@@ -1317,7 +1320,8 @@ reads `"record": "absent"`: a
 run in flight, a killed run and a run that ended ahead of its record
 leave one. A `run.json` that the command cannot read or decode reads
 `"record": "unread"` with the `reason`; a record whose `merge`, or a
-worker's `key` or `rerun`, is absent is one.
+worker's `key` or `rerun`, is absent is one, and so is a record whose
+`run` is absent or names another number than its directory's.
 
 ### The fuzz root
 
@@ -1690,17 +1694,32 @@ A failed worker is filed under one key, the first of these that applies:
 | --- | --- |
 | the claim's text, cut at 256 bytes of its JSON form; a claim that is the text `other`, or starts with `claim: `, `worker: ` or `libfuzzer: `, is keyed `claim: ` and its text, cut alike | `first-failure.claim`: a violation, a harness defect or a panic that the worker judged and kept |
 | `worker: input without a claim` | `first-failure.input` and no claim |
-| `libfuzzer: crash in <place>: <error type>`, cut as a claim's text is | a `crash-` file that libFuzzer wrote, the one `timeout-`, `oom-` or `crash-` file of a worker's directory, and a report in the worker's output that names a place and an error type |
-| `libfuzzer: timeout in <place>: <error type>`, cut alike | a `timeout-` file in such a directory, and such a report |
+| `libfuzzer: crash in <place>: <error type>`, held to 256 bytes of its JSON form by a cut of the place, so the error type stays whole | a `crash-` file that libFuzzer wrote, and a report in the process's output that names that file, a place and an error type |
+| `libfuzzer: timeout in <place>: <error type>`, cut alike | a `timeout-` file that libFuzzer wrote, and such a report |
 | `libfuzzer: timeout`, `libfuzzer: oom`, `libfuzzer: crash` | a `timeout-`, `oom-` or `crash-` file that libFuzzer wrote |
 | `libfuzzer: other artifact` | another file that libFuzzer wrote, other than a `slow-unit-` file |
 | `worker: killed at a bound` | nothing; the run killed it at the output or time bound |
 | `worker: out of memory` | nothing; the kernel killed a process of its cgroup for memory |
 | `worker: ended without an input` | nothing |
 
-The place and the error type come from the last report in the last
-64 KiB of the worker's output, `runs/N/wK.stderr`: the last line that
-holds `ERROR: ` and the first stack trace behind it. The error type is
+The place and the error type come from the report that names the filed
+file. A report is a line that opens with `ERROR: `, or with the
+process mark `==<digits>==` ahead of it, and the first stack trace
+behind it. A line that holds `ERROR: ` behind other text, as the echoed
+bytes of an input can, is no report. libFuzzer names the file it wrote an input to in a line that
+holds `Test unit written to `, behind a crash's report and ahead of a
+timeout's, and a report belongs to that line where no other report
+line and no other line that holds `Test unit written to ` stands
+between the two. A timeout's file takes a report only where the
+report's error is `libFuzzer: timeout`. A
+worker's reports are read from the last 64 KiB of its output,
+`runs/N/wK.stderr`. The inner processes of a merge share
+`runs/N/merge.stderr`, of which the first 64 MiB are read. The run
+reads a merge's output size every 100 ms and kills the merge once it
+passes 64 MiB, so an output can end longer than that, and an input
+whose report or file line lies past the first 64 MiB keeps the kind
+key. Each other failing input of a merge is keyed by the report that
+names it. The error type is
 that line's words behind `ERROR: `, up to the first word that is `on`,
 `after` or `at` or holds a digit, such as
 `AddressSanitizer: heap-buffer-overflow` or `libFuzzer: deadly signal`.
@@ -1718,8 +1737,8 @@ as `sim_worker::net::...`. The sanitizer names a frame through
 none there every frame is unnamed. A report with no named frame outside
 the runtimes, or with no error type, keeps the kind key. So does an
 `oom-` file, whose report prints a heap profile in place of the failing
-stack; a merge's directory, whose processes share one directory and one
-output; and a directory that holds several such files. A root that an
+stack, and a `crash-` or `timeout-` file that no report in the bytes
+read names, whichever file of its directory it is. A root that an
 earlier `campaign` wrote keeps its `libfuzzer: crash` key with its count
 and directory, and a later crash whose report names a place files beside
 it.
@@ -2495,7 +2514,7 @@ records and probes subtract from both, as step 3 states.
 | 2 | arguments or an input record were refused |
 | 3 | another controller holds the state directory, or another sweep holds the sweep's root, or another sweep or a fuzz run holds its cgroup root |
 | 4 | a record or the store is held, or `admit`, `calibrate`, `collect` or `dispatch` reached the scan bound or `backlog`, or `dispatch` exhausted an artifact limit after an empty completed collect pass; `dispatch` records the attempts it was running before it exits. Inspect before retrying |
-| 4 | the command would have exited 0 and its standard output could not be written: a full device, a pipe with no reader or another failed write. Standard error holds one line that names the stream and the system's error, as in `campaign: standard output: No space left on device (os error 28)`. What the command did stands: a sweep's totals are in `sweep.json`, and `sweep-status` prints them again. A command that ends with another code keeps it and prints that line too |
+| 4 | the command would have exited 0 and its standard output could not be written: a full device, a pipe with no reader, a file at the process's file-size limit or another failed write. Standard error holds one line that names the stream and the system's error, as in `campaign: standard output: No space left on device (os error 28)`. What the command did stands: a sweep's totals are in `sweep.json`, and `sweep-status` prints them again. A command that ends with another code keeps it and prints that line too |
 
 `campaign fuzz` has [its own table](#fuzz-the-archived-worker).
 
@@ -2508,6 +2527,6 @@ records and probes subtract from both, as step 3 states.
 | 2 | refused arguments or inputs |
 | 3 | the archive build failed; for `sim archive`, this includes a workspace root that holds no `Cargo.lock` |
 | 4 | the run ended without a complete result; for `sim archive`, the archive earns no use |
-| 4 | `sim archive` would have exited 0 and its standard output could not be written; standard error holds `campaign: standard output:` and the system's error. A launch that stored its artifact record keeps its class as its exit code, since the supervisor reads that code beside the record, and prints the same line |
+| 4 | `sim archive` would have exited 0 and its standard output could not be written; standard error holds `campaign: standard output:` and the system's error. A launch that stored its artifact record keeps its class as its exit code, since the supervisor reads that code beside the record, and prints the same line. A launch whose result line passes its file-size limit ends by `SIGXFSZ`, which the supervisor reads as an output-limit end |
 | 5 | a signal stopped the run |
 | 6 | the run outlived its watchdog |

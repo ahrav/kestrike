@@ -5,7 +5,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use super::run::{Failure, OUTPUT_BOUND, Stderr, execute_by, run};
+use super::run::{Failure, OUTPUT_BOUND, Ran, Stderr, execute_by, run};
 use crate::store::fixture::{Case, processes};
 
 fn shell(script: &str) -> crate::sys::Passed {
@@ -14,11 +14,34 @@ fn shell(script: &str) -> crate::sys::Passed {
     command
 }
 
-fn reaped(pid: &Path) {
-    let pid = fs::read_to_string(pid).expect("the child wrote its pid");
+/// Runs `command` as [`run`] does with captured stderr, and returns the
+/// outcome with the ID of the child the call spawned. The ID comes from
+/// the spawn, so it names that child however early the call stops it.
+///
+/// # Panics
+///
+/// When the call spawned no child: the runner refused it ahead of the
+/// spawn, or the spawn failed. A failure behind the spawn, such as
+/// [`Failure::Deadline`], is returned with the child's ID.
+fn run_child(
+    command: crate::sys::Passed,
+    deadline: Option<Duration>,
+) -> (Result<Ran, Failure>, u32) {
+    let mut spawned = None;
+    let start = |command: crate::sys::Passed| {
+        let child = command.spawn()?;
+        spawned = Some(child.id());
+        Ok(child)
+    };
+    let outcome = execute_by(start, command, Stderr::Capture, deadline, None);
+    let child = spawned.unwrap_or_else(|| panic!("the call spawned no child: {outcome:?}"));
+    (outcome, child)
+}
+
+fn reaped(child: u32) {
     assert!(
-        !Path::new(&format!("/proc/{}", pid.trim())).exists(),
-        "the direct child is reaped"
+        !Path::new(&format!("/proc/{child}")).exists(),
+        "the direct child {child} is reaped"
     );
 }
 
@@ -43,8 +66,6 @@ fn pipes() -> usize {
 #[test]
 fn a_stream_past_its_bound_is_oversize() {
     let _processes = processes();
-    let case = Case::new();
-    let pid = case.root.join("pid");
     let bytes = |count: u64| format!("head -c {count} /dev/zero");
     for script in [bytes(OUTPUT_BOUND), format!("{} >&2", bytes(OUTPUT_BOUND))] {
         let ran = run(shell(&script), Stderr::Capture, None).expect("the bound is admitted");
@@ -57,14 +78,13 @@ fn a_stream_past_its_bound_is_oversize() {
         format!("{}; exec sleep 30", bytes(OUTPUT_BOUND + 1)),
     ] {
         let started = Instant::now();
-        let script = format!("echo $$ > {pid:?}; {script}");
-        let failed = run(shell(&script), Stderr::Capture, None);
+        let (failed, child) = run_child(shell(&script), None);
         assert!(
             matches!(failed, Err(Failure::Oversize)),
             "{script}: {failed:?}"
         );
         assert!(started.elapsed() < Duration::from_secs(10));
-        reaped(&pid);
+        reaped(child);
     }
 }
 
@@ -72,24 +92,36 @@ fn a_stream_past_its_bound_is_oversize() {
 fn a_child_or_stream_past_its_deadline_is_stopped() {
     let _processes = processes();
     let case = Case::new();
-    let pid = case.root.join("pid");
     let descendant = case.root.join("descendant");
     let deadline = Duration::from_millis(100);
+    // `run_child` enters the runner at `execute_by`. This call enters at
+    // `run`, and its bounds hold the deadline that `execute` hands on.
+    let started = Instant::now();
+    let failed = run(shell("exec sleep 30"), Stderr::Capture, Some(deadline));
+    let elapsed = started.elapsed();
+    assert!(matches!(failed, Err(Failure::Deadline)), "{failed:?}");
+    assert!(
+        (deadline..Duration::from_secs(10)).contains(&elapsed),
+        "{elapsed:?}"
+    );
     for script in [
         "exec sleep 30".to_owned(),
         format!("sleep 30 & echo $! > {descendant:?}; exit 0"),
         format!("sleep 30 >/dev/null & echo $! > {descendant:?}; exit 0"),
     ] {
-        let started = Instant::now();
-        let script = format!("echo $$ > {pid:?}; {script}");
         let before = pipes();
-        let failed = run(shell(&script), Stderr::Capture, Some(deadline));
+        let started = Instant::now();
+        let (failed, child) = run_child(shell(&script), Some(deadline));
+        let elapsed = started.elapsed();
         assert!(
             matches!(failed, Err(Failure::Deadline)),
             "{script}: {failed:?}"
         );
-        assert!(started.elapsed() < Duration::from_secs(10), "{script}");
-        reaped(&pid);
+        assert!(
+            (deadline..Duration::from_secs(10)).contains(&elapsed),
+            "{script}: {elapsed:?}"
+        );
+        reaped(child);
         assert_eq!(pipes(), before);
         if descendant.exists() {
             stop_descendant(&descendant);
