@@ -1455,7 +1455,10 @@ through a step outside the top, one that is written below the top and steps abov
 not it returns, and one whose `..` step follows a name that is no directory of the judge's
 checkout. Each such path must be a file Git tracks or a directory with a tracked file below it,
 inside the judge's packages and outside them alike; the judgment refuses
-every other path by its name, since no receipt can bind a file that Git does not track. A tracked
+every other path by its name, since no receipt can bind a file that Git does not track. The record
+names a watched directory and no entry of it, so an untracked file below a recorded directory is
+not refused by this rule; the build script of `crates/spdk-sys` asks Cargo to watch each patch it
+reads beside the patch directory, so an untracked patch is refused by its own name. A tracked
 file at or below a path outside the three packages is scanned and bound as a file of the packages
 is: the build script of `crates/spdk-sys` takes `crates/kestrike-tools/src/measure/sha256.rs` by
 `#[path]`, and the record names it. A tracked symbolic link at or below a path the record names
