@@ -6,11 +6,12 @@ use super::super::{
     CommandTable, DeviceRange, Operation, PoolKind, QuiesceProgress, Quiesced, Refusal, Terminal,
 };
 use super::attach_tests::{CONFIG, Live, own, recorded_attach, stop};
+use super::connect_tests::isolated;
 use super::disk::{
     CanaryError, PICKS_PER_REMOVAL_READ, SCRIPTED_DEVICE, SpdkAttachError, SpdkDisk, attached,
 };
 use super::disk_tests::{
-    Call, Kind, SCRIPT, Script, Scripted, calls, count, device_handle, limits,
+    Call, Kind, SCRIPT, Script, Scripted, calls, count, device_handle, limits, ready_masks,
     refuse_submit_as_gone, submit_kind,
 };
 use super::stop_tests::unproven_registers;
@@ -424,9 +425,9 @@ fn a_canary_ends_as_lost_at_the_pick_that_reads_the_set_flag_and_holds_its_buffe
 
 /// The cases that attach under `Script::one_controller` hold `ONE_CONTROLLER` from their first attach to their last
 /// detach: the reservation such an attach takes is the process's.
-static ONE_CONTROLLER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub(super) static ONE_CONTROLLER: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-fn attach_under_one_controller<'l>(
+pub(super) fn attach_under_one_controller<'l>(
     setup: &'l crate::bind::authority_tests::Setup,
     registration: &mut ArenaRegistration<'_>,
 ) -> Result<SpdkDisk<'l, Scripted>, SpdkAttachError> {
@@ -571,6 +572,87 @@ fn a_one_controller_layer_connects_another_address_behind_each_release_of_the_fi
     );
     stop(disk, registration);
     assert!(!marked(second), "the detach frees the second address");
+}
+
+/// A kept reservation lasts as long as the process, so each caller runs in a child process.
+fn a_kept_rollback_refuses_another_address(
+    (first, second): (&str, &str),
+    detaches: usize,
+    plant: impl FnOnce(&mut Script),
+) {
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let setup = recorded_attach(0, Live::Recorded, first);
+    SCRIPT.with_borrow_mut(|script| {
+        script.namespace_data = None;
+        script.one_controller = true;
+        plant(script);
+    });
+    let refused = SpdkDisk::<Scripted>::attach_without_authority(
+        setup.host(),
+        &setup.lock,
+        &mut registration,
+        super::disk::SpdkConfig {
+            timeout_admin_us: 1,
+            ..CONFIG
+        },
+        own(),
+        crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap(),
+    )
+    .err();
+    assert_eq!(
+        (
+            refused,
+            count(Call::Disconnect),
+            count(Call::Detach),
+            attached().contains(first)
+        ),
+        (Some(SpdkAttachError::Capture), 1, detaches, true),
+        "premise: the rollback keeps the first controller attached"
+    );
+
+    let (other_env, other_arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut other_registration = registration_tests::ready(&other_env, &other_arena);
+    let other = recorded_attach(0, Live::Recorded, second);
+    let refused = attach_under_one_controller(&other, &mut other_registration).err();
+    assert_eq!(
+        (refused, calls()),
+        (Some(SpdkAttachError::OtherController), vec![]),
+        "the kept controller keeps its reservation"
+    );
+}
+
+#[test]
+fn a_rollback_that_proves_no_disable_keeps_the_one_controller_reservation() {
+    isolated(
+        "storage::device::spdk::device_request_tests::a_rollback_that_proves_no_disable_keeps_the_one_controller_reservation",
+        || {
+            a_kept_rollback_refuses_another_address(
+                ("0000:5e:18.0", "0000:5e:18.1"),
+                0,
+                |script| {
+                    let enabled = std::iter::repeat_n(ready_masks(), 4096);
+                    script.registers.extend(enabled);
+                },
+            );
+        },
+    );
+}
+
+#[test]
+fn a_rollback_whose_detach_is_refused_keeps_the_one_controller_reservation() {
+    isolated(
+        "storage::device::spdk::device_request_tests::a_rollback_whose_detach_is_refused_keeps_the_one_controller_reservation",
+        || {
+            a_kept_rollback_refuses_another_address(
+                ("0000:5e:19.0", "0000:5e:19.1"),
+                1,
+                |script| {
+                    script.detach.push_back(-libc::ENOMEM);
+                },
+            );
+        },
+    );
 }
 
 /// What one canary left: its error, the driver's event, the completion polls it made and the buffers of its pool
