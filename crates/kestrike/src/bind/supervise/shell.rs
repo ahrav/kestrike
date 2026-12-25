@@ -7,10 +7,12 @@
 //!
 //! - CORE-DECIDES: every start, every backoff and the exit are outputs of `host::supervise::Core`, which this
 //!   loop steps and does not change. The shell decides when to read its clock and its child, and nothing of
-//!   the policy. It gives the core no status event, so the core reads no incarnation as having served and
-//!   counts every end. The
-//!   backoff is therefore the policy's first value behind a supervision's first end and doubles behind each
-//!   later end up to the cap, where it stays for that supervision's life, however long an incarnation ran.
+//!   the policy. It gives the core a status event for each status of the running child it takes from that
+//!   child's status pipe, ahead of the child's end, so the core reads an incarnation that published
+//!   `Serving` as having served. The
+//!   backoff is therefore the policy's first value behind a supervision's first end and behind each
+//!   incarnation that served, and doubles behind each further end of an incarnation that did not, up to
+//!   the cap, however long an incarnation ran.
 //! - ONE-END-A-START: each start the core asks for is answered with one end, built by the keeper's
 //!   constructor in one function (`Shell::end`) with the incarnation that start carried. The end of a child
 //!   comes from the wait through that child's own descriptor. A start that made no child is answered at
@@ -40,7 +42,8 @@
 //! - STATUSES-OF-THE-RUNNING-CHILD: a frame of the child's status pipe counts where it reads as a status
 //!   (`frames`) that names the supervision's volume and the incarnation the child was started as. The shell
 //!   publishes that status to the volume's cell, writes the record's `status` line for the child's first
-//!   status and for each change of its phase, and keeps of it what the child's end reads: its phase, and
+//!   status and for each change of its phase, gives the core the status and keeps of it what the child's
+//!   end reads: its phase, and
 //!   the status itself only where the cell refused it. A frame the reader refuses, and a status of another
 //!   volume or incarnation, is dropped with a line on the error stream: the pipe stays open, the next read
 //!   takes the next frame, and the child is not ended for it. A publication the cell refuses is dropped
@@ -97,8 +100,9 @@ pub const START_US: u64 = 10_000_000;
 /// The shell's restart policy: the core's backoff, cap and publish tries with the two bounds above. The
 /// three times of one restart, the run behind the last status, the backoff's cap and the start, sum to the
 /// restart grace: 42 s, 8 s and 10 s. The compiler evaluates it, so terms the core refuses fail the build.
-/// The shell gives the core no status event (CORE-DECIDES), so under this policy a supervision's backoff
-/// doubles to the cap and stays there.
+/// The shell gives the core each status of the running child (CORE-DECIDES), so under this policy the
+/// backoff is 1 s behind an incarnation that served and doubles to 8 s over consecutive ends of
+/// incarnations that did not.
 pub const POLICY: Policy = {
     let terms = Terms {
         backoff_us: BACKOFF_US,
@@ -504,7 +508,10 @@ impl Shell<'_> {
         );
         let [ended, _, _] = polled.map_err(Failed::Poll)?;
         self.heard(&mut child, READS);
-        self.framed(&mut child, if ended { DRAIN } else { READS });
+        if let Some(output) = self.framed(&mut child, if ended { DRAIN } else { READS }) {
+            self.child = Some(child);
+            return Ok(Some(output));
+        }
         #[cfg(test)]
         if ended && PLANT.get() == Some(Plant::StartsUnreaped) {
             let now_us = self.now_us();
@@ -541,13 +548,12 @@ impl Shell<'_> {
         Ok(self.ended(child, status, ended_us))
     }
 
-    /// Takes up to `reads` frames of `child`'s status pipe (STATUSES-OF-THE-RUNNING-CHILD).
-    fn framed(&mut self, child: &mut Child, reads: usize) {
+    /// Takes up to `reads` frames of `child`'s status pipe (STATUSES-OF-THE-RUNNING-CHILD), and returns the
+    /// first output the core answers a status with, ahead of the frames behind it.
+    fn framed(&mut self, child: &mut Child, reads: usize) -> Option<Output> {
         let (running, volume) = (child.incarnation, self.volume);
         for _ in 0..reads {
-            let Some(frame) = child.frame() else {
-                return;
-            };
+            let frame = child.frame()?;
             let status = match frame {
                 Ok(status) if status.volume != volume => {
                     self.say(format_args!(
@@ -584,9 +590,14 @@ impl Shell<'_> {
                 self.noted(written, "status");
             }
             child.phase = Some(status.phase);
+            let output = self.core.step(Event::status(&status));
             // A status the cell took is in the cell, and one it refused replaces what an earlier frame left.
             child.unpublished = (!taken).then_some(status);
+            if output.is_some() {
+                return output;
+            }
         }
+        None
     }
 
     /// Takes the lines `child` has written to its standard output, in `reads` reads at most: an open line

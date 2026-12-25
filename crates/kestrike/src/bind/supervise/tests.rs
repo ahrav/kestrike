@@ -2102,6 +2102,71 @@ fn a_child_takes_the_write_end_of_its_status_pipe_and_no_other_descriptor_of_its
     );
 }
 
+/// The backoff starts over behind each incarnation that served (CORE-DECIDES): the shell steps the core with
+/// each status of the running child, so an incarnation that published `Serving` ends with the core's count
+/// of ends without `Serving` at zero, and the next start stands the policy's first backoff behind it. Twelve
+/// children in a row each write a `Starting` and a `Serving` status and exit, under a policy whose backoff
+/// of 10 ms doubles to a cap of 40 s, and the thirteenth start is reached. A shell that read the frames and
+/// never stepped the core with one would double the backoff behind each of the twelve ends, 10 ms to
+/// 20.48 s, and would have waited 40.95 s by the thirteenth start, which is past the 30 s a case waits for
+/// a state: the wait for that start fails. The record's times are held to the backoff from below alone.
+#[test]
+fn the_backoff_starts_over_behind_each_incarnation_that_served() {
+    exact_child::run(
+        "bind::supervise::tests::the_backoff_starts_over_behind_each_incarnation_that_served",
+        CHILD_DEADLINE,
+        || {
+            const SERVED: usize = 12;
+            let stage = Stage::new("supervise-served");
+            let terms = Terms {
+                backoff_us: BACKOFF_US,
+                cap_us: 40_000_000,
+                run_behind_us: 1_000_000,
+                start_us: 1_000_000,
+                tries: 3,
+            };
+            let staging = Staging {
+                ahead: &|_| (),
+                cell: &StatusCell::default(),
+                laid: &tenure,
+                policy: Policy::new(terms, None).unwrap(),
+            };
+            let mut acts = vec!["f=starting,f=serving,b,x=0"; SERVED];
+            acts.push("serve");
+            let (ended, said) = ran(&stage, &acts, &staging, |stage| {
+                until("the start behind the twelfth end", || {
+                    stage.starts().get(SERVED).cloned()
+                });
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            assert_eq!(said, "");
+            let starts = stage.starts();
+            assert_eq!(starts.len(), SERVED + 1, "{starts:?}");
+            let served = |nth: usize| {
+                [
+                    format!("start {nth}"),
+                    format!("status {nth} phase=Starting"),
+                    format!("status {nth} phase=Serving"),
+                    format!("end {nth} exit=0 label=stopped"),
+                ]
+            };
+            let mut told: Vec<String> = (1..=SERVED).flat_map(served).collect();
+            let last = SERVED + 1;
+            told.extend([
+                format!("start {last}"),
+                format!("end {last} exit=0 label=stopped"),
+            ]);
+            assert_eq!(stage.told(), told);
+            let record = stage.record();
+            let ends = record.iter().filter(|line| line.starts_with("end "));
+            let at_us = |line: &String| field(line, "at_us=").parse::<u64>().unwrap();
+            for (end, next) in ends.map(at_us).zip(&starts[1..]) {
+                assert!(next.incarnation >= end + BACKOFF_US, "{record:#?}");
+            }
+        },
+    );
+}
+
 /// The words of the shell's sources that would signal a process otherwise than through its descriptor, or
 /// with `SIGKILL`, or wait for one by its process ID: a call of `kill`, `tgkill` or `killpg`, the tool
 /// runner's signal by process ID, the descriptor module's wait by process ID, the selector of such a wait,
