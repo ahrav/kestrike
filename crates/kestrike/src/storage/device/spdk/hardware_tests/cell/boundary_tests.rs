@@ -343,8 +343,6 @@ fn an_instant_is_whole_seconds_of_utc_in_one_form_and_a_cell_is_an_instance_id()
     ] {
         assert!(!instant(text), "{text}");
     }
-    assert!("2026-12-24T09:59:59Z" < "2026-12-24T10:00:00Z");
-    assert!("2026-12-31T23:59:59Z" < "2027-01-01T00:00:00Z");
     for cell in ["i-0123456789abcdef0", "i-01234567"] {
         assert!(celled(cell), "{cell}");
     }

@@ -5278,6 +5278,35 @@ fn a_successor_over_the_carried_store_may_miss_the_key_of_the_former_s_first_unr
 }
 
 #[test]
+fn the_excuse_of_the_former_s_first_unrecorded_act_ends_once_the_successor_writes_its_key() {
+    let mut scene = Carried::new();
+    let warm = opening(Opened::Warm, session(3, 6));
+    let key = scene.key(Fate::Twice);
+    let cut = (scene.former.lines.iter())
+        .position(|line| line.op == Op::Invalidate && line.key == key)
+        .unwrap();
+    scene.former.lines.truncate(cut);
+    scene.based = scene.pattern.clone().starting_at(2).unwrap();
+    let own = scene.based.acts();
+    scene.own.lines = lines(&own, &vec![session(3, 6); own.len()]);
+    let written = |key| match scene.pattern.fate(key) {
+        Fate::Once => hit(&scene.based, key, 2),
+        Fate::Twice => hit(&scene.based, key, 3),
+        Fate::Invalidated => Answer::Miss,
+    };
+    let held: Vec<Answer> = (0..KEYS).map(written).collect();
+    let carried = scene.record(Store::Carried, &ANSWERED);
+    assert_eq!(scene.case(&warm, &held, carried).verdict(), Ok(None));
+    let mut lost = held.clone();
+    lost[key as usize] = Answer::Miss;
+    assert_eq!(
+        scene.case(&warm, &lost, carried).verdict(),
+        Ok(Some("3")),
+        "the successor's own second fill of the key that the former's cut act names"
+    );
+}
+
+#[test]
 fn a_later_open_of_the_successor_s_cell_is_judged_by_the_boundary_of_the_open_that_took_over() {
     let scene = Carried::new();
     let later = opening(Opened::Cold, session(3, 8));

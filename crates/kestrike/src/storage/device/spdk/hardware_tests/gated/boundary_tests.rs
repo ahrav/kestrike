@@ -44,12 +44,16 @@ struct Former {
 
 impl Former {
     fn new() -> Self {
+        Self::seeded(SEED)
+    }
+
+    fn seeded(seed: u64) -> Self {
         INSTANCE.set(Some(A.to_owned()));
         let setup = owner_setup();
         let exercise = Exercise {
             base: based(&setup.state),
             workload: Path::new(env!("CARGO_MANIFEST_DIR")).join(FIXTURE),
-            seed: SEED,
+            seed,
             keys: KEYS,
             event: Event::Plain,
             arm: Arm::Event,
@@ -97,7 +101,7 @@ impl Former {
             "seeded": ["shard-0"],
             "played": ["attachment-listing"],
             "first_publish": {"cause": "time-ceiling", "turn_us": 7},
-            "seed": SEED,
+            "seed": seed,
             "keys": KEYS,
         });
         publish(&record_name("gated", 1), format!("{gated}\n"));
@@ -449,6 +453,38 @@ fn probe_asks_the_former_owner_for_one_fill_and_one_get_of_an_acknowledged_key_a
         assert_eq!(Record::parse(&probed), Ok(expected), "{replies:?}");
         assert_eq!((probe.looks.get(), probe.connects.get()), (1, 1));
     }
+}
+
+#[test]
+fn probe_over_a_cut_fill_asks_for_a_key_whose_last_line_is_a_fill() {
+    let former = (1..64)
+        .map(Former::seeded)
+        .find(|former| former.acts.fate(0) == Fate::Twice)
+        .expect("a seed whose first key is filled twice");
+    let fills = KEYS as usize;
+    let gone = former.acts.acts()[fills];
+    assert_eq!(
+        (gone.op, gone.key),
+        (Op::Invalidate, 0),
+        "the fill is cut behind the invalidation of its first key, ahead of that key's second fill"
+    );
+    former.filled(fills + 1);
+    assert_eq!(former.mark(&words(&[])).0, 0);
+    let mut owner = Owner::answering([Replied::Error, Replied::Error].map(Ok));
+    let probe = Probe::over(&former, &[true]);
+    let (exit, _) = probe.run(&TAKEN.to_string(), Ok(&mut owner));
+    assert_eq!(exit, 0);
+    let class = former.acts.class(1);
+    let asked = [(Op::Fill, 1), (Op::Get, 0)].map(|(op, version)| Request {
+        op,
+        key: 1,
+        version,
+        class,
+    });
+    assert_eq!(
+        owner.asked, asked,
+        "the second key, at its one fill's version: the first was invalidated ahead of the cut"
+    );
 }
 
 #[test]
