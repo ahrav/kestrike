@@ -137,7 +137,7 @@ fn a_uevent_in_every_try_refuses_after_exactly_four_whole_tries() {
 
 #[derive(Debug, PartialEq)]
 struct Bound {
-    answer: Result<(), IdentityError>,
+    answer: Result<(), String>,
     asked: u32,
     untouched: bool,
     recorded: bool,
@@ -155,11 +155,7 @@ fn bound(fixture: &Fixture, steps: VecDeque<Step>) -> Bound {
         others: &[],
     };
     let (answer, _, _, asked) = under(steps, || binder.bind_listed(&request));
-    let answer = match answer {
-        Ok(_) => Ok(()),
-        Err(BindError::Identity(refusal)) => Err(refusal),
-        Err(other) => panic!("premise: a bind or an identity refusal: {other:?}"),
-    };
+    let answer = answer.map(drop).map_err(|refusal| format!("{refusal:?}"));
     Bound {
         answer,
         asked,
@@ -169,9 +165,9 @@ fn bound(fixture: &Fixture, steps: VecDeque<Step>) -> Bound {
     }
 }
 
-fn refused(answer: IdentityError, asked: u32) -> Bound {
+fn refused(answer: BindError, asked: u32) -> Bound {
     Bound {
-        answer: Err(answer),
+        answer: Err(format!("{answer:?}")),
         asked,
         untouched: true,
         recorded: false,
@@ -242,7 +238,10 @@ fn a_use_started_between_two_tries_refuses_the_bind_as_in_use() {
         let left = bound(&fixture, steps);
         let at = format!("{name}, in the bind's second check: {second_check}");
         assert!(started.get(), "premise: started between two tries: {at}");
-        let expected = refusal.map_or_else(|| granted(1), |refusal| refused(refusal, 1));
+        let expected = refusal.map_or_else(
+            || granted(1),
+            |refusal| refused(BindError::Identity(refusal), 1),
+        );
         assert_eq!(left, expected, "{at}");
     }
 }
@@ -282,7 +281,8 @@ fn a_use_found_in_a_moved_try_is_in_use_with_no_retry() {
 fn every_other_loops_refusal_stands_after_one_try() {
     let counter = |fixture: &Fixture| fixture.host.sys.join("kernel/uevent_seqnum");
     let backing = "sys/block/loop0/loop/backing_file";
-    let at_the_second_reading: [(&str, Box<dyn Fn(&Fixture)>); 7] = [
+    type Plant = Box<dyn Fn(&Fixture)>;
+    let at_the_second_reading: [(&str, Plant); 7] = [
         (
             "an absent counter",
             Box::new(move |fixture| fs::remove_file(counter(fixture)).unwrap()),
@@ -323,7 +323,7 @@ fn every_other_loops_refusal_stands_after_one_try() {
             }
             fixture.mounts(&format!("{STOCK}tmpfs /{covered} tmpfs rw 0 0\n"));
         };
-        (covered, Box::new(plant) as Box<dyn Fn(&Fixture)>)
+        (covered, Box::new(plant) as Plant)
     });
     let rows = (at_the_second_reading.into_iter().map(|row| (row, true)))
         .chain(under_a_mount.into_iter().map(|row| (row, false)));
@@ -373,7 +373,40 @@ fn a_uevent_in_the_second_check_is_retried_and_its_last_moved_try_removes_the_re
     );
     assert_eq!(
         bound_across(u32::MAX),
-        (refused(IdentityError::Unverifiable("loops"), 3), 4),
+        (
+            refused(BindError::Identity(IdentityError::Unverifiable("loops")), 3),
+            4
+        ),
         "(the bind, the second check's second loop readings)"
+    );
+}
+
+#[test]
+fn a_retried_check_whose_request_resolves_to_another_controller_refuses_as_changed() {
+    let bound_across = |resized: bool| {
+        let fixture = Rc::new(Fixture::new(4096));
+        let event = Rc::clone(&fixture);
+        let mut steps: VecDeque<Step> = VecDeque::new();
+        steps.push_back(("secondCapture", Box::new(|| ())));
+        steps.push_back((
+            SECOND_READING,
+            Box::new(move || {
+                if resized {
+                    event.file("sys/class/nvme/nvme1/nvme1n1/size", "4096\n");
+                }
+                send_uevents(&event, 1);
+            }),
+        ));
+        bound(&fixture, steps)
+    };
+    assert_eq!(
+        bound_across(false),
+        granted(1),
+        "premise: the uevent alone is retried, and the bind moves the controller"
+    );
+    assert_eq!(
+        bound_across(true),
+        refused(BindError::Changed, 1),
+        "a namespace whose size changed beside the uevent of a retried check"
     );
 }

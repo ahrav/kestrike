@@ -868,10 +868,18 @@ impl<K: Kernel> Binder<K> {
         asked: &Cell<u32>,
     ) -> Result<(Controller, DeviceState, File, Box<Path>), BindError> {
         let controller = self.host.resolve(device).map_err(BindError::Identity)?;
+        let retried = asked.get();
         let (claim, node) = self
             .host
             .check_unused_through(&controller.namespace, closing, asked)
             .map_err(BindError::Identity)?;
+        // A retry follows a device event, so the request must still resolve
+        // to the same controller while the claim is held.
+        if asked.get() != retried
+            && self.host.resolve(device).map_err(BindError::Identity)? != controller
+        {
+            return Err(BindError::Changed);
+        }
         self.vfio_ready(&controller.bdf, posture)?;
         let original = self
             .original_state(&controller.bdf)
