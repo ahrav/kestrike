@@ -1442,7 +1442,7 @@ pub(crate) fn owner_under(
 }
 
 pub(super) fn owner_command(var: Var<'_>) -> i32 {
-    recorded_by(|records| {
+    recorded_by(None, |records| {
         let caller = (0, (own_euid(), &Host::system()));
         owner_under(var, caller, records, Rc::new(At::now))
     })
@@ -1557,13 +1557,22 @@ pub(super) fn start_command(var: Var<'_>) -> i32 {
 fn successor_pairs(text: &str, (run, cycle): (&str, u64)) -> Result<(Pair, Pair), String> {
     let record = stated(text)?;
     let top = record.as_object().ok_or("the record holds no object")?;
-    if (self::text(top, "run")?, number(top, "cycle")?) != (run, cycle) {
+    let text_of = self::text;
+    if (text_of(top, "run")?, number(top, "cycle")?) != (run, cycle) {
         return Err("the record names another run or cycle".to_owned());
     }
     let pair = |role: &str| {
-        let stated = top.get(role).and_then(Value::as_object);
-        let stated = stated.ok_or_else(|| format!("{role} holds no object"))?;
-        pair_of(stated, "pair")?.ok_or_else(|| format!("{role} holds no pair"))
+        let narrow = || format!("{role} states no pair");
+        let stated = top.get(role).and_then(|tenure| tenure.get("pair"));
+        let stated =
+            members(stated.ok_or_else(narrow)?, &["host_id", "key"]).map_err(|_| narrow())?;
+        let key = stated.get("key").and_then(Value::as_u64);
+        let key = key.and_then(|raw| PairKey::decode(raw).ok());
+        let host = unhex(text_of(stated, "host_id")?);
+        let host = host.and_then(|bytes| <[u8; 16]>::try_from(bytes).ok());
+        let exhid = host.and_then(|bytes| Exhid::new(bytes).ok());
+        let pair = (key.zip(exhid)).map(|(key, exhid)| Pair { exhid, key });
+        pair.ok_or_else(narrow)
     };
     Ok((pair("successor")?, pair("former")?))
 }

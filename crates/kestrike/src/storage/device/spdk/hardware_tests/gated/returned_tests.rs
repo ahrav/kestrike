@@ -964,6 +964,7 @@ fn a_byte_inside_the_cell_s_bytes_or_off_a_block_and_an_instant_are_refused_with
         let records = super::commands::Records {
             host: &system,
             metadata: &Placement,
+            successor: None,
         };
         let exit = owner_under(&var, caller, &records, clock());
         assert_eq!(exit, 2, "{byte} {instant:?}: the owner");
@@ -979,8 +980,8 @@ fn line(record: &Value) -> String {
 
 fn successor_record(successor: Pair, former: Pair, cycle: u64) -> String {
     let pair = |pair: Pair| {
-        let (key, host) = super::super::fence_premise::reserve::named(pair);
-        json!({"key": key, "host": host})
+        let host = super::super::fence_premise::reserve::named(pair).1;
+        json!({"host_id": host, "key": pair.key.encode()})
     };
     line(&json!({
         "run": RUN,
