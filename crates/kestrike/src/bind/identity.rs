@@ -443,6 +443,12 @@ impl Host {
     /// `SerialMissing`, `Attribute("namespace")`, `Namespaces`, then
     /// `Attribute` for the namespace's geometry. An entry a mount
     /// covers (`Host::shown`) is unreadable.
+    ///
+    /// The resolver counts the controller's entries whose names are
+    /// `nvme<c>n` followed by ASCII digits, and returns `Namespaces` with
+    /// the count unless it is one. It then returns `Namespaces(0)` when the
+    /// digits of the one entry fail `is_kernel_number`, as those of
+    /// `nvme1n01` do.
     pub fn resolve(&self, device: &DeviceRequest<'_>) -> Result<Controller, IdentityError> {
         let volume_serial = serial_of(device.volume).ok_or(IdentityError::VolumeId)?;
         // A stated serial identifies the controller, so resolution validates
@@ -552,6 +558,9 @@ impl Host {
             .collect();
         let [namespace] = <[String; 1]>::try_from(namespaces)
             .map_err(|found| IdentityError::Namespaces(found.len()))?;
+        if !(namespace.strip_prefix(&prefix)).is_some_and(is_kernel_number) {
+            return Err(IdentityError::Namespaces(0));
+        }
         let attr = |relative: &'static str| -> Result<u64, IdentityError> {
             shown(&controller.join(&namespace).join(relative))
                 .and_then(|text| text.parse().ok())
@@ -3334,14 +3343,23 @@ fn built_in_layout_driver(table: &Path) -> Option<bool> {
     )
 }
 
+/// Whether `text` is an unpadded decimal integer, the form in which the
+/// kernel prints the numbers of a device's name: `0`, or ASCII digits that
+/// start with `1` to `9`.
+fn is_kernel_number(text: &str) -> bool {
+    text == "0"
+        || (text.starts_with(|first: char| matches!(first, '1'..='9'))
+            && text.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
 /// The controller `nvme<c>` and the generic device `ng<c>n<n>` of the
 /// namespace `nvme<c>n<n>`, or `None` for another name. The kernel names all
-/// three from the same two numbers.
+/// three from the same two numbers, and [`is_kernel_number`] must admit
+/// each.
 fn character_names(namespace: &str) -> Option<(String, String)> {
     let numbers = namespace.strip_prefix("nvme")?;
     let (controller, id) = numbers.split_once('n')?;
-    let decimal = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
-    (decimal(controller) && decimal(id))
+    (is_kernel_number(controller) && is_kernel_number(id))
         .then(|| (format!("nvme{controller}"), format!("ng{numbers}")))
 }
 

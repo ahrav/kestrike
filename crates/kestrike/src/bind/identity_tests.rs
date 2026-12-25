@@ -213,6 +213,43 @@ fn ambiguous_foreign_and_malformed_identities_refuse() {
 }
 
 #[test]
+fn a_namespace_name_with_a_leading_zero_is_refused_alone_and_beside_the_kernel_s_own() {
+    let fixture = Fixture::new(4096);
+    let resolved = |fixture: &Fixture| {
+        let found = fixture.host.resolve(&DeviceRequest::ebs(VOLUME));
+        found.map(|controller| controller.namespace)
+    };
+    assert_eq!(resolved(&fixture).as_deref(), Ok("nvme1n1"), "premise");
+    let controller = fixture.host.sys.join("class/nvme/nvme1");
+    fs::rename(controller.join("nvme1n1"), controller.join("nvme1n01")).unwrap();
+    assert_eq!(resolved(&fixture), Err(IdentityError::Namespaces(0)));
+    let own = "sys/class/nvme/nvme1/nvme1n1";
+    fixture.file(&format!("{own}/nsid"), "1\n");
+    fixture.file(&format!("{own}/size"), "134217728\n");
+    fixture.file(&format!("{own}/queue/logical_block_size"), "4096\n");
+    assert_eq!(resolved(&fixture), Err(IdentityError::Namespaces(2)));
+    fs::remove_dir_all(controller.join("nvme1n01")).unwrap();
+    assert_eq!(resolved(&fixture).as_deref(), Ok("nvme1n1"));
+}
+
+#[test]
+fn a_leading_zero_in_either_number_of_a_namespace_names_no_character_node() {
+    let fixture = Fixture::new(4096);
+    let serial = "vol0123456789abcdef1";
+    let checked = |namespace: &str| fixture.host.check_unused(namespace).map(drop);
+    fixture.controller("nvme10", "0000:00:1d.0", serial, 4096);
+    assert_eq!(checked("nvme10n1"), Ok(()), "premise");
+    fixture.controller("nvme01", "0000:00:1e.0", serial, 4096);
+    let unnamed = Err(IdentityError::Unverifiable("devices"));
+    assert_eq!(checked("nvme01n1"), unnamed);
+    for entry in ["sys/block", "sys/class/block", "dev"] {
+        let entry = fixture.root.join(entry);
+        fs::rename(entry.join("nvme10n1"), entry.join("nvme10n01")).unwrap();
+    }
+    assert_eq!(checked("nvme10n01"), unnamed);
+}
+
+#[test]
 fn an_unreadable_serial_on_any_controller_refuses_resolution() {
     let fixture = Fixture::new(4096);
     // The boot volume's serial cannot be read, so the volume's controller
