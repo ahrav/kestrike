@@ -619,6 +619,7 @@ fn the_successor_s_first_fill_is_the_first_pattern_and_its_own_cut_fill_takes_no
         for emptied in [false, true] {
             let cycle = Cycle::new(reach);
             if emptied {
+                cycle.patterned();
                 cycle.rows(&[], (1, 1));
             }
             cycle.succeed();
