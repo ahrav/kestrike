@@ -193,7 +193,7 @@ fn the_document_renders_the_zone_status_states_and_blockers_by_name() {
     assert_eq!(
         rendered,
         json!({
-            "format": 6, "zone": 1, "tick": 5, "started_us": 10, "ended_us": 140, "overran": false,
+            "format": 7, "zone": 1, "tick": 5, "started_us": 10, "ended_us": 140, "overran": false,
             "observed_us": 90, "observed_at_us": 1_000,
             "directory_version": 7, "client": "Admitted", "store_alarm": "Clear", "census": 2, "cap": 4,
             "cap_below": { "cap": 4, "shards": 5 }, "inflight": 1, "owed": 0,

@@ -70,7 +70,7 @@ abandoned action is accounted for.
   the requester, agrees.
 - **Target proof:** the controller's dispatch for `{zone_name}`, every color, with the installed wave, in flight,
   or `Halted`, `Held` or at `Done` where step 2 or step 3 of [RB-wave](RB-wave.md) or of [RB-rollback](RB-rollback.md)
-  stops it or step 6 of RB-wave or step 3 of RB-rollback withholds its `Resume` for this stop, and its authorization's `until_us`. `status.json` prints an end as `gate.release.until_us` from format 6 on, under step 2's rule for the document it is taken from ([reading the reconciler status](README.md#reading-the-reconciler-status)).
+  stops it or step 6 of RB-wave or step 3 of RB-rollback withholds its `Resume` for this stop, and its authorization's `until_us`. `status.json` prints an end as `gate.release.until_us` from format 7 on, under step 2's rule for the document it is taken from ([reading the reconciler status](README.md#reading-the-reconciler-status)).
   An installed wave that reads `Held` with `inventory` and holds no action in flight, which
   [RB-wave](RB-wave.md) step 4's escalation stops ahead of a directory change, is such a wave too, read with
   its authorization's `until_us`.
@@ -141,7 +141,7 @@ abandoned action is accounted for.
   `observed_us` reads at or above the `until_us` of the authorization the gate holds, with the decision of every
   command sent before the stop read (the Precondition), the gate admits no wave action and delivers no restart
   request of that release (`Authorization` and `fn deliverable` in `failover/rollout/gate.rs`). Where a `Start`
-  or a `Rollback` of the release sent before the stop installed a later authorization (`Gate::start`), the gate holds that one, and the `until_us` step 1 recorded is not the end. A `Start` or a `Rollback` of the held release for the held color under a current authorization that expires no later than the held one reads `Accepted` and installs nothing (`Gate::start_head`), so the end is the expiry of the present installation, with its renewals. From format 6 on a document prints, as
+  or a `Rollback` of the release sent before the stop installed a later authorization (`Gate::start`), the gate holds that one, and the `until_us` step 1 recorded is not the end. A `Start` or a `Rollback` of the held release for the held color under a current authorization that expires no later than the held one reads `Accepted` and installs nothing (`Gate::start_head`), so the end is the expiry of the present installation, with its renewals. From format 7 on a document prints, as
   `gate.release.until_us`, the end the gate held at the last deploy phase before the document's tick, so the
   document of the tick whose deploy phase accepts a renewal still prints the earlier end. Take the end from a
   document of the same run whose `tick` is above the tick whose deploy phase decided the last command sent
@@ -258,7 +258,7 @@ abandoned action is accounted for.
 - **Target proof:** for each action abandoned in the zone, by step 2 or by the controller before step 1's stop (the
   ids step 1 read from the controller's action log), the operation id the `Abandon` released (the retry's id
   where a retry had replaced the action), its owner host, its shard and its `(g, E)`; and the hosts in flight, from
-  their `entries.exit.status`. `gate.abandoned` in `status.json`, from format 6 on, prints those for each abandon
+  their `entries.exit.status`. `gate.abandoned` in `status.json`, from format 7 on, prints those for each abandon
   that the gate holds and whose request can still run: its `id`, `host`, `shard`, `generation` and `attempts`,
   with `exiting`, whether a fresh report of that host shows the operation's exit in progress
   ([reading the reconciler status](README.md#reading-the-reconciler-status)). The list holds the abandons of

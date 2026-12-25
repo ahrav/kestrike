@@ -497,7 +497,7 @@ free of a `0x8005` root.
   controller's authorization for this release; every unreleased
   restart of another release and every unreleased handoff reads verified or was abandoned
   ([RB-wave](RB-wave.md) step 7), since the gate refuses the rollback `busy` while one stands. `gate.unreleased`
-  in `status.json`, from format 6 on, counts the gate's unreleased actions and `gate.transfers` the handoffs
+  in `status.json`, from format 7 on, counts the gate's unreleased actions and `gate.transfers` the handoffs
   among them ([reading the reconciler status](README.md#reading-the-reconciler-status)): at zero beside
   `gate.rebuilt` true the gate that published the document holds none, under a latched halt too, and beside
   `gate.rebuilt` false a zero is unread. A count above zero names no release, and which release a counted restart belongs
@@ -768,7 +768,7 @@ free of a `0x8005` root.
   checks. Under the first rule a wave that was installed before the command admits nothing while the bound
   stands; under the second the refusal stops no such wave, which can go on admitting.
 - **Retry or reconcile:** a lost reply: the readback of the command's decision is `TBD - BLOCKS EXECUTION`. The
-  published `gate` prints the installed release from format 6 on. Where the gate held another release id or
+  published `gate` prints the installed release from format 7 on. Where the gate held another release id or
   none before the send, a document of a later tick whose `gate.release.id` and `gate.release.target` read this
   rollback's release shows a `Rollback` of that release installed. Where the gate already held that id, as for
   a later color or a renewal, the two show nothing of this command. A document that reads another release or
@@ -904,7 +904,7 @@ free of a `0x8005` root.
   the installed color and has not read `Done`, the host takes the gate's path: the shard is a candidate of
   the wave, which restarts the host once its checks pass. Where the host's color is recorded done, also
   while a later color of the release is installed, it stays done (`Started::done`) and the gate proposes no
-  restart for a host of that color (`Gate::advance`, `Gate::candidates`): record the host and the shard it gained and escalate to `{escalation_owner}`. `gate.release` in `status.json` prints, from format 6 on, the installed color as `color` and the colors recorded done as `done`; a color of the release's color order that is neither is still to run. A `Rollback` for a later color of the release waits for that
+  restart for a host of that color (`Gate::advance`, `Gate::candidates`): record the host and the shard it gained and escalate to `{escalation_owner}`. `gate.release` in `status.json` prints, from format 7 on, the installed color as `color` and the colors recorded done as `done`; a color of the release's color order that is neither is still to run. A `Rollback` for a later color of the release waits for that
   escalation's answer. That wait has the same bound, counted from the escalation's record: past `{wave_progress_us}` with no answer, the procedure ends with the later color unsent and the rollout partial, and records the host, the shard and the unanswered escalation. A later run of this procedure sends that color only behind the escalation's answer. This bound and the bound of a refused `HostMove` read the gate's clock, on which this step's other timeouts run: the zone loop's elapsed clock, in microseconds, which never steps back and counts suspended time. A count does not carry across a controller restart or a rebuilt gate, whose clock may be another host's or another boot's: the new run starts it again from its first reading of the standing refusal or escalation, and the earlier refusal's record stands as evidence, so each restart lengthens the wait by up to one bound. A restart in place moves that shard's owner to the earlier artifact only through a
   `Rollback` of another release id under step 2. Where the shard's record names an enrolled standby whose host runs the earlier artifact or belongs to a color whose wave of the release is still to run, a handoff of the shard by [RB-handoff](RB-handoff.md), under that runbook's own checks, is the escalation owner's other path, and a send for a later color waits until that transfer has settled onto that standby. The read of the build that the standby's host runs, and that its supervisor would start, for the process that takes the shard: `TBD - BLOCKS EXECUTION`. The condition is read on the transfer's target, which the gate takes from the record's standby at the tick that admits the handoff (`Gate::handoff`), and RB-handoff step 2 marks a handoff that must reach a named standby `TBD - BLOCKS EXECUTION`, a mark this path carries: read the admitted action's target, and where it is another standby than the one read here, the path ends there and the escalation stands, with that target recorded. Where the admitted handoff ends with no transfer, at a refusal, an `Abandon` or an outcome unresolved at RB-handoff's bound, the path ends there the same way, with the shard and the action's state recorded.
   The order at the controller's start is that of [RB-wave](RB-wave.md) step 3: a controller that finds the loop

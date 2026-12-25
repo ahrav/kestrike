@@ -33,7 +33,7 @@ use serde_json::{Map, Value, json};
 use crate::part;
 use crate::state::within;
 
-pub const FORMAT: u32 = 6;
+pub const FORMAT: u32 = 7;
 pub const JSON: &str = "status.json";
 pub const SEALED: &str = "status.sealed";
 

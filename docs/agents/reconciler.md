@@ -1108,7 +1108,7 @@ neither the state directory nor the reconciler key.
 
 The files:
 
-- `status.json`, `"format": 6`: the tick's `ZoneStatus`. Per zone: `zone`
+- `status.json`, `"format": 7`: the tick's `ZoneStatus`. Per zone: `zone`
   (the zone's number), `tick`,
   `started_us` (the run's first tick), `observed_us` (the tick's start)
   and `ended_us` (the tick's end, read after its survey and seal) on the
@@ -1262,7 +1262,7 @@ The files:
 
   A tick that read no zone publishes `on_target` and each `exiting` as
   `null`: the tick read no report, so the two are unknown and not zero or
-  false. A document carries these members from format 6 on. A document of
+  false. A document carries these members from format 7 on. A document of
   a lower format holds `state` and `reason` alone, and a reader that
   requires another member refuses it by its `format` and reads the next
   tick's document.
