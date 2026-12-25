@@ -145,15 +145,38 @@ fn sampled_on(
     }
 }
 
+fn left(record: io::Result<Option<crate::process_support::Stat>>) -> bool {
+    match record {
+        Ok(None) => true,
+        Ok(Some(stat)) => stat.state == b'Z',
+        Err(error) => panic!("a process's record is unread, which is no exit: {error}"),
+    }
+}
+
 fn gone(pid: u32) -> bool {
-    let ended = || match fs::read_to_string(format!("/proc/{pid}/stat")) {
-        Err(_) => true,
-        Ok(stat) => stat
-            .rsplit_once(") ")
-            .is_some_and(|(_, rest)| rest.starts_with('Z')),
-    };
+    let pid = libc::pid_t::try_from(pid).expect("a process ID");
+    let ended = || left(crate::process_support::Stat::read(pid));
     let limit = Instant::now() + Duration::from_secs(5);
     sampled(limit, Duration::from_millis(20), ended)
+}
+
+#[test]
+fn a_process_is_gone_with_no_record_or_as_a_zombie_and_a_failed_read_is_no_exit() {
+    let record = |state| crate::process_support::Stat {
+        pid: 7,
+        state,
+        parent: 1,
+        group: 7,
+        start: 0,
+    };
+    assert!(left(Ok(None)), "no process holds the ID");
+    assert!(left(Ok(Some(record(b'Z')))), "a zombie has exited");
+    for state in [b'R', b'S', b'D', b'T'] {
+        assert!(!left(Ok(Some(record(state)))), "state {}", state as char);
+    }
+    let refused = || left(Err(io::Error::from_raw_os_error(libc::EMFILE)));
+    let refused = std::panic::catch_unwind(refused);
+    assert!(refused.is_err(), "a read that fails shows no exit");
 }
 
 fn complete(path: &Path) -> io::Result<usize> {
