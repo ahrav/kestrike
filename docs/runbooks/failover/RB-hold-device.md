@@ -666,7 +666,7 @@ volume of the zone holds that volume's replacement (CORRELATED-HOLD, `failover/l
   (`short_of_live` in `host/serve.rs`), on the same condition. The host code publishes neither of the last two
   forms: each of those parks publishes no entry, as
   [RB-retirement step 1](RB-retirement.md#step-1-confirm-the-request) states. So no report of such a park meets
-  this Deviation, and that step reads the request from a captured
+  this Deviation, and that step opens on a captured
   `Exit::Retire` or parked status labelled `retire`. [RB-blocker's step M1](RB-blocker.md#step-m1-recognise-the-refusal) reads the
   root version first and sends to retirement no entry its rule holds: such an entry keeps its request standing
   and the volume retained.
