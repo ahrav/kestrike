@@ -1159,8 +1159,12 @@ impl<P: Platform> Storage<P> {
         }
     }
 
+    /// Whether the Headroom stage may repeat: the suffix reports no queue, or fewer pending blocks than half of its
+    /// queue's bound. The read is one try of the capture mutex on the owner thread, so a try that finds the mutex
+    /// held raises the pool's count of lost tries by one beside the stage's own `contended`. A poisoned mutex reads
+    /// as no queue and raises nothing.
     fn queue_admits_repeat(&self) -> Result<bool, GateError> {
-        let queue = match self.pool.capture_lock() {
+        let queue = match self.pool.capture_lock_counted() {
             Ok(capture) => capture.suffix.backlog(|| None),
             Err(GateError::Poisoned) => None,
             Err(GateError::Contended) => return Err(GateError::Contended),

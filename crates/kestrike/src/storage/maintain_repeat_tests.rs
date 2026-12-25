@@ -208,6 +208,11 @@ fn a_busy_capture_mutex_behind_the_second_victim_ends_the_stage_with_no_third_se
     let (storage, report) = ended_by(hold_capture_mutex);
     release_holder();
     assert_eq!(
+        storage.capture_lost(),
+        1,
+        "the stage's read of the suffix queue is the call's one try of the held capture mutex, in the pool's count"
+    );
+    assert_eq!(
         (
             report.evicted,
             report.contended,

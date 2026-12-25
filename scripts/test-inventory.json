@@ -5969,6 +5969,7 @@
             "storage::layout::tests::every_one_extent_payload_lays_out_as_its_record",
             "storage::layout::tests::metadata_and_body_together_decide_one_extent",
             "storage::layout::tests::the_reciprocal_header_matches_the_header_rule_for_every_window",
+            "storage::maintain_repeat_tests::a_busy_capture_mutex_behind_the_second_victim_ends_the_stage_with_no_third_selection",
             "storage::maintain_tests::a_clean_report_leaves_only_stages_its_observations_name_as_skipped",
             "storage::maintain_tests::a_fragmented_watermark_evicts_with_no_waiter_until_placeable_units_reach_it",
             "storage::maintain_tests::a_poisoned_pool_gate_does_not_hold_more_work_forever",
