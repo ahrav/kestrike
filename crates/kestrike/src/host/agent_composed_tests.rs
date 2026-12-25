@@ -32,8 +32,9 @@ use super::serve::tests::warm_volume_certified;
 use super::{Exit, HostGate};
 use crate::failover::arbiter::{ArbiterBounds, Clock, Partition};
 use crate::failover::attachments::InstanceId;
+use crate::failover::detect::beat;
 use crate::failover::detect::host::{Reading, WatchBounds};
-use crate::failover::detect::tests::{DECLARED, SILENT, planted};
+use crate::failover::detect::tests::{DECLARED, SILENT, key, planted};
 use crate::failover::detect::{DetectBounds, Failure, Liveness};
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{Host, Namespace, ShardRecord};
@@ -1444,12 +1445,17 @@ impl Captured {
     }
 }
 
-/// A serves the warm volume under a capture policy whose passes start every millisecond, and answers no request.
+/// A serves the warm volume under a capture policy whose time ceiling is one millisecond, so a pass is due once
+/// none is in flight and a millisecond has passed since the last one started, and answers no request.
 /// Each round C's agent turns first, over the heartbeats A's agent sent the round before, and A's agent then turns
 /// over A's status of the round, so a window C's detector closes is read before A's next heartbeat reaches it. The
 /// watch starts at the first heartbeat of A's agent whose status was built with an ended command of a capture pass
 /// in the volume's report, and the tenure stops once C's detector closed [`WATCHED`] windows behind it. With
 /// `payload_alone`, A's agent turns over statuses whose `io` holds the volume report's four payload counters alone.
+///
+/// # Panics
+///
+/// Where the tenure ends before the watch has its [`WATCHED`] closes.
 fn captured_under_watch(payload_alone: bool) -> Captured {
     let volume = warm_volume_certified(0);
     let store = volume.0.clone();
@@ -1465,11 +1471,10 @@ fn captured_under_watch(payload_alone: bool) -> Captured {
                 ahead: 0,
                 working: 0,
             };
-            // The metadata commands ended when a capture pass first had a command at the device. Of the newest
-            // status A's agent turned over: whether it counted an ended command of a pass, and whether it
-            // carried a command in `pending`.
+            // The metadata commands ended when a capture pass first had a command at the device, and whether the
+            // newest status A's agent turned over counted an ended command of a pass.
             let mut pass = None;
-            let (mut counted, mut carried) = (false, false);
+            let mut counted = false;
             let (mut beating, mut watching) = (false, false);
             let (served, _) = stage.serve_until(
                 |_, _, _| {},
@@ -1504,9 +1509,8 @@ fn captured_under_watch(payload_alone: bool) -> Captured {
                     if payload_alone {
                         statuses.iter_mut().for_each(|status| status.io = payload);
                     }
-                    if let Some(status) = statuses.last() {
+                    if !statuses.is_empty() {
                         counted = pass.is_some_and(|base| metadata > base);
-                        carried = status.pending > 0;
                     }
                     let out = owner.agent.turn(
                         now,
@@ -1526,7 +1530,13 @@ fn captured_under_watch(payload_alone: bool) -> Captured {
                         }
                         // A heartbeat behind the last watched close is read by no close of `closes`.
                         let read = watching && captured.closes.len() < captured.ahead + WATCHED;
-                        captured.working += usize::from(read && carried);
+                        let carrying = |bytes: &&Vec<u8>| {
+                            let opened = beat::decode(bytes, c_host(), key);
+                            let (header, _) = opened.expect("C's key opens A's heartbeat");
+                            header.pending > 0
+                        };
+                        let carried = beats.iter().filter(carrying).count();
+                        captured.working += if read { carried } else { 0 };
                     }
                     (standby.inbound.borrow_mut()).extend(beats);
                     let watched = watching && captured.closes.len() == captured.ahead + WATCHED;
@@ -1534,6 +1544,10 @@ fn captured_under_watch(payload_alone: bool) -> Captured {
                 },
             );
             assert_eq!(served.exit, Exit::Stopped);
+            assert!(
+                watching && captured.closes.len() == captured.ahead + WATCHED,
+                "the tenure stopped behind the last watched close: {captured:?}"
+            );
             captured
         })
     };
