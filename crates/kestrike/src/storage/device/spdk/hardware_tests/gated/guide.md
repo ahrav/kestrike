@@ -1201,7 +1201,7 @@ refused open, whatever the owner's exit.
 
 A write is served where it ended with a status of success. It is unsettled where it is outstanding or ended
 with no status. A write that ended with any other status than success and the generic 0x83 fails the record
-with exit 1 and its status kept: the device stated that it refused or failed the command. Behind an exit of 3 the caller stops the exercise and keeps both hosts. The owner ends with 3
+with exit 1 and its status kept. Such a status does not show whether the block changed. Behind an exit of 3 the caller stops the exercise and keeps both hosts. The owner ends with 3
 for such a write whatever the judge and the publication answer. `returned_start` and `returned_read` print one
 `RETURNED` line with `run`, `cycle`, `ordinal`, `ok`, `served` (true, false, or null for an unsettled write)
 and `faults`. `returned_start` reads the record of the ordinal behind the last start it found ahead of its

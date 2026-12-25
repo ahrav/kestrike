@@ -400,7 +400,13 @@ struct Case {
     setup: Setup,
 }
 
-fn returned(planted: Planted) -> Case {
+type Arena = crate::storage::BufferArena<TestPlatform>;
+
+/// `staged` runs `run` over the store that two accepted tenures of this host left and `planted` then changed.
+fn staged<T>(
+    planted: &Planted,
+    run: impl for<'a> FnOnce(Setup, &'a Arena, Sim<'a>, Stood, Control) -> T,
+) -> T {
     let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, shape().bytes);
@@ -416,6 +422,23 @@ fn returned(planted: Planted) -> Case {
     (planted.table)(&registry);
     (planted.store)(&setup);
     (adapter.medium, adapter.pinned) = (planted.medium, planted.pinned);
+    run(setup, &arena, rig, adapter, registry)
+}
+
+fn returned(planted: Planted) -> Case {
+    staged(&planted, |setup, arena, rig, adapter, registry| {
+        returned_over(&planted, setup, arena, rig, adapter, registry)
+    })
+}
+
+fn returned_over<'a>(
+    planted: &Planted,
+    setup: Setup,
+    arena: &'a Arena,
+    mut rig: Sim<'a>,
+    adapter: Stood,
+    registry: Control,
+) -> Case {
     let (stops, depth) = (rig.stops, rig.planner().table_depth);
     let (logged, asked) = (registry.borrow().log.len(), Rc::clone(&adapter.asked));
     asked.set(0);
@@ -430,7 +453,7 @@ fn returned(planted: Planted) -> Case {
     };
     let (mut kept, mut ran) = (None, None);
     let tenure = |road: &mut Return| {
-        let mut deposed = road.deposed(adapter, (&arena, depth), &setup.lock);
+        let mut deposed = road.deposed(adapter, (arena, depth), &setup.lock);
         let tenured = tenured_by(&mut rig, &mut deposed, &setup, Run::of(3));
         let clean = tenured.stopped == Stopped::Clean;
         Road::served(road, &tenured, (clean, true), None);
@@ -2149,4 +2172,38 @@ fn a_report_that_ends_in_an_error_keeps_no_bytes_and_the_record_states_no_report
         case.verdict.faults
     );
     assert_eq!(case.exit, 1);
+}
+
+#[test]
+fn a_served_write_keeps_exit_3_where_the_owner_s_tenure_states_no_end() {
+    let rows: [(Medium, Option<i32>); 4] = [
+        (Medium::Serves, Some(3)),
+        (Medium::Silent, Some(3)),
+        (Medium::Late, Some(3)),
+        (Medium::Table, None),
+    ];
+    for (medium, exit) in rows {
+        let planted = Planted {
+            medium,
+            ..Planted::default()
+        };
+        let read = staged(&planted, |setup, arena, mut rig, adapter, _| {
+            let depth = rig.planner().table_depth;
+            let probe = Probe {
+                byte: planted.byte,
+                peer: planted.peer,
+                patience_us: PATIENCE_US,
+                clock: clock_over(Rc::clone(&adapter.now)),
+            };
+            let mut road = Return::new((RUN.to_owned(), CYCLE, 3), probe);
+            let mut deposed = road.deposed(adapter, (arena, depth), &setup.lock);
+            tenured_by(&mut rig, &mut deposed, &setup, Run::of(3));
+            let base = super::authority::based(setup.state.clone());
+            let mut put = |_: &std::path::Path, _: &str, _: &[u8], _| -> std::io::Result<()> {
+                panic!("a tenure that stated no end builds no record")
+            };
+            road.published(&base, (Some(INSTANCE), None), &mut put)
+        });
+        assert_eq!(read, exit, "{medium:?}");
+    }
 }

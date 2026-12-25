@@ -1558,6 +1558,20 @@ impl Return {
         put: commands::Publish<'_>,
     ) -> Option<i32> {
         let seen = self.seen.as_ref()?.borrow();
+        let judged = self.judged(base, &seen, (instance, after), put);
+        match unsettled(&seen) {
+            true => Some(SERVED),
+            false => judged,
+        }
+    }
+
+    fn judged(
+        &self,
+        base: &Base,
+        seen: &Seen,
+        (instance, after): (Option<&str>, Option<Named>),
+        put: commands::Publish<'_>,
+    ) -> Option<i32> {
         let ended = self.ended.as_ref()?;
         let limits = limits()
             .inspect_err(|why| told(format_args!("{why}")))
@@ -1572,7 +1586,16 @@ impl Return {
             ended,
             limits,
         };
-        Some(published(base, &stated, &seen, put))
+        Some(published(base, &stated, seen, put))
+    }
+}
+
+/// `unsettled` holds for a write that ended in success, that ended with no status, or that is outstanding.
+fn unsettled(seen: &Seen) -> bool {
+    match seen.write.as_ref().map(|wrote| &wrote.sent) {
+        Some(Sent::Outstanding) => true,
+        Some(Sent::Ended { status, .. }) => Served::of(*status) != Served::No,
+        Some(Sent::Refused(_)) | None => false,
     }
 }
 
