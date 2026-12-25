@@ -402,8 +402,8 @@ fn a_report_above_the_drivers_largest_command_is_refused_with_the_registrant_key
 /// A reservation command count is held to the attach's own rule ahead of the arena: the read, metadata and
 /// reservation shares of the command table stay under its depth, so a write keeps a slot. The attach shape holds
 /// eight read commands and one metadata command over a depth of 16. Two reservation commands, the loader's
-/// count, and six are planned, six leaving a write the last slot, and the reservation pool holds a buffer for
-/// each. Seven reach the depth and are refused in the plan's words, and so are eight, a sum above the depth,
+/// count, and five are planned beside the lab's two clients, and the reservation pool holds a buffer for each.
+/// Seven reach the depth and are refused in the plan's words, and so are eight, a sum above the depth,
 /// and the widest count of the limits' type, whose sum with the other shares passes that type. The refusal
 /// carries no key, since no key of the configuration sets the count, and reads the same under another
 /// registrant bound; its printed form says that no key refuses. The limits' own constructor admits each count,
@@ -411,7 +411,7 @@ fn a_report_above_the_drivers_largest_command_is_refused_with_the_registrant_key
 #[test]
 fn a_reservation_command_count_that_leaves_a_write_no_slot_is_refused_ahead_of_the_arena() {
     let limits = |commands| ReservationLimits::new(8, commands, 100_000, 200_000).unwrap();
-    for commands in [2, 6] {
+    for commands in [2, 5] {
         let fits = Config {
             limits: limits(commands),
             ..configured()
@@ -441,6 +441,32 @@ fn a_reservation_command_count_that_leaves_a_write_no_slot_is_refused_ahead_of_t
             format!("refused, by no key of the configuration: {words}")
         );
     }
+}
+
+/// A client count that the write share does not cover is refused with the clients' key, behind the endpoint's
+/// constructor. The owner's start asks a write command of the attached volume for each of its peers, and the
+/// write share is what the table's depth of 16 leaves beside its eight read commands, its metadata command
+/// and the reservation commands. Six reservation commands leave one: one client plans, and the lab's two are
+/// refused in the plan's words, which name the share and say that no key sets the reservation commands'
+/// count. Five leave two, and the two clients plan. A plan that held the count to the attach's rule alone
+/// admits six commands beside two clients, and the owner's start then refuses its PUT slots.
+#[test]
+fn a_client_count_past_the_write_share_is_refused_with_the_clients_key() {
+    let sized = |commands, clients: usize| {
+        let mut config = Config {
+            limits: ReservationLimits::new(8, commands, 100_000, 200_000).unwrap(),
+            ..configured()
+        };
+        config.clients.truncate(clients);
+        config.put.truncate(clients);
+        config
+    };
+    assert!(planned(&sized(6, 1)).is_ok());
+    assert!(planned(&sized(5, 2)).is_ok());
+    let words = "2 clients pass the write share of 1 that the command table of 16 slots leaves beside its 8 \
+        read, 1 metadata and 6 reservation commands: each client's PUT needs a write command; the reservation \
+        commands' count is the command reserve, which no key of the configuration sets";
+    assert_eq!(refusal(&sized(6, 2)), (vec!["client"], words.to_owned()));
 }
 
 /// A sizing value its constructor refuses is refused with the three sizing keys and that constructor's

@@ -39,10 +39,12 @@
 //!   count ([`ValidatedConfig::placeable_beside_largest`]), and the maintenance work is the storage's own
 //!   minimum. The reservation command count is held by the comparison the attach itself calls, over the attach
 //!   shape's shares and depth. The storage driver's largest command is a constant with no constructor ahead of the
-//!   device, and the plan holds the reservation report to that constant by its name. What has no body ahead of
-//!   the attach stays where it is judged: the endpoint's start judges its PUT shares against the attached
-//!   volume's write share, and the attach refuses an empty recovery CPU set, which [`recovery_cpus`] never
-//!   returns.
+//!   device, and the plan holds the reservation report to that constant by its name. That the write share the
+//!   table leaves covers the clients is the owner's own comparison (`PutConfig::write_share_covers`), which the
+//!   owner's start asks of the attached volume and the plan asks of the attach shape's depth less the three
+//!   shares. What has no body ahead of the attach stays where it is judged: the endpoint's start judges its
+//!   other PUT shares against the attached volume, and the attach refuses an empty recovery CPU set, which
+//!   [`recovery_cpus`] never returns.
 //! - VET-COMPARES-LAYOUT: [`Plan::vet`] compares the volume record's layout with the plan's, reads no page and
 //!   writes nothing. A shard's coverage pages are the fence's to judge, with the recovery sequences' own ends
 //!   behind it. The storage's object slots and the index's limit are both the layout's entry cap, so every
@@ -83,10 +85,11 @@
 //! count.
 //!
 //! The plan refuses a reservation command count whose share of the command table, beside the attach shape's read
-//! and metadata shares, leaves a write no slot, by the comparison the attach makes, and a reservation report
-//! above the storage driver's largest command, by the driver's own constant: such a report can be issued on no
-//! device. A device that grants less than that command refuses, at its attach, a report above its grant; that
-//! ceiling is the device's.
+//! and metadata shares, leaves a write no slot, by the comparison the attach makes; a client count that the
+//! write share so left does not cover, a write command for each client, by the comparison the owner's start
+//! makes; and a reservation report above the storage driver's largest command, by the driver's own constant:
+//! such a report can be issued on no device. A device that grants less than that command refuses, at its
+//! attach, a report above its grant; that ceiling is the device's.
 //!
 //! The layout holds four checkpoint slots for every sizing, one above the format's least, and the records' rule
 //! for a created volume holds it on the configuration's volume: a sizing on which four do not fit is refused,
@@ -644,7 +647,9 @@ impl Plan {
     ///   words; then the reservation pool's key for a report above the storage driver's largest command, in the
     ///   plan's words, and for arena pools [`BufferConfig::validate`] refuses, which no value of that key
     ///   reaches behind the report's check.
-    /// - The clients' key for an endpoint shape [`EndpointConfig::validate`] refuses.
+    /// - The clients' key for an endpoint shape [`EndpointConfig::validate`] refuses; then for a client count
+    ///   that passes the write share the command table leaves beside its read, metadata and reservation
+    ///   commands, in the plan's words.
     /// - The wire's keys for a port or a client address [`Wire::new`] refuses.
     pub fn of(config: &Config, recovery: CpuSet) -> Result<Self, Refused> {
         // The DMA policy of `dataplane` admits no host without an IOMMU, so the plan turns back the
@@ -763,6 +768,20 @@ impl Plan {
         let arena = (planned.arena().validate())
             .map_err(|error| reservations(format!("arena config: {error:?}")))?;
         planned.endpoint(&arena).map_err(refused(&CLIENTS))?;
+        // The owner's start refuses PUT slots over a write share that does not cover its peers, a write command
+        // for each client. The share is what the depth leaves beside the three shares, which the attach's
+        // comparison above holds under the depth, so the plan asks the owner's own comparison here.
+        let writes =
+            u64::from(DEPTH) - u64::from(reads) - u64::from(metadata) - u64::from(commands);
+        let clients = u16::try_from(planned.peers.len()).unwrap_or(u16::MAX);
+        if !planned.owner.put.write_share_covers(writes, clients) {
+            return Err(refused(&CLIENTS)(format!(
+                "{clients} clients pass the write share of {writes} that the command table of {DEPTH} slots \
+                 leaves beside its {reads} read, {metadata} metadata and {commands} reservation commands: each \
+                 client's PUT needs a write command; the reservation commands' count is the command reserve, \
+                 which no key of the configuration sets"
+            )));
+        }
         planned.wired().map_err(refused(&WIRE))?;
         Ok(planned)
     }
