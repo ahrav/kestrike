@@ -85,6 +85,16 @@ fn a_child_or_stream_past_its_deadline_is_stopped() {
     let case = Case::new();
     let descendant = case.root.join("descendant");
     let deadline = Duration::from_millis(100);
+    // `run_child` enters the runner at `execute_by`. This call enters at
+    // `run`, and its bounds hold the deadline that `execute` hands on.
+    let started = Instant::now();
+    let failed = run(shell("exec sleep 30"), Stderr::Capture, Some(deadline));
+    let elapsed = started.elapsed();
+    assert!(matches!(failed, Err(Failure::Deadline)), "{failed:?}");
+    assert!(
+        (deadline..Duration::from_secs(10)).contains(&elapsed),
+        "{elapsed:?}"
+    );
     for script in [
         "exec sleep 30".to_owned(),
         format!("sleep 30 & echo $! > {descendant:?}; exit 0"),
