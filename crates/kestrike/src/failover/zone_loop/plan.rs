@@ -487,6 +487,7 @@ pub struct Plan {
     /// `awaited` records the step each displaced host of a running takeover fence awaits, independently of membership
     /// in `Plan::steps`.
     pub awaited: Vec<Step>,
+    pub(crate) kept: BTreeSet<Shard>,
     pub shards: Vec<ShardPlan>,
     pub holds: Holds,
     pub inflight: usize,
@@ -537,6 +538,7 @@ pub struct Context<'a> {
     pub lapsed: &'a BTreeSet<Shard>,
     pub kept: &'a BTreeSet<Shard>,
     pub stalled: &'a BTreeSet<Shard>,
+    pub fenced: &'a BTreeSet<Shard>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -963,6 +965,7 @@ struct Zone<'a> {
     capped: Vec<Step>,
     relisted: Vec<Step>,
     deferred: Vec<Step>,
+    stood: Vec<Step>,
     awaited: Vec<Step>,
 }
 
@@ -1037,6 +1040,7 @@ impl<'a> Zone<'a> {
             capped: Vec::new(),
             relisted: Vec::new(),
             deferred: Vec::new(),
+            stood: Vec::new(),
             awaited: Vec::new(),
         }
     }
@@ -2274,7 +2278,7 @@ impl<'a> Zone<'a> {
         match event.kind {
             EventKind::Attach if awaits => {
                 if deposes && self.stalled.contains(&shard) {
-                    self.deferred.push(end);
+                    self.stood.push(end);
                 }
                 None
             }
@@ -2303,7 +2307,7 @@ impl<'a> Zone<'a> {
                     Some(true) => Some(Step::Detach { shard, host }),
                     Some(false) if awaits => {
                         if self.stalled.contains(&shard) {
-                            self.deferred.push(release);
+                            self.stood.push(release);
                         }
                         None
                     }
@@ -3257,6 +3261,7 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
         capped: Vec::new(),
         relisted: Vec::new(),
         deferred: Vec::new(),
+        kept: BTreeSet::new(),
         awaited: Vec::new(),
         shards,
         holds,
@@ -3565,6 +3570,11 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
     }
     steps.extend(releases);
     let replaces = zone.replacements(&ordered, &shards, (holds, &steps));
+    let replaced: BTreeSet<Shard> = replaces.iter().map(Step::shard).collect();
+    let paged = |shard: Shard| context.fenced.contains(&shard) && replaced.contains(&shard);
+    let stood = std::mem::take(&mut zone.stood).into_iter();
+    zone.deferred
+        .extend(stood.filter(|step| !paged(step.shard())));
     steps.extend(replaces);
     steps.extend(zone.release_outside(context.tick));
     Plan {
@@ -3577,6 +3587,7 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
         capped: std::mem::take(&mut zone.capped),
         relisted: std::mem::take(&mut zone.relisted),
         deferred: std::mem::take(&mut zone.deferred),
+        kept: context.kept.clone(),
         awaited: std::mem::take(&mut zone.awaited),
         shards,
         holds,
@@ -3806,7 +3817,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let moving = self.moving();
         let lapsed = self.lapsed(observation.zone.as_ref().ok(), started_us, now_us);
         let kept = self.losses_kept(observation.zone.as_ref().ok());
+        if let Ok(view) = &observation.zone {
+            self.keep_stages(view, (started_us, now_us));
+        }
         let stalled = self.stalled(observation.zone.as_ref().ok(), started_us, now_us);
+        let fenced = self.fences_held(observation.zone.as_ref().ok());
         let config = self.bounds.config();
         let memory = &mut self.survey;
         memory.tick += 1;
@@ -3866,6 +3881,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             lapsed: &lapsed,
             kept: &kept,
             stalled: &stalled,
+            fenced: &fenced,
         };
         let mut plan = plan(&observation, &context);
         super::deploy::withhold(self.deploy.as_ref(), &observation, &mut plan);

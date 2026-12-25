@@ -1303,9 +1303,10 @@ fn a_step_whose_own_write_back_reads_unknown_waits_unknown_behind_a_return_besid
         (cell.fixture.world).attach(lost.active, instance(lost.owner.get()));
         fault(&cell);
         let ahead = turn(&mut cell);
+        assert_eq!(stands, Verdict::Alarm(Reason::Fence), "{unknown}");
         assert_eq!(
             verdict(&ahead),
-            read(stands),
+            Some(stands),
             "{unknown}: the step that waits ahead of the fence over a relisting"
         );
         assert_eq!(ahead.detaches, [], "{unknown}");
@@ -1876,7 +1877,9 @@ fn a_peer_s_flip_parked_at_the_version_that_refused_a_loop_s_barrier_is_refused_
         let (hook, after) = (Hook::default(), After::default());
         let mut stalled = Cell::open(&peer.fixture, &quiet, &hook, &after, &peer.bounds);
         let mut kept = None;
+        let mut ticks = 0..2 * FLIP_TICKS;
         while kept.is_none_or(|kept| peer.now_us < kept + SETTLE_US) {
+            assert!(ticks.next().is_some(), "no settled first listing: {kept:?}");
             let directory = Ok(peer.fixture.directory());
             let theirs = stalled.survey(directory, &mut peer.fixture.world, peer.now_us);
             let world = &mut peer.fixture.world;

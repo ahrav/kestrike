@@ -1824,6 +1824,11 @@ fn logged_soak_storage() -> (Storage<TestPlatform>, Log) {
 /// The scripted namespace advertises `QUEUE_ENTRIES` as its maximum I/O queue size.
 const QUEUE_ENTRIES: u32 = 256;
 
+/// A scripted driver at `address` that asks for the soak's queue depth of a namespace advertising `QUEUE_ENTRIES`
+/// entries and the EBS shape's buffer size as its largest transfer. The driver holds `address` in the process's
+/// set of attached addresses from here to its detach, and the cases of a test process share that set, so `address`
+/// is one that no other case of the process uses. `recorded_attach` of the storage's attach tests states the rule,
+/// which nothing checks.
 fn granting(
     address: &str,
     registration: &mut ArenaRegistration<'_>,
@@ -3934,6 +3939,8 @@ fn attached_from(
 }
 
 /// The soak's first storage over a logged platform, and the steps of a run over `grants` that read its log.
+/// Each attach of the steps builds a scripted driver at `address`, which follows the rule [`granting`] names: no
+/// other case of the process uses it.
 fn first_steps(address: &'static str, grants: &[(u32, u32)]) -> (Storage<TestPlatform>, Steps) {
     let (storage, log) = logged_soak_storage();
     (storage, Steps::new(address, grants, &log))
@@ -4381,7 +4388,7 @@ fn the_shipped_attach_names_the_metadata_read_that_failed_and_leaves_no_controll
             Err(std::io::ErrorKind::TimedOut.into())
         }
     }
-    let bdf = "0000:5c:1e.0";
+    let bdf = "0000:5c:1f.3";
     let setup = recorded_serving_attach(bdf);
     let nvme = setup.lock.mappings().unwrap().nvme.unwrap();
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
