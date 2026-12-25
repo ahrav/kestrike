@@ -781,9 +781,14 @@ fn a_lay_under_a_mask_that_takes_the_owner_s_bits_leaves_a_mark_its_owner_reads(
 /// - The unlink fails. The removal's own file stays at the process's name, and the unlink's error is the
 ///   refusal.
 /// - The directory sync behind the unlink fails. The file is gone and the sync's error is the refusal.
+/// - The removal's first look, at the mark's name, fails. The removal ends there with the look's error, and
+///   the mark stands at its name as it stood.
+/// - The directory sync behind a return fails, over another writer's mark that was put back. That sync's
+///   error is the refusal, in the place of `Displaced`, and the mark stands at the mark's name.
 ///
-/// A return by a rename that replaces, an unlink behind a failed look, and an `ok` over a failed unlink or a
-/// failed sync each fail it.
+/// A return by a rename that replaces, an unlink behind a failed look, an `ok` over a failed unlink or a
+/// failed sync, a removal that goes on behind a failed first look, and a dropped error of the sync behind a
+/// return each fail it.
 #[test]
 fn a_removal_whose_step_fails_or_whose_return_meets_an_entry_replaces_and_drops_nothing() {
     let set_aside = format!("{MARK}.{}.aside", std::process::id());
@@ -844,6 +849,25 @@ fn a_removal_whose_step_fails_or_whose_return_meets_an_entry_replaces_and_drops_
         assert_eq!(told(answer), "removal: StorageFull", "lift: {lift}");
         assert_eq!(steps(&reached), REMOVAL, "lift: {lift}");
         assert_eq!(state.entries(), [], "lift: {lift}");
+
+        let state = State::new();
+        let (own, bytes, run) = removal(&state, lift);
+        let script = [(RecordStep::Probe, Scripted::Errno(libc::EACCES))];
+        let (answer, reached) = scripted_run(&script, |_| {}, run);
+        assert_eq!(told(answer), "look: PermissionDenied", "lift: {lift}");
+        assert_eq!(steps(&reached), REMOVAL[..1], "lift: {lift}");
+        let stands = [(MARK.to_owned(), own, Some(bytes.as_bytes().to_vec()))];
+        assert_eq!(state.entries(), stands, "lift: {lift}");
+
+        let state = State::new();
+        let (_, _, run) = removal(&state, lift);
+        let other = Another::new(&state);
+        let arriving = other.arriving(RecordStep::Rename, 1, state.mark());
+        let script = [(RecordStep::DirectorySync, Scripted::Errno(libc::ENOSPC))];
+        let (answer, reached) = scripted_run(&script, arriving, run);
+        assert_eq!(told(answer), "directory sync: StorageFull", "lift: {lift}");
+        assert_eq!(steps(&reached), RETURN, "lift: {lift}");
+        assert_eq!(state.entries(), other.alone(), "lift: {lift}");
     }
 }
 
