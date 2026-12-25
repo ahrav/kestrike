@@ -2678,26 +2678,47 @@ fn the_double_refuses_a_facts_read_on_another_controller_than_the_lookup_named()
 }
 
 /// Asks the double for the log page `log_page` in `len` bytes, through a payload of a whole page. The double
-/// refuses the request by its panic; where it takes the request, the helper ends the case with the double's
-/// answer.
+/// refuses the request by its panic; where it takes the request, the helper takes the request's entry out of
+/// the script again and ends the case with the double's answer.
 fn refused_log_page(log_page: u8, len: u32) -> ! {
     let ctrlr = NonNull::<sys::spdk_nvme_ctrlr>::dangling().as_ptr();
     let mut page = [0u8; 4096];
-    // SAFETY: `Scripted` treats the controller handle as opaque. A request it takes keeps the payload's
-    // address for a later admin poll and writes nothing through it inside the call, and the helper ends the
-    // case ahead of any poll of this thread's script.
+    let payload: *mut c_void = page.as_mut_ptr().cast();
+    // SAFETY: `Scripted` treats the controller handle as opaque and writes nothing through the payload inside
+    // the call. A request it takes keeps the payload's address in the queue of its log page, and the lines
+    // behind the call take that entry out while `page` lives: no address of the page stays in the script
+    // behind the helper, so a caller that catches the helper's panic polls this thread's script safely.
     let taken = unsafe {
         Scripted::get_log_page(
             ctrlr,
             log_page,
             u32::MAX,
-            page.as_mut_ptr().cast(),
+            payload,
             len,
             None,
             std::ptr::null_mut(),
         )
     };
+    SCRIPT.with_borrow_mut(|script| {
+        script.admin.retain(|request| request.2 != payload);
+        script.lists.retain(|request| request.2 != payload);
+    });
     panic!("the double took the request and answered {taken}");
+}
+
+/// A request the double takes leaves no address of the helper's page in the script. A whole page under each
+/// identifier the double scripts is taken, the statistics page's into one queue and the list's into the other,
+/// and behind the helper's caught panic neither queue holds an entry: a helper that panicked with the entry
+/// queued would leave the address of its ended frame to this thread's next admin poll.
+#[test]
+fn a_log_page_request_the_double_takes_leaves_no_entry_behind_the_helper() {
+    for log_page in [0xD0, 0x04] {
+        let ended = std::panic::catch_unwind(|| -> () { refused_log_page(log_page, 4096) });
+        let sentence = ended.unwrap_err().downcast::<String>().unwrap();
+        assert_eq!(*sentence, "the double took the request and answered 0");
+        let queued = SCRIPT.with_borrow(|script| (script.admin.len(), script.lists.len()));
+        assert_eq!(queued, (0, 0), "behind a taken request of {log_page:#04x}");
+    }
 }
 
 /// The double writes a whole page into the payload of each log page command it completes, so it takes a
