@@ -119,6 +119,7 @@ pub(super) struct Counted<'c, 's, O> {
     flights: Vec<Flight>,
     again: Vec<u64>,
     early: Vec<(u64, Outcome, Word, u64)>,
+    probed: Option<(Request, bool)>,
     evicted: u64,
     unread: bool,
     cut_us: u64,
@@ -148,6 +149,7 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
             flights: Vec::new(),
             again: Vec::new(),
             early: Vec::new(),
+            probed: None,
             evicted: storage.maintain_totals().evicted,
             unread: false,
             cut_us,
@@ -332,6 +334,8 @@ impl<O: Reporting> Ops for Counted<'_, '_, O> {
     fn prepare(&mut self, request: Request) {
         self.called();
         if !self.stopped {
+            let invalidation = Word::of(&request) == Word::Invalidate;
+            self.probed = invalidation.then(|| (request, self.absent(request.key)));
             self.ops.prepare(request);
         }
     }
@@ -344,7 +348,10 @@ impl<O: Reporting> Ops for Counted<'_, '_, O> {
         let word = Word::of(&request);
         let issued = &mut self.tally.issued[word as usize];
         *issued = issued.saturating_add(1);
-        let absent = word == Word::Invalidate && self.absent(request.key);
+        let absent = match self.probed.take() {
+            Some((probed, absent)) if probed == request => absent,
+            _ => word == Word::Invalidate && self.absent(request.key),
+        };
         let flight = Flight {
             id,
             request,

@@ -555,6 +555,7 @@ fn a_reading_of_the_wrapper_s_clock_that_fails_or_reaches_the_cut_ends_its_calls
 
 #[derive(Clone, Copy)]
 enum Step {
+    Prepare(Request),
     Start(Request),
     Turn,
     Hold,
@@ -591,8 +592,8 @@ fn volume(phases: &[&[Step]]) -> Vec<Phase> {
         let (mut ended, mut held, mut ids) = (Vec::new(), Vec::new(), 0u64);
         for &step in *steps {
             match step {
+                Step::Prepare(request) => ops.prepare(request),
                 Step::Start(request) => {
-                    ops.prepare(request);
                     ended.extend(ops.start(ids, request).map(|outcome| (ids, outcome)));
                     ids += 1;
                 }
@@ -666,4 +667,57 @@ fn a_phase_counts_the_write_commands_that_failed_in_it_beside_a_fill_reported_as
         [1, 1],
         "the second phase reads the first one's failed command in the volume's count"
     );
+}
+
+#[test]
+fn an_invalidation_counts_as_absent_by_the_lookup_taken_at_its_own_preparation() {
+    let request = |op: Op, key: u64| Request {
+        op,
+        key,
+        version: 1,
+        class: 0,
+    };
+    let (fill, invalidate) = (
+        |key: u64| request(Op::Fill, key),
+        |key: u64| request(Op::Invalidate, key),
+    );
+    let filled_behind_the_preparation = [
+        Step::Start(fill(0)),
+        Step::Prepare(invalidate(0)),
+        Step::Drain,
+        Step::Start(invalidate(0)),
+        Step::Drain,
+    ];
+    let present = [
+        Step::Start(fill(2)),
+        Step::Drain,
+        Step::Prepare(invalidate(2)),
+        Step::Start(invalidate(2)),
+        Step::Drain,
+    ];
+    let gone = [
+        Step::Prepare(invalidate(2)),
+        Step::Start(invalidate(2)),
+        Step::Drain,
+    ];
+    let prepared_for_another_key = [
+        Step::Start(fill(4)),
+        Step::Drain,
+        Step::Prepare(invalidate(6)),
+        Step::Start(invalidate(4)),
+        Step::Drain,
+    ];
+    let phases: [(&[Step], u64, &str); 4] = [
+        (&filled_behind_the_preparation, 1, "the key was absent"),
+        (&present, 0, "the storage holds the key"),
+        (&gone, 1, "the first invalidation removed the key"),
+        (&prepared_for_another_key, 0, "the lookup of key 6"),
+    ];
+    let ran = volume(&phases.map(|(steps, ..)| steps));
+    for (phase, (_, absent, why)) in ran.iter().zip(phases) {
+        let unacked = |(_, outcome): &&(u64, Outcome)| *outcome != Outcome::Acked;
+        assert_eq!(phase.ended.iter().find(unacked), None, "{why}");
+        assert_eq!(phase.tally.issued[Word::Invalidate as usize], 1, "{why}");
+        assert_eq!(phase.tally.absent, absent, "{why}");
+    }
 }
