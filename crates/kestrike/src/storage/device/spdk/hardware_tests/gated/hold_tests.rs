@@ -3200,8 +3200,23 @@ fn the_write_s_bytes_stand_in_its_buffer_again_once_an_unwound_read_at_the_hold_
     }
 }
 
+const LOST_CASE: &str = "storage::device::spdk::hardware_tests::gated::hold_tests::\
+                         a_device_lost_under_the_read_at_the_hold_ends_the_wait_and_leaves_the_driver_to_its_stop";
+
 #[test]
 fn a_device_lost_under_the_read_at_the_hold_ends_the_wait_and_leaves_the_driver_to_its_stop() {
+    let lost = "the driver lost its device with the read at the hold outstanding";
+    if !crate::exact_child::is_child(LOST_CASE) {
+        let child = crate::exact_child::ExactChild::spawn(LOST_CASE, &[]).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(120);
+        let (outcome, stderr) = child.finish_observed(deadline);
+        let completed = matches!(outcome, crate::exact_child::Outcome::Completed { .. });
+        assert!(completed, "{outcome:?}: {stderr:?}");
+        let said: Vec<&String> = stderr.iter().filter(|line| line.contains(lost)).collect();
+        let line = format!("cell: {WRITES}: {lost}; the record stays latched");
+        assert_eq!(said, [&line], "the owner's line, once: {stderr:?}");
+        return;
+    }
     let arena = arena();
     let mut buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
     buffer.bytes_mut()[..IO_UNIT].fill(0xa5);
@@ -3215,18 +3230,22 @@ fn a_device_lost_under_the_read_at_the_hold_ends_the_wait_and_leaves_the_driver_
         }
     };
     let mut case = holding_over(Instant::SegmentLanded, |disk| disk, turn);
+    let at = 40 * IO_UNIT;
+    case.control.shared_media().borrow_mut()[at..at + IO_UNIT].fill(0x11);
     let submitted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and the buffer, declared ahead of the driver, stands until the stop the case proves; its bytes are read again only behind that stop.
         unsafe { case.held.submit_write(token(1), units(40, 1), memory) }
     }));
     let payload = submitted.expect_err("the submit unwinds");
-    let told = (payload.downcast_ref::<String>().map(String::as_str))
-        .or(payload.downcast_ref::<&str>().copied());
-    assert_eq!(
-        told,
-        Some("the driver lost its device with the read at the hold outstanding")
-    );
+    assert_eq!(payload.downcast_ref::<&str>(), Some(&lost));
+    assert!(case.control.gone(), "the wait ended ahead of the loss");
     assert!(case.held.lost() && case.writes.borrow().latched());
+    case.control.execute_tick(64);
+    assert_eq!(
+        case.control.executed_unposted(),
+        1,
+        "the read moved its bytes and has no completion"
+    );
     assert_eq!(
         case.control.accepted(Operation::Write),
         0,
@@ -3241,6 +3260,64 @@ fn a_device_lost_under_the_read_at_the_hold_ends_the_wait_and_leaves_the_driver_
         lent,
         "the write's bytes stand in its buffer behind the stop"
     );
+    let _driver = case.held.into_inner();
+}
+
+#[test]
+fn a_device_lost_by_a_picked_completion_ends_the_arming_with_no_hold_and_no_park() {
+    let arena = arena();
+    let mut buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let rows = [
+        (
+            Instant::ActivationWrite,
+            8,
+            "the driver lost its device by the read's completion",
+        ),
+        (
+            Instant::SegmentLanded,
+            40,
+            "the driver lost its device by the held write's completion",
+        ),
+    ];
+    for (instant, unit, why) in rows {
+        let kept = instant.keeps();
+        buffer.bytes_mut()[..IO_UNIT].fill(0xa5);
+        let memory = buffer.range(UNIT as u32).unwrap();
+        let turn = move |device: &SimControl| {
+            if kept {
+                device.latch_gone_at_pick();
+            }
+            device.tick(64);
+        };
+        let mut case = holding_over(instant, |disk| disk, turn);
+        // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and the buffer, declared ahead of the driver, stands until the stop the row proves; its bytes are read again only behind that stop.
+        let submitted = unsafe { case.held.submit_write(token(1), units(unit, 1), memory) };
+        let refused = kept.then_some(GONE);
+        assert_eq!(submitted.err(), refused, "{why}");
+        if !kept {
+            case.control.latch_gone_at_pick();
+        }
+        let handed: &[u64] = if kept { &[] } else { &[1] };
+        assert_eq!(case.picked(), handed, "{why}");
+        assert!(case.control.gone(), "premise: {why}");
+        let took = case.control.accepted(Operation::Write);
+        assert_eq!(took, handed.len(), "{why}: the writes the device took");
+        let lines = case.lines();
+        let lined =
+            ["held", "write", "refused", "completed"].map(|member| stated(&lines, member).len());
+        let ended = [0, 1, usize::from(kept), usize::from(!kept)];
+        assert_eq!(lined, ended, "{why}: {lines:?}");
+        let unheld: Vec<_> = (stated(&lines, "unheld").iter())
+            .map(|line| line["why"].as_str())
+            .collect();
+        assert_eq!(unheld, [Some(why)], "{lines:?}");
+        assert_eq!((case.trip(), case.stands()), (None, (false, false, 0)));
+        let text = std::fs::read(case.scratch.path().join(WRITES)).unwrap();
+        assert!(super::reading::replay(&text).is_ok(), "{why}");
+        case.stopped();
+        let lent = buffer.bytes()[..IO_UNIT].iter().all(|byte| *byte == 0xa5);
+        assert!(lent, "{why}: the write's bytes stand in its buffer");
+    }
 }
 
 /// A trip record whose publish fails has no park behind it, and none is left at its name. The cell's
