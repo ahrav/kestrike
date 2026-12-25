@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 
 use kept_threads::child::{self, ExactChild, Launch, Launched};
 use kestrike::bind::{Host, Metadata, OwnerLock};
+use kestrike::failover::records::{Namespace, VolumeId};
 use kestrike::failover::report::Ended as Label;
 use kestrike::failover::retire::Target;
 use kestrike::host::config::Config;
@@ -40,13 +41,14 @@ use kestrike::native::{
     ReleaseReport, ReleaseStage, StartError,
 };
 use kestrike::net::ownership::ShardGeneration;
+use kestrike::storage::store::{Client, Item, Key, Store, Unavailable, Watermark, WatermarkLog};
 use kestrike::storage::{BufferConfigError, CpuSet, ServingClock};
 
 use super::exits::{ENDS, End, LABELS, usage, word};
 use super::hold::in_reach;
 use super::lines::Lines;
 use super::start::{Custody, Start, Words, closed, finished, guarded, left, on};
-use super::tenure::{Outcome, Parking, Turns, park, reading};
+use super::tenure::{Outcome, Parking, Turns, lane_behind, park, reading};
 use crate::lab_tests::{identity_host, lab_host, locking, snapshot, spawning};
 
 /// The usage text, whole.
@@ -1268,6 +1270,68 @@ fn the_turn_clock_goes_on_behind_a_suspend_and_a_failed_clock_ends_its_tenure_wi
     let fault = Exit::Fault("clock: the boot clock gave no reading".to_owned());
     assert_eq!(turns.ended(Exit::Stopped), fault);
     assert_eq!(turns.ended(Exit::Deposed), Exit::Deposed);
+}
+
+/// A store that answers no read, so a client over it tallies each read as unavailable.
+struct Unreachable;
+
+impl Store for Unreachable {
+    fn read(&mut self, _: &Key) -> Result<Option<Item>, Unavailable> {
+        Err(Unavailable)
+    }
+
+    fn write(
+        &mut self,
+        _: &Key,
+        _: &kestrike::storage::store::Write,
+    ) -> kestrike::storage::store::Outcome {
+        kestrike::storage::store::Outcome::Unknown
+    }
+
+    fn namespace(&self) -> Namespace {
+        Namespace::new([7; 16]).expect("a namespace")
+    }
+}
+
+/// A watermark log that holds an empty watermark and takes every record.
+struct Marks;
+
+impl WatermarkLog for Marks {
+    fn load(&self) -> io::Result<Watermark> {
+        Ok(Watermark::default())
+    }
+
+    fn record(&mut self, _: &Watermark) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// CYCLE-ENDS-THE-RUN ahead of the lane. Behind a client whose own tally names no end the lane's start is
+/// called with the client in its place. Behind a client that tallied one read as unavailable no start is
+/// called: the error holds the end's words, the end is kept for the run's status, and the client stays in
+/// its place for the incarnation's end. A start that reads the duties' gain alone, which begins behind the
+/// lane's start, lets the tenure serve behind that read and fails the case.
+#[test]
+fn no_lane_starts_behind_a_client_whose_own_tally_names_an_end_of_the_cycle() {
+    let cycle = Cell::new(None);
+    let opened = || Client::open(Unreachable, Marks).expect("a client");
+    let mut clean = Some(opened());
+    let started = lane_behind(&cycle, &mut clean, |client| Ok(client.take().is_some()));
+    assert_eq!((started.ok(), cycle.get()), (Some(true), None));
+
+    let mut client = opened();
+    let volume = VolumeId::new("vol-0123456789abcdef0").expect("a volume");
+    assert!(client.read_volume(volume).is_err(), "no read is answered");
+    let mut failed = Some(client);
+    let unstarted = |_: &mut Option<Client<Unreachable, Marks>>| -> io::Result<bool> {
+        panic!("no lane starts behind a cycle's end")
+    };
+    let refused = lane_behind(&cycle, &mut failed, unstarted);
+    let refused = refused.map_err(|error| (error.kind(), error.to_string()));
+    let words = "cycle: a store request failed as unavailable";
+    assert_eq!(refused, Err((io::ErrorKind::Other, words.to_owned())));
+    assert_eq!(cycle.get(), Some(CycleEnd::Unavailable));
+    assert!(failed.is_some(), "the client stays in its place");
 }
 
 /// A sink that takes each write behind a pause, as a slow reader of the process's stream does.

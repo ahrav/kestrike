@@ -24,9 +24,14 @@
 //!   (`hold`): no later command is issued, nothing is released and no park follows. A park therefore
 //!   follows two proven stops, and a parked process holds a stopped controller and a stopped port until
 //!   the body returns them to the release.
-//! - CYCLE-ENDS-THE-RUN: a serving turn that finds the store client's gain to count a request of unknown
-//!   outcome or an unavailable read ends the tenure on that turn, through the owner's teardown and the
-//!   stop; the end's tally is read once more from the client the incarnation returns.
+//! - CYCLE-ENDS-THE-RUN: a store request that ended unknown or failed as unavailable ends the cycle, also
+//!   where a retry of it succeeded. The duties' gain, which a serving turn reads, starts at the tally the
+//!   client holds as the lane starts, so the body reads the client's own tally three times: ahead of the
+//!   lane's start, for the requests of the role read, the sequence and the bring-up, where an end starts
+//!   no lane and the tenure ends through its teardown and the stop ([`lane_behind`]); on each serving turn,
+//!   as the duties' gain, where an end ends the tenure on that turn; and once more on the client the
+//!   incarnation returns. A park behind an exit holds the client inside the incarnation function, so an
+//!   end a parked incarnation's requests name is read only when that park ends.
 //! - TURNS-GO-ON: the turn clock is boot time in microseconds and never stands still ([`Turns`]). A suspend
 //!   the boot clock detects is acknowledged at the reading that meets it, so the clock goes on with the
 //!   suspended time counted. A clock that gives no reading behind that is failed for the incarnation's
@@ -41,6 +46,7 @@
 
 use std::cell::Cell;
 use std::convert::Infallible;
+use std::io;
 use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -196,6 +202,24 @@ impl Turns {
     }
 }
 
+/// Starts the store lane through `start` behind a client whose own tally names no end of the cycle, and
+/// starts none behind one that does (CYCLE-ENDS-THE-RUN): the end is kept in `cycle`, the client stays in
+/// its place for the incarnation's end, and the error holds the end's words.
+pub(crate) fn lane_behind<S: Store, L: WatermarkLog, T>(
+    cycle: &Cell<Option<CycleEnd>>,
+    client: &mut Option<Client<S, L>>,
+    start: impl FnOnce(&mut Option<Client<S, L>>) -> io::Result<T>,
+) -> io::Result<T> {
+    let tallied = client.as_ref().map(Client::outcomes);
+    match tallied.as_ref().and_then(CycleEnd::of) {
+        Some(end) => {
+            cycle.set(Some(end));
+            Err(io::Error::other(end.to_string()))
+        }
+        None => start(client),
+    }
+}
+
 /// One call of the composition's `park` with the bound `bound_us`, under `parking` (STANDBY-ENDS). Ahead of
 /// every stop the call marks a standby's wait, sets `stop` and answers that the period passed, with no
 /// sleep. Behind the stop it sleeps at most [`SLICE_US`], counts the sleep in `parked`, and answers that the
@@ -346,8 +370,12 @@ where
     let (parking, parked) = (Cell::new(Parking::Unstopped), Cell::new(0_u64));
     let mut checked = 0_u64;
     let incarnated = std::thread::scope(|threads| {
-        let lane =
-            |client: &mut Option<Client<S, L>>| Lane::start(gate, threads, client, storage, cpus);
+        let lane = |client: &mut Option<Client<S, L>>| {
+            let start = |client: &mut Option<Client<S, L>>| {
+                Lane::start(gate, threads, client, storage, cpus)
+            };
+            lane_behind(&cycle, client, start)
+        };
         // The library writes the open's line; the binary reports nothing of an open itself.
         let opened = |_: &Opening| {};
         incarnate(
