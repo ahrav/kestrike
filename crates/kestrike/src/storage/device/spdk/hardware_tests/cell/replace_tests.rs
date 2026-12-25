@@ -929,6 +929,7 @@ fn exercise(base: &Base, event: Event, arm: Arm) -> Exercise {
         event,
         arm,
         peer: None,
+        boundary: None,
     }
 }
 
@@ -1139,6 +1140,7 @@ impl Filled {
             clean: true,
             event: Event::Replace,
             peer: None,
+            boundary: None,
             start_us: None,
         };
         let judged = judged_under(
@@ -1148,7 +1150,7 @@ impl Filled {
             &mut || Some(1),
             arm,
         );
-        (judged.map(|(result, _)| result), b.held)
+        (judged.map(|(result, ..)| result), b.held)
     }
 
     fn key_of(&self, fate: Fate) -> u64 {
