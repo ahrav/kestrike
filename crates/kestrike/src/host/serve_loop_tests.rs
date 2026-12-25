@@ -497,6 +497,8 @@ pub(crate) fn staged_single_reach<R>(
     (store, media): (Shared, Media),
     make: fn() -> Storage<TestPlatform>,
     recover: impl for<'a> FnOnce(
+        &Shared,
+        &Media,
         &'a BufferArena<TestPlatform>,
         ServingClock,
     ) -> (crate::host::Tenure<'a, TestPlatform, SimDisk>, SimControl),
@@ -504,10 +506,13 @@ pub(crate) fn staged_single_reach<R>(
 ) -> R {
     let link = crate::host::link::Link::default();
     let records = store_client(&store);
+    let volume = (store.clone(), media.clone());
     staged_on(
         (store, media, shared_table(Vec::new())),
         (make, 0, TRUSTED),
-        ((), |arena, (), serving| recover(arena, serving)),
+        (volume, |arena, (store, media), serving| {
+            recover(store, media, arena, serving)
+        }),
         (Some(records), super::tests::unread(&link)),
         |staged| body(staged.map_err(settled)),
     )

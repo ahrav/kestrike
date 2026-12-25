@@ -106,6 +106,8 @@ enum Planted {
     Payload,
     Pages,
     Unenrolled,
+    Pending,
+    Unnamed,
     Named,
     Relabelled,
 }
@@ -177,6 +179,8 @@ fn damage(left: &Left) {
             | Planted::Overflow
             | Planted::Ends
             | Planted::Unenrolled
+            | Planted::Pending
+            | Planted::Unnamed
             | Planted::Named
             | Planted::Relabelled,
         )
@@ -472,7 +476,7 @@ fn tenure(
     let registry = registry_of(acquire);
     let left = Rc::new(RefCell::new(None::<Left>));
     let taken = Rc::clone(&left);
-    let (store, media) = (volume.0.clone(), volume.1.clone());
+    let before = stored_record(&volume.0);
     let run = Run {
         start,
         choices,
@@ -816,13 +820,15 @@ fn tenure(
             (Start::Single(kind), _) => staged_single_reach(
                 volume,
                 storage_of(shape.wide()),
-                |arena, serving| single_tenure((&store, &media), arena, serving),
+                |store, media, arena, serving| single_tenure((store, media), arena, serving),
                 |staged| match staged {
-                    Ok(stage) if !of_kind(&stage, *kind) => Err(OTHER_KIND.to_owned()),
-                    Ok(stage) => served(stage, run),
                     Err((exit, outcome)) => {
                         Err(format!("the bring-up ended {exit:?} with {outcome:?}"))
                     }
+                    Ok(stage) => match other_kind(&stage, *kind, &before) {
+                        Some(premise) => Err(premise),
+                        None => served(stage, run),
+                    },
                 },
             ),
         }
@@ -923,18 +929,50 @@ fn probed<D: crate::storage::Disk>(
     }
 }
 
-const OTHER_KIND: &str = "the tenure crossed on another basis or atomic unit than its kind's";
+const KIND: &str = "KIND: the single-reach tenure's";
 
-fn of_kind(stage: &Stage<'_, crate::storage::device::sim::SimDisk>, kind: Kind) -> bool {
+fn other_kind(
+    stage: &Stage<'_, crate::storage::device::sim::SimDisk>,
+    kind: Kind,
+    before: &ShardRecord,
+) -> Option<String> {
+    use crate::failover::records::{Label, LabelState};
+    use crate::storage::Labeled;
     let owner = stage.owner.as_ref().expect("a Live stage holds its owner");
     let blocks = match kind.1 {
         BlockWrite::Sealed => 1,
         BlockWrite::Atomic => u64::from(ATOMIC_UNIT) / SECTOR as u64,
     };
     let unit = stage.rounds.control.profile().map(|profile| profile.unit());
-    owner.window_basis() == Some(crate::storage::Basis::Record)
-        && owner.volume_label() != crate::storage::Labeled::Shared
-        && unit == Some(blocks)
+    let stood = match before.label {
+        None => Labeled::Unlabeled,
+        Some(Label {
+            state: LabelState::Pending,
+            id,
+        }) => Labeled::Pending(id),
+        Some(Label { id, .. }) => Labeled::Committed(id),
+    };
+    let committed = stored_record(&stage.store).label;
+    let enrolled = committed.filter(|label| label.state == LabelState::Committed);
+    if owner.window_basis() != Some(crate::storage::Basis::Record) {
+        Some(format!("{KIND} basis reads {:?}", owner.window_basis()))
+    } else if owner.volume_label() != stood {
+        let label = owner.volume_label();
+        Some(format!(
+            "{KIND} label reads {label:?} where the record held {stood:?}"
+        ))
+    } else if owner.volume_format_id() != enrolled.map(|label| label.id) {
+        let format = owner.volume_format_id();
+        Some(format!(
+            "{KIND} device holds format {format:?} under the record's {committed:?}"
+        ))
+    } else if unit != Some(blocks) {
+        Some(format!(
+            "{KIND} device states an atomic unit of {unit:?} blocks"
+        ))
+    } else {
+        None
+    }
 }
 
 fn single_tenure<'a>(
@@ -954,6 +992,14 @@ fn single_tenure<'a>(
 }
 
 fn restart_over(store: &Shared, media: &Media, wide: bool, acquire: &Start) -> Opened {
+    let mut before = stored_record(store);
+    if PLANTED.get() == Some(Planted::Pending) {
+        let pending = crate::failover::records::LabelState::Pending;
+        before.label = (before.label).map(|label| crate::failover::records::Label {
+            state: pending,
+            ..label
+        });
+    }
     let registry = registry_of(acquire);
     let volume = (store.clone(), media.clone());
     let ran = crate::sim::unwind::caught(|| {
@@ -971,16 +1017,22 @@ fn restart_over(store: &Shared, media: &Media, wide: bool, acquire: &Start) -> O
             (Start::Single(kind), _) => staged_single_reach(
                 volume,
                 storage_of(wide),
-                |arena, serving| {
+                |store, media, arena, serving| {
                     let (mut tenure, control) = single_tenure((store, media), arena, serving);
-                    if PLANTED.get() == Some(Planted::Unenrolled) {
-                        tenure.enrolled = None;
+                    match PLANTED.get() {
+                        Some(Planted::Unenrolled) => tenure.enrolled = None,
+                        Some(Planted::Unnamed) => {
+                            drop(tenure.authority.take_warm());
+                            tenure.named = None;
+                        }
+                        _ => {}
                     }
                     (tenure, control)
                 },
-                |staged| match staged {
-                    Ok(stage) if !of_kind(&stage, *kind) => Opened::Panicked(OTHER_KIND.to_owned()),
-                    staged => probed(staged),
+                |staged| {
+                    let premise =
+                        (staged.as_ref().ok()).and_then(|stage| other_kind(stage, *kind, &before));
+                    premise.map_or_else(|| probed(staged), Opened::Panicked)
                 },
             ),
         })
@@ -1010,6 +1062,23 @@ fn path_mark(warm: bool, named: bool) -> Option<String> {
             "PATH: the restart opened {} where the record it read asks a {} open",
             path_of(warm),
             path_of(named)
+        )
+    })
+}
+
+fn hits(served: &BTreeMap<u8, Got>) -> usize {
+    (served.values())
+        .filter(|got| matches!(got, Got::Bytes(_)))
+        .count()
+}
+
+fn cut_path_mark(named: bool, cut: &ShardRecord) -> Option<String> {
+    let left = cut.checkpoint.is_some();
+    (named != left).then(|| {
+        format!(
+            "PATH: the restart read a record that names {} checkpoint where the cut left one that names {}",
+            if named { "a" } else { "no" },
+            if left { "one" } else { "none" }
         )
     })
 }
@@ -1362,6 +1431,9 @@ struct Row {
     prefix: Option<usize>,
     covered: usize,
     queued: (usize, usize),
+    shown: usize,
+    durable: usize,
+    cut: bool,
     dropped: bool,
     marks: Vec<String>,
 }
@@ -1500,13 +1572,19 @@ fn sealed_base(
     let blank = crate::storage::device::sim::media(crate::storage::volume_fixture::MEDIA);
     let (store, fresh) = match over {
         Base::Single(kind) | Base::Blank(kind) => (single_store(kind.0), Start::Single(kind)),
-        Base::Warm | Base::Dropped | Base::Sealed => (
+        Base::Sealed => (
             crate::host::duties::capture_tests::fresh_store(),
             Start::Fresh,
         ),
+        Base::Warm | Base::Dropped => return Err(format!("no sealed base stands under {over:?}")),
     };
     if matches!(over, Base::Blank(_)) {
-        return Ok(((store, blank), Held::new(), fresh));
+        return match prior {
+            0 => Ok(((store, blank), Held::new(), fresh)),
+            _ => Err(format!(
+                "{over:?} runs no tenure ahead of its sweep, where {prior} were asked"
+            )),
+        };
     }
     let earlier = Shape {
         cover: false,
@@ -1553,7 +1631,10 @@ fn sweep(
         false => {
             let (mut base, mut held) = match over {
                 Base::Dropped => (dropped_volume()?, Held::new()),
-                _ => (warm_volume_certified(0), warm_objects()),
+                Base::Warm => (warm_volume_certified(0), warm_objects()),
+                Base::Sealed | Base::Single(_) | Base::Blank(_) => {
+                    unreachable!("{over:?} is a sealed base")
+                }
             };
             for at in 0..prior {
                 (base, _, _) = contained((seed, at), || {
@@ -1648,6 +1729,7 @@ fn sweep(
             );
             let mut marks = Vec::new();
             let mut served_prefix = None;
+            let mut shown = 0;
             let mut dropped = false;
             let again = match &acquire {
                 Start::Owner => Start::Owner,
@@ -1685,12 +1767,19 @@ fn sweep(
                     ));
                     marks.extend(judged);
                     marks.extend(path_mark(warm, named));
+                    if over.kind().is_some() {
+                        marks.extend(cut_path_mark(named, &left.record));
+                    }
                     served_prefix = prefix;
+                    shown = hits(&served);
                 }
                 Opened::Short { exit, outcome } => {
                     if dropped {
                         line.push_str(&format!(" next Short {exit} {outcome}"));
                     }
+                }
+                Opened::Panicked(premise) if premise.starts_with(KIND) => {
+                    return Err(format!("round {round} cut seed {cut_seed}: {premise}"));
                 }
                 Opened::Panicked(panic) => {
                     line.push_str(&format!(" -> panicked at {panic}"));
@@ -1715,6 +1804,9 @@ fn sweep(
                 prefix: served_prefix,
                 covered: left.covers_acked.len(),
                 queued: (left.covers.len(), left.queued),
+                shown,
+                durable: left.durable,
+                cut: true,
                 dropped,
                 marks,
             });
@@ -1975,6 +2067,9 @@ fn sweep_open(
                 prefix: None,
                 covered: 0,
                 queued: (0, 0),
+                shown: 0,
+                durable: 0,
+                cut: true,
                 dropped,
                 marks,
             });
@@ -2029,17 +2124,16 @@ fn chain(seed: u64, depth: usize, shape: Shape, span: u64, over: Base) -> Swept 
             Some(exit) if *exit != Exit::Stopped => Err(format!(
                 "the tenure ended {exit:?} ahead of its drawn round"
             )),
-            _ if over
-                .kind()
-                .is_some_and(|kind| !labeled(&left.record, kind.0)) =>
-            {
-                Err(format!(
-                    "the tenure's record states {:?} under {:?}",
-                    left.record.reach, left.record.label
-                ))
-            }
             Some(_) | None => Ok(left),
         });
+        if let (Some(kind), Ok(left)) = (over.kind(), &ran) {
+            assert!(
+                labeled(&left.record, kind.0),
+                "chain seed {seed} step {step}: {KIND} record states {:?} under {:?}",
+                left.record.reach,
+                left.record.label
+            );
+        }
         let left = match ran {
             Ok(left) => left,
             Err(failure) => {
@@ -2059,6 +2153,9 @@ fn chain(seed: u64, depth: usize, shape: Shape, span: u64, over: Base) -> Swept 
                     prefix: None,
                     covered: 0,
                     queued: (0, 0),
+                    shown: 0,
+                    durable: 0,
+                    cut: true,
                     dropped: false,
                     marks: vec![format!("ENDED: {failure}")],
                 });
@@ -2087,6 +2184,7 @@ fn chain(seed: u64, depth: usize, shape: Shape, span: u64, over: Base) -> Swept 
         let probe = (copied_store(&left.store), copied_media(&left.media));
         let (waiting, ledger) = (regions(&left.waiting), left.acked.len());
         let waits = left.waiting.clone();
+        let (was_cut, floor) = (left.cut, left.durable);
         let mut served_prefix = None;
         let again = reopened(&probe.0, &probe.1, (shape.wide(), &acquire));
         line.push_str(&again.text);
@@ -2109,6 +2207,9 @@ fn chain(seed: u64, depth: usize, shape: Shape, span: u64, over: Base) -> Swept 
                 ));
                 marks.extend(judged);
                 marks.extend(path_mark(warm, named));
+                if over.kind().is_some() {
+                    marks.extend(cut_path_mark(named, &record));
+                }
                 served_prefix = prefix;
                 held = (served.into_iter())
                     .filter_map(|(n, got)| match got {
@@ -2121,6 +2222,9 @@ fn chain(seed: u64, depth: usize, shape: Shape, span: u64, over: Base) -> Swept 
             Opened::Live { .. } | Opened::Short { .. } => {
                 held = Held::new();
                 base = probe;
+            }
+            Opened::Panicked(premise) if premise.starts_with(KIND) => {
+                panic!("chain seed {seed} step {step}: {premise}");
             }
             Opened::Panicked(panic) => {
                 line.push_str(&format!(" -> panicked at {panic}"));
@@ -2146,6 +2250,9 @@ fn chain(seed: u64, depth: usize, shape: Shape, span: u64, over: Base) -> Swept 
             prefix: served_prefix,
             covered: 0,
             queued: (0, 0),
+            shown: 0,
+            durable: floor,
+            cut: was_cut,
             dropped,
             marks,
         });
@@ -2266,6 +2373,9 @@ fn sweep_stale(seed: u64, prior: usize, gaps: &[usize]) -> Result<Swept, String>
                 prefix: served_prefix,
                 covered: 0,
                 queued: (0, 0),
+                shown: 0,
+                durable: 0,
+                cut: true,
                 dropped,
                 marks,
             });
@@ -2411,6 +2521,9 @@ fn sweep_stale_tenures(seed: u64, prior: usize) -> Result<Swept, String> {
                 prefix: served_prefix,
                 covered: 0,
                 queued: (0, 0),
+                shown: 0,
+                durable: 0,
+                cut: true,
                 dropped,
                 marks,
             });
@@ -2689,6 +2802,9 @@ fn control_a_landed_block_that_serves_no_longer_prefix_than_its_kept_draw_fails_
         prefix: Some(prefix),
         covered: 0,
         queued: (0, 0),
+        shown: 0,
+        durable: 0,
+        cut: true,
         dropped: false,
         marks: Vec::new(),
     };
@@ -3102,7 +3218,7 @@ impl SingleReach {
         ]
     }
 
-    fn line(&self, seed: u64) -> Result<(String, usize), String> {
+    fn line(&self, seed: u64) -> Result<(String, [usize; 2]), String> {
         for (name, swept) in self.each() {
             clean(name, swept).map_err(|failure| format!("seed {seed}: {failure}"))?;
         }
@@ -3110,18 +3226,31 @@ impl SingleReach {
         let short = count(&self.plain, |row| {
             row.prefix.is_some_and(|prefix| prefix < row.ledger)
         });
-        let double = self.wide.reached("x2", "payload");
+        let floored = count(&self.plain, |row| row.durable > 0);
+        let double = count(&self.wide, |row| {
+            let changed = |&(unit, units): &(u64, u64)| {
+                let under = |at: &u64| (unit..unit + units).contains(at);
+                units == 2
+                    && region_of(unit).starts_with("payload")
+                    && row.changed.iter().any(under)
+            };
+            row.waits.iter().any(changed)
+        });
         let covers = count(&self.covered, |row| row.covered > 0);
         let ahead = count(&self.cold, |row| !row.named);
-        let unserved = count(&self.cold, |row| !row.named && row.prefix == Some(0));
-        let behind = count(&self.cold, |row| {
-            row.named && row.prefix.is_some_and(|prefix| prefix > 0)
-        });
-        let ledgers = count(&self.chained, |row| row.ledger > 0);
+        let acknowledged = count(&self.cold, |row| !row.named && row.ledger > 0);
+        let unserved = count(&self.cold, |row| !row.named && row.shown == 0);
+        let behind = count(&self.cold, |row| row.named && row.shown > 0);
+        let ledgers = count(&self.chained, |row| row.cut && row.ledger > 0);
         if unserved != ahead {
             return Err(format!(
                 "seed {seed} cold: {} cuts ahead of the first named checkpoint serve an object",
                 ahead - unserved
+            ));
+        }
+        if acknowledged == 0 {
+            return Err(format!(
+                "seed {seed} cold: no cut ahead of the first named checkpoint holds an acknowledged mutation"
             ));
         }
         let mut identity = 0xcbf2_9ce4_8422_2325_u64;
@@ -3132,12 +3261,13 @@ impl SingleReach {
         let cuts = self.each().map(|(_, swept)| swept.cuts);
         let line = format!(
             "single-reach cuts: seed {seed}: every restart served a durable prefix; plain {} cuts, {short} short of \
-             the ledger; two-unit {} cuts, {double} over a landed two-unit write; covered {} cuts, {covers} behind \
-             an acknowledged cover; cold {} cuts, {ahead} ahead of the first named checkpoint and {behind} behind \
-             it over a served object; chain {} cuts, {ledgers} over a ledger; identity {identity:016x}",
+             the ledger and {floored} over a durable floor; two-unit {} cuts, {double} that changed payload bytes \
+             under a waiting two-unit write; covered {} cuts, {covers} behind an acknowledged cover; cold {} cuts, \
+             {ahead} ahead of the first named checkpoint and {behind} behind it over a served object; chain {} \
+             cuts, {ledgers} over a ledger; identity {identity:016x}",
             cuts[0], cuts[1], cuts[2], cuts[3], cuts[4],
         );
-        Ok((line, cuts.iter().sum()))
+        Ok((line, [cuts.iter().sum(), ledgers]))
     }
 }
 
@@ -3155,14 +3285,21 @@ pub(crate) fn single_reach_cuts(
 ) -> Result<Vec<String>, String> {
     let (kind, named) = kind_of(reach);
     let mut lines = Vec::new();
-    let mut total = 0;
+    let (mut total, mut chained) = (0, 0);
     for seed in seeds.clone() {
-        let (line, cuts) = single_reach(kind, seed)?.line(seed)?;
+        let (line, [cuts, ledgers]) = single_reach(kind, seed)?.line(seed)?;
         lines.push(line.replacen("seed ", &format!("{named}seed "), 1));
         total += cuts;
+        chained += ledgers;
+    }
+    if chained == 0 {
+        return Err(format!(
+            "{named}chain: no chained cut of {seeds:?} fell over a ledger"
+        ));
     }
     lines.push(format!(
-        "single-reach cuts: {named}{} seeds; {total} cuts, each restart on a durable prefix of its ledger",
+        "single-reach cuts: {named}{} seeds; {total} cuts, {chained} chained cuts over a ledger, each restart on a \
+         durable prefix of its ledger",
         seeds.count()
     ));
     Ok(lines)
@@ -3177,11 +3314,11 @@ fn a_cut_at_every_round_of_an_instance_reach_tenure_over_a_sealed_area_restarts_
         assert!(cuts.plain.reached(region, region) > 0, "{region} landed");
     }
     for reached in [
-        " 27 short of the ledger;",
-        " 76 over a landed two-unit write;",
+        " 27 short of the ledger and 20 over a durable floor;",
+        " 76 that changed payload bytes under a waiting two-unit write;",
         " 70 behind an acknowledged cover;",
         " 73 ahead of the first named checkpoint and 33 behind it over a served object;",
-        " chain 8 cuts, 1 over a ledger;",
+        " chain 8 cuts, 1 over a ledger; identity 868ff61cbde43c40",
     ] {
         assert!(line.contains(reached), "{reached}: {line}");
     }
@@ -3196,11 +3333,11 @@ fn a_cut_at_every_round_of_an_attached_reach_tenure_over_an_atomic_area_restarts
         assert!(cuts.plain.reached(region, region) > 0, "{region} landed");
     }
     for reached in [
-        " 14 short of the ledger;",
-        " 18 over a landed two-unit write;",
+        " 14 short of the ledger and 12 over a durable floor;",
+        " 18 that changed payload bytes under a waiting two-unit write;",
         " 45 behind an acknowledged cover;",
         " 46 ahead of the first named checkpoint and 18 behind it over a served object;",
-        " chain 8 cuts, 1 over a ledger;",
+        " chain 8 cuts, 1 over a ledger; identity b320d761e4972b57",
     ] {
         assert!(line.contains(reached), "{reached}: {line}");
     }
@@ -3230,6 +3367,11 @@ fn control_a_replay_that_excludes_nothing_serves_an_invalidated_version_behind_a
     let failure = failure_of("plain", &unexcluded);
     assert!(failure.contains("BYTES: object"), "{failure}");
     assert!(unexcluded.marked("BYTES") > 0);
+    assert!(
+        failure.contains("PREFIX: the served set equals no prefix"),
+        "{failure}"
+    );
+    assert!(unexcluded.marked("PREFIX") > 0);
 }
 
 #[test]
@@ -3238,18 +3380,6 @@ fn control_coverage_pages_rolled_back_behind_a_cut_fail_the_instance_reach_cover
     let failure = failure_of("covered", &paged);
     assert!(failure.contains("COVERED: object"), "{failure}");
     assert!(paged.marked("COVERED") > 0);
-}
-
-#[test]
-fn control_a_replay_that_excludes_nothing_fails_the_prefix_of_the_instance_reach_sweep() {
-    let plant = Planted::Replay(ReplayPlant::NoExclusion);
-    let unexcluded = single_reach_under(plant, 1, PLAIN);
-    let failure = failure_of("plain", &unexcluded);
-    assert!(
-        failure.contains("PREFIX: the served set equals no prefix"),
-        "{failure}"
-    );
-    assert!(unexcluded.marked("PREFIX") > 0);
 }
 
 #[test]
@@ -3333,6 +3463,41 @@ fn a_key_under_an_unacknowledged_cover_restarts_missing_or_at_the_value_of_the_s
         marks,
         ["COVERED: object 1 is served behind an acknowledged INVALIDATE"]
     );
+}
+
+#[test]
+fn control_a_cut_record_read_as_pending_fails_the_label_premise_of_the_instance_reach_sweep() {
+    use crate::host::serve::tests::inline;
+    let sweep = || sweep(1, 0, 4, PLAIN, Base::Single(INSTANCE));
+    let failure = planted(Planted::Pending, || inline(sweep)).map(|swept| swept.lines);
+    let failure = failure.expect_err("the planted label fails the kind's premise");
+    assert!(
+        failure.contains("KIND: the single-reach tenure's label reads Committed("),
+        "{failure}"
+    );
+    assert!(
+        failure.contains("where the record held Pending("),
+        "{failure}"
+    );
+}
+
+#[test]
+fn control_a_restart_handed_neither_the_warm_source_nor_the_named_read_fails_the_path_of_the_instance_reach_sweep()
+ {
+    let unnamed = single_reach_under(Planted::Unnamed, 1, PLAIN);
+    let failure = failure_of("plain", &unnamed);
+    let mark = "PATH: the restart read a record that names no checkpoint where the cut left one that names one";
+    assert!(failure.contains(mark), "{failure}");
+    assert!(unnamed.marked("PATH") > 0);
+}
+
+#[test]
+fn a_cold_cut_behind_a_fill_and_its_invalidate_passes_where_its_restart_serves_nothing() {
+    let cuts = single_reach(INSTANCE, 20).unwrap_or_else(|failure| panic!("{failure}"));
+    let emptied = |row: &&Row| !row.named && row.ledger == 2 && row.prefix == Some(2);
+    assert!(cuts.cold.rows.iter().any(|row| emptied(&row)), "premise");
+    let line = cuts.line(20).map(|(line, _)| line);
+    assert!(line.is_ok(), "{line:?}");
 }
 
 #[path = "duties_replacement_tests.rs"]

@@ -63,7 +63,7 @@ fn successor_stage<R>(
     staged_single_reach(
         (store.clone(), device.clone()),
         plain_storage,
-        |arena, serving| {
+        |store, device, arena, serving| {
             let sources = (&successor_inputs(), |_| local.clone());
             let (recovery, control) =
                 recovered_under(store, (device, true), (arena, serving), sources);
@@ -307,11 +307,14 @@ fn superseded_tenure(
     use crate::failover::loss::Evidence;
     use crate::failover::zone_loop::evidence::InstanceState;
     let (store, old) = (base.store.clone(), base.old.clone());
+    let stood = stored_record(&store);
     let _named = NamesAny;
     let staged = |staged: Result<SingleStage<'_>, _>| -> Result<Late, String> {
         let mut stage = match staged {
-            Ok(stage) if of_kind(&stage, base.kind) => stage,
-            Ok(_) => return Err(OTHER_KIND.to_owned()),
+            Ok(stage) => match other_kind(&stage, base.kind, &stood) {
+                Some(premise) => return Err(premise),
+                None => stage,
+            },
             Err((exit, outcome)) => {
                 return Err(format!(
                     "the old owner's bring-up ended {exit:?} with {outcome:?}"
@@ -586,7 +589,7 @@ fn superseded_tenure(
     staged_single_reach(
         (store.clone(), old.clone()),
         plain_storage,
-        |arena, serving| single_tenure((&store, &old), arena, serving),
+        |store, old, arena, serving| single_tenure((store, old), arena, serving),
         staged,
     )
 }
