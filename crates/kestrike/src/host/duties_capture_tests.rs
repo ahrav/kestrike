@@ -1266,11 +1266,13 @@ fn a_present_pair_in_an_unflushed_tail_opens_under_a_refused_clock_and_stays_los
     }
 }
 
+type Unpublished = ((u64, u32), Result<(), FillPublishError>);
+
 fn stopped_ahead_of_its_reservation(
     left: &Left,
     reading: Reading,
     fill: bool,
-) -> (Left, Option<((u64, u32), Result<(), FillPublishError>)>) {
+) -> (Left, Option<Unpublished>) {
     let ((store, media), registry) = left;
     let volume = (store.clone(), media.clone());
     staged_reading_on(volume, registry.clone(), reading, |staged| {
