@@ -640,8 +640,8 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     /// `SpdkAttachError::Authority` or, for unreadable mappings, `SpdkAttachError::Mappings`;
     /// `SpdkAttachError::Authority(AdmissionError::Binding)` when the mappings hold another entry than `built`, and
     /// when `identity_reach` classifies `built` as another reach than `reach` or the build attaches no device of its
-    /// kind; `SpdkAttachError::Identity(IdentityPart::Namespace)` for a namespace ID of zero; then the connect's
-    /// checks that `attach_restart` shares (`Mappings`, `Stale`, `Identity(IdentityPart::Record)`,
+    /// kind; `SpdkAttachError::Identity(IdentityPart::Namespace)` for a namespace ID of 0 or 0xFFFFFFFF; then the
+    /// connect's checks that `attach_restart` shares (`Mappings`, `Stale`, `Identity(IdentityPart::Record)`,
     /// `Authority(AdmissionError::Binding)` for a changed reread, `Identity` for the recorded identity,
     /// `Identity(IdentityPart::Namespace)` for a recorded namespace ID that names no individual namespace, `Geometry`
     /// for a recorded geometry that `recorded_geometry` refuses, `KernelBinding`), each ahead of the device lock; then

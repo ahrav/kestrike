@@ -185,7 +185,10 @@ impl FreshAdmission {
 /// In this order: `SpdkAttachError::Config` for an invalid `config`;
 /// `SpdkAttachError::Authority(AdmissionError::Binding)` for a shared `reach`; `SpdkAttachError::Authority` with the
 /// admission's refusal; `SpdkAttachError::Authority(AdmissionError::Binding)` when the mapping's reach differs from
-/// the `reach` argument; `SpdkAttachError::Identity(IdentityPart::Namespace)` for a mapped namespace ID of zero.
+/// the `reach` argument; `SpdkAttachError::Identity(IdentityPart::Namespace)` for a mapped namespace ID of 0 or
+/// 0xFFFFFFFF; `SpdkAttachError::Identity` with the part of the recorded identity that `recorded_identity` refuses;
+/// `SpdkAttachError::AlreadyAttached` when a driver of this process holds the mapped address;
+/// `SpdkAttachError::KernelBinding` when the mapped address is not bound to `vfio-pci`.
 pub fn admit_fresh(
     host: &Host,
     lock: &OwnerLock,
