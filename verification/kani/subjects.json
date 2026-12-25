@@ -60,6 +60,7 @@
    "crates/kestrike/src/failover/rollout/gate.rs",
    "crates/kestrike/src/failover/rollout/grade.rs",
    "crates/kestrike/src/failover/rollout/mod.rs",
+   "crates/kestrike/src/failover/rollout/print.rs",
    "crates/kestrike/src/lib.rs",
    "crates/kestrike/src/records.rs"
   ],
