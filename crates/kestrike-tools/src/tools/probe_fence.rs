@@ -17,65 +17,72 @@
 //! directory that judgment opened, so that a crash of the host does not bring the earlier
 //! receipt back on storage that honors a directory's sync.
 //!
-//! Behind the removal the tool starts the row's `probe.identity` and its `probe.command`, in
-//! that order. Each string is split into words by `split` of the crate's module `shell`, whose
-//! text states its rules for blanks, quotations and backslashes, with nothing in a word
+//! Behind the removal the tool starts the row's `probe.identity` and its `probe.command`,
+//! in that order. Each string is split into words by `split` of the crate's module `shell`,
+//! whose text states its rules for blanks, quotations and backslashes, with nothing in a word
 //! expanded. The tool splits both strings, encodes each word and prepares each start's search
 //! for its program ahead of the removal: a string that ends inside a quotation or behind a
-//! backslash, a word that holds a surrogate no byte encodes or a NUL, a first word that is
-//! empty and a bare first word of more bytes than the system's limit of a name can never
-//! start, so each ends the tool there. So does, for a bare first word, a search path that the
-//! start's search refuses: one that holds an entry as long as the system's limit of a path
-//! ahead of its last. An empty word behind the first is an argument like another. A string's
-//! words are started by `execve` alone, with no shell, in the checkout's top, with the tool's
-//! own environment and standard input. A command's output is its standard output with
-//! its standard error behind it, read as UTF-8 with U+FFFD in the place of each malformed
-//! sequence and cut to its first 4,000 code points. A command that the tool does not see end
-//! within 120 seconds of its start ends the tool, which stops the command it started and no
-//! process below it, but for a command that stopped under the tool's trace, which it leaves as
-//! it is; the tool ends once the kernel has ended the command it stops, since the shared
-//! capture's wait behind its kill has no bound. A command that ends in time and leaves a process
-//! that holds its output open ends the tool so as well, at 120 seconds, with the line
-//! `it ran past 120 seconds`, exit 2 and no receipt. The tool keeps a command's whole output in
-//! memory until the command ends or its deadline falls, and cuts it then: a large output that
-//! ends can exhaust the memory, and the deadline bounds what the tool accepts and is no ceiling
-//! of bytes. The tool takes the shared capture's reading of a command's end as it is: a command
-//! that makes the tool its tracer and stops reads as ended, with a status that holds no exit
-//! code. It ends the tool with exit 2 and no receipt, at once where it closed both streams and
-//! at 120 seconds where it holds one open, and the tool leaves that child alive, since the
-//! capture skips its kill once it holds a status; the kernel takes the child from the tool's
-//! trace at the tool's end. No row of the ledger starts such a command.
+//! backslash that escapes nothing, a word that holds a surrogate no byte encodes or a NUL,
+//! a first word that is empty and a bare first word of more bytes than the system's limit of a
+//! name can never start, so each ends the tool there. So does, for a bare first word, a search
+//! path that the start's search refuses: one that holds an entry as long as the system's limit
+//! of a path ahead of its last. An empty word behind the first is an argument like another. A
+//! string's words are started by `execve` alone, with no shell, in the checkout's top, with the
+//! tool's own environment and standard input. A command's output is its standard output with its
+//! standard error behind it, read as UTF-8 with U+FFFD in the place of each malformed sequence
+//! and cut to its first 4,000 code points. A command that the tool does not see end within
+//! 120 seconds of its start ends the tool, which stops the command it started and no process
+//! below it, but for a command whose stop under the tool's trace the capture has read, which
+//! it leaves as it is; the tool ends once the kernel has ended the command it stops, since the
+//! shared capture's wait behind its kill has no bound. A command that ends in time and leaves a
+//! process that holds its output open ends the tool so as well, at 120 seconds, with the line
+//! `it ran past 120 seconds`, exit 2 and no receipt. The tool keeps a command's whole output
+//! in memory until the command ends or its deadline falls, and cuts it then: a large output
+//! that ends can exhaust the memory, and the deadline bounds what the tool accepts and is no
+//! ceiling of bytes. The tool takes the shared capture's reading of a command's end as it is:
+//! a command that makes the tool its tracer and stops reads as ended, with a status that holds
+//! no exit code. It ends the tool with exit 2 and no receipt, at once where it closed both
+//! streams and at 120 seconds where it holds one open, and the tool leaves that child alive,
+//! since the capture skips its kill once it holds a status; the kernel takes the child from
+//! the tool's trace at the tool's end. No row of the ledger starts such a command.
 //!
-//! The tool writes a receipt only for a refused probe, one that exited with another status than 0
-//! and whose output, cut as above, holds the row's `probe.expect`: the receipt's own text is what
-//! the contract's validator reads a refusal from. A command whose end gives no exit status, one
-//! that a signal ended or that stopped under the tool's trace, is no refusal and no identity: it
-//! ends the tool with exit 2, the signal's number in its line and no receipt, the identity
-//! command and the probe alike. Every other ending behind the removal leaves the fence with no
-//! receipt, a failed write apart, so a receipt the tool wrote records its row's two strings as
-//! the tool started them and a refusal. An ending ahead of the removal starts no command and
-//! leaves an earlier receipt as it stands: words, an id, a ledger or a row the tool cannot read,
-//! a ledger that is not the checkout's own or whose place cannot be resolved, a fence the ledger
-//! does not hold or holds more than once, a string of the row of a kind named above, signal
-//! handlers the tool cannot install, a start with SIGCHLD ignored, a receipts' directory that is
-//! absent or that stands outside its place or behind a link, a signal recorded by then, and a
-//! receipt the tool cannot remove. The judgment of the receipts' directory comes a second time,
-//! ahead of the write: where the directory was moved, replaced by another directory or put behind
-//! a link while the commands ran, the tool ends there with exit 2, behind both commands, with the
-//! earlier receipt gone and none written. The tool compares no receipt with a row: whether a
-//! stored receipt is stale is the validator's judgment.
+//! The tool writes a receipt only for a refused probe, one that exited with another status
+//! than 0 and whose output, cut as above, holds the row's `probe.expect`: the receipt's own
+//! text is what the contract's validator reads a refusal from. A command whose end gives no
+//! exit status, one that a signal ended or that stopped under the tool's trace, is no refusal
+//! and no identity: it ends the tool with exit 2 and no receipt, the identity command and the
+//! probe alike, and its line holds the signal's number where the capture gave the command's
+//! status in time.  Every other ending behind the removal leaves the fence with no receipt,
+//! a failed write apart, so a receipt the tool wrote records its row's two strings as the tool
+//! started them and a refusal. An ending ahead of the removal starts no command and leaves
+//! an earlier receipt as it stands: words, an id, a ledger or a row the tool cannot read,
+//! a ledger that is not the checkout's own or whose place cannot be resolved, a fence the
+//! ledger does not hold or holds more than once, a string of the row of a kind named above,
+//! signal handlers the tool cannot install, a start with SIGCHLD ignored, a receipts' directory
+//! that is absent or that stands outside its place or behind a link, a signal that the tool's
+//! read ahead of the removal finds, and a receipt the tool cannot remove. The judgment of the
+//! receipts' directory comes a second time, ahead of the write: where the directory was moved,
+//! replaced by another directory or put behind a link while the commands ran, the tool ends there
+//! with exit 2, behind both commands, with the earlier receipt gone and none written. The tool
+//! compares no receipt with a row: whether a stored receipt is stale is the validator's judgment.
 //!
 //! The tool records SIGINT, SIGTERM and SIGHUP through the handlers of the crate's module
 //! `process`, which it installs ahead of its first thread and which leave a signal that was
-//! ignored at the tool's start ignored. It reads the record ahead of the removal, ahead of each
-//! command's start, while a command runs and ahead of the write. A recorded signal ends the tool
-//! with 128 plus the signal's number, one line of cause and no receipt written: ahead of the
-//! removal the earlier receipt stands as it was, and behind it the fence has none. While a
-//! command runs, the tool first stops that command, and no process below it, and ends once the
-//! kernel has ended it; a command that had stopped under the tool's trace it leaves as it is,
-//! at a signal as at the deadline, since the capture skips its kill once it holds a status. A
-//! signal that arrives behind the last of those reads ends nothing: the receipt is written and
-//! the tool exits 0.
+//! ignored at the tool's start ignored. It reads the record at four places: ahead of the removal,
+//! ahead of each command's start, while a command runs and ahead of the write. A signal that a
+//! read finds ends the tool with 128 plus the signal's number, one line that names the place of
+//! that read and no receipt written: where the read ahead of the removal finds it the earlier
+//! receipt stands as it was, and behind that read the fence has none. A signal recorded between
+//! a read and the act behind it takes effect at the next read, so the removal or a command's
+//! start can stand behind it. An ending that the tool reaches ahead of a read keeps its own exit:
+//! an exit 2 ahead of the removal that the tool finds before its first read, and the capture's
+//! own error, of its look at the command or of its kill, which stands ahead of the signal and
+//! can leave that command running. While a command runs, the tool first stops that command,
+//! and no process below it, and ends once the kernel has ended it; a command whose stop under
+//! the tool's trace the capture has read it leaves as it is, at a signal as at the deadline,
+//! since the capture skips its kill once it holds a status. A signal that arrives behind the
+//! last of those reads ends nothing: the write goes on, and the tool ends as the write ends,
+//! with exit 0 behind the receipt.
 //!
 //! The tool writes its one line in slices of at most 512 bytes, each behind a wait until the
 //! stream can take a write. A signal the tool has recorded ends that wait, so a stream that
@@ -83,9 +90,13 @@
 //! tool behind its last command: the tool drops the line, or what is left of it, and ends with
 //! the exit it had. That is the 128 plus the signal's number of an ending at a signal, and the
 //! 0, 1 or 2 of an ending the signal came behind. The line of a usage error stands ahead of
-//! the handlers, where a signal ends the tool by its default action. A stream that reported
-//! room and that another writer then filled holds the slice's write until its reader takes
-//! bytes.
+//! the handlers, where a signal takes the action the tool was started with. The wait has the
+//! two limits of `writable` of the crate's module `stream`. On Linux a pipe reports room only
+//! once a whole buffer slot is free, so the tool can wait where a blocking write of its slice
+//! would have gone through: a pipe whose slots are all in use and whose last page has room,
+//! with a reader that takes nothing, such as a pipe of one page that holds a short line. That
+//! wait ends when the reader takes a page or a signal is recorded. And a stream that reported
+//! room and that another writer then filled holds the slice's write until its reader takes bytes.
 //!
 //! A receipt holds the fence's id, the two strings, the identity's output with the white space at
 //! its ends stripped, the probe's output and exit status, the time of the write and `refused`,
@@ -96,29 +107,30 @@
 //! chaos guide's step names that ledger. One run of the tool at a time records a fence:
 //! `replace_file`, which puts the receipt in place, takes one caller at a time for a path.
 //!
-//! The tool exits 0 behind a written receipt, with one line on standard output. It exits 1 for a
-//! probe that was not refused, and 2 for a run on another system than Linux, a start where
-//! SIGXFSZ cannot be caught, words it cannot read, an id of another form than the ledger's ids, a
-//! ledger that is not the checkout's own, a ledger or a row it cannot read, a fence the ledger
-//! does not hold or holds more than once, a string of the row of a kind named above, signal
-//! handlers it cannot install, a start with SIGCHLD ignored, a receipts' directory out of its
-//! place or replaced while the commands ran, a receipt it cannot remove or write, a removal it
-//! cannot sync, a command that does not start, that it does not see end within 120 seconds or
-//! whose end gives no exit status, and an identity command that fails or prints nothing, which
-//! ends the tool ahead of the probe. It exits 128 plus the signal's number for a SIGINT, SIGTERM
-//! or SIGHUP it recorded. Each of those exits writes one line on standard error, which a signal
-//! recorded while the line waits for its stream can drop. The line of exit
-//! 1 holds the probe's output, and the line of an identity command that fails or prints nothing
-//! the identity's, each cut as a receipt keeps it and written as `Text::repr` of the crate's
-//! module `text` writes a text, with each line end as its escape, so that the line stays one
-//! line. Each line the tool builds then passes through `escaped` of that module ahead of its line
-//! feed, which writes each code point that ends a line or that does not print as its escape: an
-//! id that ends in a line feed, which the ledger's form of an id admits, a path and an error's
-//! words so leave the line one line. The id stands as it is in the lookup of the row, in the
-//! receipt's name and in the receipt. A write that fails can leave its new file,
-//! `.<fence-id>.json.new`, in the receipts' directory; where it fails behind the rename, at the
-//! directory's sync, the receipt stands whole behind exit 2. An ending whose own line fails to
-//! be written exits 120, behind a receipt where the tool wrote one.
+//! The tool exits 0 behind a written receipt, with one line on standard output. It exits 1
+//! for a probe that was not refused, and 2 for a run on another system than Linux, a start
+//! where SIGXFSZ cannot be caught, words it cannot read, an id of another form than the
+//! ledger's ids, a ledger that is not the checkout's own, a ledger or a row it cannot read,
+//! a fence the ledger does not hold or holds more than once, a string of the row of a kind
+//! named above, signal handlers it cannot install, a start with SIGCHLD ignored, a receipts'
+//! directory out of its place or replaced while the commands ran, a receipt it cannot remove
+//! or write, a removal it cannot sync, a command that does not start, that it does not see end
+//! within 120 seconds or whose end gives no exit status, and an identity command that fails
+//! or prints nothing, which ends the tool ahead of the probe. It exits 128 plus the signal's
+//! number for a SIGINT, SIGTERM or SIGHUP it recorded. Each of those exits writes one line
+//! on standard error, which a recorded signal drops where the line's stream has no room. The
+//! line of exit 1 holds the probe's output, and the line of an identity command that fails or
+//! prints nothing the identity's, each cut as a receipt keeps it and written as `Text::repr`
+//! of the crate's module `text` writes a text, with each line end as its escape, so that the
+//! line stays one line. Each line the tool builds then passes through `escaped` of that module
+//! ahead of its line feed, which writes each code point that ends a line or that does not print
+//! as its escape: an id that ends in a line feed, which the ledger's form of an id admits, a
+//! path and an error's words so leave the line one line. The id stands as it is in the lookup
+//! of the row, in the receipt's name and in the receipt. A write that fails can leave its new
+//! file, `.<fence-id>.json.new`, in the receipts' directory; where it fails behind the rename,
+//! at the directory's sync, the receipt stands whole behind exit 2. An ending whose own line
+//! fails to be written exits 120, behind a receipt where the tool wrote one; the run on another
+//! system than Linux exits 2 whatever becomes of its line.
 
 pub const NAME: &str = "probe-fence";
 
@@ -193,10 +205,13 @@ mod recorder {
     /// `prepared` is the command that starts `line`, a string of the row, in `top`. It splits
     /// the string by `split` of the module `shell`, encodes each word as a start takes it, the
     /// program first, and prepares the start's own search for that program. Of what can never
-    /// start it refuses: a string that ends inside a quotation or behind a backslash, a word that
-    /// holds a surrogate no byte encodes or a NUL, a string of no word, a first word that is
-    /// empty, and what the search refuses ahead of a start, a bare first word of more bytes
-    /// than the system's limit of a name among it.
+    /// start it refuses: a string that ends inside a quotation or behind a backslash that
+    /// escapes nothing, a word that holds a surrogate no byte encodes or a NUL, a string of no
+    /// word, a first word that is empty, and what the search refuses ahead of a start, a bare
+    /// first word of more bytes than the system's limit of a name among it. `exec_last` asks its
+    /// callers for a call directly ahead of the start, and this call stands ahead of the
+    /// removal: the image it builds is the one a call at the start would build, since the tool
+    /// changes neither the command nor its own environment between the two.
     fn prepared(line: &Text, top: &Path) -> Result<Command, Stop> {
         let cannot = |why: String| unrun(line, &why);
         let split = shell::split(line)
@@ -459,8 +474,8 @@ mod recorder {
     /// standard output, and else with the ending's code behind its line on standard error. Each
     /// line the record builds stands in its escaped form ahead of its line feed: an id that ends
     /// in a line feed, a path or an error's words that hold one leave the line one line. The
-    /// line goes through [`said`], so a signal recorded while it waits for its stream drops the
-    /// line, or what is left of it, and changes no exit; a write that fails turns the exit into
+    /// line goes through [`said`], so a recorded signal drops the line, or what is left of it,
+    /// where its stream has no room, and changes no exit; a write that fails turns the exit into
     /// 120. `run` catches SIGXFSZ ahead of the record, so a write past the soft file size limit
     /// fails as a write, and returns 2 behind one line where the signal cannot be caught.
     pub fn run(top: &Path, args: &[OsString]) -> u8 {

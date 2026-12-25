@@ -158,13 +158,17 @@ Exit 0 means refused with the expected text, and only then does the fence stand.
 On any other exit, stop that step and every run, and ask the owner or the workstream's
 lead, as the fence check of "Run a scenario" states: exit 1 means the
 probe was not refused, exit 2 that the tool could not read the row or write the
-receipt, that a command did not start, ran past 120 seconds or was ended or stopped by
-a signal, or that the identity command failed, and exit 128 plus a signal's number that
-the tool itself took SIGINT, SIGTERM or SIGHUP and ended the command it had started,
-where one ran; a command that had stopped under the tool's trace is left as it is, at a
-signal as at 120 seconds. Each writes one line of cause on standard error; the line of
+receipt, that a command did not start, ran past 120 seconds, was ended by a signal or
+stopped under the tool's trace, or that the identity command failed, and exit 128 plus a
+signal's number that the tool found a SIGINT, SIGTERM or SIGHUP in its record of signals
+at one of the four places where it reads that record: ahead of its removal, ahead of a
+command's start, while a command ran and ahead of its write. The tool then ended the
+command it had started, where one ran; a command whose stop under the tool's trace it
+had read is left as it is, at a signal as at 120 seconds. An ending that the tool
+reaches ahead of such a read keeps its own exit, also where a signal is recorded by
+then. Each writes one line of cause on standard error; the line of
 exit 1 holds what the probe printed, and the line of a failed identity what the identity
-printed. Where the stream of that line has no room, such as a full pipe that nobody reads,
+printed. Where the stream of that line stays without room, such as a full pipe that nobody reads,
 a signal that the tool has taken by then, or takes while the line waits, drops the line
 or what is left of it and leaves the exit as it was. Exit 1 leaves the fence with no
 receipt, and so does an exit 2, or an exit at
@@ -176,15 +180,22 @@ an exit 2 ahead of the removal, which starts no command: the tool could not read
 words, the ledger or the row, the ledger is
 not that checkout's own `chaos/ledger.json` or its place cannot be resolved, the ledger
 holds no such fence or holds its id more than once, a string of the row ends inside a
-quotation or behind a backslash, holds a word that no byte encodes or one with a NUL, or
-has a first word that is empty or a bare name above the system's limit of a name, the
+quotation or behind a backslash that escapes nothing, holds a word that no byte encodes
+or one with a NUL, or
+has a first word that is empty or a bare name above the system's limit of a name, a bare
+first word meets a search path that the start's search refuses, one with an entry as
+long as the system's limit of a path ahead of its last, the
 tool could not install its
 signal handlers or was started with SIGCHLD
 ignored, the directory
 `chaos/receipts/fences/` is absent or is reached through a link, or the receipt could
-not be removed. The tool judges that directory a second time ahead of its write: where
-the directory was moved or put behind a link while the commands ran, exit 2 comes behind
-both commands, with the earlier receipt gone and none written. Behind an exit 2 whose line reads
+not be removed. The tool judges that directory a second time ahead of its write, behind
+a probe that was refused: where
+the directory was moved, replaced by another directory or put behind a link while the
+commands ran, exit 2 comes behind
+both commands, with the earlier receipt removed from the directory it stood in and none
+written; what a command left in a directory it put at that place stands as the command
+left it. Behind an exit 2 whose line reads
 `cannot write`, list `chaos/receipts/fences/`: a failed write can leave its new file,
 `.<fence-id>.json.new`, there or, where it failed behind the rename, the receipt. The
 new file's name starts with a dot, so a plain listing hides it, and the contract check
