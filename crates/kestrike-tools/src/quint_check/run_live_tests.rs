@@ -505,23 +505,31 @@ fn a_signal_is_recorded_at_the_ready_line_and_none_once_the_run_has_ended() {
         "{unread}"
     );
     assert_eq!(quiet.recorded(), None);
-    let interrupt = Interrupt::new();
+    let interrupt = Arc::new(Interrupt::new());
+    let heard = Arc::clone(&interrupt);
     let (running, run) = mpsc::channel::<()>();
-    let mut reads = [
-        Err(std::io::Error::from(std::io::ErrorKind::NotFound)),
-        Ok(b"arg=session.qnt\n".to_vec()),
-        Ok(b"arg=session.qnt\nsignal-ready".to_vec()),
-        Ok(b"arg=session.qnt\nsignal-ready\n".to_vec()),
-    ]
-    .into_iter();
-    let read = || {
-        reads
-            .next()
-            .expect("the waiter reads no log behind the line")
+    let readings = move || {
+        let mut reads = [
+            Err(std::io::Error::from(std::io::ErrorKind::NotFound)),
+            Ok(b"arg=session.qnt\n".to_vec()),
+            Ok(b"arg=session.qnt\nsignal-ready".to_vec()),
+            Ok(b"arg=session.qnt\nsignal-ready\n".to_vec()),
+        ]
+        .into_iter();
+        let read = || {
+            reads
+                .next()
+                .expect("the waiter reads no log behind the line")
+        };
+        let signaled = signal_at_marker(read, &heard, libc::SIGINT, &run);
+        (signaled, reads.len())
     };
-    let signaled = signal_at_marker(read, &interrupt, libc::SIGINT, &run);
+    let (signaled, unread) = crate::gameday::test_support::within_deadline(
+        "the waiter's readings of a run that is running",
+        readings,
+    );
     assert_eq!(signaled, Ok(()), "the wait lasts while its run is running");
-    assert_eq!(reads.len(), 0, "each reading ahead of the line is a miss");
+    assert_eq!(unread, 0, "each reading ahead of the line is a miss");
     assert_eq!(interrupt.recorded(), Some(libc::SIGINT));
     drop(running);
 }
