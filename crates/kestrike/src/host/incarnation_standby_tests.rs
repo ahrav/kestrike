@@ -700,13 +700,24 @@ fn one_view_period(requests: &[(bool, Key)]) -> Result<(), &'static str> {
 /// A caller whose `park` answers at once that its period passed holds no process parked, and such a `park`
 /// paces no role read of a standby's wait. Where it stores the stop flag at every call, the wait ends
 /// `Exit::Stopped` at its first view period: the store took the role read of `begin` alone, and the end is a
-/// refused open with the transport returned and no stop.
+/// refused open with the transport returned and no stop. The wait did nothing of its own ahead of that end:
+/// the link's cell holds the incarnation's `Starting` status and no status of the wait, the witness clock was
+/// never read, and the nomination of the record's target that stood in the inbox from ahead of the
+/// incarnation stands there unread.
 #[test]
 fn a_park_that_ends_at_once_and_stores_the_stop_ends_a_standby_s_wait_at_its_first_view_period() {
     let (world, link) = (World::standby(), Link::default());
+    let nominated = Inbound::Nominate(witness_of(&world.store));
+    assert!(link.inbox.deliver(nominated));
+    let readings = Rc::new(Cell::new(0_u32));
+    let read = Rc::clone(&readings);
     let drive = Drive {
         holder: c_holder(),
         halts_in_park: true,
+        witness_us: Box::new(move || {
+            read.set(read.get() + 1);
+            999
+        }),
         ..Drive::plain()
     };
     let ran = incarnation(&world, &link, drive);
@@ -716,6 +727,10 @@ fn a_park_that_ends_at_once_and_stores_the_stop_ends_a_standby_s_wait_at_its_fir
     assert_eq!(ending.exit, Exit::Stopped);
     assert_eq!(ran.events, ["park", "told"]);
     assert_eq!((ending.stopped, ran.custody), (Stopped::Nothing(()), None));
+    let published = standing_on(&link).map(|(phase, _)| phase);
+    assert_eq!(published, Some(Phase::Starting), "no status of the wait");
+    assert_eq!(readings.get(), 0, "no reading of the witness clock");
+    assert_eq!(link.inbox.hold().len(), 1, "the nomination stays unread");
 }
 
 /// The control of [`one_view_period`]. Behind a `park` that answers at once and stores no stop at its first
