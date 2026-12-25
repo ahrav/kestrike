@@ -219,6 +219,10 @@ impl Desk {
         self.flight.is_some()
     }
 
+    pub(crate) fn stating(&mut self, refused_as: Option<String>) {
+        self.refused_as = refused_as;
+    }
+
     fn told(&self, id: u64, outcome: &str, hit: Option<(Verified, Option<Stamp>)>) -> String {
         let (version, stamp, bytes) = match hit {
             Some((verified, stamp)) => (
@@ -345,7 +349,7 @@ impl Server {
     }
 
     pub(crate) fn stating(&mut self, refused_as: Option<String>) {
-        self.desk.refused_as = refused_as;
+        self.desk.stating(refused_as);
     }
 
     /// Queues the reply of the operation in flight on the connection that asked it. Where that client left, the write fails and `hang_up` drops the reply.

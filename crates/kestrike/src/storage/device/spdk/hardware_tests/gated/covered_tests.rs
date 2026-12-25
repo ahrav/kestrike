@@ -389,6 +389,34 @@ fn a_refused_reply_carries_the_owner_s_status_and_no_other_outcome_does() {
             "{outcome}"
         );
     }
+    use super::super::cell::channel::Desk;
+    use super::super::cell::ops::Outcome;
+    let mut desk = Desk::new(RUN, CYCLE, 9);
+    let told = |desk: &mut Desk, outcome| {
+        let line = desk.ended(outcome, None, None);
+        stated_reply(line.trim_end(), 0).map(|(reply, stated)| (reply.replied, stated))
+    };
+    desk.stating(Some("Contended".to_owned()));
+    let contended = Some("Contended".to_owned());
+    assert_eq!(
+        told(&mut desk, Outcome::Refused),
+        Ok((Replied::Refused, contended))
+    );
+    assert_eq!(
+        told(&mut desk, Outcome::Refused),
+        Ok((Replied::Refused, None)),
+        "a status is stated with one reply"
+    );
+    desk.stating(Some("Contended".to_owned()));
+    assert_eq!(
+        told(&mut desk, Outcome::Acked),
+        Ok((Replied::Acked, None)),
+        "a status stands beside a refused reply alone"
+    );
+    assert_eq!(
+        told(&mut desk, Outcome::Refused),
+        Ok((Replied::Refused, None))
+    );
     use super::ops::refused_as;
     use crate::net::{Status, UploadOutcome};
     assert_eq!(
@@ -750,9 +778,10 @@ fn the_whole_cycle_passes_and_the_ledger_takes_the_refills_alone() {
 /// The same cycle with one thing planted, each row with the printed result and the result of the report on
 /// disk. With the generation record of the judged start removed, the check reads `check:4`. With the coverage
 /// pages emptied behind the flip, the spare acknowledges a covered fill and the check reads
-/// `check:covered-fill`, in its line and in its report. Under the control arm, and under another event, the
-/// same emptied pages leave the cell's result standing: neither sends a covered fill. A key that the spare
-/// answers with a hit ahead of any refill, and an owner that keeps no refill, read `check:4`.
+/// `check:covered-fill`, in its line and in its report. Under the control arm the same emptied pages leave the
+/// cell's result standing: that arm sends no covered fill. A key that the spare answers with a hit ahead of
+/// any refill, and an owner that keeps no refill, read `check:4`. A result that the cell's check failed
+/// stands as it is where the step would end in an error: the step runs behind a passed result alone.
 #[test]
 fn the_whole_cycle_reads_its_rule_in_the_line_and_in_the_report_for_each_planted_fault() {
     let unrecorded: Plant = |cell| {
@@ -787,6 +816,14 @@ fn the_whole_cycle_reads_its_rule_in_the_line_and_in_the_report_for_each_planted
             Cycled {
                 forgetful: true,
                 ..Cycled::of(|_| {})
+            },
+            (false, "check:4"),
+        ),
+        (
+            "no record and no key invalidated",
+            Cycled {
+                keys: 7,
+                ..Cycled::of(unrecorded)
             },
             (false, "check:4"),
         ),
