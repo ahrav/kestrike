@@ -7,10 +7,10 @@ use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
+use super::Set;
 use super::identity::litmus_names;
 use super::judgment::{Failure, Judged, judge, linked, member_path, member_path_os, read_json};
 use super::reads::{Reads, Refusal, exists, is_linked, listing};
-use super::{EXPECTED, LITMUS};
 use crate::environ::Environ;
 use crate::genmc::refusal::Code;
 use crate::json::{Integer, Object, Value};
@@ -21,11 +21,6 @@ const COMMITTED: [&str; 3] = [
     "scripts/test-inventory.json",
     "scripts/test-registry.json",
     "verification/obligations.json",
-];
-
-const ASSUMPTIONS: [&str; 2] = [
-    "finite C11/RC11 litmus evidence for the inventoried encodings only",
-    "the Rust translation, compiler and hardware obligations stay separate",
 ];
 
 const CI: [&str; 3] = ["GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB"];
@@ -67,16 +62,26 @@ fn string(text: &str) -> Value {
 /// symbolic link, `derive` gives the tool failure `<path> is a symbolic link`.
 pub fn derive(
     top: &Path,
+    set: &Set,
     evidence: &Path,
     revision: Option<&Text>,
     host: bool,
     environ: &Environ,
 ) -> Result<Derived, Failure> {
-    derive_reading(top, evidence, revision, host, environ, &mut Reads::new())
+    derive_reading(
+        top,
+        set,
+        evidence,
+        revision,
+        host,
+        environ,
+        &mut Reads::new(),
+    )
 }
 
 fn derive_reading(
     top: &Path,
+    set: &Set,
     evidence: &Path,
     revision: Option<&Text>,
     host: bool,
@@ -84,11 +89,11 @@ fn derive_reading(
     reads: &mut Reads,
 ) -> Result<Derived, Failure> {
     let mut expected = None;
-    let judged = read_json(reads, &top.join(EXPECTED))
+    let judged = read_json(reads, &top.join(set.expected))
         .map_err(Failure::from)
         .and_then(|declared| {
             let declared = expected.insert(declared);
-            judge(top, evidence, declared, host, reads)
+            judge(top, set, evidence, declared, host, reads)
         })
         .and_then(|results| {
             let pins = member_path(evidence, "pins.txt");
@@ -131,6 +136,7 @@ fn derive_reading(
         evidence,
         reads,
         Record {
+            set,
             revision,
             completion,
             code,
@@ -149,6 +155,7 @@ fn derive_reading(
 }
 
 struct Record<'r> {
+    set: &'r Set,
     revision: Option<&'r Text>,
     completion: &'static str,
     code: u8,
@@ -168,7 +175,7 @@ struct Record<'r> {
 ///
 /// `inputs` returns [`Failure::Os`] with the error of a [`Refusal::Failed`] name that is a regular
 /// file with links followed.
-fn inputs(top: &Path, evidence: &Path, reads: &mut Reads) -> Result<Object, Failure> {
+fn inputs(top: &Path, set: &Set, evidence: &Path, reads: &mut Reads) -> Result<Object, Failure> {
     let mut names: Vec<Vec<u8>> = ["identity.json", "pins.txt", "report.json"]
         .into_iter()
         .map(|name| name.as_bytes().to_vec())
@@ -209,7 +216,7 @@ fn inputs(top: &Path, evidence: &Path, reads: &mut Reads) -> Result<Object, Fail
             digests.insert(Text::from_os(OsStr::from_bytes(&name)), string(&digest));
         }
     }
-    let directory = top.join(LITMUS);
+    let directory = top.join(set.litmus);
     let mut litmus: Vec<Vec<u8>> = litmus_names(&directory)?
         .into_iter()
         .map(|name| name.as_bytes().to_vec())
@@ -226,11 +233,11 @@ fn inputs(top: &Path, evidence: &Path, reads: &mut Reads) -> Result<Object, Fail
     litmus.dedup();
     let mut committed: Vec<Vec<u8>> = COMMITTED
         .into_iter()
-        .chain([EXPECTED])
+        .chain([set.expected])
         .map(|path| path.as_bytes().to_vec())
         .collect();
     committed.extend(litmus.into_iter().map(|name| {
-        let mut path = format!("{LITMUS}/").into_bytes();
+        let mut path = format!("{}/", set.litmus).into_bytes();
         path.extend(name);
         path
     }));
@@ -268,7 +275,7 @@ fn receipt(
     record: Record<'_>,
 ) -> Result<Value, Failure> {
     let credited = record.code == 0;
-    let inputs = inputs(top, evidence, reads)?;
+    let inputs = inputs(top, record.set, evidence, reads)?;
     let pins = member_path(evidence, "pins.txt");
     let provenance: Vec<Value> = if let Some(bytes) = pinned(reads, &pins)? {
         Text::from(String::from_utf8_lossy(bytes).as_ref())
@@ -309,7 +316,7 @@ fn receipt(
     }
     let mut receipt = Object::new();
     receipt.insert("job", string("rc11"));
-    receipt.insert("module", Value::Null);
+    receipt.insert("module", record.set.module().map_or(Value::Null, string));
     receipt.insert("lane", string("rc11"));
     receipt.insert(
         "revision",
@@ -321,7 +328,7 @@ fn receipt(
     receipt.insert("tool", Value::Object(tool));
     receipt.insert(
         "assumptions",
-        Value::Array(ASSUMPTIONS.into_iter().map(string).collect()),
+        Value::Array(record.set.assumptions.into_iter().map(string).collect()),
     );
     receipt.insert("bounds", Value::Object(bounds));
     receipt.insert("completion", string(record.completion));

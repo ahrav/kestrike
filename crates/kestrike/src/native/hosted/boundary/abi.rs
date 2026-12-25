@@ -89,7 +89,7 @@ pub struct Client {
     pub batch: u32,
 }
 
-/// What a C caller starts from, a member for each leaf value of the handle's configuration behind the two head words: `kestrike_config`. A list is a pointer and a count, a path a pointer and a length in bytes, and the credential 32 bytes behind a pointer. `port`, the client's own base UDP port, is a number in the host's byte order, as a peer's is.
+/// What a C caller starts from, a member for each leaf value of the handle's configuration behind the two head words, but for the key function, which the boundary's build fixes at the closed set's one member: `kestrike_config`. A list is a pointer and a count, a path a pointer and a length in bytes, and the credential 32 bytes behind a pointer. `port`, the client's own base UDP port, is a number in the host's byte order, as a peer's is.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct Config {

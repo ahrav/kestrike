@@ -1,0 +1,104 @@
+{
+ "rows": [
+  {
+   "case": "the_clock_daemon_s_units_run_the_build_and_write_the_record_the_reader_takes_and_the_guides_name_them",
+   "document": "crates/kestrike/clock-daemon/kestrike-clock.service",
+   "region": [],
+   "in": [
+    "\nWants=kestrike-clock-record.service\n",
+    "\nRuntimeDirectory=kestrike-clock\nRuntimeDirectoryMode=0750\nRuntimeDirectoryPreserve=yes\n",
+    "\nExecStartPre=+/bin/chmod a+r /dev/vmclock0\nExecStartPre=+/bin/rm -f /run/kestrike-clock-writer\n",
+    "\nExecStart=/usr/local/bin/kestrike-clockbound --max-drift-rate 50\nRestart=always\n"
+   ],
+   "count": {"ExecStartPre=": 2, "ExecStart=": 1}
+  },
+  {
+   "case": "the_clock_daemon_s_units_run_the_build_and_write_the_record_the_reader_takes_and_the_guides_name_them",
+   "document": "crates/kestrike/clock-daemon/kestrike-clock-record.service",
+   "region": [],
+   "in": [
+    "\nBindsTo=kestrike-clock.service\nAfter=kestrike-clock.service\n",
+    "ExecStart=/bin/sh -c 'new=/run/kestrike-clock-writer.new; until pid=$$(systemctl show -p MainPID --value kestrike-clock.service) && ",
+    "/usr/local/bin/kestrike-inspect clock-writer --pid \"$$pid\" --segment /run/kestrike-clock/shm0 > \"$$new\" && [ -s \"$$new\" ] && mv -f \"$$new\" /run/kestrike-clock-writer; do sleep 1; done'\n",
+    "\nTimeoutStartSec=30\nRestart=on-failure\nRestartSec=1\n"
+   ],
+   "count": {"ExecStart=": 1}
+  },
+  {
+   "case": "the_clock_daemon_s_units_run_the_build_and_write_the_record_the_reader_takes_and_the_guides_name_them",
+   "document": "crates/kestrike/clock-daemon/patches/0001-one-ordered-writer-keeps-the-segment.patch",
+   "region": [],
+   "in": [
+    "+pub const CLOCKBOUND_SHM_DEFAULT_PATH: &str = \"/run/kestrike-clock/shm0\";\n",
+    "+        alone.try_lock().map_err(Error::from)?;\n",
+    "+            atomic::fence(atomic::Ordering::Release);\n"
+   ]
+  },
+  {
+   "case": "the_clock_daemon_s_units_run_the_build_and_write_the_record_the_reader_takes_and_the_guides_name_them",
+   "document": "crates/kestrike/src/soak/bound.rs",
+   "region": [],
+   "in": [
+    "    clock_wait: START_WAIT,\n",
+    "        clock_wait,\n        Serving::requested,\n        CLOCK.max_uncertainty_ns,\n    ) {"
+   ],
+   "count": {"SegmentV2::open_waiting(": 1}
+  },
+  {
+   "case": "the_clock_daemon_s_units_run_the_build_and_write_the_record_the_reader_takes_and_the_guides_name_them",
+   "document": "crates/kestrike/src/storage/portable/segment_v2.rs",
+   "region": [],
+   "in": [
+    "pub const DEFAULT_WRITER_RECORD: &str = \"/run/kestrike-clock-writer\";",
+    "#[cfg(target_arch = \"aarch64\")]\npub const DEFAULT_SEGMENT: &str = \"/run/kestrike-clock/shm0\";",
+    "pub const START_WAIT: Duration = Duration::from_secs(30);",
+    "const START_IDLE_NS: u64 = NANOS_PER_SECOND;"
+   ]
+  },
+  {
+   "case": "the_clock_daemon_s_units_run_the_build_and_write_the_record_the_reader_takes_and_the_guides_name_them",
+   "document": "crates/kestrike/src/storage/portable/clock_record.rs",
+   "region": [],
+   "in": ["pub const MAPPING_WAIT: Duration = Duration::from_secs(10);"]
+  },
+  {
+   "case": "the_clock_daemon_s_units_run_the_build_and_write_the_record_the_reader_takes_and_the_guides_name_them",
+   "document": "crates/kestrike/clock-daemon/README.md",
+   "region": [{"section": "## The build"}],
+   "in": [
+    "target=aarch64-unknown-linux-musl",
+    "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld",
+    "-C target-feature=+crt-static -C relocation-model=static\"",
+    "cargo +1.99.0 build --locked --release --target $target -p clock-bound-d --bin clockbound",
+    "SHA-256 `1bfd26ab3d8e509336e78ceca26ac4d777a1183c36f4a05573a983e81795af4b`",
+    "It holds no entry at this revision"
+   ]
+  },
+  {
+   "case": "the_clock_daemon_s_units_run_the_build_and_write_the_record_the_reader_takes_and_the_guides_name_them",
+   "document": "crates/kestrike/clock-daemon/README.md",
+   "region": [{"section": "## The units"}],
+   "in": ["Do not run the vendor's daemon beside this one on a host."]
+  },
+  {
+   "case": "the_clock_daemon_s_units_run_the_build_and_write_the_record_the_reader_takes_and_the_guides_name_them",
+   "document": "crates/kestrike/clock-daemon/README.md",
+   "region": [{"section": "## A daemon replaced in service"}],
+   "in": [
+    "for at most 30 s",
+    "The wait ends once a second has passed in which the segment was"
+   ]
+  },
+  {
+   "case": "the_clock_daemon_s_units_run_the_build_and_write_the_record_the_reader_takes_and_the_guides_name_them",
+   "document": "crates/kestrike/clock-daemon/README.md",
+   "region": [{"section": "## Laying the build on a host"}],
+   "in": [
+    "Install it at `/usr/local/bin/kestrike-clockbound`, the path the unit's `ExecStart=` names",
+    "Install `kestrike-inspect` at `/usr/local/bin/kestrike-inspect`, the path the record's unit names",
+    "Name `After=kestrike-clock-record.service` and `Wants=kestrike-clock-record.service` in each owner's",
+    "Read `/run/kestrike-clock-writer`"
+   ]
+  }
+ ]
+}
