@@ -51,6 +51,7 @@ use std::time::Duration;
 use super::super::descriptor;
 use super::super::walk::leader_start_tick;
 use super::child::{Child, LINE_BYTES, Launch, launch};
+use super::read::keyed;
 use super::record::{Record, Waited};
 use crate::failover::records::VolumeId;
 use crate::failover::report::Ended;
@@ -198,6 +199,8 @@ pub(super) enum Plant {
     StartsUnreaped,
     /// Exits on the core's forwarded stop, ahead of the child's end.
     ExitsAheadOfTheEnd,
+    /// Keeps the owner lock's guard of the shell's one read across the starts.
+    KeepsTheGuard,
 }
 
 #[cfg(test)]
@@ -241,7 +244,7 @@ pub fn supervise(supervision: Supervision<'_>) -> Result<Stopped, Failed> {
         Ok(None) => return Err(Failed::Supervised),
         Err(error) => return Err(Failed::Record(error)),
     };
-    let shell = Shell {
+    let mut shell = Shell {
         core: Core::new(policy, None),
         keeper: Unpublished::new(),
         record,
@@ -254,6 +257,11 @@ pub fn supervise(supervision: Supervision<'_>) -> Result<Stopped, Failed> {
         forward: false,
         last: None,
     };
+    // The one read of `read`, behind the supervisor's lock and ahead of the first start. Its refusal is said
+    // in one line and changes no start, backoff or stop.
+    if let Err(refused) = keyed(state) {
+        shell.say(format_args!("agent none: {refused}"));
+    }
     shell.run(stop)
 }
 

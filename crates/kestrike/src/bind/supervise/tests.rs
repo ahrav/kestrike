@@ -18,15 +18,17 @@ use std::ffi::OsString;
 use std::fs::{self, DirBuilder};
 use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use super::super::authority_tests::{stand_in_roots, states};
 use super::super::descriptor;
-use super::super::fixture::{make_fifo, temp_base};
+use super::super::fixture::make_fifo;
 use super::super::mappings::STAGING_SUFFIX;
+use super::super::mappings_tests;
 use super::super::tool_tests::refuse;
 use super::child::{Child, Launch, launch};
 use super::record::Record;
@@ -36,6 +38,7 @@ use super::{
     supervise, word,
 };
 use crate::exact_child;
+use crate::failover::assignment_tests::{HOST_KEY, sample};
 use crate::failover::records::VolumeId;
 use crate::failover::report::Ended;
 use crate::host::agent::RESTART_GRACE_US;
@@ -45,19 +48,26 @@ use crate::oracle::guard_tests::tokens;
 use crate::storage::{BootClock, ServingClock};
 
 /// Bounds each case's fresh process from its spawn.
-const CHILD_DEADLINE: Duration = Duration::from_secs(60);
+pub(super) const CHILD_DEADLINE: Duration = Duration::from_secs(60);
 /// How long a case waits for a state its children reach.
 const REACHED: Duration = Duration::from_secs(30);
 /// The first backoff of the cases' policy, 10 ms.
 const BACKOFF_US: u64 = 10_000;
 
-/// The stub child: `sh -c STUB stub <directory> <incarnation> <label> <act>`.
+/// The stub child: `sh -c STUB stub <directory> <incarnation> <label> <act>`. An act that begins `lock:`
+/// first takes the owner lock of the state directory with no wait, by `flock` on a descriptor of the lock's
+/// file that it keeps to its end, and writes its incarnation to `locked` where it holds the lock.
 const STUB: &str = r#"
 dir=$1 n=$2 label=$3 act=$4
 held=
 [ -r "$dir/holder" ] && read -r held < "$dir/holder"
 [ -n "$held" ] && grep -qs "^PPid:[[:space:]]*$PPID\$" "/proc/$held/status" && echo "$n beside $held" >> "$dir/beside"
 echo $$ > "$dir/holder"
+case $act in
+  lock:*)
+    act=${act#lock:}
+    exec 9< "$dir/state/bind.lock" && flock -x -n 9 && echo "$n" >> "$dir/locked" ;;
+esac
 began() { echo "$n $label $$" >> "$dir/starts"; }
 serve() { trap "$1" TERM; began; while :; do sleep 0.01; done; }
 case $act in
@@ -72,30 +82,56 @@ case $act in
 esac
 "#;
 
-/// One case's directory: the stub's files, and the state directory below it.
-struct Stage {
-    dir: PathBuf,
-    state: PathBuf,
+/// One case's directory: the stub's files, and the state directory below it, which holds what a lab host's
+/// does: the mappings record, the host key and the assignment signed under that key.
+pub(super) struct Stage {
+    pub(super) dir: PathBuf,
+    pub(super) state: PathBuf,
 }
 
 /// One line of the stub's `starts` file: the incarnation and the label its command line gave it, and its
 /// process ID.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Began {
-    incarnation: u64,
-    label: String,
-    pid: u32,
+pub(super) struct Began {
+    pub(super) incarnation: u64,
+    pub(super) label: String,
+    pub(super) pid: u32,
+}
+
+/// Writes `bytes` to a new file at `path` that its owner alone reads and writes.
+pub(super) fn private(path: &Path, bytes: &[u8]) {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = (fs::OpenOptions::new().write(true).create_new(true))
+        .mode(0o600)
+        .open(path)
+        .unwrap();
+    file.write_all(bytes).unwrap();
 }
 
 impl Stage {
-    fn new(tag: &str) -> Self {
-        let dir = crate::scratch::own_dir(&temp_base(), tag, 0o700);
+    /// A stage under the directory the owner lock's cases take their state directories from, which the lock's
+    /// directory check admits, so the shell's one read passes over it. Where that directory needs the calling
+    /// thread's stand-in volatile roots, they stay named for the thread's life: a stage is made on the one
+    /// test thread of a case's fresh process, and a script's thread reads the stage.
+    pub(super) fn new(tag: &str) -> Self {
+        let owner = fs::metadata("/proc/self").unwrap().uid();
+        let dir = crate::scratch::own_dir(&states(owner), tag, 0o700);
         let state = dir.join("state");
         DirBuilder::new().mode(0o700).create(&state).unwrap();
+        std::mem::forget(stand_in_roots(&state));
+        mappings_tests::sample(None)
+            .write(&state.join("mappings"))
+            .unwrap();
+        private(&state.join("host.key"), &HOST_KEY);
+        private(
+            &state.join("assignment"),
+            &sample().sign(&HOST_KEY).unwrap(),
+        );
         Self { dir, state }
     }
 
-    fn text(&self, name: &str) -> String {
+    pub(super) fn text(&self, name: &str) -> String {
         match fs::read_to_string(self.dir.join(name)) {
             Ok(text) => text,
             Err(absent) if absent.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -103,7 +139,7 @@ impl Stage {
         }
     }
 
-    fn starts(&self) -> Vec<Began> {
+    pub(super) fn starts(&self) -> Vec<Began> {
         let began = |line: &str| {
             let mut fields = line.split(' ');
             let mut field = || fields.next().expect("a field of a start").to_owned();
@@ -117,7 +153,7 @@ impl Stage {
     }
 
     /// The record's lines.
-    fn record(&self) -> Vec<String> {
+    pub(super) fn record(&self) -> Vec<String> {
         let record = fs::read_to_string(self.state.join(RECORD_NAME)).unwrap();
         assert!(
             record.is_empty() || record.ends_with('\n'),
@@ -150,7 +186,7 @@ fn field<'l>(line: &'l str, field: &str) -> &'l str {
 }
 
 /// Waits for `reached` to return a value, up to [`REACHED`].
-fn until<T>(what: &str, mut reached: impl FnMut() -> Option<T>) -> T {
+pub(super) fn until<T>(what: &str, mut reached: impl FnMut() -> Option<T>) -> T {
     let bound = Instant::now() + REACHED;
     loop {
         if let Some(value) = reached() {
@@ -201,7 +237,7 @@ impl Drop for Stops<'_> {
 /// Runs one supervision over `stage` on the calling thread, each start's child taking the next act of `acts`
 /// and the last act again behind them, while `script` runs on a second thread and the supervision stops at
 /// the script's end. Returns how the supervision ended and what the shell printed.
-fn supervised(
+pub(super) fn supervised(
     stage: &Stage,
     acts: &[&str],
     script: impl FnOnce(&Stage) + Send,
@@ -754,9 +790,10 @@ fn a_proc_that_refuses_the_descriptor_s_checks_makes_no_child() {
 /// The open file holds the newest open line the child printed, whole, and a line of another tag neither
 /// counts as an open line nor is dropped: it goes into the record as the child wrote it. An entry that
 /// stands at the open file's staging name ahead of the supervision, as a replacement that was cut short
-/// leaves one, does not keep the open file from being replaced, and the state directory holds the record and
-/// the open file alone behind it. The script stops the supervision once the stub's start line stands, which
-/// the stub writes behind its lines and its trap.
+/// leaves one, does not keep the open file from being replaced, and behind it the state directory holds,
+/// beside what the stage laid in it and the owner lock's file, the record and the open file alone. The
+/// script stops the supervision once the stub's start line stands, which the stub writes behind its lines
+/// and its trap.
 #[test]
 fn the_open_file_holds_the_newest_open_line_and_a_line_of_another_tag_goes_into_the_record() {
     exact_child::run(
@@ -798,7 +835,9 @@ fn the_open_file_holds_the_newest_open_line_and_a_line_of_another_tag_goes_into_
                 .map(|entry| entry.expect("an entry of the state directory").file_name())
                 .collect();
             names.sort();
-            assert_eq!(names, [OPEN_NAME, RECORD_NAME]);
+            let laid = ["assignment", "bind.lock", "host.key", "mappings"];
+            assert_eq!(names[..4], laid);
+            assert_eq!(names[4..], [OPEN_NAME, RECORD_NAME]);
         },
     );
 }
@@ -1029,7 +1068,7 @@ fn a_record_opened_behind_a_part_of_a_line_writes_its_next_line_on_a_line_of_its
 }
 
 /// Sets this process's soft limit on the size of a file it writes to `bytes`, or lifts it to the hard limit.
-fn file_size_limit(bytes: Option<usize>) {
+pub(super) fn file_size_limit(bytes: Option<usize>) {
     let mut limit = libc::rlimit {
         rlim_cur: 0,
         rlim_max: 0,

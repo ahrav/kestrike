@@ -1,0 +1,103 @@
+//! The shell's one read of its host's identity: the host key and the verified assignment of the supervised
+//! state directory, taken under the owner lock ahead of the first start.
+//!
+//! Invariants owned by this module:
+//!
+//! - ONE-READ: the shell calls [`keyed`] once in a supervision, ahead of its first start. The call takes the
+//!   owner lock of the state directory with no wait and reads `host.key` and `assignment` once, through the
+//!   lock's own reader behind its directory check (`OwnerLock::keyed_assignment`), so the key it returns is
+//!   the one the assignment's tag verified under. No other function of the shell reads either file, and no
+//!   start of a child repeats the read.
+//! - GUARD-ENDS-AHEAD: the lock's guard is a local of [`keyed`] and ends ahead of its return, and the lock's
+//!   descriptor closes with it. The shell therefore holds no owner lock when it starts a child, no child
+//!   inherits one, and a child's own acquisition meets none of its supervisor's.
+//! - VOLUME-BOUND: under the same lock the assignment's volume is held to the volume the state directory's
+//!   mappings record binds, so a key is returned only beside an assignment of that volume. The read judges
+//!   no instance: a supervision names none to hold the assignment's to.
+//! - CLASS-NAMED: a refusal is a [`Refused`], whose text names the step that refused and holds no byte of a
+//!   file. A held lock is a refusal as every other is: the read has no form without the lock.
+
+use std::fmt;
+use std::path::Path;
+
+use super::super::OwnerLock;
+use crate::failover::admission::AdmissionError;
+use crate::failover::assignment::{AssignmentError, AuthenticatedAssignment};
+
+/// The step of the read that refused (CLASS-NAMED).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Refused {
+    /// The owner lock was not taken: another process holds it, or its acquisition failed.
+    Lock,
+    /// The state directory failed the lock's directory check.
+    Directory,
+    /// `host.key` did not read as a private file of the directory's owner that holds a key.
+    Key,
+    /// `assignment` did not read as a private file of the directory's owner at an assignment's length.
+    Assignment,
+    /// The assignment's bytes did not verify under the host key.
+    Verification,
+    /// The mappings record did not read, binds no volume, or binds another volume than the assignment names.
+    Volume,
+}
+
+impl fmt::Display for Refused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Lock => "lock",
+            Self::Directory => "state directory",
+            Self::Key => "host key",
+            Self::Assignment => "assignment",
+            Self::Verification => "verification",
+            Self::Volume => "volume",
+        })
+    }
+}
+
+impl From<AdmissionError> for Refused {
+    fn from(refused: AdmissionError) -> Self {
+        match refused {
+            AdmissionError::HostKey => Self::Key,
+            AdmissionError::Assignment(AssignmentError::Length) => Self::Assignment,
+            AdmissionError::Assignment(_) => Self::Verification,
+            // The keyed read's other refusals are its directory check's.
+            _ => Self::Directory,
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The guard a planted read kept, for its control to release.
+    pub(super) static KEPT: std::cell::RefCell<Option<OwnerLock>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The host key of `state` and the assignment that verified under it, read once under the owner lock, which
+/// the call takes with no wait and releases ahead of its return (ONE-READ, GUARD-ENDS-AHEAD, VOLUME-BOUND).
+///
+/// # Errors
+///
+/// The [`Refused`] of the step that refused. Nothing of the files is returned beside it.
+pub(super) fn keyed(state: &Path) -> Result<([u8; 32], AuthenticatedAssignment), Refused> {
+    let lock = OwnerLock::acquire(state).map_err(|_| Refused::Lock)?;
+    let read = bound(&lock);
+    #[cfg(test)]
+    if super::shell::PLANT.get() == Some(super::shell::Plant::KeepsTheGuard) {
+        KEPT.set(Some(lock));
+        return read;
+    }
+    drop(lock);
+    read
+}
+
+/// The read under `lock`: the key and the verified assignment, where the assignment names the volume the
+/// locked directory's mappings record binds (VOLUME-BOUND).
+fn bound(lock: &OwnerLock) -> Result<([u8; 32], AuthenticatedAssignment), Refused> {
+    let (key, assignment) = lock.keyed_assignment()?;
+    let mapped = lock.mappings().ok().and_then(|mappings| mappings.nvme);
+    match mapped {
+        Some(nvme) if nvme.volume == assignment.fields().volume => Ok((key, assignment)),
+        _ => Err(Refused::Volume),
+    }
+}

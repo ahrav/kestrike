@@ -9,6 +9,9 @@
 //! - `child` is one child: its launch, the hook ahead of its exec, and the lines of its standard output.
 //! - `record` is the two record files of the state directory, the supervisor's record and the open file,
 //!   and the one table of the exit labels' words ([`LABELS`]).
+//! - `read` is the shell's one read of its host's key and verified assignment, under the owner lock of the
+//!   state directory ahead of the first start, and the class of its refusal, which the shell says in one
+//!   line.
 //!
 //! What the shell keeps to: it constructs no gate (the closed-gates rule of `gates_closed_tests`); it numbers
 //! no incarnation and decides no backoff, which are the core's (CORE-DECIDES of `shell`); it persists
@@ -19,6 +22,9 @@
 //! to end and to call no more, is the text of [`supervise`].
 
 mod child;
+mod read;
+#[cfg(test)]
+mod read_tests;
 mod record;
 mod shell;
 #[cfg(test)]
