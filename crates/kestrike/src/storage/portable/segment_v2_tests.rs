@@ -2664,7 +2664,15 @@ fn a_host_with_no_recorded_writer_answers_ordered_on_x86_64_alone() {
     let live = Live::new("segment-v2-unrecorded");
     live.device();
     live.made(2);
-    let mut reader = live.reader(false).unrecorded();
+    let mut reader = super::segment_v2::SegmentV2::from_files(
+        std::fs::File::open(&live.segment).ok(),
+        std::fs::File::open(&live.marker).ok(),
+        ClockScale::UtcSmeared,
+        3,
+        100_000_000,
+    )
+    .expect("a reader on an admitted target")
+    .unrecorded();
     assert_eq!(reader.writer(), ClockWriter::Target);
     let ordered = cfg!(target_arch = "x86_64");
     assert_eq!(reader.host_mut().writer_stores_ordered(), ordered);
