@@ -548,7 +548,9 @@ impl Raw {
     }
 }
 
-/// The span in which a rate part starts its rows, in microseconds: the workload's `saturation_s`.
+/// The span in which the turns begin that start a rate part's rows, in microseconds: the workload's
+/// `saturation_s`. A row's start is a later reading of the clock than its turn's first and can stand at or
+/// behind the span, as `Drain` takes it.
 pub fn saturation_us(workload: &Workload) -> u64 {
     workload.saturation_s() * 1_000_000
 }
