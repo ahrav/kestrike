@@ -221,7 +221,9 @@ hold.
   At each review a run that still needs the hold, whoever set it, compares the status document's
   `directory_version`, if not null,
   with the `version` it read with the hold under the directory lock on its latest pass through step 1, before
-  any write on that pass.
+  any write on that pass; where the reader of either may have rounded it, use the digits in that document and
+  the digits read from the file on that pass. Where either version is not known digit for digit, count it as not
+  read, record that and do not rely on the hold.
   With no such read, watch without comparing versions; take step 1 before relying on the hold.
   Where the versions differ, go back to step 1 under the lock to read the hold and look for its setter again,
   whatever `holds.operator` reads.

@@ -106,6 +106,10 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   in step 5's Action, compare the status document's `directory_version`, if not null, with the `version` this
   run read with the hold under the directory lock on its latest pass through step 1, before any write on that
   pass.
+  Use for this compare only a `directory_version` read digit for digit as the document holds it and a `version`
+  so recorded from the file on that locked pass; where either was not so read, count it as not read, record that
+  and stay paused on a fresh admitted true sample.
+  If the locked digits are missing on such a sample, repeat this step when they can be read under the lock.
   Where the versions differ, go back to this step under the lock to read the hold and look for its setter
   again, whatever `holds.operator` reads.
   After this run sets the hold, expect one repeat at the raised version; if the hold still reads true, that pass
