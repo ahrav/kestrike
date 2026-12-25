@@ -31,10 +31,14 @@
 //!   stood, and the lay refuses. Behind the directory's sync the lay looks at the name once more and answers
 //!   that the mark stands only where the name links the file it laid.
 //! - REMOVES-ITS-FILE: a removal names a file, the one [`OwnerLock::lift_boot_mark`]'s own lay wrote or the
-//!   one an admission read as stale, and never unlinks the mark's name. Behind a look at the name it renames
-//!   the entry to a name of its own process, with no entry replaced, and unlinks it there only where it is
-//!   that file. An entry of another writer that reached the mark's name between the look and the rename is
-//!   renamed back, with no entry replaced, and the removal refuses. An admission's removal also reads its
+//!   one an admission read as stale, and never unlinks the mark's name. It looks at the name and, where the
+//!   name links another file, refuses with no rename. Else it renames the entry to a name of its own
+//!   process, with no entry replaced, compares the entry there with its file and, where they are one,
+//!   unlinks the process's name. An entry of another writer that reached the mark's name between the look
+//!   and the rename is not that file: the removal renames it back, with no entry replaced, and refuses.
+//!   Where that return fails, as it does where a third entry took the mark's name meanwhile, the entry stays
+//!   at the process's name and the removal refuses with the return's error. An admission's removal also
+//!   reads its
 //!   file a second time, at the process's name, and renames the entry back and refuses where the bytes are
 //!   stale no longer.
 //!
@@ -42,8 +46,12 @@
 //! commands write the same record by the directory's path, and a removal does not rest on every writer of the
 //! name holding the directory's lock at its write: it holds REMOVES-ITS-FILE. Its limits are the cell's: an
 //! entry that reaches the mark's name between a removal's look and its rename is absent from that name between
-//! the two renames; a process that ends between them leaves the entry at the process's name; an entry that
-//! stands at the process's name refuses the removal; and a stale mark whose bytes a writer changes in place
+//! the two renames; a process that ends between them, or a return that fails, leaves the entry at the
+//! process's name, where no admission reads it; an entry that
+//! stands at the process's name refuses the removal; the comparison at the process's name is one lookup, and
+//! the unlink and the return each take that name by another, so the removal rests on no other writer moving
+//! or replacing the entry at its process's name between them, and each writer of this tree renames to a name
+//! of its own process alone; and a stale mark whose bytes a writer changes in place
 //! behind the admission's second read is removed as that read found it. No writer of the mark changes its
 //! bytes in place: each
 //! replaces the entry, and the soak refuses a receipt under the mark's name, or under a name that opens with
@@ -275,7 +283,8 @@ impl OwnerLock {
     /// links another file than the one read, which stays; `Current`, `Malformed` or `Unbooted` where the
     /// file, read a second time at the process's name, is stale no longer, with the entry back at the mark's
     /// name; and `Step` for a step that failed, behind which
-    /// the stale mark stands at its name, stands at the process's name or is gone.
+    /// the stale mark stands at its name, stands at the process's name or is gone. Behind a return that
+    /// failed, the entry at the process's name is another writer's, which the mark's name no longer links.
     pub fn admit_boot(&self, boot: Option<&str>) -> Result<(), BootMarkRefusal> {
         let directory = self.directory();
         let file = match directory.regular(name(), false) {
@@ -292,6 +301,8 @@ impl OwnerLock {
     }
 
     /// Lays a mark that holds `boot`, the running boot's id, and syncs the directory behind it (CREATE-ONLY).
+    /// Its caller lays ahead of the first device it takes: a lay that fails leaves no mark of its own, and a
+    /// caller that held a device by then would stand with no mark to refuse the boot's later starts.
     /// The file's mode is 0600, set on the file itself ahead of its first byte: the process's mask, and a
     /// default ACL of the directory in the mask's place, take nothing from it, so the mark's owner reads it in
     /// a later boot.
@@ -302,8 +313,10 @@ impl OwnerLock {
     /// [`BootMarkRefusal::Step`] for a file that could not be created, given its mode, written, synced or
     /// linked.
     /// [`BootMarkRefusal::Taken`] where the name links an entry, which stands as it stood. `Step` for a
-    /// directory sync that failed behind the link: the lay then removes its own mark, and where that fails
-    /// too the mark stands, which refuses the boot's later starts. Behind the directory's sync the lay looks
+    /// directory sync that failed behind the link: the lay then removes its own mark and drops that removal's
+    /// answer. Where the removal fails too, the mark stands at its name, stands at the process's name or is
+    /// gone with its removal not synced, and only a mark at its own name refuses the boot's later starts.
+    /// Behind the directory's sync the lay looks
     /// at the name once more and answers with the mark only where the name links the file it laid:
     /// [`BootMarkRefusal::Displaced`] where it links another file, which stays, and `Step` where it links
     /// nothing or the look fails, behind which the lay removes its own mark where that still stands.
@@ -351,7 +364,8 @@ impl OwnerLock {
     ///
     /// [`BootMarkRefusal::Displaced`] where the name links another file, which stays;
     /// [`BootMarkRefusal::Step`] for a step that failed, behind which the mark stands at its name, stands
-    /// at the process's name or is gone.
+    /// at the process's name or is gone. Behind a return that failed, the entry at the process's name is
+    /// another writer's, which the mark's name no longer links.
     pub fn lift_boot_mark(&self, laid: BootMark) -> Result<(), BootMarkRefusal> {
         removed(self.directory(), &laid.0, None)
     }

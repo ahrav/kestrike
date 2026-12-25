@@ -61,9 +61,11 @@ use std::io::{self, Write};
 /// of the mark reads the mark's name as [`RecordStep::Probe`], renames the
 /// entry to a name of its process as [`RecordStep::Rename`], reads that name,
 /// and removes the entry there through
-/// [`Mappings::remove_in`](super::Mappings::remove_in). An entry that is not
-/// the removal's file is renamed back, and the directory is opened and
-/// synced behind it.
+/// [`Mappings::remove_in`](super::Mappings::remove_in). Where the mark's name
+/// links another file than the removal's at its first read, the removal ends
+/// there. An entry that is not the removal's file at the process's name is
+/// renamed back by a second [`RecordStep::Rename`], which replaces no entry,
+/// and behind a return that succeeds the directory is opened and synced.
 #[derive(Clone, Copy)]
 #[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 pub(crate) enum RecordStep {
