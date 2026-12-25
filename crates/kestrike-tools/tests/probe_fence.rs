@@ -68,7 +68,8 @@ const OTHER: &str = "other-fence";
 /// The stand-in identity of [`OTHER`]: it makes the file [`OTHER_ASKED`] and prints its text.
 const OTHER_IDENTITY: &str = "/bin/sh  other-identity.sh";
 /// The stand-in probe of [`OTHER`] that is refused: it makes the file [`OTHER_STARTED`], writes
-/// its refusal, which holds [`OTHER_EXPECT`], on its standard error and exits 5.
+/// its refusal, which holds [`OTHER_EXPECT`], on its standard output alone and exits 1, the
+/// stream and the status of a refusal that the reach probe of a credential fence gives.
 const OTHER_REFUSED: &str = "/bin/sh  other-refused.sh";
 /// The text the row of [`OTHER`] expects of a refusal, which the probe of [`FENCE`] does not
 /// print, as the probe of [`OTHER`] does not print [`EXPECT`].
@@ -167,7 +168,7 @@ fn filled(top: &Path, identity: &str, command: &str, expect: &str) {
         (
             "other-refused.sh",
             format!(
-                ": > {OTHER_STARTED}\necho 'stand-in: the other caller {OTHER_EXPECT}' >&2\nexit 5\n"
+                ": > {OTHER_STARTED}\necho 'stand-in: the other caller {OTHER_EXPECT}'\nexit 1\n"
             ),
         ),
     ];
@@ -250,10 +251,11 @@ fn made(top: &Path) -> Vec<&'static str> {
     MADE.into_iter().filter(stands).collect()
 }
 
-/// `judged` runs the contract's validator over `top` and returns its findings on [`FENCE`], each
-/// as its code and its detail. The tree's ledger holds a fence alone, so the validator exits 1
-/// with findings on the ledger's other sections, which `judged` leaves out.
-fn judged(top: &Path) -> Vec<String> {
+/// `judged` runs the contract's validator over `top` and returns its findings on `fence`, each
+/// as its code and its detail. The tree's ledger holds fences alone, so the validator exits 1
+/// with findings on the ledger's other sections, which `judged` leaves out with those on the
+/// ledger's other fences.
+fn judged(top: &Path, fence: &str) -> Vec<String> {
     let args: Vec<OsString> = vec![
         top.join("chaos/ledger.json").into(),
         "--root".into(),
@@ -270,7 +272,7 @@ fn judged(top: &Path) -> Vec<String> {
         &mut err,
     );
     assert_eq!((code, text(&err).as_str()), (1, ""), "the validator judges");
-    let row = format!("{FENCE}: ");
+    let row = format!("{fence}: ");
     text(&out)
         .lines()
         .filter_map(|line| line.strip_prefix(&row).map(str::to_owned))
@@ -314,7 +316,7 @@ fn ended(ran: &Output, top: &Path, code: i32, row: &str) {
 #[test]
 fn a_receipt_the_tool_writes_passes_the_validator_s_check_of_its_fence() {
     let tree = tree(IDENTITY, REFUSED, EXPECT);
-    let missing = judged(&tree.0);
+    let missing = judged(&tree.0, FENCE);
     assert!(
         matches!(&missing[..], [finding] if finding.starts_with("probe-missing: ")),
         "{missing:?}"
@@ -346,7 +348,7 @@ fn a_receipt_the_tool_writes_passes_the_validator_s_check_of_its_fence() {
         time.len() == TIME.len() && time.bytes().zip(TIME.bytes()).all(digit)
     };
     assert!(time.is_some_and(formed), "{written}");
-    assert_eq!(judged(&tree.0), NONE);
+    assert_eq!(judged(&tree.0, FENCE), NONE);
 }
 
 /// The control of the case above: with the row's probe string changed behind the tool's write,
@@ -359,7 +361,7 @@ fn a_receipt_for_another_command_than_its_row_s_reads_stale() {
     let changed = ledger(IDENTITY, THROUGH, EXPECT);
     fs::write(tree.0.join("chaos/ledger.json"), changed).expect("the ledger is written");
     assert_eq!(
-        judged(&tree.0),
+        judged(&tree.0, FENCE),
         ["stale-probe: the probe receipt is for another command than the row's"]
     );
 }
@@ -378,7 +380,7 @@ fn a_probe_that_is_not_refused_leaves_no_earlier_receipt() {
     ended(&ran, &tree.0, 1, "a probe that exits 0");
     let cause = text(&ran.stderr);
     assert!(cause.contains("stand-in: no caller "), "{cause}");
-    let missing = judged(&tree.0);
+    let missing = judged(&tree.0, FENCE);
     assert!(
         matches!(&missing[..], [finding] if finding.starts_with("probe-missing: ")),
         "{missing:?}"
@@ -485,7 +487,7 @@ fn a_refusal_is_read_from_the_output_a_receipt_keeps() {
     };
     written(fits);
     assert_eq!(probed(&tree.0, FENCE).status.code(), Some(0));
-    assert_eq!(judged(&tree.0), NONE);
+    assert_eq!(judged(&tree.0, FENCE), NONE);
     written(fits + 1);
     let row = "a refusal that ends behind the kept output";
     ended(&probed(&tree.0, FENCE), &tree.0, 1, row);
@@ -954,11 +956,12 @@ fn a_fences_directory_put_behind_a_link_while_the_probe_runs_takes_no_receipt() 
 }
 
 /// `recorded` runs the tool for `fence` in `top`, whose ledger holds two fences, and holds the
-/// run to status 0, to the start of the stand-ins that made `started` and of no other, and to a
+/// run to status 0, to the start of the stand-ins that made `started` and of no other, to a
 /// receipt at `place` whose opening lines, from the probe's command to the identity's, are
 /// those of a whole receipt's layout, with the fence's id, the two `strings` of its row and its
-/// probe's `status` each as the member at its place. It removes the files of `started` and
-/// returns the receipt's text.
+/// probe's `status` each as the member at its place, and to no finding of the contract's
+/// validator on the fence, which reads the rest of the receipt against the fence's own row. It
+/// removes the files of `started` and returns the receipt's text.
 fn recorded(
     top: &Path,
     (fence, place): (&str, &str),
@@ -988,6 +991,7 @@ fn recorded(
 "#
     );
     assert!(written.starts_with(&opening), "{fence}: {written}");
+    assert_eq!(judged(top, fence), NONE, "{fence}: {written}");
     written
 }
 
@@ -997,18 +1001,22 @@ fn recorded(
 /// alone, with the fence's id, its row's two strings and its probe's exit status: behind the
 /// first run a receipt of an earlier attempt at the other fence holds its bytes, and behind the
 /// second run the first fence's receipt holds the bytes the first run wrote. Each row expects a
-/// text of its own, which the other fence's probe does not print. A guard that
+/// text of its own, which the other fence's probe does not print. The second fence's probe
+/// refuses as the reach probe of a credential fence does, with its text on standard output
+/// alone and exit 1, and behind each run the validator states no finding on the fence that was
+/// asked. A guard that
 /// refuses every ledger of more than one row ends each run with status 2, a tool that takes
-/// the list's first row records the first fence under the second one's name, and a tool that
+/// the list's first row records the first fence under the second one's name, a tool that
 /// takes the first row's expected text for the second fence finds no refusal in that fence's
-/// output and ends with status 1.
+/// output and ends with status 1, and so does one that takes an exit status of 1 for no
+/// refusal or looks for the text on standard error alone.
 #[test]
 fn each_fence_of_a_ledger_of_two_is_recorded_from_its_own_row() {
     let one = ((FENCE, PLACE), [IDENTITY, REFUSED], 3, [ASKED, STARTED]);
     let two = (
         (OTHER, OTHER_PLACE),
         [OTHER_IDENTITY, OTHER_REFUSED],
-        5,
+        1,
         [OTHER_ASKED, OTHER_STARTED],
     );
     for [first, second] in [[one, two], [two, one]] {
