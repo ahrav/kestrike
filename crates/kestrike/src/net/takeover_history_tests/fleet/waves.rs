@@ -148,7 +148,7 @@ fn open(zone_loop: &mut super::reconcile::Loop, hosts: u8, now: u64, deadline_us
     let deadline = NonZeroU32::new(deadline_us).expect("a nonzero deadline");
     let opened = zone_loop.open_deploy(&gate, bounds(hosts), deadline, STARTED_S);
     opened.expect("the deploy phase opens");
-    let rebuilt = zone_loop.rebuild_deploy(Vec::new(), Vec::new(), Vec::new(), None, now);
+    let rebuilt = zone_loop.rebuild_deploy(Vec::new(), Vec::new(), None, now);
     assert_eq!(rebuilt, Some(Ok(())), "the empty action log rebuilds");
 }
 
@@ -838,8 +838,8 @@ impl<'c> Fleet<'c> {
             return Ok(());
         };
         self.open_loss(live, vec![at], super::hosts::Ends::Takeover)?;
-        // The ended form scales every agent's restart grace as `Fleet::hand_off` does, so the parked target's silence
-        // drops its health bit inside the run; `Plant::UnscaledGrace` keeps the production grace.
+        // The ended form sets every agent's restart grace to `HANDOFF_GRACE_ROUNDS` rounds, as `Fleet::hand_off` does;
+        // `Plant::UnscaledGrace` keeps the production grace.
         if self.config.scenario.hands_off() == Some(true) {
             let unscaled = self.config.planted_at(super::Plant::UnscaledGrace, at);
             self.planted |= unscaled;
@@ -1062,12 +1062,13 @@ impl<'c> Fleet<'c> {
             .collect();
         // The admitted restarts whose shard the report the loop read shows held or refused on the admitted host, by
         // the gate's own predicate of a refused restart (`unhealthy` in `failover/rollout/grade.rs`): a hold, or a
-        // refused recovery but one of kind `fresh` on an entry that names no tenure, on which the gate does not halt.
+        // refused recovery but one of kind `fresh` on an entry that names no tenure and reads the phase `Starting`,
+        // on which the gate does not halt.
         let held: Vec<u32> = match &survey.observation().zone {
             Ok(view) => (self.waves.pending.iter())
                 .filter(|(of, ..)| *of == zone.0)
                 .filter_map(|&(_, host, at, _)| {
-                    use crate::failover::report::{Hold, RecoveryKind, RecoveryOutcome};
+                    use crate::failover::report::{Hold, Phase, RecoveryKind, RecoveryOutcome};
                     let shard = self.cells[at].placement.shard;
                     let report = (view.hosts.iter())
                         .find(|seen| seen.entry.host.get() == host)
@@ -1075,10 +1076,11 @@ impl<'c> Fleet<'c> {
                     let refused = report.entries.iter().any(|entry| {
                         let untenured_fresh = entry.recovery.kind == Some(RecoveryKind::Fresh)
                             && entry.tenure.is_none();
+                        let starting = entry.phase == Some(Phase::Starting);
                         entry.shard == shard
                             && (entry.hold == Some(Hold::Held)
                                 || (entry.recovery.outcome == Some(RecoveryOutcome::Refused)
-                                    && !untenured_fresh))
+                                    && !(untenured_fresh && starting)))
                     });
                     refused.then_some(shard.get())
                 })
@@ -1589,7 +1591,7 @@ fn recovered_after<'r>(
 
 /// The ended form's witnesses after the transfer: the target's restart refused `Local(Ended)` with no device
 /// command and parked until a view period of its park read its role again, the loop designated a host other than
-/// the target for the shard's fresh need, and that host took the shard over after a nomination and served every
+/// the target for the shard's fresh need, and that host took the shard over behind the mark of the target and served every
 /// object its sweep asked for. The load read is the shard's recovery after the transfer ([`recovered_after`]): the
 /// boot tenure's recovery is on the outgoing host, which the loop may designate. A command inside a view period of
 /// the park fails `hosts::PARKED_PERIOD` ahead of these witnesses. They reuse the scripted ended handoff's witness
@@ -1633,7 +1635,10 @@ fn ended_witnesses(report: &super::Report, transfer: &Transfer) -> Vec<(bool, &'
         (true, HANDOFF_ADMITTED),
         (parked, TARGET_PARKED),
         (!designated.is_empty(), FRESH_DESIGNATED),
-        (log.nominations > 0 && recovered, DESIGNATED_RECOVERED),
+        (
+            super::hosts::marked(report, shard, to) && recovered,
+            DESIGNATED_RECOVERED,
+        ),
     ]
 }
 
