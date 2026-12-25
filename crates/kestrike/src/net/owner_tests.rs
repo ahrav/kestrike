@@ -166,9 +166,14 @@ pub(super) fn key(n: u8) -> [u8; 32] {
     key
 }
 
+/// `len` bytes, each the low byte of one draw from the SplitMix64 stream of `seed`. The generator is a local of the function that runs the loop, whatever the compiler inlines here; a closure that borrows the generator, inside a collector the compiler leaves out of line, reaches the generator's state through memory at every byte.
 pub(super) fn payload(len: usize, seed: u64) -> Vec<u8> {
     let mut rng = crate::storage::seeded::SplitMix64::new(seed);
-    (0..len).map(|_| rng.next_u64() as u8).collect()
+    let mut bytes = vec![0; len];
+    for byte in &mut bytes {
+        *byte = rng.next_u64() as u8;
+    }
+    bytes
 }
 
 /// How the next receive reports one of its datagrams: from no peer,
@@ -9226,4 +9231,12 @@ fn a_turn_that_starts_with_more_open_runs_than_its_write_allowance_submits_one_a
             fill.abort();
         }
     }
+}
+
+/// A payload's bytes are the low bytes of its seed's draws, in order: the reference SplitMix64 sequence of seed 0 opens `0xE220A8397B1DCDAF`, `0x6E789E6AA1B965F4`, `0x06C45D188009454F`. Every byte of the length is drawn, and a length of zero draws none.
+#[test]
+fn a_payload_holds_the_low_byte_of_each_draw_of_its_seed() {
+    assert_eq!(payload(3, 0), [0xAF, 0xF4, 0x4F]);
+    assert_eq!(payload(2, 0), [0xAF, 0xF4], "a shorter payload is a prefix");
+    assert!(payload(0, 0).is_empty());
 }
