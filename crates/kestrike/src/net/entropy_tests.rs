@@ -22,7 +22,15 @@ use super::session::{Caps, RekeyError};
 
 const NONCE: [u8; 16] = *b"supplied nonce 1";
 const FRESH: [u8; 16] = *b"supplied nonce 2";
+const KEY: [u8; 16] = *b"supplied key 001";
 const UNAVAILABLE: EntropyError = EntropyError::Unavailable { code: 5 };
+const REFUSED: EntropyError = EntropyError::Refused {
+    actor: 1,
+    site: 1,
+    incarnation: 0,
+};
+
+type Draws<'d> = &'d [Result<[u8; 16], EntropyError>];
 
 /// A supplier that answers `outcome`, writing its nonce on success, and
 /// counts its calls in `calls`.
@@ -33,6 +41,19 @@ fn supplier(
     move |bytes| {
         calls.set(calls.get() + 1);
         *bytes = outcome?;
+        Ok(())
+    }
+}
+
+/// Each draw consumes one entry even when it returns an error. A draw after `outcomes` is exhausted panics.
+fn script<'s>(
+    outcomes: Draws<'s>,
+    calls: &'s Cell<u32>,
+) -> impl FnMut(&mut [u8; 16]) -> Result<(), EntropyError> + 's {
+    move |bytes| {
+        let at = calls.get() as usize;
+        calls.set(calls.get() + 1);
+        *bytes = outcomes[at]?;
         Ok(())
     }
 }
@@ -76,7 +97,7 @@ const ROUTED: [u8; 4] = [1, 2, 3, 4];
 /// `nonce` as its supplier: its boot nonce and the routes of the `ROUTED`
 /// keys in its index, for the cross-process identity case.
 pub(crate) fn owner_identity(
-    nonce: impl FnOnce(&mut [u8; 16]) -> Result<(), EntropyError>,
+    nonce: impl FnMut(&mut [u8; 16]) -> Result<(), EntropyError>,
     hasher: KeyHasher,
 ) -> ([u8; 16], [KeyRoute; ROUTED.len()]) {
     let receive = pool();
@@ -105,17 +126,18 @@ pub(crate) fn owner_identity(
 /// draw each return the bundle with the budget unchanged; a start charges
 /// what the public start charges and carries the supplied nonce.
 #[test]
-fn owner_start_draws_the_supplied_nonce_after_batch_and_before_keys() {
+fn owner_start_draws_its_nonce_and_its_resend_key_after_batch_and_before_keys() {
     let receive = pool();
     let entries = entries();
     let storage = storage(8);
     let buffers = arena(8);
     let mut bundle = bundle(&storage, &buffers);
-    let cases = [
+    let both = [Ok(NONCE), Ok(KEY)];
+    let cases: [(OwnerConfig, &[KeyEntry<'_>], Draws<'_>, OwnerError, u32); 9] = [
         (
             OwnerConfig { batch: 1, ..OWNER },
             &entries[..],
-            Ok(NONCE),
+            &both,
             OwnerError::Batch,
             0,
         ),
@@ -128,35 +150,63 @@ fn owner_start_draws_the_supplied_nonce_after_batch_and_before_keys() {
                 ..OWNER
             },
             &entries[..],
-            Ok(NONCE),
+            &both,
             OwnerError::Caps,
             0,
         ),
         (
             OWNER,
             &entries[..],
-            Ok([0; 16]),
+            &[Ok([0; 16])],
             OwnerError::Entropy(EntropyError::Zero),
             1,
         ),
         (
             OWNER,
             &entries[..],
-            Err(UNAVAILABLE),
+            &[Err(UNAVAILABLE)],
             OwnerError::Entropy(UNAVAILABLE),
             1,
         ),
         (
             OWNER,
+            &entries[..],
+            &[Ok(NONCE), Ok([0; 16])],
+            OwnerError::Entropy(EntropyError::Zero),
+            2,
+        ),
+        (
+            OWNER,
+            &entries[..],
+            &[Ok(NONCE), Err(UNAVAILABLE)],
+            OwnerError::Entropy(UNAVAILABLE),
+            2,
+        ),
+        (
+            OWNER,
+            &entries[..],
+            &[Ok(NONCE), Err(REFUSED)],
+            OwnerError::Entropy(REFUSED),
+            2,
+        ),
+        (
+            OWNER,
+            &entries[..],
+            &[Ok(NONCE), Ok(NONCE)],
+            OwnerError::Entropy(EntropyError::Repeated),
+            2,
+        ),
+        (
+            OWNER,
             &entries[..1],
-            Ok(NONCE),
+            &both,
             OwnerError::Keys(KeyError::Missing {
                 principal: PRINCIPALS[1],
             }),
-            1,
+            2,
         ),
     ];
-    for (config, entries, outcome, error, draws) in cases {
+    for (config, entries, outcomes, error, draws) in cases {
         let calls = Cell::new(0);
         let mut budget = EngineBudget::new(1 << 26);
         let refused = Owner::start_with_nonce(
@@ -166,12 +216,12 @@ fn owner_start_draws_the_supplied_nonce_after_batch_and_before_keys() {
             ends(),
             &receive,
             &mut budget,
-            supplier(outcome, &calls),
+            script(outcomes, &calls),
         )
         .err()
         .unwrap();
-        assert_eq!(refused.error, error);
-        assert_eq!(calls.get(), draws, "{error:?}");
+        assert_eq!(refused.error, error, "{outcomes:?}");
+        assert_eq!(calls.get(), draws, "{error:?} after {outcomes:?}");
         assert_eq!(budget.used(), 0, "{error:?}");
         bundle = refused.bundle;
     }
@@ -184,11 +234,11 @@ fn owner_start_draws_the_supplied_nonce_after_batch_and_before_keys() {
         ends(),
         &receive,
         &mut budget,
-        supplier(Ok(NONCE), &calls),
+        script(&both, &calls),
     )
     .map_err(|refused| refused.error)
     .unwrap();
-    assert_eq!((started.boot_nonce(), calls.get()), (NONCE, 1));
+    assert_eq!((started.boot_nonce(), calls.get()), (NONCE, 2));
     let (other, charge) = public_start();
     assert_eq!(budget.used(), charge);
     assert_ne!(other, public_start().0, "each public start draws afresh");
@@ -250,7 +300,7 @@ fn owner_rekey_draws_before_its_keys_and_a_refusal_changes_nothing() {
         ends(),
         &receive,
         &mut EngineBudget::new(1 << 26),
-        supplier(Ok(NONCE), &calls),
+        script(&[Ok(NONCE), Ok(KEY)], &calls),
     )
     .map_err(|refused| refused.error)
     .unwrap();
@@ -274,6 +324,11 @@ fn owner_rekey_draws_before_its_keys_and_a_refusal_changes_nothing() {
             &new[..],
             Err(UNAVAILABLE),
             OwnerRekeyError::Entropy(UNAVAILABLE),
+        ),
+        (
+            &new[..],
+            Ok(KEY),
+            OwnerRekeyError::Entropy(EntropyError::Repeated),
         ),
         (
             &new[..1],

@@ -67,7 +67,7 @@ use super::namespace::{Operation, Route};
 use super::packet::{PacketLease, PacketPool};
 use super::parked::{Entry, FollowConfig, Parked, ParkedReport, joined_status};
 use super::permit::PutPermits;
-use super::put::{Departed, Put, PutConfig, PutCore, PutLimits, Retag, Verdict};
+use super::put::{Departed, Put, PutConfig, PutCore, PutLimits, Verdict};
 use super::requests::{RequestId, RequestTable};
 use super::serve::{
     Asker, ChunkInput, FragmentDigest, GetOutcome, Manifest, Out, ReadEnd, ServeConfig, ServeCore,
@@ -1394,7 +1394,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         transport: T,
         receive: &'m PacketPool<'a>,
         budget: &mut EngineBudget,
-        nonce: impl FnOnce(&mut [u8; 16]) -> Result<(), EntropyError>,
+        mut nonce: impl FnMut(&mut [u8; 16]) -> Result<(), EntropyError>,
     ) -> Result<Self, Box<Refused<'s, 'a, P, D, T>>> {
         let refuse = |error, bundle, transport| {
             Err(Box::new(Refused {
@@ -1522,10 +1522,15 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             {
                 return Err(OwnerError::Batch);
             }
-            nonce_from(nonce).map_err(OwnerError::Entropy)
+            let boot = nonce_from(&mut nonce).map_err(OwnerError::Entropy)?;
+            let key = nonce_from(&mut nonce).map_err(OwnerError::Entropy)?;
+            if key == boot {
+                return Err(OwnerError::Entropy(EntropyError::Repeated));
+            }
+            Ok((boot, key))
         }));
-        let nonce = match filled {
-            Ok(Ok(nonce)) => nonce,
+        let (nonce, resend_key) = match filled {
+            Ok(Ok(drawn)) => drawn,
             Ok(Err(error)) => return refuse(error, bundle, transport),
             Err(payload) => {
                 let _ = contain(move || drop(bundle));
@@ -1571,7 +1576,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 fragments,
                 write_cap,
             };
-            let put = PutCore::new(config.put, &limits, &requests, &mut staged)?;
+            let put = PutCore::new(config.put, &limits, resend_key, &requests, &mut staged)?;
             Ok((sessions, requests, serve, put))
         });
         let (sessions, requests, serve, put) = match built {
@@ -3259,16 +3264,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         checked: &[Option<Result<AdmittedData, DropReason>>; DATA_GROUP],
     ) -> [Option<Verdict>; DATA_GROUP] {
         let frames = std::array::from_fn(|at| {
-            let (session, header, crc) = checked[at].as_ref()?.as_ref().ok()?;
+            let (session, header, _) = checked[at].as_ref()?.as_ref().ok()?;
             let (lease, _) = group[at].as_ref()?;
-            Some((*session, header, &lease.bytes()[HEADER_LEN..], *crc))
+            Some((*session, header, &lease.bytes()[HEADER_LEN..]))
         });
-        let retag = Retag {
-            ring: &self.ring,
-            endpoint: self.config.endpoint,
-            crc: self.crc,
-        };
-        self.put.compare_resends(&self.requests, &retag, frames)
+        self.put.compare_resends(&self.requests, frames)
     }
 
     fn take_data(
@@ -4941,6 +4941,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             return Err(OwnerRekeyError::Rekey(RekeyError::Busy { census }));
         }
         let nonce = nonce_from(nonce).map_err(OwnerRekeyError::Entropy)?;
+        if self.put.keyed_by(&nonce) {
+            return Err(OwnerRekeyError::Entropy(EntropyError::Repeated));
+        }
         self.sessions
             .rekey(&mut self.ring, entries, epoch, nonce, census)
             .map_err(OwnerRekeyError::Rekey)?;

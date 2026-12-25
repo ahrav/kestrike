@@ -21,6 +21,8 @@ const CLIENT: u16 = 2;
 /// then the client's nonce site.
 const SITES: [Site; 3] = [nonce_site(OWNER), key_pair_site(OWNER), nonce_site(CLIENT)];
 
+const DRAWS: u64 = SITES.len() as u64 + 1;
+
 /// The identity `ROOT` gives. By the choice contract's definition each nonce
 /// and the key pair are the SplitMix64 words seeded by SHA-256 over the
 /// derivation separator, `ROOT` and the draw's identity; each fingerprint is
@@ -38,8 +40,7 @@ fn hex(bytes: &[u8]) -> String {
 
 /// The endpoint and index identity `chooser`'s draws give, as one line: the
 /// owner's boot nonce, each fixed key's shard, base bucket, tag and
-/// fingerprint in the owner's index, then the client's boot nonce. Each
-/// actor's first incarnation draws once at each of its sites.
+/// fingerprint in the owner's index, then the client's boot nonce.
 fn identity(chooser: &mut Chooser) -> String {
     let [owner, client] = [OWNER, CLIENT].map(|actor| chooser.launch(actor));
     let hasher = key_pair(chooser, SITES[1], owner).expect("a registered key pair site");
@@ -75,9 +76,9 @@ fn identity(chooser: &mut Chooser) -> String {
 pub(crate) fn pinned_identity() -> Result<String, String> {
     let mut chooser = Chooser::record(ROOT, &SITES);
     let drawn = identity(&mut chooser);
-    if chooser.decisions() != SITES.len() as u64 {
+    if chooser.decisions() != DRAWS {
         return Err(format!(
-            "{} decisions for {} sites",
+            "{} decisions for {} sites, not {DRAWS}",
             chooser.decisions(),
             SITES.len()
         ));

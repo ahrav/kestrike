@@ -1581,10 +1581,7 @@ fn the_fencing_boundary_issues_the_own_token_with_the_hellos_reply_queued() {
         &receive,
         vec![owner_end],
         (crate::net::owner_tests::OWNER, &[]),
-        |bytes| {
-            *bytes = [77; 16];
-            Ok(())
-        },
+        crate::entropy::fixed_draws([77; 16]),
     )
     .unwrap();
     let mut client = crate::net::owner_tests::client(0, &client_pool, &releases, client_end);
