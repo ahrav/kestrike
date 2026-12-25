@@ -181,7 +181,7 @@ fn a_process_is_gone_with_no_record_or_as_a_zombie_and_a_failed_read_is_no_exit(
     };
     assert!(left(Ok(None)), "no process holds the ID");
     assert!(left(Ok(Some(record(b'Z')))), "a zombie has exited");
-    for state in [b'R', b'S', b'D', b'T'] {
+    for state in *b"RSDT" {
         assert!(!left(Ok(Some(record(state)))), "state {}", state as char);
     }
     let refused = || left(Err(io::Error::from_raw_os_error(libc::EMFILE)));
