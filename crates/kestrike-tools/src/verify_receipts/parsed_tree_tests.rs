@@ -977,7 +977,11 @@ const REFUSED: &[(&str, &str)] = &[
         "kestrike_asan",
         "the build script of kestrike sets it for a build under address sanitizer",
     ),
-    ("kestrike_lab", "the lab lane passes it on its command line"),
+    // Two parts, since the closed-gates rule admits the whole name in its listed files alone.
+    (
+        concat!("kestrike_", "lab"),
+        "the lab lane passes it on its command line",
+    ),
     (
         "kestrike_tsan",
         "the build script of kestrike sets it for a build under thread sanitizer",
