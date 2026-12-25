@@ -932,6 +932,12 @@ fn first_form(lines: &[String]) -> String {
 /// fails here: on the fixture's 2,401 steady hits, and with one hit of another object than the
 /// large one ended as an error, where 2,400 hits make each `q * n` a whole rank. The judge's
 /// eighth line is a row of its restart phase, which a driver's file does not hold.
+///
+/// Phase durations with fractional-microsecond tenths distinguish the two rounding orders.
+/// The load spans 673 microseconds; the saturation spans 1,000,007 microseconds. For elapsed
+/// times of 336 microseconds in the load and 900,003 in the saturation,
+/// `floor(10 * elapsed / span)` gives indices 4 and 8. Truncating `span / 10` before dividing
+/// gives 5 and 9.
 #[test]
 fn each_line_is_the_line_the_first_form_s_judge_gives_the_same_rows() {
     let base = driver();
@@ -942,7 +948,22 @@ fn each_line_is_the_line_the_first_form_s_judge_gives_the_same_rows() {
         &base,
         small.expect("a hit of another object than the large one"),
     );
-    for driver in [base, whole] {
+    let mut uneven = base.clone();
+    for (phase, span, (from, to)) in [
+        ("load", 673, (340, 336)),
+        ("saturation", 1_000_007, (902_400, 900_003)),
+    ] {
+        let place = rows(&uneven, phase);
+        let begin = stamp(&uneven[place.start - 1]);
+        uneven[place.end] = counted(&uneven[place.end], "end_us", |_| begin + span);
+        let moved = place
+            .clone()
+            .find(|at| number(&uneven[*at], 2) == begin + from);
+        let moved = moved.expect("a row that ends there");
+        uneven[moved] = with(&uneven[moved], 2, begin + to);
+    }
+    let uneven = admitted(&uneven);
+    for driver in [base, whole, uneven] {
         let ended = Desk::new().lines(&driver, &[]);
         assert_eq!(ended.code, 0, "{:?}", ended.err);
         let found: Vec<&str> = ended.out.lines().collect();
