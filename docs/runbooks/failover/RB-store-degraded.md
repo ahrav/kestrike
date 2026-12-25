@@ -370,6 +370,14 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
     `end <run> <time> <returned or left> <enabled> <active>` the Rollback's result for the unit, written
     behind its last act.
 
+  Each field is one word, and a line with another count of words is a line of another form. `<run>` is a
+  word that no other run in the file uses, the operator's login joined to the run's start time. A run whose
+  name already stands in the file from another run takes another name ahead of its `hold` line, and a run
+  uses one name in its `hold`, `held` and `end` lines, also where it resumes from a lost shell. `<time>` is
+  the word that `date -u +%Y-%m-%dT%H:%M:%SZ` prints. A reading of `is-enabled` or `is-active` that printed
+  nothing is written `unknown`. A line of another form keeps every start blocked until `{escalation_store}`
+  resolves it.
+
   A line counts as written only behind `written`: its `printf` and its `sync` both exited 0, and the name
   still names the locked file. Where the `printf` or the `sync` fails, the run goes on with its disable and
   its stop, appends the same line once more, with the same two values, and takes it as written only behind
