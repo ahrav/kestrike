@@ -3069,6 +3069,61 @@ fn a_rust_source_is_read_by_no_whole_word_scan() {
     );
 }
 
+/// A file whose name ends in `.rs` and whose first line is a shell's is a shell text. The rule
+/// reads it line by line, as it reads a file of any other name with that first line, and by
+/// neither reading of a Rust source, so each starting line of it is one finding beside the
+/// finding of a shell file. The findings are written by hand from the lines of each file.
+///
+/// In the first file a comment line of the shell holds `/*`: a reading that cuts the file as a
+/// Rust source takes the lines below it for a block comment and passes the `exec` on the third
+/// line. In the second the name stands with neither `exec` nor `env` ahead of it, which no
+/// form of a Rust source takes. The start of the third is a form of a source's code as well,
+/// and the line of the fourth, a line of a here-document, is one that the class on a
+/// program's name takes in a Rust source: a rule that reads such a file line by line and by
+/// the two readings as well gives two findings for the one line of either.
+///
+/// A file whose name ends in `.rs` with no first line of a shell stays a Rust source, an entry
+/// of `scripts/` among them: the bare name on its one line is no form, and a rule that reads
+/// each such entry line by line refuses it.
+#[test]
+fn a_shell_text_in_a_file_whose_name_ends_rs_is_read_line_by_line_and_by_neither_reading() {
+    for (path, held, line) in [
+        (
+            "scripts/run.rs",
+            "#!/bin/sh\n# clean /tmp/*\nexec python3 tool\n",
+            "exec python3 tool",
+        ),
+        (
+            "tools/demo.rs",
+            "#!/bin/sh\npython3 tools/demo\n",
+            "python3 tools/demo",
+        ),
+        (
+            "tools/exec.rs",
+            "#!/bin/sh\nexec python3 tool\n",
+            "exec python3 tool",
+        ),
+        (
+            "tools/plant.rs",
+            "#!/bin/sh\ncat > run.rs <<'EOF'\n    Command::new(\"python3\");\nEOF\n",
+            "    Command::new(\"python3\");",
+        ),
+    ] {
+        assert_eq!(
+            findings(path.as_bytes(), Some(held.as_bytes())),
+            [
+                starting(path, line),
+                Finding::Shell(path.as_bytes().to_vec())
+            ],
+            "{path}"
+        );
+    }
+    assert_eq!(
+        findings(b"scripts/plain.rs", Some(b"python3 tools/demo\n")),
+        []
+    );
+}
+
 /// The compiler reads no token of an interpreter line that opens a Rust source, and neither
 /// reading of the rule cuts that line. Each header of the first table opens a block comment or
 /// a string literal for a reader that cuts it as Rust code, which then takes the lines below

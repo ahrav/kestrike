@@ -94,7 +94,9 @@ fn help() -> String {
          word and holds the letters python in any case, and for each line that starts a Python\n\
          interpreter in a file whose name ends in .sh, a file whose first line opens with #! and\n\
          a word, a .yml or .yaml file under .github/, a Makefile, and a file under scripts/ other\n\
-         than a .json or .jsonl file, where the file's name does not end in .rs. Such a line is\n\
+         than a .json or .jsonl file, where the file's name does not end in .rs. A file whose\n\
+         name ends in .rs and whose first line is a shell's, as a shell file's below, is a\n\
+         shell text: it is read line by line as well, and as no Rust source. Such a line is\n\
          no comment line and holds python as a\n\
          whole word, alone or followed by digits and dots, which one t may follow behind a\n\
          digit. The port list, the file\n\

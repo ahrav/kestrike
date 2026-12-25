@@ -25,8 +25,8 @@ pub enum Finding {
     /// The entry is a regular file whose first line is a script's and holds `python` in any
     /// ASCII case.
     Interpreter(Vec<u8>),
-    /// A line that [`starts`] takes, in a regular file that [`scanned`] takes and [`source`] does
-    /// not, or a line that
+    /// A line that [`starts`] takes, in a regular file that [`scanned`] takes and that [`source`]
+    /// does not take or [`shell`] takes by its first line, or a line that
     /// [`invokes`] takes and [`launches`] does not, in a Rust source outside the rule's own two
     /// directories: the path and the line without its line feed.
     Starts(Vec<u8>, Vec<u8>),
@@ -72,7 +72,8 @@ pub fn shell(path: &[u8], first: &[u8]) -> bool {
 /// `.github/`, a file named `Makefile`, `makefile` or `GNUmakefile` or whose name ends in `.mk`,
 /// and a file under `scripts/` whose name ends in neither `.json` nor `.jsonl`. A Rust source
 /// that [`source`] takes is read by [`launches`] and [`invokes`] alone, whatever this function
-/// says of it.
+/// says of it, but for one whose first line is a shell's by [`shell`]: that file is a shell
+/// text, which the rule reads line by line, as this function says, and by neither of the two.
 pub fn scanned(path: &[u8], first: &[u8]) -> bool {
     let name = path.rsplit(|&byte| byte == b'/').next().unwrap_or(path);
     let ends = |ending: &[u8]| name.ends_with(ending);
@@ -1445,7 +1446,9 @@ pub fn invokes(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
 
 /// `forms` returns each line of the entry at `path` with the bytes `held` that [`invokes`]
 /// takes, where the entry is a Rust source outside the rule's own two directories, and no line
-/// for any other entry. It reads the source as [`bounded`] does, behind an interpreter line
+/// for any other entry, a shell text in a file whose name ends in `.rs` among them, which
+/// [`bounded`] tells by the file's first line and reads line by line. It reads the source as
+/// [`bounded`] does, behind an interpreter line
 /// where one opens it. The lines are the source's starting lines with the precedence of the
 /// class on a program's name set aside: a line that [`launches`] takes as well stands among
 /// them, where [`bounded`] gives it as a finding of that class alone, and a line that
@@ -1460,10 +1463,10 @@ pub fn invokes(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
 /// `None` stands for a source whose pieces or lists [`invokes`] does not hold within
 /// [`SCRATCH`] bytes.
 pub fn forms<'a>(path: &[u8], held: &'a [u8]) -> Option<Vec<&'a [u8]>> {
-    if !source(path) || OWN.iter().any(|own| path.starts_with(own)) {
+    let first = held.split(|&byte| byte == b'\n').next().unwrap_or_default();
+    if !source(path) || shell(path, first) || OWN.iter().any(|own| path.starts_with(own)) {
         return Some(Vec::new());
     }
-    let first = held.split(|&byte| byte == b'\n').next().unwrap_or_default();
     let held = if interpreted(held) {
         &held[first.len()..]
     } else {
@@ -1551,6 +1554,8 @@ fn interpreted(held: &[u8]) -> bool {
 /// [`Spent::Scratch`] for a Rust source whose pieces or lists [`launches`] or [`invokes`] does
 /// not hold. Of a Rust source that opens with an interpreter line, by [`interpreted`], both
 /// read the bytes behind that line, and the check of a file's first line reads the line.
+/// A file whose name ends in `.rs` and whose first line is a shell's, by [`shell`], is a shell
+/// text and no Rust source: [`starts`] reads it line by line and neither of the two reads it.
 /// On failure, `room` retains only the deductions for earlier findings.
 pub fn bounded(path: &[u8], held: Option<&[u8]>, room: &mut u64) -> Result<Vec<Finding>, Spent> {
     let record = u64::try_from(size_of::<Finding>() + 2 * ALLOCATION).ok();
@@ -1609,13 +1614,21 @@ pub fn bounded(path: &[u8], held: Option<&[u8]>, room: &mut u64) -> Result<Vec<F
         Ok(())
     };
     // The word stands in a Rust source's module names, recorded arguments and comments, which
-    // start nothing, so a Rust source is read by its own two readings alone.
-    if !source(path) && scanned(path, first) {
+    // start nothing, so a Rust source is read by its own two readings alone. A file whose name
+    // ends in `.rs` and whose first line is a shell's is a shell text and no Rust source: the
+    // two readings would cut it by Rust's comments and quotes, where a `/*`, a `//` or a quote
+    // mark of a shell line hides what follows. It is read line by line, as a file of any other
+    // name with that first line is, and by neither reading, so one line is one finding.
+    let text = source(path) && shell(path, first);
+    if text || !source(path) && scanned(path, first) {
         for line in std::iter::once(first).chain(lines) {
             if starts(line) {
                 lined(&mut found, line, Finding::Starts)?;
             }
         }
+    }
+    if text {
+        return shelled(found, first, room);
     }
     if source(path) {
         // The compiler reads no token of an interpreter line that opens a source, where a
@@ -1903,8 +1916,23 @@ pub fn listed(source: &str, spare: &mut usize) -> Option<Result<Vec<(String, Str
 
 #[cfg(test)]
 mod tests {
-    use super::{Finding, Spent, bounded};
+    use super::{Finding, Spent, bounded, forms};
     use crate::heap::limited;
+
+    /// The reading that the range check asks of a first parent's file gives no line for a
+    /// shell text in a file whose name ends in `.rs`, which the rule reads line by line: the
+    /// read of the tree gave that file's starting lines already. The same line behind a first
+    /// line that is no shell's stands in a Rust source, and is the one line of the reading. A
+    /// reading that tells a Rust source by its name alone gives the line of the shell text as
+    /// well.
+    #[test]
+    fn the_reading_of_a_first_parent_s_source_gives_no_line_of_a_shell_text() {
+        let line: &[u8] = b"exec python3 tool";
+        let held = |first: &[u8]| [first, b"\n", line, b"\n"].concat();
+        let path = b"tools/exec.rs";
+        assert_eq!(forms(path, &held(b"#!/bin/sh")), Some(Vec::new()));
+        assert_eq!(forms(path, &held(b"#!/usr/bin/env run")), Some(vec![line]));
+    }
 
     /// The place of an entry's shell finding among its findings, and the copy of the path of a
     /// finding of a path, stand behind reservations that can fail. A shell file of 128 lines

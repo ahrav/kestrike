@@ -1291,6 +1291,35 @@ fn a_second_row_for_a_starting_line_the_first_parent_holds_once_fails_the_hosted
     );
 }
 
+/// A row enters for a starting line of a shell text in a file whose name ends in `.rs`, once
+/// for each time the first parent's tree holds the line there. The first parent holds such a
+/// file with the line once and lists it not, so its tree fails for the line. The commit holds
+/// the line twice and lists it twice: its own tree passes, one row enters and the second is a
+/// fault, written by hand. A comparison that reads the first parent's file as a Rust source
+/// finds no starting line in it, since the name stands with neither `exec` nor `env` ahead of
+/// it, and faults both rows.
+#[test]
+fn a_row_for_a_starting_line_of_a_shell_text_whose_name_ends_rs_enters_once() {
+    let repo = passing("no-python-range-shell-text");
+    let (path, line) = ("tools/demo.rs", "python3 tools/demo");
+    let text = |lines: usize| format!("#!/bin/sh\n{}", format!("{line}\n").repeat(lines));
+    added(&repo, path, &text(1));
+    let parent = repo.commit(NOTHING);
+    let fault = format!("{path}: the line starts a Python interpreter: {line}");
+    assert_eq!(
+        read(tool(&repo, &["--commit", &parent], "")),
+        (Some(1), String::new(), lines(&parent, &[&fault]))
+    );
+    added(&repo, path, &text(2));
+    added(&repo, LEFT_PATH, &with_rows(&[(path, line); 2]));
+    let tip = repo.commit(NOTHING);
+    assert_eq!(read(tool(&repo, &["--commit", &tip], "")), passed(&tip));
+    assert_eq!(
+        read(step(&repo, &parent)),
+        (Some(1), String::new(), lines(&tip, &[&gained(path, line)]))
+    );
+}
+
 /// The first parent holds the line once and lists it. The commit indents the line by one space
 /// more and rewrites its row to those bytes, so its own tree passes. The hosted step faults the
 /// rewritten row, whose bytes the parent neither lists nor holds: a comparison that keys a row
