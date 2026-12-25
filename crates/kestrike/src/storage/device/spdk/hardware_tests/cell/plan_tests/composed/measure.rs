@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::cell::binding::{self, HeldLog, Host, Manifest, OwnerLock};
-use super::cell::commands::{Var, own_euid};
+use super::cell::commands::{Var, own_euid, within};
 use super::cell::device::{Bound, Spdk};
 use super::cell::inputs::Inputs;
 use super::cell::measure::{
@@ -318,6 +318,26 @@ pub(super) fn tenured(composed: &Composed, plan: &Plan, tape: &Taped) -> Result<
     composed.held(&plan).map(|()| plan)
 }
 
+pub(super) fn captured_in(
+    inputs: &Inputs,
+    held: &std::io::Result<fs::File>,
+    admitted: (u64, u64),
+) -> Result<Inputs, String> {
+    use std::os::unix::fs::MetadataExt;
+    let unread = |kind| format!("KESTRIKE_CELL_STATE: the admitted directory is unread: {kind:?}");
+    let dir = held.as_ref().map_err(|error| unread(error.kind()))?;
+    let meta = dir.metadata().map_err(|error| unread(error.kind()))?;
+    if (meta.dev(), meta.ino()) != admitted {
+        return Err(
+            "KESTRIKE_CELL_STATE: the held directory is another than the admitted one".to_owned(),
+        );
+    }
+    Ok(Inputs {
+        state: within(dir),
+        ..inputs.clone()
+    })
+}
+
 pub(super) fn of_run(tape: &Taped, composed: &Composed, seed: u64) -> Result<(), String> {
     let header = tape.header();
     let own = header.workload_sha256 == composed.sha256
@@ -444,6 +464,7 @@ fn measured(var: Var<'_>, kind: Kind<'_>) -> i32 {
             return usage(&format!("KESTRIKE_CELL_STATE: the owner lock: {unread}"));
         }
     };
+    let held = fs::File::open(binding::held_state(&lock));
     let mut cycle = Some(cycle);
     let inputs = Inputs {
         state: lock.0.state_dir().to_owned(),
@@ -498,7 +519,8 @@ fn measured(var: Var<'_>, kind: Kind<'_>) -> i32 {
             Ok((binding, tools))
         }) {
         Ok((binding, tools)) => {
-            let tape = taped((&inputs, tools), &composed, (&mut now, limit_us));
+            let tape = captured_in(&inputs, &held, claim.dir())
+                .and_then(|staging| taped((&staging, tools), &composed, (&mut now, limit_us)));
             let tape = tape.and_then(|tape| tools.unchanged((&mut now, limit_us)).map(|()| tape));
             let ran = tape.map_err(Untenured::refused).and_then(|tape| {
                 if !inside(now(), limit_us) {
@@ -566,7 +588,8 @@ fn measured(var: Var<'_>, kind: Kind<'_>) -> i32 {
             let composed = lines.as_ref().map_err(Clone::clone)?.path();
             binding::state_held(sealing.as_ref(), &inputs.state)?;
             let files = (samples.as_path(), composed.as_path());
-            let lines = judged((&inputs, tools), kind_word, files, (&mut now, limit_us))?;
+            let staging = captured_in(&inputs, &held, claim.dir())?;
+            let lines = judged((&staging, tools), kind_word, files, (&mut now, limit_us))?;
             binding::state_held(sealing.as_ref(), &inputs.state)?;
             tools.unchanged((&mut now, limit_us)).map(|()| lines)
         };

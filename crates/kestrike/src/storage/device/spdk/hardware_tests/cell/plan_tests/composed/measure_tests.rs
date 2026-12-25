@@ -20,7 +20,9 @@ use super::cell::tools::sha256_of;
 use super::file::COMPOSED;
 use super::input::Composed;
 use super::input_tests::{TAPE, WORKLOAD};
-use super::measure::{USAGE, begun_composed, checked, judged, of_run, published, retired, taped};
+use super::measure::{
+    USAGE, begun_composed, captured_in, checked, judged, of_run, published, retired, taped,
+};
 use super::tape::Taped;
 
 const PLAIN: &str = include_str!("../../fixtures/workload.json");
@@ -435,6 +437,64 @@ fn the_tape_and_the_judge_read_the_bytes_the_input_check_read_behind_an_edit_and
         assert_eq!(opened().as_deref(), Some(WORKLOAD), "the judge's word");
         assert_eq!(lines, Ok(Vec::new()));
     }
+}
+
+#[test]
+fn a_tool_s_capture_stages_in_the_admitted_directory_where_the_state_path_names_another() {
+    let scratch = Scratch::new();
+    let under = std::fs::canonicalize(scratch.path()).unwrap();
+    let [state, aside, golden, seen] =
+        ["state", "aside", "golden", "seen"].map(|name| under.join(name));
+    std::fs::create_dir(&state).unwrap();
+    let mut inputs = inputs(&state);
+    (inputs.seed, inputs.top) = (34, under.join("script"));
+    std::fs::write(&golden, TAPE).unwrap();
+    let held = std::fs::File::open(&state);
+    let admitted = identity_of(&state);
+    std::fs::rename(&state, &aside).unwrap();
+    std::fs::create_dir(&state).unwrap();
+    let staging = captured_in(&inputs, &held, admitted).unwrap();
+
+    let stages = format!(
+        "for fd in /proc/$PPID/fd/*; do link=$(readlink \"$fd\"); case \"$link\" in {}/*'.out (deleted)') echo \"$link\" >> {};; esac; done",
+        shell_word(&under),
+        shell_word(&seen)
+    );
+    let stand_in = |body: &str| {
+        let script = format!("#!/bin/sh\n{stages}\n{body}\n");
+        std::fs::write(&inputs.top, script).unwrap();
+    };
+    let staged = |name: &str| {
+        let noted = std::fs::read_to_string(&seen).unwrap_or_default();
+        let _ = std::fs::remove_file(&seen);
+        let held = format!("{}/.{name}.", aside.display());
+        let stood = !noted.is_empty() && noted.lines().all(|line| line.starts_with(&held));
+        assert!(stood, "{name}: {noted:?}");
+    };
+    let composed = Composed::parse(WORKLOAD.as_bytes()).unwrap();
+    stand_in(&format!("cat {}", shell_word(&golden)));
+    let tape = taped((&staging, &sh()), &composed, (&mut clock(), u64::MAX));
+    staged("cell-tape");
+    assert_eq!(tape, Taped::read(TAPE, None));
+    stand_in("true");
+    let files = (golden.as_path(), golden.as_path());
+    let lines = judged(
+        (&staging, &sh()),
+        "made-composed",
+        files,
+        (&mut clock(), u64::MAX),
+    );
+    staged("cell-measures");
+    assert_eq!(lines, Ok(Vec::new()));
+    assert_eq!((listed(&state), listed(&aside)), (Vec::new(), Vec::new()));
+
+    let other = captured_in(&inputs, &std::fs::File::open(&state), admitted);
+    let another = "KESTRIKE_CELL_STATE: the held directory is another than the admitted one";
+    assert_eq!(other.map(drop), Err(another.to_owned()));
+    let unopened = Err(std::io::ErrorKind::NotFound.into());
+    let unread = "KESTRIKE_CELL_STATE: the admitted directory is unread: NotFound";
+    let refused = captured_in(&inputs, &unopened, admitted);
+    assert_eq!(refused.map(drop), Err(unread.to_owned()));
 }
 
 #[test]
