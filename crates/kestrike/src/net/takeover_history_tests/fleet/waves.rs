@@ -66,8 +66,8 @@ pub(crate) const RETRIED: usize = 0;
 const STARTED_S: u32 = 1;
 /// The `Reason` labels of a hold for a shard with no ready standby.
 pub(crate) const UNPROTECTED_HOLDS: [&str; 2] = ["NoStandby", "Enrolling"];
-/// For [`Scenario::HandoffWave`], `behind_due` uses this many rounds as the minimum age of a release in the
-/// reconciler's zone.
+/// For [`Scenario::HandoffWave`], `behind_due` uses this many rounds as the minimum age of a released transfer in
+/// the reconciler's zone.
 pub(crate) const BEHIND_ROUNDS: u64 = 300;
 /// A host of [`Scenario::HandoffWave`] sets its agent's staleness bound to this many rounds.
 pub(crate) const STALE_ROUNDS: u64 = 3;
@@ -791,8 +791,8 @@ impl<'c> Fleet<'c> {
         (self.waves.log.borrow_mut().colors).push((round, zone.0, COLORS[next].0));
     }
 
-    /// `behind_due` returns true only for [`Scenario::HandoffWave`], and only when a release in reconciler `r`'s
-    /// zone is at least [`BEHIND_ROUNDS`] rounds old.
+    /// `behind_due` returns true only for [`Scenario::HandoffWave`], and only when a released transfer in reconciler
+    /// `r`'s zone is at least [`BEHIND_ROUNDS`] rounds old.
     fn behind_due(&self, r: usize) -> bool {
         let zone = self.reconcilers[r].zone.0;
         let round = self.round - self.host_start;

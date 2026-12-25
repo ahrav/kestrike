@@ -222,6 +222,7 @@ pub(crate) enum Scenario {
     /// [`super::handoff_faults::HandoffFault`].
     HandoffFault(super::handoff_faults::HandoffFault),
     /// The scenario combines [`Scenario::PlannedHandoff`] with a release wave.
+    /// Each host sets its agent's staleness bound to [`STALE_ROUNDS`](super::waves::STALE_ROUNDS) rounds.
     HandoffWave {
         /// `control_handoff` returns early while fewer than `round` rounds have passed since the hosts started.
         round: u8,

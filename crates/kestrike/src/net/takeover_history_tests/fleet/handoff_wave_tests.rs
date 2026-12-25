@@ -1,6 +1,7 @@
 //! The release's wave behind a planned handoff, with the agents' freshness bound at three rounds.
 
-use super::waves::COLORS;
+use super::reconcile::TICK_ROUNDS;
+use super::waves::{BEHIND_ROUNDS, COLORS};
 use super::*;
 use crate::failover::report::ExitStatus;
 use crate::failover::rollout::State;
@@ -16,6 +17,9 @@ fn whole_wave(report: &Report, name: &str) {
     assert_eq!(started, COLORS.map(|color| color.0), "{name}");
     let last = log.states.last().map(|&(_, _, state, _)| state);
     assert_eq!(last, Some(State::Done), "{name}");
+    let due = log.released[0].round + BEHIND_ROUNDS;
+    let first = log.colors[0].0;
+    assert!((due..due + TICK_ROUNDS).contains(&first), "{name}: {first}");
     let restarts = (log.admitted.iter()).filter(|&&(at, ..)| at > transfer.round);
     let on_former = restarts.filter(|&&(.., host, _)| host == H0).count();
     assert_eq!(on_former, 2, "{name}: {:?}", log.admitted);
@@ -31,6 +35,8 @@ fn a_wave_behind_a_released_handoff_reaches_its_last_done_where_a_status_goes_st
             let config = Config::handoff_wave(root, round);
             let report = run_shared(&config).expect("a run inside the limits");
             let log = &report.waves;
+            let (held, sent) = (u64::from(round), log.admitted[0].0);
+            assert!((held..held + TICK_ROUNDS).contains(&sent), "{name}: {sent}");
             let read = |status| log.exits.iter().any(|&(.., of)| of == status);
             if log.released.is_empty() {
                 assert!(!read(ExitStatus::Withdrawn), "{name}: {:?}", log.exits);
