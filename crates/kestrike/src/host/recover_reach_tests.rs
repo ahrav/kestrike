@@ -92,7 +92,11 @@ fn disk_over(
     (disk, control)
 }
 
-fn local_for(role: Role, store: &Shared, log: &fresh_tests::Log) -> fresh_tests::Records {
+pub(crate) fn local_for(
+    role: Role,
+    store: &Shared,
+    log: &fresh_tests::Log,
+) -> fresh_tests::Records {
     match role {
         Role::Fresh => fresh_tests::records(log),
         _ if role_pair(role, store) == fresh_tests::own() => {
@@ -118,8 +122,23 @@ pub(crate) fn recovered<'a>(
 
 pub(crate) fn recovered_as<'a, R>(
     store: &Shared,
-    (device, stated): (&Media, bool),
+    device: (&Media, bool),
     arena: &'a BufferArena<TestPlatform>,
+    sources: (&super::Inputs, impl FnOnce(Role) -> R),
+) -> (Recovery<'a, TestPlatform, SimDisk>, SimControl)
+where
+    R: crate::failover::single_reach::HoldSource + crate::failover::single_reach::HoldRecords,
+{
+    recovered_under(store, device, (arena, Box::new(ZeroClock)), sources)
+}
+
+pub(crate) fn recovered_under<'a, R>(
+    store: &Shared,
+    (device, stated): (&Media, bool),
+    clocked: (
+        &'a BufferArena<TestPlatform>,
+        Box<dyn crate::storage::ServingClock>,
+    ),
     (inputs, local): (&super::Inputs, impl FnOnce(Role) -> R),
 ) -> (Recovery<'a, TestPlatform, SimDisk>, SimControl)
 where
@@ -130,16 +149,40 @@ where
     let (disk, control) = disk_over(device, stated.then_some(record.reach), own);
     let connect = super::fencer::Admitted(move |_| Ok((disk, own, compared())));
     let mut local = local(role);
-    let recovery = recovered_over(store, (role, record), (inputs, &mut local), connect, arena);
+    let selected = (role, record);
+    let recovery = recovered_clocked(store, selected, (inputs, &mut local), connect, clocked);
     (recovery, control)
 }
 
 fn recovered_over<'a, C, R>(
     store: &Shared,
+    selected: (Role, ShardRecord),
+    sources: (&super::Inputs, &mut R),
+    connect: C,
+    arena: &'a BufferArena<TestPlatform>,
+) -> Recovery<'a, TestPlatform, SimDisk>
+where
+    C: super::fencer::Connect<SimDisk>,
+    R: crate::failover::single_reach::HoldSource + crate::failover::single_reach::HoldRecords,
+{
+    recovered_clocked(
+        store,
+        selected,
+        sources,
+        connect,
+        (arena, Box::new(ZeroClock)),
+    )
+}
+
+fn recovered_clocked<'a, C, R>(
+    store: &Shared,
     (role, record): (Role, ShardRecord),
     (inputs, local): (&super::Inputs, &mut R),
     connect: C,
-    arena: &'a BufferArena<TestPlatform>,
+    (arena, serving): (
+        &'a BufferArena<TestPlatform>,
+        Box<dyn crate::storage::ServingClock>,
+    ),
 ) -> Recovery<'a, TestPlatform, SimDisk>
 where
     C: super::fencer::Connect<SimDisk>,
@@ -164,7 +207,7 @@ where
             refusals: &mut Refusals::default(),
         },
         fencer,
-        Box::new(ZeroClock),
+        serving,
         (
             &mut crate::failover::report::RecoveryStatus::NO_ATTEMPT.clone(),
             0,

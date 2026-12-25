@@ -5,9 +5,11 @@
  * the handle and loads the object a second time. It prints three lines:
  * `closed <answer>`, what dlclose returned; `mapped <0 or 1>`, whether its
  * own map, /proc/self/maps, still names the object behind the close; and
- * `same <0 or 1>`, whether the second load gave the first one's handle and
- * the first one's address of the call. A failed load, lookup or read of the
- * map prints its reason on standard error and exits 1.
+ * `same <0 or 1>`, whether the object stayed mapped and the second load gave
+ * the first one's handle and the first one's address of the call. The two
+ * are compared only where it stayed mapped: behind an unload the first
+ * load's pointers have no value to compare. A failed load, lookup or read of
+ * the map prints its reason on standard error and exits 1.
  */
 
 #include <dlfcn.h>
@@ -70,6 +72,6 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	printf("closed %d\nmapped %d\nsame %d\n", closed, held,
-	       second == first && again == call);
+	       held && second == first && again == call);
 	return 0;
 }

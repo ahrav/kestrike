@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-a-put-short-of-a-buffer-holds-no-local-fill-back",
+  "kind": "contract-change",
+  "changed": "Two items that rows of verification/models/links.json cite. PutCore::prime and PutCore::consume of crates/kestrike/src/net/put.rs (rows OPrepare and OSubmit of tla/Lifecycle.tla) pass what their PUT waits for, a write command or a receive-write buffer, to PutCore::wait_for, and pass the refusal of a refused receive to PutCore::receive_wait. PutCore keeps two flags where it kept one. The flag short is set by every such wait of a peer below its share and ends the lending for the next turn, as before. The flag awaits_command is set where that PUT waits for a write command or for room in the turn, and a wait for a receive-write buffer leaves it as it stands: a receive refused PoolExhausted, or one that took part of its bytes and submitted no command. Owner::receive_fill of crates/kestrike/src/net/owner.rs reads awaits_command through PutCore::waits_for_command, where it read short. So at a nonzero write_join a local receive is refused TableFull behind a turn in which a PUT of a peer below its share recorded a wait for a command, and is passed to WritableFill::receive behind a turn in which such PUTs waited for a buffer alone: a local fill that holds the last receive-write buffers can then submit its staged segment, subject to that receive's own refusals, and the buffer returns at that command's terminal. Before the change the one flag held the local fill back for the buffer wait as well, so the fill and the upload waited for each other until the upload's deadline. The new record owner-holds-a-local-fill-back-for-a-put-s-command-wait-alone states the rule and names its cases. The clause of record owner-turns-stay-within-their-allowances on Owner::receive_fill stands as written, and its case a_remote_put_takes_its_command_within_two_turns_beside_a_local_fill_that_stages_a_run_every_poll passes unchanged.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "owner-holds-a-local-fill-back-for-a-put-s-command-wait-alone"
+  }
+}
