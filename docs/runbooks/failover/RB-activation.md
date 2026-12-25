@@ -72,7 +72,7 @@ That rename replaces no entry: where a file took the name between `init`'s look 
 publication, `init` ends with status 1, says that a file took the name during the run and is kept, leaves it
 byte for byte as it stood, unlinks its own staging file where the staging name still links it, and writes nothing behind it. It refuses a configuration whose own path or whose `keys` line names, in the owner's
 state directory, a name the owner uses there (the lock's file, the host key, the assignment, the authority
-record, the mappings, the store directory or a retained record; of the other names in that directory, one
+record, the mappings, the store directory, a retained record, or the mark of the boot, `cell-unstopped`, and each name that opens with its name in any ASCII case, which a `reset` keeps; of the other names in that directory, one
 of plain ASCII with no period or space at its end is admitted, and another spelling is refused, since a
 directory that folds names could read it as one of the owner's),
 names a staging name anywhere, stands at or below the store directory, whose files `reset`

@@ -92,10 +92,17 @@ the identity the campaign runs as, and writes the fence's receipt. The tool star
 the row's `probe.identity` and `probe.command` as written, with the campaign's
 credentials, and removes the earlier receipt first. It writes a receipt only for a
 probe that was refused with the row's expected text, so a probe that was not refused
-leaves the fence with no receipt, which the contract check reports as `probe-missing`;
-the check's message for it still names "scripts/probe_fence.py", the script this tool
-replaces, since the message stands in `crates/kestrike-tools/src/chaos_contract/receipts.rs`,
-a path the contract freezes, and waits for its own change.
+leaves the fence with no receipt, which the contract check reports as `probe-missing`.
+Three texts under paths the contract freezes still name the script this tool replaces,
+and each waits for the route that `chaos/approval-policy.md` states for an edit under
+`frozen_paths`: the check's message for `probe-missing`, which names
+"scripts/probe_fence.py" and stands in
+`crates/kestrike-tools/src/chaos_contract/receipts.rs`; the line of `trusted_base` in
+`chaos/project.yaml` on the installed "probe_fence.py" that writes each fence receipt;
+and the stop of `chaos/approval-policy.md` on a new or changed probe string and on a new
+or changed file that the probe's launcher builds or runs, which names "probe_fence.py"
+as what runs behind the review. Until that route has changed them, that stop reads as
+covering the tool `probe-fence`.
 For the four credential fences
 of the contract's base both strings start `bash scripts/tool.sh chaos-reach-probe` from the
 working tree, which builds the probe from the checkout's sources. The commands the probe
@@ -147,6 +154,17 @@ Run the tool only when both of these hold:
 git diff --quiet <base> -- scripts/tool.sh Cargo.toml Cargo.lock .cargo crates/kestrike-tools .github/workflows
 ```
 
+This comparison is of sources and does not bind the binary under `target/tools`: Cargo
+compares file times, and a source put in place with an older time keeps the old binary.
+Where a file of these paths, or `target/tools` itself, came from a copy, an archive or a
+sync that keeps times, or where that is not known, remove `target/tools` before the
+first probe, and before the contract check where the session's fence check runs it
+first, since both start that binary. Remove it while no other call of the launcher runs
+in that checkout. A fresh build of the recorder alone, the launcher's form
+`--fresh-build` that [the tools guide](tools.md#a-fresh-build) states, does not cover
+the probe, since each row's own strings start the shared binary. The rows do not take
+that form, since a changed probe string is itself a stop.
+
 A new or changed probe string, and a new or changed file among those paths, wait
 for review of that exact revision before the tool runs; the reviewed commit
 then serves as `<base>`. This rule binds an operator, and a deliberate edit by the
@@ -162,30 +180,69 @@ bash scripts/tool.sh probe-fence chaos/ledger.json <fence-id>
 ```
 
 Exit 0 means refused with the expected text, and only then does the fence stand.
-On any other exit, stop that step and ask the workstream's lead: exit 1 means the
-probe was not refused, and exit 2 that the tool could not read the row or write the
-receipt, that a command did not start or ran past 120 seconds, or that the identity
-command failed. Either writes one line of cause on standard error. Exit 1 leaves the
-fence with no receipt, and so does an exit 2 behind the tool's removal of the earlier
-receipt. An exit 2 ahead of the removal starts no command and leaves an earlier receipt
-as it stands: the tool could not read its words, the ledger or the row, the ledger is
+On any other exit, stop that step and every run, and ask the owner or the workstream's
+lead, as the fence check of "Run a scenario" states: exit 1 means the
+probe was not refused, exit 2 that the tool could not read the row or write the
+receipt, that a command did not start, ran past 120 seconds, was ended by a signal or
+stopped under the tool's trace, or that the identity command failed, and exit 128 plus a
+signal's number that the tool found a SIGINT, SIGTERM or SIGHUP in its record of signals
+at one of four places: ahead of its removal, ahead of a
+command's start, while a command ran and ahead of its write. The tool then ended the
+command it had started, where one ran; a command whose stop under the tool's trace it
+had read is left as it is, at a signal as at 120 seconds. An ending that the tool
+reaches ahead of one of those four keeps its own exit, also where a signal is recorded by
+then. Each writes one line of cause on standard error; the line of
+exit 1 holds what the probe printed, and the line of a failed identity what the identity
+printed. Where the stream of that line stays without room, such as a full pipe that nobody reads,
+a signal that the tool has taken by then, or takes while the line waits, drops the line
+or what is left of it and leaves the exit as it was. Exit 1 leaves the fence with no
+receipt, and so does an exit 2, or an exit at
+a signal, behind the tool's removal of the earlier receipt. Two exits 2 behind the
+removal differ from the others: a write that failed behind its rename leaves the new
+receipt, and a removal that could not be synced started no command. An exit at a signal whose
+line reads `ahead of its removal` leaves an earlier receipt as it stands, and so does
+an exit 2 ahead of the removal, which starts no command: the tool could not read its
+words, the ledger or the row, the ledger is
 not that checkout's own `chaos/ledger.json` or its place cannot be resolved, the ledger
-holds no such fence or holds its id more than once, the tool was started with SIGCHLD
+holds no such fence or holds its id more than once, a string of the row ends inside a
+quotation or behind a backslash that escapes nothing, holds a word that no byte encodes
+or one with a NUL, or
+has a first word that is empty or a bare name above the system's limit of a name, a bare
+first word meets a search path that the start's search refuses, one with an entry as
+long as the system's limit of a path ahead of its last, the
+tool could not install its
+signal handlers or was started with SIGCHLD
 ignored, the directory
 `chaos/receipts/fences/` is absent or is reached through a link, or the receipt could
-not be removed. The tool judges that directory a second time ahead of its write: where
-the directory was moved or put behind a link while the commands ran, exit 2 comes behind
-both commands, with the earlier receipt gone and none written. Behind an exit 2 whose line reads
+not be removed. The tool judges that directory a second time ahead of its write, behind
+a probe that was refused: where
+the directory was moved, replaced by another directory or put behind a link while the
+commands ran, exit 2 comes behind
+both commands, with the earlier receipt removed from the directory it stood in and none
+written; what a command left in a directory it put at that place stands as the command
+left it. Behind an exit 2 whose line reads
 `cannot write`, list `chaos/receipts/fences/`: a failed write can leave its new file,
-`.<fence-id>.json.new`, there or, where it failed behind the rename, the receipt.
-Exit 120 means the tool could not write its own line; where that is the line on
-standard output, a valid receipt stands behind it.
+`.<fence-id>.json.new`, there or, where it failed behind the rename, the receipt. The
+new file's name starts with a dot, so a plain listing hides it, and the contract check
+names it `unexpected-receipt-file`.
+Name that file in the stop's record, the note that the fence check of "Run a scenario"
+asks for. It is no receipt: never rename it into a receipt's place and never commit it.
+A later run of the tool for that fence that writes its receipt clears it, once the stop
+is answered. Else remove it by hand, by its own name alone and with no pattern, while no
+run of the tool is at work in that checkout, note the removal in the stop's record, and
+run the contract check again. Where it is not plain that the file is that failed
+write's, leave it and ask. Leave `<fence-id>.json` as it stands. The removal answers no
+stop and releases no probe.
+Exit 120 means a write of the tool's own line failed; where that is the line on
+standard output, a valid receipt stands behind it, and where it is the line on standard
+error, the fence stands as the exit that the line was of leaves it.
 A receipt records
 no digest of the probe's sources: `scripts/tool.sh` builds the whole tools crate,
 `crates/kestrike-tools/`, with the workspace's `Cargo.toml`, `Cargo.lock` and `.cargo/`,
 and runs the probe from that build, so a change to any of those files or to a fence row is
-reviewed first. Then every fence's probe runs
-again at the reviewed commit, and the new receipts land in a commit that leaves
+reviewed first. Then the probe of every fence runs
+again at the reviewed commit, but for a fence that an open stop holds or that an answer
+for the runs at hand leaves unprobed, and the new receipts land in a commit that leaves
 the probe strings and every path in the `git diff` command above as reviewed.
 Between the two commits the validator reports `stale-probe` when a fence receipt
 records different command or identity strings from its ledger row.
@@ -394,20 +451,52 @@ a fence `probe-not-refused`, keep that receipt as it is, start no run, and ask t
 or the workstream's lead. The tool `probe-fence` writes no such receipt: where its probe
 is not refused it exits 1 with one line of cause and leaves the fence with no receipt,
 which the check names `probe-missing`, and at that exit the same stop holds: start no
-run, keep the tool's line with the stop's record, and ask the owner or the workstream's
-lead. The same stop holds where the check names a fence `probe-missing`, the last commit
-holds that fence's receipt, and no kept line of the tool and no answer of the lead
-explains why it is gone: a session can end between the tool's exit and its note, so start
-no run, record no new probe of that fence, and ask the owner or the workstream's lead.
+run, keep the tool's line as the paragraph below on the stop's note says, and ask the
+owner or the workstream's lead. The same stop holds where the check names a fence
+`probe-missing`, the last commit holds that fence's receipt, and no answer of the owner
+or the workstream's lead explains why it is gone: a session can end between the tool's
+exit and its note, so start no run, record no new probe of that fence, and ask the owner
+or the workstream's lead.
+
+A stop opened by exit 1, or by an exit 2, an exit 120 or an exit at a signal behind the
+tool's removal that leaves the fence with no receipt, outlasts its session. In every later
+session, on every worker, start no run and record no new probe of that fence until the
+owner or the workstream's lead answers for that fence by its id. The stop's record is a
+note under `chaos/loop/stops/` that names the fence, the exit and its time. Commit and
+push it before the session does anything else, since the tool's removal of the receipt
+stands in one working tree alone. The note records the stop and does not lift it, and
+neither does the tool's kept line. The note holds the tool's line where that line holds no account
+number, host name, role name or credential; else the line stays in the session's own
+record and the note says only that it does. The note, its answer and each entry of
+`chaos/loop/log.md` that this check asks for hold none of the four. Read the open notes
+of that directory before the first probe of a session, also where the check names no
+fence. The answer stands in that note, committed ahead of the probe it releases. It
+releases a new probe of that fence and no run, and it covers no other fence. A run starts
+only behind that probe's exit 0, or behind an answer for the runs as the next step
+states it. A fence with no receipt in the last commit gets its first probe behind a
+committed entry of `chaos/loop/log.md` that names it; such an entry that a later session
+finds with neither a receipt nor an answer is the same stop.
+
 Otherwise record again the probe of each fence that meets both
-conditions of "Validate the contract", with the probe command there, since the probe
+conditions of "Validate the contract" and that no answer for these runs leaves unprobed,
+with the probe command there, since the probe
 replaces the fence's receipt. While their strings equal the row at the base or the freeze,
 all five fences meet the first condition: the four credential fences, whose probe strings
 start `bash scripts/tool.sh chaos-reach-probe`, and the harness fence
 `ks-run-keeps-earlier-runs` with its two strings. Probe the harness fence as "Validate
 the contract" says; its probe is the harness's dry run on an existing run id, which
-starts no sweep. Start no run until each of those probes exits 0 and the
-contract check, run again, reports no finding on a fence. Commit the new fence receipts
+starts no sweep. A fence that fails either condition is not probed, and it holds every
+run. Start no run until the probe of every fence of the ledger, and not only of each
+fence that could be probed, has exited 0 in this check, and the contract check, run
+again, reports no finding on a fence. For a fence that fails a condition, that comes
+behind the review of its change, at the reviewed commit. The one other way is an answer
+of the owner or the workstream's lead in the dated entry of `chaos/loop/log.md`,
+committed and pushed ahead of the first of those runs. It names the fence by its id, the
+runs it covers, its ground, and what it lifts: the fence's probe in this check, the
+check's finding on that fence, or both. What it does not lift still holds every run.
+Where it lifts the probe, leave that fence unprobed in this check and its receipt as it
+stands. Such an answer covers no other fence and no later make, and it starts no probe.
+Work that starts no scenario goes on. Commit the new fence receipts
 before the session's first run, so
 the history of `chaos/receipts/fences/` keeps each session's refusals and their times
 beside the runs they preceded.

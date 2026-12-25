@@ -460,7 +460,9 @@ impl Custody {
     /// returns `Ok(true)`, `hold` sets `custody` according to whether `running` is nonempty, to
     /// `unknown: members <list> of process group <pgid> still ran after SIGSTOP; the group is left for
     /// an operator` or `held: process group <pgid> stopped until an operator contains it`, where a
-    /// member [`group_dumping`] lists turns `held` into `unknown` with a part that names the dump. `hold` calls
+    /// member [`group_dumping`] lists turns `held` into `unknown` with a part that names the dump.
+    /// Either text takes the entry's `device_stop` as [`with_device_stop`] gives it, ahead of the
+    /// clause that a failed marker write adds. `hold` calls
     /// [`Custody::mark_custody`] to attempt the marker write, then reads `custody` back from `entry`
     /// into `held`. On `Ok(false)`, `hold` returns before setting `custody`.
     ///
@@ -531,6 +533,7 @@ impl Custody {
                 "; the group is left for an operator"
             )
         };
+        let custody = with_device_stop(custody, entry);
         entry.insert("custody", Value::String(custody));
         // Because `entry` holds a text `custody`, `mark_custody` records a failed write there and
         // returns `Marked::Noted`.
@@ -671,6 +674,17 @@ pub(crate) fn send(leader: &Leader<'_>, signal: i32) -> Result<(), StopError> {
         return Ok(());
     }
     refused(signal, io::Error::last_os_error())
+}
+
+/// `custody` with the sentence of `entry`'s `device_stop` behind it, after `; `, where `entry`
+/// holds that member as a text: the lane's close leaves it for a ready case that outlived its
+/// grace behind SIGTERM, so the group's marker and the role's custody line name the unproven stop.
+/// Any other entry gives `custody` back as it is.
+pub fn with_device_stop(custody: Text, entry: &Object) -> Text {
+    match entry.get("device_stop") {
+        Some(Value::String(unproven)) => text!(custody, "; ", unproven),
+        _ => custody,
+    }
 }
 
 fn refused(signal: i32, error: io::Error) -> Result<(), StopError> {
