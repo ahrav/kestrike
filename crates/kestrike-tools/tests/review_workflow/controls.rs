@@ -1242,10 +1242,11 @@ fn a_line_behind_the_comment_that_ends_a_body_is_refused() {
 /// [`super::workflow::scalar`] is what refuses such a workflow.
 #[test]
 fn a_blank_line_deeper_than_the_first_line_of_the_body_behind_it_is_refused() {
-    let compare = "          if ! [ \"$BASE_BRANCH\" = \"$DEFAULT_BRANCH\" ]; then\n";
-    let behind = format!("            \n{compare}");
+    let header =
+        "          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}\n        run: |\n";
+    let behind = format!("{header}    \n           \n          :\n");
     let refused = "the first nonblank line under \"        run: |\" holds more than 10 spaces";
-    refuses(isolated_runner, &[(&[(compare, &behind)], refused)]);
+    refuses(isolated_runner, &[(&[(header, &behind)], refused)]);
 }
 
 /// The last line of the body of the step `Rust format check` and the key behind it.

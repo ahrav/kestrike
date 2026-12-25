@@ -875,12 +875,12 @@ fn a_body_that_stands_deeper_than_ten_spaces_is_cut_by_its_own_depth() {
 
 /// A blank line with fewer spaces than the block's depth is an empty line of the block, and one with
 /// more, behind the first nonblank line, keeps those beyond the depth (YAML 1.2.2, sections 6.4 and
-/// 8.1.2). The first nonblank line `one` sets the depth, and the blank line ahead of it does not.
+/// 8.1.2). The first nonblank line `one` sets the depth, and the blank lines ahead of it do not.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_blank_line_of_fewer_spaces_than_the_bodys_depth_is_an_empty_line() {
-    let step = "      - name: Blank\n        run: |\n    \n          one\n\n  \n            \n          two";
-    assert_eq!(shell_text(step), "\none\n\n\n  \ntwo");
+    let step = "      - name: Blank\n        run: |\n    \n          \n          one\n\n  \n            \n          two";
+    assert_eq!(shell_text(step), "\n\none\n\n\n  \ntwo");
     let blank = "      - name: Blank\n        run: |\n    \n            ";
     assert_eq!(shell_text(blank), "\n", "a block of blank lines alone");
 }
