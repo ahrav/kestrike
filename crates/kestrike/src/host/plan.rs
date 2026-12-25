@@ -14,8 +14,11 @@
 //!   addresses and the hugepage directory it was built from, and [`Plan::dataplane`] reads those and takes no
 //!   configuration again, so the bring-up starts on no port the plan did not judge. [`Plan::owner`] reads the
 //!   storage that [`Plan::storage`] initialized, which is the engine's memory and no device, store or port.
-//!   [`Plan::serving`] reads the plan alone and refuses nothing: the capture policy's configuration was judged
-//!   by [`Plan::of`], so a start that holds a plan holds a capture policy and a roll cap.
+//!   [`Plan::serving`] reads the plan alone and refuses nothing: [`Plan::of`] judged the capture policy's
+//!   configuration through the policy's constructor on an unspent budget of the start's size, so a start that
+//!   holds a plan holds a roll cap and a configuration the policy's constructor admits. The incarnation builds
+//!   the policy on the start's budget behind the attach and the endpoint, and a start whose room there does not
+//!   hold the policy's side list ends as a fault.
 //! - KEYS-NAMED: a refusal carries what the refusing constructor returned, in that constructor's own words,
 //!   beside the configuration keys whose values the plan handed it ([`Refused`]). Where the plan itself
 //!   refuses, the words are the plan's: a configuration that puts its host on the no-IOMMU allowlist and, in
@@ -45,7 +48,8 @@
 //! takes a listed host that has an IOMMU with it. The refusal is lifted in the change that carries the rule of
 //! the boot's mark, which `docs/agents/hosted-client.md` states ahead of its code, into the owner's start path.
 //! [`Plan::of`] judges the storage's initialization charge against the engine budget and the capture policy's
-//! side list against the start's budget, and not the warm attach's charge. The terms of that charge that follow
+//! side list against a budget of the start's size, and not the warm attach's charge. The terms of that charge
+//! that follow
 //! from the plan's sizing, its entry cap, its payload units and its delta region, are bounded with them by the
 //! engine budget, the guard's limit and the delta region's ceiling. A case of this module holds the sum of those
 //! bounds and of the largest side list inside the start's budget: the replay's bound for a delta block is the
@@ -543,7 +547,8 @@ pub struct Plan {
     peers: Vec<(Ipv4Addr, u16)>,
     hugepages: PathBuf,
     owner: OwnerConfig,
-    /// The capture policy's configuration, which the policy's constructor judged against the start's budget.
+    /// The capture policy's configuration, which the policy's constructor judged on an unspent budget of the
+    /// start's size.
     capture: CaptureConfig,
 }
 
