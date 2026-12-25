@@ -43,7 +43,12 @@ pub(super) fn lists(cell: &Cell, volume: VolumeId, host: Host) -> bool {
 
 /// Whether the device accepts a medium command of `host` under `pair`: the listing shows its instance, and the
 /// table either has `rtype == 0` or every entry marked `holder` has the supplied `pair`.
-fn lands(cell: &Cell, table: &Table, volume: VolumeId, (host, pair): (Host, Pair)) -> bool {
+pub(super) fn lands(
+    cell: &Cell,
+    table: &Table,
+    volume: VolumeId,
+    (host, pair): (Host, Pair),
+) -> bool {
     let mut holders = table.entries.iter().filter(|entry| entry.holder);
     let admitted = table.rtype == 0 || holders.all(|entry| entry.pair == pair);
     lists(cell, volume, host) && admitted
@@ -213,7 +218,7 @@ pub(super) fn take_over(
     takeover.run(&mut client, local, &mut plane(cell, table, (host, own)))
 }
 
-fn invalidate(cell: &Cell, done: Restarted) -> bool {
+pub(super) fn invalidate(cell: &Cell, done: Restarted) -> bool {
     let mut fencing = done.into_parts().fencing;
     let entry = ([0x1d; 32], Interval::new(VERSION, VERSION).unwrap());
     let mut client = Client::open(cell.store().clone(), MemLog::default()).unwrap();

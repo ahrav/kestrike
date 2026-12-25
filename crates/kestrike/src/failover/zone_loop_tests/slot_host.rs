@@ -388,6 +388,7 @@ fn a_second_loop_holding_the_standby_lost_moves_its_slot_inside_the_designation_
     let end = Step::End {
         shard: shard(1),
         host: first,
+        fenced: false,
     };
     let reserve = Step::Reserve {
         shard: shard(1),
@@ -757,6 +758,7 @@ fn a_slot_host_whose_attach_never_enrolls_is_ended_and_yields_its_slot_to_the_na
         let end = Step::End {
             shard: shard(1),
             host: next,
+            fenced: false,
         };
         let ending = ended || steps(&survey).contains(&end);
         assert!(ending || planned.is_empty(), "{:?}", steps(&survey));
@@ -940,6 +942,7 @@ fn ended(outcomes: &[Outcome], named: Host) -> bool {
     let end = Step::End {
         shard: shard(1),
         host: named,
+        fenced: false,
     };
     let mut ends = outcomes.iter().filter(|o| o.step == end);
     ends.any(|o| o.verdict == Verdict::Advance && o.reclaim == Some(Reclaim::Ended))
