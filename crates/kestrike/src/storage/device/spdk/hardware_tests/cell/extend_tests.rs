@@ -252,9 +252,9 @@ impl Manager {
         if notified {
             owner.env(NOTIFY_SOCKET, &path);
         }
-        let mut quiet = spawn_quiet();
+        let quiet = spawn_quiet();
         owner.stdin(Stdio::piped()).stderr(Stdio::piped());
-        let spawned = super::binding::spawned(&mut quiet, owner.stdout(Stdio::piped()));
+        let spawned = owner.stdout(Stdio::piped()).spawn();
         drop(quiet);
         let mut main = Owner(spawned.unwrap());
         let mut over = |pipe: Box<dyn std::io::Read + Send>, main: &mut Child| {
@@ -510,8 +510,7 @@ fn held_through_a_stop_of_its_unit(by: By) {
         (&[], &[]),
         "/opt/kestrike-test",
         (CASE, super::subcommands::Started::Case),
-    )
-    .unwrap();
+    );
     let root = state.parent().unwrap();
     let launched = Manager::launched(unit, &words, root, &mut read_over);
     let mut manager = launched.unwrap_or_else(|(_, refused)| panic!("{refused}"));
@@ -642,8 +641,7 @@ fn a_case_that_fails_over_its_owner_tells_what_the_owner_wrote_to_its_error_stre
             (&[], &[]),
             "/opt/kestrike-test",
             (CASE, super::subcommands::Started::Case),
-        )
-        .unwrap();
+        );
         let launched =
             Manager::launched("unit".to_owned(), &words, Path::new(&root), &mut read_over);
         let mut manager = launched.unwrap_or_else(|(_, refused)| panic!("{refused}"));
@@ -677,8 +675,7 @@ fn a_refused_reader_of_the_owner_s_error_stream_kills_and_reaps_the_owner() {
         (&[], &[]),
         "/opt/kestrike-test",
         (CASE, super::subcommands::Started::Case),
-    )
-    .unwrap();
+    );
     let root = bound.state.parent().unwrap();
     let mut readers = 0;
     let mut refusing = |pipe: Box<dyn std::io::Read + Send>| {
@@ -721,8 +718,7 @@ fn a_reader_that_panics_inside_the_launch_leaves_the_owner_killed_and_reaped() {
         (&[], &[]),
         "/opt/kestrike-test",
         (CASE, super::subcommands::Started::Case),
-    )
-    .unwrap();
+    );
     let root = state.parent().unwrap();
     let told = std::cell::Cell::new(None);
     let mut failing = |pipe: Box<dyn std::io::Read + Send>| -> std::io::Result<Listing> {
