@@ -37,7 +37,7 @@ impl Scripted {
 
 impl Ops for Scripted {
     fn start(&mut self, id: u64, request: Request) -> Option<Outcome> {
-        self.log.borrow_mut().push(format!("start {}", request.key));
+        self.log.borrow_mut().push(started(&request));
         let scripted = (self.answers.get_mut(&request.key)).and_then(VecDeque::pop_front);
         match scripted.unwrap_or(Answer::Later(1, Outcome::Acked)) {
             Answer::Now(outcome) => Some(outcome),
@@ -61,6 +61,16 @@ impl Ops for Scripted {
         ended.extend(self.flights.iter().filter_map(due));
         self.flights.retain(|&(_, left, _)| left > 0);
     }
+}
+
+fn started(request: &Request) -> String {
+    let Request {
+        op,
+        key,
+        version,
+        class,
+    } = request;
+    format!("start {} {key} v{version} c{class}", op.word())
 }
 
 const CLASSES: [Class; 1] = [Class {
@@ -222,7 +232,7 @@ fn a_refused_fill_of_the_load_starts_again_behind_the_next_call_and_an_error_cut
     );
     assert_eq!(ran.tally.issued, [0, 4, 0, 0]);
     let starts: Vec<usize> = (ran.log.iter().enumerate())
-        .filter(|(_, event)| *event == "start 1")
+        .filter(|(_, event)| *event == "start fill 1 v1 c0")
         .map(|(at, _)| at)
         .collect();
     assert_eq!(starts.len(), 2, "{:?}", ran.log);
@@ -272,8 +282,10 @@ fn a_replace_is_a_fill_of_version_two_or_more_and_each_refusal_is_counted_by_its
         fill(2, 9),
         fill(3, 1),
         row(Op::Get, 5, 1),
+        row(Op::Invalidate, 4, 1),
+        fill(4, 1),
     ];
-    let answers: [(u64, &[Answer]); 5] = [
+    let answers: [(u64, &[Answer]); 6] = [
         (
             0,
             &[
@@ -285,6 +297,13 @@ fn a_replace_is_a_fill_of_version_two_or_more_and_each_refusal_is_counted_by_its
         (2, &[Answer::Later(1, Outcome::Acked)]),
         (3, &[Answer::Later(1, Outcome::Error)]),
         (5, &[Answer::Now(Outcome::Hit)]),
+        (
+            4,
+            &[
+                Answer::Later(1, Outcome::Acked),
+                Answer::Later(1, Outcome::Error),
+            ],
+        ),
     ];
     let ran = looped(&rows, &answers, false);
     assert_eq!(ran.ran.as_ref().err(), None);
@@ -298,10 +317,20 @@ fn a_replace_is_a_fill_of_version_two_or_more_and_each_refusal_is_counted_by_its
     assert_eq!(ended(2, Word::Replace), Some(Outcome::Acked));
     assert_eq!(ended(3, Word::Fill), Some(Outcome::Error));
     assert_eq!(ended(5, Word::Get), Some(Outcome::Hit));
+    assert_eq!(ended(4, Word::Invalidate), Some(Outcome::Acked));
+    assert_eq!(
+        ended(4, Word::Fill),
+        Some(Outcome::Error),
+        "an invalidation that ended ahead of the fill's start revokes nothing"
+    );
+    for replace in ["start fill 1 v7 c0", "start fill 2 v9 c0"] {
+        let forwarded = ran.log.iter().filter(|event| *event == replace).count();
+        assert_eq!(forwarded, 1, "{replace}: {:?}", ran.log);
+    }
     let causes: Vec<(&str, u64)> = (ran.tally.refused.iter())
         .map(|(cause, &times)| (cause.as_str(), times))
         .collect();
     assert_eq!(causes, [("publication", 1), ("revoked", 1)]);
-    assert_eq!(ran.tally.issued, [1, 2, 1, 2]);
-    assert_eq!((ran.tally.history, ran.tally.absent), (0, 1));
+    assert_eq!(ran.tally.issued, [1, 3, 2, 2]);
+    assert_eq!((ran.tally.history, ran.tally.absent), (0, 2));
 }
