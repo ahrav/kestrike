@@ -942,12 +942,20 @@ fn scan(mut args: impl Iterator<Item = OsString>) -> ExitCode {
         }
     };
     let out = match io::stdout().as_fd().try_clone_to_owned() {
-        Ok(out) => File::from(out),
+        Ok(out) => held(File::from(out)),
         Err(error) => return refused(format_args!("standard output: {error}")),
     };
     let start = Instant::now();
-    let first = format!("image {shown} ({len} bytes)");
-    match scanned(&file, window, &first, out, || start.elapsed()) {
+    // `out` lives to the end of this function. Behind an error the diagnostic so goes to standard error
+    // first, and the drop of `out` then offers the lines it holds to standard output once more and drops
+    // that write's error: an output that takes no byte holds no diagnostic back.
+    match scanned(
+        &file,
+        window,
+        &format_args!("image {shown} ({len} bytes)"),
+        &out,
+        || start.elapsed(),
+    ) {
         Ok(report) if report.whole() => ExitCode::SUCCESS,
         Ok(_) => ExitCode::FAILURE,
         Err((step, error)) => refused(format_args!("{step} {shown}: {error}")),
@@ -1049,24 +1057,30 @@ where
     }
 }
 
-/// Scans `image` over `window` and writes to `out` the line `first`, each finding's line and the report.
-/// `first` goes out ahead of the first read, each later line as [`Hold`] says ahead of a read or where
-/// [`HELD_BYTES`] of lines are held, and what is held behind the report with it. `elapsed` reads the scan's
-/// clock.
+/// The buffer the scan writes its lines through: [`HELD_BYTES`] of them over `out`, shared by the scan's lines
+/// and the rule's writes. Each caller of [`scanned`] builds its buffer here, so its size stands in one place.
+fn held<W: Write>(out: W) -> RefCell<BufWriter<W>> {
+    RefCell::new(BufWriter::with_capacity(HELD_BYTES, out))
+}
+
+/// Scans `image` over `window` and writes through `out`, a buffer of [`held`], the line `first`, each
+/// finding's line and the report. `first` goes out ahead of the first read, each later line as [`Hold`] says
+/// ahead of a read or where [`HELD_BYTES`] of lines are held, and what is held behind the report with it.
+/// `elapsed` reads the scan's clock.
 ///
 /// # Errors
 ///
 /// The error that ended the scan, behind the words that name its step in the scan's diagnostic: the write of
 /// the report, or the failed read with its length and its offset. The scan makes no read behind that error,
-/// and behind a failed read it writes no report; the lines it holds go out as far as `out` takes them.
+/// and behind a failed read it writes no report. The lines it holds at the error stay in `out`: the caller
+/// writes its diagnostic and then drops `out`, which offers them to the output as far as it takes them.
 fn scanned<I: Image + ?Sized, W: Write>(
     image: &I,
     window: Window,
     first: &dyn Display,
-    out: W,
+    out: &RefCell<BufWriter<W>>,
     elapsed: impl Fn() -> Duration,
 ) -> Result<Report, (String, io::Error)> {
-    let out = RefCell::new(BufWriter::with_capacity(HELD_BYTES, out));
     let keep = |line: &dyn Display| writeln!(out.borrow_mut(), "{line}");
     let write = || out.borrow_mut().flush();
     let watched = Watched {
@@ -2112,7 +2126,7 @@ mod scan_tests {
 
     use kestrike::storage::{Image, Window};
 
-    use crate::{CLOCK_STRIDE, Hold, LONGEST_HOLD, scanned};
+    use crate::{CLOCK_STRIDE, Hold, LONGEST_HOLD, held, scanned};
 
     /// The one-record fixture, which fills less than a unit.
     const BODY: &[u8] = include_bytes!("../storage/record/fixtures/body.rec");
@@ -2172,7 +2186,9 @@ mod scan_tests {
         ended: Result<(), (String, io::ErrorKind)>,
         /// Each read asked, in order: its offset, its length and the scan's output at it.
         reads: Vec<(u64, usize, String)>,
-        /// The scan's whole output.
+        /// The scan's output when `scanned` returned, ahead of the drop of its buffer.
+        returned: String,
+        /// The scan's whole output, behind that drop.
         written: String,
         /// How many readings the scan took of its clock.
         readings: u32,
@@ -2193,21 +2209,24 @@ mod scan_tests {
             reads: RefCell::new(Vec::new()),
         };
         let window = Window::new(0, bytes.len() as u64, bytes.len() as u64).unwrap();
-        let out = Sink {
+        let out = held(Sink {
             written: &written,
             asked: 0,
             refuses,
-        };
+        });
         let elapsed = || {
             readings.set(readings.get() + 1);
             clock.get()
         };
-        let ended = scanned(&image, window, &"image", out, elapsed)
+        let ended = scanned(&image, window, &"image", &out, elapsed)
             .map(|_| ())
             .map_err(|(step, error)| (step, error.kind()));
+        let returned = String::from_utf8(written.borrow().clone()).unwrap();
+        drop(out);
         Scanned {
             ended,
             reads: image.reads.into_inner(),
+            returned,
             written: String::from_utf8(written.into_inner()).unwrap(),
             readings: readings.get(),
         }
@@ -2375,9 +2394,11 @@ mod scan_tests {
     /// unit's first read, so a scan that named its first read, its last whole one or the unit fails the
     /// words. The reads the scan asks are the whole scan's reads up to the refused one: a scan that asked
     /// the refused read again fails them. The first record's line is held at the refused read, the clock
-    /// being still: a scan that dropped what it held behind a failed read fails the output. Over an output
-    /// that refuses the held line the scan ends by the read all the same: a scan that let the error of that
-    /// last write through under the read's words fails the error's kind.
+    /// being still: a scan that dropped what it held behind a failed read fails the output. The line is
+    /// still held when `scanned` returns, so that the caller's diagnostic goes ahead of it, and leaves at the
+    /// drop of the buffer: a `scanned` that wrote it out itself fails what the output held at its return. Over
+    /// an output that refuses the held line the scan ends by the read all the same: a scan that let the error
+    /// of that last write through under the read's words fails the error's kind.
     #[test]
     fn a_failed_read_is_named_by_its_own_length_and_offset_and_ends_the_scan() {
         let mut bytes = vec![0; 3 * UNIT];
@@ -2423,6 +2444,10 @@ mod scan_tests {
             ended.reads.last(),
             Some(&(offset, len, "image\n".to_owned())),
             "the refused read is the last, and the first record's line is held at it"
+        );
+        assert_eq!(
+            ended.returned, "image\n",
+            "the first record's line is held when `scanned` returns"
         );
         let lines: Vec<&str> = ended.written.lines().collect();
         assert_eq!(lines.len(), 2, "{}", ended.written);
