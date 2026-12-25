@@ -3631,6 +3631,11 @@ fn skipped(copy: &str, code: i32) -> bool {
             "premise: the call creates the store directory and runs the mount behind the create"
         }
         NO_RECORD_ON_THE_MOUNT => "premise: the tmpfs mounted at the store's name takes a record",
+        NO_RECORDS => "premise: the copy writes its store and its local records",
+        RESET_REMOVED => "a reset over a file mounted at an entry's name reaches an unlink",
+        RESET_UNREFUSED => {
+            "a reset over a file mounted at an entry's name ends otherwise than naming the mount"
+        }
         MOUNT_AT_THE_CREATE_ADMITTED => {
             "a tmpfs mounted at the store's name behind the store directory's create is admitted"
         }
@@ -3708,6 +3713,140 @@ fn a_store_directory_on_another_mount_than_the_state_directory_is_refused() {
             }
         },
     );
+}
+
+const RESET_REMOVED: i32 = 40;
+const RESET_UNREFUSED: i32 = 41;
+const NO_RECORDS: i32 = 42;
+
+fn a_reset_over_a_file_mounted_at(root: &Path, stored: bool) -> Result<(), i32> {
+    use crate::bind::configfs_pin_tests::mount_code;
+    let mut lock = locked_under(root)?;
+    volume_session(&mut lock, "vol-0a").map_err(|_| NO_RECORDS)?;
+    let state = Path::new("/state");
+    let store = state.join(STORE_DIR);
+    let written = ["authority", "authority-refused-0a1b"]
+        .iter()
+        .try_for_each(|name| fs::write(state.join(name), name))
+        .and_then(|()| fs::write("/beside/file", b"a mounted file"));
+    written.map_err(|_| NO_RECORDS)?;
+    let (over, said) = match stored {
+        true => (
+            store.join("shard-1"),
+            "soak store: the entry \"shard-1\" cannot be read, and nothing is removed: the file shard-1 stands \
+             on another mount than its directory",
+        ),
+        false => (
+            state.join("authority-refused-0a1b"),
+            "local records: the entry \"authority-refused-0a1b\" cannot be read, and nothing is removed: the \
+             file authority-refused-0a1b stands on another mount than its directory",
+        ),
+    };
+    mount_code(Path::new("/beside/file"), &over, c"", libc::MS_BIND)?;
+    let before = (names(&store), names(state));
+    let (ended, reached) = scripted_run(&[], |_| {}, || emptied(&mut lock, &[]));
+    let unlinked = reached.iter().any(|(step, _)| *step == RecordStep::Unlink);
+    if unlinked || (names(&store), names(state)) != before {
+        return Err(RESET_REMOVED);
+    }
+    match ended {
+        Err(refused) if refused == said => Ok(()),
+        _ => Err(RESET_UNREFUSED),
+    }
+}
+
+#[test]
+fn a_reset_over_a_file_mounted_at_an_entry_s_name_removes_nothing() {
+    run_body(
+        "soak::store::tests::a_reset_over_a_file_mounted_at_an_entry_s_name_removes_nothing",
+        MOUNT_DEADLINE,
+        || {
+            let until = Instant::now() + (MOUNT_DEADLINE - MOUNT_STOP);
+            let code = |outcome: Result<(), i32>| outcome.err().unwrap_or(0);
+            let rows = [
+                (
+                    "the copy with a file mounted at the shard record's name",
+                    true,
+                ),
+                (
+                    "the copy with a file mounted at a local record's name",
+                    false,
+                ),
+            ];
+            let skips = rows.map(|(copy, stored)| {
+                let root = mount_root("reset-mounted");
+                let ended = in_a_copy_by(until, || {
+                    code(a_reset_over_a_file_mounted_at(&root, stored))
+                });
+                let mounted = root.join("beside/file");
+                if fs::symlink_metadata(&mounted).is_ok() {
+                    fs::remove_file(&mounted).unwrap();
+                }
+                remove_mount_root(&root);
+                skipped(copy, ended)
+            });
+            if skips.contains(&true) {
+                crate::bind::fixture::not_run(
+                    "this host refuses a mount in a user and mount namespace",
+                );
+            }
+        },
+    );
+}
+
+#[test]
+fn a_reset_removes_no_file_that_takes_an_entry_s_name_behind_its_preflight() {
+    use std::cell::Cell;
+    let rows = [
+        (
+            "the first entry of the store directory",
+            1,
+            "watermark",
+            true,
+        ),
+        ("a local record", 3, "authority", false),
+        ("the store's last entry", 5, "shard-1", true),
+    ];
+    for (case, at, entry, stored) in rows {
+        let state = state("reset-exchanged");
+        let mut lock = lock(&state);
+        volume_session(&mut lock, "vol-0a").unwrap();
+        for name in ["authority", "authority-refused-0a1b"] {
+            fs::write(state.join(name), name).unwrap();
+        }
+        let store = state.join(STORE_DIR);
+        let other = state.join("kept");
+        fs::write(&other, b"another file").unwrap();
+        let target = match stored {
+            true => store.join(entry),
+            false => state.join(entry),
+        };
+        let (unlinks, taken) = (Cell::new(0), target.clone());
+        let observe = move |step| {
+            if step == RecordStep::Unlink {
+                unlinks.set(unlinks.get() + 1);
+                if unlinks.get() == at {
+                    fs::rename(&other, &taken).unwrap();
+                }
+            }
+        };
+        let (ended, _) = scripted_run(&[], observe, || emptied(&mut lock, &[]));
+        let stands = fs::read(&target).ok();
+        drop(lock);
+        remove(&state);
+        let refused = ended.expect_err(case);
+        let named = format!("the entry {entry:?} is not removed");
+        let cause = "its name links another file than the one pinned";
+        assert!(
+            refused.contains(&named) && refused.ends_with(cause),
+            "{case}: {refused}"
+        );
+        assert_eq!(
+            stands.as_deref(),
+            Some(&b"another file"[..]),
+            "{case}: the file that took the name stands with its bytes"
+        );
+    }
 }
 
 #[test]

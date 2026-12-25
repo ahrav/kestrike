@@ -2251,8 +2251,9 @@ fn unguarded(
 /// inode numbers, with each file of `kept`, which a caller names by what it is, and one that is such a file
 /// ends the reset with every entry as it stood and a line that names the entry and the file. A second name
 /// of a file, as a hard link or a file system's alias gives one, is told by those numbers whatever its
-/// spelling. The numbers are read once, with the entries: an entry exchanged behind that read, which the
-/// directory's user or root can do, is not compared again.
+/// spelling. Each removal checks whether the name refers to the pinned file before unlinking. If the lookup
+/// finds a different file, the reset stops before unlinking the name. The lookup and the unlink are separate
+/// calls.
 /// Returns the count of entries removed.
 ///
 /// # Errors
@@ -2279,13 +2280,19 @@ pub(crate) fn emptied(lock: &mut OwnerLock, kept: &[((u64, u64), &str)]) -> Resu
         (kept.iter()).find_map(|(file, what)| (*file == entry).then_some(*what))
     };
     let (dir, owner) = store_dir(lock)?;
+    let held = crate::bind::HeldDirectory::duplicate(dir.0.as_fd()).map_err(|error| {
+        format!("soak store: the store directory cannot be held, and nothing is removed: {error}")
+    })?;
     let mut names = dir.names().map_err(|error| {
         format!("soak store: the store directory cannot be listed, and nothing is removed: {error}")
     })?;
     // The device and inode of each entry, in the listing's order, by which the reset's order tells its guard.
     let mut listed = Vec::with_capacity(names.len());
+    let mut judged = std::collections::BTreeMap::new();
     for name in &names {
-        let entry = std::fs::symlink_metadata(dir.at(name)).map_err(|error| {
+        let pinned = held.placed(name);
+        let read = pinned.and_then(|pinned| Ok((pinned.metadata()?, pinned)));
+        let (entry, pinned) = read.map_err(|error| {
             format!(
                 "soak store: the entry {name:?} cannot be read, and nothing is removed: {error}"
             )
@@ -2301,6 +2308,7 @@ pub(crate) fn emptied(lock: &mut OwnerLock, kept: &[((u64, u64), &str)]) -> Resu
             ));
         }
         listed.push((entry.dev(), entry.ino()));
+        judged.insert(name.clone(), pinned);
     }
     // The local records are read ahead of the first removal, each through the held directory with no link
     // followed.
@@ -2314,8 +2322,11 @@ pub(crate) fn emptied(lock: &mut OwnerLock, kept: &[((u64, u64), &str)]) -> Resu
     // Each local record with its device and inode, by which a second name of the watermark's file among
     // them is told.
     let mut recorded = Vec::with_capacity(local.len());
+    let mut judged_local = std::collections::BTreeMap::new();
     for name in &local {
-        let entry = state.link_metadata(name).map_err(|error| {
+        let pinned = state.placed(name);
+        let read = pinned.and_then(|pinned| Ok((pinned.metadata()?, pinned)));
+        let (entry, pinned) = read.map_err(|error| {
             format!(
                 "local records: the entry {name:?} cannot be read, and nothing is removed: {error}"
             )
@@ -2331,6 +2342,7 @@ pub(crate) fn emptied(lock: &mut OwnerLock, kept: &[((u64, u64), &str)]) -> Resu
             ));
         }
         recorded.push((name.clone(), (entry.dev(), entry.ino())));
+        judged_local.insert(name.clone(), pinned);
     }
     // The authority record and its staging entry, and what was retained for the record.
     let (records, retained): (Vec<_>, Vec<_>) =
@@ -2364,7 +2376,7 @@ pub(crate) fn emptied(lock: &mut OwnerLock, kept: &[((u64, u64), &str)]) -> Resu
         })
     };
     let unlinked = |name: &std::ffi::OsString| {
-        step(RecordStep::Unlink, || std::fs::remove_file(dir.at(name))).map_err(|error| {
+        step(RecordStep::Unlink, || held.unlink_pinned(name, &judged[name])).map_err(|error| {
             format!(
                 "soak store: the entry {name:?} is not removed, and a further reset removes it and the entries behind it: {error}"
             )
@@ -2387,7 +2399,7 @@ pub(crate) fn emptied(lock: &mut OwnerLock, kept: &[((u64, u64), &str)]) -> Resu
         None => "the store directory is empty".to_owned(),
     };
     let gone = |name: &std::ffi::OsString| {
-        Mappings::remove_in(state, name).map_err(|error| {
+        Mappings::remove_pinned_in(state, name, &judged_local[name]).map_err(|error| {
             format!(
                 "local records: the entry {name:?} is not removed or its removal is unconfirmed, and {stands}; a further reset removes what stands and proves nothing of a removal whose sync failed, which the next mount of the file system shows: {error}"
             )
