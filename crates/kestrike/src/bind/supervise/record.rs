@@ -17,14 +17,15 @@
 //! - ONE-SUPERVISOR: [`Record::open`] takes an exclusive lock on the record's file and holds it for the
 //!   record's life, so a second supervisor of the same state directory is refused there, ahead of its first
 //!   child, and the record has one writer.
-//! - LINES-WHOLE: each line goes to the record in one write at the end its one writer seeks to, with its line
+//! - LINES-WHOLE: each line goes to the record in one write to a file opened for appending, with its line
 //!   feed. Behind a write that took a part of a line, the next one opens with a line feed, so the part
 //!   stands on a line of its own.
 //! - OPEN-WHOLE: the open file is replaced through the record writer's staged rename
 //!   (`Mappings::write_private_in`), so a reader finds the earlier line or the new one, whole.
 //! - HELD-STATE: [`Record::open`] holds the state directory by a descriptor: the record's file, the open
 //!   file and its staging name resolve in it, whatever its path names by then, and the record's file is
-//!   opened as each record of a held directory is, pinned and regular (`HeldDirectory::regular_placed`).
+//!   opened as each record of a held directory is, pinned and regular (`HeldDirectory::regular_placed`),
+//!   and then set to append.
 //! - ONE-SPELLING: [`LABELS`] is the one table of the exit labels' words. The record's `label=`, the word a
 //!   starter gives a child for the volume's last end and a reader of the record all take a label's word
 //!   from it.
@@ -35,12 +36,14 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::{self, Seek, SeekFrom, Write};
+use std::io::{self, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use super::super::held_directory::HeldDirectory;
 use super::super::mappings::{Mappings, STAGING_SUFFIX};
+use super::super::tool::{Word, raw};
 use crate::failover::records::VolumeId;
 use crate::failover::report::Ended;
 use crate::host::link::Incarnation;
@@ -82,7 +85,7 @@ pub enum Waited {
 /// The supervisor's record and the open file of one state directory (ONE-SUPERVISOR).
 #[derive(Debug)]
 pub(super) struct Record {
-    /// The record's file, open for writing, with the supervisor's lock on it.
+    /// The record's file, open for appending, with the supervisor's lock on it.
     file: File,
     /// The state directory, held by its descriptor (HELD-STATE).
     state: HeldDirectory,
@@ -99,7 +102,8 @@ impl Record {
     ///
     /// The error of the directory's open and of the create, other than for an entry that stands; each
     /// refusal of `HeldDirectory::regular_placed`, as for a link, a directory or a FIFO at the record's
-    /// name; and `WouldBlock` where another process holds the lock, a supervisor of the same directory.
+    /// name; the error of [`appending`]; and `WouldBlock` where another process holds the lock, a
+    /// supervisor of the same directory.
     pub(super) fn open(state: &Path, volume: VolumeId) -> io::Result<Self> {
         let state = HeldDirectory::open(state)?;
         let name = OsStr::new(RECORD_NAME);
@@ -110,6 +114,7 @@ impl Record {
             _ => {}
         }
         let file = state.regular_placed(name, true)?;
+        appending(&file)?;
         file.try_lock().map_err(|refused| match refused {
             std::fs::TryLockError::WouldBlock => io::ErrorKind::WouldBlock.into(),
             std::fs::TryLockError::Error(error) => error,
@@ -128,7 +133,7 @@ impl Record {
     ///
     /// # Errors
     ///
-    /// The error of the seek or of the write, or `WriteZero` for a write that took a part of the line.
+    /// The error of the write, or `WriteZero` for a write that took a part of the line.
     fn append(
         &mut self,
         kind: &str,
@@ -150,7 +155,6 @@ impl Record {
             byte => *byte,
         }));
         line.push(b'\n');
-        self.file.seek(SeekFrom::End(0))?;
         let written = self.file.write(&line);
         self.torn = !matches!(written, Ok(taken) if taken == line.len());
         match written {
@@ -241,4 +245,26 @@ impl Record {
         whole.push(b'\n');
         Mappings::write_private_in(&self.state, name, &whole)
     }
+}
+
+/// Sets `file`, the record's descriptor as [`HeldDirectory::regular_placed`] opened it, to append: each write
+/// then goes to the file's end as it stands at that write (LINES-WHOLE). The one `fcntl` sets the status
+/// flags to `O_APPEND` alone, which takes away the `O_NONBLOCK` that open leaves, a flag a regular file does
+/// not read.
+///
+/// # Errors
+///
+/// The `fcntl` error.
+fn appending(file: &File) -> io::Result<()> {
+    let words = [
+        Word::from(file.as_raw_fd()),
+        Word::from(libc::F_SETFL),
+        Word::from(libc::O_APPEND),
+        0,
+        0,
+        0,
+    ];
+    // SAFETY: `file` is a descriptor the caller holds open across the call; `F_SETFL` takes the flags by
+    // value and touches no memory.
+    kept_threads::descriptor::wrapped("fcntl", || unsafe { raw(libc::SYS_fcntl, words) })
 }

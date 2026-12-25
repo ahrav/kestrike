@@ -654,24 +654,49 @@ fn the_record_s_name_opens_as_a_regular_file_of_the_state_directory_alone() {
     assert_eq!(fs::read(&elsewhere).unwrap(), b"", "the link's file");
 }
 
-/// The record's lines and the open file stand in the directory the record holds (HELD-STATE), and a record
-/// opened over lines that stand writes behind them (LINES-WHOLE). A first record writes a line and is
-/// dropped; a second one opens the same file and writes another, and both lines stand in their order. The
-/// state directory is then moved aside and an empty directory made at its path: the open file the record
-/// replaces next lands beside the record in the moved directory, and the directory at the path stays
-/// empty. A record that wrote from its file's start would leave the second line alone, and one that joined
-/// the open file's name to the state directory's path would write it into the directory at the path. The
-/// case runs in a fresh process: a child that another case forked holds this process's descriptors, and
-/// the first record's lock with them, until it executes or ends.
+/// The status flags the kernel reports, in `fdinfo`, for this process's one descriptor of the file at `path`.
+fn status_flags(path: &Path) -> libc::c_int {
+    let file = fs::canonicalize(path).unwrap();
+    let mut found = Vec::new();
+    for entry in fs::read_dir("/proc/self/fd").unwrap() {
+        let number = entry.unwrap().file_name();
+        let linked = fs::read_link(Path::new("/proc/self/fd").join(&number));
+        if linked.is_ok_and(|linked| linked == file) {
+            let info = fs::read_to_string(Path::new("/proc/self/fdinfo").join(&number)).unwrap();
+            let flags = info.lines().find_map(|line| line.strip_prefix("flags:"));
+            let flags = flags
+                .expect("the flags line of a descriptor's record")
+                .trim();
+            found.push(libc::c_int::from_str_radix(flags, 8).unwrap());
+        }
+    }
+    assert_eq!(found.len(), 1, "one descriptor of {file:?}: {found:?}");
+    found[0]
+}
+
+/// The record's descriptor appends (LINES-WHOLE), and the record's lines and the open file stand in the
+/// directory the record holds (HELD-STATE). A first record writes a line and is dropped; a second one opens
+/// the same file and writes another, and both lines stand in their order. The file is then emptied in place
+/// through a descriptor of the case's own, and the record's next line stands alone at the file's start. The
+/// kernel reports `O_APPEND` among the status flags of the record's descriptor: no case can empty the file
+/// between a seek and a write, so this read is what holds a writer that seeks to the end and then writes.
+/// The state directory is then moved aside and an empty directory made at its path: the open file the
+/// record replaces next lands beside the record in the moved directory, and the directory at the path
+/// stays empty. A record that wrote from its descriptor's own offset would write the second line over the
+/// first and would leave zero bytes ahead of the third, and one that joined the open file's name to the
+/// state directory's path would write it into the directory at the path. The case runs in a fresh process:
+/// a child that another case forked holds this process's descriptors, and the first record's lock with
+/// them, until it executes or ends.
 #[test]
-fn a_record_writes_behind_the_lines_that_stand_and_into_the_directory_it_holds() {
+fn a_record_appends_behind_the_lines_that_stand_and_writes_into_the_directory_it_holds() {
     exact_child::run(
-        "bind::supervise::tests::a_record_writes_behind_the_lines_that_stand_and_into_the_directory_it_holds",
+        "bind::supervise::tests::a_record_appends_behind_the_lines_that_stand_and_writes_into_the_directory_it_holds",
         CHILD_DEADLINE,
         || {
             let stage = Stage::new("supervise-held");
             let volume = VolumeId::new("vol-0a").unwrap();
             let first = Incarnation::new(1).unwrap();
+            let named = stage.state.join(RECORD_NAME);
             let mut record = Record::open(&stage.state, volume).unwrap();
             record.line(first, 5, b"the first run's line").unwrap();
             drop(record);
@@ -683,6 +708,17 @@ fn a_record_writes_behind_the_lines_that_stand_and_into_the_directory_it_holds()
                     "line volume=vol-0a incarnation=1 at_us=5 text=the first run's line",
                     "line volume=vol-0a incarnation=1 at_us=7 text=the second run's line",
                 ]
+            );
+            assert_ne!(status_flags(&named) & libc::O_APPEND, 0, "O_APPEND");
+            let emptied = fs::OpenOptions::new().write(true).open(&named).unwrap();
+            emptied.set_len(0).unwrap();
+            drop(emptied);
+            record
+                .line(first, 9, b"the line behind the emptying")
+                .unwrap();
+            assert_eq!(
+                fs::read(&named).unwrap(),
+                b"line volume=vol-0a incarnation=1 at_us=9 text=the line behind the emptying\n"
             );
             let moved = stage.dir.join("moved");
             fs::rename(&stage.state, &moved).unwrap();
