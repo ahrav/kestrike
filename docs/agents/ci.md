@@ -5334,18 +5334,18 @@ require:
   `crates/kestrike/src/restart/` and the
   stand-in writer under `crates/kestrike-tools/tests/stand_in/`. These files
   select it at a tip that holds
-  `crates/kestrike-tools/src/tla_check/mod.rs`: the twelve files `NAME.cfg`,
+  `crates/kestrike-tools/src/tla_check/mod.rs`: the fifteen files `NAME.cfg`,
   `NAME.tla` and `NAMEMC.tla` under `tla/` for `Device`, `Identity`,
-  `Lifecycle` and `Recovery`, `verification/tlc/expected.json`,
-  `verification/obligations.json` and `scripts/tool.sh`. The four base
+  `Lifecycle`, `LossFence` and `Recovery`, `verification/tlc/expected.json`,
+  `verification/obligations.json` and `scripts/tool.sh`. The five base
   configurations select it because the generated-configuration case checks the
-  registry from those bases. The eight model files select it because the judge
+  registry from those bases. The ten model files select it because the judge
   reads the committed model set and checks registered safety conjuncts.
   `verification/tlc/expected.json` declares the case catalog and binds the lane,
   and the runner’s recovery test reads `verification/obligations.json`. The
   verifier integration cases start the built receipt verifier. The launcher
-  path selects the row because the judge's launcher replay runs it in the
-  tip's worktree. That replay builds or reuses the worktree's own `target/tools`.
+  path selects the row as well, a selection the frozen table keeps from the
+  judge's launcher replay, which the judge's cases no longer run.
   The verifier's sources stand under `crates/kestrike-tools/src/verify_receipts/` and
   `crates/kestrike-tools/src/control_text/` and in the roots
   `crates/kestrike-tools/src/tools/verify_receipts*`. These
@@ -5444,11 +5444,7 @@ A change to that helper alone does not select the TLC hook row. The workspace te
 runs those cases when its workflow is enabled.
 TLC recordings that remain in the tree
 are historical inputs. To regenerate a historical recording, find the runner blob and command in
-its `recorded` header and run that command from the revision that holds the named inputs. The
-judge's replay document, `crates/kestrike-tools/src/judge_tlc/replay_recorded.json`, is the
-exception: its header names a recorder case that the tree no longer holds, and no code records
-the document again, so a row of it that must change takes an expectation worked by hand, and
-that change states the difference. At the
+its `recorded` header and run that command from the revision that holds the named inputs. At the
 current revision, the Rust tests replay the retained rows and use made inputs for the live runner.
 A case of
 `crates/kestrike-tools/tests/pre_push_checks/functions.rs` checks that
@@ -5622,7 +5618,7 @@ none of the tip's findings.
 Before the worktree checks, the tool guards the chaos records: the receipts
 (each `.json` path under `chaos/receipts/` or `chaos/tests/receipts/`) and the
 run records (`run.json` of each run directory under `chaos/runs/` or
-`chaos/tests/runs/`), which carry the harness's own paths, commands and
+`chaos/tests/runs/`), which carry the harness's commands and
 output. At a tip with a change under `chaos/` or with no comparison base, it
 refuses the tip when an entry at or under `chaos/` is a link or a submodule,
 when `chaos`, `chaos/tests` or a record directory is not a directory, when a
@@ -5644,7 +5640,16 @@ record as JSON and matches each key, string and integer in it; a record that
 is not JSON, or that Git cannot read, refuses the push. A match is 12 digits
 with no ASCII letter or digit beside them, so a digit run inside a SHA-256
 digest is no match, or three groups of 4 joined by `-` with no ASCII letter,
-digit or `-` beside them. Every Git command of the tool reads the original
+digit or `-` beside them. The tool also refuses a pushed commit's new record,
+one that no parent of the commit holds at its path, when a key or a string of
+it holds an absolute path or a user's number, or when `uid`, `euid`, `gid`,
+`egid` or `user` names an integer or a decimal string. A text that starts with
+`/` is an absolute path, whatever stands behind the slash. Inside a text a path
+opens at a `/` behind a space, a quote, an opening bracket or another mark that
+ends a word; the host of a URL is none. A user's number is digits behind `user`, `uid` or
+`gid` and one of `-`, `@` and `=`, as in `user-1001.slice`. A record that a
+merge takes from one of its parents is not new, and a commit that puts a
+removed record back adds a new one. Every Git command of the tool reads the original
 objects and ignores `refs/replace/`, since a push sends the originals, and
 reads pathspecs with their magic whatever pathspec mode
 (`GIT_LITERAL_PATHSPECS` and its kin) the push set; the checks and the scan

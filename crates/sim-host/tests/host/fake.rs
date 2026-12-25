@@ -23,7 +23,7 @@ extern "C" fn terminated(_: libc::c_int) {
 }
 
 /// Milliseconds since the Unix epoch, the clock of a record's `written`.
-pub fn unix_ms() -> u64 {
+fn unix_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("a clock after the epoch")
@@ -538,9 +538,10 @@ fn aws(case: &Path, args: &[String]) -> u64 {
         .cloned()
         .unwrap_or_default();
     let key = flag(args, "--key").unwrap_or_default();
+    let began = now_ms();
     log(
         case,
-        &json!({"event": "call", "command": "aws", "op": op, "key": key, "t": now_ms(),
+        &json!({"event": "call", "command": "aws", "op": op, "key": key, "t": began,
                 "unix_ms": unix_ms(),
                 "once": args.iter().any(|arg| arg == "--if-none-match"),
                 "range": flag(args, "--range"), "max_items": flag(args, "--max-items"),
@@ -656,6 +657,17 @@ fn aws(case: &Path, args: &[String]) -> u64 {
                             "body": serde_json::from_slice::<Value>(&body).ok()}),
                 );
             }
+            // A put that stored its object logs a `done` event as its last
+            // act before its reply, with the `t` of its call as `began`, so
+            // a case reads how long the put took and when it ended. The
+            // event marks the stored object and not the end of the caller's
+            // upload: the reply, this process's exit and the caller's
+            // collection of both follow it.
+            log(
+                case,
+                &json!({"event": "done", "command": "aws", "op": op, "key": key,
+                        "began": began, "t": now_ms(), "unix_ms": unix_ms()}),
+            );
             println!("{}", json!({"ChecksumSHA256": digest64(&body)}));
             0
         }
