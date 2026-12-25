@@ -18,7 +18,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsE
 use std::os::unix::net::{SocketAddr, UnixDatagram};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
@@ -31,8 +31,9 @@ use super::ena::PortError;
 use super::hosted::runtime::HELD_IN_REACH;
 use super::hosted::{
     ACCEPTS, Counts, Credential, Failure, Free, Given, Kind, Locked, PrincipalKey, START_WORDS,
-    Slot, Start, StartError, Step, Stream, Streams, Unserved, check, credential as credential_of,
-    free_hugepages, native, native_stages, notified, parse, run_client, served_run,
+    Slot, Start, StartError, Step, Stream, Streams, Unserved, answered, check,
+    credential as credential_of, free_hugepages, native, native_stages, notified, parse,
+    run_client, served_run, within,
 };
 use crate::bind::fixture::{Live, StandInOverflow};
 use crate::bind::record_step::{RecordStep, SCRIPT, Script};
@@ -4459,6 +4460,45 @@ fn a_ready_line_whose_flush_does_not_return_leaves_ready_unreported_and_the_star
         let ready = format!("READY format=1 word=serve run={RUN} first=");
         assert!(lines[0].0.starts_with(&ready), "{lines:?}");
     });
+}
+
+/// The step of the lines' helper, on the case's own thread and with a
+/// channel the case owns: a job that returns past the deadline it was
+/// given sends nothing, whatever it returned, and a job whose deadline
+/// stands far ahead sends what it returned. The late job sleeps until its
+/// own clock reads past its deadline, and the case reads the channel once
+/// the step has returned, so no order of two threads decides it. A step
+/// that sends whatever its job returned leaves the late job's value in
+/// the channel.
+#[test]
+fn a_job_that_returns_past_its_deadline_sends_nothing_and_one_far_ahead_of_it_sends_its_value() {
+    let (done, returned) = mpsc::sync_channel(1);
+    let until = Instant::now() + Duration::from_millis(5);
+    let late = || {
+        while Instant::now() <= until {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        "late"
+    };
+    answered(until, late, &done);
+    let unsent = Err(mpsc::TryRecvError::Empty);
+    assert_eq!(returned.try_recv(), unsent, "a job past its deadline");
+    answered(Instant::now() + DEADLINE, || "timely", &done);
+    assert_eq!(returned.try_recv(), Ok("timely"), "a job far ahead");
+}
+
+/// A bound that the clock cannot add to its reading answers `None` with
+/// no job run: the wait starts no helper thread for it. An addition that
+/// is not checked panics on the calling thread there.
+#[test]
+fn a_bound_past_the_clock_s_range_answers_none_and_runs_no_job() {
+    let ran = Arc::new(AtomicBool::new(false));
+    let job = {
+        let ran = Arc::clone(&ran);
+        move || ran.store(true, Ordering::SeqCst)
+    };
+    assert_eq!(within(Duration::MAX, job), None);
+    assert!(!ran.load(Ordering::SeqCst), "the job did not run");
 }
 
 /// A served start whose ready goes unreported while its error stream is a
