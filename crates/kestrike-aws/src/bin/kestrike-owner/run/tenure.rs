@@ -27,6 +27,12 @@
 //! - CYCLE-ENDS-THE-RUN: a serving turn that finds the store client's gain to count a request of unknown
 //!   outcome or an unavailable read ends the tenure on that turn, through the owner's teardown and the
 //!   stop; the end's tally is read once more from the client the incarnation returns.
+//! - TURNS-GO-ON: the turn clock is boot time in microseconds and never stands still ([`Turns`]). A suspend
+//!   the boot clock detects is acknowledged at the reading that meets it, so the clock goes on with the
+//!   suspended time counted. A clock that gives no reading behind that is failed for the incarnation's
+//!   life: each reading then sets the stop request and moves the clock past a teardown's patience, so a
+//!   teardown that waits on a blocker ends within one reading, and the incarnation's end reads as the
+//!   clock's fault where the stop is what ended it.
 //! - LINES-NEVER-WAIT: the open line goes to the handoff in front of standard output, and the recovery line
 //!   and the clock line to the one in front of standard error; no write of an incarnation that goes on
 //!   reaches a descriptor from the owner's thread. The one line that thread writes itself is the line of a
@@ -114,7 +120,7 @@ pub(crate) enum Outcome {
     /// The records name this host standby: the wait ended at its first view period (STANDBY-ENDS).
     Standby,
     Ended {
-        /// The incarnation's one exit.
+        /// The incarnation's one exit, or the turn clock's fault where the stop of a failed clock ended it.
         exit: Exit,
         /// How the park behind an exit that parks ended, where one ran.
         left: Option<Exit>,
@@ -135,6 +141,59 @@ pub(crate) enum Parking {
     Standby,
     /// The composition's stop has run: a park behind it is an exit's.
     Stopped,
+}
+
+/// The fault of an incarnation whose turn clock failed and whose end was the stop that clock requested.
+pub(crate) const CLOCK: &str = "clock: the boot clock gave no reading";
+
+/// One reading of `clock` for the turn clock (TURNS-GO-ON): its reading, and behind a suspend it detected
+/// the reading that follows its acknowledgment, which counts the suspended time. `None` where the clock
+/// still gives no reading.
+pub(crate) fn reading(clock: &mut dyn ServingClock) -> Option<u64> {
+    clock.now_us().or_else(|| {
+        clock.clear_suspend();
+        clock.now_us()
+    })
+}
+
+/// The turn clock of one incarnation (TURNS-GO-ON): the last reading, and whether the clock failed.
+#[derive(Debug, Default)]
+pub(crate) struct Turns {
+    last: Cell<u64>,
+    failed: Cell<bool>,
+}
+
+impl Turns {
+    /// The turn clock's value at one reading `read` of its clock, never below the value before it. A clock
+    /// that gave no reading is failed from then on, whatever it reads later: each call then sets `stop` and
+    /// answers [`PATIENCE_US`] and one microsecond past the value before it, so a teardown's drain bound has
+    /// passed at the reading behind its start.
+    pub(crate) fn turn(&self, read: Option<u64>, stop: &AtomicBool) -> u64 {
+        let now = match read.filter(|_| !self.failed.get()) {
+            Some(now) => now.max(self.last.get()),
+            None => {
+                self.failed.set(true);
+                stop.store(true, Ordering::Release);
+                self.last.get().saturating_add(PATIENCE_US + 1)
+            }
+        };
+        self.last.set(now);
+        now
+    }
+
+    /// The clock's last value.
+    pub(crate) fn last(&self) -> u64 {
+        self.last.get()
+    }
+
+    /// The exit of an incarnation that ended `exit` under this clock: the fault [`CLOCK`] in the place of
+    /// a stop where the clock failed, since that stop is the clock's own, and `exit` otherwise.
+    pub(crate) fn ended(&self, exit: Exit) -> Exit {
+        match (exit, self.failed.get()) {
+            (Exit::Stopped, true) => Exit::Fault(CLOCK.to_owned()),
+            (exit, _) => exit,
+        }
+    }
 }
 
 /// One call of the composition's `park` with the bound `bound_us`, under `parking` (STANDBY-ENDS). Ahead of
@@ -201,13 +260,9 @@ where
     // The fencer's clock is borrowed for as long as the arena, a lifetime the bring-up chooses for its
     // body. A process starts once, so the clock is allocated once and stays for the process's life.
     let fencing: &'static BootClock = Box::leak(Box::default());
-    let turns = BootClock::default();
-    // The turn clock: a reading the boot clock refuses repeats the last one.
-    let last = Cell::new(0_u64);
-    let now_us = || {
-        last.set(turns.now_us().unwrap_or(last.get()));
-        last.get()
-    };
+    let mut boot = BootClock::default();
+    let turns = Turns::default();
+    let now_us = || turns.turn(reading(&mut boot), stop);
     // The role the vetting step was called with, which the connect installs its authority for.
     let role = Cell::new(None::<Role>);
     let vet = |_: &mut Client<S, L>, named: Role, volume: &VolumeRecord, _: &ShardRecord| {
@@ -237,7 +292,7 @@ where
         connected
     };
     // A standby's wait reads neither: its first view period ends it (STANDBY-ENDS).
-    let mut witness_us = || last.get();
+    let mut witness_us = || turns.last();
     let mut persist = |_: Key| Err::<LocalRecord, AdmissionError>(AdmissionError::Record);
     let (mut opens, mut record, mut sink) = (out, err, err);
     let composition = Composition {
@@ -358,7 +413,7 @@ where
             let outcome = match parking.get() {
                 Parking::Standby => Outcome::Standby,
                 Parking::Unstopped | Parking::Stopped => Outcome::Ended {
-                    exit,
+                    exit: turns.ended(exit),
                     left,
                     cycle: cycle.get().or(tallied),
                     install,

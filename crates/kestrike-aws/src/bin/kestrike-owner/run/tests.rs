@@ -40,13 +40,13 @@ use kestrike::native::{
     ReleaseReport, ReleaseStage, StartError,
 };
 use kestrike::net::ownership::ShardGeneration;
-use kestrike::storage::{BufferConfigError, CpuSet};
+use kestrike::storage::{BufferConfigError, CpuSet, ServingClock};
 
 use super::exits::{ENDS, End, LABELS, usage, word};
 use super::hold::in_reach;
 use super::lines::Lines;
 use super::start::{Custody, Start, Words, closed, finished, guarded, left, on};
-use super::tenure::{Outcome, Parking, park};
+use super::tenure::{Outcome, Parking, Turns, park, reading};
 use crate::lab_tests::{identity_host, lab_host, locking, snapshot, spawning};
 
 /// The usage text, whole.
@@ -1208,6 +1208,66 @@ fn a_park_ahead_of_every_stop_ends_a_standby_s_wait_and_one_behind_the_stop_wait
     // A bound under the slice is slept whole and counted as it is.
     assert!(!park(&parking, &stop, &parked, 7, sleeps));
     assert_eq!((slept.take(), parked.get()), (vec![7], 7));
+}
+
+/// A clock that gives no reading while it holds a suspend, as the boot clock does, and none at all where
+/// `at` is empty.
+struct Suspended {
+    held: bool,
+    at: Option<u64>,
+}
+
+impl ServingClock for Suspended {
+    fn now_us(&self) -> Option<u64> {
+        self.at.filter(|_| !self.held)
+    }
+
+    fn clear_suspend(&mut self) {
+        self.held = false;
+    }
+}
+
+/// TURNS-GO-ON. The turn clock rises with its readings and never falls. A clock that holds a detected
+/// suspend gives its reading at the call that met it, once acknowledged, and reads on. A clock that gives no
+/// reading behind that fails the turn clock for good: each reading sets the stop request and stands the
+/// teardown's patience of 30 s and one microsecond past the one before it, also where the clock reads again,
+/// and a stop that ends the incarnation behind it is the clock's fault, where every other exit stands. A
+/// turn clock that repeats its last reading behind a refused one, so that timed duties and a teardown's
+/// patience stand still, fails it; so does one that never acknowledges a suspend.
+#[test]
+fn the_turn_clock_goes_on_behind_a_suspend_and_a_failed_clock_ends_its_tenure_within_a_reading() {
+    let stop = AtomicBool::new(false);
+    let turns = Turns::default();
+    let read = [Some(100), Some(250), Some(240)].map(|read| turns.turn(read, &stop));
+    assert_eq!(read, [100, 250, 250]);
+
+    let mut clock = Suspended {
+        held: true,
+        at: Some(900),
+    };
+    assert_eq!(reading(&mut clock), Some(900), "acknowledged where met");
+    assert!(!clock.held);
+    assert_eq!(turns.turn(reading(&mut clock), &stop), 900);
+    assert!(!stop.load(Ordering::Acquire));
+    assert_eq!(turns.ended(Exit::Stopped), Exit::Stopped);
+
+    // No reading behind the acknowledgment either: the clock failed.
+    let mut dead = Suspended {
+        held: true,
+        at: None,
+    };
+    assert_eq!(reading(&mut dead), None);
+    let failed = turns.turn(reading(&mut dead), &stop);
+    assert_eq!(failed, 900 + 30_000_000 + 1);
+    assert!(stop.load(Ordering::Acquire));
+    // A clock that reads again stays failed: the stop request is set again and the turn clock goes on.
+    stop.store(false, Ordering::Release);
+    assert_eq!(turns.turn(Some(1_000), &stop), failed + 30_000_000 + 1);
+    assert!(stop.load(Ordering::Acquire));
+    assert_eq!(turns.last(), failed + 30_000_000 + 1);
+    let fault = Exit::Fault("clock: the boot clock gave no reading".to_owned());
+    assert_eq!(turns.ended(Exit::Stopped), fault);
+    assert_eq!(turns.ended(Exit::Deposed), Exit::Deposed);
 }
 
 /// A sink that takes each write behind a pause, as a slow reader of the process's stream does.
