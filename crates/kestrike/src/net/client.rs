@@ -412,6 +412,12 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         self.bootstrap_sent = sent;
     }
 
+    /// Sets the request field of the last INVALIDATE sent to `request`, so a test reaches the field's last value without that many calls.
+    #[cfg(test)]
+    pub(super) fn seed_invalidate_request(&mut self, request: u64) {
+        self.invalidate_request = request;
+    }
+
     /// This client's boot nonce, which every session it opens carries.
     #[cfg(test)]
     pub(super) fn boot_nonce(&self) -> [u8; 16] {
