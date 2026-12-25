@@ -728,6 +728,49 @@ fn an_owner_s_entry_that_takes_no_mark_alarms_fence_by_the_owner_with_no_nominat
 }
 
 #[test]
+fn an_owner_whose_entry_can_take_no_mark_keeps_a_second_host_attached_and_alarms_fence_by_the_owner()
+ {
+    type Plant = fn(&mut crate::failover::records::VolumeRecord, Host);
+    let unpaired: Plant = |held, owner| held.pairs.retain(|pair| pair.host != owner);
+    let marked: Plant = |held, owner| {
+        held.pairs.retain(|pair| pair.host != owner);
+        held.push(EventKind::Detach, owner, ERA).unwrap();
+    };
+    let gone: Plant = |held, owner| {
+        held.push(EventKind::Gone, owner, ERA).unwrap();
+        held.events.last_mut().unwrap().instance = Some(instance(planted(81).get()));
+    };
+    let rows = [
+        ("an ended entry with no pair", unpaired),
+        ("a mark behind an entry with no pair", marked),
+        ("a gone entry behind a pinned ended one", gone),
+    ];
+    for (row, plant) in rows {
+        let mut case = Case::new(false, true);
+        let (owner, standby) = (case.host, case.standby);
+        let second = free_host(&case.cell, &[]);
+        attach(&mut case.cell, second);
+        plant_volume(&case.cell, 1, |held| plant(held, owner));
+        let before = case.cell.volume(1);
+        assert!(before.deposed(owner).is_none(), "{row}");
+        assert!(before.enrolled(second).is_some(), "{row}");
+        let from = case.cell.now_us;
+        let past = from + case.bounds.fence_us() + 4 * case.bounds.config().tick_us;
+        let seen = run(&mut case.cell, Some(standby), TICKS, |cell| {
+            cell.now_us > past
+        });
+        assert_eq!(case.cell.volume(1), before, "{row}: a write");
+        assert_eq!(detach_calls(&case.cell, second), 0, "{row}");
+        for (at, outcomes) in &seen {
+            assert!(
+                outcomes.iter().any(alarmed(owner, Reason::Fence)),
+                "{row} at {at}: {outcomes:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_second_host_s_refused_detach_alarms_fence_at_the_bound_once_the_nomination_has_lapsed() {
     let mut case = Case::new(true, true);
     let (host, fence_us) = (case.host, case.bounds.fence_us());

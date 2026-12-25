@@ -2208,6 +2208,7 @@ fn a_kept_listing_that_shows_the_only_shed_s_instance_is_taken_again_once_a_list
     });
     plant_volume(&cell, 1, |held| {
         plant_gone(held, third, bound);
+        plant_gone(held, third, bound);
         let seq = held.push(EventKind::Attach, third, ERA);
         let entry = held.events.iter_mut().find(|entry| Some(entry.seq) == seq);
         entry.unwrap().instance = Some(bound);

@@ -393,7 +393,10 @@ fn waiting(
         let left = flips && !behind && !ran(host);
         let shown = (entry.instance.zip(listing))
             .map(|(bound, ids)| ids.iter().any(|id| id == bound.as_str()));
-        let unfenced = !volume.fenced(host);
+        let unfenced = match host == owner {
+            true => volume.deposed(owner).is_none(),
+            false => !volume.fenced(host),
+        };
         let relisted = volume.marked(host).is_some() && shown == Some(true);
         let released = left && shown == Some(false) && volume.pinned(host, seq).is_some();
         let step = match entry.kind {

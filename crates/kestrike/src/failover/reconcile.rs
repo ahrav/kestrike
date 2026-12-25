@@ -1507,16 +1507,16 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             self.confirm_standby(&tenure, held, host)?;
             return Ok(StandbyRecorded { volume, host });
         }
-        if Attach::reserving(held, tenure.value().owner, host, bounds) != Attach::Open {
+        let candidate = (host, Some(binding.instance));
+        if Attach::reserving(held, tenure.value(), candidate, bounds) != Attach::Open {
             return Err(ReconcileError::Conflict);
         }
         let next = standby_successor(held, host, era, binding)?;
         let peers = binding.unbound;
         let listing = binding.listing.unwrap_or(UNREAD);
-        let leaves = |gone| omits(listing, Some(gone)) && !admits(held, peers, gone);
-        if held.live(tenure.value().owner).is_none()
-            && !marks_fit(&next, |live| live == host, leaves)
-        {
+        let leaves = |gone| omits(listing, Some(gone)) && !admits(&next, peers, gone);
+        let unowned = held.live(tenure.value().owner).is_none();
+        if unowned && !attach_fits(&next, tenure.value(), host, leaves) {
             return Err(ReconcileError::Conflict);
         }
         // BIND-AT-ATTACH: the successor rule judges each instance this write gives an entry, so the write that
@@ -1724,9 +1724,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                         |peer: &Peer| peer.host == host && Some(peer.instance) != fenced.lookup;
                     let disputed = event.instance.is_none() && fenced.peers.iter().any(disputes);
                     // A fenced write requires room in `held` for the fence's mark.
-                    let unpaired = host == tenure.owner && held.enrolled(host).is_none();
-                    if unpaired
-                        || own.is_some_and(elsewhere)
+                    if own.is_some_and(elsewhere)
                         || disputed
                         || unrecorded(held, fenced.peers, fenced.listing.iter())
                         || !mark_room(held, (standby, host), own, fenced.peers, fenced.listing)
@@ -1737,6 +1735,10 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                         |lookup| of_another(held, fenced.peers, fenced.listing, host, lookup);
                     if event.instance.is_none() && lookup.is_some_and(another) {
                         return Err(ReconcileError::RowUnlisted);
+                    }
+                    let set = (tenure.owner, standby);
+                    if set_barred(held, set, (host, lookup), fenced.peers, fenced.listing) {
+                        return Err(ReconcileError::Conflict);
                     }
                     let next = deposed_end(held, seq, lookup).ok_or(ReconcileError::Conflict)?;
                     let twice = || lookup.is_some_and(|lookup| bound(held, lookup));
@@ -2212,8 +2214,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             return Err(ReconcileError::Conflict);
         }
         let both = [first.instances, second.instances];
-        let leaves = |gone| unlisted(gone, Some(instance), &both);
-        let next = with_mark(held, (host, entry.era), leaves).ok_or(ReconcileError::Conflict)?;
+        let next = mark_successor(held, (witness.standby, host), instance, peers, &both)
+            .ok_or(ReconcileError::Conflict)?;
         self.client.replace(&read, next)?;
         Ok(())
     }
@@ -2357,8 +2359,10 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         if !reservable(held_volume) || foreign(held_volume, shard) {
             return Err(ReconcileError::Conflict);
         }
-        let owner = record.value().owner;
-        let attach = Attach::reserving(held_volume, owner, candidate.writer.host, bounds);
+        let host = candidate.writer.host;
+        let own = held_volume.events.iter().rfind(|event| event.host == host);
+        let entry = (host, own.and_then(|event| event.instance));
+        let attach = Attach::reserving(held_volume, record.value(), entry, bounds);
         let empty = Census::empty(zone);
         let census = held.as_ref().map_or(&empty, |r| r.value());
         let lost = |host| {
@@ -4360,31 +4364,13 @@ pub(crate) fn bound(held: &VolumeRecord, instance: InstanceId) -> bool {
     held.events.iter().any(binds)
 }
 
-/// `mark_sheds` returns the events the takeover fence removes from a full `held` when it marks `owner`'s entry:
-/// the record's leading run (`VolumeRecord::leading_run`), or one removable gone entry
-/// ([`VolumeRecord::preferred_shed`]) where the run is empty. A gone entry leaves only where it records `own`,
-/// the owner's instance, or an instance that every listing of `listings` omits ([`omits`]).
-///
-/// Each element of `listings` is one listing the caller read, or [`UNREAD`] for a listing it could not read,
-/// which shows every instance present. Callers must supply at least one listing: an empty slice makes the `all`
-/// check succeed for every instance.
-pub(crate) fn mark_sheds(
-    held: &VolumeRecord,
-    owner: Host,
-    own: Option<InstanceId>,
-    listings: &[&[String]],
-) -> Option<Range<usize>> {
-    debug_assert!(!listings.is_empty(), "a shed is judged by a listing");
-    mark_drops(held, owner, |gone| unlisted(gone, own, listings))
-}
-
 fn unlisted(gone: InstanceId, own: Option<InstanceId>, listings: &[&[String]]) -> bool {
     Some(gone) == own || (listings.iter()).all(|listing| omits(listing, Some(gone)))
 }
 
 fn mark_drops(
     held: &VolumeRecord,
-    owner: Host,
+    host: Host,
     leaves: impl Fn(InstanceId) -> bool,
 ) -> Option<Range<usize>> {
     let run = held.leading_run(&leaves);
@@ -4392,21 +4378,45 @@ fn mark_drops(
         return Some(0..run);
     }
     let gone = |&at: &usize| held.events[at].instance.is_some_and(&leaves);
-    let shed = held.preferred_shed(None, held.removable_gone(owner).filter(gone));
+    let shed = held.preferred_shed(None, held.removable_gone(host).filter(gone));
     shed.map(|at| at..at + 1)
 }
 
 fn with_mark(
     held: &VolumeRecord,
     (host, era): (Host, u32),
+    owed: usize,
     leaves: impl Fn(InstanceId) -> bool,
 ) -> Option<VolumeRecord> {
+    let free = MAX_EVENTS.saturating_sub(held.events.len());
+    let gone = |&at: &usize| held.events[at].instance.is_some_and(&leaves);
+    let alone = || held.removable_alone(host).find(gone);
+    let own = (owed > 1 && free < owed).then(alone).flatten();
+    let drops = match own {
+        Some(at) => at..at + 1,
+        None if free == 0 => mark_drops(held, host, &leaves)?,
+        None => 0..0,
+    };
     let mut next = held.clone();
-    if held.events.len() >= MAX_EVENTS {
-        next.events.drain(mark_drops(held, host, leaves)?);
-    }
+    next.events.drain(drops);
     next.push(EventKind::Detach, host, era)?;
     Some(next)
+}
+
+pub(crate) fn mark_successor(
+    held: &VolumeRecord,
+    (standby, host): (Host, Host),
+    own: InstanceId,
+    peers: &[Peer],
+    listings: &[&[String]],
+) -> Option<VolumeRecord> {
+    let (_, entry) = held.latest(host)?;
+    let exempt = |live| live == standby;
+    let owed = marks_owed(held, exempt).len();
+    let leaves = |gone| unlisted(gone, Some(own), listings);
+    let next = with_mark(held, (host, entry.era), owed, leaves)?;
+    let omitted = |gone| unlisted(gone, None, listings) && !admits(&next, peers, gone);
+    marks_fit(&next, exempt, omitted).then_some(next)
 }
 
 pub(crate) fn mark_room(
@@ -4423,33 +4433,58 @@ pub(crate) fn mark_room(
     marks_fit(held, |live| live == standby || bare(live), leaves)
 }
 
-/// Each owed mark must fit in `held` after all preceding owed marks.
+fn marks_owed(held: &VolumeRecord, exempt: impl Fn(Host) -> bool) -> Vec<(u32, Host, u32)> {
+    let owes = |entry: &&AttachmentEvent| {
+        let latest = held.latest(entry.host).map(|(seq, _)| seq) == Some(entry.seq);
+        let marked = match entry.kind {
+            EventKind::Attach => true,
+            EventKind::Ended => {
+                entry.instance.is_some() && held.pinned(entry.host, entry.seq).is_some()
+            }
+            EventKind::Detach | EventKind::Force | EventKind::Gone => false,
+        };
+        latest && marked && !exempt(entry.host)
+    };
+    let owed = held.events.iter().filter(owes);
+    owed.map(|entry| (entry.seq, entry.host, entry.era))
+        .collect()
+}
+
 pub(crate) fn marks_fit(
     held: &VolumeRecord,
     exempt: impl Fn(Host) -> bool,
     leaves: impl Fn(InstanceId) -> bool,
 ) -> bool {
+    let owed = marks_owed(held, exempt);
     let mut next = held.clone();
-    let mut owed = Vec::new();
     for entry in &mut next.events {
-        let latest = held.latest(entry.host).map(|(seq, _)| seq) == Some(entry.seq);
-        let pinned = || held.pinned(entry.host, entry.seq).is_some();
-        let marked = match entry.kind {
-            EventKind::Attach => true,
-            EventKind::Ended => entry.instance.is_some() && pinned(),
-            EventKind::Detach | EventKind::Force | EventKind::Gone => false,
-        };
-        if latest && marked && !exempt(entry.host) {
+        if owed.iter().any(|&(seq, ..)| seq == entry.seq) {
             entry.kind = EventKind::Ended;
-            owed.push((entry.host, entry.era, entry.instance));
         }
     }
-    let leaves =
-        |gone: InstanceId| owed.iter().any(|&(.., bound)| bound == Some(gone)) || leaves(gone);
-    owed.iter().all(|&(host, era, _)| {
-        let marked = with_mark(&next, (host, era), leaves);
+    let displaced = |entry: &&AttachmentEvent| {
+        let marked = held.marked(entry.host).map(|(seq, _)| seq) == Some(entry.seq);
+        marked || owed.iter().any(|&(seq, ..)| seq == entry.seq)
+    };
+    let displaced = held.events.iter().filter(displaced);
+    let displaced: Vec<InstanceId> = displaced.filter_map(|entry| entry.instance).collect();
+    let leaves = |gone: InstanceId| displaced.contains(&gone) || leaves(gone);
+    owed.iter().enumerate().all(|(at, &(_, host, era))| {
+        let marked = with_mark(&next, (host, era), owed.len() - at, leaves);
         marked.map(|marked| next = marked).is_some()
     })
+}
+
+pub(crate) fn attach_fits(
+    next: &VolumeRecord,
+    tenure: &ShardRecord,
+    host: Host,
+    leaves: impl Fn(InstanceId) -> bool,
+) -> bool {
+    let named = (tenure.standby).filter(|&standby| next.enrolled(standby).is_some());
+    let mut successors = named.into_iter().chain([host]);
+    let fits = |successor| marks_fit(next, |live| live == successor, &leaves);
+    successors.all(fits)
 }
 
 pub(crate) fn standby_listed(
@@ -4477,6 +4512,67 @@ pub(crate) fn standby_listed(
     let looked_up = || row_of(peers, standby).filter(|instance| !of_other(instance));
     let read = listing.iter().all(|id| InstanceId::new(id).is_some());
     read && (shows(bound.or_else(looked_up)) || !shows(own))
+}
+
+pub(crate) fn bindable(
+    held: &VolumeRecord,
+    (host, lookup): (Host, Option<InstanceId>),
+    peers: &[Peer],
+    listing: &[String],
+) -> bool {
+    let live = held.latest(host).and_then(|(_, event)| event.instance);
+    let free = |row| !bound(held, row) && !of_another(held, peers, listing, host, row);
+    live.is_some() || lookup.is_some_and(free)
+}
+
+fn unmarkable(
+    held: &VolumeRecord,
+    owner: Host,
+    (host, lookup): (Host, Option<InstanceId>),
+    peers: &[Peer],
+    listing: &[String],
+) -> bool {
+    let owns = host == owner;
+    let Some((seq, event)) = held.latest(host) else {
+        return owns;
+    };
+    let unpaired = owns && held.pinned(host, seq).is_none();
+    let shared = || owner_shares_instance(held, host, peers);
+    match event.kind {
+        EventKind::Attach => {
+            unpaired || !bindable(held, (host, lookup), peers, listing) || shared()
+        }
+        EventKind::Ended => unpaired || event.instance.is_none() || shared(),
+        EventKind::Detach | EventKind::Force | EventKind::Gone => {
+            !takeover_fenced(held, owner, host)
+        }
+    }
+}
+
+pub(crate) fn takeover_fenced(held: &VolumeRecord, owner: Host, host: Host) -> bool {
+    match host == owner {
+        true => held.deposed(host).is_some(),
+        false => held.fenced(host),
+    }
+}
+
+pub(crate) fn set_barred(
+    held: &VolumeRecord,
+    (owner, standby): (Host, Host),
+    (host, lookup): (Host, Option<InstanceId>),
+    peers: &[Peer],
+    listing: &[String],
+) -> bool {
+    let recorded = held.events.iter().map(|event| event.host);
+    let mut set = core::iter::once(owner).chain(recorded.filter(|&each| each != standby));
+    set.any(|each| {
+        let row = if each == host {
+            lookup
+        } else {
+            row_of(peers, each)
+        };
+        unmarkable(held, owner, (each, row), peers, listing)
+    })
 }
 
 /// `UNREAD` represents a failed listing read. Its single empty string makes [`omits`] return `false` for every

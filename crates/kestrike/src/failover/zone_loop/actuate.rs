@@ -1773,11 +1773,17 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Some(held) => held.volume == *volume && held.event(*seq).is_some(),
             None => listed.contains(shard),
         });
-        self.deposing
-            .retain(|(shard, _, volume, seq), _| match by_shard.get(shard) {
-                Some(held) => held.volume == *volume && kept(held, *seq),
+        self.deposing.retain(
+            |(shard, target, volume, seq), _| match records(view, *shard) {
+                Some(held) => {
+                    let (record, active) = (&held.record, &held.active);
+                    let own = active.event(*seq).map(|event| event.host) == Some(record.owner);
+                    let stands = own || kept(active, *seq);
+                    active.volume == *volume && Target::of(record) == *target && stands
+                }
                 None => listed.contains(shard),
-            });
+            },
+        );
         self.unissued.retain(
             |shard, &mut (request, attempt, _)| match records(view, *shard) {
                 Some(held) => pending(held).is_some_and(|receipt| {

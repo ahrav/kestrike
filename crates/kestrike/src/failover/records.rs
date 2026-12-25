@@ -2052,32 +2052,28 @@ impl VolumeRecord {
 
     /// Yields indices of instance-bound `Gone` entries removable when `host` gets a new `Attach`. The iterator skips
     /// another host's final `Gone` entry when that host's preceding event has a kind in `KINDS`: removal would make
-    /// that event the host's latest. The iterator also skips another host's `Gone` entry when `unfenced` holds for an
-    /// earlier event of that host: an `Attach`, `Ended` or `Force` event, bound to an instance or not.
+    /// that event the host's latest. The iterator also skips another host's `Gone` entry when that host has an earlier
+    /// `Attach`, `Ended` or `Force` event, whether or not the earlier event binds an instance.
     pub(crate) fn removable_gone(&self, host: Host) -> impl Iterator<Item = usize> + '_ {
-        self.events
-            .iter()
-            .enumerate()
-            .filter(move |&(at, event)| {
-                let last = self.events[at + 1..]
-                    .iter()
-                    .all(|later| later.host != event.host);
-                let mut older = self.events[..at]
-                    .iter()
-                    .rev()
-                    .filter(|older| older.host == event.host)
-                    .map(|older| older.kind);
-                let exposed = last
-                    && older
-                        .clone()
-                        .next()
-                        .is_some_and(|kind| KINDS.contains(&kind));
-                let unfenced = |kind: EventKind| kind.listed() || kind == EventKind::Force;
-                event.kind == EventKind::Gone
-                    && event.instance.is_some()
-                    && (event.host == host || !(exposed || older.any(unfenced)))
-            })
-            .map(|(at, _)| at)
+        (0..self.events.len()).filter(move |&at| {
+            let event = &self.events[at];
+            let binds = event.kind == EventKind::Gone && event.instance.is_some();
+            binds && (event.host == host || !self.withheld(at))
+        })
+    }
+
+    pub(crate) fn removable_alone(&self, host: Host) -> impl Iterator<Item = usize> + '_ {
+        self.removable_gone(host).filter(|&at| self.withheld(at))
+    }
+
+    fn withheld(&self, at: usize) -> bool {
+        let host = self.events[at].host;
+        let last = self.events[at + 1..].iter().all(|later| later.host != host);
+        let mut older = (self.events[..at].iter().rev())
+            .filter(|older| older.host == host)
+            .map(|older| older.kind);
+        let exposed = last && (older.clone().next()).is_some_and(|kind| KINDS.contains(&kind));
+        exposed || older.any(|kind| kind.listed() || kind == EventKind::Force)
     }
 
     pub(crate) fn leading_run(&self, absent: impl Fn(InstanceId) -> bool) -> usize {
