@@ -3,7 +3,7 @@
 //! - ACTIONABLE-TRIGGER: [`Retirement::new`] builds a request only on a trigger that shows evidence,
 //!   [`Trigger::retires`], so a request on listing or Report evidence rests on an observed foreign attachment or
 //!   registrant.
-//! - STALE-REQUEST-REFUSED: a request names the shard whose holder issued it and the `(g, owner, E)` it targets,
+//! - STALE-REQUEST-REFUSED: a request names the shard it was issued for and the `(g, owner, E)` it targets,
 //!   and [`Retirement::admit`] refuses it when the shard record is another shard's or holds another value, so a
 //!   request computed before a flip, an `E` bump or a takeover never retires the successor's volume, and a request
 //!   that reaches another shard's step moves nothing there, also where the two shard records are equal in
@@ -102,8 +102,10 @@ pub enum Role {
 }
 
 /// A request that the reconciler retire `volume`, which the record of `shard` held in `role` at `target`. `shard`
-/// is the shard whose holder issued the request: the holder's own shard for the owner's poll, and the shard of the
-/// record that a spare or fresh check read its target from. Its trigger always retires ([`Trigger::retires`]).
+/// is the shard the request was issued for: the shard the owner's poll serves, the shard of the record that a
+/// spare or fresh check read its target from, the shard of a start sequence that refused
+/// (`Refused::retirement`), and the shard whose replacement the zone loop rejects or abandons. Its trigger always
+/// retires ([`Trigger::retires`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Retirement {
     pub shard: Shard,
@@ -130,7 +132,7 @@ pub enum Admitted {
 /// admission accepts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stale {
-    /// The shard record is another shard's than the one that issued the request, or holds another `(g, owner, E)`,
+    /// The shard record is another shard's than the one the request was issued for, or holds another `(g, owner, E)`,
     /// or another value than `E + 1` for a recovering request; for a
     /// takeover, it names no standby or another standby than the successor, or holds `E = 0`; for a planned transfer,
     /// it names another shard, holds `E = 0`, names no standby or another standby than the target, names the target

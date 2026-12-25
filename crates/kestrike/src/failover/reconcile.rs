@@ -1719,7 +1719,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             self.stands_down(tenure, held, fenced.witness)?;
         }
         // HOLD-UNDER-NAMED-SHARD: a fenced end and an end with no zone take no entry of a volume whose record
-        // names another shard. The end the zone loop calls takes the shard's own candidate's.
+        // names another shard. The end that brings a zone, `end_attach_bound`, takes the shard's own candidate's.
         match (listed, fenced) {
             (Some((zone, ..)), None) => self.entry_exits(zone, tenure.shard, held, host)?,
             _ => nameable(held, tenure.shard)?,
@@ -2332,10 +2332,10 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// that names another shard passes for one entry alone, the exit of the shard's own candidate, which three
     /// tests prove:
     ///
-    /// - `held` pins no pair to the host's latest entry. A standby's attach holds an enrolled pair, and an owner's
-    ///   holds one once the owner enrolled, so the exit takes neither of those, whatever the two reads below
-    ///   return: the step's write stands on the version of `held`, and these reads stand on none. An owner's attach
-    ///   that holds no pair is refused by the third test alone.
+    /// - `held` pins no pair to the host's latest entry. A standby's attach that holds its enrolled pair, and an
+    ///   owner's once the owner enrolled, are refused here, whatever the two reads below return: the step's write
+    ///   stands on the version of `held`, and these reads stand on none. An owner's or a standby's attach that
+    ///   holds no pair passes this test and is refused by the two below.
     /// - The census of `zone`, read here, lists `shard`'s slot on `host`, and lists the slot of the shard `held`
     ///   names on another host or not at all ([`exit_slot`]). An attach entry names a host and no shard, so the
     ///   census is what shows the entry as the attach this shard's enrollment recorded, and shows, as of this
