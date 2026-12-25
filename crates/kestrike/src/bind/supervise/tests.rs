@@ -128,6 +128,12 @@ impl Drop for Stage {
     }
 }
 
+/// The record of `stage`'s state directory for `volume`, with the supervisor's lock taken.
+fn record_of(stage: &Stage, volume: VolumeId) -> Record {
+    let opened = Record::open(&stage.state, volume).expect("the record's open");
+    opened.expect("the supervisor's lock")
+}
+
 /// The value of `field` in a line of the record, to the next space.
 fn field<'l>(line: &'l str, field: &str) -> &'l str {
     let (_, behind) = line
@@ -698,7 +704,7 @@ fn the_open_file_holds_the_newest_open_line_and_a_line_of_another_tag_goes_into_
 fn a_second_supervisor_of_one_state_directory_is_refused_ahead_of_its_first_child() {
     let stage = Stage::new("supervise-second");
     let volume = VolumeId::new("vol-0a").unwrap();
-    let first = Record::open(&stage.state, volume).unwrap();
+    let first = record_of(&stage, volume);
     let stop = AtomicBool::new(false);
     let mut err = Vec::new();
     let ended = supervise(Supervision {
@@ -733,8 +739,9 @@ fn the_record_s_name_opens_as_a_regular_file_of_the_state_directory_alone() {
     let named = stage.state.join(RECORD_NAME);
     let elsewhere = stage.dir.join("elsewhere");
     fs::write(&elsewhere, b"kept\n").unwrap();
-    let told = |opened: std::io::Result<Record>| match opened {
-        Ok(_) => "opened".to_owned(),
+    let told = |opened: std::io::Result<Option<Record>>| match opened {
+        Ok(Some(_)) => "opened".to_owned(),
+        Ok(None) => "held".to_owned(),
         Err(error) => match error.raw_os_error() {
             Some(code) => format!("errno {code}"),
             None => format!("{:?}", error.kind()),
@@ -819,10 +826,10 @@ fn a_record_appends_behind_the_lines_that_stand_and_writes_into_the_directory_it
             let volume = VolumeId::new("vol-0a").unwrap();
             let first = Incarnation::new(1).unwrap();
             let named = stage.state.join(RECORD_NAME);
-            let mut record = Record::open(&stage.state, volume).unwrap();
+            let mut record = record_of(&stage, volume);
             record.line(first, 5, b"the first run's line").unwrap();
             drop(record);
-            let mut record = Record::open(&stage.state, volume).unwrap();
+            let mut record = record_of(&stage, volume);
             record.line(first, 7, b"the second run's line").unwrap();
             assert_eq!(
                 stage.record(),
@@ -870,7 +877,7 @@ fn a_record_opened_behind_a_part_of_a_line_writes_its_next_line_on_a_line_of_its
     let named = stage.state.join(RECORD_NAME);
     let part = "end volume=vol-0a incarnation=1 at_us=5 exit=3 label=retire";
     fs::write(&named, part).unwrap();
-    let mut record = Record::open(&stage.state, volume).unwrap();
+    let mut record = record_of(&stage, volume);
     let second = Incarnation::new(2).unwrap();
     record.line(second, 7, b"the next run's line").unwrap();
     assert_eq!(
@@ -917,7 +924,7 @@ fn a_record_closes_a_part_a_write_left_and_adds_no_line_behind_a_write_that_took
             let one = "line volume=vol-0a incarnation=1 at_us=5 text=one\n";
             let three = "line volume=vol-0a incarnation=1 at_us=7 text=three\n";
             let five = "line volume=vol-0a incarnation=1 at_us=9 text=five\n";
-            let mut record = Record::open(&stage.state, volume).unwrap();
+            let mut record = record_of(&stage, volume);
             file_size_limit(Some(one.len()));
             record.line(first, 5, b"one").unwrap();
             let refused = record
@@ -1031,7 +1038,7 @@ fn the_drain_behind_an_end_takes_a_filled_pipe_whole_and_tells_where_its_bound_c
             descriptor::wait(&flowing.descriptor, true).unwrap();
 
             let volume = VolumeId::new("vol-0a").unwrap();
-            let mut record = Record::open(&stage.state, volume).unwrap();
+            let mut record = record_of(&stage, volume);
             let third = Incarnation::new(3).unwrap();
             record.cut(third, 11, DRAIN * 4096).unwrap();
             assert_eq!(

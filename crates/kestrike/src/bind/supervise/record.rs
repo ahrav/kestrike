@@ -107,15 +107,16 @@ pub(super) struct Record {
 
 impl Record {
     /// The record of `state` for the supervisor of `volume`: the record's file, created where it is absent,
-    /// under an exclusive lock that this value holds for its life (HELD-STATE).
+    /// under an exclusive lock that this value holds for its life (HELD-STATE), or `None` where another
+    /// process holds that lock, a supervisor of the same directory.
     ///
     /// # Errors
     ///
     /// The error of the directory's open and of the create, other than for an entry that stands; each
     /// refusal of `HeldDirectory::regular_placed`, as for a link, a directory or a FIFO at the record's
-    /// name; `InvalidData` for a record whose file has more than one link; the error of [`appending`]; `WouldBlock` where another process holds the lock, a
-    /// supervisor of the same directory; and the error of [`unterminated`].
-    pub(super) fn open(state: &Path, volume: VolumeId) -> io::Result<Self> {
+    /// name; `InvalidData` for a record whose file has more than one link; the error of [`appending`]; the
+    /// error of the lock, other than that another process holds it; and the error of [`unterminated`].
+    pub(super) fn open(state: &Path, volume: VolumeId) -> io::Result<Option<Self>> {
         let state = HeldDirectory::open(state)?;
         let name = OsStr::new(RECORD_NAME);
         // The record is made only where none stands, by a create that fails where an entry stands by then.
@@ -131,17 +132,18 @@ impl Record {
             return Err(io::Error::new(io::ErrorKind::InvalidData, linked));
         }
         appending(&file)?;
-        file.try_lock().map_err(|refused| match refused {
-            std::fs::TryLockError::WouldBlock => io::ErrorKind::WouldBlock.into(),
-            std::fs::TryLockError::Error(error) => error,
-        })?;
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
+            Err(std::fs::TryLockError::Error(error)) => return Err(error),
+        }
         let torn = unterminated(&file)?;
-        Ok(Self {
+        Ok(Some(Self {
             file,
             state,
             volume,
             torn,
-        })
+        }))
     }
 
     /// Appends one line of `kind` for `incarnation` at `at_us`, with `fields` behind the three every line

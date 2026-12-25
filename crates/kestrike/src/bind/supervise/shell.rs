@@ -207,10 +207,11 @@ pub fn supervise(supervision: Supervision<'_>) -> Result<Stopped, Failed> {
         stop,
         err,
     } = supervision;
-    let record = Record::open(state, volume).map_err(|error| match error.kind() {
-        io::ErrorKind::WouldBlock => Failed::Supervised,
-        _ => Failed::Record(error),
-    })?;
+    let record = match Record::open(state, volume) {
+        Ok(Some(record)) => record,
+        Ok(None) => return Err(Failed::Supervised),
+        Err(error) => return Err(Failed::Record(error)),
+    };
     let shell = Shell {
         core: Core::new(policy, None),
         keeper: Unpublished::new(),
