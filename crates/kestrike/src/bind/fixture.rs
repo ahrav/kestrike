@@ -1211,6 +1211,18 @@ pub(super) fn hold_ring(fixture: &Fixture, task: &str, fd: u32, info: &str) {
     fixture.file(&format!("proc/{task}/fdinfo/{fd}"), info);
 }
 
+/// What `path` names against `held`, a descriptor a case opened on the file it laid there and keeps open across
+/// the act it tests: whether the name links that file, by device and inode, and the file's link count. A file
+/// system can give a freed inode number to the next file made, so a case that compares a number it read
+/// earlier takes a file laid in the removed one's place for the one it laid; while the descriptor is open the
+/// laid file's number is given to no other file. `None` where the name links no entry or a look fails.
+#[cfg(test)]
+pub(crate) fn laid(path: &Path, held: &File) -> Option<(bool, u64)> {
+    let (named, held) = (fs::symlink_metadata(path).ok()?, held.metadata().ok()?);
+    let same = (named.dev(), named.ino()) == (held.dev(), held.ino());
+    Some((same, held.nlink()))
+}
+
 /// `data_opened` returns `true` if an inotify watch on `path` receives `IN_OPEN` while `act` runs. The kernel
 /// queues `IN_OPEN` for data opens of the watched inode, for reading or writing; an `O_PATH` pin only takes a
 /// reference to the inode.
