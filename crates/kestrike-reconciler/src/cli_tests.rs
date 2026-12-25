@@ -111,13 +111,14 @@ fn parsed(words: &[&str]) -> Result<Command, String> {
 
 /// Each refused command line reads the sentence of its own slip, which names the word the line was refused at. A
 /// parser that answers every refused shape of a command with one sentence, the expected shape, fails each row
-/// but the unknown command's.
+/// but the unknown command's. The last three rows leave a file out ahead of an option: the option is read as
+/// the file, the refusal falls on a later word, and the sentence says how the option was read.
 #[test]
 fn a_refused_command_line_names_the_word_it_was_refused_at() {
-    let refused: [(&[&str], &str); 14] = [
+    let refused: [(&[&str], &str); 17] = [
         (
             &[],
-            "no command is given: the first word is init, run, verdict or check",
+            "no command is given: the commands are init, run, verdict and check",
         ),
         (&["--config", "/c", "init"], "unknown command \"--config\""),
         (
@@ -184,6 +185,18 @@ fn a_refused_command_line_names_the_word_it_was_refused_at() {
                 "/e",
             ],
             "\"/e\" stands behind the last word check takes",
+        ),
+        (
+            &["check", "--config", "--candidate", "/d"],
+            "\"/d\" stands where check takes `--candidate`; \"--candidate\" was read as the file of `--config`",
+        ),
+        (
+            &["check", "--config", "/c", "--candidate", "--prior", "/k"],
+            "\"/k\" stands where check takes `--prior`; \"--prior\" was read as the file of `--candidate`",
+        ),
+        (
+            &["init", "--config", "--config", "/c"],
+            "\"/c\" stands behind the last word init takes; \"--config\" was read as the file of `--config`",
         ),
     ];
     for (words, sentence) in refused {

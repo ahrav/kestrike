@@ -50,80 +50,121 @@ pub enum Command {
     },
 }
 
-/// The file behind `option`, read from the next two words of `words`: the option, then its file. `None` where
-/// the words have ended.
-///
-/// # Errors
-///
-/// A sentence that names another word that stands in the option's place, or the option that no word follows.
-fn file<'w>(
-    command: &str,
-    option: &str,
-    words: &mut impl Iterator<Item = &'w String>,
-) -> Result<Option<PathBuf>, String> {
-    match words.next() {
-        None => Ok(None),
-        Some(word) if word == option => match words.next() {
-            Some(file) => Ok(Some(PathBuf::from(file))),
-            None => Err(format!("`{option}` takes a file, and no word follows it")),
-        },
-        Some(word) => Err(format!("{word:?} stands where {command} takes `{option}`")),
+/// The words behind a command, read front to back as its options in the usage's order, each option as one word
+/// with its file as the next.
+struct Words<'w> {
+    command: &'w str,
+    rest: std::slice::Iter<'w, String>,
+    /// The option [`Words::file`] read last, with the word it took as that option's file.
+    last: Option<(&'static str, &'w str)>,
+}
+
+impl Words<'_> {
+    /// The file behind `option`, read from the next two words: the option, then its file, whatever that word
+    /// holds. `None` where the words have ended.
+    ///
+    /// # Errors
+    ///
+    /// A sentence that names another word that stands in the option's place, or the option that stands as the
+    /// last word.
+    fn file(&mut self, option: &'static str) -> Result<Option<PathBuf>, String> {
+        let Some(word) = self.rest.next() else {
+            return Ok(None);
+        };
+        if word != option {
+            let command = self.command;
+            return Err(self.refused(format_args!(
+                "{word:?} stands where {command} takes `{option}`"
+            )));
+        }
+        let Some(file) = self.rest.next() else {
+            return Err(format!("`{option}` takes a file, and no word follows it"));
+        };
+        self.last = Some((option, file));
+        Ok(Some(PathBuf::from(file)))
+    }
+
+    /// [`Words::file`] for an option the command requires.
+    ///
+    /// # Errors
+    ///
+    /// [`Words::file`]'s, and a sentence that names the option where the words end ahead of it.
+    fn required(&mut self, option: &'static str) -> Result<PathBuf, String> {
+        let command = self.command;
+        self.file(option)?.ok_or_else(|| {
+            self.refused(format_args!(
+                "{command} takes `{option} <file>`, and the command line ends ahead of it"
+            ))
+        })
+    }
+
+    /// Holds the words to their end.
+    ///
+    /// # Errors
+    ///
+    /// A sentence that names the first word behind the command's last.
+    fn ended(mut self) -> Result<(), String> {
+        let command = self.command;
+        match self.rest.next() {
+            None => Ok(()),
+            Some(word) => Err(self.refused(format_args!(
+                "{word:?} stands behind the last word {command} takes"
+            ))),
+        }
+    }
+
+    /// `sentence`, and behind it how the last file was read where that word opens as an option does. A file
+    /// left out ahead of an option gives that option to the file's place, and the refusal then falls on a later
+    /// word.
+    fn refused(&self, sentence: fmt::Arguments<'_>) -> String {
+        match self.last {
+            Some((option, file)) if file.starts_with("--") => {
+                format!("{sentence}; {file:?} was read as the file of `{option}`")
+            }
+            _ => sentence.to_string(),
+        }
     }
 }
 
-/// [`file`] for an option `command` requires.
-///
-/// # Errors
-///
-/// [`file`]'s, and a sentence that names the option where the words end ahead of it.
-fn required<'w>(
-    command: &str,
-    option: &str,
-    words: &mut impl Iterator<Item = &'w String>,
-) -> Result<PathBuf, String> {
-    file(command, option, words)?.ok_or_else(|| {
-        format!("{command} takes `{option} <file>`, and the command line ends ahead of it")
-    })
-}
-
 /// The command `args`, the arguments after the program name, name. A command's options stand in the usage's
-/// order, each as one word with its file as the next.
+/// order, and each takes the next word as its file.
 ///
 /// # Errors
 ///
 /// A sentence that names what the command line was refused at: that it holds no command, an unknown command, the
-/// first word that stands where the command takes another or none, an option that no file follows, or the
-/// required option the words end ahead of.
+/// first word that stands where the command takes another or none, an option that stands as the last word, or
+/// the required option the words end ahead of. Where the file read last opens as an option does, the sentence
+/// ends with that word and the option it was read as the file of.
 pub fn parse(args: &[String]) -> Result<Command, String> {
-    let Some((command, words)) = args.split_first() else {
+    let Some((command, rest)) = args.split_first() else {
         return Err(
-            "no command is given: the first word is init, run, verdict or check".to_owned(),
+            "no command is given: the commands are init, run, verdict and check".to_owned(),
         );
     };
-    let mut words = words.iter();
+    let mut words = Words {
+        command,
+        rest: rest.iter(),
+        last: None,
+    };
     let parsed = match command.as_str() {
         "init" => Command::Init {
-            config: required(command, "--config", &mut words)?,
+            config: words.required("--config")?,
         },
         "run" => Command::Run {
-            config: required(command, "--config", &mut words)?,
+            config: words.required("--config")?,
         },
         "verdict" => Command::Verdict {
-            config: required(command, "--config", &mut words)?,
+            config: words.required("--config")?,
         },
         "check" => Command::Check {
-            config: required(command, "--config", &mut words)?,
-            candidate: required(command, "--candidate", &mut words)?,
-            prior: file(command, "--prior", &mut words)?,
+            config: words.required("--config")?,
+            candidate: words.required("--candidate")?,
+            prior: words.file("--prior")?,
         },
         other => return Err(format!("unknown command {other:?}")),
     };
-    match words.next() {
-        None => Ok(parsed),
-        Some(word) => Err(format!(
-            "{word:?} stands behind the last word {command} takes"
-        )),
-    }
+    words.ended()?;
+    Ok(parsed)
 }
 
 #[cfg(test)]
