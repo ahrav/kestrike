@@ -395,3 +395,79 @@ fn a_line_of_the_client_s_names_is_written_whole_at_65_536_bytes_and_not_at_all_
     assert_eq!(failed.kind(), io::ErrorKind::Other);
     assert_eq!(failed.to_string(), "the output does not flush");
 }
+
+/// A text of the header and a name of a member or a counter reach their line as JSON text of
+/// one form: a quote and a backslash each behind a backslash, a character below U+0020 as
+/// `\u` and its four hexadecimal digits in lower case, and every other character as it is.
+/// The header's kind, digest and run hold a quote, a backslash, a slash and the characters
+/// U+0008, U+0009, U+000A, U+000C, U+000D and U+001A among them. One map of four names is
+/// the header's members and the counters of an opening and a closing line: the first name
+/// holds U+0000 and U+001F, the last character the form escapes; the second a space, the
+/// first character it leaves as it is, and a slash; the third a quote and a backslash; the
+/// fourth U+007F, U+0080 and a letter of two bytes, at the greatest count. The three lines
+/// are written with those texts as the form states them, a comma between two names and the
+/// names in the order of their bytes.
+///
+/// The case rejects a writer that states a control character by a short escape such as `\n`
+/// or in upper-case digits, one that leaves U+001F as it is or escapes a space, a slash,
+/// U+007F, U+0080 or a letter of two bytes, one that writes a text of the header as it is
+/// given, and one that drops, doubles or trails the comma between two names.
+#[test]
+fn the_lines_of_names_state_each_text_in_the_one_escaped_form_byte_for_byte() {
+    let named = BTreeMap::from([
+        ("\u{0}\u{1f}".to_owned(), 0),
+        (" /".to_owned(), 1),
+        ("\"\\".to_owned(), 2),
+        ("\u{7f}\u{80}\u{e9}".to_owned(), u64::MAX),
+    ]);
+    let counted = |poll| Counters {
+        port: Port {
+            bw_in_allowance_exceeded: Some(u64::MAX),
+            pps_allowance_exceeded: Some(0),
+            rx_missed_frames: Some(1),
+            ..Port::default()
+        },
+        handle: named.clone(),
+        poll,
+    };
+    // The opening line's count of 0 is a runtime's, and at the closing line the runtime
+    // gives none.
+    let (ahead, behind) = (
+        counted(Poll::Runtime(Some(0))),
+        counted(Poll::Runtime(None)),
+    );
+    let mut out = Vec::new();
+    let mut samples = Samples::new(&mut out, true, None);
+    let lines = [
+        samples.header(
+            "k\"\\/\u{8}",
+            u64::MAX,
+            "\t\n\u{c}",
+            "\r\u{1a}",
+            &named,
+            u64::MAX,
+        ),
+        samples.begin(Phase::Load, u64::MAX, &ahead, Some(0)),
+        samples.end(Phase::ReadBack, 0, &behind, None),
+    ];
+    assert!(lines.iter().all(Result::is_ok), "{lines:?}");
+    // The four names as each line states them: U+007F, U+0080 and the letter stand as they
+    // are between the last name's quotes.
+    let names = concat!(
+        r#""\u0000\u001f":0," /":1,"\"\\":2,""#,
+        "\u{7f}\u{80}\u{e9}",
+        r#"":18446744073709551615"#
+    );
+    let written = [
+        r#"{"form":2,"kind":"k\"\\/\u0008","seed":18446744073709551615,"workload_sha256":"\u0009\u000a\u000c","run":"\u000d\u001a","members":{"#,
+        names,
+        r#"},"zero_unix_us":18446744073709551615,"patches":null,"caller":"polling","debug_assertions":true}
+{"phase":"load","begin_us":18446744073709551615,"counters":[18446744073709551615,null,0,null,null,1],"handle_counters":{"#,
+        names,
+        r#"},"poll_turns":0}
+{"phase":"read_back","end_us":0,"counters":[18446744073709551615,null,0,null,null,1],"handle_counters":{"#,
+        names,
+        "}}\n",
+    ];
+    assert_eq!(String::from_utf8(out).expect("UTF-8"), written.concat());
+}
