@@ -17,6 +17,8 @@ use serde_json::{Value, json};
 
 use super::fake;
 
+mod streams;
+
 pub const CASES: &[(&str, fn())] = &[
     (
         "stints_a_kill_and_a_restart_keep_one_root",
@@ -689,6 +691,18 @@ pub const CASES: &[(&str, fn())] = &[
     (
         "retire_refuses_both_forms_when_the_instance_id_does_not_read",
         retire_refuses_both_forms_when_the_instance_id_does_not_read,
+    ),
+    (
+        "a_line_that_standard_error_refuses_leaves_each_word_the_status_of_its_table",
+        streams::a_line_that_standard_error_refuses_leaves_each_word_the_status_of_its_table,
+    ),
+    (
+        "a_report_that_standard_output_refuses_ends_status_and_check_unsuccessfully",
+        streams::a_report_that_standard_output_refuses_ends_status_and_check_unsuccessfully,
+    ),
+    (
+        "a_watch_and_a_publisher_cycle_on_behind_a_line_that_standard_output_refuses",
+        streams::a_watch_and_a_publisher_cycle_on_behind_a_line_that_standard_output_refuses,
     ),
 ];
 

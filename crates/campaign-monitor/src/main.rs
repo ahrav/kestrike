@@ -1,11 +1,24 @@
 //! `campaign-monitor`: parses the command line, then runs `check` once or
 //! the terminal monitor until it quits.
 
+#![cfg_attr(not(test), deny(clippy::print_stdout, clippy::print_stderr))]
+
+use std::io::Write as _;
 use std::process::ExitCode;
 
 use campaign_monitor::check;
 use campaign_monitor::cli::{self, Mode, Usage};
 use campaign_monitor::tui;
+
+fn complain(text: std::fmt::Arguments<'_>) {
+    let _ = std::io::stderr().lock().write_fmt(text);
+}
+
+fn printed(text: &str) -> std::io::Result<()> {
+    let mut out = std::io::stdout().lock();
+    out.write_all(text.as_bytes())?;
+    out.flush()
+}
 
 fn main() -> ExitCode {
     let args: Result<Vec<String>, _> = std::env::args_os()
@@ -18,15 +31,20 @@ fn main() -> ExitCode {
     let options = match parsed {
         Ok(options) => options,
         Err(Usage::Help) => {
-            print!("{}", cli::USAGE);
-            return ExitCode::SUCCESS;
+            return match printed(cli::USAGE) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    complain(format_args!("campaign-monitor: standard output: {error}\n"));
+                    ExitCode::from(cli::EXIT_OUTPUT)
+                }
+            };
         }
         Err(Usage::Error(error)) => {
-            eprint!(
+            complain(format_args!(
                 "campaign-monitor: {}\n{}",
                 check::printable(&error),
                 cli::USAGE
-            );
+            ));
             return ExitCode::from(cli::EXIT_USAGE);
         }
     };
@@ -42,7 +60,10 @@ fn main() -> ExitCode {
         Ok(None) => ExitCode::SUCCESS,
         Ok(Some(signal)) => ExitCode::from(u8::try_from(128 + signal).unwrap_or(u8::MAX)),
         Err(error) => {
-            eprintln!("campaign-monitor: {}", check::printable(&error.to_string()));
+            complain(format_args!(
+                "campaign-monitor: {}\n",
+                check::printable(&error.to_string())
+            ));
             ExitCode::from(cli::EXIT_TERMINAL)
         }
     }

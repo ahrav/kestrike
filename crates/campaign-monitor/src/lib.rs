@@ -4,6 +4,8 @@
 //! `check` and the terminal monitor. The crate only reads campaign state;
 //! its one write is the history file.
 
+#![cfg_attr(not(test), deny(clippy::print_stdout, clippy::print_stderr))]
+
 pub mod check;
 pub mod cli;
 pub mod history;
