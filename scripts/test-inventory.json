@@ -6528,6 +6528,7 @@
             "storage::store_tests::a_flip_clears_the_named_standby",
             "storage::store_tests::a_log_write_that_unwinds_withdraws_the_client",
             "storage::store_tests::a_plain_replace_of_reach_label_or_binding_refuses_tenure_before_any_request",
+            "storage::store_tests::a_read_that_names_no_namespace_is_refused_through_a_client_of_another_store_instance",
             "storage::store_tests::a_record_of_another_store_instance_withdraws_the_client",
             "storage::store_tests::a_record_with_no_encoding_refuses_its_codec_error_before_any_request",
             "storage::store_tests::a_regression_inside_a_batch_keeps_the_earlier_results_and_withdraws",

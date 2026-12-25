@@ -105,7 +105,7 @@ use crate::failover::single_reach::SingleReachCheck;
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::storage::device::{Exclusion, Unattached, exclusion, unattached};
 use crate::storage::store::{
-    Client, FileLog, ITEM_LIMIT, Item, Key, Linked, Outcome, Refusal, Regression, Store,
+    Client, FileLog, ITEM_LIMIT, Instance, Item, Key, Linked, Outcome, Refusal, Regression, Store,
     StoreError, Unavailable, UnreadFormat, Version, Watermark, WatermarkLog, Write,
 };
 use crate::storage::{OpenReason, Session};
@@ -356,6 +356,8 @@ impl std::ops::Deref for Locked<'_> {
 pub(super) struct LocalStore {
     dir: HeldDir,
     owner: u32,
+    /// The identity of `dir`, which [`Store::instance`] reports.
+    instance: Instance,
     /// SETTLED-READ: each key whose current slot this store put on the device, by a completed write-back or by its
     /// own committed write, while every later read of the key returned a record and every later write committed.
     settled: BTreeMap<Key, (u64, Version)>,
@@ -371,12 +373,14 @@ pub(super) struct LocalStore {
 impl LocalStore {
     /// # Errors
     ///
-    /// [`DirectoryLock::of`]'s.
+    /// The error of the read of the directory's metadata, and [`DirectoryLock::of`]'s.
     fn over(dir: HeldDir, owner: u32) -> io::Result<Self> {
+        let held = dir.0.metadata()?;
         let locked = DirectoryLock::of(&dir)?;
         Ok(Self {
             dir,
             owner,
+            instance: Instance::directory(held.dev(), held.ino()),
             settled: BTreeMap::new(),
             unnamed: BTreeSet::new(),
             unsynced: BTreeSet::new(),
@@ -814,10 +818,19 @@ impl Store for LocalStore {
         self.read_settled(key).map_err(|_| Unavailable)
     }
 
-    /// One class-wide value. The locked state directory is the soak store's instance boundary, and the watermark,
-    /// active-volume and owner checks of [`session`] refuse a record from another directory below its mark.
+    /// One value for the whole class of file stores. It tells a file store's records from a production table's,
+    /// whose namespace is the table instance's own, and tells no two store directories apart: [`Store::instance`]
+    /// does that, by the directory, for the reads a client writes on. The watermark, active-volume and owner
+    /// checks of [`session`] refuse a record from another directory below its mark.
     fn namespace(&self) -> Namespace {
         NAMESPACE
+    }
+
+    /// The store directory's device and inode, the pair DIRECTORY-LOCK compares: one value for each store value
+    /// over the directory, one after another under that lock, and another value for each other directory that
+    /// exists beside it.
+    fn instance(&self) -> Instance {
+        self.instance
     }
 
     /// A create writes the first slot through the crate's atomic writer and commits once [`LocalStore::admits`]

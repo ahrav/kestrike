@@ -8630,6 +8630,24 @@
       "reference": "the three tests' own readings over a simulated driver whose completions the test scripts, with no seeded sequence and no model of the table: completions injected by raw token for an older generation, a refused submit, a slot never issued and a slot out of range, read as one batch: no event, the table's stale count four higher, the pool's report unchanged and one command pending; then the same token twice in one pick and once more behind its delivery, read by the events delivered and the stale count, with the conservation check of the table's slots against the pools' census behind the last; at a cancel, at its terminal and at the next acquire, the pool's free, storage and quarantined counts, the table's abandoned count and the buffer's arena offset, with the conservation check of the table's slots against the pools' census; and terminals posted in reverse order, each event's token held to the arena offset of its own buffer and to its status, and a read's to the device bytes the test wrote; the control reads the same pool counts with the cancelled read's terminal already taken"
     },
     {
+      "id": "exact-version-write-is-bound-to-its-reads-store-instance",
+      "property": "exact-version-write-is-bound-to-its-reads-store-instance; NAMESPACE",
+      "transition": "an exact-version write of the store client, which every writer reaches through Client::exact_one, on a read that a client over another store instance made: Client::bump through the client of one soak store directory on the shard read of a second directory, where each directory holds the store's one shard key at version 2 behind its own run under a record of its own volume; and Client::replace through a client of one simulated store on the volume record read of a second simulated store of another namespace, where each store holds the volume key at version 1 and the read is once the first client's acknowledged create and once its read of the store",
+      "invariant": "the client refuses the write Namespace before any request and withdraws under the Namespace alarm, and its store keeps what it held: the second directory's shard record file keeps every byte, and the second simulated store receives no request and holds one commit of the key; the client that made the read then commits a write on the same read",
+      "job": "workspace",
+      "tests": [
+        "soak::store::instance_tests::a_read_of_one_store_directory_is_refused_through_a_client_of_another_with_nothing_written",
+        "storage::store_tests::a_read_that_names_no_namespace_is_refused_through_a_client_of_another_store_instance"
+      ],
+      "controls": [
+        {
+          "test": "soak::store::instance_tests::negative_control_a_read_written_through_its_own_client_commits_and_changes_its_record",
+          "violation": "left: (Ok(()), Clear, false)"
+        }
+      ],
+      "reference": "the bump's result, the client's alarm and the bytes of the second directory's shard record file read before and behind the bump; the replace's result, the client's alarm, the simulated store's count of requests on every key and its count of commits of the key; the negative control runs the first case's comparison on a client's own read, where the bump commits, the client stays admitted and the record file's bytes change; both cases fail on a client that conditions an exact-version write on its read's key and version alone, where the write is sent and commits; Store::instance is the directory's device and inode for the soak's file store (LocalStore) and the namespace for every other store, so the cases credit a client over LocalStore, which the soak's open and the lab client build, and a client whose store's namespace is its instance's own; the test and measure builds' shared handle over the file store and each wrapper that hands on no instance are told apart by namespace alone and stand outside this record; a directory's device and inode can be taken by a directory made after its removal, so a read that outlives its store's directory is outside this record"
+    },
+    {
       "id": "exclusions-survive-the-crash",
       "property": "P-N-05",
       "transition": "exclusion, acknowledgment, process death and recovery in the recovery model",
