@@ -1,5 +1,6 @@
 //! The park of a restart refused on a shard record that no host can complete on, read where its host's agent
-//! and an operator read it. Each case drives the refusal and the park through [`incarnate`] over the warm volume,
+//! and an operator read it. Each case but the control drives the refusal and the park through [`incarnate`] over
+//! the warm volume,
 //! whose shard record names a standby on another host. The cases of the host's health turn this host's agent in
 //! each call of the park over the status the link's cell holds; that agent also waits as the standby of a second
 //! shard whose owner falls silent, so its turns show whether the host can still be named for that shard. The
@@ -39,8 +40,8 @@ impl Ground {
 
     /// The recovery part of a restart refused on this ground, as a report states it: the label of the refused
     /// check and its next step, a stop for the named checkpoint and a hold for the page cap, behind the one
-    /// attempt of the incarnation, `age_us` old.
-    fn refused(self, age_us: u64) -> Part {
+    /// attempt of the incarnation, with no age.
+    fn refused(self) -> Part {
         let (check, next) = match self {
             Self::Named => (RecoveryCheck::Named, RecoveryNext::Stop),
             Self::PageCap => (RecoveryCheck::Coverage, RecoveryNext::Hold),
@@ -52,7 +53,7 @@ impl Ground {
             next: Some(next),
             store: None,
             attempts: Some(1),
-            age_us: Some(age_us),
+            age_us: None,
         }
     }
 
@@ -317,13 +318,13 @@ fn a_restart_parked_on_a_suffix_only_record_still_reads_its_host_unhealthy_past_
     assert_eq!(read_of(&read), (silent_past_the_grace, false));
 }
 
-/// The parked status of run 2 for a restart refused on `ground`, whose attempt was `age_us` old at the reading
-/// that dates the status: the park's phase, the label `refused`, no tenure and no target, and an entry that
+/// The parked status of run 2 for a restart refused on `ground`: the park's phase, the label `refused`, no
+/// tenure and no target, and an entry that
 /// holds the role `Owner`, the same phase and label and the refusal's recovery part, with every other field
 /// absent or unavailable.
-fn parked_on(ground: Ground, age_us: u64) -> Status {
+fn parked_on(ground: Ground) -> Status {
     let entry = VolumeEntry {
-        recovery: ground.refused(age_us),
+        recovery: ground.refused(),
         ..early(Phase::Parked, Label::Refused)
     };
     final_of(entry, None)
@@ -333,11 +334,9 @@ fn parked_on(ground: Ground, age_us: u64) -> Status {
 /// The cell holds the same parked status in each call of the park: the phase `parked`, the label `refused`, no
 /// tenure, no target, and an entry of the role `owner` whose recovery part reads kind `restart`, outcome
 /// `refused`, the check `named` with the next step `stop` or the check `coverage` with the next step `hold`, one
-/// attempt, and the 100 microseconds from the turn clock's first reading, which dates the start, to its second,
-/// which dates the status. The cell took the status, so none comes back unpublished. An agent that takes it seals
+/// attempt and no age. The cell took the status, so none comes back unpublished. An agent that takes it seals
 /// that entry alone, on which the alarm row `record-uncompletable` fires once, counts the owned role as produced,
 /// since the process stands, and reads the host healthy.
-/// Where the reading that dates the status unwinds, the status is dated at the start and its age reads zero.
 #[test]
 fn the_park_of_a_restart_refused_on_such_a_record_publishes_the_entry_of_its_refusal() {
     for ground in [Ground::Named, Ground::PageCap] {
@@ -356,7 +355,7 @@ fn the_park_of_a_restart_refused_on_such_a_record_publishes_the_entry_of_its_ref
             (ground.exit(), Some(Exit::Stopped)),
             "{ground:?}"
         );
-        let parked = parked_on(ground, 100);
+        let parked = parked_on(ground);
         assert_eq!(
             found.take(),
             [Some(parked); 4],
@@ -387,29 +386,19 @@ fn the_park_of_a_restart_refused_on_such_a_record_publishes_the_entry_of_its_ref
             (Members::Known { used: 0, limit: 1 }, Some(Health::Healthy)),
             "{ground:?}: the entry of a process that stands credits its owned role"
         );
-
-        let (world, link) = (uncompletable(ground), Link::default());
-        let found = RefCell::new(Vec::new());
-        let mut take = || found.borrow_mut().push(link.status.take());
-        let drive = Drive {
-            reading: Box::new(|reading, _, _| {
-                if reading == 2 {
-                    std::panic::resume_unwind(Box::new("the turn clock unwound"));
-                }
-            }),
-            park: &mut take,
-            park_calls: 2,
-            ..Drive::plain()
-        };
-        let ran = incarnation(&world, &link, drive);
-        let ending = ran.ending.expect("a restart role runs its sequence");
-        assert_eq!(
-            (ending.exit, ending.left),
-            (ground.exit(), Some(Exit::Stopped)),
-            "{ground:?}: an unwind of the dating reading changes no exit"
-        );
-        assert_eq!(found.take(), [Some(parked_on(ground, 0)); 4], "{ground:?}");
     }
+}
+
+/// Where a row of the case below repairs its record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Repair {
+    /// In the first call of the park, so the park's second role read returns the repaired record.
+    InPark,
+    /// In the caller's stop, so the park's first role read returns it.
+    AtStop,
+    /// In the caller's stop, where the link side also takes hold of the cell and keeps it, so the cell takes no
+    /// publication of the park.
+    AtStopHeld,
 }
 
 /// A record repaired at the same owner and epoch ends the park, and the next incarnation runs the restart. Each
@@ -419,27 +408,30 @@ fn the_park_of_a_restart_refused_on_such_a_record_publishes_the_entry_of_its_ref
 /// both checks pass, that read ends the park `Rerun::RoleChanged`, with no call of the park where it is the
 /// first: the park hands back no parked status and leaves none in the cell, and the next incarnation of the
 /// volume runs the restart, which bumps, acquires its tenure and opens warm over the checkpoint the record
-/// names. Where one ground still stands, the park goes on to its stop and still publishes the status it began
+/// names. Where the link side holds the cell from the caller's stop on, the cell takes no publication of the
+/// park, and the park that ends on the repaired record still hands no status back. Where one ground still
+/// stands, the park goes on to its stop and still publishes the status it began
 /// with, which keeps the check its restart refused. The calls of the park read the cell and take nothing from
 /// it, so a status the wake left there would still stand behind the incarnation.
 #[test]
 fn a_record_repaired_at_the_same_owner_and_epoch_ends_the_park_and_the_next_incarnation_runs_the_restart()
  {
     use Ground::{Named, PageCap};
+    use Repair::{AtStop, AtStopHeld, InPark};
     let changed = Exit::Rerun(Rerun::RoleChanged);
-    // The grounds planted, the grounds repaired, whether the repair runs in the caller's stop and not in the first
-    // call of the park, and how the park ends.
-    let rows: [(&[Ground], &[Ground], bool, &Exit); 6] = [
-        (&[Named], &[Named], false, &changed),
-        (&[PageCap], &[PageCap], false, &changed),
-        (&[Named], &[Named], true, &changed),
-        (&[PageCap], &[PageCap], true, &changed),
-        (&[Named, PageCap], &[Named], false, &Exit::Stopped),
-        (&[Named, PageCap], &[PageCap], false, &Exit::Stopped),
+    // The grounds planted, the grounds repaired, where the repair runs, and how the park ends.
+    let rows: [(&[Ground], &[Ground], Repair, &Exit); 7] = [
+        (&[Named], &[Named], InPark, &changed),
+        (&[PageCap], &[PageCap], InPark, &changed),
+        (&[Named], &[Named], AtStop, &changed),
+        (&[PageCap], &[PageCap], AtStop, &changed),
+        (&[Named], &[Named], AtStopHeld, &changed),
+        (&[Named, PageCap], &[Named], InPark, &Exit::Stopped),
+        (&[Named, PageCap], &[PageCap], InPark, &Exit::Stopped),
     ];
-    for (planted, repaired, at_stop, left) in rows {
-        let row = (planted, repaired, at_stop);
-        let (world, link) = (uncompletable(planted[0]), Link::default());
+    for (planted, repaired, when, left) in rows {
+        let row = (planted, repaired, when);
+        let (world, link) = (uncompletable(planted[0]), Rc::new(Link::default()));
         for ground in &planted[1..] {
             ground.plant(&world.store);
         }
@@ -449,15 +441,19 @@ fn a_record_repaired_at_the_same_owner_and_epoch_ends_the_park_and_the_next_inca
         let (behind, found) = (world.store.clone(), RefCell::new(Vec::new()));
         let mut read = || {
             found.borrow_mut().push(*link.status.hold());
-            if found.borrow().len() == 1 && !at_stop {
+            if found.borrow().len() == 1 && when == InPark {
                 repaired.iter().for_each(|ground| ground.repair(&behind));
             }
         };
-        let (ahead, fixed) = (world.store.clone(), repaired.to_vec());
-        let stopping: Box<dyn FnMut()> = match at_stop {
-            true => Box::new(move || fixed.iter().for_each(|ground| ground.repair(&ahead))),
-            false => Box::new(|| {}),
-        };
+        let (ahead, fixed, at_stop) = (world.store.clone(), repaired.to_vec(), Rc::clone(&link));
+        let stopping = Box::new(move || {
+            if when != InPark {
+                fixed.iter().for_each(|ground| ground.repair(&ahead));
+            }
+            if when == AtStopHeld {
+                std::mem::forget(at_stop.status.hold());
+            }
+        });
         let drive = Drive {
             log: log.clone(),
             stopping,
@@ -480,11 +476,11 @@ fn a_record_repaired_at_the_same_owner_and_epoch_ends_the_park_and_the_next_inca
             (before.owner, before.attempts, before.generation),
             "{row:?}: the repair and the park leave the owner and the epoch as they stood"
         );
-        let parked = Some(parked_on(planted[0], 100));
+        let parked = Some(parked_on(planted[0]));
         let woken = *left == changed;
-        let calls = match (woken, at_stop) {
-            (true, true) => 0,
-            (true, false) => 2,
+        let calls = match (woken, when) {
+            (true, InPark) => 2,
+            (true, _) => 0,
             (false, _) => 4,
         };
         assert_eq!(
@@ -497,7 +493,7 @@ fn a_record_repaired_at_the_same_owner_and_epoch_ends_the_park_and_the_next_inca
             (parked.filter(|_| !woken), true),
             "{row:?}: the status the cell holds behind the park, and none comes back unpublished"
         );
-        if !woken {
+        if !woken || when == AtStopHeld {
             continue;
         }
         let drive = Drive {
@@ -613,7 +609,7 @@ fn the_park_over_such_a_record_keeps_the_status_of_its_refusal_under_another_sha
         );
         assert_eq!(
             found.take(),
-            vec![Some(parked_on(ground, 100)); calls],
+            vec![Some(parked_on(ground)); calls],
             "{row:?}: what each call of the park found in the cell"
         );
         assert!(

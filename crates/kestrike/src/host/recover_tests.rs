@@ -1673,9 +1673,9 @@ fn a_restart_admits_the_attach_of_each_peer_it_is_given() {
 /// record checks refuse it ahead of the bump, a restart's named checkpoint that the layout cannot hold parks with no
 /// recovery target, an unresolved page and a failed page read hold or rerun, and a fresh refusal whose retention
 /// failed takes the exit of the refusal it wraps. Of the restart's refusals that park, the park of a record
-/// that no host can complete on is that of the named checkpoint and of the page cap alone: every other one, the
-/// other refusals of the coverage fence among them, gives its park no status, as does the fresh path's refusal of
-/// the page cap.
+/// that no host can complete on is that of the named checkpoint and of the page cap alone: no other one, the
+/// other refusals of the coverage fence among them, gives its park the status of such a record, and neither does
+/// the fresh path's refusal of the page cap.
 #[test]
 fn each_refusal_maps_to_the_one_exit_its_class_names() {
     let at = Target::of(&shard_record(4));
@@ -1782,14 +1782,14 @@ fn each_refusal_maps_to_the_one_exit_its_class_names() {
         let exit = restart_exit(&refused);
         assert_eq!(exit, parked(&check), "{check:?}");
         assert!(exit.parks(), "{check:?}");
-        let published = uncompletable_status(key, &exit, &RecoveryStatus::NO_ATTEMPT, 0).is_some();
+        let published = uncompletable_status(key, &exit, &RecoveryStatus::NO_ATTEMPT).is_some();
         assert_eq!(
             (uncompletable(&exit), published),
             (
                 on_the_record.contains(&check),
                 on_the_record.contains(&check)
             ),
-            "{check:?}: whether the park publishes the refusal and ends on a repaired record"
+            "{check:?}: whether the park publishes the status of such a record and ends on a repaired one"
         );
     }
     let fresh_cap = Exit::Refused(Refusal::Fresh(fresh::Check::PageCap));

@@ -1142,8 +1142,8 @@ fn addressable(named: &NamedCheckpoint, layout: &Layout) -> bool {
 /// a retained refusal ([`Local::Retained`]) refuses ahead of them and keeps its flip, and ahead of the first device
 /// command and the bump. Both judge the step-1 shard record, and a volume record keeps its layout, so no later
 /// volume read repeats them. The lineage arm's later shard reads, which must name the bumped tenure, are not judged
-/// by them again. The host's park behind a refusal of either check judges each of its own role reads by them, and
-/// ends once a read of the restart role passes both (`host::incarnation`'s ONE-EXIT).
+/// by them again. The host's park behind a refusal of either check judges each of its reads of the restart role
+/// by them, and ends once one passes both (`host::incarnation`'s ONE-EXIT).
 pub(crate) fn completable(shard: &ShardRecord, layout: &Layout) -> Result<(), Check> {
     #[cfg(test)]
     if tests::planted(tests::Plant::NoPreflight) {

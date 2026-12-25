@@ -1382,7 +1382,8 @@ pub(super) fn fresh_rerun_status(
 /// the encoded empty coverage page (the `PageCap` of [`Check::Coverage`]). Both are the checks of
 /// [`restart::completable`], which every restart and every takeover of the record refuses the same way until the
 /// record is rewritten. The host knows such a refusal as a fact of the record, so the park behind it publishes
-/// ([`uncompletable_status`]) and ends once the record passes both checks (ONE-EXIT in `incarnation`).
+/// ([`uncompletable_status`]) and ends once a read of the restart role returns a record that passes both checks
+/// (ONE-EXIT in `incarnation`).
 pub(super) fn uncompletable(exit: &Exit) -> bool {
     use FenceRefused::Fencing as Fenced;
     let Exit::Refused(Refusal::Restart(check)) = exit else {
@@ -1397,18 +1398,21 @@ pub(super) fn uncompletable(exit: &Exit) -> bool {
 /// The parked status of a restart refused on a shard record that no host can complete on ([`uncompletable`]), for
 /// the volume of `holder` and the run `run`: phase `Parked` with the label of `exit`, no tenure and no target, since
 /// the status stands for no session and the park for no `(g, owner, E)`. Its entry holds the role `Owner`, as the
-/// role read gave it, and the recovery part `recovery` reads at `now_us`, as [`recover`] left it for the
+/// role read gave it, and the recovery part of `recovery`, as [`recover`] left it for the
 /// incarnation that ended with `exit`: kind `restart`, outcome `refused`, the label of the refused check (`named`
 /// or `coverage`) and its next step (`stop` for the named checkpoint, `hold` for the page cap, whose refusal
-/// names its read tenure as the recovery hint). The phase states a process that still runs, so the agent's silence
-/// rule exempts it, and the entry gives a report the park's check. `None` for every other exit.
+/// names its read tenure as the recovery hint), with no age, since the park publishes this one status for its
+/// life. The phase states a process that still runs, so the agent's silence
+/// rule exempts it, and the entry gives a report the check the restart refused. `None` for every other exit.
 pub(super) fn uncompletable_status(
     key: (&Holder, Shard, Run),
     exit: &Exit,
     recovery: &RecoveryStatus,
-    now_us: u64,
 ) -> Option<Status> {
-    let part = recovery.recovery(now_us);
+    let part = RecoveryPart {
+        age_us: None,
+        ..recovery.recovery(0)
+    };
     uncompletable(exit).then(|| early_end(key, (Phase::Parked, exit), None, (None, part)))
 }
 

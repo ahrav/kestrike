@@ -48,7 +48,7 @@ pub enum Exit {
     /// the fencing checks (a malformed page, a record that does not decode, no record, or a newer fence that is no
     /// activated session), and a `C_page` below the encoded empty page. The process parks until its role changes,
     /// or, behind a restart's refusal of a named checkpoint the layout cannot hold or of such a `C_page`, until
-    /// its record passes both checks again.
+    /// a read of the restart role returns a record that passes both checks.
     /// A takeover that stopped ends no incarnation: its standby stays in the wait. A restart's refusal of its
     /// host-local record parks the same way, except an unreadable record, which reruns as [`Rerun::Records`], and a
     /// retained refusal, which requests the flip and parks as [`Exit::Retire`].

@@ -3950,7 +3950,7 @@ pub(crate) fn parked_uncompletable(
     recovery.refuse(RecoveryRefusal::from(&refused));
     let exit = Exit::Refused(crate::host::Refusal::Restart(check));
     let key = (&holder, record.shard, run);
-    super::super::recover::uncompletable_status(key, &exit, &recovery, 5)
+    super::super::recover::uncompletable_status(key, &exit, &recovery)
         .expect("the parked status of a restart refused on such a record")
 }
 

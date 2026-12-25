@@ -349,8 +349,9 @@ pub struct Unbegun<'a, D: Disk> {
     /// parked status at the one role read of its own that it judges ([`incarnate`]).
     pub foreign: bool,
     /// The parked status of a restart that refused a shard record that no host can complete on
-    /// ([`uncompletable_status`]), which the park behind this end publishes from its start, under another shard's
-    /// name too, until the record is repaired (ONE-EXIT). `None` for every other end.
+    /// (`recover::uncompletable_status`), which the park behind this end publishes from its start, under another
+    /// shard's name too, until a read of the restart role returns a record that passes both checks (ONE-EXIT).
+    /// `None` for every other end.
     pub unrepaired: Option<Status>,
     /// The final status of this end where its hand-over failed on every try: the [`held_status`] of a restart
     /// held behind its bump, whether the bump's reply is unknown or the bump was refused as unsent, or the
@@ -368,9 +369,7 @@ pub struct Unbegun<'a, D: Disk> {
 /// hands its [`held_status`] over to the link's cell, dated at one more reading, or at the start where that
 /// reading unwinds. A fresh acquisition whose sequence refuses with no retirement request and reruns hands over
 /// the final status of that refusal the same way, with the report entry of what it observed (EARLY-END in
-/// [`recover`](mod@super::recover)). A restart that refused a shard record that no host can complete on has its
-/// parked status dated the same way ([`Unbegun::unrepaired`]). An end with none of these statuses, a held one
-/// with none among them, reads the
+/// [`recover`](mod@super::recover)). An end that hands no status over, a held one with none among them, reads the
 /// clock no further.
 ///
 /// The role read's records select the sequence as [`recover`] states; `execution` is the execution [`recover`]
@@ -627,8 +626,7 @@ where
             // unwind boundary of its own: what the fencer released stays with this end whatever the clock does.
             // Whether an end hands a status over does not turn on the reading, which dates the recovery part
             // alone, so that is decided at the start's time first: a held end with no status to hand over, and
-            // every other end with none, read no clock here. The parked status of a restart refused on a record
-            // that no host can complete on is dated the same way, and no end takes both.
+            // every other end with none, read no clock here.
             let key = (&holder, shard, announce.run);
             let status_at = |at| {
                 held_status(key, &exit, recovery, at)
@@ -637,15 +635,12 @@ where
             let last = status_at(started)
                 .map(|_| contain(&mut now_us).unwrap_or(started))
                 .and_then(status_at);
-            let parked_at = |at| uncompletable_status(key, &exit, recovery, at);
-            let unrepaired = parked_at(started)
-                .map(|_| contain(&mut now_us).unwrap_or(started))
-                .and_then(parked_at);
             // STOP-BEFORE-WAIT: this end reads no record behind its sequence, so what the fencer released
             // reaches the caller's stop behind no store request. A restart can meet another shard's name that
             // landed behind the role read, at one of its own reads of the volume's record; `foreign` is the role
             // read's alone, and the park behind this end judges one role read of its own for that name.
             let unheld = unheld_status(key, &exit, recovery);
+            let unrepaired = uncompletable_status(key, &exit, recovery);
             Begun::Ended(Box::new(Unbegun {
                 cause: cause.unwrap_or_else(|| Cause::Exit(exit.clone())),
                 exit,

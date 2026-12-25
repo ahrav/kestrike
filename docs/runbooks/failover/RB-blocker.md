@@ -50,8 +50,8 @@ A restart refusal requests a retirement, holds, or does neither (`fn disposition
   or cause a nomination. Neither park supplies an owner entry for this volume. For either retirement request, make
   [the target check](RB-retirement.md#step-1-confirm-the-request) without waiting for that entry.
   A restart parked on a shard record that no host can complete on publishes a parked status with the entry of
-  its refusal every status period, so its host's health bit stays true and the host stays nameable for its
-  other shards; that park also leaves when its record passes both of the restart's last record checks again
+  its refusal every status period, which adds no silence to its host's health bit, so the host stays nameable for
+  its other shards; that park also leaves when its record passes both of the restart's last record checks again
   ([A record that no host can complete on](#a-record-that-no-host-can-complete-on)).
 - A **stop** (`next = stop`) carries no recovery hint: `Records`, `Deposed`, `Fresh`, `SuffixOnly` and the
   host-local refusals but `Retained`.
@@ -2544,9 +2544,10 @@ The host parks that refusal and publishes it every status period (`uncompletable
 The owner's entry reads `entries.phase` parked, `entries.ended` `refused`, role `owner` and no `entries.tenure`,
 with `entries.recovery.kind` `restart`, `entries.recovery.outcome` `refused`, and check `named` with next `stop`
 for the checkpoint, or check `coverage` with next `hold` for the page cap. The parked status exempts the process
-from the agent's silence rule, so the host's health bit stays true past `RESTART_GRACE_US` (`healthy` in
-`host/agent.rs`): the host's other shards stay with it, and its agent still nominates it for a shard it stands by
-for. What an operator sees for this park:
+from the agent's silence rule past `RESTART_GRACE_US` (`healthy` in `host/agent.rs`), so it adds no silence to the
+host's health bit, which another process of the host can still turn false. While the bit reads true the host's
+other shards stay with it, and its agent still nominates it for a shard it stands by for. What an operator sees
+for this park:
 
 - `record-uncompletable` pages on the first report that carries the entry, once for the entry's series.
 - `producer-missing` does not fire for the parked owner's role: an entry of phase `parked` counts its role as
@@ -2564,8 +2565,8 @@ until a build seals the entry.
 The record to repair is the shard record. Read it beside the volume record
 ([reading a store record](README.md#reading-a-store-record)): the checkpoint's slot and unit count against the
 layout's `slots` and `slot_units`, and `page_cap`. Read both whichever check the entry names: the restart judges
-the checkpoint first, the entry keeps the check that restart refused for the park's life, and the park ends only
-when both pass, so a record with both defects reads `named` until the park ends. The act is the rewrite of
+the checkpoint first, the entry keeps the check that restart refused for the park's life, and a repair ends the
+park only when both pass, so a record with both defects reads `named` until the park ends. The act is the rewrite of
 the named checkpoint or of `page_cap` in the shard record: `TBD - BLOCKS EXECUTION`; escalate to
 `{escalation_owner}` with the entry, the shard record and the volume record's layout. The host's store client
 refuses a record that names the checkpoint it last read, by session and capture, under another slot or unit count
@@ -2585,8 +2586,9 @@ check shows that the record still fails a check, that the park's role reads fail
 return a retired role, as over a volume record that names another shard. No
 entry of the owner, with `producer-missing` for its role, shows that no fresh entry credits the role: the parked
 process ended, or the next incarnation has published no entry
-yet. The parked status keeps the host's health bit true while the park stands and after its process ended, so no
-standby is nominated for the shard on the host's silence; escalate to `{escalation_owner}` where the entry stays
+yet. The parked status adds no silence to the host's health bit while the park stands and after its process ended,
+so no standby is nominated for the shard on that process's silence; escalate to `{escalation_owner}` where the
+entry stays
 parked or the role stays missing. A role read that fails on a withdrawn client, as behind a repair that keeps the
 capture, ends the park: the parked entry leaves the reports, and the health bit follows the agent's silence rule
 on the statuses of the reruns. A record repaired while the volume record names another shard does not end the
