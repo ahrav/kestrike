@@ -578,29 +578,21 @@ impl Lost {
 }
 
 #[test]
-fn a_refused_open_of_a_blank_or_other_device_changes_the_generation_and_records_that_open() {
-    for code in ["BlankDevice", "OtherDevice"] {
-        let open = OpenRecord {
-            reason_code: code.to_owned(),
-            ..blank()
-        };
-        let lost = lost(&open, Some(Ended::Failed));
-        let (ended, stepped) = lost.observed(held(1, 2), Some(7_000_001));
-        assert_eq!(ended, Ok(()), "{code}");
-        assert_eq!(stepped, (0, 1, Some(code.to_owned())));
-        let record = [
-            "{\"cycle\":4,\"form\":1,",
-            "\"former\":{\"attempts\":2,\"generation\":1,\"owner\":1,\"serial\":\"SERIALA\"},",
-            "\"observed\":true,\"open\":{\"code\":\"",
-            code,
-            "\",\"elapsed_us\":7000000,\"ordinal\":2},",
-            "\"ordinal\":3,\"report\":\"open\",\"run\":\"made-run-1\",",
-            "\"successor\":{\"attempts\":0,\"generation\":2,\"owner\":1,\"serial\":\"SERIALB\"}}\n",
-        ]
-        .concat();
-        let read = state::read(lost.stood.dir(), "cell-generation.3").unwrap();
-        assert_eq!(read, Some(record), "{code}");
-    }
+fn a_refused_open_of_a_blank_device_changes_the_generation_and_records_that_open() {
+    let observed = lost(&blank(), Some(Ended::Failed));
+    let (ended, stepped) = observed.observed(held(1, 2), Some(7_000_001));
+    assert_eq!(ended, Ok(()));
+    assert_eq!(stepped, (0, 1, Some("BlankDevice".to_owned())));
+    let record = concat!(
+        "{\"cycle\":4,\"form\":1,",
+        "\"former\":{\"attempts\":2,\"generation\":1,\"owner\":1,\"serial\":\"SERIALA\"},",
+        "\"observed\":true,",
+        "\"open\":{\"code\":\"BlankDevice\",\"elapsed_us\":7000000,\"ordinal\":2},",
+        "\"ordinal\":3,\"report\":\"open\",\"run\":\"made-run-1\",",
+        "\"successor\":{\"attempts\":0,\"generation\":2,\"owner\":1,\"serial\":\"SERIALB\"}}\n",
+    );
+    let read = state::read(observed.stood.dir(), "cell-generation.3").unwrap();
+    assert_eq!(read.as_deref(), Some(record));
     let unread = lost(&blank(), Some(Ended::Failed));
     let (ended, _) = unread.observed(held(1, 2), None);
     assert_eq!(ended, Ok(()));
@@ -618,8 +610,8 @@ fn a_refused_open_of_a_blank_or_other_device_changes_the_generation_and_records_
 #[test]
 fn an_open_that_reads_no_lost_disk_or_a_store_that_moved_leaves_the_generation() {
     let reads = "start 2's open record reads";
-    let lost_as = "and a lost disk reads refused BlankDevice or OtherDevice";
-    for code in ["StaleSession", "store", "Attach"] {
+    let lost_as = "and a blank disk reads refused BlankDevice";
+    for code in ["OtherDevice", "StaleSession", "store", "Attach"] {
         let open = OpenRecord {
             reason_code: code.to_owned(),
             ..blank()

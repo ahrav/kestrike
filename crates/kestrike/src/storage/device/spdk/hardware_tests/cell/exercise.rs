@@ -73,8 +73,8 @@ first owner on the device under the cache's name, as a start with its own ordina
 owner's open of a disk with no label of the cache reads refused BlankDevice, a disk of other bytes included,
 and of a disk that another record labelled refused OtherDevice. Behind that start, start takes both locks
 again and exits 2 with the generation unchanged unless that start is the last, its open record reads refused
-with one of the two codes, its end record reads status 1, no mappings record and no custody mark of this boot
-stands, and the shard record names the tenure of that open record under a committed label. It hands the
+BlankDevice, its end record reads status 1, no mappings record and no custody mark of this boot stands, and
+the shard record names the tenure of that open record under a committed label. It hands the
 store's successor step the report of that open. The step writes the shard record at the next generation, the
 successor's volume record and its attach event, and start writes none of the three. A step that retains the
 tenure is exit 2. A step that ends in an error is exit 1, and its writes may stand. start then publishes
@@ -83,8 +83,7 @@ generation, owner and attempts the shard record named for it, report open, obser
 ordinal, code and elapsed_us, the microseconds from the first owner's start record to start's reading behind
 its end, null where a reading is missing. A failed publication is exit 1. start then runs a second start
 under the successor's cache name, and its exit is that start's. Behind a first owner that ends otherwise the
-identity record names the new device, and a later start on it is an ordinary start. Behind a refused
-OtherDevice the generation changes and the second owner's open reads OtherDevice as well.
+identity record names the new device, and a later start on it is an ordinary start.
 An st1 volume's serial is its volume ID, so no owner opens the new volume under the former's. There start
 plays the report: an opened BlankDevice report over the shard record's own tenure and label, which no reader
 of the former device made. Behind the step it publishes

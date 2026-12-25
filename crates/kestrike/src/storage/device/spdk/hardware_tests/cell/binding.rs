@@ -1957,8 +1957,8 @@ fn shard_stepped(
                 return Ok((before.clone(), before));
             };
             let (generation, attempts, code) = admit(&before).map_err(refused)?;
-            let lost = [MetadataOutcome::BlankDevice, MetadataOutcome::OtherDevice];
-            let outcome = lost.into_iter().find(|outcome| super::owner::label(outcome) == code);
+            let blank = MetadataOutcome::BlankDevice;
+            let outcome = (super::owner::label(&blank) == code).then_some(blank);
             let reported = ShardGeneration::new(generation).map(|generation| Target {
                 generation,
                 owner: record.owner,

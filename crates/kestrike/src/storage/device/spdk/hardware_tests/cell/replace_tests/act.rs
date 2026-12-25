@@ -447,7 +447,7 @@ fn a_blank_successor_under_the_former_s_cache_name_reads_blank_device_and_the_st
 }
 
 #[test]
-fn a_successor_another_record_labelled_reads_other_device_ahead_of_the_step_and_behind_it() {
+fn a_successor_another_record_labelled_reads_other_device_and_the_generation_stays() {
     let _gated = crate::storage::gated();
     let reached = &REACHES[0];
     let _assumed = crate::storage::device::assume_supplies(reached.kind);
@@ -456,23 +456,21 @@ fn a_successor_another_record_labelled_reads_other_device_ahead_of_the_step_and_
     let foreign = served(&mut other, reached.reach);
     let mut setup = Setup::new();
     let (base, _, admitted) = admitted_on(&mut setup, reached);
-    let labelled = || Medium::Of(Rc::clone(&foreign.media));
-    let open = first_open(&mut setup, reached, &base, labelled());
+    let labelled = Medium::Of(Rc::clone(&foreign.media));
+    let open = first_open(&mut setup, reached, &base, labelled);
     let read = (open.open, open.reason_code.as_str(), open.generation);
     assert_eq!(read, (Opened::Refused, "OtherDevice", Some(1)));
+    let (standing, held) = (stored(&setup), shard(&setup));
+    assert_eq!((held.generation.get(), held.attempts), (1, 2));
     let ended = observed_by(&base, &setup.lock, &admitted, (BOOT, Some(9)), &STORE);
-    assert_eq!(ended, Ok(()));
-    let change = changed(&setup.state, 3, &base).unwrap().unwrap();
-    let report = Report::Open {
-        ordinal: 2,
-        code: "OtherDevice".to_owned(),
-        elapsed_us: Some(8),
-    };
-    assert_eq!(change.report, report);
-    mapped(&mut setup, reached, reached.b);
-    let second = unopened(&mut setup, reached.reach, labelled());
-    let read = (second.open, second.reason_code.as_str(), second.generation);
-    assert_eq!(read, (Opened::Refused, "OtherDevice", Some(2)));
+    let named = concat!(
+        "start 2's open record reads refused OtherDevice, ",
+        "and a blank disk reads refused BlankDevice",
+    );
+    assert_eq!(ended, Err(Unsuperseded::Refused(named.to_owned())));
+    assert_eq!(stored(&setup), standing);
+    assert_eq!(shard(&setup), held);
+    assert_eq!(changed(&setup.state, 3, &base), Ok(None));
 }
 
 #[test]

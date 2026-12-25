@@ -245,7 +245,7 @@ pub(crate) struct Store<'s, L> {
 }
 
 #[cfg(test)]
-const LOST: [&str; 2] = ["BlankDevice", "OtherDevice"];
+const LOST: &str = "BlankDevice";
 
 #[cfg(test)]
 fn standing(dir: &Path, base: &Base) -> Option<String> {
@@ -373,7 +373,7 @@ fn change<L>(
     let Some(volume) = successor else {
         let admit = |held: &Held| {
             admitted(held, &stated, tenure)?;
-            Ok((held.generation, held.attempts, LOST[0].to_owned()))
+            Ok((held.generation, held.attempts, LOST.to_owned()))
         };
         let (before, after) = (store.superseded)(lock, &stated, &admit)?;
         let change = Change {
@@ -487,14 +487,12 @@ pub(crate) fn observed_by<L>(
     let Some((open, _)) = open else {
         return Err(refused(format!("start {first} left no open record")));
     };
-    let lost = open.open == Opened::Refused && LOST.contains(&open.reason_code.as_str());
+    let lost = open.open == Opened::Refused && open.reason_code == LOST;
     let Some(tenure) = open.generation.zip(open.session).filter(|_| lost) else {
         return Err(refused(format!(
-            "start {first}'s open record reads {} {}, and a lost disk reads refused {} or {}",
+            "start {first}'s open record reads {} {}, and a blank disk reads refused {LOST}",
             open.open.word(),
-            open.reason_code,
-            LOST[0],
-            LOST[1]
+            open.reason_code
         )));
     };
     if ending(dir, first, base).map_err(refused)? != Some((1, false)) {
