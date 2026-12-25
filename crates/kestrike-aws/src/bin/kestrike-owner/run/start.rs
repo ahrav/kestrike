@@ -45,9 +45,10 @@
 //!   never gives the owner lock back ahead of it: the lock ends with the process, as the bring-up asks of its
 //!   caller behind a held release.
 //! - DRAINED: the run's end offers its last line to the handoff in front of standard error and ends both
-//!   handoffs behind a bounded wait for their drain threads, so a line a handoff took is written before the
-//!   process ends, the open's line among them. An end whose lines were not all written whole says so by its
-//!   status.
+//!   handoffs behind a bounded wait for their drain threads, standard output's first, so a line a handoff
+//!   took is written before the process ends, the open's line among them. An end whose lines were not all
+//!   written whole says so by its status, and by one line on standard error that names standard output's
+//!   last tally, which stands behind that handoff's end, where standard error still takes a line.
 
 use std::ffi::OsString;
 use std::fmt::Display;
@@ -246,18 +247,13 @@ pub(crate) fn guarded<T>(
     Ok((custody, unlifted))
 }
 
-/// Ends a run behind its handoffs (DRAINED): offers `line` as the run's last line, says so where a line was
-/// refused or failed, ends both handoffs behind their bounded waits, and returns the status. A start that
-/// ended short, or on the mark, opened nothing, and its status is its own; every other end whose lines were
-/// not all written whole ends with the status that says so.
+/// Ends a run behind its handoffs (DRAINED): offers `line` as the run's last line, ends standard output's
+/// handoff and then standard error's behind their bounded waits, with one more line on standard error where
+/// a line was not written whole (`Lines::finish`), and returns the status. A start that ended short, or on
+/// the mark, opened nothing, and its status is its own; every other end whose lines were not all written
+/// whole ends with the status that says so.
 pub(crate) fn finished(end: End, line: impl Display, lines: Lines) -> u8 {
     lines.say(line);
-    let (out, err) = (lines.out.tally(), lines.err.tally());
-    if out.refused + out.failed + err.refused + err.failed > 0 {
-        lines.say(format!(
-            "a line was not written whole: standard output {out:?}, standard error {err:?}"
-        ));
-    }
     let tallies = lines.finish();
     match end {
         End::Failed | End::Marked => end.status(),

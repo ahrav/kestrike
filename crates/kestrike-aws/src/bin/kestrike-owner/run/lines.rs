@@ -4,9 +4,10 @@
 //!
 //! The incarnation function writes on the owner's thread and returns nothing of a writer's answer, so each
 //! descriptor stands behind a handoff that takes a line whole or refuses it without a wait, and the run reads
-//! the handoffs' tallies at its end: an end whose lines were not all taken and written whole says so by its
-//! status. The three signals a write to a descriptor can be answered with are ignored for the process ahead
-//! of every lab word, by the binary's entry, so a refused write fails as a write on every thread.
+//! the handoffs' tallies at its end, each behind its handoff's own end: an end whose lines were not all
+//! taken and written whole says so by its status and by one line on standard error. The three signals a
+//! write to a descriptor can be answered with are ignored for the process ahead of every lab word, by the
+//! binary's entry, so a refused write fails as a write on every thread.
 
 use std::fs::File;
 use std::io::{self, Write};
@@ -64,14 +65,31 @@ impl Lines {
     /// Offers `line` to the handoff in front of standard error as one of the run's own lines. A line the
     /// handoff refuses is counted there and offered no second time.
     pub(crate) fn say(&self, line: impl std::fmt::Display) {
-        let _ = (&self.err).write(format!("kestrike-owner: run: {line}\n").as_bytes());
+        said(&self.err, line);
     }
 
-    /// Ends both handoffs, each behind a wait of at most [`DRAIN`] for its drain thread, and returns the
-    /// tallies of standard output and of standard error.
+    /// Ends both handoffs, standard output's first, each behind a wait of at most [`DRAIN`] for its drain
+    /// thread, and returns the tallies of standard output and of standard error. Standard output's tally is
+    /// its last, read behind its drain's end or its bound. Where it is not whole, or standard error's handoff
+    /// has refused or failed a line so far, one line that says so is offered to standard error's handoff ahead
+    /// of that handoff's end: it names standard output's last tally, then standard error's as it stood.
     pub(crate) fn finish(self) -> (Tally, Tally) {
-        (self.out.finish(DRAIN), self.err.finish(DRAIN))
+        let Self { out, err } = self;
+        let out = out.finish(DRAIN);
+        let so_far = err.tally();
+        if !out.whole() || so_far.refused + so_far.failed > 0 {
+            let unwritten = format!(
+                "a line was not written whole: standard output {out:?}, standard error {so_far:?}"
+            );
+            said(&err, unwritten);
+        }
+        (out, err.finish(DRAIN))
     }
+}
+
+/// Offers `line` to `err`, the handoff in front of standard error, as one of the run's own lines.
+fn said(mut err: &Handoff, line: impl std::fmt::Display) {
+    let _ = err.write(format!("kestrike-owner: run: {line}\n").as_bytes());
 }
 
 /// The end of an incarnation that ended `end` and whose handoffs counted `tallies`: [`End::Unwritten`] where

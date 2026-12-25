@@ -1249,6 +1249,45 @@ fn a_run_s_end_returns_behind_the_write_of_each_line_its_handoffs_took() {
     assert_eq!(err.text(), own);
 }
 
+/// A sink that answers each write with the error of a file at its size limit, behind a pause: the drain
+/// thread meets the error after the run's end has begun.
+struct Late(Duration);
+
+impl Write for Late {
+    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+        std::thread::sleep(self.0);
+        Err(io::Error::from_raw_os_error(libc::EFBIG))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// DRAINED, the line that names an unwritten line. Standard output's handoff took the open's line, and its
+/// write fails in the drain thread 300 ms later, behind the run's last line. The end still says so on
+/// standard error: behind the run's own line stands one line that names standard output's last tally, one
+/// line taken and that line failed, and the status is the one for a line that was not written whole. An
+/// end that reads the tallies ahead of the drain's end names nothing, since no failure stood yet, and
+/// fails the case.
+#[test]
+fn a_line_that_fails_in_its_drain_behind_the_run_s_last_line_is_named_on_standard_error() {
+    let err = Kept::default();
+    let late = Late(Duration::from_millis(300));
+    let lines = Lines::over(late, err.clone()).expect("the handoffs");
+    let open = "open volume=vol-0123456789abcdef0 incarnation=3 refused Exit::Stopped\n";
+    let took = (&lines.out).write(open.as_bytes());
+    assert_eq!(took.ok(), Some(open.len()), "the handoff takes the line");
+    assert_eq!(finished(End::Stopped, "ended stopped: Stopped", lines), 8);
+    let written = err.text();
+    let said: Vec<&str> = written.lines().collect();
+    let unwritten = "kestrike-owner: run: a line was not written whole: standard output Tally { taken: 1, \
+                     refused: 0, written: 0, failed: 1 }, standard error ";
+    assert_eq!(said.len(), 2, "{written}");
+    assert_eq!(said[0], "kestrike-owner: run: ended stopped: Stopped");
+    assert!(said[1].starts_with(unwritten), "{written}");
+}
+
 /// The report of a child whose handoffs stand and whose standard output took all it can.
 const ARMED: &str = "armed";
 /// The case whose child's standard output is a pipe nobody reads.
