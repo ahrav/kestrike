@@ -1,7 +1,7 @@
 {
   "id": "contract-change-a-operator-viewers-read-and-write-nothing",
   "kind": "contract-change",
-  "changed": "The invariant of a-operator-viewers-read-and-write-nothing gains the image scan of kestrike-inspect: the scan ends 2 where its report cannot be written, on a full device, on a descriptor opened for reading and at the file size limit, where no signal ends the run, and where the diagnostic of a command line it refuses cannot be written, a command line that only nears the word clock-probe among them, with the image's bytes equal behind each run. The record's transition gains those runs and its tests the scan's three cases of inspect_cli. The program already ends so; the record named the clock probe's runs alone.",
+  "changed": "The invariant of a-operator-viewers-read-and-write-nothing gains the image scan of kestrike-inspect: the scan ends 2 where its report cannot be written, at its first line or behind it, on a full device, on a descriptor opened for reading and at the file size limit, where no signal ends the run, and where the diagnostic of a command line it refuses cannot be written, a command line that only nears the word clock-probe among them, with the image's bytes equal behind each run. The record's transition gains those runs and its tests the scan's three cases of inspect_cli. The program already ends so; the record named the clock probe's runs alone.",
   "property_action": {
     "action": "added",
     "place": "obligation",
