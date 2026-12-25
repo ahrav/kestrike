@@ -158,9 +158,11 @@ pub trait Client {
     /// One monotonic clock, in microseconds, read at the call: the driver stamps a request with
     /// the reading it takes, so a time the client saved at an earlier turn is no reading. The
     /// clock goes on as the driver takes turns, with requests in flight or with none: a steady
-    /// request comes due and a saturation's span ends by this clock alone. A saturation offers a
-    /// GET at each turn until its span has passed, whether the client admits it or answers
-    /// `busy`, so a clock that stands, with requests in flight or with none, never closes it. Two
+    /// request comes due and a saturation's span ends by this clock alone. A saturation offers its
+    /// next GET ahead of each turn that has a slot free, whether the client admits that GET or
+    /// answers `busy`, until its span has passed or it has admitted its row budget. So under a
+    /// clock that stands the phase never closes: the run takes turns without end or stops at
+    /// that budget. Two
     /// readings may be equal. The clock leaves room below the top of
     /// its range for the run: the driver stops ahead of a phase whose last intended send, or the
     /// end of whose span, is a time the clock cannot read.

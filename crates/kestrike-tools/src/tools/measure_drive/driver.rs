@@ -14,13 +14,14 @@
 //! of requests its loop held in flight directly behind its admission, itself among them; and
 //! its `engine_us` is the instant the client reported for the engine's admission, less the
 //! sample clock's zero, where the client reported one. What the driver does between two turns, the
-//! generation of a fill's content and the comparison of a hit, delays the next turn, so it
+//! generation of a fill's content, the comparison of a hit and, in the load, the write of a line
+//! of its progress, delays the next turn, so it
 //! stands inside the span of every request in flight across it and inside the phase's span. A
 //! call that waits for admission across that work is offered again behind it, so the work stands
 //! ahead of its start as well. A steady request that comes due while a pass generates a fill's
-//! content is first offered behind that pass and ahead of the turn, so its first offer stands
-//! behind that generation and behind no turn; one that comes due while a turn's hits are
-//! compared is first offered in the pass behind that turn. The
+//! content is first offered in that pass, behind its other offers and ahead of the turn, so its
+//! first offer stands behind that generation and behind no turn; one that comes due while a
+//! turn's hits are compared is first offered in the pass behind that turn. The
 //! driver holds the content of every fill that waits for admission, at the most one object of the
 //! largest class for each miss of the steady phase, and one spare buffer beside them, which it
 //! releases behind the steady phase. A hit is
@@ -48,10 +49,11 @@
 //! load the fills of each size that end refused or failed; an answer of `busy` is no such end.
 //! Of each [`LOAD_PLANNED_A_FAILURE`] fills planned for a size one may end so, and the fill that
 //! takes a size's count past that share stops the run: the failed line names the load, that
-//! fill's key and how it ended, and the run takes no steady phase. At each
+//! fill's key and how it ended, and the run takes no steady phase. Behind each
 //! [`LOAD_PROGRESS_FILLS`] fills of the load that have ended the driver writes one line to
-//! standard error, with the count of those that ended refused or failed; a write of it that
-//! fails is left at that.
+//! standard error: that count, the fills the tape plans and those that ended refused or failed.
+//! A write of it that fails is left at that, and a standard error that takes no byte holds the
+//! load at that line.
 //!
 //! The saturation admits at most [`SATURATION_ROWS_MAX`] requests, whatever their outcome, since
 //! the run holds a row for each of them until the phase closes. Where its span is still open as
@@ -128,10 +130,11 @@ impl fmt::Display for Stop {
         match self {
             Stop::Failed { phase, key, cause } => {
                 let (why, offset) = cause.words();
-                let (phase, call) = match phase {
-                    Phase::Load => (phase.word(), "fill"),
-                    Phase::Steady | Phase::ReadBack | Phase::Saturation => (phase.word(), "GET"),
+                let call = match phase {
+                    Phase::Load => "fill",
+                    Phase::Steady | Phase::ReadBack | Phase::Saturation => "GET",
                 };
+                let phase = phase.word();
                 write!(
                     f,
                     "the run stopped in {phase} at the {call} of key {key}: {why}"
@@ -189,49 +192,57 @@ impl<'t> Fill<'t> {
     }
 }
 
-/// The fills of the load as the run counts them: by body size, the fills the tape plans and
-/// those that ended refused or failed, and the fills that have ended.
-struct Load {
-    sizes: BTreeMap<usize, (u64, u64)>,
+/// The fills of one body size as the load counts them: those the tape plans and those that
+/// ended refused or failed.
+#[derive(Default)]
+struct Size {
+    planned: u64,
+    failed: u64,
+}
+
+/// The fills of the load as the run counts them: its sizes by their body bytes, and the count
+/// of the fills that have ended.
+pub(super) struct Load {
+    sizes: BTreeMap<usize, Size>,
     ended: u64,
 }
 
 impl Load {
     /// The count of a load that has not started: the fills `planned` holds, by body size.
-    fn planned(planned: &[Request]) -> Load {
-        let mut sizes: BTreeMap<usize, (u64, u64)> = BTreeMap::new();
+    pub(super) fn planned(planned: &[Request]) -> Load {
+        let mut sizes: BTreeMap<usize, Size> = BTreeMap::new();
         for request in planned {
-            sizes.entry(request.body()).or_default().0 += 1;
+            sizes.entry(request.body()).or_default().planned += 1;
         }
         Load { sizes, ended: 0 }
     }
 
     /// Counts one fill of `size` body bytes that ended, with `cause` where it ended refused or
-    /// failed, and writes the line of progress where the count of ended fills calls for one.
-    /// Returns the cause where the fill took its size's failures past the load's allowance. A
-    /// size the tape plans no fill for has no allowance.
-    fn ended(&mut self, size: usize, cause: Option<Cause>) -> Option<Cause> {
-        let (planned, failed) = self.sizes.entry(size).or_default();
-        *failed += u64::from(cause.is_some());
-        let passed = *failed * LOAD_PLANNED_A_FAILURE > *planned;
+    /// failed. Returns the cause where the fill took its size's failures past the load's
+    /// allowance. A size the tape plans no fill for has no allowance.
+    pub(super) fn ended(&mut self, size: usize, cause: Option<Cause>) -> Option<Cause> {
         self.ended += 1;
-        if self.ended.is_multiple_of(LOAD_PROGRESS_FILLS) {
-            let sum = |count: fn(&(u64, u64)) -> u64| self.sizes.values().map(count).sum::<u64>();
-            let (planned, failed) = (sum(|size| size.0), sum(|size| size.1));
-            // The run goes on where standard error takes no line.
-            let _ = writeln!(
-                io::stderr(),
-                "load: {} of {planned} fills ended, {failed} refused or failed",
-                self.ended
-            );
-        }
-        cause.filter(|_| passed)
+        let size = self.sizes.entry(size).or_default();
+        size.failed += u64::from(cause.is_some());
+        cause.filter(|_| size.failed * LOAD_PLANNED_A_FAILURE > size.planned)
+    }
+
+    /// The line of the load's progress, where the count of the fills that have ended calls for
+    /// one: that count, the fills the tape plans and the fills that ended refused or failed,
+    /// each over every size.
+    pub(super) fn progress(&self) -> Option<String> {
+        self.ended.is_multiple_of(LOAD_PROGRESS_FILLS).then(|| {
+            let sum = |count: fn(&Size) -> u64| self.sizes.values().map(count).sum::<u64>();
+            let (ended, planned) = (self.ended, sum(|size| size.planned));
+            let failed = sum(|size| size.failed);
+            format!("load: {ended} of {planned} fills ended, {failed} refused or failed\n")
+        })
     }
 }
 
 /// What the phases of one run share: the client, the samples file, the sample clock's zero, the
 /// next token, the count of the client's turns, the buffer of a turn's decisions, the
-/// buffers of content, the count of the load's fills and the saturation's row budget.
+/// buffers of content and the count of the load's fills.
 pub(super) struct Run<'a, C, W> {
     client: &'a mut C,
     samples: Samples<W>,
@@ -250,8 +261,6 @@ pub(super) struct Run<'a, C, W> {
     /// steady phase, the last that generates a fill.
     spare: Vec<u8>,
     load: Load,
-    /// The most requests the saturation admits.
-    budget: u64,
 }
 
 impl<C: Client, W: Write> Run<'_, C, W> {
@@ -341,8 +350,9 @@ impl<C: Client, W: Write> Run<'_, C, W> {
     /// Takes one decision: removes its flight, judges how the request ended, and sets the
     /// request's row in `rows`, where a row ahead of it that has not ended stays `None`. A hit is
     /// compared with its key's content, lengths included, and its row holds the count of bytes
-    /// compared. A read-back writes no row, so it sets none. Returns the row's place and its
-    /// outcome.
+    /// compared. A read-back writes no row, so it sets none. A fill of the load that ended is
+    /// counted, and the line of the load's progress is written to standard error where that
+    /// count calls for one. Returns the row's place and its outcome.
     ///
     /// # Errors
     ///
@@ -391,22 +401,28 @@ impl<C: Client, W: Write> Run<'_, C, W> {
             (Op::Get, Decision::Published) => return Err(Stop::Client("a GET ended as published")),
             (Op::Fill, _) => return Err(Stop::Client("a PUT ended as a hit or a miss")),
         };
-        // A read-back is compared as a hit, so every other end of one stops the run.
-        let unread = match outcome {
+        // How the request ended, where it ended as neither a hit nor an acknowledged fill.
+        let unserved = match outcome {
             Outcome::Hit | Outcome::Acked => None,
             Outcome::Miss => Some(Cause::Miss),
             Outcome::Refused => Some(Cause::Refused),
             Outcome::Error => Some(Cause::Error),
         };
+        // A read-back is compared as a hit, so every other end of one stops the run.
         if phase == Phase::ReadBack {
-            return unread.map_or(Ok((flight.at, outcome)), |cause| Err(failed(cause)));
+            return unserved.map_or(Ok((flight.at, outcome)), |cause| Err(failed(cause)));
         }
-        // A fill of the load that ends refused or failed is a row while its size's allowance
-        // holds, and stops the run where it takes the size past it.
-        if phase == Phase::Load
-            && let Some(cause) = self.load.ended(request.body(), unread)
-        {
-            return Err(failed(cause));
+        if phase == Phase::Load {
+            let passed = self.load.ended(request.body(), unserved);
+            if let Some(line) = self.load.progress() {
+                // The run goes on where standard error takes no line.
+                let _ = io::stderr().write_all(line.as_bytes());
+            }
+            // A fill that ends refused or failed is a row while its size's allowance holds,
+            // and stops the run where it takes the size past it.
+            if let Some(cause) = passed {
+                return Err(failed(cause));
+            }
         }
         if rows.len() <= flight.at {
             rows.resize(flight.at + 1, None);
@@ -490,8 +506,9 @@ impl<C: Client, W: Write> Run<'_, C, W> {
         }
     }
 
-    /// Runs the phases in their order and returns the count of read-backs.
-    fn phases(&mut self, tape: &Tape) -> Result<u64, Stop> {
+    /// Runs the phases in their order, the saturation under `budget` as the most requests it
+    /// admits, and returns the count of read-backs.
+    fn phases(&mut self, tape: &Tape, budget: u64) -> Result<u64, Stop> {
         let slots = tape.plan().concurrency();
         self.phase(Phase::Load, |run, _, rows| {
             run.closed(Phase::Load, slots, |at, _| tape.load().get(at), rows)
@@ -520,7 +537,7 @@ impl<C: Client, W: Write> Run<'_, C, W> {
             run.closed(Phase::ReadBack, slots, read_back, rows)
         })?;
         drop(acked);
-        let (span_us, budget) = (tape.plan().saturation_s() * 1_000_000, self.budget);
+        let span_us = tape.plan().saturation_s() * 1_000_000;
         // Whether the loop asked for the request behind the budget's last while the span was
         // open.
         let spent = Cell::new(false);
@@ -564,6 +581,9 @@ impl<C: Client, W: Write> Run<'_, C, W> {
 /// name a request of this one. A run that closes leaves the client with no request. A run that
 /// stops leaves it with the requests admitted and not yet decided at the stop, so the caller ends
 /// that client and gives a later run another.
+///
+/// The driver writes the lines of the load's progress to standard error, one behind each
+/// [`LOAD_PROGRESS_FILLS`] fills of the load that have ended, and nothing else there.
 ///
 /// # Errors
 ///
@@ -610,7 +630,6 @@ pub(super) fn drive_within<C: Client, W: Write>(
         held: None,
         spare: Vec::new(),
         load,
-        budget,
     };
     run.samples.header(
         tape.kind(),
@@ -620,7 +639,7 @@ pub(super) fn drive_within<C: Client, W: Write>(
         &members,
         zero_unix_us,
     )?;
-    let ended = run.phases(tape);
+    let ended = run.phases(tape, budget);
     match &ended {
         Ok(read_back) => run.samples.closed(*read_back)?,
         Err(Stop::Failed { phase, key, cause }) => run.samples.failed(*phase, *key, *cause)?,
