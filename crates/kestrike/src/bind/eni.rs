@@ -1318,10 +1318,6 @@ impl Host {
             }
             _ => true,
         };
-        let input6 = match ipv6 {
-            true => input.clone(),
-            false => input.as_ref().map(|_| String::new()),
-        };
         let net = self.sys.join("class/net").join(netdev);
         // Release replays no master membership, so a port of a bond, bridge or VRF refuses.
         // A master link a mount hides is no absence.
@@ -1382,8 +1378,8 @@ impl Host {
         }
         // A device name `batch` cannot pass refuses here, after the sysfs and
         // `if_inet6` refusals.
-        let input6 = input6.ok_or(EniError::Unverifiable("ip"))?;
         let input = input.ok_or(EniError::Unverifiable("ip"))?;
+        let input6 = if ipv6 { input.as_str() } else { "" };
         let input_device = input_device.ok_or(EniError::Unverifiable("ip"))?;
         // The three programs hold their commands from here, so each reads
         // the kernel while the others do. Each is finished here,
@@ -1401,7 +1397,7 @@ impl Host {
         // a refusal where a program runs past it.
         let (ip, ip6, device) = (
             ip.feed(&input),
-            ip6.feed(&input6),
+            ip6.feed(input6),
             device.feed(&input_device),
         );
         let (output, output6, device) = (ip.finish(), ip6.finish(), device.finish());
@@ -1826,7 +1822,8 @@ struct Assigned {
 }
 
 impl Assigned {
-    /// Reads `captured`, an address specification as `address` returns it;
+    /// Reads `captured`, an address specification as
+    /// [`listing::Addressed::addresses`] holds it;
     /// `None` for one with no prefix length, an address that is no IPv4
     /// address or a prefix length that is no number. A prefix length of 32
     /// or more leaves no host bits.

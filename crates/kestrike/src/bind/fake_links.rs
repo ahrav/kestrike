@@ -132,15 +132,6 @@ impl Address {
         }
     }
 
-    pub(super) fn inet6(local: &str, prefix: u32, scope: &str) -> Self {
-        Self {
-            family: "inet6".to_owned(),
-            scope: scope.to_owned(),
-            label: None,
-            ..Self::inet(local, prefix, "")
-        }
-    }
-
     pub(super) fn family(mut self, family: &str) -> Self {
         self.family = family.to_owned();
         self

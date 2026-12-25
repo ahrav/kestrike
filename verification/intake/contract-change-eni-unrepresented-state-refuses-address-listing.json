@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-eni-unrepresented-state-refuses-address-listing",
+  "kind": "contract-change",
+  "changed": "The clauses on a capture in the invariant of the obligation record eni-unrepresented-state-refuses. A capture read the device's IPv4 addresses as printed lines of an address listing and the device's alternative names from its printed link line, in the two ip processes that also listed its routes and rules. ip prints an address's label and a link's alias as they stand, so the words behind a newline in one stood on a line of their own, which the capture refused with the detail text, and the word altname inside an alias read as an alternative name of the device, which refused a bind beside a rule that named the word behind it. A capture now runs a third ip process for the device's address listing as the tool's JSON and reads it in the binder's closed form: one object, of the device's name, with addr_info an array; each IPv4 address member by member under the refusal details the printed reader gave, the label first, then an address inside 127.0.0.0/8, then each member as printed, then a missing scope; an address of the family inet6 passed over, since the capture reads those from the kernel's own table. A listing outside the form, of another device or with no addr_info refuses with the detail ip. The detail text stays for a line behind the route listings that no index leads, which now only the device name a rule selects by can print. A label with a newline refuses with the detail label, as every label other than the device's name does; an alias with a newline, and the word altname inside an alias, refuse nothing. The record's case of bind::eni_tests on a line behind a label's, a rule's or an alias's newline holds the label's refusal and the alias's pass beside the rule's refusal with text.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "eni-unrepresented-state-refuses",
+    "reason": "Its invariant states the new contract of a capture: the addresses and the names come from the address listing's JSON in the closed form, with the refusal details of an address unchanged and the detail ip for a listing outside the form, and the detail text stands for a rule's device name alone. The record keeps its tests."
+  }
+}

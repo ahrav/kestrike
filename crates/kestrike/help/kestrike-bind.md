@@ -232,15 +232,27 @@ one newline. A listing outside that form fails the release at its
 `network` step, before any command at the first listing and before any
 route command at the second, with the mappings file kept; `ip`
 prints a control byte of a device's name or alias raw, other than the
-five it escapes, and a listing that holds one is outside it. A release
+five it escapes, and a listing that holds one is outside it. A bind
+reads the ENI's IPv4 addresses and its alternative names as the JSON
+`ip -json -details -N addr show dev <name>` prints, in the same form:
+one object, of the ENI's name, whose `addr_info` is an array; of each
+IPv4 address in it the `label`, the `local` address, the `prefixlen`
+and the `scope`, which `-N` prints as `0` for the global scope, and,
+where the address has them, `metric`, `broadcast`, `noprefixroute`,
+`secondary`, `dynamic` and the two lifetimes. A listing outside that
+form, of another device or with no `addr_info` refuses the bind with
+`ip`, and an address with another member refuses it under the words
+below. The listing holds the ENI's IPv6 addresses as well, which a bind
+reads from the kernel's own table. A release
 whose replay failed looks the
 returned ENI up again and replays from its first command, with listings
 of its own, where the ENI's name changed meanwhile; under an unchanged
 name, and behind the last such rerun, it fails at its `network` step
-with the mappings file kept. `ip` prints an address's label, the device
-name a policy rule selects by and a link's alias as they stand, so the
+with the mappings file kept. `ip` prints the device
+name a policy rule selects by as it stands in the rule's line, so the
 words behind a newline in one print on a line of their own. A bind
-asks each `ip` program for its route listings first and reads a
+asks each of its two `ip` programs that print lines for its route
+listings first and reads a
 line as a route only ahead of the first line an index opens: a line
 behind that one that no index opens refuses a bind with `text`. A
 release's route read asks its `ip` program for the two route listings
@@ -304,14 +316,17 @@ hold:
   behind the route read, or an Ethernet device that holds the
   recorded MAC, takes the commands that follow, and the release removes
   the mappings file where they succeed.
-- No address of the ENI, no policy rule and no link of the host holds
-  a label, a device name or an alias with a newline. `ip` prints each
-  as it stands in its lines, so the words behind the newline print on a
-  line of their own, an alias's with the alternative names of its
-  device. Where no index opens that line, a bind refuses with `text`.
-  A release reads the host's links as JSON, in
-  which an alias is one string, and its route read prints no label, no
-  rule and no link: a newline in one fails no release.
+- No policy rule of the host selects by a device name with a newline.
+  `ip` prints the name
+  as it stands in the rule's line, so the words behind the newline print on a
+  line of their own. Where no index opens that line, a bind refuses with `text`.
+  A bind reads the ENI's addresses and names, and a release the host's
+  links, as JSON, in
+  which a label and an alias are each one string, and a release's route
+  read prints no
+  rule: a newline in an alias fails neither, and a label with one
+  refuses a bind with `label`, as every label other than the ENI's name
+  does.
 - The mappings file holds each route as a bind wrote it. A route
   another hand wrote into it, with a `table` word or a type of service
   in another spelling than `ip` lists, is outside what a release
@@ -350,9 +365,8 @@ hold:
 So a deployment that binds an ENI holds these for the bind tool: the
 network namespace whose devices its `/sys` shows; the ENI's name and the word `if<N>`
 reserved against other devices' names and alternative names, and the
-ENI's interface index kept through a release; labels, rule device
-names and link
-aliases with no newline; names
+ENI's interface index kept through a release; rule device
+names with no newline; names
 files in which each name stands for one value and no name spells
 another value's number, with each built-in name at its built-in value
 and each recorded name at its value through the release; one device

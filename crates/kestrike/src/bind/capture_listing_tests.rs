@@ -1,16 +1,24 @@
-//! The capture reads link metadata from the JSON output of `ip -json
-//! -details -N addr show dev <name>`.
+//! What a capture reads of the ENI's address listing, the JSON of
+//! `ip -json -details -N addr show dev <name>`: the device's alternative
+//! names and its IPv4 addresses, in the binder's closed form.
+//!
+//! Each case describes the ENI's link and its addresses through
+//! `fake_links`, and runs the capture (`Host::net_state`) over the fake
+//! kernel.
 
 use super::eni::EniError;
 use super::fake_links::{self, Address, Link};
 use super::fixture::{FakeKernel, Fixture};
 
+/// The command line of the capture's IPv4 rule listing.
 const RULES: &str = "ip -4 -o rule show";
 
+/// The kernel's three rules and one that selects by the device `eth9`.
 const RULES_NAMING_ETH9: &str = "0:\tfrom all lookup local\n32765:\tfrom all iif eth9 lookup 100\n\
                                  32766:\tfrom all lookup main\n32767:\tfrom all lookup default\n";
 
-/// The capture must read an alias containing a newline as one string.
+/// An alias of the ENI's own link that holds a newline is one string of a
+/// member the capture does not read: the capture gives the ENI's state.
 #[test]
 fn an_alias_with_a_newline_leaves_the_capture_its_state() {
     let fixture = Fixture::new(512);
@@ -28,6 +36,12 @@ fn an_alias_with_a_newline_leaves_the_capture_its_state() {
     );
 }
 
+/// The capture takes the ENI's alternative names from the member
+/// `altnames` alone. An alias that holds the words `altname eth9` names no
+/// alternative name: beside a rule that selects by a device `eth9` the
+/// capture gives its state, as with no alias. With `eth9` among the link's
+/// alternative names the rule names the ENI, and the capture refuses with
+/// `rules`.
 #[test]
 fn the_words_altname_eth9_in_an_alias_give_the_eni_no_alternative_name() {
     let read = |link: Link| {
@@ -51,11 +65,16 @@ fn the_words_altname_eth9_in_an_alias_give_the_eni_no_alternative_name() {
     );
 }
 
+/// The command lines of the capture's two IPv4 route listings.
 const OWN_ROUTES: &str = "ip -4 -o route show table all dev ens6";
 const EVERY_ROUTE: &str = "ip -4 -o route show table all";
+/// A local-table entry of another device, which shows the route listings
+/// to be of every table.
 const OTHER_LOCAL: &str =
     "local 10.2.64.5 dev ens5 table local proto kernel scope host src 10.2.64.5\n";
 
+/// The addresses a capture records for `ens6` where its address listing
+/// prints `listing`, on a host on which the ENI holds no route.
 fn captured_addresses(listing: String) -> Result<Vec<String>, EniError> {
     let fixture = Fixture::new(512);
     let kernel = FakeKernel::new(&fixture.host);
@@ -67,10 +86,16 @@ fn captured_addresses(listing: String) -> Result<Vec<String>, EniError> {
     (fixture.host.net_state(&kernel, "ens6")).map(|state| state.addresses)
 }
 
+/// The address listing of the fixture's ENI with `addresses`.
 fn listed(addresses: &[Address]) -> String {
     fake_links::addressed(&fake_links::ens6(), addresses)
 }
 
+/// The member `addr_info` is required. In one `ip` process an address
+/// listing behind a link listing prints the device's link object with no
+/// `addr_info`: the capture refuses that text with `ip` and does not read
+/// it as a device with no address. A listing whose `addr_info` is empty is
+/// a device with no address, and the capture records none.
 #[test]
 fn a_listing_without_addr_info_refuses_the_capture_and_an_empty_one_gives_no_address() {
     let behind_a_link_listing = fake_links::json(&[fake_links::ens6()]);
@@ -87,6 +112,11 @@ fn a_listing_without_addr_info_refuses_the_capture_and_an_empty_one_gives_no_add
     );
 }
 
+/// From 6.4.0 on iproute2 prints the member `protocol` for an address that
+/// holds one. The address row has no word for it, as the printed reader
+/// had none for `proto`: the capture refuses with `addresses`. iproute2
+/// 6.1.0 prints the same address with no such member, and the capture
+/// records it.
 #[test]
 fn the_protocol_member_of_iproute2_6_4_0_refuses_and_the_address_of_6_1_0_is_recorded() {
     let from_6_4_0 = fake_links::ens6_address().protocol("5");
@@ -103,9 +133,18 @@ fn the_protocol_member_of_iproute2_6_4_0_refuses_and_the_address_of_6_1_0_is_rec
     );
 }
 
+/// The address listing runs with no family word, so `addr_info` holds the
+/// device's IPv6 addresses beside the IPv4 ones. The capture reads IPv6
+/// addresses from the kernel's own table and passes an `inet6` object
+/// over, whatever members it holds: beside it the IPv4 address is
+/// recorded, and alone it leaves the device no address. An object of any
+/// other family, or of none, refuses with `addresses`.
 #[test]
 fn an_inet6_object_of_addr_info_is_passed_over_and_another_family_refuses() {
-    let link_local = Address::inet6("fe80::811:22ff:fe33:4455", 64, "253")
+    let link_local = Address::inet("fe80::811:22ff:fe33:4455", 64, "")
+        .family("inet6")
+        .scope("253")
+        .unlabeled()
         .protocol("3")
         .flag("deprecated");
     assert_eq!(

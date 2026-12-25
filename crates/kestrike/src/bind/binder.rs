@@ -943,7 +943,7 @@ impl<K: Kernel> Binder<K> {
 
     /// `start_ip` overlaps the startup of the `ip` programs a network read
     /// finishes with the work before that read. A failed start leaves the
-    /// read to start its own pair and report any failure from that attempt.
+    /// read to start its own programs and report any failure from that attempt.
     fn start_ip(&self) -> Option<IpShows<'_>> {
         IpShows::start(&self.kernel).ok()
     }

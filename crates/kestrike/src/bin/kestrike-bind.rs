@@ -707,8 +707,7 @@ fn unverifiable(what: &str) -> Option<String> {
         "ipv6" => "the interface holds an IPv6 address other than one link-local address",
         "text" => {
             "a line behind the routes of an ip listing opens with no index, as the words behind \
-             a newline in an address's label, in the device name of a rule or in a link's alias \
-             print"
+             a newline in the device name of a rule print"
         }
         "tables" => {
             "the IPv4 route listings, or the IPv6 ones in a network namespace that holds an \
@@ -3528,10 +3527,14 @@ mod tests {
             ["kestrike-bind: Eni(Unverifiable(\"other\"))"]
         );
         let mut words = std::collections::BTreeSet::new();
-        for file in ["eni.rs", "binder.rs"] {
+        for file in ["eni.rs", "binder.rs", "listing.rs"] {
             let path = format!("{}/src/bind/{file}", env!("CARGO_MANIFEST_DIR"));
             let source = std::fs::read_to_string(path).expect("premise: the bind module's source");
-            for mark in ["EniError::Unverifiable(\"", "leader_network(\""] {
+            for mark in [
+                "EniError::Unverifiable(\"",
+                "leader_network(\"",
+                "Refusal::Address(\"",
+            ] {
                 for (at, _) in source.match_indices(mark) {
                     let word = &source[at + mark.len()..];
                     words.insert(word[..word.find('"').unwrap_or(0)].to_owned());

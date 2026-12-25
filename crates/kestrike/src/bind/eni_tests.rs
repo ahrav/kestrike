@@ -1107,6 +1107,13 @@ fn an_ipv6_seg6local_route_keeps_its_device_behind_a_table_named_as_a_word() {
     );
 }
 
+/// The kernel takes a backslash in an alternative name, and the capture
+/// takes each alternative name whole from the listing's `altnames`. A rule
+/// that names `eni0\` names the device that holds that alternative name,
+/// as the first of its names or the last, and refuses the capture with
+/// `rules`; a rule that names `eni0` names another device there, and the
+/// state is captured. The controls hold the plain name `eni0` in each
+/// place, where the rule that names it refuses.
 #[test]
 fn the_capture_takes_an_altname_that_ends_in_a_backslash_of_its_own_whole() {
     let fixture = Fixture::new(512);
@@ -1351,6 +1358,10 @@ fn a_link_s_alias_and_group_leave_the_captured_state_unchanged() {
     );
 }
 
+/// A network namespace without IPv6 holds no `if_inet6` table, and `ip`
+/// refuses IPv6 route and rule reads there. The capture starts its IPv6
+/// program, as on every host, and feeds it no command: the state is
+/// captured though each IPv6 listing would fail.
 #[test]
 fn a_host_without_ipv6_feeds_its_ipv6_program_no_command() {
     let fixture = Fixture::new(512);
@@ -1570,6 +1581,20 @@ impl Kernel for Relayed<'_> {
     }
 }
 
+/// A capture finishes each program it fed ahead of its first judgment of
+/// any listing, so a capture that refuses returns with no program
+/// left to its drop, which signals the tool and reaps it in a wait with no
+/// bound. Each row runs the capture over three live tools and counts, in the
+/// runner's record of its waits and signals, the exits a wait that does
+/// not block returned, which a finished run makes, and the signals and
+/// blocking waits, which the drop of an unfinished runner makes. The rows:
+/// the fixture's listings, which the capture admits; an IPv4 listing with
+/// a route that holds a program's annotation; an IPv4 program that exits
+/// 1; that refused IPv4 listing beside an IPv6 program that exits 1, which
+/// answers the listing's refusal, since the IPv6 run's failure is judged
+/// behind every judgment of the IPv4 listing; an IPv6 program that
+/// exits 1 beside the admitted IPv4 listing; a JSON program that exits 1;
+/// and the refused IPv4 listing beside such a JSON program.
 #[test]
 fn a_capture_finishes_each_fed_program_and_a_refusal_leaves_none_to_its_drop() {
     crate::exact_child::run(
@@ -3520,6 +3545,8 @@ fn a_second_device_that_keeps_its_name_during_the_resolution_leaves_the_eni_func
     assert_eq!(resolve_beside_a_name_swap(false), [own.clone(), own]);
 }
 
+/// The addresses captured for `ens6` where its one address is `word`, an
+/// address and its prefix length, with the broadcast address 10.0.1.255.
 fn captured(word: &str) -> Result<Vec<String>, EniError> {
     let fixture = Fixture::new(512);
     let kernel = FakeKernel::new(&fixture.host);
@@ -4086,6 +4113,16 @@ fn the_capture_refuses_route_listings_in_which_no_route_lists_a_table() {
     );
 }
 
+/// The capture reads no route and no witness of the tables out of the
+/// words behind a newline of a text `ip` prints. A label is one string of
+/// the address listing: one with a newline is another label than the
+/// device's name and refuses with `label`. The device name a rule selects
+/// by prints as it stands in the rule's line, and the line its second part
+/// opens, which no index leads, refuses with `text`. A link's alias is one
+/// string of a member the capture does not read: with one the capture ends
+/// as the control with no such text does, with `tables` beside the one
+/// route of the table a host names `all` and with its routes beside a
+/// route that lists its table, whatever the alias's second line holds.
 #[test]
 fn the_capture_reads_no_route_and_no_table_witness_behind_a_label_s_or_an_alias_s_newline() {
     const NAMED: &str = "10.200.0.0/16 via 10.2.64.1 dev ens5\n";
@@ -4459,6 +4496,12 @@ fn a_gateway_that_is_any_address_of_the_device_is_reached() {
     );
 }
 
+/// A vertical tab in an address's label is a raw control byte in a string
+/// of the address listing, which puts the listing outside the closed form:
+/// the capture refuses with `ip`. A no-break space in the label is a
+/// character of the string, and the label is then another than the
+/// device's name: `label`. In a route's line each is whitespace this read
+/// would end a word at, where `ip` ends none: `routes`.
 #[test]
 fn a_vertical_tab_in_an_address_label_or_a_route_line_refuses_the_capture() {
     let prefix = "10.0.1.0/24 proto kernel scope link src 10.0.1.5\n";
@@ -4515,6 +4558,10 @@ fn a_carriage_return_before_a_newline_leaves_the_capture_as_it_is() {
     assert_eq!(dos, unix);
 }
 
+/// The label is judged ahead of every other member of an address: an
+/// address with no label, or with another device's, refuses with `label`,
+/// with a local address or without one. Under the device's own label an
+/// address with no local address refuses with `addresses`.
 #[test]
 fn an_address_with_no_local_member_or_another_label_refuses_the_capture() {
     let prefix = "10.0.1.0/24 proto kernel scope link src 10.0.1.5\n";
@@ -4781,6 +4828,9 @@ fn the_capture_admits_a_gateway_beside_the_broadcast_addresses_of_the_device() {
     }
 }
 
+/// The routes captured for `ens6` with the fixture's one address when `ip`
+/// lists by device `routes`, in the complete listing `host`, and the rules
+/// `rules`, one per line in the kernel's order.
 fn captured_under(routes: &str, rules: &[&str], host: &str) -> Result<Vec<String>, EniError> {
     let rules: String = rules.iter().map(|rule| format!("{rule}\n")).collect();
     captured_state(&[
