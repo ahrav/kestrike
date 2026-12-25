@@ -440,8 +440,11 @@
   whose two changes read ahead of the start. So the comparison counts only where the resolution of the
   whole path is shown unchanged since the start: `sudo namei -l -- {config}` lists no symbolic link in a
   component, the name included, and `sudo stat -c '%Z' --` on each parent directory of the path prints a
-  change below the start's seconds less 1. A parent's change moves with every entry made or removed in it, so this
-  rule stops on an unrelated change as well. Neither reading shows a mount made over a component since the
+  change below the start's seconds less 1. Read the resolution behind the two changes, and each parent
+  directory from the nearest outward: a directory's change shows what was done to its entries, so each is
+  read behind the entry it holds. A parent's change moves with every entry made or removed in it, so this
+  rule stops on an unrelated change as well. Neither reading shows a mount made over a component, or taken
+  off one, since the
   start: where the host's records do not rule one out, or a reading fails, `{config}` is not shown
   unchanged, and each place that takes a value of `{config}` by this comparison takes its stop. Take the start
   once ahead of the document read before the run and once behind the last document this comparison uses,
