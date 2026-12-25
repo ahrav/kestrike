@@ -369,8 +369,8 @@ fn stopped(dir: &Path, base: &Base) -> Result<u64, String> {
     }
 }
 
-fn at_rest(lock: &crate::bind::OwnerLock, dir: &Path, boot: &str) -> Result<(), String> {
-    marked(dir, boot)?;
+fn at_rest(lock: &crate::bind::OwnerLock, boot: &str) -> Result<(), String> {
+    marked(&lock.directory().anchored(), boot)?;
     match lock.mappings() {
         Err(MappingsError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Ok(_) => Err(
@@ -451,7 +451,7 @@ fn unrefused(dir: &Path) -> Result<(), String> {
         let name = entry.map_err(unread)?.file_name();
         if name.to_string_lossy().starts_with(REFUSAL_PREFIX) {
             return Err(format!(
-                "{} stands: a gated open retained a refusal, which the spare's open reads",
+                "{} stands: the change takes a state directory in which no gated open retained a refusal",
                 name.to_string_lossy()
             ));
         }
@@ -599,7 +599,7 @@ where
     let ordinal = last
         .checked_add(1)
         .ok_or("the cycle's starts are past u64")?;
-    at_rest(lock, dir, boot)?;
+    at_rest(lock, boot)?;
     let standing = LocalSource::local(&*lock)
         .map_err(|refused| format!("the host-local record: {refused:?}"))?;
     let ahead = bound(&standing, instance).ok_or_else(|| {
@@ -746,7 +746,7 @@ pub(crate) fn replaced_by<U: Units>(
         Ok(lock) => lock,
         Err(error) => return failed(unlocked(error.kind())),
     };
-    if let Err(why) = at_rest(&lock.0, &lock.0.directory().anchored(), boot) {
+    if let Err(why) = at_rest(&lock.0, boot) {
         return failed(why);
     }
     let device = match (reads.probe)(&base, &lock) {

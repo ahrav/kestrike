@@ -1030,6 +1030,10 @@ with nothing printed where the cell's output holds no one `RESULT` line and one 
 no object with a format version and a verdict, and where a line does not print. The cell's report
 `cell-check.<ordinal>` keeps the cell's object.
 
+Under the event `replace` in the event arm the case runs one step more, behind a status of 0 and a passed
+result of the cell's check; [The check of a replace](#the-check-of-a-replace) states it. A rule of that step
+that fails changes the printed `RESULT` alone, and the step can end the case with 1 or 2 and no line.
+
 Under `event` with an instant the case judges the reading for the start the cell
 judged, the last start of the state directory, whenever the cell's check ended 0: it replays the record and
 reads the reading's fact then, and that fact changes the printed result only where the cell's `ok` is true.
@@ -1208,8 +1212,13 @@ Behind the steps the case lays B's host-local record over A's, under the pair a 
 it back. It then lodges `cell-generation.<ordinal>`, whose ordinal is the one the next `start` draws, and
 replaces the identity record with B's line as its last write. A change that ends between the flip and that
 last write leaves the identity record of A: a `start` on B's device is refused as a state directory of
-another device, a second `replace` is refused, and the cycle begins again at `wipe`. The case prints the
-record as the line `GENERATION` and exits 0.
+another device, a second `replace` is refused, and the cycle begins again at `wipe`. A write of the identity
+record that fails behind its rename also ends the case with 1: the directory then holds the whole change, with
+the identity record naming B, and the record's sync is what failed. The case prints the record as the line
+`GENERATION` and exits 0.
+
+The product's flip reads no coverage page. A page that is missing or past its cap at the change is therefore
+met by B's open, which refuses behind a `replace` that exited 0.
 
 | Member | Value |
 | --- | --- |

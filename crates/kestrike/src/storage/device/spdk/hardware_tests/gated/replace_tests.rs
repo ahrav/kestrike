@@ -1257,7 +1257,8 @@ fn the_flip_refuses_a_listing_that_holds_the_host_and_listings_inside_one_settle
 
 /// The listings are taken once, behind the displacement's witness and ahead of the flip: at the fence's call the
 /// shard record names the spare in its spare slot under the tenure ahead. A step that refuses ahead of the
-/// witness leaves the fence unasked.
+/// witness leaves the fence unasked. A fence that fails is refused by its own name behind the five steps through
+/// `displacement`, with the tenure ahead still in the shard record.
 #[test]
 fn the_listings_are_taken_once_behind_the_witness_and_not_behind_an_earlier_refusal() {
     use crate::failover::reconcile::Reconciler;
@@ -1327,6 +1328,31 @@ fn the_listings_are_taken_once_behind_the_witness_and_not_behind_an_earlier_refu
     let changed = changed.unwrap();
     assert_eq!((asked.get(), &changed.fenced), (1, &settled()));
     assert_eq!(changed.behind.generation, former.generation.get() + 1);
+    drop(reconciler);
+
+    let mut cell = Cell::new();
+    let (mut ahead, _) = rig(&arena);
+    filled_and_stopped(&cell, (&mut ahead, &mut Doubled::new()));
+    let former = shard_record(&cell.setup);
+    let unread = |(lost, spare), units| Played {
+        report: (lost, Health::Lost),
+        others: 0,
+        provider: Spare::new(spare, units),
+        fence: || Err::<Fenced, _>("the boot clock".to_owned()),
+    };
+    let refused = act_with(&mut cell, unread).unwrap_err();
+    assert!(
+        refused.starts_with("the step displaced-listing refused: the boot clock;")
+            && refused.contains(
+                "(replacement, create_replacement, record_attach, add_spare, displacement)"
+            ),
+        "{refused}"
+    );
+    let named = shard_record(&cell.setup);
+    assert_eq!(
+        (named.active, named.generation),
+        (former.active, former.generation)
+    );
 }
 
 /// The identity record takes the spare last. A write that fails behind the flip, the host-local record's or the
@@ -1473,9 +1499,10 @@ fn the_change_requires_a_blank_root_area_on_the_spare_and_a_node_of_the_volume_a
     }
 }
 
-/// The change judges and writes the directory its owner lock holds, whatever path the base's state names: under
-/// a base whose state names an empty directory beside it, the change runs whole, its records stand in the
-/// lock's directory, and the named directory stays empty.
+/// The change judges and writes the directory its owner lock holds, whatever path the base's state names. The
+/// base's state names a directory beside it that holds a custody mark of this boot and a mappings record, each
+/// of which refuses a change that reads it. The change runs whole, its records stand in the lock's directory,
+/// and the named directory holds its two entries alone.
 #[test]
 fn the_change_reads_and_writes_the_directory_of_its_owner_lock_whatever_the_base_names() {
     let mut cell = Cell::new();
@@ -1484,6 +1511,10 @@ fn the_change_reads_and_writes_the_directory_of_its_owner_lock_whatever_the_base
     filled_and_stopped(&cell, (&mut ahead, &mut Doubled::new()));
     let aside = cell.base.state.with_extension("aside");
     std::fs::create_dir(&aside).unwrap();
+    let mark = super::super::cell::measure::UNSTOPPED;
+    state::publish(&aside, mark, cell.host.1.as_bytes()).unwrap();
+    let mappings = crate::bind::mappings_tests::sample(None);
+    mappings.write(&aside.join("mappings")).unwrap();
     let named = Base {
         state: aside.clone(),
         ..cell.base.clone()
@@ -1500,8 +1531,12 @@ fn the_change_reads_and_writes_the_directory_of_its_owner_lock_whatever_the_base
     let value = acted(&mut cell.setup.lock, &given, faithful).unwrap();
     assert_eq!(value, record(&cell.setup, "cell-generation.2"));
     assert_eq!(shard_record(&cell.setup).active.as_str(), SPARE);
-    assert_eq!(std::fs::read_dir(&aside).unwrap().count(), 0);
-    std::fs::remove_dir(&aside).unwrap();
+    let mut left: Vec<_> = (std::fs::read_dir(&aside).unwrap())
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    left.sort();
+    assert_eq!(left, [mark, "mappings"]);
+    std::fs::remove_dir_all(&aside).unwrap();
 }
 
 /// The provider's stand-in lists the one volume it answers creates with, under the layout of the create, and no
