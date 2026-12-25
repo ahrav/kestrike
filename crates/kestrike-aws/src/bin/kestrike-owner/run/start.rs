@@ -9,10 +9,11 @@
 //!   configuration is loaded through the admission the lab's other two words pass (`lab_provision`), which
 //!   judges its places with it: the state directory by the walk that holds it private to its user, and the
 //!   configuration and the key file under no name that a record write, the lock's sweep or the mark of the
-//!   boot takes. So the lock is taken in an admitted directory alone, and its sweep removes no file the run
-//!   was given. The key file is loaded for the configuration's own clients and PUT grant
-//!   (`PrincipalKeys::of`). The dataplane's values come from the judged plan alone, by one call
-//!   (`Plan::dataplane`).
+//!   boot takes. So against other users the lock is taken in an admitted directory alone, and its sweep
+//!   removes no file the run was given: the same user or root can exchange the directory between the
+//!   admission and the lock, which is not seen. The key file is loaded for the configuration's own clients
+//!   and PUT grant (`PrincipalKeys::of`). The dataplane's values come from the judged plan alone, by one
+//!   call (`Plan::dataplane`).
 //! - ONE-CPU: the owner's CPU is sampled once, beside the recovery CPUs that leave it out
 //!   (`plan::recovery_cpus`), and the start binds its thread to it behind the plan and ahead of every step
 //!   below. The dataplane's start pins the owner's thread to the CPU it reads the thread on, so it pins the
@@ -91,7 +92,7 @@ impl Words {
 /// boot, and the stream that takes its lines. The process's own invocation gives the reader the binder
 /// stamps its record by (`Host::shown_instance_and_boot`) as that read. The start judges the mark against
 /// the boot of that pair and holds the mappings to the pair itself, ahead of the bring-up, whose own check of
-/// the inventory reads the host a second time by the reader that reads past a mount.
+/// the inventory reads the host a second time by the same reader.
 pub(crate) struct Start<'a> {
     pub(crate) host: &'a Host,
     pub(crate) identity: &'a dyn Fn() -> Option<(String, String)>,
