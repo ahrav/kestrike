@@ -873,7 +873,8 @@ impl Host {
     /// The instance ID and boot ID of the running host. `instance_and_boot` returns `None` if either ID file exceeds
     /// `ID_BYTES` bytes.
     pub fn instance_and_boot(&self) -> Option<(String, String)> {
-        self.instance_and_boot_by(|entry| Self::read_within(entry, ID_BYTES))
+        self.instance_and_boot_by(|entry| Self::read_within(entry, ID_BYTES).ok_or(()))
+            .ok()
     }
 
     /// The instance ID and boot ID a bind or a release stamps and compares
@@ -887,8 +888,8 @@ impl Host {
     }
 
     pub(crate) fn read_instance_and_boot(&self) -> Result<(String, String), String> {
-        let read = |entry: PathBuf| {
-            let id = (self.kernel(&entry))
+        self.instance_and_boot_by(|entry| {
+            let id = (self.kernel(entry))
                 .and_then(Self::regular)
                 .and_then(|file| Self::fitting(file, ID_BYTES))
                 .and_then(|id| id.ok_or_else(|| io::Error::other("the file exceeds its bound")));
@@ -896,18 +897,14 @@ impl Host {
                 Ok(id) => Ok(id.trim().to_owned()),
                 Err(error) => Err(format!("{}: {error}", entry.display())),
             }
-        };
-        Ok((
-            read(self.sys.join("devices/virtual/dmi/id/board_asset_tag"))?,
-            read(self.proc.join("sys/kernel/random/boot_id"))?,
-        ))
+        })
     }
 
-    fn instance_and_boot_by(
+    fn instance_and_boot_by<E>(
         &self,
-        read: impl Fn(&Path) -> Option<String>,
-    ) -> Option<(String, String)> {
-        Some((
+        read: impl Fn(&Path) -> Result<String, E>,
+    ) -> Result<(String, String), E> {
+        Ok((
             read(&self.sys.join("devices/virtual/dmi/id/board_asset_tag"))?,
             read(&self.proc.join("sys/kernel/random/boot_id"))?,
         ))

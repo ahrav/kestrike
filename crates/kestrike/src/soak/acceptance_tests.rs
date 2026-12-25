@@ -3768,7 +3768,7 @@ fn the_owner_lock_names_the_entry_whose_type_read_failed_and_the_error() {
     let cause = std::io::Error::from_raw_os_error(libc::EIO);
     assert_eq!(
         locked,
-        Err(format!("state directory: {}: {cause}", state.display())),
+        Err(format!("state directory: {state:?}: {cause}")),
         "the refusal names the entry and the error of the walk's failed type read"
     );
     assert_eq!(listed, ["mappings"], "the refused start made no lock file");

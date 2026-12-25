@@ -3727,6 +3727,23 @@ fn a_start_refuses_a_state_directory_on_a_file_system_type_that_is_not_local() {
     let line = format!("--state: {:?} {rule}: {unread}", client.state);
     assert_eq!(refused, Err(line));
     assert_eq!(names(&client.bound), [""; 0], "no lock");
+    fn vanished(_: std::os::fd::BorrowedFd<'_>) -> std::io::Result<libc::c_long> {
+        Err(std::io::Error::from_raw_os_error(libc::ENOENT))
+    }
+    crate::bind::STAND_IN_TYPE.set(Some(vanished));
+    let refused = admit().map(drop);
+    crate::bind::STAND_IN_TYPE.set(None);
+    let absent = std::io::Error::from_raw_os_error(libc::ENOENT);
+    let line = format!(
+        "--state: {:?} {rule}: fstatfs of {} behind its open: {absent}",
+        client.state,
+        client.state.display()
+    );
+    assert_eq!(
+        refused,
+        Err(line),
+        "a read behind the open that answers ENOENT is a failed read of a standing entry"
+    );
     let admitted = admit().map(drop);
     let went_on = admitted
         .as_ref()

@@ -803,6 +803,14 @@ impl Host {
             .map(|(claim, _)| claim)
     }
 
+    fn changes(&self) -> Result<Changes, IdentityError> {
+        #[cfg(test)]
+        if self.unwatched {
+            return Ok(Changes::unwatched());
+        }
+        Changes::new().map_err(|error| IdentityError::InotifyInstance(error.raw_os_error()))
+    }
+
     /// [`check_unused`](Self::check_unused) when `closing`. Otherwise the
     /// walk and both ring readings end with their rounds and make no
     /// closing pass, so the check can admit a namespace that only the copy
@@ -821,14 +829,6 @@ impl Host {
     /// # Panics
     ///
     /// As [`check_unused`](Self::check_unused).
-    fn changes(&self) -> Result<Changes, IdentityError> {
-        #[cfg(test)]
-        if self.unwatched {
-            return Ok(Changes::unwatched());
-        }
-        Changes::new().map_err(|error| IdentityError::InotifyInstance(error.raw_os_error()))
-    }
-
     pub(crate) fn check_unused_through(
         &self,
         namespace: &str,

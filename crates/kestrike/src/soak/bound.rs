@@ -1255,12 +1255,12 @@ pub(super) fn owner_lock_on(host: &Host, mappings: &Path) -> Result<OwnerLock, S
                 "state directory: a path that reads no entry of a proc file system: {component:?}"
             );
         }
-        match (std::fs::canonicalize(state), unmet.cause) {
-            (Err(error), _) => format!("owner lock: {error}"),
-            (Ok(_), Some(error)) => {
-                format!("state directory: {}: {error}", component.display())
+        match unmet.cause {
+            Some(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                format!("owner lock: {error}")
             }
-            (Ok(_), None) => refused(&component),
+            Some(error) => format!("state directory: {component:?}: {error}"),
+            None => refused(&component),
         }
     })?;
     authority_directory(&state).map_err(|error| refused(&error))?;

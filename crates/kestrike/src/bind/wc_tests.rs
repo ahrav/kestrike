@@ -207,6 +207,36 @@ fn only_a_manifest_root_alone_can_write_is_read() {
 }
 
 #[test]
+fn a_manifest_holds_at_most_its_bound_of_bytes() {
+    let fixture = Fixture::new(512);
+    let path = fixture.root.join("manifest");
+    let head = "kernel=k\nconfig_sha256=c\npatch=";
+    let bound = usize::try_from(super::wc::MANIFEST_BYTES).unwrap();
+    let written = |patch: usize| {
+        let text = format!("{head}{}\n", "p".repeat(patch));
+        fs::write(&path, &text).unwrap();
+        (text.len(), WcManifest::text(fs::File::open(&path).unwrap()))
+    };
+    let (whole, taken) = written(bound - head.len() - 1);
+    assert_eq!(whole, bound, "premise: a manifest of exactly the bound");
+    let taken = taken.expect("a manifest of the bound's bytes is read");
+    assert_eq!(
+        WcManifest::parse(&taken).map(|read| read.patch.len()),
+        Ok(bound - head.len() - 1)
+    );
+    let (over, refused) = written(bound - head.len());
+    assert_eq!(over, bound + 1, "premise: one byte above the bound");
+    assert_eq!(
+        refused,
+        Err(WcError::ManifestFile {
+            step: ManifestStep::Read,
+            kind: io::ErrorKind::FileTooLarge,
+            os_error: None,
+        })
+    );
+}
+
+#[test]
 fn each_manifest_step_prints_its_name() {
     let names = [
         ManifestStep::Open,

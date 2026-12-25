@@ -351,7 +351,8 @@ what to do. What follows states the soak's inputs and lines as its code holds th
 ## An ENI that the image's network service configures
 
 A bind takes an ENI only while the interface holds no default route of the main table, no route that lists
-another table and no rule that names it (`kestrike-bind --help`). An image whose network service configures
+another table but the kernel's own entries of its addresses, and no rule that names it (`kestrike-bind --help`).
+An image whose network service configures
 every device of the `ena` driver writes all three for a secondary ENI, and a bind of that ENI refuses: with
 `Eni(Management)` by its default routes, and behind them with `Eni(Unverifiable("routes"))` or
 `Eni(Unverifiable("rules"))`. On Amazon Linux 2023 that service is the package `amazon-ec2-net-utils` with
@@ -374,7 +375,9 @@ of `70-<name>.network` and of `80-ec2.network`, as `10-kestrike-eni.network` doe
 (`MACAddress=` under `[Match]`, with the `mac` the instance metadata lists for the ENI, which stays the ENI's
 where its device name changes) and holds `Unmanaged=yes` under `[Link]`: `systemd-networkd` then leaves the
 device as a bind and a release leave it. And the udev rule's `policy-routes@<name>.service`, with its timer,
-is kept off that device, so that the unit writes no configuration for it. The deployment then sets what the
+is kept off that device, so that the unit writes no configuration for it. How it is kept off across each `add`
+of the device, a release's among them, is not chosen: `{escalation_owner}` names it ahead of the run that
+validates both acts (What has been run). The deployment then sets what the
 service set: the device's one address, which is the `local-ipv4s` address the instance metadata names for the
 ENI, under a `metric` of its own (`kestrike-bind --help`), with its routes to the peers. A bind of a device
 that does not hold that address refuses with `Eni(Attribute("local-ipv4s"))`. None of these acts is an act of
@@ -703,14 +706,16 @@ statements, and what does not:
   held the file's lock it printed that lock's line in each of the three, with the device's two numbers and the
   inode; for a second file of each that no process locked it printed no line. On the overlay mount the key of
   the read's earlier form, built from the device number `stat` prints, matched no line beside that holder; on
-  XFS and on tmpfs it matched the same line. The read of a soak run's environment ran once on that host as
-  that user, against a process started with `KESTRIKE_MAPPINGS` and one other variable, and printed the one
-  line. The reads ran 0 times as root, 0
+  XFS and on tmpfs it matched the same line. The read of a soak run's environment, in its present form, which
+  selects the variable ahead of the line breaks, ran once on that host as that user, against a process started
+  with `KESTRIKE_MAPPINGS` and a second variable whose value holds a line feed and the same name behind it: it
+  printed the one line, where the earlier form printed two. The reads ran 0 times as root, 0
   times on the lock file of a state directory, 0 times on a `kestrike-soak` process and 0 times beside a lock
   of a file with the same inode number on another file system.
 - The read of the user's inotify instances (step 3's Deviation): its `find` ran once on one aarch64 host
   (Linux 6.12), as an unprivileged user with that user's name in place of `root`, and printed a count beside
-  each of that user's three processes that held an instance; with `root` it printed no line there, since that
+  each of that user's three processes that held an instance, with an error line for each process of another
+  user; with `root` it printed no count there, since that
   user lists no descriptor of a root process. It ran 0 times as root and 0 times behind a refused bind. The
   line itself is held by a case that has the kernel refuse the instance with each of the three errors, where
   the bind wrote no driver attribute.
@@ -875,9 +880,10 @@ statements, and what does not:
   on an Amazon Linux 2023 host with `amazon-ec2-net-utils` and `systemd-networkd`, from the three classes
   removed on that host alone and read whole and empty, a bind, a release, a DHCP lease renewal and
   `networkctl reconfigure`, with `ip route show table all` and `ip rule show` of both families read behind each.
-  The classes are kept away at the start as the section on an ENI that the image's network service configures
-  states; what shows the network service's work finished behind each act is not chosen: no run starts before
-  `{escalation_owner}` names it. That section's account of the three files is a reading of
+  How the classes are kept away at the start, and what shows the network service's work finished behind each
+  act, are not chosen: no run starts before `{escalation_owner}` names both. The section on an ENI that the
+  image's network service configures states one way to keep them away, and its account of the three files is a
+  reading of
   `amazon-ec2-net-utils` 2.7.7 on one aarch64 host under Amazon Linux 2023 (systemd 252). The repository
   records 0 runs of a `.network` file with `Unmanaged=yes` on an ENI, 0 runs that keep the `policy-routes@`
   unit off a device, and 0 binds or releases of an ENI taken out of the service. While the interface is on
@@ -1612,19 +1618,21 @@ What the read does not see:
     output.
   - `kestrike-bind: identity: inotify-instance bound=fs.inotify.max_user_instances error=<error>`: the kernel
     granted the tool no inotify instance, which its check of the volume's use watches its configfs readings
-    with, and `<error>` is the kernel's. `Too many open files (os error 24)` stands for the bound the line
-    names, which the kernel holds across all the processes of one user, and for the tool's own descriptor limit;
-    `Too many open files in system (os error 23)` for the host's limit of open files; and
-    `Cannot allocate memory (os error 12)` for kernel memory. The line is a refusal ahead of every driver write:
-    the check had no answer, the controller is still on `nvme`, and no later step follows it. Read the bound,
-    `cat /proc/sys/fs/inotify/max_user_instances`, and the instances that root's processes hold, each a
-    descriptor whose link reads `anon_inode:inotify`:
-    `find /proc/[0-9]*/fd -lname anon_inode:inotify -user root 2>/dev/null | cut -d/ -f3 | sort | uniq -c | sort -rn`
-    prints a count beside each process ID, the largest first; an instance that two processes share counts in
-    both, so the counts sum to the user's instances or above. Leave each of those processes as it is. Once the
-    counts sum below the bound, run step 2 and this step again: a further bind is the act once instances are
-    free. Where they stay at the bound through `{bind_wait}`, or the refusal stays, escalate to
-    `{escalation_owner}` with the output and the two reads.
+    with, and `<error>` is the kernel's. The line is a refusal ahead of every driver write: the check had no
+    answer, the controller is still on `nvme`, and no later step follows it.
+    `Too many open files (os error 24)` stands for the bound the line names, which the kernel holds across all
+    the processes of one user, and for the tool's own descriptor limit, and the error does not tell the two
+    apart. Under it, read the bound, `cat /proc/sys/fs/inotify/max_user_instances`, and the processes of root
+    that hold an instance, each by a descriptor whose link reads `anon_inode:inotify`:
+    `find /proc/[0-9]*/fd -lname anon_inode:inotify -user root | cut -d/ -f3 | sort | uniq -c | sort -rn`
+    prints a count of such descriptors beside each process ID, the largest first, and an error line for each
+    process it could not list. The listing shows which processes hold instances. It is no count of the
+    instances the kernel charges the user: a descriptor that a process inherited names an instance a second
+    time, and the kernel charges an instance to the user that made it. Leave each of those processes as it is,
+    and run step 2 and this step again once: a further bind is the act once instances are free. Where the
+    refusal stays, escalate to `{escalation_owner}` with the output and the two reads.
+    `Too many open files in system (os error 23)`, `Cannot allocate memory (os error 12)` and any other error
+    are states of the host and no count of instances: escalate to `{escalation_owner}` with the output.
   - The tool has printed no line by `{bind_wait}`: it can still be waiting in a reading, with its locks held, and
     can still move the controller. `{bind_wait}` is the point at which a bind that has printed no line is escalated,
     and no proof that the tool has ended. Each of the second check's three readings of the processes waits for a
@@ -1706,9 +1714,9 @@ What the read does not see:
     refusal stays, escalate to `{escalation_owner}` with the output.
   - `kestrike-bind: Lock(Kind(WouldBlock))`: another holder has a lock the tool takes. Behind the line the tool
     prints `kestrike-bind: cause:`, which names the file `bind.lock` of the `--state-dir` and the commands that
-    keep that lock until their process exits, and `kestrike-bind: remedy:`, whose act is to run the command again
-    once that command has ended and to leave `bind.lock` in place; where this item's acts differ from the remedy
-    line, this item holds. The first is the lock of
+    keep that lock until their process exits, and `kestrike-bind: remedy:`, which leaves `bind.lock` in place,
+    names a further bind only behind a holder that is a bind or a release, and names no further release; where
+    this item's acts differ from the remedy line, this item holds. The lock the tool takes first is that of
     `{bind_state_dir}`, the file `bind.lock` in that directory, which a bind and a release take ahead of their
     checks of the devices and of every driver write: a bind or a release of this owner that still runs holds it,
     and so does a hosted client of this directory, which keeps the lock until its process exits. A hosted client
@@ -1735,9 +1743,10 @@ What the read does not see:
     left out, a path that cannot be read and the path of a process in a mount namespace of its own can each name
     `{bind_state_dir}`, and `stat` reads a path in the operator's shell and not in the process that opened it.
     A soak run takes its state directory from its environment, so no word of its command line names it:
-    `tr '\0' '\n' < /proc/<pid>/environ | grep '^KESTRIKE_MAPPINGS='` prints the one variable that names the
+    `grep -z -a '^KESTRIKE_MAPPINGS=' /proc/<pid>/environ | tr '\0' '\n'` prints the one variable that names the
     mappings file the run was started with, whose directory is its state directory, and no other variable of the
-    process. A soak run holds that directory's lock from its start to its exit.
+    process. The print is context for the escalation and settles no holder: the listing does. A soak run holds
+    that directory's lock from its start to its exit.
     The listing names its process by the lock file's own mount and inode, so that process counts as a holder of
     this directory's lock whatever its options or its environment print.
     `systemctl status <pid>` names the unit a client runs under; a `start-fail` run in the foreground has
@@ -1753,10 +1762,14 @@ What the read does not see:
     `kestrike-client` line the words up to its `--` alone, as the Entry conditions state. Of a process of
     another program they carry the output of `ps -o pid,user,lstart,comm -p <pid>` and of `readlink /proc/<pid>/exe`,
     which are its PID, its user, its start time and its program's name and path, and no other word of its
-    command line: such a program's arguments can hold a credential. Where the holder is a bind, a release or a
-    soak run,
+    command line: such a program's arguments can hold a credential. Where the holder is a bind or a release,
     wait for its return within `{bind_wait}`, then run step 2 and this step again; where it has not returned,
     leave it running and escalate to `{escalation_owner}` with the line and that output.
+    Where the holder is a soak run, wait for its return within `{bind_wait}` as well, and leave it running where
+    it has not returned. A soak that ran did so on the volume this directory's record binds, and that record
+    stands behind its end: step 2 and this step, run again behind its return, then end at the line that starts
+    `kestrike-bind: AlreadyBound: a mappings record exists in`, and that item holds. The soak's exit shows
+    neither its verdict nor a clean detach; those go by the section on the soak's inputs, refusals and verdict.
     Where it is a client, stop no process as a way to this bind. A client whose `--mappings` names this
     directory's mappings file keeps the lock behind its admission only where that file records a network
     interface and no storage
@@ -2157,7 +2170,8 @@ What the read does not see:
     remedies of `AlreadyBound` and of `identity: not-found` do, but the release of a record of another boot that the
     item on `AlreadyBound` gives. The tool wrote no driver attribute ahead of any of
     them, but in a bind that takes the ENI too, where `Posture`, `Wc(Loaded("<name>"))`, `Eni(NotFound)`,
-    `Eni(Primary)`, `Eni(Management)` and each word of `Eni(Unverifiable("<what>"))` but `neighbors` and `network`
+    `Eni(Primary)`, `Eni(Management)`, `Eni(Attribute("local-ipv4s"))` and each word of
+    `Eni(Unverifiable("<what>"))` but `neighbors` and `network`
     can come from the ENI's second check behind the controller's move to `vfio-pci` and its return to
     `nvme`: there run step 1 again ahead of step 2, since the controller's name can change. Make the fix, then run
     step 2 and this step again, with step 1's first block ahead of them where the fix changed `--volume`, and its
@@ -2191,7 +2205,8 @@ What the read does not see:
       escalate to `{escalation_owner}` with the output.
     - `kestrike-bind: write-combining manifest <file>: Manifest("file")`: no regular file the tool can read stands
       at the path (no file, a symbolic link, a directory, an entry above it that is no directory, a denied open or
-      read, bytes outside UTF-8, or another error of the open, the file system type read, the `fstat` or the read,
+      read, bytes outside UTF-8, more than 1,048,576 bytes, or another error of the open, the file system type
+      read, the `fstat` or the read,
       which the cause names with the call). `Manifest("mode")` or `Manifest("owner")`: its group or other users can
       write it,
       or another user than root owns it. `Manifest("line")`, `Manifest("key")`, `Manifest("kernel")`,

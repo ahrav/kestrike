@@ -3298,8 +3298,10 @@ fn a_refused_inotify_instance_refuses_the_check_with_the_kernel_s_error() {
             );
             assert!(without_effects(&binder), "errno {errno}: no driver write");
         }
+        let stand_in = Fixture::new(4096);
+        super::tool_tests::forbid(libc::SYS_inotify_init1);
         assert_eq!(
-            checked(&Fixture::new(4096)),
+            checked(&stand_in),
             Ok(()),
             "a fixture's stand-in asks the kernel for no instance"
         );
@@ -3852,6 +3854,10 @@ fn unreadable_type(_: std::os::fd::BorrowedFd<'_>) -> io::Result<super::local_fs
     Err(io::Error::from_raw_os_error(libc::EIO))
 }
 
+fn vanished_type(_: std::os::fd::BorrowedFd<'_>) -> io::Result<super::local_fs::Magic> {
+    Err(io::Error::from_raw_os_error(libc::ENOENT))
+}
+
 #[test]
 fn the_client_host_page_lists_the_walk_s_local_file_system_types() {
     let page = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/client-host.md");
@@ -3924,6 +3930,7 @@ fn a_refused_state_directory_carries_its_path_and_the_check_it_failed() {
         ),
         (ramfs, denied, PathFault::FileSystem(RAMFS_MAGIC)),
         (unreadable_type, unanswered(libc::EIO), PathFault::Unread),
+        (vanished_type, io::ErrorKind::Other, PathFault::Unread),
     ] {
         super::binder::STAND_IN_TYPE.set(Some(reader));
         let answer = refused(&state, owner);
@@ -4024,6 +4031,10 @@ fn a_preparation_whose_call_answers_eio_is_refused_with_the_entry_and_that_error
             );
             if call == 0 {
                 assert_eq!(refusal.path(), target, "the first call is the lookup");
+            } else if *target == state {
+                let entries = state.ancestors().count();
+                let walked = state.ancestors().nth((call - 1) % (3 * entries) / 3);
+                assert_eq!(Some(refusal.path()), walked, "call {call} names its entry");
             }
             steps.push((target, *step));
         }

@@ -28,6 +28,7 @@ use std::path::{Component, Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
+use super::behind_open::Opened;
 use super::checkpoint;
 use super::count::recount;
 use super::eni::{
@@ -465,12 +466,13 @@ impl Trusted {
                 .open(component),
         )
         .map_err(unread)?;
-        match examined(file_system_type(held.as_fd())) {
+        let opened = Opened::Named(component.as_os_str());
+        match examined(opened.read("fstatfs", || file_system_type(held.as_fd()))) {
             Ok(kind) if local_fs::local(kind) => {}
             Ok(kind) => return Err(refused(PathFault::FileSystem(kind))),
             Err(error) => return Err(unread(error)),
         }
-        let meta = examined(held.metadata()).map_err(unread)?;
+        let meta = examined(opened.read("fstat", || held.metadata())).map_err(unread)?;
         let uid = meta.uid();
         if !self.admits(uid) {
             return Err(refused(match uid == self.overflow {

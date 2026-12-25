@@ -22,9 +22,9 @@ use std::process::ExitCode;
 use kestrike::bind::{
     BindError, BindRequest, Binder, DEVICE_LOCKS, DeviceKind, DeviceRequest, EarlierBoot, EniClass,
     EniClasses, EniError, EniRequest, Host, IdentityError, Imds, KEPT_ACT, KeptStaging,
-    KernelFault, LOCK_NAME, ManifestStep, MappingsError, ModuleLine, PathFault, Released,
-    StateDirFault, StateDirRefusal, SysfsKernel, VFIO_MODULES, VfioPosture, WcError, WcManifest,
-    identities, is_cache_volume, is_eni_id, is_serial, is_volume_id, mappings_path,
+    KernelFault, LOCK_NAME, MANIFEST_BYTES, ManifestStep, MappingsError, ModuleLine, PathFault,
+    Released, StateDirFault, StateDirRefusal, SysfsKernel, VFIO_MODULES, VfioPosture, WcError,
+    WcManifest, identities, is_cache_volume, is_eni_id, is_serial, is_volume_id, mappings_path,
     prepare_state_dir, serial_of, shell_word,
 };
 use kestrike::failover::rollout::Family;
@@ -309,10 +309,16 @@ fn state_dir_slip(state_dir: &Path, release: bool, error: &io::Error) -> Option<
             ),
             named,
         ),
-        StateDirFault::Unexamined(_, made) | StateDirFault::Create(made)
+        StateDirFault::Unexamined(PathFault::Unread, made) | StateDirFault::Create(made)
             if made.kind() == io::ErrorKind::NotADirectory =>
         {
-            Slip::of(format!("an entry above {above} is no directory"), named)
+            Slip::of(
+                format!(
+                    "an entry above {above}, or that entry named with a trailing separator, is \
+                     no directory"
+                ),
+                named,
+            )
         }
         StateDirFault::Unexamined(PathFault::Unresolved, error) => Slip::of(
             format!(
@@ -375,6 +381,18 @@ fn manifest_file_slip(
         (ManifestStep::Read, io::ErrorKind::InvalidData) => {
             Slip::of(format!("{file} holds bytes outside UTF-8"), lines_of(&file))
         }
+        (ManifestStep::Read, io::ErrorKind::FileTooLarge) => Slip::of(
+            format!("{file} holds more than {MANIFEST_BYTES} bytes, the most a manifest holds"),
+            lines_of(&file),
+        ),
+        (ManifestStep::Open, io::ErrorKind::InvalidData) if os_error.is_none() => Slip::of(
+            format!(
+                "{file} is no regular file the tool could open and check: a directory, a FIFO \
+                 or a device stands at the path, or its entry changed between the tool's lookup \
+                 and its open"
+            ),
+            named,
+        ),
         (step, kind) => {
             let error = os_error.map_or_else(|| kind.into(), io::Error::from_raw_os_error);
             Slip::of(
@@ -646,16 +664,36 @@ fn identity_slip(error: &IdentityError, arguments: &Arguments) -> Option<Slip> {
             ),
             "give --serial with the serial the controller reports",
         ),
-        IdentityError::InotifyInstance(_) => Slip::of(
-            "the kernel granted the check of the volume's use no inotify instance, which it \
-             watches its configfs readings with; the kernel bounds the instances of one user \
-             across all of that user's processes (fs.inotify.max_user_instances), and the \
-             error Too many open files also stands for this process's own descriptor limit",
-            "run the bind again once instances of the user are free: \
-             /proc/sys/fs/inotify/max_user_instances reads the bound, and a descriptor whose \
-             link under /proc/<pid>/fd reads anon_inode:inotify is one instance (RB-bind-volume \
-             step 3, for a bind of an ebs volume)",
-        ),
+        IdentityError::InotifyInstance(errno) => {
+            let refused = "the kernel granted the check of the volume's use no inotify instance, \
+                           which it watches its configfs readings with";
+            match errno {
+                Some(libc::EMFILE) => Slip::of(
+                    format!(
+                        "{refused}; the error stands for the bound the kernel holds on the \
+                         instances of one user across all of that user's processes \
+                         (fs.inotify.max_user_instances) and for this process's own descriptor \
+                         limit, and does not tell the two apart"
+                    ),
+                    format!(
+                        "run the bind again once instances of the user are free, and where the \
+                         refusal stays {ESCALATE}; /proc/sys/fs/inotify/max_user_instances \
+                         reads the bound, and the descriptors whose link under /proc/<pid>/fd \
+                         reads anon_inode:inotify show which processes hold instances \
+                         (RB-bind-volume step 3, for a bind of an ebs volume)"
+                    ),
+                ),
+                Some(libc::ENFILE) => Slip::of(
+                    format!("{refused}; the host's limit of open files is reached"),
+                    ESCALATE,
+                ),
+                Some(libc::ENOMEM) => Slip::of(
+                    format!("{refused}; the kernel had no memory for one"),
+                    ESCALATE,
+                ),
+                _ => Slip::of(refused, ESCALATE),
+            }
+        }
         IdentityError::VolumeId
         | IdentityError::SerialGrammar
         | IdentityError::KindModel { read: None, .. }
@@ -939,9 +977,26 @@ fn bind_slip(
             record_slip(error, arguments)
         }
         BindError::EarlierBoot(kept) => earlier_boot_slip(kept, arguments),
-        BindError::Lock(held) if held.kind() == io::ErrorKind::WouldBlock => {
+        BindError::Lock(held) if contended(held) => {
             let lock = arguments.state_dir.join(LOCK_NAME);
             let lock = lock.display();
+            let kept = format!(
+                "leave {lock} in place: behind a removed lock file the next command locks a new \
+                 file while the holder keeps the old one"
+            );
+            let remedy = match release {
+                true => format!(
+                    "{kept}; the holder's end licenses no further release, since the record the \
+                     directory then holds can be another binding's: {ESCALATE}, and leave the \
+                     record {record} in place"
+                ),
+                false => format!(
+                    "{kept}; run the bind again only once a holder that is a bind or a release \
+                     of this directory has ended, and behind any other holder, a \
+                     kestrike-client and a kestrike-soak run among them, {ESCALATE}; \
+                     RB-bind-volume step 3 reads the lock's holder for a bind of an ebs volume"
+                ),
+            };
             Slip::of(
                 format!(
                     "another process holds a lock this command takes: the lock file {lock} of \
@@ -951,11 +1006,7 @@ fn bind_slip(
                      this command's devices under {DEVICE_LOCKS}, which a command of another \
                      state directory holds"
                 ),
-                format!(
-                    "run the command again once that command has ended, and leave {lock} in \
-                     place: behind a removed lock file the next command locks a new file while \
-                     the holder keeps the old one; RB-bind-volume step 3 reads the lock's holder"
-                ),
+                remedy,
             )
         }
         BindError::Wc(WcError::Kernel(fault)) => kernel_slip(fault, arguments),
@@ -987,6 +1038,12 @@ fn bind_slip(
         | BindError::VfioGroup(_)
         | BindError::Step { .. } => None,
     }
+}
+
+fn contended(held: &io::Error) -> bool {
+    held.kind() == io::ErrorKind::WouldBlock
+        && held.raw_os_error().is_none()
+        && held.get_ref().is_none()
 }
 
 fn left_in_place(record: &str) -> String {
@@ -2034,14 +2091,18 @@ mod tests {
         assert_slip(
             &created(STATE, libc::ENOTDIR),
             "kestrike-bind: Not a directory (os error 20)",
-            &["an entry above the state directory /run/kb is no directory"],
+            &[
+                "an entry above the state directory /run/kb, or that entry named with a trailing \
+                 separator, is no directory",
+            ],
             &[fresh],
         );
         assert_slip(
             &created("/run/kb/a", libc::ENOTDIR),
             "kestrike-bind: Not a directory (os error 20)",
             &[
-                "an entry above /run/kb/a, on the way to the state directory /run/kb is no directory",
+                "an entry above /run/kb/a, on the way to the state directory /run/kb, or that \
+                 entry named with a trailing separator, is no directory",
             ],
             &[fresh],
         );
@@ -2099,10 +2160,23 @@ mod tests {
             &unexamined("/run/kb/a", PathFault::Unread, libc::ENOTDIR, false),
             "kestrike-bind: /run/kb/a: Not a directory (os error 20)",
             &[
-                "an entry above /run/kb/a, on the way to the state directory /run/kb is no directory",
+                "an entry above /run/kb/a, on the way to the state directory /run/kb, or that \
+                 entry named with a trailing separator, is no directory",
             ],
             &[FRESH],
         );
+        let below_a_file = io::Error::from_raw_os_error(libc::ENOTDIR).to_string();
+        for (release, remedy) in [(false, resolved), (true, "whose links all resolve")] {
+            assert_slip(
+                &unexamined(STATE, PathFault::Unresolved, libc::ENOTDIR, release),
+                "kestrike-bind: /run/kb: Not a directory (os error 20)",
+                &[
+                    "the path of the state directory /run/kb does not resolve at /run/kb",
+                    &below_a_file,
+                ],
+                &[remedy],
+            );
+        }
     }
 
     #[test]
@@ -2204,7 +2278,22 @@ mod tests {
         };
         let link = io::Error::from_raw_os_error(libc::ELOOP).kind();
         let named = "give --wc-manifest the path";
-        let cases: [(WcError, &str, &[&str], &[&str]); 8] = [
+        let cases: [(WcError, &str, &[&str], &[&str]); 10] = [
+            (
+                file(ManifestStep::Read, io::ErrorKind::FileTooLarge),
+                "file",
+                &["/etc/kestrike/wc.manifest holds more than 1048576 bytes"],
+                &["kestrike-bind --help"],
+            ),
+            (
+                file(ManifestStep::Open, io::ErrorKind::InvalidData),
+                "file",
+                &[
+                    "/etc/kestrike/wc.manifest is no regular file the tool could open and check",
+                    "a directory, a FIFO or a device stands at the path",
+                ],
+                &[named],
+            ),
             (
                 unanswered,
                 "file",
@@ -3557,23 +3646,57 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_inotify_instance_names_the_user_s_bound_the_read_and_the_further_bind() {
-        let refused = BindError::Identity(IdentityError::InotifyInstance(Some(libc::EMFILE)));
+    fn a_refused_inotify_instance_names_the_cause_and_the_act_its_error_stands_for() {
+        let lines = |errno| {
+            let refused = BindError::Identity(IdentityError::InotifyInstance(Some(errno)));
+            bind_lines(&refused, &bind_request(&[]), None)
+        };
+        let first = |errno| {
+            let error = io::Error::from_raw_os_error(errno);
+            format!(
+                "kestrike-bind: identity: inotify-instance \
+                 bound=fs.inotify.max_user_instances error={error}"
+            )
+        };
+        let refused = "the kernel granted the check of the volume's use no inotify instance";
+        let escalate = "escalate with this output to the owner of the host's bindings";
         assert_slip(
-            &bind_lines(&refused, &bind_request(&[]), None),
-            "kestrike-bind: identity: inotify-instance bound=fs.inotify.max_user_instances \
-             error=Too many open files (os error 24)",
+            &lines(libc::EMFILE),
+            &first(libc::EMFILE),
             &[
-                "the kernel granted the check of the volume's use no inotify instance",
-                "across all of that user's processes (fs.inotify.max_user_instances)",
-                "this process's own descriptor limit",
+                refused,
+                "across all of that user's processes (fs.inotify.max_user_instances) and for \
+                 this process's own descriptor limit, and does not tell the two apart",
             ],
             &[
                 "run the bind again once instances of the user are free",
+                escalate,
                 "/proc/sys/fs/inotify/max_user_instances reads the bound",
                 "anon_inode:inotify",
             ],
         );
+        for (errno, state) in [
+            (libc::ENFILE, "the host's limit of open files is reached"),
+            (libc::ENOMEM, "the kernel had no memory for one"),
+            (libc::EPERM, refused),
+        ] {
+            let host = lines(errno);
+            assert_slip(&host, &first(errno), &[refused, state], &[escalate]);
+            for quota in [
+                "max_user_instances",
+                "instances of the user",
+                "run the bind again",
+            ] {
+                assert!(
+                    !host[1].contains(quota),
+                    "errno {errno}: {quota}: {host:#?}"
+                );
+                assert!(
+                    !host[2].contains(quota),
+                    "errno {errno}: {quota}: {host:#?}"
+                );
+            }
+        }
         let unverifiable = BindError::Identity(IdentityError::Unverifiable("configfs"));
         assert_eq!(
             bind_lines(&unverifiable, &bind_request(&[]), None),
@@ -3878,23 +4001,39 @@ mod tests {
     }
 
     #[test]
-    fn a_held_lock_names_the_lock_file_its_holders_and_the_act() {
+    fn a_held_lock_names_the_lock_file_its_holders_and_an_act_for_its_action() {
         let held = || BindError::Lock(io::ErrorKind::WouldBlock.into());
+        let first = "kestrike-bind: Lock(Kind(WouldBlock))";
+        let cause: [&str; 3] = [
+            "the lock file /run/kb/bind.lock of the state directory",
+            "a bind or a release of that directory, a kestrike-client started with its mappings \
+             file and a kestrike-soak run each keep until their process exits",
+            "the lock of one of this command's devices under /run/kestrike-bind",
+        ];
+        let kept = "leave /run/kb/bind.lock in place: behind a removed lock file the next command \
+                    locks a new file while the holder keeps the old one";
+        let escalate = "escalate with this output to the owner of the host's bindings";
+        let bound = bind_lines(&held(), &bind_request(&[]), None);
+        let again = "run the bind again only once a holder that is a bind or a release of this \
+                     directory has ended";
+        assert_slip(&bound, first, &cause, &[kept, again, escalate]);
+        let released = bind_lines(&held(), &release_request(&[]), None);
+        let record = "leave the record /run/kb/mappings in place";
+        assert_slip(&released, first, &cause, &[kept, escalate, record]);
+        for retry in [
+            "run the command again",
+            "run the bind again",
+            "run the release again",
+        ] {
+            assert!(!released[2].contains(retry), "{retry}: {released:#?}");
+        }
+        let raw = BindError::Lock(io::Error::from_raw_os_error(libc::EWOULDBLOCK));
         for request in [bind_request(&[]), release_request(&[])] {
-            let lines = bind_lines(&held(), &request, None);
-            assert_slip(
-                &lines,
-                "kestrike-bind: Lock(Kind(WouldBlock))",
-                &[
-                    "the lock file /run/kb/bind.lock of the state directory",
-                    "a bind or a release of that directory, a kestrike-client started with its \
-                     mappings file and a kestrike-soak run each keep until their process exits",
-                    "the lock of one of this command's devices under /run/kestrike-bind",
-                ],
-                &[
-                    "run the command again once that command has ended",
-                    "leave /run/kb/bind.lock in place",
-                ],
+            let lines = bind_lines(&raw, &request, None);
+            assert_eq!(
+                lines.len(),
+                1,
+                "a call's own EWOULDBLOCK names no holder: {lines:#?}"
             );
         }
     }

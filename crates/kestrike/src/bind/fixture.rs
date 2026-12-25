@@ -1139,6 +1139,7 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         use std::io::Write;
         if std::thread::panicking()
+            && !self.host.unwatched
             && let Err(refused) = super::changes::Changes::new()
         {
             let premise = inotify_premise(refused);

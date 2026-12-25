@@ -28,10 +28,14 @@ const ADDITIONS: u32 = libc::IN_CREATE | libc::IN_MOVED_TO | libc::IN_MODIFY;
 /// kernel's overflow event, which names no watch and counts against every
 /// [`Pass`], so a lost event still reads as a change.
 pub(super) struct Changes {
-    queue: File,
+    queue: Queue,
     reported: RefCell<Vec<i32>>,
+}
+
+enum Queue {
+    Kernel(File),
     #[cfg(test)]
-    unwatched: bool,
+    Unwatched,
 }
 
 /// The directories one pass over a listing watches, and the place in the
@@ -61,21 +65,16 @@ impl Changes {
         // for this call, which nothing else owns.
         let queue = unsafe { File::from_raw_fd(descriptor) };
         Ok(Self {
-            queue,
+            queue: Queue::Kernel(queue),
             reported: RefCell::new(Vec::new()),
-            #[cfg(test)]
-            unwatched: false,
         })
     }
 
     #[cfg(test)]
     pub(super) fn unwatched() -> Self {
         Self {
-            queue: File::from(std::os::fd::OwnedFd::from(
-                io::pipe().expect("premise: the kernel grants a pipe").0,
-            )),
+            queue: Queue::Unwatched,
             reported: RefCell::new(Vec::new()),
-            unwatched: true,
         }
     }
 
@@ -97,17 +96,21 @@ impl Changes {
 
     /// Moves every queued event's watch to the reports.
     fn report(&self) -> io::Result<()> {
+        match &self.queue {
+            Queue::Kernel(queue) => self.drained(queue),
+            #[cfg(test)]
+            Queue::Unwatched => Ok(()),
+        }
+    }
+
+    fn drained(&self, mut queue: &File) -> io::Result<()> {
         /// The bytes of an event before its name: the watch, the mask, the
         /// cookie and the name's length, four bytes each.
         const HEADER: usize = 16;
-        #[cfg(test)]
-        if self.unwatched {
-            return Ok(());
-        }
         let mut events = [0u8; 4096];
         let mut reported = self.reported.borrow_mut();
         loop {
-            let read = match (&self.queue).read(&mut events) {
+            let read = match queue.read(&mut events) {
                 Ok(read) => read,
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(()),
                 Err(error) => return Err(error),
@@ -134,31 +137,29 @@ impl Pass<'_> {
     /// `NotFound` when `dir` does not exist, and otherwise the kernel's
     /// error when it adds no watch.
     pub(super) fn watch(&self, dir: &Path) -> io::Result<()> {
-        #[cfg(test)]
-        if self.changes.unwatched {
-            let found = dir.metadata().map(drop);
-            if let Err(error) = &found
-                && error.kind() == io::ErrorKind::NotFound
-            {
-                self.absent.borrow_mut().push(dir.to_owned());
+        let watched = match &self.changes.queue {
+            Queue::Kernel(queue) => {
+                let path = CString::new(dir.as_os_str().as_bytes())?;
+                // SAFETY: `path` is a NUL-terminated string that outlives the call,
+                // and the descriptor is the instance the pass borrows.
+                let watch =
+                    unsafe { libc::inotify_add_watch(queue.as_raw_fd(), path.as_ptr(), ADDITIONS) };
+                if watch < 0 {
+                    Err(io::Error::last_os_error())
+                } else {
+                    self.watches.borrow_mut().push(watch);
+                    Ok(())
+                }
             }
-            return found;
-        }
-        let path = CString::new(dir.as_os_str().as_bytes())?;
-        // SAFETY: `path` is a NUL-terminated string that outlives the call,
-        // and the descriptor is the instance the pass borrows.
-        let watch = unsafe {
-            libc::inotify_add_watch(self.changes.queue.as_raw_fd(), path.as_ptr(), ADDITIONS)
+            #[cfg(test)]
+            Queue::Unwatched => dir.metadata().map(drop),
         };
-        if watch < 0 {
-            let error = io::Error::last_os_error();
-            if error.kind() == io::ErrorKind::NotFound {
-                self.absent.borrow_mut().push(dir.to_owned());
-            }
-            return Err(error);
+        if let Err(error) = &watched
+            && error.kind() == io::ErrorKind::NotFound
+        {
+            self.absent.borrow_mut().push(dir.to_owned());
         }
-        self.watches.borrow_mut().push(watch);
-        Ok(())
+        watched
     }
 
     /// Whether the instance has reported no event on a watch of this pass,

@@ -181,8 +181,9 @@ must report a local file system type: tmpfs, ext2, ext3, ext4, XFS, Btrfs,
 F2FS, bcachefs or overlayfs. The manifest must be a regular file on one of
 those file system types: the tool refuses with `Manifest("file system")` a
 manifest on another type, and with `Manifest("file")` a path that names a
-symbolic link, a FIFO, a directory or a device, and a manifest whose open,
-file system type read, `fstat` or read fails. The state directory's file system must take
+symbolic link, a FIFO, a directory or a device, a manifest whose open,
+file system type read, `fstat` or read fails, and one that holds more than
+1,048,576 bytes. The state directory's file system must take
 an unnamed file (`O_TMPFILE`): a bind stages its mappings record in one,
 and refuses at its `mappings` step, before any driver write, where the
 file system refuses that open. A volume owner gives `--state-dir` a 0700
@@ -810,9 +811,11 @@ these codes:
   that holds it, and its cause names the state directory's lock file,
   `bind.lock`, with the commands that keep that lock until their process
   exits: a bind or a release of the directory, a `kestrike-client` started
-  with its mappings file and a `kestrike-soak` run. Its remedy is to run
-  the command again once that command has ended, and to leave `bind.lock`
-  in place. Any other error stands for a check, a read or a create
+  with its mappings file and a `kestrike-soak` run. Its remedy leaves
+  `bind.lock` in place. It names a further bind only once a holder that
+  is a bind or a release of the directory has ended, and the escalation
+  behind any other holder and for a refused release. Any other error
+  stands for a check, a read or a create
   that failed on the way to the lock. An error that carries a text
   names the check in it, as a lock directory of another owner does. A
   bare kind or operating system error names none:
@@ -843,10 +846,13 @@ these codes:
   reading.
   `inotify-instance bound=fs.inotify.max_user_instances error=<error>`:
   the kernel granted the check no inotify instance, which it watches its
-  configfs readings with, and `<error>` is the kernel's. The kernel
-  bounds the instances of one user across all of that user's processes
-  by that setting; the refusal comes ahead of any driver write, and a
-  further bind is the act once instances are free.
+  configfs readings with, and `<error>` is the kernel's.
+  `Too many open files` stands for that setting, the bound the kernel
+  holds on the instances of one user across all of that user's processes,
+  and for this process's own descriptor limit; a further bind is the act
+  once instances are free. `Too many open files in system` and
+  `Cannot allocate memory` are states of the host, and the act is the
+  escalation. The refusal comes ahead of any driver write.
   `substituted namespace=<name>`: the device
   the bind's claim opened is another than the namespace's sysfs entry
   names. A kernel count of an open file prints
