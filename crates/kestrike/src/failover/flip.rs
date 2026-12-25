@@ -11,8 +11,8 @@
 //! takeover naming the standby owner and clearing the standby; [`bound`] is a single-reach bump that also records
 //! the binding; [`designated`] names a standby and keeps every other field; [`label_pending`] and
 //! [`label_committed`] keep `(g, owner, E)` and change only the label. So every tenure writer either keeps `(g, E)`
-//! and the owner, or raises `(g, E)` in
-//! lexicographic order, and one write never returns a shard record's `(g, owner, E)` to an earlier value: the step
+//! and the owner, or raises `(g, E)` in lexicographic order. Every write that changes `(g, owner, E)` therefore
+//! advances `(g, E)`: the step
 //! of `NoEpochReuse`. Each function refuses before the store client makes any request.
 //!
 //! [`dropped`] preserves `(g, owner, E)` while clearing the checkpoint, cut and ancestry, and requires the
@@ -310,12 +310,7 @@ pub fn label_pending(
             LabelState::Committed => false,
         },
     };
-    if read.shard != shard
-        || Target::of(read) != target
-        || read.attempts == 0
-        || read.reach == Reach::Shared
-        || !admitted
-    {
+    if !labels(read, shard, target) || !admitted {
         return Err(TenureRefusal::Target);
     }
     Ok(ShardRecord {
@@ -347,12 +342,7 @@ pub fn label_committed(
             LabelState::Committed => false,
         },
     };
-    if read.shard != shard
-        || Target::of(read) != target
-        || read.attempts == 0
-        || read.reach == Reach::Shared
-        || !admitted
-    {
+    if !labels(read, shard, target) || !admitted {
         return Err(TenureRefusal::Target);
     }
     Ok(ShardRecord {
@@ -362,6 +352,13 @@ pub fn label_committed(
         }),
         ..*read
     })
+}
+
+fn labels(read: &ShardRecord, shard: Shard, target: Target) -> bool {
+    read.shard == shard
+        && Target::of(read) == target
+        && read.attempts != 0
+        && read.reach != Reach::Shared
 }
 
 /// `cleared` returns `true` when `after` names no checkpoint, cut 0 and no suffix at `named`'s generation, `named`'s

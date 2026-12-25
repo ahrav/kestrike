@@ -27,7 +27,7 @@ mod stand_in;
 mod steady;
 mod tape;
 
-pub use client::{Admission, Client, Decided, Decision};
+pub use client::{Admission, Bound, Client, Counters, Decided, Decision, POLL_TURNS, Poll, Port};
 pub(crate) use command::printed;
 pub use command::run;
 pub use driver::{Stop, drive};

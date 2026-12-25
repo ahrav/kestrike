@@ -113,12 +113,12 @@ use crate::storage::{EngineBudget, HostShare, MetadataOutcome, Readiness};
 
 use super::super::ShardRoutes;
 use super::super::client::{GetRefused, SessionState};
-use super::super::fetch::Outcome as Fetched;
+use super::super::fetch::{Decider, Outcome as Fetched};
 use super::super::requests::RequestId;
 use super::cycles::{Plant as CyclePlant, Verdict, hex};
 use super::{
-    FleetDuties, Grounds, Inline, Pools, ROUND_US, Serving, Source, WINDOW, World, accepted_by,
-    activate, closed, collect, commands_step, content, first, honest, release_clock,
+    FleetDuties, GetEnd, GetRecord, Grounds, Inline, Pools, ROUND_US, Serving, Source, WINDOW,
+    World, accepted_by, activate, closed, commands_step, content, first, honest, release_clock,
     sample_overflow, tenure_of,
 };
 
@@ -210,7 +210,7 @@ const FIRST_KEY_EPOCH: u64 = 16;
 const FIRST_HOST_ID: u8 = 0x40;
 pub(crate) const SHARE_BYTES: u64 = 1 << 22;
 /// The host share of [`Config::limited`], under which a takeover's recovery load meets its limiter.
-pub(crate) const LIMITED_SHARE_BYTES: u64 = 32_768;
+pub(crate) const LIMITED_SHARE_BYTES: u64 = 40_960;
 const SHARE_INTERVAL_US: u64 = 10 * ROUND_US;
 /// The tenure slots each host holds beyond its seeded roles when reconcilers run, for loads of shards it was
 /// designated for during the run.
@@ -943,24 +943,22 @@ impl Config {
         Self::az(root, Scenario::ZoneDeposed)
     }
 
-    /// The tenure slots the run allocates: [`cycles::SLOTS_PER_HOST`] per member under `Scenario::Cycles`, four per
-    /// shard and two per member under `Scenario::ZonePaused`, and otherwise one per owner and standby role, and in a
-    /// host scenario two more per owned shard on a two-zone layout or [`REPAIR_SLOTS`] per host when reconcilers run.
+    /// The run allocates this many tenure slots.
     pub(crate) fn slots(&self) -> u32 {
         if self.scenario == Scenario::Cycles {
             let members = self.shape.members() as usize;
             return (members * cycles::SLOTS_PER_HOST) as u32;
         }
+        let members = self.shape.members();
         if self.scenario == Scenario::ZonePaused {
-            let members = self.shape.members();
             return self
                 .shape
                 .shards
                 .saturating_mul(4)
-                .saturating_add(members * 2);
+                .saturating_add(members * 3);
         }
         match self.scenario.hosted() && self.zoned() {
-            true => self.shape.shards.saturating_mul(4),
+            true => self.shape.shards.saturating_mul(4).saturating_add(members),
             false => self.scenario.tenures(&self.shape),
         }
     }
@@ -1261,6 +1259,15 @@ impl Config {
         }
     }
 
+    pub(crate) fn deposed_candidate(root: u64) -> Self {
+        let mut config = Self {
+            scenario: Scenario::DeposedCandidate,
+            ..Self::tiny(root)
+        };
+        config.shape.roles_max = 1;
+        config
+    }
+
     /// H0's loss on `small`, with the store timeout of `cell` on one write of s4's boot tenure's serving duties.
     pub(crate) fn store_unknown(root: u64, cell: hosts::Unknown) -> Self {
         Self {
@@ -1316,11 +1323,6 @@ impl Config {
         }
     }
 
-    /// [`Config::host_loss`] under a host share of 32 KiB a share interval, [`LIMITED_SHARE_BYTES`] in place of
-    /// [`SHARE_BYTES`]'s 4 MiB. H3, which takes s0 and s1 over and owns s3, divides it over its three roles, so each
-    /// owner's part is 10,922 bytes an interval, and a takeover's recovery reads more than that. A share whose part
-    /// falls below a recovery's largest bulk charge plus the reserve refuses the attach
-    /// (`AttachError::RecoveryLimits`): 24 KiB over H0's four roles does, and the run never acknowledges its boot.
     pub(crate) fn limited(root: u64) -> Self {
         let mut config = Self::host_loss(root);
         config.shape.share_bytes = LIMITED_SHARE_BYTES;
@@ -1526,7 +1528,7 @@ pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
 pub(crate) const IDENTITY_TAG: &[u8] =
-    b"fleet-v109-a-successor-of-a-hold-carries-the-held-label-and-a-drawn-stall-charges-a-takeover-of-each-shard-its-host-holds";
+    b"fleet-v111-a-takeover-waits-for-the-fence-mark-a-held-successor-s-label-a-drawn-stall-s-takeovers-and-a-recovery-s-second-read-of-its-suffix-s-tail";
 
 /// One tenure that started, loaded from the source it carried and opened its client session: warm from the
 /// checkpoint its shard record named, or cold where the record named none, as on a replacement volume.
@@ -1541,6 +1543,7 @@ pub(crate) struct Recovered {
     pub(crate) rounds: u64,
     /// The objects the sweep counted eligible and how many of them it received with exact bytes. The sweep sends a
     /// GET of every object of the shard's world.
+    /// A cold sweep after a checkpoint drop can count an object the cold tenure served.
     pub(crate) sweep: Option<(u32, u32)>,
     pub(crate) share: HostShare,
     pub(crate) peak_bytes: u64,
@@ -1577,11 +1580,13 @@ pub(crate) struct ShardReport {
     pub(crate) requested: Vec<u8>,
     /// The objects whose INVALIDATE a tenure of the shard acknowledged.
     pub(crate) invalidated: BTreeSet<u8>,
-    /// Each eligible object a sweep's exact count excludes, with the sweeping tenure, in send order. A sweep's
-    /// exact count is its eligible count less its entries here.
     pub(crate) unserved: Vec<(Tenure, u8)>,
     /// Each tenure of the shard that activated, with the host that restarted it, in activation order.
     pub(crate) activated: Vec<(Tenure, Host)>,
+    /// The takeover fence ended bring-up before recovery: the shard record named the tenure and the volume record
+    /// held its owner's latest entry `Ended` (`Cell::fenced_rising`). The retained-set check exempts each such
+    /// tenure from the sweep.
+    pub(crate) fenced_rising: Vec<Tenure>,
     /// The Reservation Reports logged on the shard's reservation table while each of its tenures served, counted once
     /// per tenure from its start: a fencer's or an overlapping tenure's Report on the same table in that interval
     /// counts too.
@@ -1719,6 +1724,7 @@ pub(crate) struct ExitRecords {
     /// once set): a capture start found no free checkpoint slot, a stage was refused for placement, or the suffix
     /// reached its handoff bound.
     pub(crate) roll_due: bool,
+    pub(crate) fenced: bool,
 }
 
 /// What the tenures' serving duties did: the closed tenures whose duties' open ended `Opened` (a tenure whose record
@@ -1879,7 +1885,8 @@ impl Report {
     pub(crate) fn judged(&self) -> Verdicts {
         let (config, rows) = (&self.config, (&self.shards[..], &self.evidence));
         let faults = (&self.volumes, &self.end_faults());
-        judge(config, self.crashes, rows, &self.recon, faults)
+        let tenures = (&self.duties, &self.hosts);
+        judge(config, self.crashes, rows, tenures, &self.recon, faults)
     }
 
     /// The volume-side faults in force when the run ended, as the script of the report's configuration, the firing
@@ -2319,6 +2326,7 @@ fn judge(
     config: &Config,
     crashes: u32,
     (shards, evidence): (&[ShardReport], &Evidence),
+    (duties, hosts): (&DutyLog, &HostLog),
     recon: &ReconLog,
     faults: (&volumes::VolumeLog, &oracles::EndFaults),
 ) -> Verdicts {
@@ -2339,33 +2347,62 @@ fn judge(
         let Some(shard) = placed(row.shard) else {
             return false;
         };
-        let logged = (evidence.activations.iter()).filter(|(of, ..)| *of == row.shard);
-        let mut open: Vec<(Tenure, Host)> =
-            logged.map(|&(_, tenure, host)| (tenure, host)).collect();
+        let dropped: Vec<Tenure> = (evidence.drops.iter())
+            .filter(|drop| drop.shard == row.shard)
+            .map(|drop| drop.tenure)
+            .collect();
+        let lists = |log: &[(u32, Tenure)], tenure| log.contains(&(row.shard.get(), tenure));
+        let mut open: Vec<(Tenure, Host)> = (evidence.activations.iter())
+            .filter(|(of, ..)| *of == row.shard)
+            .map(|&(_, tenure, host)| (tenure, host))
+            .filter(|(tenure, _)| !dropped.contains(tenure))
+            .filter(|(tenure, _)| !lists(&hosts.deposed_unopened, *tenure))
+            .collect();
+        let lined = (duties.lines.iter())
+            .filter(|(of, _)| *of == row.shard.get())
+            .all(|(_, tenure)| open.iter().any(|(logged, _)| logged == tenure));
+        open.retain(|(tenure, _)| !shard.fenced_rising.contains(tenure));
         let takes = |recovered: &Recovered| {
             let entry = (recovered.tenure, recovered.host);
             let at = open.iter().position(|logged| *logged == entry);
             at.map(|at| open.swap_remove(at)).is_some()
         };
+        let taken = shard.recoveries.iter().all(takes);
+        let served = open
+            .iter()
+            .filter(|(tenure, _)| lists(&duties.lines, *tenure));
+        let counted = shard.recoveries.len() + served.count() <= row.activations;
         let sweeps = shard.recoveries.iter().map(|recovered| recovered.sweep);
-        let behind_a_drop = |tenure: Tenure| {
-            let mut drops = (evidence.drops.iter()).filter(|drop| drop.shard == row.shard);
-            drops.any(|drop| drop.tenure < tenure)
+        let mut histories = (evidence.histories.iter()).filter(|(of, _)| *of == row.shard);
+        let history = match (histories.next(), histories.next()) {
+            (Some((of, versions)), None) if versions.iter().all(|v| v.shard == *of) => {
+                Some(&versions[..])
+            }
+            _ => None,
+        };
+        let behind_a_drop = |tenure: Tenure| dropped.iter().any(|drop| *drop < tenure);
+        let behind = shard.recoveries.iter().any(|r| behind_a_drop(r.tenure));
+        let sourced = history.is_some() || !behind;
+        let cold_behind_a_drop = |tenure: Tenure| {
+            let loaded = first_naming(history.unwrap_or_default(), tenure);
+            behind_a_drop(tenure) && loaded.is_some_and(|version| version.checkpoint.is_none())
         };
         let listed = |recovered: &Recovered| {
             let missed = (shard.unserved.iter()).filter(|(of, _)| *of == recovered.tenure);
             let missed = missed.count() as u64;
-            (recovered.sweep).is_none_or(|(asked, served)| {
-                match asked == 0 && behind_a_drop(recovered.tenure) {
-                    true => missed == 0,
-                    false => u64::from(served) + missed == u64::from(asked),
+            match recovered.sweep {
+                None => missed == 0,
+                Some((asked, _)) if cold_behind_a_drop(recovered.tenure) => {
+                    asked == 0 && missed == 0
                 }
-            })
+                Some((asked, served)) => u64::from(served) + missed == u64::from(asked),
+            }
         };
         let swept_by = |tenure: Tenure| shard.recoveries.iter().any(|r| r.tenure == tenure);
         let accounted = shard.recoveries.iter().all(listed)
             && shard.unserved.iter().all(|&(tenure, _)| swept_by(tenure));
-        shard.recoveries.iter().all(takes) && sweeps.eq(row.sweeps.iter().copied()) && accounted
+        let backed = sweeps.eq(row.sweeps.iter().copied());
+        lined && taken && counted && backed && sourced && accounted
     };
     let retained = match oracles::retained(&evidence.retention) {
         failed @ Verdict::Fail(..) => failed,
@@ -2374,13 +2411,21 @@ fn judge(
             let at = format!("retention rows of shards {rostered:?} in a shape of {shards}");
             Verdict::Fail(oracles::RETENTION_ROWS, at)
         }
-        judged => match evidence.retention.iter().find(|row| !swept(row)) {
-            Some(row) => Verdict::Fail(
-                oracles::RETENTION_BACKING,
-                format!("shard {}", row.shard.get()),
-            ),
-            None => judged,
-        },
+        judged => {
+            let unbacked = evidence.retention.iter().find(|row| !swept(row));
+            let mut named = shards.iter().map(|shard| shard.placement.shard.get());
+            let unretained = named.find(|shard| !rostered.contains(shard));
+            match (unbacked, unretained) {
+                (Some(row), _) => Verdict::Fail(
+                    oracles::RETENTION_BACKING,
+                    format!("shard {}", row.shard.get()),
+                ),
+                (None, Some(shard)) => {
+                    Verdict::Fail(oracles::UNRETAINED_ROW, format!("shard {shard}"))
+                }
+                (None, None) => judged,
+            }
+        }
     };
     let mut settling: Vec<u32> = (evidence.settle.iter())
         .map(|row| row.shard.get())
@@ -2462,6 +2507,11 @@ type SharedRuns = Vec<(Config, Arc<std::sync::OnceLock<Result<Report, Stopped>>>
 #[cfg(test)]
 pub(crate) fn run_shared(config: &Config) -> Result<Report, Stopped> {
     refuse_armed_controls();
+    let seeded = volumes::SEEDED.get();
+    assert!(
+        seeded.is_none(),
+        "the replacement media are seeded, and a shared run stands for zeroed media: {seeded:?}"
+    );
     static RUNS: std::sync::Mutex<SharedRuns> = std::sync::Mutex::new(Vec::new());
     let once = {
         let mut runs = RUNS
@@ -2868,6 +2918,10 @@ struct Cell {
     /// nothing and reaches no sweep: the retained-set check counts no activation of it (`Retention::activations`),
     /// so it asks no sweep of it.
     dropped_rising: Vec<Tenure>,
+    /// The fleet stopped bring-up when the shard record named the tenure and the volume record held its owner's
+    /// latest entry `Ended` (`Fleet::step_rises`). The retained-set check exempts each such tenure from the sweep
+    /// (`Retention::activations`).
+    fenced_rising: Vec<Tenure>,
     /// Each entry pairs a sweep's tenure with an eligible object that the sweep's exact count excludes.
     unserved: Vec<(Tenure, u8)>,
     /// Each tenure that attached, a load that did not open included.
@@ -3168,6 +3222,7 @@ impl Cell {
             pages: record.pages.get(),
             recoveries: Vec::new(),
             dropped_rising: Vec::new(),
+            fenced_rising: Vec::new(),
             unserved: Vec::new(),
             charges: Vec::new(),
             blockers: Vec::new(),
@@ -3378,8 +3433,20 @@ impl Cell {
         }
     }
 
+    pub(super) fn fenced_tenure(&self, tenure: Tenure, record: &ShardRecord) -> bool {
+        let own = (record.generation.get(), u64::from(record.attempts) * 2) == (tenure.g, tenure.a);
+        let store = self.world.records.0.borrow();
+        let item = store.current(&Key::Volume(record.active));
+        let volume = item.and_then(|item| VolumeRecord::decode(&item.value).ok());
+        let ended = volume
+            .as_ref()
+            .and_then(|volume| volume.latest_entry(record.owner));
+        own && ended
+            .is_some_and(|(_, entry)| entry.kind == crate::failover::records::EventKind::Ended)
+    }
+
     /// The shard's current record, read with no store request.
-    fn record_read(&self) -> ShardRecord {
+    pub(super) fn record_read(&self) -> ShardRecord {
         let store = self.world.records.0.borrow();
         let item = store
             .current(&Key::Shard(self.placement.shard))
@@ -3406,6 +3473,7 @@ impl Cell {
                 version: serving.exit_seen.map(|(.., version)| version),
                 closed: (record.generation.get(), u64::from(record.attempts) * 2),
                 roll_due: (serving.duties.as_ref()).is_some_and(|duties| duties.roll_due()),
+                fenced: self.fenced_tenure(serving.tenure, &record),
             };
             self.duty_exits
                 .push((serving.tenure, exit.clone(), records));
@@ -3585,11 +3653,18 @@ fn restored_a_suffix(history: &[ShardRecord], recoveries: &[Recovered]) -> bool 
         return false;
     };
     recoveries.iter().skip(1).any(|recovered| {
-        let Tenure { g, a } = recovered.tenure;
-        (history.iter())
-            .find(|record| (record.generation.get(), u64::from(record.attempts) * 2) == (g, a))
+        first_naming(history, recovered.tenure)
             .is_some_and(|bump| bump.checkpoint == seed.checkpoint)
     })
+}
+
+/// A tenure loads the checkpoint named by its first matching `ShardRecord`, or starts cold where that record names
+/// none.
+fn first_naming(history: &[ShardRecord], tenure: Tenure) -> Option<&ShardRecord> {
+    let named = |record: &&ShardRecord| {
+        (record.generation.get(), u64::from(record.attempts) * 2) == (tenure.g, tenure.a)
+    };
+    history.iter().find(named)
 }
 
 fn accounted(accounts: &[Preserved], recoveries: &[Recovered]) -> bool {
@@ -3623,28 +3698,16 @@ enum Purpose {
 
 pub(super) struct Flight {
     at: usize,
-    id: RequestId,
-    n: u8,
     purpose: Purpose,
-    unrouted: u32,
-    bytes: Vec<u8>,
-    /// The tenure the GET was sent to, and [`Fleet::page_counts`] of its shard at the send.
-    tenure: Tenure,
     pages: Vec<usize>,
-    /// The route's high-water and whether the client admitted the response, read at the turn the client first
-    /// surfaced a byte: a read cut short is judged as of then.
-    surfaced: Option<(Option<Tenure>, bool)>,
     /// The open loss whose watch drew the GET, for a neighbour GET of the host loop (`Fleet::watching`).
     loss: Option<usize>,
+    get: GetRecord,
 }
 
 impl Flight {
-    /// Keeps the route's high-water and the client's admission at the first turn that surfaced a byte; the client
-    /// admitted the response while its route refused no frame since the send.
-    fn surface(&mut self, unrouted: u32, high_water: Option<Tenure>) {
-        if self.surfaced.is_none() && !self.bytes.is_empty() {
-            self.surfaced = Some((high_water, unrouted == self.unrouted));
-        }
+    fn whole(&self) -> bool {
+        self.get.bytes == content(self.get.n, first(self.get.n))
     }
 }
 
@@ -3765,6 +3828,7 @@ where
         now,
         tenure,
         turn,
+        restores,
         ..
     } = serving;
     let gate = crate::host::HostGate::qualified();
@@ -3791,7 +3855,15 @@ where
     let accepted = accepted_by(&control);
     let clock = release_clock((&now, &control), &mut conflicted, turn, fenced);
     let bounded = (clock, TEARDOWN_ROUNDS * ROUND_US);
-    let settled = settle(&gate, unbrought, client, recovery, (status, tries), bounded);
+    let settled = settle(
+        &gate,
+        unbrought,
+        client,
+        restores,
+        recovery,
+        (status, tries),
+        bounded,
+    );
     assert_eq!(
         accepted_by(&control),
         accepted,
@@ -3869,6 +3941,9 @@ struct Fleet<'c> {
     /// The exact-byte GETs of the sweep in progress.
     swept: u32,
     swept_missing: u32,
+    /// The sweep snapshots `swept_whole` before sending each GET for `n`. `stale_hit` counts a stale hit when `n`
+    /// is invalidated and `swept_whole` exceeds that snapshot.
+    swept_whole: u32,
     neighbours: Vec<Settled>,
     /// Open from a crash that dropped a tenure until the recovering tenure's client session is active or its
     /// recovery ends without one.
@@ -3886,6 +3961,8 @@ struct Fleet<'c> {
     uncommitted: std::cell::Cell<bool>,
     /// The volume-record commits in the store once every cell is seeded.
     seeded_volumes: usize,
+    /// The volume-record commits of the owner fences `Fleet::take_over` runs for a zone with no zone double.
+    fence_commits: usize,
     hosts: Vec<HostActor>,
     faults: Faults,
     log: HostLog,
@@ -3895,6 +3972,7 @@ struct Fleet<'c> {
         crate::failover::detect::host::Revalidated,
         u64,
     )>,
+    retries: std::collections::BTreeSet<(usize, usize)>,
     /// Per probe request, by requester, suspect and issue time, whether a reply read ALIVE and whether one read DEAD.
     readings: std::collections::BTreeMap<(u64, u64, u64), (bool, bool)>,
     /// Each host's prepared probe key, by host, which the fleet opens probe replies under.
@@ -4034,6 +4112,9 @@ struct Fleet<'c> {
     drops: Vec<Dropped>,
     attempts: Vec<Attempt>,
     refuse_sweep: Option<u8>,
+    /// For this cell and object, the fleet ends the owner's entry ([`Fleet::end_owner_entry`]) and refuses the sweep
+    /// GET.
+    fence_sweep: Option<(usize, u8)>,
     /// A script selects the cell whose shard [`Fleet::fall_back`] passes to [`clear_behind_hold`].
     clock_clear: Option<usize>,
     /// The processes whose restart, takeover, standby view period or park ended with an exit that names a rerun
@@ -4246,6 +4327,7 @@ impl<'c> Fleet<'c> {
             flights: Vec::new(),
             swept: 0,
             swept_missing: 0,
+            swept_whole: 0,
             neighbours: Vec::new(),
             window: false,
             recovering: None,
@@ -4257,10 +4339,12 @@ impl<'c> Fleet<'c> {
             volume_reads: std::cell::RefCell::new(Vec::new()),
             uncommitted: std::cell::Cell::new(false),
             seeded_volumes: 0,
+            fence_commits: 0,
             hosts: Vec::new(),
             faults,
             log: HostLog::default(),
             nominated: VecDeque::new(),
+            retries: std::collections::BTreeSet::new(),
             readings: std::collections::BTreeMap::new(),
             probe_keys: std::collections::BTreeMap::new(),
             beat_keys: std::collections::BTreeMap::new(),
@@ -4322,6 +4406,7 @@ impl<'c> Fleet<'c> {
             drops: Vec::new(),
             attempts: Vec::new(),
             refuse_sweep: None,
+            fence_sweep: None,
             clock_clear: None,
             refused: std::collections::BTreeMap::new(),
             retakes: std::collections::BTreeMap::new(),
@@ -4444,6 +4529,8 @@ impl<'c> Fleet<'c> {
             // Two more slots per owned shard bring `az` to 32 tenure slots.
             let owners = fleet.cells.iter().map(|cell| cell.placement.owner);
             members.extend(owners.flat_map(|owner| [owner; 2]));
+            let hosts = fleet.topology.members.len();
+            members.extend(0..hosts);
             if fleet.config.scenario == Scenario::ZonePaused {
                 // The paused host's standbys take its shards over, and every host restarts the shards it holds on its
                 // zone's return: two more slots per host.
@@ -4466,7 +4553,7 @@ impl<'c> Fleet<'c> {
         assert_eq!(
             members.len(),
             fleet.config.slots() as usize,
-            "the checked slots"
+            "the checked slots: on a two-zone layout each member holds one slot past its seeded roles and owned shards, for a takeover of a shard whose standby its zone's reconciler enrolled it as, beside the takeover of the shard its seeded standby role names"
         );
         let returns = fleet.return_slots();
         let planned = u32::try_from(members.len() + returns.len()).unwrap_or(u32::MAX);
@@ -4581,8 +4668,9 @@ impl<'c> Fleet<'c> {
             .filter(removed)
             .collect();
         let cell = &mut self.cells[at];
-        let acknowledged =
-            duties_acknowledged_each(&mut cell.world, serving, &held, actors::duties);
+        let mut turn = cell_turn(&mut self.flights, at);
+        let acknowledged = duties_acknowledged_each(&mut cell.world, serving, &held, &mut turn);
+        drop(turn);
         for n in held {
             if acknowledged.contains(&n) {
                 cell.invalidated.insert(n);
@@ -4608,10 +4696,15 @@ impl<'c> Fleet<'c> {
             return false;
         };
         let tenure = serving.tenure;
-        let opened = duties_opened(serving);
-        let submitted = self.page_counts(at);
+        let mut turn = cell_turn(&mut self.flights, at);
         let world = &mut self.cells[at].world;
-        let filled = opened && filled(world, serving, fill);
+        let opened = duties_opened(serving, &mut |serving| turn(world, serving));
+        drop(turn);
+        let submitted = self.page_counts(at);
+        let mut turn = cell_turn(&mut self.flights, at);
+        let world = &mut self.cells[at].world;
+        let filled = opened && filled(world, serving, fill, &mut turn);
+        drop(turn);
         if filled {
             self.admit(at, tenure, oracles::Admitted::Fill, submitted);
         }
@@ -4619,8 +4712,10 @@ impl<'c> Fleet<'c> {
         let held = opened && super::hold(serving, invalidate) == Ok(true);
         let faulted = at == hosts::DUTY_CELL && self.faulted.is_some_and(|(of, ..)| of == tenure);
         let held_at = faulted.then(|| self.page_commits(at));
+        let mut turn = cell_turn(&mut self.flights, at);
         let world = &mut self.cells[at].world;
-        let acknowledged = held && duties_acknowledged(world, serving, invalidate, actors::duties);
+        let acknowledged = held && duties_acknowledged(world, serving, invalidate, &mut turn);
+        drop(turn);
         if let Some(held_at) = held_at {
             let acknowledged_at = acknowledged.then(|| self.page_commits(at));
             self.faulted = Some((tenure, held_at, acknowledged_at));
@@ -4637,7 +4732,9 @@ impl<'c> Fleet<'c> {
                 // or its current version under another namespace.
                 let shard = self.cells[at].placement.shard;
                 self.stale_read.aim(shard, stale);
-                duties_ended(serving);
+                let mut turn = cell_turn(&mut self.flights, at);
+                let world = &mut self.cells[at].world;
+                duties_ended(serving, &mut |serving| turn(world, serving));
             }
         }
         if acknowledged {
@@ -4661,6 +4758,20 @@ impl<'c> Fleet<'c> {
         let store = self.store.0.borrow();
         let keys = store.keys().filter(|key| of(key));
         keys.map(|key| store.commit_count(key)).sum()
+    }
+
+    /// A volume-record commit counts when both versions decode and its only change is to remove one or more ended
+    /// pairs.
+    fn drop_commits(&self) -> usize {
+        let store = self.store.0.borrow();
+        let keys = store.keys().filter(|key| matches!(key, Key::Volume(_)));
+        let dropped = |key: &Key| {
+            let versions = store.versions(key).windows(2);
+            versions
+                .filter(|pair| drops_ended_pairs(&pair[0].value, &pair[1].value))
+                .count()
+        };
+        keys.map(dropped).sum()
     }
 
     /// When reconcilers run, their attach records and the hosts' enrollments rewrite volume records, so only the
@@ -4688,7 +4799,8 @@ impl<'c> Fleet<'c> {
             .sum();
         let volume_writes = match self.repairs() {
             true => (self.keys(|key| matches!(key, Key::Volume(_))) - seeded).saturating_sub(made),
-            false => self.commits(|key| matches!(key, Key::Volume(_))) - self.seeded_volumes,
+            false => (self.commits(|key| matches!(key, Key::Volume(_))) - self.seeded_volumes)
+                .saturating_sub(self.fence_commits + self.drop_commits()),
         };
         Volumes {
             flips: (self.store.0.borrow().flips.len()).saturating_sub(flipped),
@@ -4959,41 +5071,35 @@ impl<'c> Fleet<'c> {
             self.window = false;
         }
         for mut flight in std::mem::take(&mut self.flights) {
-            // A background GET whose tenure dropped settles interrupted, with no outcome.
-            let dropped = (live[flight.at].as_ref()).is_none_or(|s| s.tenure != flight.tenure);
-            if flight.purpose == Purpose::Background && dropped {
-                self.interrupt(flight);
-                continue;
+            let sent_to = flight.get.tenure;
+            let serving = live[flight.at].as_mut().filter(|s| s.tenure == sent_to);
+            if let (None, Some(serving)) = (flight.get.ended, serving) {
+                serving.observe(&mut self.cells[flight.at].world, &mut flight.get);
             }
-            let serving = live[flight.at].as_mut().expect("a flight's shard serves");
-            collect(&mut serving.client, flight.id, &mut flight.bytes);
-            flight.surface(serving.unrouted, self.cells[flight.at].world.high_water());
-            let Some(outcome) = serving.client.outcome(flight.id) else {
-                self.flights.push(flight);
-                continue;
-            };
-            let _ = serving.client.retire(flight.id);
-            let Flight {
-                at,
-                n,
-                purpose,
-                loss,
-                ..
-            } = flight;
-            let accepted = serving.unrouted == flight.unrouted;
-            let exact = outcome == Fetched::Complete && flight.bytes == content(n, first(n));
-            let world = &mut self.cells[at].world;
-            serving.record(world, n, &[first(n)], (outcome, flight.bytes, accepted));
-            if exact && accepted {
-                assert_eq!(
-                    serving.tenure, flight.tenure,
-                    "a GET settles under the tenure it was sent to"
-                );
-                self.admit(at, flight.tenure, oracles::Admitted::Hit, flight.pages);
+            let served_by = live[flight.at].as_ref().map(|serving| serving.tenure);
+            match flight.get.ended {
+                Some(ended) => self.land(flight, ended),
+                None if served_by == Some(sent_to) => self.flights.push(flight),
+                None => self.interrupt(flight),
             }
-            let missing = accepted && outcome == Fetched::Missing;
-            self.settle(at, (purpose, loss), (exact && accepted, missing));
         }
+    }
+
+    fn land(&mut self, flight: Flight, ended: GetEnd) {
+        let whole = flight.whole();
+        let exact = ended.outcome == Fetched::Complete && whole;
+        let missing = ended.outcome == Fetched::Missing;
+        let Flight {
+            at,
+            purpose,
+            pages,
+            loss,
+            get,
+        } = flight;
+        if whole {
+            self.admit(at, get.tenure, oracles::Admitted::Hit, pages);
+        }
+        self.settle(at, (purpose, loss), (exact, missing, whole));
     }
 
     /// Fails, with an I/O error, every command the device of a cell under a window of device errors holds and has not
@@ -5158,12 +5264,13 @@ impl<'c> Fleet<'c> {
         &mut self,
         at: usize,
         (purpose, loss): (Purpose, Option<usize>),
-        (served, missing): (bool, bool),
+        (served, missing, whole): (bool, bool, bool),
     ) {
         match purpose {
             Purpose::Sweep => {
                 self.swept += u32::from(served);
                 self.swept_missing += u32::from(missing);
+                self.swept_whole += u32::from(served || whole);
             }
             Purpose::Degraded => self.served(at, (served, missing)),
             Purpose::Background => self.cycles.work.served += u32::from(served),
@@ -5189,7 +5296,11 @@ impl<'c> Fleet<'c> {
     /// allowance and a sweep holds one GET in flight, so pressure is a driver defect and no answer of the shard.
     fn send(&mut self, live: &mut Live<'_>, at: usize, n: u8, purpose: Purpose) {
         if self.refuse_sweep == Some(n) && matches!(purpose, Purpose::Sweep) {
-            return self.settle(at, (purpose, self.watching), (false, false));
+            return self.settle(at, (purpose, self.watching), (false, false, false));
+        }
+        if self.fence_sweep == Some((at, n)) && matches!(purpose, Purpose::Sweep) {
+            self.end_owner_entry(at);
+            return self.settle(at, (purpose, self.watching), (false, false, false));
         }
         let pages = self.page_counts(at);
         let serving = live[at].as_mut().expect("a request's shard serves");
@@ -5197,24 +5308,36 @@ impl<'c> Fleet<'c> {
         match (serving.client).get(object_key(n), 1 << 16, 1 << 20, now, 30_000_000) {
             Ok(id) => self.flights.push(Flight {
                 at,
-                id,
-                n,
                 purpose,
-                unrouted: serving.unrouted,
-                bytes: Vec::new(),
-                tenure: serving.tenure,
                 pages,
-                surfaced: None,
                 loss: self.watching,
+                get: GetRecord::new(id, (n, &[first(n)]), serving),
             }),
             Err(GetRefused::NoSession | GetRefused::Unrouted) => {
-                self.settle(at, (purpose, self.watching), (false, false))
+                self.settle(at, (purpose, self.watching), (false, false, false))
             }
             Err(pressure) => panic!(
                 "shard {}: the client refused the driver's GET locally: {pressure:?}",
                 self.shard_of(at)
             ),
         }
+    }
+
+    fn end_owner_entry(&self, at: usize) {
+        let record = self.cells[at].record_read();
+        let key = Key::Volume(record.active);
+        let item = self.store.0.borrow().current(&key).cloned();
+        let item = item.expect("the shard's volume record");
+        let mut ended = VolumeRecord::decode(&item.value).expect("a volume record");
+        let mut events = ended.events.iter_mut();
+        let attach = events.rfind(|event| event.host == record.owner);
+        attach.expect("the owner's attach").kind = crate::failover::records::EventKind::Ended;
+        let write = Write::Exact {
+            expect: item.version,
+            value: ended.encode(),
+        };
+        let committed = Store::write(&mut self.store.clone(), &key, &write);
+        assert!(matches!(committed, Outcome::Committed(_)), "{committed:?}");
     }
 
     fn stalled(&self, at: Option<usize>, waited: &'static str) -> Stopped {
@@ -5307,7 +5430,11 @@ impl<'c> Fleet<'c> {
             for due in due.filter(|due| due.round == round) {
                 if std::mem::take(&mut refusing) {
                     let serving = live[due.at].as_mut().expect("a serving neighbour");
-                    self.planted |= drop_from_ram(serving, due.n);
+                    let mut turn = cell_turn(&mut self.flights, due.at);
+                    let world = &mut self.cells[due.at].world;
+                    let dropped =
+                        drop_from_ram(serving, due.n, &mut |serving| turn(world, serving));
+                    self.planted |= dropped;
                 }
                 self.cells[due.at].requested.push(due.n);
                 self.send(live, due.at, due.n, Purpose::Neighbour);
@@ -6233,6 +6360,7 @@ impl<'c> Fleet<'c> {
                             |drop: &Dropped| (drop.shard, drop.tenure) == (shard, *tenure);
                         *of == at
                             && !cell.dropped_rising.contains(tenure)
+                            && !cell.fenced_rising.contains(tenure)
                             && !self.drops.iter().any(recorded)
                     })
                     .count(),
@@ -6394,6 +6522,7 @@ impl<'c> Fleet<'c> {
                         .filter(|(of, ..)| *of == at)
                         .map(|&(_, tenure, host)| (tenure, host))
                         .collect(),
+                    fenced_rising: cell.fenced_rising.clone(),
                     reports: cell.reports,
                     waits: cell.waits.clone(),
                     wait_exits: cell.wait_exits.clone(),
@@ -6696,8 +6825,8 @@ fn owner_changes(history: &[ShardRecord]) -> u32 {
 
 /// Waits for the tenure's serving duties to open its suffix, which an invalidation requires, then invalidates object
 /// `n` in RAM. Returns whether the invalidation removed an entry.
-fn drop_from_ram(serving: &mut Serving<'_>, n: u8) -> bool {
-    duties_opened(serving) && serving.drop_entry(n)
+fn drop_from_ram(serving: &mut Serving<'_>, n: u8, turn: Turn<'_>) -> bool {
+    duties_opened(serving, turn) && serving.drop_entry(n)
 }
 
 /// The rounds [`duties_opened`] steps a tenure for its duties' open.
@@ -6707,7 +6836,7 @@ const OPEN_ROUNDS: u32 = 64;
 /// returns whether it ended `Opened`, read after the last step as well: the duties viewed the records, confirmed the
 /// shard record by an exact-version write and, when the record names a checkpoint, reserved the tenure's suffix. A
 /// tenure with no duties, or whose duties named an exit, opens nothing.
-fn duties_opened(serving: &mut Serving<'_>) -> bool {
+fn duties_opened(serving: &mut Serving<'_>, turn: Turn<'_>) -> bool {
     use crate::host::duties::Open;
     for _ in 0..OPEN_ROUNDS {
         let Some(duties) = serving
@@ -6722,7 +6851,7 @@ fn duties_opened(serving: &mut Serving<'_>) -> bool {
             Open::Stopped => return false,
             Open::Due | Open::Viewing | Open::Confirming | Open::Opening => {}
         }
-        if actors::duties(serving).is_some() {
+        if turn(serving).is_some() {
             return false;
         }
     }
@@ -6732,10 +6861,35 @@ fn duties_opened(serving: &mut Serving<'_>) -> bool {
 
 /// A local fill of object `n` on `serving`, stepped with its serving duties: one duty turn follows each owner poll
 /// between the fill's writes, as in a fleet round. Returns whether the fill published.
-fn filled(world: &mut World, serving: &mut Serving<'_>, n: u8) -> bool {
-    serving.fill_stepped(world, n, crate::storage::CacheVersion(0), |serving| {
-        let _ = actors::duties(serving);
+fn filled(world: &mut World, serving: &mut Serving<'_>, n: u8, turn: CellTurn<'_>) -> bool {
+    let version = crate::storage::CacheVersion(0);
+    serving.fill_stepped(world, n, version, |serving, world| {
+        let _ = turn(world, serving);
     })
+}
+
+type Turn<'t> = &'t mut dyn FnMut(&mut Serving<'_>) -> Option<crate::host::Exit>;
+
+type CellTurn<'t> = &'t mut dyn FnMut(&mut World, &mut Serving<'_>) -> Option<crate::host::Exit>;
+
+fn read_flights(flights: &mut [Flight], at: usize, world: &mut World, serving: &mut Serving<'_>) {
+    let tenure = serving.tenure;
+    let own = |flight: &&mut Flight| flight.at == at && flight.get.tenure == tenure;
+    for flight in flights.iter_mut().filter(own) {
+        serving.observe(world, &mut flight.get);
+    }
+}
+
+fn cell_turn(
+    flights: &mut [Flight],
+    at: usize,
+) -> impl FnMut(&mut World, &mut Serving<'_>) -> Option<crate::host::Exit> {
+    move |world, serving| {
+        read_flights(flights, at, world, serving);
+        let exit = actors::duties(serving);
+        read_flights(flights, at, world, serving);
+        exit
+    }
 }
 
 /// The withdrawal cause an authority report names, or `None` when the authority reads `Serving`.
@@ -6816,12 +6970,12 @@ fn awaits_teardown(serving: &Serving<'_>) -> bool {
 }
 
 /// Steps `serving` with its serving duties, at most [`OPEN_ROUNDS`] rounds, until an exit ends them.
-fn duties_ended(serving: &mut Serving<'_>) {
+fn duties_ended(serving: &mut Serving<'_>, turn: Turn<'_>) {
     for _ in 0..OPEN_ROUNDS {
         if serving.duty_exit.is_some() || serving.duties.is_none() {
             return;
         }
-        let _ = actors::duties(serving);
+        let _ = turn(serving);
     }
 }
 
@@ -6837,7 +6991,7 @@ fn duties_acknowledged(
     world: &mut World,
     serving: &mut Serving<'_>,
     n: u8,
-    turn: fn(&mut Serving<'_>) -> Option<crate::host::Exit>,
+    turn: CellTurn<'_>,
 ) -> bool {
     duties_acknowledged_each(world, serving, &[n], turn) == [n]
 }
@@ -6850,7 +7004,7 @@ fn duties_acknowledged_each(
     world: &mut World,
     serving: &mut Serving<'_>,
     held: &[u8],
-    turn: fn(&mut Serving<'_>) -> Option<crate::host::Exit>,
+    turn: CellTurn<'_>,
 ) -> Vec<u8> {
     let mut pending = held.to_vec();
     let mut acknowledged = Vec::new();
@@ -6860,7 +7014,7 @@ fn duties_acknowledged_each(
         }
         // A tenure that had exited takes no turn, and its last turn's list is no acknowledgment of this offer.
         let ran = serving.duty_exit.is_none();
-        let exited = !ran || turn(serving).is_some();
+        let exited = !ran || turn(world, serving).is_some();
         note_capture(world, serving);
         if !ran {
             break;

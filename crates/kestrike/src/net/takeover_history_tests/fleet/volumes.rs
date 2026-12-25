@@ -43,6 +43,28 @@ use super::{FIRST_KEY_EPOCH, Fleet, Live, Slots, Stopped, Stored};
 
 /// The rounds the operator's release follows the latched hold by.
 pub(crate) const RELEASE_ROUNDS: u64 = 20;
+
+thread_local! {
+    /// `SEEDED` selects the initial contents of replacement media on the calling thread: `Some(seed)` selects `seeded_media(seed)`; `None` selects zeroed media.
+    pub(super) static SEEDED: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+#[must_use = "the replacement media return to zeros once the guard drops"]
+pub(super) struct Seeded(std::marker::PhantomData<*const ()>);
+
+impl Seeded {
+    pub(super) fn hold(seed: u64) -> Self {
+        assert_eq!(SEEDED.get(), None, "the replacement media are seeded once");
+        SEEDED.set(Some(seed));
+        Self(std::marker::PhantomData)
+    }
+}
+
+impl Drop for Seeded {
+    fn drop(&mut self) {
+        SEEDED.set(None);
+    }
+}
 /// The rounds after the injector's last volume fault at which the operator releases with no hold read. They leave a
 /// hold several survey turns to latch first.
 pub(crate) const UNHELD_ROUNDS: u64 = 64;
@@ -312,7 +334,7 @@ pub(crate) struct VolumeLog {
 
 /// The local-record effects of one fresh activation: the record the host bound to the replacement volume, and
 /// whether a refusal is retained.
-struct FreshLocal(LocalRecord, bool);
+struct FreshLocal(LocalRecord);
 
 impl crate::failover::restart::LocalSource for FreshLocal {
     fn local(&self) -> Result<LocalRecord, crate::failover::restart::Local> {
@@ -328,11 +350,10 @@ impl LocalRecords for FreshLocal {
         key: crate::failover::identity::Key,
     ) -> Result<LocalRecord, crate::failover::admission::AdmissionError> {
         use crate::failover::admission::AdmissionError;
-        match (self.1, attempt) {
-            (true, _) => Err(AdmissionError::Retained),
-            (false, 0) if self.0.pair().key != key => Err(AdmissionError::Key),
-            (false, 0) => Ok(self.0.clone()),
-            (false, _) => Err(AdmissionError::AttemptConsumed),
+        match attempt {
+            0 if self.0.pair().key != key => Err(AdmissionError::Key),
+            0 => Ok(self.0.clone()),
+            _ => Err(AdmissionError::AttemptConsumed),
         }
     }
 
@@ -340,15 +361,6 @@ impl LocalRecords for FreshLocal {
         &mut self,
         _: &LocalRecord,
     ) -> Result<(), crate::failover::admission::AdmissionError> {
-        self.1 = true;
-        Ok(())
-    }
-
-    fn release_refusal(
-        &mut self,
-        _: &LocalRecord,
-    ) -> Result<(), crate::failover::admission::AdmissionError> {
-        self.1 = false;
         Ok(())
     }
 }
@@ -922,6 +934,7 @@ impl Fleet<'_> {
             return Ok(());
         }
         self.log.refused_reruns += 1;
+        (self.log.rerun_shards).push(self.cells[at].placement.shard.get());
         self.cells[at].rerun_from = ended;
         let restarted = if returning {
             self.restarting_return = true;
@@ -1438,8 +1451,12 @@ impl Fleet<'_> {
                 // The displaced volume's supervisors end with it: the replacement's first start reads no end.
                 self.retire_supervisors(at);
                 let cell = &mut self.cells[at];
-                let fresh =
-                    crate::storage::device::sim::media(crate::storage::volume_fixture::MEDIA);
+                let fresh = match SEEDED.get() {
+                    Some(seed) => crate::storage::volume_fixture::seeded_media(seed),
+                    None => {
+                        crate::storage::device::sim::media(crate::storage::volume_fixture::MEDIA)
+                    }
+                };
                 cell.world.replace_media(fresh);
                 cell.world.reservation =
                     std::rc::Rc::new(std::cell::RefCell::new(Reservation::default()));
@@ -1463,7 +1480,7 @@ impl Fleet<'_> {
                 local
             }
         };
-        let mut records = FreshLocal(local.clone(), false);
+        let mut records = FreshLocal(local.clone());
         let mut refusals = Refusals::default();
         let mut client = self.client(member);
         let zone = self.cells[at].placement.zone;

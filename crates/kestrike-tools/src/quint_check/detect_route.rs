@@ -9,6 +9,8 @@ use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
 use super::dispatch::{DETECT_WITNESS_REPLAY as WITNESS_REPLAY, Family, InputTexts, Module};
+#[cfg(target_os = "linux")]
+use super::stepped::Stepped;
 use super::traces::{Declaration, Trace, Traces};
 use super::{Case, CaseFields, Command, Expected, Refusal, forms};
 use crate::fixtures;
@@ -535,6 +537,44 @@ fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
     )
 }
 
+fn set(value: &Option<String>) -> Option<String> {
+    value.clone().filter(|text| !text.is_empty())
+}
+
+/// `passed` is the step the command passes to the checker for `f`: `recipe` for a case with a
+/// recipe, otherwise the step the case names, and `fixedStep` for a case that names a temporal
+/// property and no step.
+fn passed(f: &CaseFields) -> Option<String> {
+    if !f.recipe.is_empty() {
+        return Some("recipe".to_owned());
+    }
+    set(&f.step).or_else(|| set(&f.temporal).map(|_| "fixedStep".to_owned()))
+}
+
+/// `stepped` states the step the command passes for a search whose case defines nothing of its
+/// own. With an empty `extra` and no recipe the case's instance module holds the model's import
+/// alone, so the step is an action the model defines: it scripts no turn and runs at every turn
+/// from the model's own `init`. A case that brings a definition, as a case under the `prefixed`
+/// wrapper or along a recipe does, states nothing here, and neither does a search the command
+/// passes no step. The command serves the detect and the route family alike, and so does this
+/// site: the route family's cases name no step and no temporal property, so each states
+/// nothing.
+#[cfg(target_os = "linux")]
+pub(super) fn stepped(case: &Case) -> Option<Stepped> {
+    let f = case.fields();
+    if !f.extra.is_empty() || !f.recipe.is_empty() {
+        return None;
+    }
+    let step = passed(f)?;
+    Some(Stepped {
+        action: step.clone(),
+        step,
+        turns: Vec::new(),
+        model_init: true,
+        reduced: false,
+    })
+}
+
 fn command(
     case: &Case,
     quint: &OsStr,
@@ -559,7 +599,6 @@ fn command(
         }
         Command::Tlc | Command::Simulate => {}
     }
-    let set = |value: &Option<String>| value.clone().filter(|text| !text.is_empty());
     let temporal = set(&f.temporal);
     let Some(property) = temporal.clone().or_else(|| f.invariant.clone()) else {
         return Err(Refusal(format!(
@@ -567,11 +606,7 @@ fn command(
             f.name, f.family
         )));
     };
-    let step = if !f.recipe.is_empty() {
-        Some("recipe".to_owned())
-    } else {
-        set(&f.step).or_else(|| temporal.as_ref().map(|_| "fixedStep".to_owned()))
-    };
+    let step = passed(f);
     let mut argv = forms::verify_argv(
         quint,
         directory,

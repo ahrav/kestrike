@@ -208,6 +208,8 @@ mod geometry;
 #[cfg(test)]
 mod geometry_tests;
 #[cfg(test)]
+mod get_bound_tests;
+#[cfg(test)]
 mod get_retry_wait_tests;
 #[cfg(test)]
 mod held_get_retry_tests;
@@ -524,6 +526,8 @@ pub use frame::{
 pub(crate) use frame::{INDEX_AT, KIND_AT, REQUEST_AT};
 #[cfg(fuzzing)]
 pub use frame_differential::{Verdict, judge};
+#[cfg(test)]
+pub(crate) use geometry::read_backed;
 pub use geometry::{
     BUFFERS_PER_READ, FRAGMENT_LEN, FragmentGeometry, GeometryError, GeometryInputs,
     GeometryRefusal,
@@ -534,6 +538,7 @@ pub use memory::{
 pub use namespace::{
     Cached, Namespace, Operated, Operation, Refusal as NamespaceRefusal, Route, WireSlot,
 };
+pub(crate) use owner::INVALIDATIONS;
 pub use owner::{
     Blockers, Bundle, DrainStage, DropReason, Handoff, Keys, Owner, OwnerCharges, OwnerConfig,
     OwnerError, OwnerRekeyError, OwnerReport, POLL_GAP_BUCKETS, Refused, RetainedCensus, Shutdown,
