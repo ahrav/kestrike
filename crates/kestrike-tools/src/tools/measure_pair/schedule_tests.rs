@@ -561,6 +561,8 @@ fn each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it() {
 /// another. Beside a request that starts at its stamp, the order of admission decides: a
 /// request of no length admitted behind it holds a second slot, and one admitted ahead of it
 /// none.
+/// A later-admitted row counts from its own start even when it starts first. A request of no
+/// length admitted behind two starts at its stamp holds a slot beside both.
 #[test]
 fn a_request_of_no_length_holds_one_slot_at_its_stamp() {
     let most = |spans: &[(u64, u64)]| in_flight(spans.iter().copied());
@@ -575,6 +577,9 @@ fn a_request_of_no_length_holds_one_slot_at_its_stamp() {
     assert_eq!(most(&[(0, 50), (50, 100), (50, 50)]), 2);
     assert_eq!(most(&[(0, 100), (50, 100), (50, 50)]), 3);
     assert_eq!(most(&[(50, 100), (50, 120)]), 2);
+    assert_eq!(most(&[(50, 100), (0, 50), (0, 100)]), 2);
+    assert_eq!(most(&[(50, 50), (50, 100), (50, 50)]), 2);
+    assert_eq!(most(&[(50, 100), (50, 120), (50, 50)]), 3);
 }
 
 /// The most requests that the stamps admit in flight count each request from its start
