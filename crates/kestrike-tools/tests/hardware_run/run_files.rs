@@ -4,15 +4,22 @@
 //! fixture's role to a receipt the judge credits, then changes one of those files behind the run
 //! and judges the same receipt again, or runs the role again with no observer directory and judges
 //! the second receipt.
+//!
+//! A release case ends with no mappings file, and the judge takes the null end digest of its receipt
+//! only where the observer's log holds the case's two observations of the record the lane read. The
+//! release cases run the lane's release role, then change the receipt alone or the log alone.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::text::Text;
 
-use super::fixture::{ROW, State};
-use super::packages;
-use super::ways_out::runnable;
+use super::fixture::{ROW, State, at, parsed, text};
+use super::ways_out::{
+    OTHER_SHA256, RECORD_SHA256, RELEASE, RELEASE_CASE, release_state, runnable,
+};
+use super::{integer, member, packages};
 
 /// `credited` runs the controller-reset role with its observer directory at the sweep's default
 /// place, and returns the state, the case's ID and the receipt's path once the judge has credited
@@ -96,5 +103,258 @@ fn a_receipt_whose_exit_event_s_status_was_changed_in_the_observer_s_log_is_refu
         state.judge(profile, &[&receipt]),
         (1, refused),
         "the exit event's status is changed in the observer's log"
+    );
+}
+
+/// The names of the two events a release case prints, in the case's order.
+const RELEASED: [&str; 2] = ["mappings-selected", "mappings-released"];
+
+/// The judge's line for the release role's receipt.
+fn release_credited() -> String {
+    format!("{RELEASE}: credited on platform row {ROW}\n")
+}
+
+/// The judge's line for a release case whose null end digest the observer's log `log` does not
+/// bear out, where `event` is the first of the case's two events that the log does not hold in its
+/// place.
+fn unreleased(log: &Path, event: &str) -> String {
+    let log = Text::from_os(log.as_os_str()).repr();
+    format!(
+        "{RELEASE}: not credited: role owner uncredited by its run's files: {RELEASE_CASE} names a \
+         mappings file that has another digest at the case's end than before it, or none: the \
+         observer's log {log} does not hold one observation '{event}' of the case with the \
+         recorded digest, the selection ahead of the release and both ahead of the case's exit\n"
+    )
+}
+
+/// The observer's log of the episode `e7` as the judge joins its path from `receipt`: from the
+/// receipt's own directory, behind every link.
+fn log_of(receipt: &Path) -> PathBuf {
+    let run = receipt.parent().expect("the receipt stands in a directory");
+    let run = fs::canonicalize(run).expect("the run directory resolves");
+    run.join("../observer/e7.jsonl")
+}
+
+/// A release case that prints no line leaves a null end digest, an entry with no event and a log
+/// with no observation of a record, and the judge refuses its receipt by the pass's own sentence.
+/// The receipt alone is then given the release's two events, each an observation of the receipt's
+/// role, profile and episode for the case, under an ordinal the log does not hold, with the
+/// recorded digest as its detail: the pass over the receipt's own values now finds the release, and
+/// the judge still refuses, by the log, which holds neither observation and stands as the run left
+/// it. A judge that takes the two events from the receipt credits the edited receipt.
+#[test]
+fn a_release_s_two_events_written_into_the_receipt_alone_earn_no_credit() {
+    let mut state = release_state("");
+    let observer = state.observer();
+    let ran = state.lane(RELEASE, &["--observer", &observer]);
+    let receipt = ran.receipt_path();
+    let by_the_pass = format!(
+        "{RELEASE}: not credited: role owner uncredited by its evidence: {RELEASE_CASE} names a \
+         mappings file that has another digest at the case's end than before it, or none\n"
+    );
+    assert_eq!(
+        state.judge(RELEASE, &[&receipt]),
+        (1, by_the_pass),
+        "the case printed no line"
+    );
+    let log = log_of(&receipt);
+    let events = fs::read_to_string(&log).expect("the observer's log reads");
+    assert!(
+        !events.contains("mappings-"),
+        "the log holds no observation of a record: {events}"
+    );
+    let whole = fs::read_to_string(&receipt).expect("the receipt reads");
+    let mut whole = parsed(&whole);
+    let Some(Value::Array(cases)) = at(&mut whole, "hardware").get_mut("cases") else {
+        panic!("the section holds its cases")
+    };
+    let Some(Value::Object(case)) = cases.first_mut() else {
+        panic!("the section's first case is an object")
+    };
+    assert_eq!(case.get("mappings_after"), Some(&Value::Null));
+    let Value::Object(start) = member(case, "start") else {
+        panic!("the case records its start event: {case:?}")
+    };
+    let written = (1000..).zip(RELEASED).map(|(ordinal, name)| {
+        let mut event = start.clone();
+        event.insert("kind", text("observed"));
+        event.insert("ordinal", integer(ordinal));
+        event.insert("name", text(name));
+        event.insert("detail", text(RECORD_SHA256));
+        event.insert("case", text(RELEASE_CASE));
+        event.insert("after", Value::Object(Object::new()));
+        Value::Object(event)
+    });
+    case.insert("observed", Value::Array(written.collect()));
+    fs::write(&receipt, json::text(&Value::Object(whole))).expect("the receipt is written");
+    assert_eq!(
+        fs::read_to_string(&log).expect("the observer's log reads"),
+        events,
+        "the log stands as the run left it"
+    );
+    assert_eq!(
+        state.judge(RELEASE, &[&receipt]),
+        (1, unreleased(&log, RELEASED[0])),
+        "the two events stand in the receipt alone"
+    );
+}
+
+/// A release case that prints its two lines on the record the lane read is credited with the log
+/// as its run left it: one observation of each name with the recorded digest, the selection ahead
+/// of the release and both ahead of the case's exit event. Each change of the log alone then takes
+/// the credit, by a line that names the log and the first of the two events the log no longer
+/// holds in its place: both observations gone; both retold as events of another kind, of another
+/// role, of another profile, of another episode or of another case; the release ahead of the
+/// selection; either observation with the digest of another record; the release twice; and the
+/// release behind the case's exit event. The log put back as the run left it credits again. A
+/// judge that reads the two events from the receipt credits each changed log, one that reads the
+/// log for the two names alone credits the retold events, one that compares no digest credits the
+/// other record's, and one that reads no order credits the three changes of place and count.
+#[test]
+fn a_release_keeps_its_credit_only_with_its_two_observations_in_their_place_in_the_log() {
+    let mut state = release_state("selected=$(digest)\nreleased=$(digest)\n");
+    let observer = state.observer();
+    let ran = state.lane(RELEASE, &["--observer", &observer]);
+    assert_eq!(ran.code, 0, "{}{}", ran.out, ran.err);
+    let receipt = ran.receipt_path();
+    let log = log_of(&receipt);
+    assert_eq!(
+        state.judge(RELEASE, &[&receipt]),
+        (0, release_credited()),
+        "the release run as the lane left it"
+    );
+    let whole = fs::read_to_string(&log).expect("the observer's log reads");
+    let line = |holds: &str| {
+        let mut lines = whole.lines().filter(|line| line.contains(holds));
+        match (lines.next(), lines.next()) {
+            (Some(line), None) => line,
+            _ => panic!("the log holds one line with {holds}: {whole}"),
+        }
+    };
+    let [selected, released] = RELEASED.map(|name| line(&format!(r#""name": "{name}""#)));
+    let exit = line(r#""kind": "exit""#);
+    let place = |line: &str| whole.find(line).expect("the line stands in the log");
+    assert!(
+        place(selected) < place(released) && place(released) < place(exit),
+        "the run's own order: {whole}"
+    );
+    let without = |line: &str| whole.replacen(&format!("{line}\n"), "", 1);
+    let retold = |member: &str, recorded: &str, other: &str| {
+        let from = format!(r#""{member}": "{recorded}""#);
+        let to = format!(r#""{member}": "{other}""#);
+        [selected, released]
+            .iter()
+            .fold(whole.clone(), |log, line| {
+                let changed = line.replacen(&from, &to, 1);
+                assert_ne!(&changed, line, "the observation holds its {member}");
+                log.replacen(line, &changed, 1)
+            })
+    };
+    let of_another_record = |line: &str| {
+        let changed = line.replacen(RECORD_SHA256, OTHER_SHA256, 1);
+        assert_ne!(changed, line, "the observation holds the recorded digest");
+        whole.replacen(line, &changed, 1)
+    };
+    let other_case = format!("{RELEASE_CASE}_again");
+    let changes = [
+        (
+            "neither observation",
+            without(selected).replacen(&format!("{released}\n"), "", 1),
+            RELEASED[0],
+        ),
+        (
+            "both of another kind",
+            retold("kind", "observed", "noted"),
+            RELEASED[0],
+        ),
+        (
+            "both of another role",
+            retold("role", "owner", "owner-b"),
+            RELEASED[0],
+        ),
+        (
+            "both of another profile",
+            retold("profile", RELEASE, "spdk-volume"),
+            RELEASED[0],
+        ),
+        (
+            "both of another episode",
+            retold("episode", "e7", "e8"),
+            RELEASED[0],
+        ),
+        (
+            "both of another case",
+            retold("case", RELEASE_CASE, &other_case),
+            RELEASED[0],
+        ),
+        (
+            "the release ahead of the selection",
+            without(released).replacen(selected, &format!("{released}\n{selected}"), 1),
+            RELEASED[1],
+        ),
+        (
+            "the selection of another record",
+            of_another_record(selected),
+            RELEASED[0],
+        ),
+        (
+            "the release of another record",
+            of_another_record(released),
+            RELEASED[1],
+        ),
+        (
+            "the release twice",
+            whole.replacen(released, &format!("{released}\n{released}"), 1),
+            RELEASED[1],
+        ),
+        (
+            "the release behind the exit",
+            without(released).replacen(exit, &format!("{exit}\n{released}"), 1),
+            RELEASED[1],
+        ),
+    ];
+    let mut otherwise = Vec::new();
+    for (what, changed, missing) in changes {
+        assert_ne!(changed, whole, "{what}");
+        fs::write(&log, changed).expect("the log is written");
+        let judged = state.judge(RELEASE, &[&receipt]);
+        if judged != (1, unreleased(&log, missing)) {
+            otherwise.push((what, missing, judged));
+        }
+    }
+    assert_eq!(
+        otherwise,
+        Vec::new(),
+        "each change is refused by the log and the first event it no longer holds in its place"
+    );
+    fs::write(&log, &whole).expect("the log is written");
+    assert_eq!(
+        state.judge(RELEASE, &[&receipt]),
+        (0, release_credited()),
+        "the log as the run left it"
+    );
+}
+
+/// The reads hold a release case's two observations to the log and no other observation: the
+/// controller-reset case names `KESTRIKE_MAPPINGS`, ends on the digest the lane read ahead of it and
+/// relays its `observe: ` lines, and its receipt keeps its credit over a log from which every
+/// observation is gone. A judge that holds each observation of a receipt to the log refuses here.
+#[test]
+fn a_case_that_releases_nothing_keeps_its_credit_over_a_log_with_no_observation() {
+    let (mut state, profile, _, receipt) = credited();
+    let log = log_of(&receipt);
+    let events = fs::read_to_string(&log).expect("the observer's log reads");
+    let observed = r#""kind": "observed""#;
+    let kept: String = events
+        .lines()
+        .filter(|line| !line.contains(observed))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    assert_ne!(kept, events, "the run relayed its observations");
+    fs::write(&log, kept).expect("the log is written");
+    assert_eq!(
+        state.judge(profile, &[&receipt]),
+        (0, format!("{profile}: credited on platform row {ROW}\n")),
+        "the log holds no observation"
     );
 }

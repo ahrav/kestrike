@@ -2941,3 +2941,49 @@ fn the_reads_refuse_a_section_the_pass_refuses() {
         );
     }
 }
+
+/// The reads ask the pass's own rule whether a case ends as a release, and a fault of that rule is
+/// a defect of the case. Over the paired owner's receipt with its run's files, the reads find no
+/// defect under the roles the manifest declares. With the owner's declared case stripped of its
+/// `inputs`, which the pass returns as a fault ahead of every read of a run's files, the reads
+/// leave the role uncredited by that fault's sentence. Reads that took a fault for no release
+/// would find no defect there.
+#[test]
+fn a_fault_of_the_release_rule_is_a_defect_of_the_reads() {
+    let mut written = Written::new();
+    let place = resolved(Path::new(&written.token("@receipt:paired-owner")));
+    let section = object(member(object(receipt("paired-owner")), "hardware"));
+    let manifest = json::parse(manifest_text("plain")).expect("the manifest is JSON");
+    let profiles = object(member(object(&manifest), "profiles"));
+    let mut roles = object(member(object(member(profiles, "host-pair")), "roles")).clone();
+    let read = |roles: &Object| {
+        let found =
+            super::run_files::defect(&place, Some(section), Some(roles), &mut Default::default());
+        found.map(|defect| defect.to_string())
+    };
+    assert_eq!(
+        read(&roles),
+        None,
+        "the roles as the manifest declares them"
+    );
+    let Some(Value::Object(owner)) = roles.get_mut("owner") else {
+        panic!("the profile declares its owner")
+    };
+    let Some(Value::Array(cases)) = owner.get_mut("cases") else {
+        panic!("the owner declares its cases")
+    };
+    let [Value::Object(case)] = cases.as_mut_slice() else {
+        panic!("the owner declares one case")
+    };
+    assert!(
+        case.remove("inputs").is_some(),
+        "the case declares its inputs"
+    );
+    assert_eq!(
+        read(&roles),
+        Some(format!(
+            "role owner uncredited by its run's files: {OWNER_CASE} has a release that cannot be \
+             judged: the declared case holds no `inputs`"
+        ))
+    );
+}

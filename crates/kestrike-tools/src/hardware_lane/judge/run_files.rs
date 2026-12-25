@@ -1,6 +1,7 @@
 //! The files a role's run leaves beside its receipt, to which [`defect`] holds the receipt ahead of a
-//! credit: the two transcripts of each recorded case, and the case's exit event in the observer's
-//! log of the receipt's episode.
+//! credit: the two transcripts of each recorded case, the case's exit event in the observer's log
+//! of the receipt's episode and, for a case that ends as a release, its two observations of the
+//! released record in that log.
 //!
 //! The lane makes a role's run directory under its artifacts directory, directly under it where the
 //! directory's name, which the lane makes of the run's id, the attempt, the profile and the role,
@@ -30,9 +31,24 @@
 //! credit. The log must also hold the event the receipt's case records under `end`, so an exit
 //! event of another run of the role does not stand for the receipt's own: a receipt whose `end` is
 //! null, as a role with no observer directory writes it, has a defect beside any log. The reads
-//! hold a receipt's exit events to the log and its transcripts to the receipt. The other events a
-//! receipt copies from the log, its start, its readiness, an acknowledgement and a kill, are judged
-//! from the receipt's own values by the pass and are not held to the log.
+//! hold a receipt's exit events to the log and its transcripts to the receipt.
+//!
+//! They hold two more events to the log for one kind of case: a case whose null `mappings_after`
+//! the pass takes as a release, by [`released`]. A release is the one place where events of a
+//! receipt turn a file the lane did not find into credit, and the pass reads those events from the
+//! receipt's own copy. So the log must hold, among its events of kind `observed` for the receipt's
+//! episode, profile and role and for the case, exactly one of each name of [`RELEASED_RECORDS`],
+//! with the recorded `mappings.sha256` as its `detail`, the selection ahead of the release and both
+//! ahead of the exit event the case records under `end`. The order is the order of the log's
+//! lines: the lane's observer appends each event behind the log's last byte under an exclusive
+//! lock, so an event stands ahead of every event appended after it. The reads compare the log's
+//! own values and do not compare the two events with the receipt's copies of them. A role started
+//! twice under one episode leaves both runs' observations in the log: where one of the two names
+//! then stands there twice for the case, neither run's receipt keeps the credit of its release.
+//!
+//! The other events a receipt copies from the log, its start, its readiness, an acknowledgement, a
+//! kill and every other observation, are judged from the receipt's own values by the pass and are
+//! not held to the log.
 //!
 //! Each transcript is read whole and decoded as the lane's writer decodes it. The `test result:`
 //! lines the two streams print must be the case's recorded `summary`, and each witness the
@@ -56,6 +72,7 @@ use std::io::Read;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
+use crate::hardware_lane::defects::{ENDED, RELEASED_RECORDS, released};
 use crate::hardware_lane::record::keyed;
 use crate::hardware_lane::{artifact_name, is_episode_name, shape};
 use crate::json::{self, Integer, Object, Value};
@@ -77,11 +94,13 @@ const OBSERVER: &str = "observer";
 /// inode is no part of it.
 pub(super) type Claims = BTreeSet<((u64, u64), String)>;
 
-/// The exit events of one role in the observer's log of its episode, each the object its line
-/// holds, and the log's path as a reason writes it.
-struct Exits {
+/// The events of one role in the observer's log of its episode that a receipt is held to, those of
+/// kind `exit` and those of kind `observed`: each is the object its line holds, beside the place of
+/// that line among the log's nonblank lines. `log` is the log's path as a reason writes it.
+struct Events {
     log: String,
-    events: Vec<Value>,
+    exits: Vec<(usize, Value)>,
+    observed: Vec<(usize, Value)>,
 }
 
 /// `defect` returns the first reason the files beside `receipt` leave a role uncredited, and none
@@ -125,6 +144,13 @@ struct Exits {
 ///    be an object, and one of those events of the log must equal it in every member. The log then
 ///    holds the exit event of the receipt's own run, where an event of another run of the role
 ///    under the same episode, of the same status, does not stand for it.
+/// 7. For a case that [`released`] reads as a release, the log's events of kind `observed` that
+///    carry the section's `episode`, `profile` and `role` and the case's `id`. For each name of
+///    [`RELEASED_RECORDS`], in their order, exactly one must carry that `name`, its `detail` must
+///    equal the recorded `mappings.sha256`, and its line must stand behind the line of the name
+///    ahead of it and ahead of the first line that holds the case's `end`. The defect names the
+///    first name whose event does not stand so, and the log. A fault of [`released`], which the
+///    pass returns ahead of these reads, is a defect here.
 ///
 /// Values compare by Python's `==`, as the pass over a receipt's own values compares them. The
 /// caller has judged the receipt with [`judge_profile`](crate::hardware_lane::judge_profile), which
@@ -141,11 +167,13 @@ pub(super) fn defect(
     let run = receipt.parent().unwrap_or(Path::new(""));
     let found = match keyed(section, "cases") {
         Value::Array(cases) if !cases.is_empty() => {
+            let role = declared_role(roles, section);
             let held = Held {
                 run,
                 directory: identity(run),
-                declared: declared_cases(roles, section),
-                exits: exits(run, section),
+                role,
+                declared: declared_cases(role),
+                events: events(run, section),
             };
             let mut cases = cases.iter();
             cases.find_map(|case| case_defect(&held, case, claims))
@@ -156,21 +184,28 @@ pub(super) fn defect(
     found.map(|defect| text!("role ", role, " uncredited by its run's files: ", defect))
 }
 
-/// What the cases of one receipt are held to: the run directory with its identity, the cases the
-/// manifest declares for the receipt's role, and the role's exit events.
+/// What the cases of one receipt are held to: the run directory with its identity, the role the
+/// manifest declares for the receipt with its cases, and the role's events in the log.
 struct Held<'a> {
     run: &'a Path,
     directory: Result<(u64, u64), String>,
+    role: Option<&'a Object>,
     declared: &'a [Value],
-    exits: Result<Exits, Text>,
+    events: Result<Events, Text>,
 }
 
-/// The cases the manifest's profile declares for the role `section` names, where `roles` is the
-/// profile's `roles` and holds that role with an array of cases, and none otherwise.
-fn declared_cases<'a>(roles: Option<&'a Object>, section: Option<&Object>) -> &'a [Value] {
+/// The role `section` names among `roles`, the `roles` of the manifest's profile, where they hold
+/// it as an object, and none otherwise.
+fn declared_role<'a>(roles: Option<&'a Object>, section: Option<&Object>) -> Option<&'a Object> {
     let role = shape::string(keyed(section, "role")).ok();
     let role = role.and_then(|role| roles?.get_text(role));
-    match keyed(role.and_then(|role| shape::object(role).ok()), "cases") {
+    role.and_then(|role| shape::object(role).ok())
+}
+
+/// The cases the manifest declares for `role`, where it holds an array of cases, and none
+/// otherwise.
+fn declared_cases(role: Option<&Object>) -> &[Value] {
+    match keyed(role, "cases") {
         Value::Array(cases) => cases,
         _ => &[],
     }
@@ -250,14 +285,14 @@ fn case_defect(held: &Held, case: &Value, claims: &mut Claims) -> Option<Text> {
     if let Some(defect) = told(name, entry, held.declared, opened) {
         return Some(defect);
     }
-    let exits = match &held.exits {
-        Ok(exits) => exits,
+    let events = match &held.events {
+        Ok(events) => events,
         Err(cause) => return Some(text!(name, " has no exit event: ", cause)),
     };
-    let log = &exits.log;
-    let own = exits.events.iter();
-    let own: Vec<&Value> = own
-        .filter(|event| equal(member(event, "case"), id))
+    let log = &events.log;
+    let own = events.exits.iter();
+    let own: Vec<&(usize, Value)> = own
+        .filter(|(_, event)| equal(member(event, "case"), id))
         .collect();
     if own.is_empty() {
         return Some(text!(
@@ -267,7 +302,7 @@ fn case_defect(held: &Held, case: &Value, claims: &mut Claims) -> Option<Text> {
         ));
     }
     let exit = keyed(entry, "exit");
-    let mut statuses = own.iter().map(|event| member(event, "status"));
+    let mut statuses = own.iter().map(|(_, event)| member(event, "status"));
     if let Some(other) = statuses.find(|status| !equal(status, exit)) {
         let (exit, other) = (repr(exit), repr(other));
         return Some(text!(
@@ -288,14 +323,63 @@ fn case_defect(held: &Held, case: &Value, claims: &mut Claims) -> Option<Text> {
             end
         ));
     }
-    if !own.iter().any(|event| equal(event, end)) {
+    let Some((ended, _)) = own.iter().find(|(_, event)| equal(event, end)) else {
         return Some(text!(
             name,
             " records an exit event that is not in the observer's log ",
             log
         ));
+    };
+    let mut declared = held.declared.iter();
+    let declared = declared.find(|case| equal(member(case, "id"), id));
+    let declared = declared.and_then(|case| shape::object(case).ok());
+    // `told` found the case among the role's declared cases, so the three stand.
+    let (Some(role), Some(declared), Some(entry)) = (held.role, declared, entry) else {
+        return None;
+    };
+    let digest = match released(role, declared, entry) {
+        Ok(Some(digest)) => digest,
+        Ok(None) => return None,
+        Err(fault) => {
+            return Some(text!(name, " has a release that cannot be judged: ", fault));
+        }
+    };
+    let observed = events.observed.iter();
+    let observed: Vec<&(usize, Value)> = observed
+        .filter(|(_, event)| equal(member(event, "case"), id))
+        .collect();
+    let mut behind = None;
+    for record in RELEASED_RECORDS {
+        let at = placed(&observed, record, digest);
+        let Some(at) = at.filter(|at| behind < Some(*at) && at < ended) else {
+            let record = Text::from(record).repr();
+            return Some(text!(
+                name,
+                " ",
+                ENDED,
+                ": the observer's log ",
+                log,
+                " does not hold one observation ",
+                record,
+                " of the case with the recorded digest, the selection ahead of the release and \
+                 both ahead of the case's exit"
+            ));
+        };
+        behind = Some(at);
     }
     None
+}
+
+/// The place of the one event of `observed` that carries the name `record`, where exactly one does
+/// and its `detail` equals `digest`, and none otherwise.
+fn placed(observed: &[&(usize, Value)], record: &str, digest: &Value) -> Option<usize> {
+    let mut named = observed.iter().filter(
+        |(_, event)| matches!(member(event, "name"), Value::String(held) if *held == record),
+    );
+    match (named.next(), named.next()) {
+        (Some((at, event)), None) if equal(member(event, "detail"), digest) => Some(*at),
+        _ => None,
+    }
 }
 
 /// The first defect of what the two opened transcripts of the case `name` print against what its
@@ -398,16 +482,17 @@ fn member<'a>(event: &'a Value, key: &str) -> &'a Value {
     keyed(shape::object(event).ok(), key)
 }
 
-/// `exits` reads the observer's log of the episode `section` names, from the run directory `run`, and
-/// keeps its events of kind `exit` for the section's `episode`, `profile` and `role`. A line that is
-/// a JSON document other than an object is no event.
+/// `events` reads the observer's log of the episode `section` names, from the run directory `run`,
+/// and keeps its events of kind `exit` and of kind `observed` for the section's `episode`, `profile`
+/// and `role`, each with the place of its line among the log's nonblank lines. A line that is a
+/// JSON document other than an object is no event.
 ///
 /// # Errors
 ///
-/// `exits` returns the sentence of an `episode` that names no log, and of a log that does not open
+/// `events` returns the sentence of an `episode` that names no log, and of a log that does not open
 /// as a regular file, cannot be read, is not UTF-8 or holds a nonblank line that is no JSON document
 /// or that repeats a member of an object, whatever its kind.
-fn exits(run: &Path, section: Option<&Object>) -> Result<Exits, Text> {
+fn events(run: &Path, section: Option<&Object>) -> Result<Events, Text> {
     let named = |key: &str| keyed(section, key);
     let episode = named("episode");
     let name = match episode {
@@ -429,26 +514,37 @@ fn exits(run: &Path, section: Option<&Object>) -> Result<Exits, Text> {
     let read = file.read_to_end(&mut bytes);
     read.map_err(|error| unread(error.to_string()))?;
     let lines = String::from_utf8(bytes).map_err(|error| unread(error.to_string()))?;
-    let kind = Value::String(Text::from("exit"));
+    let [exit, observation] = ["exit", "observed"].map(|kind| Value::String(Text::from(kind)));
     let wanted = [
-        ("kind", &kind),
         ("episode", episode),
         ("profile", named("profile")),
         ("role", named("role")),
     ];
-    let mut events = Vec::new();
+    let (mut exits, mut observed) = (Vec::new(), Vec::new());
     let lines = newlines(lines);
-    for line in lines.split('\n').filter(|line| !strip_str(line).is_empty()) {
+    let lines = lines.split('\n');
+    let lines = lines.filter(|line| !strip_str(line).is_empty());
+    for (at, line) in lines.enumerate() {
         let event = json::parse_unique(line).map_err(|error| unread(error.to_string()))?;
         let Ok(members) = shape::object(&event) else {
             continue;
         };
         let ours = |(key, value): &(&str, &Value)| equal(keyed(Some(members), key), value);
-        if wanted.iter().all(ours) {
-            events.push(event);
+        if !wanted.iter().all(ours) {
+            continue;
+        }
+        let kind = keyed(Some(members), "kind");
+        match (equal(kind, &exit), equal(kind, &observation)) {
+            (true, _) => exits.push((at, event)),
+            (_, true) => observed.push((at, event)),
+            _ => {}
         }
     }
-    Ok(Exits { log, events })
+    Ok(Events {
+        log,
+        exits,
+        observed,
+    })
 }
 
 /// `regular` opens `path` for reading, through any links and without waiting on a FIFO's writer, and
