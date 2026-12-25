@@ -26,9 +26,13 @@
 //! that took one such place and ends at exit 2 leaves no file there, nor does a run that a
 //! signal ends as incomplete where its closing comparison of the checkout did not pass. A place that the run
 //! refuses is left as it stood. Words that the tool's argument reader refuses stand ahead of
-//! the run, and words that the command refuses itself stand ahead of its reading of the
+//! the run, and the words that [`asked`] refuses, by their form, by the job's fit to a module
+//! and by a value that names an absolute path, stand ahead of the command's reading of the
 //! place: no place is known then and no file is touched, so a receipt of an earlier run
-//! stays. A receipt's `key` is equal across two runs of one build of the verifier that each
+//! stays. Every other refusal stands behind the place, which the run has cleared by then,
+//! also where the words alone decide it: words other than the row's own judge, a job no arm
+//! serves, exact tests for an arm that judges records alone, and a ledger or a project file
+//! whose path the tree's reader refuses. A receipt's `key` is equal across two runs of one build of the verifier that each
 //! wrote a receipt of one row at one commit in one mode with one outcome and one detail.
 //!
 //! An [`Arm`] is the interface a lane fills. A further lane is added as one arm in a file of

@@ -28,7 +28,8 @@
 //! write and once behind it, and is not held between those readings or behind them: a
 //! directory that is moved and put back between two readings is not seen, and where the
 //! supplied path leads behind the last one is the caller's own matter. A closed directory is
-//! told by its own device and inode alone. A second mount of a directory below a closed one
+//! told by its resolved name and by its own device and inode, and by the identity of no
+//! directory below it. A second mount of a directory below a closed one
 //! shows the identity of that lower directory, which the run does not read, and a mount that
 //! gives a closed tree a device of its own, as a second network mount of one export or a
 //! stacking file system can, shows another identity than the tree's: a place under either is

@@ -415,8 +415,8 @@ fn elsewhere(path: &Path) -> std::io::Result<(u64, u64)> {
     }
 }
 
-/// The receipt stands outside the tree, and the tree is told by what it is and not by the
-/// name that leads to it. A directory above the place that has the identity of a closed
+/// The receipt stands outside the tree, and the tree is told by what it is beside the name
+/// that leads to it. A directory above the place that has the identity of a closed
 /// directory under another name, as a second mount of a closed tree gives it, makes the place
 /// one inside that tree: the placement refuses it and leaves the file that stands there. The
 /// run's end tells the closed directories through the same reading: a place whose directory
