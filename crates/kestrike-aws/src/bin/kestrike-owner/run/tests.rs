@@ -875,24 +875,29 @@ fn the_bring_up_s_end_or_its_unwind_is_read_into_a_kept_or_a_released_custody() 
     );
 }
 
-/// An extent's payload is 253,952 bytes, 62 units of 4,096, and an object's metadata takes at most 64 of
-/// them, so the largest body that rests in one extent holds 253,888 bytes.
-const ONE_EXTENT_BODY: u64 = 62 * 4096 - 64;
-
 /// The lab configuration, which a lab host's owner starts from, names a largest object that rests in one
-/// extent: the plan builds no sequence arena, and the storage refuses each fill of two extents or more. The
-/// expected size is the layout's extent payload less the metadata cap, worked by hand above. A lab
+/// extent, as the plan lays it out: the plan builds no sequence arena, and the storage refuses each fill of
+/// two extents or more. The size is an extent's payload, 62 units of 4,096 bytes, less the 64 bytes an
+/// object's metadata may take: 253,888 bytes. The plan's layout holds an entry for each extent a key may
+/// have and one more a key, so the lab configuration's 1,024 keys lay out 2,048 entries, and the same keys
+/// with an object of one byte more, which spans two extents, lay out 3,072; both worked by hand. A lab
 /// configuration whose largest object spans two extents fails it.
 #[test]
 fn the_lab_configuration_s_largest_object_rests_in_one_extent() {
     let (files, state, config) = lab_host("run-extent", None);
     let loaded = Config::load(&config).expect("the lab configuration loads");
-    assert_eq!(ONE_EXTENT_BODY, 253_888);
-    assert!(
-        loaded.object_bytes <= ONE_EXTENT_BODY,
-        "{} bytes",
-        loaded.object_bytes
-    );
+    assert_eq!((loaded.keys_max, loaded.object_bytes), (1_024, 253_888));
+    let recovery = CpuSet::from_cpus(&[1, 2]).expect("two CPUs inside the set's width");
+    let entries = |config: &Config| {
+        let plan = Plan::of(config, recovery).map_err(|refused| refused.to_string());
+        plan.map(|plan| plan.layout().entries)
+    };
+    assert_eq!(entries(&loaded), Ok(2_048));
+    let wider = Config {
+        object_bytes: 253_889,
+        ..loaded
+    };
+    assert_eq!(entries(&wider), Ok(3_072));
     removed([files, state]);
 }
 
