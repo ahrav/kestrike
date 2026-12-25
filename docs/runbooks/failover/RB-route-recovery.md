@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 56 |
+| Revision | 57 |
 | Status | DRAFT |
 | Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `shard-recovering`, `fresh-refused`, `owner-stalled`, `owner-ended-fault`, `metadata-unsupported`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. An owner entry that reads `other-device` or `blank-device` fires no row either; [its section below](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device) routes it. An owner entry with `entries.metadata` `unloadable` that RB-blocker's step 3 sends to the row `load-refused` enters at that row. |
@@ -314,9 +314,9 @@ clock: where the slot's verdict refuses nothing, a load with an unread unit and 
 and a load whose slot decode withheld an entry reads `unrestorable` with the cause `saved`.
 [RB-activation step 12](RB-activation.md#step-12-a-warm-restart-reads-a-trusted-clock) states the clock's
 prerequisite and its preflight. On AArch64 the shipped reader trusts a reading only behind a recorded daemon
-executable whose digest is an entry of its table of audited executables, which holds no entry at this revision:
-the reader reads untrusted on AArch64 with the daemon or
-without it. Where no earlier refusal stands, a load there of absent pairs and no failed data unit opens empty
+executable whose digest is an entry of its table of audited executables, which holds one entry, the build of
+`crates/kestrike/clock-daemon/README.md`: behind another executable, or with no record, the reader reads untrusted.
+Where the reader reads untrusted and no earlier refusal stands, a load of absent pairs and no failed data unit opens empty
 with no operator, each kept entry `omitted`, never `expired`; a present pair or a failed data unit holds it
 `unrestorable` with the cause `clock`. While an owner's reader reads the clock untrusted, the owner acknowledges and
 serves each FILL with no portable expiry pair (`Absent::Untrusted` of `portable` in
@@ -636,10 +636,10 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
     reads the device again where it passes the reader's earlier checks;
   - the writer's order on AArch64: the shipped reader trusts a reading there only behind a recorded daemon
     executable whose digest is an entry of its table of audited executables
-    ([RB-activation check 12.12](RB-activation.md#step-12-a-warm-restart-reads-a-trusted-clock)); at this
-    revision the table holds no entry, so the reader reads untrusted there with the daemon or
-    without it, and a warm load there that may hold a present pair is refused; it is the cause only where
-    every earlier check of the reader's verdict passed. Behind an entry, the same cause reads where no record
+    ([RB-activation check 12.12](RB-activation.md#step-12-a-warm-restart-reads-a-trusted-clock)); the
+    table holds one entry, and a reader of a build whose table holds none reads untrusted there with the daemon or
+    without it, so a warm load there that may hold a present pair is refused; it is the cause only where
+    every earlier check of the reader's verdict passed. The same cause reads where no record
     stands, the record is refused, the recorded process ended or was replaced by a build outside the table:
     the probe's member `writer` names which, and `crates/kestrike/clock-daemon/README.md` says what stands
     behind each word. Each act that readme names beside a word changes the host and is no part of this step,
@@ -692,10 +692,10 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
   there: `read=3 blocked` ahead of the reading's members, with exit status 1, and the members behind the word
   `blocked` are what the one sample showed and pass nothing; a run with no bound whose reading is untrusted and
   that no wait changes prints read 3 with its cause and no word `blocked`, and is recorded as failed: on either
-  target at a segment of another layout version or with disruption support off, and on AArch64 where the table
-  holds no entry or the recorded process lives with a digest outside it; a trusted
+  target at a segment of another layout version or with disruption support off, and on AArch64 where the
+  recorded process lives with a digest outside the table or the probe's build holds a table with no entry; a trusted
   reading that is wider does not end the wait, and a read that reaches the bound is recorded as failed at that bound.
-  On an AArch64 host the wait ends at once where the table of audited executables holds no entry or the probe's reader finds a record whose process lives and whose digest is no entry of it (`writer=unaudited`): at this revision the table holds no entry and no verdict of the reader reads
+  On an AArch64 host the wait ends at once where the probe's reader finds a record whose process lives and whose digest is no entry of the table of audited executables (`writer=unaudited`), or where the probe's build holds a table with no entry: no verdict of that reader reads
   trusted there, so read 3 is recorded as failed, with the cause it gives: the reader's floor where no
   update of the writer stands behind the probe reader's construction, and the writer's order behind such an update,
   where every earlier check passes. Where the probe's reader cannot open the segment or the marker device at its
