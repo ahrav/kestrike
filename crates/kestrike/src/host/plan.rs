@@ -47,8 +47,9 @@
 //!   [`recovery_cpus`] never returns.
 //! - VET-COMPARES-LAYOUT: [`Plan::vet`] compares the volume record's layout with the plan's, reads no page and
 //!   writes nothing. A shard's coverage pages are the fence's to judge, with the recovery sequences' own ends
-//!   behind it. The storage's object slots and the index's limit are both the layout's entry cap, so every
-//!   plan a layout fits installs what a tenure under any other of them recorded.
+//!   behind it. The storage's object slots and the index's limit are both the layout's entry cap, so no plan
+//!   a layout fits refuses a load for its slot count or its index's limit. The text of [`Plan::vet`] names the
+//!   limits an equal layout does not show.
 //!
 //! The constants are this module's: the configuration names the volume's bytes, its keys and its largest
 //! object, and every other value of the sizing stands here; the members a host gate compares are the attach
@@ -595,7 +596,7 @@ fn watermarked(
 /// The index's validated configuration over `storage`: [`SHARDS`] shards that admit as many visible entries
 /// each as `storage` holds object slots, with [`FILLS`] fill records. A tenure bounds the history a later load
 /// replays by its slots, so an index of fewer entries would refuse a load that its own layout admits; with the
-/// two counts equal, every plan a layout fits installs what any other of them recorded.
+/// two counts equal, no plan a layout fits refuses a load for its index's limit.
 fn index(storage: &ValidatedConfig) -> Result<ValidatedIndex, String> {
     let (limits, fills) = ([storage.volume().slot_count; SHARDS], [FILLS; SHARDS]);
     let index = IndexConfig {
@@ -935,14 +936,15 @@ impl Plan {
     ///
     /// A matching layout shows an equal entry cap and, since the plan's storage takes its object slots and its
     /// index's limit from that cap, a slot count and an index limit equal to those of every plan the layout
-    /// fits, so a start under any of them installs what a tenure under another recorded. The slot count is the
-    /// seeded volume's own where the volume's seeder took its slots from the entry cap as well. A matching
-    /// layout does not show an equal key count, an equal payload range or an equal body cap: no record holds
+    /// fits, so a start under any of them refuses no load for either count. The slot count is the seeded
+    /// volume's own where the volume's seeder took its slots from the entry cap as well. A matching layout
+    /// does not show an equal key count, an equal payload range or an equal body cap: no record holds
     /// `keys_max`, `volume_bytes` or `object_bytes`. A start over a changed volume or a changed body cap can
-    /// refuse the warm load for a limit and drop an intact checkpoint, which loses the warm cache and serves no
-    /// wrong byte. Two plans of an equal layout differ in their keys where their body caps span different
-    /// extents: the plan of fewer keys holds a higher free-slot floor, its maintenance evicts down to its own
-    /// count, and a case of this module starts one warm over the volume the other filled.
+    /// refuse the warm load for a limit of its own, and the fallback can then drop an intact checkpoint, which
+    /// loses the warm cache and serves no wrong byte. Two plans of an equal layout differ in their keys where
+    /// their body caps span different extents: the plan of fewer keys holds a higher free-slot floor, its
+    /// maintenance evicts down to its own count, and a case of this module starts one warm over the volume the
+    /// other filled.
     ///
     /// # Errors
     ///
