@@ -981,37 +981,6 @@ fn clocked(cycle: &mut Cycle, word: Option<&str>) {
 }
 
 #[test]
-fn an_unknown_word_ends_the_start_and_the_owner_with_2_and_writes_nothing() {
-    let mut cycle = Cycle::new();
-    let host = Host::system();
-    let caller = (own_euid(), (0, &host));
-    let ahead = listed(&cycle.state);
-    for word in ["", "shipped", "SEGMENT"] {
-        clocked(&mut cycle, Some(word));
-        let records = cycle.records(&cycle.host.0);
-        let launched = std::cell::Cell::new(0);
-        let started = start_under(
-            &cycle.var(),
-            caller,
-            |_| -> Lingering { panic!("a refused word makes no units") },
-            |_, _, _, _, _, _| {
-                launched.set(launched.get() + 1);
-                7
-            },
-        );
-        assert_eq!((started, launched.get()), (2, 0), "{word:?}: the start");
-        let built = std::cell::Cell::new(0);
-        let kind = |binder: Binder, word: Option<&str>| {
-            built.set(built.get() + 1);
-            super::commands::ebs(binder, word)
-        };
-        let owned = owner_under(&cycle.var(), caller, &kind, &records);
-        assert_eq!((owned, built.get()), (2, 0), "{word:?}: the owner");
-        assert_eq!(listed(&cycle.state), ahead, "{word:?}: nothing written");
-    }
-}
-
-#[test]
 fn a_start_hands_its_unit_the_word_segment_alone_and_lists_the_name_as_read() {
     let mut cycle = Cycle::new();
     let name = super::super::cell::inputs::Reader::name(CLOCK);
@@ -1042,14 +1011,15 @@ fn a_start_hands_its_unit_the_word_segment_alone_and_lists_the_name_as_read() {
 }
 
 #[test]
-fn the_owner_command_refuses_a_state_directory_of_the_other_clock_with_2_ahead_of_its_custody() {
+fn the_owner_command_exits_2_ahead_of_its_custody_for_an_unknown_word_and_for_another_clock_s_directory()
+ {
     let host = Host::system();
     if host.in_initial_pid_namespace().ok() != Some(true) {
         eprintln!("skipped: the owner's rows need the host's PID namespace");
         return;
     }
     crate::exact_child::run(
-        "storage::device::spdk::hardware_tests::gated::clock_tests::the_owner_command_refuses_a_state_directory_of_the_other_clock_with_2_ahead_of_its_custody",
+        "storage::device::spdk::hardware_tests::gated::clock_tests::the_owner_command_exits_2_ahead_of_its_custody_for_an_unknown_word_and_for_another_clock_s_directory",
         std::time::Duration::from_secs(120),
         || {
             let caller = (own_euid(), (0, &host));
@@ -1066,6 +1036,13 @@ fn the_owner_command_refuses_a_state_directory_of_the_other_clock_with_2_ahead_o
             };
             let mut cycle = Cycle::new();
             cycle.started(1);
+            for word in ["", "shipped", "SEGMENT"] {
+                clocked(&mut cycle, Some(word));
+                let ahead = listed(&cycle.state);
+                assert_eq!(ran(&cycle), (2, 0), "{word:?}: an unknown word");
+                assert_eq!(listed(&cycle.state), ahead, "{word:?}: nothing written");
+            }
+            clocked(&mut cycle, None);
             reached(&cycle, "the scripted owner of a fresh directory");
             assert_eq!(clock_marked(&cycle.state), Ok(false));
             cycle.started(2);
@@ -1105,7 +1082,7 @@ fn the_owner_command_refuses_a_state_directory_of_the_other_clock_with_2_ahead_o
 }
 
 #[test]
-fn a_start_refuses_a_state_directory_of_the_other_clock_with_2_ahead_of_its_launch() {
+fn a_start_exits_2_ahead_of_its_launch_for_an_unknown_word_and_for_another_clock_s_directory() {
     let host = Host::system();
     if host.in_initial_pid_namespace().ok() != Some(true) {
         eprintln!("skipped: the start's rows need the host's PID namespace");
@@ -1131,6 +1108,13 @@ fn a_start_refuses_a_state_directory_of_the_other_clock_with_2_ahead_of_its_laun
     };
     let mut cycle = Cycle::new();
     cycle.manifested();
+    for word in ["", "shipped", "SEGMENT"] {
+        clocked(&mut cycle, Some(word));
+        let ahead = listed(&cycle.state);
+        assert_eq!(started(&cycle), (2, 0), "{word:?}: an unknown word");
+        assert_eq!(listed(&cycle.state), ahead, "{word:?}: nothing written");
+    }
+    clocked(&mut cycle, None);
     assert_eq!(
         started(&cycle),
         (7, 1),
