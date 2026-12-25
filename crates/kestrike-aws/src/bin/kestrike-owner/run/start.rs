@@ -81,7 +81,7 @@ use super::exits::{End, LABELS, usage, word};
 use super::hold::{Parked, hold, in_reach};
 use super::lines::{Lines, written};
 use super::stage::Stage;
-use super::tenure::{Outcome, Parts, incarnation};
+use super::tenure::{Cycle, Outcome, Parts, incarnation};
 
 /// The words behind `run`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -546,10 +546,12 @@ pub(crate) fn closed(outcome: Outcome) -> (End, String) {
             if let Some(install) = install {
                 line.push_str(&format!("; the connect's install is refused: {install}"));
             }
-            let Some(cycle) = cycle else {
-                return (End::of(&exit, left.as_ref()), line);
+            let ended = match cycle {
+                Cycle::Whole => return (End::of(&exit, left.as_ref()), line),
+                Cycle::Ended(ended) => ended.to_string(),
+                Cycle::Unproven => "cycle: the cycle's end is not proven".to_owned(),
             };
-            line.push_str(&format!("; {cycle}: the next start follows a reset"));
+            line.push_str(&format!("; {ended}: the next start follows a reset"));
             (End::Cycle, line)
         }
     }

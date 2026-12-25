@@ -41,8 +41,9 @@ pub(crate) enum End {
     Waits = 7,
     /// A line of the incarnation was not written whole; the last line on standard error names the end.
     Unwritten = 8,
-    /// A store request ended unknown or failed as unavailable: the cycle ended, and the next start follows
-    /// a reset.
+    /// A store request ended unknown or failed as unavailable, or no proof stands that none did (the
+    /// incarnation returned no store client, or an exit of it unwound): the cycle ended, and the next start
+    /// follows a reset.
     Cycle = 9,
     /// The admission of the boot's mark refused the start, with no memory taken and no device touched: a mark
     /// of the running boot stands; a mark stands and the host's boot id was not read; a mark of another boot
@@ -104,7 +105,8 @@ pub(crate) const ENDS: [(End, u8, &str); 11] = [
     (
         End::Cycle,
         End::Cycle.status(),
-        "a store request ended unknown or failed as unavailable; the next start follows a reset",
+        "a store request ended unknown or failed as unavailable, or the cycle's end is not proven; the \
+         next start follows a reset",
     ),
     (
         End::Marked,
@@ -137,8 +139,9 @@ impl End {
 
     /// The end of an incarnation whose one exit is `exit` and whose park, where one ran, ended `left`. An
     /// exit that parks ends by its park's end. Where no park ran behind it, the incarnation lost its store
-    /// client, and its starter reruns the process as behind a park that a failed role read ended: the stop
-    /// behind such an exit was proven, since a `run` whose stop stays unproven does not end.
+    /// client: by its label that is a rerun, and the run's reading of its cycle ends such a run with the
+    /// cycle's status (`tenure::Cycle`). The stop behind such an exit was proven, since a `run` whose stop
+    /// stays unproven does not end.
     pub(crate) fn of(exit: &Exit, left: Option<&Exit>) -> Self {
         match (exit, left) {
             (parked, Some(left)) if parked.parks() => Self::of(left, None),

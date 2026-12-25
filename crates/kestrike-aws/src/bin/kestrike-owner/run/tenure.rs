@@ -31,7 +31,12 @@
 //!   no lane and the tenure ends through its teardown and the stop ([`lane_behind`]); on each serving turn,
 //!   as the duties' gain, where an end ends the tenure on that turn; and once more on the client the
 //!   incarnation returns. A park behind an exit holds the client inside the incarnation function, so an
-//!   end a parked incarnation's requests name is read only when that park ends.
+//!   end a parked incarnation's requests name is read only when that park ends. What the library's reading
+//!   of a tally leaves to the tenure's caller is decided here ([`Cycle::read`]): an incarnation that
+//!   returns no store client, and an exit of the incarnation or of its park that unwound, behind which a
+//!   store call may stand that no tally counted, hold no proof that the cycle named no end, and the run
+//!   ends as behind an end of the cycle. The client's alarm behind a failed watermark write follows a
+//!   request whose own outcome the client knows, and its run ends by its exit.
 //! - TURNS-GO-ON: the turn clock is boot time in microseconds and never stands still ([`Turns`]). A suspend
 //!   the boot clock detects is acknowledged at the reading that meets it, so the clock goes on with the
 //!   suspended time counted. A clock that gives no reading behind that is failed for the incarnation's
@@ -72,7 +77,7 @@ use kestrike::host::link::{Link, Run};
 use kestrike::host::plan::{self, Plan};
 use kestrike::host::recover::Role;
 use kestrike::host::serve::{Attachment, Endpoint};
-use kestrike::host::{Duties, Exit, HostGate, Incarnated, Inputs, Lane, incarnate};
+use kestrike::host::{Duties, Exit, HostGate, Incarnated, Inputs, Lane, Rerun, incarnate};
 use kestrike::native::{Burst, Dataplane, EnaPort, Handoff, Port, Returned};
 use kestrike::net::{Keys, Owner, OwnerConfig};
 use kestrike::storage::device::connect::ConnectError;
@@ -132,12 +137,46 @@ pub(crate) enum Outcome {
         exit: Exit,
         /// How the park behind an exit that parks ended, where one ran.
         left: Option<Exit>,
-        /// The end of the store cycle, where a request of the incarnation ended unknown or failed as
-        /// unavailable.
-        cycle: Option<CycleEnd>,
+        /// What the run holds of its store cycle.
+        cycle: Cycle,
         /// The refusal of the connect's install, which the fencer does not keep.
         install: Option<String>,
     },
+}
+
+/// What a run holds of its store cycle at its incarnation's end (CYCLE-ENDS-THE-RUN).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Cycle {
+    /// The returned client's whole tally names no end, and no exit unwound: the cycle goes on.
+    Whole,
+    /// A request of the incarnation ended unknown or failed as unavailable.
+    Ended(CycleEnd),
+    /// No proof stands that the cycle named no end.
+    Unproven,
+}
+
+impl Cycle {
+    /// The reading at an incarnation's end. `seen` is the end the lane's start or a serving turn read;
+    /// `tallied` is the reading of the returned client's whole tally, `None` where the incarnation returned
+    /// no client; `exit` and `left` are its exit and its park's end. The whole tally is read first: it
+    /// holds every request the client returned, a turn's reading among them. Where neither names an end,
+    /// the cycle is whole only behind a client that came back and exits that did not unwind: a fallback
+    /// that unwound ends its incarnation unwound as well.
+    pub(crate) fn read(
+        seen: Option<CycleEnd>,
+        tallied: Option<Option<CycleEnd>>,
+        exit: &Exit,
+        left: Option<&Exit>,
+    ) -> Self {
+        let unwound = |ended: &Exit| matches!(ended, Exit::Rerun(Rerun::Unwound));
+        match tallied.flatten().or(seen) {
+            Some(end) => Self::Ended(end),
+            None if tallied.is_none() || unwound(exit) || left.is_some_and(unwound) => {
+                Self::Unproven
+            }
+            None => Self::Whole,
+        }
+    }
 }
 
 /// Which of its two callers a call of `park` has (STANDBY-ENDS).
@@ -464,7 +503,7 @@ where
             } = ending;
             // The tally of the client's whole life names an end that the serving turns' gain did not
             // show: a request of the role read, of the sequence or of the park.
-            let tallied = client.and_then(|client| CycleEnd::of(&client.outcomes()));
+            let tallied = client.map(|client| CycleEnd::of(&client.outcomes()));
             let returned = match stopped {
                 Stopped::Nothing(transport) => Some(transport),
                 Stopped::Custody(Ok(())) => None,
@@ -474,9 +513,9 @@ where
             let outcome = match parking.get() {
                 Parking::Standby => Outcome::Standby,
                 Parking::Unstopped | Parking::Stopped => Outcome::Ended {
+                    cycle: Cycle::read(cycle.get(), tallied, &exit, left.as_ref()),
                     exit,
                     left,
-                    cycle: cycle.get().or(tallied),
                     install,
                 },
             };

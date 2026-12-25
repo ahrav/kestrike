@@ -49,7 +49,7 @@ use super::exits::{ENDS, End, LABELS, usage, word};
 use super::hold::in_reach;
 use super::lines::Lines;
 use super::start::{Custody, Start, Words, closed, finished, guarded, left, on};
-use super::tenure::{Outcome, Parking, Turns, lane_behind, park, reading};
+use super::tenure::{Cycle, Outcome, Parking, Turns, lane_behind, park, reading};
 use crate::lab_tests::{identity_host, lab_host, locking, snapshot, spawning};
 
 /// The usage text, whole.
@@ -71,7 +71,8 @@ const USAGE: &str = concat!(
     "  7  the records name this host standby or in no role; this build runs no standby's wait, and no ",
     "recovery ran\n",
     "  8  a line of the incarnation was not written whole; the last line on standard error names the end\n",
-    "  9  a store request ended unknown or failed as unavailable; the next start follows a reset\n",
+    "  9  a store request ended unknown or failed as unavailable, or the cycle's end is not proven; the ",
+    "next start follows a reset\n",
     "  10  the mark of the boot in the state directory refused the start, with no memory taken and no ",
     "device touched: a mark of this boot stands that no proven stop lifted, or the mark cannot be read, ",
     "told stale or removed; the run's line says which refusal it is, and names the reboot where one is ",
@@ -984,7 +985,7 @@ fn the_bring_up_s_end_or_its_unwind_is_read_into_a_kept_or_a_released_custody() 
     let stopped = || Outcome::Ended {
         exit: Exit::Stopped,
         left: None,
-        cycle: None,
+        cycle: Cycle::Whole,
         install: None,
     };
     assert_eq!(
@@ -1111,7 +1112,8 @@ fn an_exit_ends_the_run_by_its_label_and_a_park_by_its_own_end() {
 /// the connect's refused install in the line where one stands. The end of a store cycle takes the status of
 /// the cycle, 9, for a request that ended unknown and for one that failed as unavailable, whether a serving
 /// turn read it and ended the tenure on the fault it gives or the client's tally named it behind a stop; the
-/// same exits with no cycle's end keep their own statuses, 6 and 0. A host the records name standby, and a
+/// same exits with no cycle's end keep their own statuses, 6 and 0. A cycle whose end is not proven takes
+/// status 9 as well, with words of its own, whatever the exit. A host the records name standby, and a
 /// host in no role, end with the waiting role's status, 7, and the standby's line says that this build runs
 /// no standby's wait. An end that gives a cycle's end the status of its exit, so that its starter starts
 /// again with no reset, fails it; so does one that ends a standby's wait with the status of a stop.
@@ -1128,13 +1130,13 @@ fn an_incarnation_ends_by_its_exit_by_a_store_cycle_s_end_or_as_a_waiting_role()
         (end.status(), line)
     };
     assert_eq!(
-        told(ended(Exit::Stopped, None, None, None)),
+        told(ended(Exit::Stopped, None, Cycle::Whole, None)),
         (0, "ended stopped: Stopped".to_owned())
     );
-    let parked = ended(Exit::Retired, Some(Exit::Stopped), None, None);
+    let parked = ended(Exit::Retired, Some(Exit::Stopped), Cycle::Whole, None);
     let line = "ended retired: Retired; its park ended Stopped";
     assert_eq!(told(parked), (0, line.to_owned()));
-    let uninstalled = ended(Exit::Deposed, None, None, Some("Fenced".to_owned()));
+    let uninstalled = ended(Exit::Deposed, None, Cycle::Whole, Some("Fenced".to_owned()));
     let line = "ended deposed: Deposed; the connect's install is refused: Fenced";
     assert_eq!(told(uninstalled), (5, line.to_owned()));
 
@@ -1152,23 +1154,80 @@ fn an_incarnation_ends_by_its_exit_by_a_store_cycle_s_end_or_as_a_waiting_role()
         let line =
             format!("ended fault: Fault(\"{words}\"); {words}: the next start follows a reset");
         assert_eq!(
-            told(ended(fault.clone(), None, Some(cycle), None)),
+            told(ended(fault.clone(), None, Cycle::Ended(cycle), None)),
             (9, line)
         );
-        assert_eq!(told(ended(fault, None, None, None)).0, 6, "{cycle:?}");
+        assert_eq!(
+            told(ended(fault, None, Cycle::Whole, None)).0,
+            6,
+            "{cycle:?}"
+        );
         // The client's tally named the end behind a tenure that a stop ended.
         let line = format!("ended stopped: Stopped; {words}: the next start follows a reset");
         assert_eq!(
-            told(ended(Exit::Stopped, None, Some(cycle), None)),
+            told(ended(Exit::Stopped, None, Cycle::Ended(cycle), None)),
             (9, line)
         );
     }
+    // A cycle whose end is not proven: an exit that unwound, and a retired role that lost its client.
+    let unproven = "cycle: the cycle's end is not proven: the next start follows a reset";
+    let unwound = Exit::Rerun(Rerun::Unwound);
+    let line = format!("ended rerun: Rerun(Unwound); {unproven}");
+    assert_eq!(told(ended(unwound, None, Cycle::Unproven, None)), (9, line));
+    let line = format!("ended retired: Retired; {unproven}");
+    assert_eq!(
+        told(ended(Exit::Retired, None, Cycle::Unproven, None)),
+        (9, line)
+    );
 
     let standby = "the records name this host standby; this build runs no standby's wait, and no recovery \
                    ran";
     assert_eq!(told(Outcome::Standby), (7, standby.to_owned()));
     let unnamed = "the records name this host in no role (Unnamed); no recovery ran";
     assert_eq!(told(Outcome::Waits(Role::Unnamed)), (7, unnamed.to_owned()));
+}
+
+/// CYCLE-ENDS-THE-RUN, the reading at an incarnation's end. The cycle is whole behind a client that came
+/// back with a tally that names no end and exits that did not unwind, a park's end by a changed role among
+/// them. It is ended where the tally or a turn names an end, and the whole tally is read first: a turn that
+/// read an unavailable read does not hide the unknown write the tally holds. It is not proven where the
+/// incarnation returned no client, where its exit unwound, and where its park ended on an unwind. A
+/// reading that takes a lost client for a tally that names no end, and one that reads an unwound exit as
+/// every rerun, each fail it.
+#[test]
+fn a_run_reads_its_cycle_as_whole_only_behind_a_returned_client_and_exits_that_did_not_unwind() {
+    let clean = Some(None);
+    let changed = Exit::Rerun(Rerun::RoleChanged);
+    let unwound = Exit::Rerun(Rerun::Unwound);
+    let read = Cycle::read;
+    assert_eq!(read(None, clean, &Exit::Stopped, None), Cycle::Whole);
+    assert_eq!(read(None, clean, &changed, None), Cycle::Whole);
+    assert_eq!(
+        read(None, clean, &Exit::Retired, Some(&changed)),
+        Cycle::Whole
+    );
+
+    let (unknown, unavailable) = (CycleEnd::Unknown, CycleEnd::Unavailable);
+    let ended = [
+        (Some(unavailable), clean, unavailable),
+        (None, Some(Some(unknown)), unknown),
+        (Some(unavailable), Some(Some(unknown)), unknown),
+        (Some(unavailable), None, unavailable),
+    ];
+    for (seen, tallied, end) in ended {
+        let cycle = read(seen, tallied, &unwound, None);
+        assert_eq!(cycle, Cycle::Ended(end), "{seen:?}, {tallied:?}");
+    }
+
+    // No client came back: no tally stands to read.
+    assert_eq!(read(None, None, &Exit::Stopped, None), Cycle::Unproven);
+    assert_eq!(read(None, None, &Exit::Retired, None), Cycle::Unproven);
+    // An exit, or a park's end, that unwound: a store call may stand that no tally counted.
+    assert_eq!(read(None, clean, &unwound, None), Cycle::Unproven);
+    assert_eq!(
+        read(None, clean, &Exit::Retired, Some(&unwound)),
+        Cycle::Unproven
+    );
 }
 
 /// STANDBY-ENDS, the two callers of the composition's park. Ahead of every stop a call is a standby's wait:

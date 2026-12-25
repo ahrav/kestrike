@@ -64,7 +64,9 @@
 //!   such an end. On a listed host the mark stands beside the held process, and where that process is ended
 //!   from outside the boot's next start is refused with status 10.
 //! - A store request that ends unknown or fails as unavailable ends the cycle: the tenure ends on the turn
-//!   that reads it, the run ends with the cycle's status, and the next start follows a reset.
+//!   that reads it, the run ends with the cycle's status, and the next start follows a reset. So ends a run
+//!   that holds no proof that its cycle named no end: one whose incarnation returned no store client, and
+//!   one whose incarnation or park ended on an unwind.
 //! - The statuses stand in one table (`exits`), which the usage text prints.
 //!
 //! What this build leaves out: the status link and the two record files, the standby's wait, and the
