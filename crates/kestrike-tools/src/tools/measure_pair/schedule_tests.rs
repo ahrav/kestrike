@@ -872,21 +872,40 @@ fn the_schedule_takes_each_file_the_form_allows() {
     };
     let desk = Desk::new();
     let (fills, hit_rate) = (ROWS[4], ROWS[5]);
+    let absent = steady.clone().filter(|at| base[*at].contains("\"miss\""));
+    let unfilled_note = format!(
+        "1 of the {} requests the row expects ended with another outcome, above one in a \
+         thousand",
+        absent.count()
+    );
+    let mut sizes = workload().object_bytes().to_vec();
+    sizes.sort_unstable();
+    let by_size = sizes.iter().map(|size| {
+        let sized = |at: &usize| number(&base[*at], 5) == *size;
+        let (started, others) = (saturation.clone().filter(sized).count(), sized(&lost));
+        format!("{size}: {} of {started}", u8::from(others))
+    });
+    let missed_note = format!(
+        "of the requests the phase saturation started, by record size, {} ended with another \
+         outcome, above one in a thousand of a record size or with none started of a record \
+         size of positive weight",
+        by_size.collect::<Vec<_>>().join(", ")
+    );
     for (lines, left, what) in [
         (driver_of(2), None, "the second seed's file"),
         (
             admitted(&closed(refused, &unfilled)),
-            Some(fills),
+            Some((fills, &unfilled_note)),
             "a refused GET with no fill",
         ),
         (
             admitted(&closed(failed, &unfilled)),
-            Some(fills),
+            Some((fills, &unfilled_note)),
             "a fill that ended in an error",
         ),
         (
             closed(missed, &[("hits", -1), ("compared_bytes", -compared)]),
-            Some(hit_rate),
+            Some((hit_rate, &missed_note)),
             "a saturation miss with no fill",
         ),
         (
@@ -907,24 +926,27 @@ fn the_schedule_takes_each_file_the_form_allows() {
     ] {
         let ended = desk.lines(&lines, &[]);
         assert_eq!(ended.code, 0, "{what}: {:?}", ended.err);
-        let printed = |row: &&str| ended.out.contains(&format!("\"io2-served.{row}\""));
-        let printed: Vec<&str> = ROWS.iter().copied().filter(printed).collect();
+        let target = |line| {
+            let row = str::strip_prefix(line, "MEASURE {\"target\": \"io2-served.");
+            let row = row.and_then(|row| row.split_once('"'));
+            row.map_or(line, |(row, _)| row)
+        };
+        let printed: Vec<&str> = ended.out.lines().map(target).collect();
         let expected: Vec<&str> = ROWS
             .iter()
             .copied()
-            .filter(|row| Some(*row) != left)
+            .filter(|row| left.is_none_or(|(left, _)| left != *row))
             .collect();
         assert_eq!(printed, expected, "{what}: {:?}", ended.err);
-        let noted = ended
-            .err
-            .iter()
-            .filter(|note| left.is_some_and(|row| note.contains(row)));
-        assert_eq!(
-            noted.count(),
-            usize::from(left.is_some()),
-            "{what}: {:?}",
-            ended.err
-        );
+        let counts = |line: &&String| line.contains("\"hit\"") || line.contains("\"acked\"");
+        let samples = lines.iter().filter(|line| line.starts_with('['));
+        let uncounted = samples.filter(|line| !counts(line)).count();
+        let mut notes = vec![format!(
+            "measure-pair: {uncounted} samples are neither a hit nor an acknowledged fill and \
+             count for no measure"
+        )];
+        notes.extend(left.map(|(row, note)| format!("measure-pair: {row}: {note}")));
+        assert_eq!(fixtures::noted(&ended), notes, "{what}");
     }
     let mut moved = driven::read(text(&base).as_bytes()).expect("the fixture reads");
     let [loaded, _, saturated] = &mut moved.spans[..] else {
