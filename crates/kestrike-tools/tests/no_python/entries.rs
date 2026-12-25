@@ -1498,6 +1498,64 @@ fn a_row_for_a_line_of_a_literal_s_text_enters_and_a_listed_source_is_read_for_n
     assert_eq!(read(step(&repo, &wide)), passed(&tip));
 }
 
+/// A row for one line of a literal's text covers no start on another line of that literal. The
+/// first parent holds a literal whose opening line execs the interpreter, and lists that line.
+/// The commit keeps that line and its row byte for byte and adds a second start on the
+/// literal's next line: its tree fails for the line that no row holds, in the tool's verdict on
+/// the commit and in the hosted step alike. A reading that reports the forms of a literal once,
+/// at the line on which the literal opens, passes the commit on the row that stands.
+#[test]
+fn a_second_start_in_a_listed_literal_fails_the_hosted_step_on_the_row_that_stands() {
+    let repo = passing("no-python-range-literal-second");
+    let path = "src/plant.rs";
+    let opener = "    script(\"exec python3 first";
+    let source = |more: &str| format!("fn plant() {{\n{opener}\n{more}\");\n}}\n");
+    added(&repo, path, &source(""));
+    added(&repo, LEFT_PATH, &with_row(path, opener));
+    let parent = repo.commit(NOTHING);
+    assert_eq!(
+        read(tool(&repo, &["--commit", &parent], "")),
+        passed(&parent)
+    );
+    let second = "env python3 second";
+    added(&repo, path, &source(&format!("{second}\n")));
+    let tip = repo.commit(NOTHING);
+    let fault = format!("{path}: the line starts a Python interpreter: {second}");
+    let refused = || (Some(1), String::new(), lines(&tip, &[&fault]));
+    assert_eq!(read(tool(&repo, &["--commit", &tip], "")), refused());
+    assert_eq!(read(step(&repo, &parent)), refused());
+}
+
+/// A row for a line of a literal's text stands for that line's bytes, on a later line of the
+/// literal as on the first. The first parent holds a literal whose second line execs the
+/// interpreter, and lists that line. The commit rewrites the command on that line and its row
+/// to the new bytes and leaves the literal's opening line as it stood, so its own tree passes.
+/// The hosted step faults the row, whose bytes the first parent neither lists nor holds. A
+/// reading that keys the forms of a literal by the line on which the literal opens holds the
+/// first parent to a row of that line, and fails the parent's own tree here.
+#[test]
+fn a_start_rewritten_in_a_listed_literal_together_with_its_row_fails_the_hosted_step() {
+    let repo = passing("no-python-range-literal-rewritten");
+    let path = "src/plant.rs";
+    let source = |start: &str| format!("fn plant() {{\n    script(\"set -e\n{start}\n\");\n}}\n");
+    let (first, other) = ("exec python3 first", "exec python3 other");
+    added(&repo, path, &source(first));
+    added(&repo, LEFT_PATH, &with_row(path, first));
+    let parent = repo.commit(NOTHING);
+    assert_eq!(
+        read(tool(&repo, &["--commit", &parent], "")),
+        passed(&parent)
+    );
+    added(&repo, path, &source(other));
+    added(&repo, LEFT_PATH, &with_row(path, other));
+    let tip = repo.commit(NOTHING);
+    assert_eq!(read(tool(&repo, &["--commit", &tip], "")), passed(&tip));
+    assert_eq!(
+        read(step(&repo, &parent)),
+        (Some(1), String::new(), lines(&tip, &[&gained(path, other)]))
+    );
+}
+
 #[test]
 fn a_range_the_tool_cannot_read_has_no_verdict() {
     let repo = passing("no-python-range-unread");

@@ -2082,9 +2082,9 @@ one list it reads is the rule's own source file in the tree it judges. A tree fa
   do not. A comment and a char literal hold no form. No row of the port list passes such a line;
 - for each line of a regular file whose name ends in `.rs`, outside the rule's own two directories
   `crates/kestrike-tools/src/tools/no_python/` and `crates/kestrike-tools/tests/no_python/`, whose
-  sources hold such texts as the rule's words and its cases, on which a string literal opens whose
-  text starts a Python interpreter in one of two forms, or whose code holds the second of the
-  two, where the line is none of the item above.
+  sources hold such texts as the rule's words and its cases, that holds one of two forms of a
+  start of a Python interpreter, in the text of a string literal or, for the second of the two,
+  in the source's code, where the line is none of the item above.
   Such a line is a starting line, as a line of the third item is, and passes on a row of the port
   list. The text is the literal's bytes: the escapes `\n`, `\r`, `\t`, `\0`, `\\`, `\'` and `\"` are
   read as the bytes they spell and a backslash at a line's end as nothing, with the white space
@@ -2113,6 +2113,17 @@ one list it reads is the rule's own source file in the tree it judges. A tree fa
   and the executable's word by the same test, read in those bytes. The name of such a word is a
   piece of the source, so a name that stands in a comment is none (`env //python3`). A comment
   holds no form of either reading, and the first form is read in a string literal's text alone.
+
+  A form of the second kind stands on the line of the source that holds it, once for a line,
+  so a row of the port list for one line of a literal covers no start on another: two forms on
+  two lines of one literal are two starting lines, and two on one line are one. The rule reads a
+  literal's text one line at a time. A line that a backslash at a line's end carries on is one
+  line of the text, and its form stands on the line of the source on which it opens, also where
+  the name stands on the next: `"exec \` with `python3 run"` on the line below is a starting
+  line at the first of the two. The first form stands on the line on which its literal opens,
+  where its `#!` stands. An `exec` of an absolute path in a script's text, which the item above
+  takes with the line on which the literal opens, is a line of that item alone and no starting
+  line beside it.
 
   Where a Rust source opens with an interpreter line as the compiler tells one, the rule reads
   the bytes behind that line by the item above and by the two forms, since the compiler reads no
@@ -2202,9 +2213,10 @@ The rule reads text, and these pass it. Each stays the reviewer's, as
   `"#![tools]/bin/python3"`, which passes as a file whose first line opens so does: the rule's test
   of a script's first line reads `#![` as the opening of a Rust attribute. A form in a comment: a
   line of a doc comment is a comment line to the reader, though `cargo test` compiles and runs its
-  fenced code as a doctest. And a form's place: a script line or an `exec` that stands on a later
-  line of a literal is reported at the line on which the literal opens, and a row of the port list
-  names that line;
+  fenced code as a doctest. And the place of a form on a line of a literal's text that a
+  backslash at a line's end carries on: such a line is one line of the text, reported at the line
+  of the source on which it opens, so a row of the port list for that line stands for the lines
+  it is carried on to as well;
 - a start of Python in a file outside the classes above, as a source in another language than Rust;
 - a new helper written in shell that starts no Python, at the hooks and in the build: the rule on a
   tree fails no file for being a shell file, and
@@ -2222,7 +2234,8 @@ change that ports a line removes its row in the same commit. The last row left w
 hardware workflow's, the reach measurement's and the GenMC recipe's lines, so the list stands with no
 row and a tree passes with no starting line. The list holds lines of the files the rule reads line
 by line: a line of a Rust source that names an interpreter as a program to start is a fault with or
-without a row. A line of a Rust source that a literal's text makes a starting line passes on a row
+without a row. A line of a Rust source that a form of a literal's text or of the code makes a
+starting line passes on a row
 as every starting line does; the list holds none, and the case
 `no_python::rule::each_row_of_the_port_list_is_a_starting_line_of_a_file_the_rule_reads` holds the
 checkout's list to the files the rule reads line by line, so the change that lists such a line
@@ -2411,9 +2424,10 @@ start nothing, and hold its reader to sources worked by hand. They hold the look
 a name of the source, whatever path names it, with the remedy of a rename, to a name that a `use`
 renames, to a whole qualified path and to a name spelled above byte 127, and hold the reader's
 lists, the fault lines of a run, a fault's path and a gained row's path to their bounds. They hold
-the reading of a literal's text to tables of lines that each form takes and that pass, to the
-rule's own two directories, to one finding of one class a line at the line on which the literal
-opens, and, over every text of up to four pieces of a literal, to the forms' own words read with no
+the reading of a literal's text and of a source's code to tables of lines that each form takes
+and that pass, to the rule's own two directories, to one finding of one class a line on the line
+of the source that holds the form, and, over every text of up to four pieces of a literal, to
+the forms' own words read with no
 search ahead of them. The cases `no_python::entries` hold a gained row's line to its bound and the
 range check to a first parent whose Rust source passes a limit of the reader.
 

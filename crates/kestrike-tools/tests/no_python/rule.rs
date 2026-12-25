@@ -2264,13 +2264,14 @@ fn around(line: &str) -> String {
     format!("fn run() {{\n{line}\n}}\n")
 }
 
-/// The lines of `source` on which a string literal opens whose text starts an interpreter. The
+/// The lines of `source` that hold a form of a string literal's text or of the code. The
 /// rule holds the pieces of each source of these cases, as it does for [`findings`].
 fn opened(source: &[u8]) -> Vec<&[u8]> {
     invokes(source, usize::MAX).expect("the rule holds the pieces of the source")
 }
 
-/// The lines that the reading of a string literal's text takes in the source around `line`.
+/// The lines that the reading of a string literal's text and of the code takes in the source
+/// around `line`.
 fn invoked(line: &str) -> Vec<String> {
     let source = around(line);
     let lines = opened(source.as_bytes()).into_iter();
@@ -2666,13 +2667,49 @@ fn a_call_behind_an_arrow_beside_a_literal_s_form_is_one_finding_of_the_class_on
     assert_eq!(faults(&held, &[]), [fault]);
 }
 
-/// A form that stands on a later line of its literal is a finding at the line on which the
-/// literal opens. Two literals open on lines of the same bytes: the first holds an `exec` of an
-/// absolute path in a script's text, which the class on a program's name takes, and the second
-/// an `exec` of the bare name. A reading that tells a line of that class by its bytes, and not
-/// by its place, passes the second.
+/// A form of `exec` or `env` in a literal's text is a finding on the line of the source that
+/// holds it, once for a line, so a row of the port list for one line of a literal covers no
+/// start on another. Two forms on two lines of one literal are two findings, the same bytes
+/// on two lines among them, and two forms on one line are one finding, also where the escape
+/// of a line feed stands between them or one of the two stands in the code. A reading that
+/// reports the line on which the literal opens, once for a literal, gives one finding for each
+/// of the first four sources.
+///
+/// The script line stands on the line on which its literal opens. An `exec` of an absolute
+/// path in a script's text is a line of the class on a program's name, on the line on which
+/// the literal opens, and no starting line beside it, on a later line of the source as on the
+/// first; a bare name in the same text is a starting line on its own line. Two literals open
+/// on lines of the same bytes: a reading that tells a line of that class by its bytes, and not
+/// by its place, passes the second. A reading that reports each form of a literal's text on
+/// its own line gives the absolute path a starting line beside the line of the class.
 #[test]
-fn a_form_on_a_later_line_of_a_literal_is_a_finding_where_the_literal_opens() {
+fn a_form_of_a_literal_s_text_is_a_finding_on_the_line_of_the_source_that_holds_it() {
+    let (first, second) = ("exec python3 first", "env python3 second");
+    let two = [starting(SOURCE, first), starting(SOURCE, second)];
+    let raw = r##"    plant(r#"set -e"##;
+    assert_eq!(found(&format!("{raw}\n{first}\n{second}\n\"#);\n")), two);
+    let cooked = r##"    plant("set -e"##;
+    assert_eq!(found(&format!("{cooked}\n{first}\n{second}\n\");\n")), two);
+    assert_eq!(
+        found(&format!("{raw}\n{first}\n{first}\n\"#);\n")),
+        [starting(SOURCE, first), starting(SOURCE, first)]
+    );
+    let opener = r##"    plant(r#"exec python3 first"##;
+    assert_eq!(
+        found(&format!("{opener}\n{second}\n\"#);\n")),
+        [starting(SOURCE, opener), starting(SOURCE, second)]
+    );
+    for line in [
+        r##"    plant("exec python3 a\nenv python3 b\n");"##,
+        r##"    sh!(exec python3); plant("env python3");"##,
+    ] {
+        assert_eq!(found(&around(line)), [starting(SOURCE, line)], "{line}");
+    }
+    let script = r##"    plant("#!/usr/bin/python3"##;
+    assert_eq!(
+        found(&format!("{script}\n{first}\n\");\n")),
+        [starting(SOURCE, script), starting(SOURCE, first)]
+    );
     let opened = r##"    plant("#!/bin/sh\n\"##;
     let absolute = r##"        exec /usr/bin/python3\n");"##;
     let bare = r##"        exec python3\n");"##;
@@ -2680,13 +2717,22 @@ fn a_form_on_a_later_line_of_a_literal_is_a_finding_where_the_literal_opens() {
         found(&format!("{opened}\n{absolute}\n{opened}\n{bare}\n")),
         [launching(SOURCE, opened), starting(SOURCE, opened)]
     );
-    let raw = r##"    plant(r#"set -e"##;
-    let held = format!("{raw}\nexec python3 run\n\"#);\n");
-    assert_eq!(found(&held), [starting(SOURCE, raw)]);
-    // A backslash at a line's end carries the text on: the name stands behind the blanks of an
-    // `exec`, and on the first line of a script, as the bytes are spelled. The backslash takes
-    // the white space behind it, lines of white space alone among it: a search ahead of the
-    // cutting that follows it to the next line alone passes the second gap.
+    let shell = r##"    plant("#!/bin/sh"##;
+    assert_eq!(
+        found(&format!("{shell}\nexec /usr/bin/python3\n{first}\n\");\n")),
+        [launching(SOURCE, shell), starting(SOURCE, first)]
+    );
+}
+
+/// A line of a literal's text that a backslash at a line's end carries on is one line of the
+/// text, and its form stands on the line of the source on which it opens: the name stands
+/// behind the blanks of an `exec`, and on the first line of a script, as the bytes are
+/// spelled. The backslash takes the white space behind it, lines of white space alone among
+/// it: a search ahead of the cutting that follows it to the next line alone passes the second
+/// gap. A carried line that opens on a later line of its literal stands on that line, and not
+/// on the line on which the literal opens.
+#[test]
+fn a_form_that_a_backslash_at_a_line_s_end_splits_stands_on_the_line_on_which_it_opens() {
     for (opened, behind) in [
         (r##"    plant("exec \"##, r##"        python3 run");"##),
         (
@@ -2699,6 +2745,8 @@ fn a_form_on_a_later_line_of_a_literal_is_a_finding_where_the_literal_opens() {
             assert_eq!(found(&held), [starting(SOURCE, opened)], "{held}");
         }
     }
+    let held = "    plant(\"set -e\nexec \\\n    python3 run\n\");\n";
+    assert_eq!(found(held), [starting(SOURCE, "exec \\")]);
 }
 
 /// The bytes that a literal of the pieces below spells: the escape of a tab and of a line feed

@@ -1119,9 +1119,38 @@ fn carries(line: &[u8]) -> bool {
     line.strip_suffix(b"\r").unwrap_or(line).ends_with(b"\\")
 }
 
+/// `carried` returns the count of the bytes of `text` in which a literal with escapes spells
+/// one line of its text, as [`spelled`] reads them: up to the first line feed that no backslash
+/// takes, with that line feed, or to the end of `text`. A backslash at a line's end takes the
+/// line feed and the white space behind it, lines of white space alone among it, so the line
+/// goes on behind them; a backslash ahead of a carriage return that no line feed follows takes
+/// nothing. Where `first` holds, the line is the first line of the text that the literal
+/// spells, and `text` may run past the literal's end: the count then ends ahead of that line
+/// feed, ahead of the first escape of a line feed and ahead of the first quote that no
+/// backslash takes, which closes the literal.
+fn carried(text: &[u8], first: bool) -> usize {
+    let mut at = 0;
+    while let Some(&byte) = text.get(at) {
+        match (byte, text.get(at + 1)) {
+            (b'\n', _) => return at + usize::from(!first),
+            (b'"', _) | (b'\\', Some(b'n')) if first => return at,
+            (b'\\', Some(&feed @ (b'\n' | b'\r')))
+                if feed == b'\n' || text.get(at + 2) == Some(&b'\n') =>
+            {
+                let blank = |byte: &&u8| byte.is_ascii_whitespace();
+                at += 1 + text[at + 1..].iter().take_while(blank).count();
+            }
+            (b'\\', Some(b'n' | b'r' | b't' | b'0' | b'\\' | b'\'' | b'"')) => at += 2,
+            _ => at += 1,
+        }
+    }
+    at
+}
+
 /// `opening` returns the bytes in which the source spells the first line of `text`, the text of
 /// a string literal or the bytes of a source from a literal's first byte on. In a literal with
-/// escapes, as `escapes` tells, the first line ends ahead of the first escape of a line feed,
+/// escapes, as `escapes` tells, they are the bytes that [`carried`] counts for a first line:
+/// the line ends ahead of the first escape of a line feed,
 /// of the first quote that no backslash takes, which closes the literal, and of the first line
 /// feed that no backslash takes. A backslash at a line's end takes the line feed and the white
 /// space behind it, lines of white space alone among it, and the first line goes on behind
@@ -1130,19 +1159,7 @@ fn carries(line: &[u8]) -> bool {
 /// backslash and, ahead of that line, each line of white space alone.
 fn opening(text: &[u8], escapes: bool) -> &[u8] {
     if escapes {
-        let mut at = 0;
-        while let Some(&byte) = text.get(at) {
-            match (byte, text.get(at + 1)) {
-                (b'"' | b'\n', _) | (b'\\', Some(b'n')) => break,
-                (b'\\', Some(b'\n' | b'\r')) => {
-                    let blank = |byte: &&u8| byte.is_ascii_whitespace();
-                    at += 1 + text[at + 1..].iter().take_while(blank).count();
-                }
-                (b'\\', _) => at += 2,
-                _ => at += 1,
-            }
-        }
-        return &text[..at.min(text.len())];
+        return &text[..carried(text, true)];
     }
     let (mut end, mut carried) = (0, false);
     for line in text.split_inclusive(|&byte| byte == b'\n') {
@@ -1253,9 +1270,14 @@ fn calls(ahead: &[u8]) -> bool {
 /// those bytes. The name of such a word is a piece of the source, so a name that stands in a
 /// comment is none.
 ///
-/// A comment and a char literal hold no form. The line of a form of the code is the line that
-/// holds it, and the line of a
-/// form that stands on a later line of its literal is the line on which the literal opens. A
+/// A comment and a char literal hold no form. A form of `exec` or `env` stands on the line of
+/// the source that holds it, and two forms on one line are one line of the list. A form of the
+/// code stands on its line. A literal's text is read one line at a time, a line that a
+/// backslash at a line's end carries on being one line by [`carried`], and a form of it stands
+/// on the line of the source on which that line of the text opens. The first form stands on
+/// the line on which its literal opens, where its `#!` stands. So does an `exec` of an
+/// absolute path in a script's text, which [`launches`] takes with the line on which the
+/// literal opens: the form stays on that line, so the one start is one finding. A
 /// literal is read for a form only where its text holds the letters as the source spells them,
 /// by [`heads`] for the first form and by [`words`] for the second, so the verdict on a literal
 /// is that of its own bytes. The function reads one source by its text, so these pass it: a
@@ -1289,8 +1311,7 @@ pub fn invokes(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
     if !(words(held) || found(held, b'#', opens)) {
         return Some(Vec::new());
     }
-    // The pieces stand in the source's order, so the line of each form opens at or behind
-    // `start`, where the line of the byte at `read` opens. What the pieces leave of the limit
+    // The pieces stand in the source's order. What the pieces leave of the limit
     // is the room of the two lists below, as in `launches`.
     let pieces = pieces(held, most)?;
     let slots = pieces
@@ -1299,18 +1320,65 @@ pub fn invokes(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
     let mut room = most.checked_sub(slots)?;
     // The offset in the source of the first byte of `part`, a part of the source's bytes.
     let place = |part: &[u8]| part.as_ptr().addr() - held.as_ptr().addr();
+    // The offset at which the line of the byte at `at` opens. The pieces stand in the source's
+    // order and so do the lines of a literal's text, so `at` stands at or behind each offset
+    // asked for before it, and the search reads no byte twice.
     let (mut read, mut start) = (0, 0);
+    let mut lined = |at: usize| {
+        let feed = held[read..at].iter().rposition(|&byte| byte == b'\n');
+        start = feed.map_or(start, |feed| read + feed + 1);
+        read = at;
+        start
+    };
+    // The lines of the forms, each by the offset at which it opens. A form that stays on the
+    // line on which its literal opens can follow one on a later line of that literal, so the
+    // offsets are put in order behind the walk.
     let mut opened: Vec<usize> = Vec::new();
+    let mut formed = |opened: &mut Vec<usize>, at: usize| match opened.last() == Some(&at) {
+        true => Some(()),
+        false => kept(opened, at, &mut room),
+    };
     for (offset, piece) in &pieces {
-        let formed = match *piece {
+        match *piece {
             Piece::Text(text, escapes) => {
                 let (headed, worded) = (heads(text, escapes), words(text));
                 if !(headed || worded) {
                     continue;
                 }
-                let text = spelled(text, escapes)?;
-                let first = text.split(|&byte| byte == b'\n').next().unwrap_or_default();
-                headed && names(first) || worded && runs(&text)
+                let (from, open) = (place(text), lined(*offset));
+                // Whether the text is a script's, by its first line, and the offset in the
+                // text of the line that is read.
+                let (mut scripted, mut at) = (false, 0);
+                while at < text.len() {
+                    let rest = &text[at..];
+                    let length = if escapes {
+                        carried(rest, false)
+                    } else {
+                        let feed = rest.iter().position(|&byte| byte == b'\n');
+                        feed.map_or(rest.len(), |feed| feed + 1)
+                    };
+                    let line = &rest[..length];
+                    if at == 0 || words(line) {
+                        let spelled = spelled(line, escapes)?;
+                        let mut lines = spelled.split(|&byte| byte == b'\n');
+                        if at == 0 {
+                            let head = lines.next().unwrap_or_default();
+                            scripted = script(head);
+                            if headed && names(head) {
+                                formed(&mut opened, open)?;
+                            }
+                        }
+                        if runs(&spelled) {
+                            // An `exec` of an absolute path in a script's text is a line of
+                            // the class on a program's name, on the line on which the
+                            // literal opens.
+                            let classed = scripted && lines.any(executes);
+                            let on = if classed { open } else { lined(from + at) };
+                            formed(&mut opened, on)?;
+                        }
+                    }
+                    at += length;
+                }
             }
             // The word that calls and the bytes behind it stand in the source as they are
             // read. A name that is no piece of the source stands in a comment.
@@ -1319,23 +1387,20 @@ pub fn invokes(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                 let behind = &held[place(word) + word.len()..];
                 let called = (assigns || word.ends_with(b"exec")).then_some(behind);
                 let executable = called.and_then(|behind| executed(behind, assigns));
-                executable.is_some_and(|word| {
+                let named = executable.is_some_and(|word| {
                     let name = word.rsplit(|&byte| byte == b'/').next();
                     let at = |offset: &(usize, Piece<'_>)| offset.0;
                     name.is_some_and(|name| pieces.binary_search_by_key(&place(name), at).is_ok())
-                })
+                });
+                if named {
+                    formed(&mut opened, lined(*offset))?;
+                }
             }
-            Piece::Mark(_) => false,
-        };
-        if formed {
-            let feed = held[read..*offset].iter().rposition(|&byte| byte == b'\n');
-            start = feed.map_or(start, |feed| read + feed + 1);
-            read = *offset;
-            if opened.last() != Some(&start) {
-                kept(&mut opened, start, &mut room)?;
-            }
+            Piece::Mark(_) => {}
         }
     }
+    opened.sort_unstable();
+    opened.dedup();
     let mut lines = Vec::new();
     for from in opened {
         let length = held[from..].iter().position(|&byte| byte == b'\n');
