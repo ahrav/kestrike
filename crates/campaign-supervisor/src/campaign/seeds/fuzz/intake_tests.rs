@@ -7353,6 +7353,28 @@ fn a_drain_syncs_the_file_system_once_for_each_repeat_it_keeps() {
 }
 
 #[test]
+fn a_drain_files_a_claim_that_appears_behind_a_kept_repeat_without_one() {
+    session!(case, plan, worker, session);
+    two_changed_inputs(&session);
+    let artifacts = left(&session, "merge", &[("crash-1", "a repeat")]);
+    let output = reported(OVERREAD, &FIRST).replace("crash-b567", "crash-1");
+    std::fs::write(session.directory.join("merge.stderr"), output).unwrap();
+    let run = session.held_run().unwrap();
+    let failure = Failure::new("campaign", &[], &run, OsStr::new("merge")).unwrap();
+    let (claim, mut kept) = (artifacts.join("first-failure.claim"), false);
+    let observe = move |step| {
+        if step == crate::step::Step::Sync && !std::mem::replace(&mut kept, true) {
+            std::fs::write(&claim, "a late claim\n").unwrap();
+        }
+    };
+    let drain = || session.drained(&session.origin(), &failure, None);
+    let first = crate::store::fixture::observed(observe, drain);
+    assert_eq!(first.unwrap().unwrap().key, AT_FIRST);
+    assert_eq!(keys(&plan.root), ["a claim", AT_FIRST, "a late claim"]);
+    assert_eq!(names(&artifacts), ["crash-1"]);
+}
+
+#[test]
 fn a_host_fault_ahead_of_a_repeat_s_count_is_an_error_and_no_changed_input() {
     use crate::step::{Outcome, Step};
     session!(case, plan, worker, session);

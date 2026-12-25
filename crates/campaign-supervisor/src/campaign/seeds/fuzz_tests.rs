@@ -941,7 +941,7 @@ fn a_start_makes_and_removes_no_run_directory_in_a_root_that_took_the_root_s_pat
         "ahead of the start's look",
         "at the number's store",
         "behind the creation",
-        "at the first removal",
+        "behind the look ahead of the pruning",
     ];
     for (moment, refused) in moments.into_iter().flat_map(|at| [(at, false), (at, true)]) {
         let _processes = processes();
@@ -963,12 +963,17 @@ fn a_start_makes_and_removes_no_run_directory_in_a_root_that_took_the_root_s_pat
         if moment == moments[0] {
             exchange.take().unwrap()();
         }
-        let mut stores = 0;
+        let (mut stores, mut made, mut looked) = (0, false, false);
         let observe = move |step| {
             stores += usize::from(step == Step::Rename);
             let stored = stores == 1 && step == Step::Sync && moment == moments[1];
-            let made = step == Step::Chmod && moment == moments[2];
-            if stored || made || step == Step::Unlink {
+            made |= step == Step::Chmod;
+            let behind = match moment == moments[2] {
+                true => made,
+                false => looked && step == Step::Stat && moment == moments[3],
+            };
+            looked |= made && step == Step::Check;
+            if stored || behind {
                 exchange.take().into_iter().for_each(|exchange| exchange());
             }
         };
