@@ -509,6 +509,16 @@ fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
         67108864 bytes: it holds a bit for each, so a smaller `volume_bytes` lowers it, and a volume past the \
         limit needs more than one owner";
     assert_eq!(refusal(&wide), (sizing.clone(), words.to_owned()));
+    // The guard rounds the slots and the payload units to words apart. Twelve slots take one word, so the
+    // payload's limit is 2^23 words less one, 2^29 less 64 units: that payload is admitted with the whole limit
+    // as the recovery's input, 67,108,864 bytes, and one unit more takes a word more and is refused. A guard
+    // rounded over the sum of the two counts would hold 2^23 words there and admit it.
+    let guard = |payload| super::recovery(cpus(), 12, payload).map(|limits| limits.input_bytes);
+    assert_eq!(guard((1 << 29) - 64), Ok(67_108_864));
+    let past = guard((1 << 29) - 63).expect_err("a word past the limit");
+    let words = "the warm load's guard for 12 object slots and 536870849 payload units passes its limit of \
+        67108864 bytes";
+    assert!(past.starts_with(words), "{past}");
     // Four million keys on 256 GiB charge the engine more than its budget of 256 MiB, which the storage's own
     // budget refuses. The charge asked is the storage's figure, so the case holds the budget's words up to it,
     // and behind them the plan's, which name the keys that lower the charge.
