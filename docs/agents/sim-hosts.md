@@ -353,20 +353,29 @@ systemctl start sim-host.service
 
 Replace the publisher's binary the same way with
 `sim-host-publish.service`, and the watch's with `sim-host-watch.service`.
-Then read back that the replaced publisher stores its record. Its first
-pass starts with the unit and puts the record as it starts, so after the
-store's 120-second wait for a put, the `written` of the bucket's
-`publisher.json` is no earlier than the second the unit started:
+Then read back that a record was stored since the publisher started. Its
+first pass starts with the unit and puts the record as it starts. On the
+publisher, print the second the unit started:
 
 ```sh
 date -d "$(systemctl show -p ActiveEnterTimestamp --value sim-host-publish.service)" +%s
-aws s3api get-object --bucket "$BUCKET" --key publisher.json publisher.json > /dev/null
-jq .written publisher.json
 ```
 
-A `written` from before that second is the record of the binary that ran
-before: the replaced publisher has stored none, and its unit's log names
-the failed put.
+With the operator's credentials, or those of a role that runs `report`,
+download the record to a new file and read it only where the download
+succeeded:
+
+```sh
+RECORD=$(mktemp) && aws s3api get-object --bucket "$BUCKET" --key publisher.json "$RECORD" > /dev/null && jq .written "$RECORD"
+```
+
+A `written` later than the start second shows a record built since the
+start, under a clock that did not step. It is a freshness read and names
+no process: a put the earlier publisher sent can still land behind it.
+An equal or an earlier `written` settles nothing: read the unit's log,
+and read the key again after `--interval` plus 120 seconds. A denied
+read says nothing of the bucket, and a missing object says that no
+record stood at the read.
 Before you start a publisher's binary that stores `publisher.json`, or
 run a `report` that reads it and `reports/latest.json`, make the grants
 [Access](#access) names for them: `s3:PutObject` on `publisher.json`
@@ -834,7 +843,10 @@ corrects no mode itself: a process that opened the file for writing
 keeps that descriptor through a mode change, and a fetched file is a
 new one. A build that `current.json` does not name is not fetched: its
 roots' `confirm` fails and their snapshots are named under
-`upload_error`, with the path, until a person corrects the file.
+`upload_error`, with the path, until a person puts a fresh copy in
+place: a new file whose content that person has checked, made with a
+safe mode from its creation and renamed over the path, as `install -m`
+does. A `chmod` in place is not enough, for the reason above.
 
 ## A stint
 
@@ -1235,7 +1247,7 @@ place.
 
    | Exit | What to do |
    | --- | --- |
-   | 0 | `dispose` printed the disposition it recorded. List the root again, as after exit 10: the finding's `dispositions` hold one entry more than the listing you kept, a `resolved` with the call's evidence. Read every entry added since that listing, not the last one alone: a `harness` or a `release-blocker` among them is a decision a person reads |
+   | 0 | `dispose` printed the disposition it recorded. List the root again, as after exit 10: the finding's `dispositions` hold one entry more than the listing you kept, a `resolved` with the call's evidence. Read every entry added since that listing, not the last one alone: a `harness` or a `release-blocker` among them is a decision a person reads. Where the `resolved` of this call stands behind such an entry, it has cleared that decision: append the decision again at once with the build's own `campaign dispose`, and read whether it landed ahead of the root's `deleting` mark, as the paragraph on a `resolved` recorded in error below says |
    | 2 | `retire` refused the call and started no `dispose`; no disposition was written. Its line on standard error names the cause: the state directory, or its `builds/`, `builds/<build>/`, `assignments/` or `roots/`, is not private to this user, the instance id, `state.json`, the copy in force or the build's files did not read or failed their check, the copy in force names `BUILD` or `state.json` names no copy, the root is not one that step 1 lists, `retire` had seen a SIGTERM or SIGINT at its last look ahead of the start of `dispose`, or, in the first form, the document could not be written to standard output, which can hide a root whose listing failed. The exit is 2 also where the refusal's own line could not be written. While the copy in force names `BUILD` the host has not moved, and the runner keeps a root of the assigned build: wait until the host sweeps another build, then go back to step 1. Where `state.json` is missing or names no copy, or the line reads `build <BUILD> is not on disk`, check that `STATE` is the runner's `--state` and `BUILD` the build of step 1's listing, its `build` member |
    | 12 | `dispose` exited 2: it refused the call, such as an unknown finding or an evidence text it does not take: correct the call and run it again |
    | 13 | `dispose` exited 3 (`another process holds the state directory lock`): another process holds the lock of the root's `confirm/state`, such as a `confirm` of the root or the runner deleting it: list the roots again after the runner's next pass, and skip a root the runner has removed |
@@ -1256,10 +1268,12 @@ place.
    `pending` is true, can still run queued jobs, and a later `confirm`
    of it can record more findings. The root is clear when its
    `confirmation` is `idle`, its `pending` is false, the count read
-   first, where an absent count is 0, covers every complete line of its
-   `suspects.jsonl`, and every row of the listing read behind it is
-   resolved. A root whose count is short still waits for
-   a `confirm`, which can record a finding. Once the runner has deleted every root that
+   first, where an absent count is 0, equals the number of complete
+   lines of its `suspects.jsonl`, and every row of the listing read
+   behind it is resolved. A root whose count is short still waits for
+   a `confirm`, which can record a finding. A count above the lines is
+   an inconsistency and clears nothing: the store pass keeps such a
+   root and names it under `upload_error`. Once the runner has deleted every root that
    names the build and then `builds/<build>/`, the command exits 2 with
    `build <BUILD> is not on disk`. That line marks the finished step
    only for the `STATE` and the `BUILD` that a listing of step 1
@@ -1284,11 +1298,15 @@ correction landed in time: list the roots again, as step 1 does, behind
 the correcting `dispose`. It landed in time where the root is still
 listed, with the correction as the last entry of the finding's
 `dispositions`, and `.roots` of `state.json` holds the root with
-`deleting` false. Where step 1 no longer lists the root, or
-`state.json` marks it `deleting` or no longer holds it, the correction
-came too late: the root and its bundles go, and the bucket's
-`findings.json` of the root holds the listing of the last store pass,
-which may show the finding resolved.
+`deleting` false. It came too late only where a read of the same
+`STATE`'s `state.json` that succeeded, behind the correcting `dispose`,
+shows the root marked `deleting` or shows no entry under the root's
+name from step 1's listing: the root and its bundles go, and the
+bucket's `findings.json` of the root holds the listing of the last
+store pass, which may show the finding resolved. A refused listing, a
+listing without the root's row or a row with `error` settles nothing
+while that entry stands unmarked: list again, and write no second
+correction before the finding's `dispositions` have been read.
 
 The step writes dispositions under each root's own `confirm/state` and
 nothing else. A later store pass stores the root's new findings, and the
