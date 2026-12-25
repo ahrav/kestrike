@@ -4931,7 +4931,7 @@ fn the_build_script_refuses_an_install_whose_headers_differ_from_its_record_s() 
             .map(|(digest, _)| digest);
         assert!(
             named.is_some_and(|digest| digest.len() == recorded.len() && digest != recorded),
-            "{changed}: {}",
+            "{changed}: the refusal names no digest other than the record's {recorded}:\n{}",
             refused.stderr
         );
         assert!(
