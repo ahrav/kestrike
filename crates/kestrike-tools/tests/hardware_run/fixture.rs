@@ -104,7 +104,7 @@ impl Lane {
 
 fn git(tree: &Path, args: &[&str]) -> String {
     let mut command = Command::new("/usr/bin/git");
-    command
+    crate::git_support::unmaintained(&mut command)
         .args([
             "-c",
             "user.name=lane",
