@@ -380,14 +380,14 @@ const ROUTED: &str =
     "native::env_tests::a_capture_restores_the_shim_s_stream_and_the_echo_writes_to_it_alone";
 
 /// `on_a_pipe` restores descriptor 2 before returning `body`'s output as a `String` or resuming `body`'s panic. Invalid UTF-8 in the output causes a panic during the read.
-fn on_a_pipe(end: &str, body: impl FnOnce()) -> String {
+fn on_a_pipe(expected: &str, body: impl FnOnce()) -> String {
     use std::io::Read;
     use std::os::fd::AsFd;
     let (mut read, write) = std::io::pipe().expect("a pipe");
     let mut text = Vec::new();
     let outcome = crate::exact_child::on_standard_error(write.as_fd(), || {
         body();
-        while !text.ends_with(end.as_bytes()) {
+        while text.len() < expected.len() {
             let mut part = [0u8; 4096];
             let len = read.read(&mut part).expect("the pipe's bytes");
             text.extend_from_slice(&part[..len]);
@@ -503,11 +503,12 @@ fn an_echo_starts_its_first_line_behind_another_writer_s_unfinished_line() {
         );
         // SAFETY: the call touches the shim's own state alone.
         unsafe { sys::spdk_sys_log_release() };
-        let printed = on_a_pipe("third\n", || {
+        let whole = "partial\nthird\n";
+        let printed = on_a_pipe(whole, || {
             partial();
             super::env::echo("third\n");
         });
-        assert_eq!(printed, "partial\nthird\n", "the echo outside a hold");
+        assert_eq!(printed, whole, "the echo outside a hold");
     });
 }
 
@@ -697,7 +698,8 @@ fn another_writer_s_line_follows_the_tail_of_an_echo_it_found_in_progress() {
         let (ask, asked) = std::sync::mpsc::channel();
         let (tell, told) = std::sync::mpsc::channel();
         let mut met = None;
-        let printed = on_a_pipe("other\n", || {
+        let whole = "first\nsecond\ntailother\n";
+        let printed = on_a_pipe(whole, || {
             let other = std::thread::spawn(move || {
                 let stream = shim as *mut libc::FILE;
                 asked.recv().unwrap();
@@ -724,7 +726,7 @@ fn another_writer_s_line_follows_the_tail_of_an_echo_it_found_in_progress() {
             other.join().unwrap();
         });
         assert_eq!(met, Some(true), "the stream's lock between two lines");
-        assert_eq!(printed, "first\nsecond\ntailother\n");
+        assert_eq!(printed, whole);
     });
 }
 
