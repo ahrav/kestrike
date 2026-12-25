@@ -398,19 +398,18 @@ mod recorder {
             )));
         }
         let exit_status = Integer::from(u64::from(status.unsigned_abs()));
-        let mut shown = Object::new();
-        shown.insert("command", Value::String(identity.clone()));
-        shown.insert("output", Value::String(who.clone()));
+        let mut caller = Object::new();
+        caller.insert("command", Value::String(identity.clone()));
+        caller.insert("output", Value::String(who.clone()));
         let mut members = Object::new();
         members.insert("command", Value::String(command.clone()));
         members.insert("exit_status", Value::Integer(exit_status));
         members.insert("fence", Value::String(fence.clone()));
-        members.insert("identity", Value::Object(shown));
+        members.insert("identity", Value::Object(caller));
         members.insert("output", Value::String(output));
         members.insert("ran", Value::String(Text::from(stamp_now())));
         members.insert("refused", Value::Bool(true));
         let written = json::indented_by_nonfinite(&Value::Object(members), 2) + "\n";
-        let shown = receipt.display();
         // The write takes the receipt by its name, so the directory at that name is held to the
         // one the removal was synced through: a command can move that one aside and leave
         // another at its name.
