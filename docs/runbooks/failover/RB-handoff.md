@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 52 |
+| Revision | 53 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -198,8 +198,8 @@
   of that report that shows either, the exit by its host, shard, id and status, or, where that entry shows no
   exit in progress, the roll by its host and shard, each with whether the gate read the report fresh or stale;
   the unreleased action by its id and the host it holds, the owner host or the target; or the shard's unreleased
-  action by its id and the shard. Wait for the move, the
-  exit or roll the detail names to end, or for the named action's release, and send again. The shard's unreleased
+  action by its id and the shard. The action that a detail names can also be an abandoned one whose request the gate has not read ended: it holds its host, and the target of its transfer, in the gate's flight until a tick reads that end ([RB-wave](RB-wave.md), POSITIVE-RELEASE). Wait for the move, the
+  exit or roll the detail names to end, or for the named action's release, or for the end of a named abandoned action's request, and send again. The shard's unreleased
   action stays through the `Resume` of the `takeover` halt that the change of owner latched
   ([RB-wave](RB-wave.md) step 5), until its own evidence or an `Abandon` releases it.
   `Refused` with `spacing`: the gate admitted another action on the owner host, released or not, less than
@@ -661,7 +661,7 @@
 - **Evidence:** four records, kept apart: the current owner and tenure, as the shard record names them; the
   service on that owner, as this step's Action reads the target's entry; the disposition of the gate's handoff
   slot, held while the gate's action list shows the action, or its retry under the derived id (step 3),
-  unreleased, and freed by that action's release or by an approved `Abandon`, or that it was not read (the
+  unreleased, and freed by that action's release or, behind an approved `Abandon`, by the gate's reading of an end of its request, or that it was not read (the
   list's readback reads `TBD - BLOCKS EXECUTION`); and which write committed, or
   "write not attributable" where the committing write is not shown, with any evidence that the transfer did not commit (Expected invariant).
   Beside them, the target's entry and the record.

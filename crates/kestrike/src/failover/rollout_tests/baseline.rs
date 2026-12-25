@@ -1640,6 +1640,8 @@ fn a_rollback_that_is_no_copy_of_the_replaced_gate_s_installs_on_the_gate_of_a_r
         let carried = tick(&mut reopened, &mut world, Vec::new());
         assert_eq!(read(&carried), TAKEOVER, "{name}");
         world.later(1);
+        let canary = first.admitted[0];
+        resumed_in_place(&mut world, &canary, cancel_identity(canary.id));
         let installed = tick(&mut reopened, &mut world, vec![rollback(id, until_us)]);
         assert_eq!(installed.decisions, [Decision::Accepted], "{name}");
         assert_eq!(reopened.halt(), None, "{name}: {installed:?}");

@@ -675,6 +675,10 @@ fn abandoned_rows(world: &mut World, bounds: Bounds, rows: usize) -> Gate {
     let abandons = (log.iter().map(|action| Command::Abandon { id: action.id })).collect();
     let ended = tick(&mut gate, world, abandons);
     assert_eq!(ended.decisions, vec![Decision::Accepted; rows]);
+    let record = world.records.get_mut(&shard(3)).unwrap();
+    record.attempts += 1;
+    let record = *record;
+    world.entries.insert(shard(3), serving_entry(&record));
     gate
 }
 

@@ -1295,6 +1295,7 @@ fn the_first_rebuild_of_a_reopen_spaces_a_host_from_an_admission_that_its_log_le
     alarmed(&mut replaced, &mut world);
     world.later(1);
     assert_eq!(world.now_us, first[0].admitted_us + 3);
+    resumed_in_place(&mut world, &first[0], first[0].id);
 
     let next = [Command::Resume, handoff(&world, 5, 7)];
     let [(_, on_replaced), (mut gate, on_reopened)] =

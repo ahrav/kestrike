@@ -106,6 +106,7 @@ fn an_abandoned_transfer_explains_no_later_owner_change() {
     assert_eq!(admitted_pairs(&first), [(1, 1)]);
     world.later(1);
     let id = operation(7);
+    resumed_in_place(&mut world, &first.admitted[0], id);
     let commands = vec![Command::Abandon { id }, handoff(&world, 2, 8)];
     let second = tick(&mut gate, &mut world, commands);
     assert_eq!(admitted_pairs(&second), [(2, 2)]);
@@ -337,7 +338,6 @@ fn retries_of_distinct_actions_at_one_tenure_carry_distinct_identities() {
         let halted = tick(&mut gate, &mut world, Vec::new());
         assert_eq!(halted.reason, Some(Reason::ResumedTwice));
         world.later(1);
-        world.entry(1).exit = None;
         let commands = vec![Command::Abandon { id: retry.id }, Command::Resume];
         let cleared = tick(&mut gate, &mut world, commands);
         assert_eq!(cleared.decisions, [Decision::Accepted, Decision::Accepted]);
@@ -1728,6 +1728,7 @@ fn an_abandoned_canary_admits_no_other_shard_of_its_release_and_another_release_
     }
     assert_eq!(admitted, []);
     world.later(20);
+    resumed_in_place(&mut world, &first.admitted[0], cancel_identity(canary));
     let mut other = release(2, NEW);
     other.colors = vec![A, B];
     let next = tick(&mut gate, &mut world, vec![start(A, other)]);
@@ -5414,45 +5415,6 @@ fn the_transfer_count_charges_each_reported_exit_once_and_no_exit_of_an_abandone
     assert_eq!((flight.hosts, flight.transfers), (vec![host(1)], 0));
 }
 
-/// An abandon takes its action's host out of flight in the tick that takes it when the host holds no verified action
-/// of the installed release, although the host still owns shards with no evidence, and it takes the owner of an
-/// abandoned transfer out likewise. A reported exit in progress counts such a host again.
-#[test]
-fn an_abandoned_first_action_takes_its_host_out_of_flight_until_its_report_shows_an_exit() {
-    let mut world = solo();
-    let mut gate = gate();
-    let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
-    assert_eq!(admitted_pairs(&first), [(1, 1)]);
-    let id = first.admitted[0].id;
-    let observation = world.observation();
-    assert_eq!(gate.flight(&observation).hosts, [host(1)]);
-    world.later(20);
-    let abandoned = tick(&mut gate, &mut world, vec![Command::Abandon { id }]);
-    assert_eq!(abandoned.decisions, [Decision::Accepted]);
-    let observation = world.observation();
-    assert_eq!(
-        gate.flight(&observation).hosts,
-        [],
-        "host 1 owns shards 1 and 5 with no evidence of the release and holds no slot"
-    );
-    world.entry(1).exit = exit(id, ExitStatus::Draining);
-    let observation = world.observation();
-    assert_eq!(gate.flight(&observation).hosts, [host(1)]);
-    let mut world = World::new();
-    let mut gate = super::gate();
-    let command = handoff(&world, 1, 7);
-    tick(&mut gate, &mut world, vec![command]);
-    let observation = world.observation();
-    let flight = gate.flight(&observation);
-    assert_eq!((flight.hosts, flight.transfers), (vec![host(1)], 1));
-    world.later(1);
-    let commands = vec![Command::Abandon { id: operation(7) }];
-    tick(&mut gate, &mut world, commands);
-    let observation = world.observation();
-    let flight = gate.flight(&observation);
-    assert_eq!((flight.hosts, flight.transfers), (vec![], 0));
-}
-
 #[test]
 fn the_spacing_bound_spaces_one_host_s_admissions_and_no_other_host_s() {
     let mut world = World::new();
@@ -6014,6 +5976,7 @@ fn a_release_installed_again_reads_no_restart_abandoned_under_its_earlier_instal
     let abandon = Command::Abandon { id: second.id };
     let ended = tick(&mut gate, &mut world, vec![abandon.clone()]);
     assert_eq!(ended.decisions, [Decision::Accepted]);
+    resumed_in_place(&mut world, &second, cancel_identity(second.id));
     let between = run_to_done(&mut gate, &mut world, only_color_a(2));
     assert_eq!(between, [(1, 1), (1, 5)], "release 2 restarts both shards");
     world.later(20);

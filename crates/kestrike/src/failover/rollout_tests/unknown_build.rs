@@ -279,6 +279,7 @@ fn two_restored_restarts_of_one_host_are_each_refused_for_the_other_and_neither_
                 "{digest:?}"
             );
         }
+        resumed_in_place(&mut world, &restored, restored.id);
         let abandoned = tick(
             &mut gate,
             &mut world,

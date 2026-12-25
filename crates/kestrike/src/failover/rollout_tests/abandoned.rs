@@ -1,0 +1,214 @@
+//! An abandoned action holds its host in the gate's flight, and its transfer in the count, until a tick reads an
+//! end of its request.
+
+use super::rules::{gate_with, handoff};
+use super::*;
+
+type Written = fn(&mut World, &Action);
+
+fn flying(gate: &Gate, world: &mut World) -> (Vec<u64>, usize) {
+    let flight = gate.flight(&world.observation());
+    let hosts = flight.hosts.iter().map(|host| host.get()).collect();
+    (hosts, flight.transfers)
+}
+
+fn cancel_resumed(world: &mut World, action: &Action) {
+    resumed_in_place(world, action, cancel_identity(action.id));
+}
+
+fn operation_resumed(world: &mut World, action: &Action) {
+    resumed_in_place(world, action, action.id);
+}
+
+fn record_past_the_tenure(world: &mut World, action: &Action) {
+    let record = world.records.get_mut(&action.shard.0).unwrap();
+    record.attempts += 1;
+    let record = *record;
+    world.entries.insert(record.shard, serving_entry(&record));
+}
+
+fn host_unlisted(world: &mut World, action: &Action) {
+    world.retired.push(action.host);
+}
+
+fn cancel_received(world: &mut World, action: &Action) {
+    let received = exit(cancel_identity(action.id), ExitStatus::Received);
+    world.entry(action.shard.0.get()).exit = received;
+}
+
+fn resumed_in_a_stale_report(world: &mut World, action: &Action) {
+    cancel_resumed(world, action);
+    world.hosts.get_mut(&action.host).unwrap().fresh = false;
+}
+
+fn resumed_at_another_tenure(world: &mut World, action: &Action) {
+    cancel_resumed(world, action);
+    let (_, generation, attempts) = action.shard;
+    let later = ActivatedEpoch::new((attempts + 1) * 2).unwrap();
+    world.entry(action.shard.0.get()).tenure = Some((generation, later));
+}
+
+fn another_operation_resumed(world: &mut World, action: &Action) {
+    resumed_in_place(world, action, operation(0x55));
+}
+
+fn record_unread(world: &mut World, action: &Action) {
+    world.unread.push(action.shard.0);
+}
+
+fn abandoned_handoff() -> (Gate, World, Action) {
+    let mut world = World::new();
+    let mut gate = gate();
+    let command = handoff(&world, 1, 7);
+    let action = tick(&mut gate, &mut world, vec![command]).admitted[0];
+    world.later(20);
+    let abandon = Command::Abandon { id: action.id };
+    let abandoned = tick(&mut gate, &mut world, vec![abandon]);
+    assert_eq!(abandoned.decisions, [Decision::Accepted]);
+    assert_eq!(abandoned.abandoned, [action]);
+    assert_eq!(gate.unreleased().count(), 0);
+    (gate, world, action)
+}
+
+#[test]
+fn an_abandoned_action_stays_in_the_flight_until_a_tick_reads_an_end_of_its_request() {
+    let ends: [(&str, Written); 4] = [
+        ("the cancel request resumed", cancel_resumed),
+        ("the abandoned operation resumed", operation_resumed),
+        ("the record past the tenure", record_past_the_tenure),
+        ("the host unlisted", host_unlisted),
+    ];
+    for (name, end) in ends {
+        let (mut gate, mut world, action) = abandoned_handoff();
+        for _ in 0..3 {
+            world.later(20);
+            let held = tick(&mut gate, &mut world, Vec::new());
+            assert_eq!(flying(&gate, &mut world), (vec![1], 1), "{name}");
+            assert_eq!(held.abandoned, [action], "{name}");
+        }
+        assert_eq!(gate.unobserved(world.now_us).abandoned, [action], "{name}");
+        end(&mut world, &action);
+        world.later(20);
+        let freed = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(flying(&gate, &mut world), (vec![], 0), "{name}");
+        assert_eq!(freed.abandoned, [], "{name}");
+        world.later(20);
+        world.entry(1).exit = None;
+        tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(flying(&gate, &mut world), (vec![], 0), "{name}");
+    }
+}
+
+#[test]
+fn a_reading_short_of_an_end_keeps_an_abandoned_action_in_the_flight() {
+    let short: [(&str, Written); 5] = [
+        ("the cancel request received", cancel_received),
+        ("a resume in a stale report", resumed_in_a_stale_report),
+        ("a resume at another tenure", resumed_at_another_tenure),
+        ("another operation resumed", another_operation_resumed),
+        ("the record unread", record_unread),
+    ];
+    for (name, write) in short {
+        let (mut gate, mut world, action) = abandoned_handoff();
+        write(&mut world, &action);
+        world.later(20);
+        let held = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(flying(&gate, &mut world), (vec![1], 1), "{name}");
+        assert_eq!(held.abandoned, [action], "{name}");
+    }
+}
+
+#[test]
+fn a_host_held_by_an_abandoned_action_takes_no_action_and_is_no_transfer_s_target() {
+    let mut world = solo();
+    let mut gate = gate_with(3, 1);
+    let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    assert_eq!(admitted_pairs(&first), [(1, 1)]);
+    let action = first.admitted[0];
+    world.later(20);
+    let abandon = Command::Abandon { id: action.id };
+    tick(&mut gate, &mut world, vec![abandon]);
+    world.later(20);
+    let commands = vec![handoff(&world, 5, 8), handoff(&world, 3, 9)];
+    let refused = tick(&mut gate, &mut world, commands);
+    let busy = Decision::Refused(Reason::Busy);
+    assert_eq!(refused.decisions, [busy, busy]);
+    let held = Detail::Unreleased {
+        host: host(1),
+        id: action.id,
+    };
+    assert_eq!(refused.details, [Some(held), Some(held)]);
+    cancel_resumed(&mut world, &action);
+    world.later(20);
+    let command = handoff(&world, 5, 8);
+    let freed = tick(&mut gate, &mut world, vec![command]);
+    assert_eq!(admitted_pairs(&freed), [(1, 5)]);
+}
+
+fn three_hosts_of_color_a() -> World {
+    let mut world = World::new();
+    let fifth = Hosted {
+        placement: placed(5, A),
+        digest: Some(OLD),
+        boot: 1,
+        sequence: 1,
+        fresh: true,
+        reported: true,
+        recovery: Gauge::known(0, 1),
+    };
+    world.hosts.insert(host(5), fifth);
+    world.put(sixth(5, 3));
+    world
+}
+
+fn step(gate: &mut Gate, world: &mut World, commands: Vec<Command>) -> TickOutcome {
+    world.later(20);
+    let outcome = tick(gate, world, commands);
+    let (hosts, _) = flying(gate, world);
+    assert!(
+        hosts.len() <= 1,
+        "{hosts:?} in flight under a host cap of one"
+    );
+    outcome
+}
+
+#[test]
+fn an_abandoned_restart_that_its_owner_then_runs_keeps_the_flight_within_a_host_cap_of_one() {
+    let mut world = three_hosts_of_color_a();
+    let mut gate = gate();
+    let mut commands = vec![start(A, release(1, NEW))];
+    let abandoned = loop {
+        let outcome = step(&mut gate, &mut world, std::mem::take(&mut commands));
+        let [action] = outcome.admitted[..] else {
+            panic!("{outcome:?}");
+        };
+        if admitted_pairs(&outcome) == [(2, 2)] {
+            break action;
+        }
+        world.complete(&action);
+    };
+    let abandon = Command::Abandon { id: abandoned.id };
+    let held = step(&mut gate, &mut world, vec![abandon]);
+    assert_eq!(held.decisions, [Decision::Accepted]);
+    assert_eq!(admitted_pairs(&held), []);
+    assert_eq!(flying(&gate, &mut world), (vec![2], 0));
+    let waiting = (State::Verifying, Some(Reason::HostCap));
+    for status in [
+        None,
+        Some(ExitStatus::Draining),
+        Some(ExitStatus::Withdrawn),
+    ] {
+        if let Some(status) = status {
+            world.entry(2).exit = exit(abandoned.id, status);
+        }
+        let read = step(&mut gate, &mut world, Vec::new());
+        assert_eq!((read.state, read.reason), waiting, "{status:?}");
+        assert_eq!(flying(&gate, &mut world), (vec![2], 0), "{status:?}");
+        assert_eq!(read.abandoned, [abandoned], "{status:?}");
+    }
+    world.complete(&abandoned);
+    let returned = step(&mut gate, &mut world, Vec::new());
+    assert_eq!(returned.abandoned, []);
+    assert_eq!(admitted_pairs(&returned), [(2, 2)]);
+    assert_eq!(returned.admitted[0].shard.2, abandoned.shard.2 + 1);
+}

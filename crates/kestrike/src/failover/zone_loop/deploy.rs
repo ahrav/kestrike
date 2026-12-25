@@ -16,6 +16,8 @@
 //!   successor sends for a rebuilt row, takes what is left of the bound: past it the gate halts `ProgressUnverified`
 //!   with the action and its slot kept, `Resume` proceeds once the owner's report verifies the action, and `Abandon`
 //!   ends an action whose copy reached no owner.
+//! - CANCEL: `ZoneLoop::deploy` sends `cancel` of an action of [`Gate::abandoned`] to its host when `Deploy::resend` permits.
+//!   `ZoneLoop::deploy` sends cancellation requests with a 1-microsecond deadline.
 //! - LOGGED-FIRST: the admission tick returns the action in [`ZoneLoop::deployed`]; its first copy leaves on a
 //!   later tick. The caller logs every admitted action before its next [`ZoneLoop::actuate`], so a successor that
 //!   rebuilds from the log counts every request in transit as in flight.
@@ -116,7 +118,7 @@ use crate::failover::report::HostReport;
 use crate::failover::rollout::grade::target;
 use crate::failover::rollout::{
     Action, ActionKind, Bounds, Command, Gate, Handover, HostFact, Inputs, MoveId,
-    Observation as View, Reason, RebuildError, ShardFact, State, TickOutcome,
+    Observation as View, Reason, RebuildError, ShardFact, State, TickOutcome, cancel_identity,
 };
 use crate::failover::standbys::Need;
 use crate::failover::zone_loop::ZoneLoop;
@@ -188,7 +190,14 @@ impl Deploy {
         self.sent.len()
     }
 
-    fn send(&mut self, action: &Action, view: &ZoneView, sink: &mut impl RequestSink, now_us: u64) {
+    fn send(
+        &mut self,
+        action: &Action,
+        deadline_us: NonZeroU32,
+        view: &ZoneView,
+        sink: &mut impl RequestSink,
+        now_us: u64,
+    ) {
         let (shard, generation, attempts) = action.shard;
         let Some(key) = view.directory.keys().request(action.host) else {
             return;
@@ -208,7 +217,7 @@ impl Deploy {
             generation,
             attempts,
             owner: action.host,
-            deadline_us: self.deadline_us,
+            deadline_us,
         };
         let delivery = sink.deliver(action.host, &encode(&request, &key));
         self.gate.sent(action.id);
@@ -452,10 +461,19 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .copied()
             .collect();
         for action in &waiting {
-            deploy.send(action, view, sink, now_us);
+            deploy.send(action, deploy.deadline_us, view, sink, now_us);
         }
-        let kept: BTreeSet<[u8; 16]> = (deploy.gate.unreleased())
-            .map(|action| action.id.bytes())
+        let cancels: Vec<Action> = (deploy.gate.abandoned())
+            .map(cancel)
+            .filter(|request| deploy.resend(request, view, now_us))
+            .collect();
+        for request in &cancels {
+            deploy.send(request, NonZeroU32::MIN, view, sink, now_us);
+        }
+        let cancelling = (deploy.gate.abandoned()).map(|action| cancel_identity(action.id));
+        let kept: BTreeSet<[u8; 16]> = (deploy.gate.unreleased().map(|action| action.id))
+            .chain(cancelling)
+            .map(|id| id.bytes())
             .collect();
         deploy.sent.retain(|id, _| kept.contains(id));
         deploy.last = Some(outcome);
@@ -638,6 +656,16 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     }
 }
 
+fn cancel(abandoned: &Action) -> Action {
+    Action {
+        id: cancel_identity(abandoned.id),
+        kind: ActionKind::Transfer {
+            target: abandoned.host,
+        },
+        ..*abandoned
+    }
+}
+
 /// The share of PASS-SHARE: the view names the owner's hold by search while the gate's rows are at most one in this
 /// many of the view's shards, rounded up, and in its own pass above that. Over a view of 4096 shards the search
 /// for one watchable shard costs what the pass's reads of 35 to 50 shards' holds cost.
@@ -770,6 +798,7 @@ pub(super) fn held(deploy: Option<&Deploy>, observation: &Observation) -> BTreeS
 /// target of another owner's unreleased transfer, unless the owner reads lost. A host is in flight while it holds an
 /// unreleased action, its report shows an exit in progress or an active roll, it holds a slot of the installed
 /// wave ([`Gate::slotted`]), or the gate lists it in [`Gate::host_moves`].
+/// `withhold` also reads the host of each action in [`Gate::abandoned`] as in flight.
 pub(super) fn withhold(deploy: Option<&Deploy>, observation: &Observation, plan: &mut Plan) {
     let (Some(deploy), Ok(view)) = (deploy, observation.zone.as_ref()) else {
         return;
@@ -796,6 +825,7 @@ pub(super) fn withhold(deploy: Option<&Deploy>, observation: &Observation, plan:
         .filter(|entry| (deploy.gate).slotted(entry.host, entry.placement.color, owned(entry.host)))
         .map(|entry| entry.host);
     let flying: BTreeSet<_> = (deploy.gate.unreleased().map(|action| action.host))
+        .chain(deploy.gate.abandoned().map(|action| action.host))
         .chain(exiting)
         .chain(slotted)
         .chain(deploy.gate.host_moves().map(|held| held.host))

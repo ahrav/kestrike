@@ -22,6 +22,7 @@ use crate::failover::zone_loop::sources::ListedVolume;
 use crate::failover::zone_loop::status::{Blocker, EnrollPhase, ShardState};
 use crate::net::ownership::{ActivatedEpoch, Shard, session_of};
 
+mod abandoned;
 mod baseline;
 mod changed;
 mod complete;
@@ -517,6 +518,25 @@ pub(crate) fn departed(owned: VolumeEntry, id: ExitOperation) -> VolumeEntry {
         withdrawal: Some(Withdrawal::Planned),
         recovery: Recovery::UNAVAILABLE,
         ..owned
+    }
+}
+
+pub(crate) fn resumed_in_place(world: &mut World, action: &Action, operation: ExitOperation) {
+    let (at, generation, attempts) = action.shard;
+    let mark = exit(operation, resumed());
+    let owned = world.records.contains_key(&at);
+    match world.entries.get_mut(&at).filter(|_| owned) {
+        Some(entry) => entry.exit = mark,
+        None => {
+            let entry = VolumeEntry {
+                volume: action.volume,
+                shard: at,
+                tenure: Some((generation, ActivatedEpoch::new(attempts * 2).unwrap())),
+                exit: mark,
+                ..bare("vol-0a", RecordedRole::Owner)
+            };
+            world.departed.push((action.host, entry));
+        }
     }
 }
 

@@ -125,7 +125,7 @@
   {"case": "a_committed_cap_raise_accounts_for_each_abandon_the_controller_sent_ahead_of_the_restart",
    "document": "docs/runbooks/failover/RB-emergency-stop.md",
    "region": [{"step": "1"}, {"after": "**Action:**"}, {"before": "- **Expected"}],
-   "in": ["An abandon frees its action's slot and cancels no request, so one the controller sends by itself adds an action step 4 must account for",
+   "in": ["An abandon ends its action and cancels no request, so one the controller sends by itself adds an action step 4 must account for",
           "read the controller's action log for every `Abandon` it sent for the zone before the stop that no earlier run of step 4 accounted for",
           "That readback is `TBD - BLOCKS EXECUTION`"]},
   {"case": "a_committed_cap_raise_accounts_for_each_abandon_the_controller_sent_ahead_of_the_restart",

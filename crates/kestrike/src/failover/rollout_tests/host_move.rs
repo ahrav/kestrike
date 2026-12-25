@@ -174,7 +174,9 @@ fn a_host_move_is_refused_while_a_transfer_onto_its_host_is_unreleased() {
     assert_eq!(later.decisions, [busy, Decision::Refused(Reason::Owns)]);
     assert_eq!(moves(&gate), []);
     world.later(1);
-    let id = gate.unreleased().next().unwrap().id;
+    let held = *gate.unreleased().next().unwrap();
+    let id = held.id;
+    resumed_in_place(&mut world, &held, id);
     let freed = tick(
         &mut gate,
         &mut world,
@@ -195,6 +197,7 @@ fn a_host_move_is_refused_while_a_restored_action_holds_its_host() {
     assert_eq!(held.decisions, [Decision::Refused(Reason::Busy)]);
     assert_eq!(moves(&gate), []);
     world.later(1);
+    resumed_in_place(&mut world, &row, row.id);
     let freed = tick(
         &mut gate,
         &mut world,
@@ -1262,6 +1265,7 @@ fn a_rebuild_that_restores_a_row_its_released_retry_replaced_keeps_the_move_of_i
     world.records.remove(&shard(1));
     world.records.remove(&shard(5));
     world.later(1);
+    resumed_in_place(&mut world, &retry, cancel_identity(retry.id));
     let commands = vec![Command::Abandon { id: retry.id }, host_move(1)];
     let recorded = tick(&mut gate, &mut world, commands);
     assert_eq!(recorded.decisions, [Decision::Accepted, Decision::Accepted]);
