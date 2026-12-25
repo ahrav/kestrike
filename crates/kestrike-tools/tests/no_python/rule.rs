@@ -1811,7 +1811,11 @@ fn a_static_that_a_raw_name_names_mut_is_a_declaration() {
 /// the words that its pieces leave refuses them. In the last three a char literal, of which
 /// the reader makes no piece, stands for the separator or for the repetition's first piece,
 /// so no turn puts an `as` behind `P`: a reader that takes two pieces with such a literal
-/// between them for one behind the other refuses them.
+/// between them for one behind the other refuses them. In the two imports behind those the
+/// literal is the first piece of a repetition that `P` stands ahead of, in an import that
+/// the keyword opens and in one that a parameter `$use` opens: the `as` behind the literal
+/// casts it and renames nothing, where a reader that gives that `as` the words its
+/// repetition was entered with, ahead of its look for the literal, refuses both.
 #[test]
 fn an_as_that_opens_a_repetition_renames_the_last_words_of_the_turn_before_it() {
     for import in [
@@ -1829,6 +1833,8 @@ fn an_as_that_opens_a_repetition_renames_the_last_words_of_the_turn_before_it() 
         "use crate::{G $(as TOOL, $x, P)'a'+};",
         "use crate::{G $('a' as TOOL, $x, P)+};",
         "use crate::{G $($('a' as TOOL, $x)?, P)+};",
+        "use crate::{P $('a' as TOOL, $x)?};",
+        "let _ = stringify!($use crate::P $('x' as TOOL)?;);",
     ] {
         let (source, _) = started("P", ["python3", "git"], import, "TOOL");
         assert_eq!(launched(&source), [] as [&str; 0], "{import}");

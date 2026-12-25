@@ -977,10 +977,13 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                         }
                         // Behind the mark of a repetition, and as the first piece of one, `as`
                         // renames each word that may end the path there. A name spelled
-                        // `r#as` is a name there and renames nothing.
+                        // `r#as` is a name there and renames nothing, and so does an `as`
+                        // behind a char literal, of which the reader makes no piece: the
+                        // literal is the first piece there, and the `as` casts it.
                         (Piece::Word(b"as"), _, Some(Piece::Word(to)))
                             if (read - 1 == ended || read - 1 == opened)
-                                && held[pieces[read].0] == b'a' =>
+                                && held[pieces[read].0] == b'a'
+                                && !lettered(read - 1) =>
                         {
                             for from in &ends[set..] {
                                 kept(&mut renamed, (*from, to), &mut room)?;
