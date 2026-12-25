@@ -4,6 +4,10 @@
 //! passing lines once. Each judge row gives its lines whole under `given` or as edits of the passing lines
 //! under `lines`, which an empty list leaves as they are, and may edit the row under `row`; it holds the
 //! script's reasons or the class of the exception it raised.
+//!
+//! The recording predates the situation names, so the cases judge each row, with its edits, as
+//! [`head_form`] writes it. A row whose result then differs from the script's says how under `stated`
+//! and holds the library's result under `library`: its reasons, or its fault's sentence.
 
 use std::panic::AssertUnwindSafe;
 use std::slice;
@@ -26,6 +30,91 @@ static PASSING: LazyLock<Vec<Text>> = LazyLock::new(|| {
         .map(|line| text_of(line).clone())
         .collect()
 });
+
+/// The recorded row as the head's rules read it.
+static ROW: LazyLock<Value> = LazyLock::new(|| head_form(at(&RECORDED, "row")));
+
+/// The most situations a count names: the recorded row's member expression holds a run line to nine.
+const MOST_NAMED: usize = 9;
+
+/// `head_form` writes a `fleet-scenarios` row of a recording, which holds one count of situations for a
+/// group and for a hostile entry, with the situation names the head's rules read. Each scenario of a
+/// group of `judged` takes a group of its own with its group's other members, and each scenario of
+/// either table takes as many names as its count: the names of the row's situations witness behind the
+/// first, each given once in the tables' order, and the first name for every count left once those are
+/// given. A run of the recorded row on 16 roots then requires each name behind the first 16 times and
+/// the first name for the rest, which is what the recorded passing run's situations line counts.
+///
+/// A case's edits stand in the recording's form, so the cases write the edited row. A row without a
+/// situations witness takes the one name `situation`. What the rule cannot name stays as it is: a row
+/// or a table of another type, a group or an entry that is no object, and `situations` other than a
+/// count of at most [`MOST_NAMED`]. A group whose `scenarios` are no list, or an empty one, stays one
+/// group.
+pub(crate) fn head_form(row: &Value) -> Value {
+    const WITNESS: &str = "^fleet: situations reached: ";
+    let Value::Object(recorded) = row else {
+        return row.clone();
+    };
+    let witness = match recorded.get("witnesses") {
+        Some(Value::Array(witnesses)) => witnesses.iter().find_map(|witness| match witness {
+            Value::String(witness) => witness.to_str()?.strip_prefix(WITNESS),
+            _ => None,
+        }),
+        _ => None,
+    };
+    let mut names = witness
+        .unwrap_or("situation")
+        .split(", ")
+        .map(|item| item.split(' ').next().expect("a split gives an item"));
+    let first = names.next().expect("a split gives an item");
+    let mut named = |holder: &Object| {
+        let count = match holder.get("situations") {
+            Some(Value::Integer(count)) => count.to_string().parse::<usize>().ok(),
+            _ => None,
+        };
+        let mut own = holder.clone();
+        if let Some(count) = count.filter(|count| *count <= MOST_NAMED) {
+            let taken = (0..count).map(|_| Text::from(names.next().unwrap_or(first)));
+            own.insert(
+                "situations",
+                Value::Array(taken.map(Value::String).collect()),
+            );
+        }
+        own
+    };
+    let mut head = recorded.clone();
+    if let Some(Value::Array(groups)) = recorded.get("judged") {
+        let mut judged = Vec::new();
+        for group in groups {
+            match group {
+                Value::Object(group) => match group.get("scenarios") {
+                    Some(Value::Array(scenarios)) if !scenarios.is_empty() => {
+                        for scenario in scenarios {
+                            let mut own = named(group);
+                            own.insert("scenarios", Value::Array(vec![scenario.clone()]));
+                            judged.push(Value::Object(own));
+                        }
+                    }
+                    _ => judged.push(Value::Object(named(group))),
+                },
+                other => judged.push(other.clone()),
+            }
+        }
+        head.insert("judged", Value::Array(judged));
+    }
+    if let Some(Value::Object(entries)) = recorded.get("hostile") {
+        let mut hostile = Object::new();
+        for (name, entry) in entries.iter() {
+            let entry = match entry {
+                Value::Object(entry) => Value::Object(named(entry)),
+                other => other.clone(),
+            };
+            hostile.insert(name.clone(), entry);
+        }
+        head.insert("hostile", Value::Object(hostile));
+    }
+    Value::Object(head)
+}
 
 fn at<'a>(value: &'a Value, key: &str) -> &'a Value {
     let Value::Object(object) = value else {
@@ -304,7 +393,7 @@ fn judged(name: &str) -> Judged {
 }
 
 fn judged_entry(entry: &Value) -> Judged {
-    judge_fleet_scenarios(&edited_row(entry), &lines_of(entry))
+    judge_fleet_scenarios(&head_form(&edited_row(entry)), &lines_of(entry))
 }
 
 fn texts(values: &[Value]) -> Vec<Text> {
@@ -323,10 +412,36 @@ fn stated(entry: &Value) -> Option<&Text> {
     has(entry, "stated").then(|| text_of(at(entry, "stated")))
 }
 
+/// The `stated` word of a row that the situation names move: the library reads the names a scenario
+/// requires and compares the situations line with the runs name by name, where the script reads one
+/// count for a group and compares one sum.
+const NAMES: &str = "names";
+
+/// `library` is the result that a row's `library` member holds for the judge: its reasons, or its
+/// fault's sentence.
+fn library(entry: &Value) -> Option<Judged> {
+    if !has(entry, "library") {
+        return None;
+    }
+    let held = at(entry, "library");
+    Some(if has(held, "fault") {
+        Err(Error::Fault(text_of(at(held, "fault")).clone()))
+    } else {
+        Ok(texts(array(at(held, "reasons"))))
+    })
+}
+
+/// `expected` is the judge's result of the row `name`: the library's where the row holds one, and
+/// otherwise the script's reasons.
+fn expected(name: &str) -> Judged {
+    let entry = judge_row(name);
+    library(entry).unwrap_or_else(|| Ok(entry_reasons(entry)))
+}
+
 fn holds(blocked: &[&str], sentence: &str, credited: &[&str]) {
     for name in blocked {
         let found = judged(name).unwrap_or_else(|fault| panic!("the row {name} faults: {fault}"));
-        assert_eq!(found, script_reasons(name), "the row {name}");
+        assert_eq!(Ok(&found), expected(name).as_ref(), "the row {name}");
         assert!(
             found
                 .iter()
@@ -336,10 +451,7 @@ fn holds(blocked: &[&str], sentence: &str, credited: &[&str]) {
     }
     for name in credited {
         assert_eq!(judged(name), Ok(Vec::new()), "the row {name}");
-        assert!(
-            script_reasons(name).is_empty(),
-            "the script's reasons for the row {name}"
-        );
+        assert_eq!(expected(name), Ok(Vec::new()), "the row {name}");
     }
 }
 
@@ -356,7 +468,7 @@ fn each_recorded_row_gives_the_script_s_reasons() {
         rows("judge_fleet_scenarios").len(),
         "each row's name is its own"
     );
-    let mut compared = 0;
+    let (mut compared, mut moved) = (0, 0);
     for entry in rows("judge_fleet_scenarios") {
         let name = text_of(at(entry, "name"))
             .to_str()
@@ -372,6 +484,17 @@ fn each_recorded_row_gives_the_script_s_reasons() {
                 "the row {name}"
             );
         }
+        if let Some(library) = library(entry) {
+            assert_eq!(
+                stated(entry).map(Text::to_str),
+                Some(Some(NAMES)),
+                "the row {name}"
+            );
+            assert_ne!(library, Ok(entry_reasons(entry)), "the row {name}");
+            assert_eq!(judged_entry(entry), library, "the row {name}");
+            moved += 1;
+            continue;
+        }
         if stated(entry).is_some() {
             continue;
         }
@@ -383,7 +506,7 @@ fn each_recorded_row_gives_the_script_s_reasons() {
         compared += 1;
     }
     assert_eq!(rows("judge_fleet_scenarios").len(), 191);
-    assert_eq!(compared, 191 - 3 - 28);
+    assert_eq!((compared, moved), (191 - 3 - 28 - 69, 69));
 }
 
 /// `LOADED` holds each file the recorder loaded at commit `4798111d36` with its blob, in the order of the
@@ -481,9 +604,13 @@ fn a_legal_run_of_a_scenario_in_no_group_is_no_legal_scenario() {
         ],
     );
     let found = judged("a table that lacks a scenario the lines run").expect("the row is judged");
-    let each: Vec<Text> = (1..=16)
+    let mut each: Vec<Text> = (1..=16)
         .map(|root| Text::from(format!("stall root {root} is no legal scenario of the row")))
         .collect();
+    // No run requires the three situations of the unnamed scenario on its 16 roots.
+    each.push(Text::from(
+        "the situations line counts 3440 of attach-deferred, 3392 runs require it",
+    ));
     assert_eq!(found, each);
     assert_eq!(
         judged(
@@ -507,9 +634,7 @@ fn a_legal_run_names_its_group_s_verdicts_in_order_and_requires_its_count() {
             "a legal run that names its verdicts out of order",
             "a failed verdict",
             "a zone-paused run that fails the zone rule",
-            "a group whose situations are a string",
             "a group whose verdicts are a string",
-            "a group whose situations are past nine digits",
             "a later group that names the scenario again",
             "a legal run that requires more than its group",
             "a legal run that judges and reaches short of its count",
@@ -518,12 +643,59 @@ fn a_legal_run_names_its_group_s_verdicts_in_order_and_requires_its_count() {
         ],
         " situations, the row ",
         &[
-            "a group whose situations are a float",
-            "a group whose situations are true",
             "a group with no scenario and no other member",
             "a legal root written with a leading zero",
         ],
     );
+}
+
+#[test]
+fn situations_that_are_no_list_of_names_are_a_fault_that_names_their_holder() {
+    const GROUP: &str = "a group of `judged`";
+    const ENTRY: &str = "the hostile entry page-regressed";
+    let cases = [
+        ("five runs whose situations sum past 32 bits", GROUP, "int"),
+        (
+            "five runs whose situations line counts their sum modulo 32 bits",
+            GROUP,
+            "int",
+        ),
+        ("a group whose situations are a float", GROUP, "float"),
+        ("a group whose situations are a string", GROUP, "str"),
+        ("a group whose situations are true", GROUP, "bool"),
+        (
+            "a group whose situations are past nine digits",
+            GROUP,
+            "int",
+        ),
+        (
+            "a hostile entry whose situations are a float",
+            ENTRY,
+            "float",
+        ),
+        (
+            "a hostile entry whose situations are a fraction",
+            ENTRY,
+            "float",
+        ),
+        (
+            "a hostile entry whose situations are a string",
+            ENTRY,
+            "str",
+        ),
+        ("a hostile entry whose situations are true", ENTRY, "bool"),
+    ];
+    for (name, holder, kind) in cases {
+        let sentence =
+            format!("the judge cannot read `situations` of {holder}: it is of type {kind}");
+        let fault = Err(Error::Fault(Text::from(sentence)));
+        assert_eq!(judged(name), fault, "the row {name}");
+        assert_eq!(expected(name), fault, "the row {name}");
+    }
+    let faults = rows("judge_fleet_scenarios")
+        .iter()
+        .filter(|entry| matches!(library(entry), Some(Err(_))));
+    assert_eq!(faults.count(), 10);
 }
 
 #[test]
@@ -563,17 +735,12 @@ fn a_hostile_run_requires_its_entry_s_count_of_situations() {
         &[
             "a hostile run that requires fewer situations than the row's, and counted so",
             "a hostile run that requires and reaches no situation, with the situations line lowered to agree",
-            "a hostile entry whose situations are a fraction",
-            "a hostile entry whose situations are a string",
             "a hostile run that requires more than its entry",
             "a hostile entry whose situations differ and without its verdicts",
             "a hostile run with a wrong count and wrong names",
         ],
         " requires ",
-        &[
-            "a hostile entry whose situations are a float",
-            "a hostile entry whose situations are true",
-        ],
+        &[],
     );
 }
 
@@ -750,22 +917,35 @@ fn each_hostile_scenario_stands_once_on_each_root_of_the_count_line_s_range() {
 }
 
 #[test]
-fn the_situations_line_sums_the_situations_the_run_lines_reached() {
+fn the_situations_line_counts_for_each_name_the_runs_that_require_it() {
     holds(
         &[
             "a situations line that disagrees with its lines",
-            "a situations item with no count",
-            "a situations item of ten digits",
             "an unreached situation",
-            "a situations line with a count of more digits than an integer conversion takes",
-            "five runs whose situations line counts their sum modulo 32 bits",
+            "a situations line with a reach moved between two names",
+            "fewer situations reached than required, and counted so",
+            "a skipped scenario",
         ],
         "the situations line counts ",
+        &["no situations line"],
+    );
+    holds(
         &[
-            "a situations line with a reach moved between two names",
-            "no situations line",
-            "five runs whose situations sum past 32 bits",
+            "a situations item with no count",
+            "a situations item of ten digits",
+            "a situations line with a count of more digits than an integer conversion takes",
         ],
+        "the situations line holds an item outside its form",
+        &[],
+    );
+    let moved = "a situations line with a reach moved between two names";
+    assert!(script_reasons(moved).is_empty());
+    assert_eq!(
+        judged(moved),
+        Ok(vec![
+            Text::from("the situations line counts 15 of veto, 16 runs require it"),
+            Text::from("the situations line counts 17 of withdrawn, 16 runs require it"),
+        ])
     );
 }
 
@@ -1036,7 +1216,7 @@ fn a_line_that_holds_a_lone_surrogate_is_a_fault_that_names_its_number() {
     };
     let count = "fleet: scenarios: 1 legal runs passed and 0 hostile runs ended in their required outcome on roots 1 to 1, ";
     let hostile = PASSING[548].to_str().expect("a line of scalar values");
-    let row = at(&RECORDED, "row");
+    let row = &*ROW;
     let situations = "fleet: situations reached: veto 1";
     for second in [count, hostile, situations, "other"] {
         let lines = [Text::from("other \u{fffd}"), ended(second, 0xd800)];
@@ -1064,7 +1244,7 @@ fn a_long_member_or_many_lines_ahead_of_a_fault_ask_no_memory_for_each_item() {
         keys.insert(format!("s{at}"), Value::Null);
     }
     let keys = Value::Object(keys);
-    let base = object(at(&RECORDED, "row"));
+    let base = object(&ROW);
     let with = |judged: Value| {
         let mut row = base.clone();
         row.insert("judged", judged);
@@ -1112,15 +1292,19 @@ fn a_long_member_or_many_lines_ahead_of_a_fault_ask_no_memory_for_each_item() {
     }
     let item = "s".repeat(1 << 22);
     let lines = [Text::from(format!("fleet: situations reached: {item} 1"))];
-    let whole = at(&RECORDED, "row");
+    let whole = &*ROW;
     let (found, bytes) = crate::heap::asked(|| judge_fleet_scenarios(whole, &lines));
     assert_eq!(
         found,
-        Ok(vec![Text::from(
-            "the situations line counts 1, the lines reached 0"
-        )])
+        Ok(vec![Text::from(format!(
+            "the situations line counts 1 of {item}, 0 runs require it"
+        ))])
     );
-    assert!(bytes < 1 << 20, "a situations item of 4 MiB: {bytes} bytes");
+    // The reason names the item, and the judge copies the item nowhere else.
+    assert!(
+        bytes < (1 << 22) + (1 << 20),
+        "a situations item of 4 MiB: {bytes} bytes"
+    );
 }
 
 #[test]
@@ -1243,7 +1427,7 @@ fn a_run_line_that_ends_in_a_line_feed_is_outside_the_run_line_s_form() {
     let expected = [
         "1 scenario lines are outside the run line's form",
         "the count line names 1872 legal and 80 hostile runs, the lines 1871 and 80",
-        "the situations line counts 5200, the lines reached 5197",
+        "the situations line counts 3440 of attach-deferred, 3437 runs require it",
     ];
     assert_eq!(found, expected.map(Text::from));
 }

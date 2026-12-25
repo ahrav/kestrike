@@ -779,19 +779,20 @@ A hostile scenario runs under a profile whose episodes break a premise of the
 fleet's rules; its line names that profile, and it never counts as a legal
 pass. A new scenario takes a catalog entry in `catalog::catalog`, a root-1
 test on the fast tier and its members in the `fleet-scenarios` row of
-`scripts/test-inventory.json`, with the verdicts it judges and the count of
-situations it requires in the row's `judged` table, or, for a hostile
-entry, its profile, the verdicts it judges, its credit and the count of
-situations it requires in the row's `hostile` table beside its alternative
+`scripts/test-inventory.json`, with the verdicts it judges and the names of
+the situations it requires in the row's `judged` table, in a group with the
+scenarios that judge the same verdicts and require the same names, or, for a
+hostile entry, its profile, the verdicts it judges, its credit and the names
+of the situations it requires in the row's `hostile` table beside its alternative
 of the member expression;
 the catalog is kept by hand, so a
 scenario with no entry runs in no scheduled member. The entry also changes
 the row's `witnesses`: the run counts of the count line, the name of each new
 situation in the situations line, and the count of the digest line.
 `crates/kestrike-tools/src/selector/samples.rs` derives the row's sample
-count line and situations line from the row, and holds the digest line's
-count as a literal that a writer changes with the witness. A new situation takes its name in `fleet_situations` of
-`crates/kestrike-tools/src/selector/samples.json`, and a hostile entry takes its name in the exclusion list of the
+count line and situations line from the row, the situations line with each name
+counted once for each run whose scenario names it, and holds the digest line's
+count as a literal that a writer changes with the witness. A hostile entry takes its name in the exclusion list of the
 member expression's legal alternative. The lane's judges are
 functions of the selector library: `judge_fleet_scenarios` of
 `crates/kestrike-tools/src/selector/fleet_scenarios.rs` for the
@@ -800,9 +801,10 @@ functions of the selector library: `judge_fleet_scenarios` of
 the rows that `FLEET_CYCLE_SETS` names.
 `judge_fleet_scenarios` credits a member line only when it names the
 verdicts the `judged` table holds for its scenario, in their order, each
-with the word `pass`, with
-every required situation reached, and a hostile line only when its credit
-and its count of required situations equal the `hostile` table's, it names
+with the word `pass`, requires as many situations as that table names for
+its scenario and reaches each, and a hostile line only when its credit
+equals the `hostile` table's, it requires as many situations as that table
+names for its scenario and reaches each, it names
 the verdicts that table holds for its scenario, in their order, each with
 its word, and the first verdict it fails reads its credit; a credit that
 names a failure needs such a verdict on the line.
@@ -810,12 +812,19 @@ names a failure needs such a verdict on the line.
 expression holds a root line's verdicts in their order with every
 situation reached, and the judge credits such a line only in the form of a
 passing legal run. Each of these two judges credits a closing line only
-when it stands once and its totals agree with the run lines. A
+when it stands once and its totals agree with the run lines. The situations
+line of the `fleet-scenarios` row is judged name by name: a run requires the
+situations its scenario names in the row's tables, and the line holds each of
+those names once, with the count of the runs that require it, and no other
+name, so a count moved from one name to another at an unchanged sum blocks
+the row. The inventory's schema rule refuses a row whose table holds a count
+or another value in the place of a scenario's names. A
 scenario line or a cycles root line outside the form
 the judge reads blocks its row. The cycles' census is credited only when it reads both
 required sites covered and lists no gap, as the row's census witness states; the named counts of
-the situations line and of the drawn kinds are each at least 1 and are
-judged by their sums. The root lines of the rows that `FLEET_CYCLE_SETS`
+the drawn kinds are each at least 1 and are
+judged by their sum, and the named counts of the situations line are each at
+least 1 and are judged by name. The root lines of the rows that `FLEET_CYCLE_SETS`
 names hold `credit pass` and their row's counts, with no verdict and no
 count of situations; the next paragraph states the rule of
 `judge_fleet_cycle_set` with those rows.

@@ -9,7 +9,7 @@
 //! one set, and the judge credits each lane's run that prints its rows' sample lines.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -229,9 +229,9 @@ fn cohort_lines(row: &Value) -> Vec<Text> {
 
 /// `scenario_lines` gives the fleet catalog's lines on a passing run: the run line of each member of the
 /// row and of each hostile entry on roots 1 to 16, in that order with each key once, then the count line,
-/// the situations line, whose first count makes the counts sum to the situations the run lines reach,
-/// and the digests line. A hostile entry's line names its table's verdicts, each `pass` but the foreign
-/// registrant's `volume kept`, which carries `FLIP`.
+/// the situations line, which counts for each situation the run lines whose scenario names it, each run
+/// once, in the names' order, and the digests line. A hostile entry's line names its table's verdicts,
+/// each `pass` but the foreign registrant's `volume kept`, which carries `FLIP`.
 fn scenario_lines(row: &Value) -> Result<Vec<Text>, Error> {
     let mut judged: Vec<(Text, &Value)> = Vec::new();
     if let Some(Value::Array(groups)) = at(row, &["judged"]) {
@@ -274,8 +274,12 @@ fn scenario_lines(row: &Value) -> Result<Vec<Text>, Error> {
             .find(|(held, _)| held == name)
             .map(|(_, group)| *group)
     };
-    let unread = || refused(Text::from("a fleet scenario's situations are no count"));
-    let reach = |key: &Text| -> Result<u64, Error> {
+    let unread = || {
+        refused(Text::from(
+            "a fleet scenario's situations are no list of names",
+        ))
+    };
+    let named = |key: &Text| -> Result<Vec<Text>, Error> {
         let name = scenario_name(key);
         let entry = outcome_of(&name)
             .or_else(|| group_of(&name))
@@ -287,22 +291,28 @@ fn scenario_lines(row: &Value) -> Result<Vec<Text>, Error> {
                 ))
             })?;
         match at(entry, &["situations"]) {
-            Some(Value::Integer(count)) => count.to_string().parse().map_err(|_| unread()),
+            Some(Value::Array(names)) => names
+                .iter()
+                .map(|name| match name {
+                    Value::String(name) => Ok(name.clone()),
+                    _ => Err(unread()),
+                })
+                .collect(),
             _ => Err(unread()),
         }
     };
     let identity = "f1".repeat(8);
     let mut lines = Vec::new();
-    let (mut hostile_runs, mut reached) = (0u64, 0u64);
+    let mut hostile_runs = 0u64;
+    let mut requiring: BTreeMap<Text, u64> = BTreeMap::new();
     for key in &keys {
         let name = scenario_name(key);
-        let count = reach(key)?;
-        reached = reached.checked_add(count).ok_or_else(|| {
-            refused(Text::from(
-                "the fleet scenarios reach more situations than a count holds",
-            ))
-        })?;
-        let shown = count.to_string();
+        let situations = named(key)?;
+        let shown = situations.len().to_string();
+        // A run reaches a situation once, whatever the places its scenario's list holds the name in.
+        for situation in situations.into_iter().collect::<BTreeSet<Text>>() {
+            *requiring.entry(situation).or_default() += 1;
+        }
         let outcome = match outcome_of(&name) {
             Some(entry) => {
                 hostile_runs += 1;
@@ -357,29 +367,11 @@ fn scenario_lines(row: &Value) -> Result<Vec<Text>, Error> {
             identity.as_str()
         ));
     }
-    let situations = text_list(at(&SAMPLES, &["fleet_situations"]));
-    let spread = u64::from(ROOTS) * (situations.len() as u64).saturating_sub(1);
-    let first = reached.checked_sub(spread).ok_or_else(|| {
-        refused(Text::from(
-            "the fleet scenarios reach fewer situations than the line spreads",
-        ))
-    })?;
     let legal = (keys.len() as u64 - hostile_runs).to_string();
     lines.push(text!("fleet: scenarios: ", legal, " legal runs passed and ", hostile_runs.to_string(), " hostile runs ended in their required outcome on roots 1 to 16, each replayed to an equal report"));
-    let counts: Vec<Text> = situations
+    let counts: Vec<Text> = requiring
         .iter()
-        .enumerate()
-        .map(|(place, name)| {
-            text!(
-                name,
-                " ",
-                if place == 0 {
-                    first.to_string()
-                } else {
-                    ROOTS.to_string()
-                }
-            )
-        })
+        .map(|(name, runs)| text!(name, " ", runs.to_string()))
         .collect();
     lines.push(text!(
         "fleet: situations reached: ",

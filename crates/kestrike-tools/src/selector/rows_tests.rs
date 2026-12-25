@@ -5,6 +5,10 @@
 //! table holds an input and, under `script`, the recorded result: a value, a refusal's code and reason,
 //! or the class of the exception raised. A row's `stated` names the difference between the recorded
 //! result and the result of the function under test.
+//!
+//! The recording predates the situation names of the `fleet-scenarios` row, so the cases read each
+//! fixture lane with that row as `head_form` writes it. A row whose verdict then differs holds the
+//! library's result under `library`.
 
 use std::fs::{DirBuilder, OpenOptions};
 use std::io::Write;
@@ -18,6 +22,7 @@ use super::{
 };
 use crate::json::{self, Integer, Object, Value};
 use crate::paths::tests::Scratch;
+use crate::selector::fleet_scenarios::tests::head_form;
 use crate::selector::{Error, TOOL_FAILURE, parse_summaries};
 use crate::text::Text;
 
@@ -37,6 +42,7 @@ const GRAMMAR: &str = "the library returns a fault for a pattern outside the mat
 const PATTERN_SURROGATE: &str = "the library returns a fault for a pattern that holds a lone surrogate, where the script searches with it";
 const STEPS: &str = "the library returns a fault for a search past the matcher s bound of steps, where the script searches without a bound";
 const MEMBERS: &str = "the library returns a fault for members that are no list of strings, where the script reads the string s characters";
+const NAMES: &str = "the library compares the situations line with the runs name by name, where the script compares one sum";
 
 /// Each tuple gives the table name, total row count, and count of rows with `stated`.
 const TABLES: [(&str, usize, usize); 6] = [
@@ -45,7 +51,7 @@ const TABLES: [(&str, usize, usize); 6] = [
     ("test_outputs", 114, 6),
     ("judge_fleet_cycles", 97, 4),
     ("judge_fleet_cycle_set", 120, 15),
-    ("judge_rows", 127, 40),
+    ("judge_rows", 127, 41),
 ];
 
 fn at<'a>(value: &'a Value, key: &str) -> &'a Value {
@@ -104,8 +110,32 @@ fn stated(entry: &Value) -> Option<&str> {
     member(entry, "stated").map(str_of)
 }
 
+/// The recorded lanes, each with its `fleet-scenarios` row as the head's rules read it: the recording
+/// predates the situation names, and [`head_form`] writes them.
+static LANES: LazyLock<Value> = LazyLock::new(|| {
+    let scenarios = Value::String(Text::from("fleet-scenarios"));
+    let mut lanes = Object::new();
+    for (name, lane) in object(at(at(&RECORDED, "fixtures"), "lanes")).iter() {
+        let rows = array(at(lane, "rows")).iter().map(|row| {
+            if member(row, "id") == Some(&scenarios) {
+                head_form(row)
+            } else {
+                row.clone()
+            }
+        });
+        let rows = Value::Array(rows.collect());
+        let mut lane = object(lane).clone();
+        lane.insert("rows", rows);
+        lanes.insert(name.clone(), Value::Object(lane));
+    }
+    Value::Object(lanes)
+});
+
 fn fixture(kind: &str, key: &str) -> &'static Value {
-    at(at(at(&RECORDED, "fixtures"), kind), key)
+    match kind {
+        "lanes" => at(&LANES, key),
+        _ => at(at(at(&RECORDED, "fixtures"), kind), key),
+    }
 }
 
 /// `Top` stores each fixture manifest at `crates/<crate>/Cargo.toml` in a scratch checkout.
@@ -710,7 +740,7 @@ fn judge_fleet_cycle_set_gives_the_recorded_reasons_of_each_set() {
 
 #[test]
 fn judge_rows_gives_each_row_its_recorded_verdict() {
-    assert_eq!(compared("judge_rows"), 127 - 40);
+    assert_eq!(compared("judge_rows"), 127 - 41);
     for lane in object(at(at(&RECORDED, "fixtures"), "lanes"))
         .iter()
         .map(|(lane, _)| lane)
@@ -830,6 +860,11 @@ fn each_stated_row_differs_from_its_recorded_result_as_it_states() {
                 GRAMMAR => fault("the pattern holds "),
                 STEPS => fault("the search took more than "),
                 MEMBERS => fault("members are no list"),
+                NAMES => {
+                    let library = at(entry, "library");
+                    assert_ne!(library, script, "{place}");
+                    assert_eq!(found, *library, "{place}");
+                }
                 other => panic!("{place} states {other}"),
             }
             seen += 1;

@@ -165,6 +165,90 @@ fn a_count_moved_between_two_names_at_an_unchanged_sum_is_refused_by_both_names(
     );
 }
 
+/// `recounted` is `lines` with the items of its situations line as `change` leaves them.
+fn recounted(lines: &[Text], change: impl FnOnce(&mut Vec<(String, u32)>)) -> Vec<Text> {
+    let mut lines = lines.to_vec();
+    let at = lines
+        .iter()
+        .position(|line| line.starts_with(&Text::from(SITUATIONS)))
+        .expect("the situations line");
+    let line = lines[at].to_string();
+    let mut items: Vec<(String, u32)> = line[SITUATIONS.len()..]
+        .split(", ")
+        .map(|item| {
+            let (name, count) = item.rsplit_once(' ').expect("a name and a count");
+            (name.to_owned(), count.parse().expect("a count"))
+        })
+        .collect();
+    change(&mut items);
+    let written: Vec<String> = items
+        .iter()
+        .map(|(name, count)| format!("{name} {count}"))
+        .collect();
+    lines[at] = Text::from(format!("{SITUATIONS}{}", written.join(", ")));
+    lines
+}
+
+/// `veto` is the one situation of `false-suspicion`, which runs on 16 roots, and of no other scenario.
+#[test]
+fn a_name_the_row_declares_for_no_scenario_is_refused_on_the_situations_line() {
+    let (row, lines) = fleet_sample();
+    let undeclared = recounted(&lines, |items| {
+        items.push(("zone-unheard-of".to_owned(), 16))
+    });
+    assert_eq!(
+        reasons(&row, &undeclared),
+        ["the situations line counts 16 of zone-unheard-of, 0 runs require it"]
+    );
+    let twice = recounted(&lines, |items| items.push(("veto".to_owned(), 16)));
+    assert_eq!(
+        reasons(&row, &twice),
+        ["the situations line names veto 2 times"]
+    );
+}
+
+#[test]
+fn a_declared_name_that_the_situations_line_lacks_or_counts_at_zero_is_refused() {
+    let (row, lines) = fleet_sample();
+    let lacking = recounted(&lines, |items| items.retain(|(name, _)| name != "veto"));
+    assert_eq!(
+        reasons(&row, &lacking),
+        ["the situations line lacks veto, 16 runs require it"]
+    );
+    let unreached = recounted(&lines, |items| {
+        let veto = items.iter_mut().find(|(name, _)| name == "veto");
+        veto.expect("the line names veto").1 = 0;
+    });
+    assert_eq!(
+        reasons(&row, &unreached),
+        ["the situations line counts 0 of veto, 16 runs require it"]
+    );
+}
+
+/// The sample counts a run once for a name, as a run reaches it, so a name that a scenario's list
+/// holds twice leaves the lane's sample run uncredited: the judge requires the name once for each
+/// place. `foreign` and `standby-across-flip` name `retirement-requested`, each on 16 roots.
+#[test]
+fn a_name_that_a_scenario_names_twice_leaves_its_sample_run_uncredited() {
+    let (mut row, _) = fleet_sample();
+    let Value::Object(object) = &mut row else {
+        panic!("the row is an object");
+    };
+    let Some(Value::Object(hostile)) = object.get_mut("hostile") else {
+        panic!("the hostile table");
+    };
+    let Some(Value::Object(foreign)) = hostile.get_mut("foreign") else {
+        panic!("the foreign entry");
+    };
+    let twice = ["retirement-requested"; 2].map(|name| Value::String(Text::from(name)));
+    foreign.insert("situations", Value::Array(twice.to_vec()));
+    let lines = scenario_lines(&row).expect("the lines build");
+    assert_eq!(
+        reasons(&row, &lines),
+        ["the situations line counts 32 of retirement-requested, 48 runs require it"]
+    );
+}
+
 /// The digest row of `name` on root 1 under `label`: `process 1 ` and `process 2 ` name the two fresh
 /// processes, and the empty label gives the expected row.
 fn digest_row(label: &str, name: &str) -> Text {
@@ -225,16 +309,16 @@ fn an_empty_or_mixed_sample_list_is_no_sample_list() {
 }
 
 #[test]
-fn fleet_situations_past_a_count_are_refused() {
+fn a_fleet_scenario_whose_situations_are_a_count_is_refused() {
     let row = crate::json::parse(
         r#"{"id": "fleet-scenarios", "members": ["a root 1", "b root 1"],
-            "judged": [{"scenarios": ["a", "b"], "situations": 18446744073709551615, "verdicts": []}]}"#,
+            "judged": [{"scenarios": ["a", "b"], "situations": 2, "verdicts": []}]}"#,
     )
     .expect("JSON");
-    let refused = scenario_lines(&row).expect_err("the total passes a count");
+    let refused = scenario_lines(&row).expect_err("a count names no situation");
     assert_eq!(
         refused.to_string(),
-        "the fleet scenarios reach more situations than a count holds"
+        "a fleet scenario's situations are no list of names"
     );
 }
 
