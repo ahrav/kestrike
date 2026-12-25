@@ -649,19 +649,24 @@ fn mapping_end(lines: &[String], start: usize, depth: usize) -> usize {
         .unwrap_or(lines.len())
 }
 
+/// `content_depth` returns the indentation of the first nonblank line of `lines`, or 0 where each
+/// line is blank.
+pub fn content_depth(lines: &[String]) -> usize {
+    let first = lines.iter().find(|line| !lstrip(line).is_empty());
+    first.map_or(0, |line| indent(line))
+}
+
 /// `scalar` returns the indices of the lines of the block scalar under the key line
-/// `lines[header]`, a line that ends `: |` or `: >-`. The scalar's content depth is the indentation
-/// of the first nonblank line behind the header, and at least one space more than the header's. The
-/// scalar holds each line behind the header up to the first nonblank line indented by fewer spaces
-/// than that depth, a comment as any other line, or up to the end of `lines`; a blank line ends no
-/// scalar. Where the first nonblank line behind the header is indented no deeper than the header,
-/// the scalar holds the blank lines ahead of it and no content.
+/// `lines[header]`, a line that ends `: |` or `: >-`. The scalar's content depth is the
+/// [`content_depth`] of the lines behind the header, and at least one space more than the header's.
+/// The scalar holds each line behind the header up to the first nonblank line indented by fewer
+/// spaces than that depth, a comment as any other line, or up to the end of `lines`; a blank line
+/// ends no scalar. Where the first nonblank line behind the header is indented no deeper than the
+/// header, the scalar holds the blank lines ahead of it and no content.
 pub fn scalar(lines: &[String], header: usize) -> std::ops::Range<usize> {
     let start = header + 1;
     let filled = |at: &usize| !lstrip(&lines[*at]).is_empty();
-    let first = (start..lines.len()).find(filled);
-    let content = first.map_or(0, |at| indent(&lines[at]));
-    let depth = content.max(indent(&lines[header]) + 1);
+    let depth = content_depth(&lines[start..]).max(indent(&lines[header]) + 1);
     let end = (start..lines.len()).find(|at| filled(at) && indent(&lines[*at]) < depth);
     start..end.unwrap_or(lines.len())
 }

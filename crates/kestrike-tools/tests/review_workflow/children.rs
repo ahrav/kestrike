@@ -1,8 +1,8 @@
-//! The `bash` runs of the review workflow cases. Each call of [`fetch`] and [`tree`] builds a new
-//! [`Tree`] and writes each stand-in with [`executable`]; before a child starts, each stand-in it
-//! needs must be the first program of its name on the child's `PATH` that this process may execute.
-//! [`bounded`] starts the child with the null device as standard input, pipes for both output streams
-//! and a process group of its own.
+//! The `bash` runs of the review workflow cases. Each call of [`fetch`], [`first_step`] and [`tree`]
+//! builds a new [`Tree`] and writes each stand-in with [`executable`]; before a child starts, each
+//! stand-in it needs must be the first program of its name on the child's `PATH` that this process may
+//! execute. [`bounded`] starts the child with the null device as standard input, pipes for both output
+//! streams and a process group of its own.
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
@@ -299,6 +299,33 @@ pub fn fetch(body: &str, token: &str) -> (Run, Transcript) {
 /// `fetch_under` is [`fetch`] with its scratch tree under `root`. The tree's paths reach the child
 /// in its environment and its working directory, as the file system holds them.
 pub fn fetch_under(root: &Path, body: &str, token: &str) -> (Run, Transcript) {
+    let options = ["--noprofile", "--norc", "-eo", "pipefail"];
+    let env = [
+        ("GH_TOKEN", token),
+        ("BASE_REF", BASE_REF),
+        ("HEAD_SHA", HEAD_SHA),
+    ];
+    step_under(root, &options, body, &env)
+}
+
+/// `first_step` runs `body` as `bash -e -c <body>`, under the one option with which the hosted runner
+/// starts a step that names no `shell`. The child gets the environment of [`fetch`] with the two
+/// entries of the first step's `env`, `BASE_BRANCH` as `base` and `DEFAULT_BRANCH` as `default`, in
+/// place of the diff step's `GH_TOKEN`, `BASE_REF` and `HEAD_SHA`, so each process that the body
+/// starts inherits both names.
+pub fn first_step(body: &str, base: &str, default: &str) -> (Run, Transcript) {
+    let env = [("BASE_BRANCH", base), ("DEFAULT_BRANCH", default)];
+    step_under(scratch_root(), &["-e"], body, &env)
+}
+
+/// `step_under` runs `body` under `bash` with `options`, in a scratch tree under `root`, as [`fetch`]
+/// states; `env` holds the entries of the step's own `env`.
+fn step_under(
+    root: &Path,
+    options: &[&str],
+    body: &str,
+    env: &[(&str, &str)],
+) -> (Run, Transcript) {
     let scratch = Tree::under(root);
     let root = scratch.path();
     let binaries = root.join("bin");
@@ -314,15 +341,14 @@ pub fn fetch_under(root: &Path, body: &str, token: &str) -> (Run, Transcript) {
     let asked = root.join("gh-calls");
     let mut command = Command::new("bash");
     command
-        .args(["--noprofile", "--norc", "-eo", "pipefail", "-c", body])
+        .args(options)
+        .args(["-c", body])
         .current_dir(root)
         .env_clear()
         .env("PATH", path)
-        .env("GH_TOKEN", token)
+        .envs(env.iter().copied())
         .env("GITHUB_REPOSITORY", REPO)
         .env("GITHUB_SERVER_URL", "https://github.com")
-        .env("BASE_REF", BASE_REF)
-        .env("HEAD_SHA", HEAD_SHA)
         .env("RUNNER_TEMP", root)
         .env("GH_CALLS", &asked)
         .env("GIT_CALLS", &record)
