@@ -1214,39 +1214,160 @@ fn a_present_insert_behind_a_hole_refuses_the_load_as_damage_ahead_of_the_clock(
 
 #[test]
 fn a_present_pair_in_an_unflushed_tail_opens_under_a_refused_clock_and_stays_lost() {
-    let second = opened(&absent_cut(), TRUSTED, &[Step::Fill(10)]);
-    let pairs = saved(&second.left, second.ran.durable);
-    assert_eq!(pairs, [vec![(9, false)], vec![(10, true)]]);
-    let ((store, media), _) = &second.left;
-    let last = *shard_record(store).ancestry.as_slice().last().unwrap();
-    let tail = second.ran.durable - 1;
-    assert!(
-        tail >= last.certified && tail >= last.start,
-        "object 10's block is the suffix's last and lies at or above its certified end: {last:?}"
-    );
-    let at = block_unit(tail) as usize * IO_UNIT + IO_UNIT / 2;
-    media.borrow_mut()[at] ^= 0xff;
-    let steps = [Step::Reads(TRUSTED), Step::Fill(11)];
-    let third = opened(&second.left, UNTRUSTED, &steps);
-    assert_eq!(
-        third.counts,
-        (0, 1, 0),
-        "the load reads object 9's entry alone"
-    );
-    assert_eq!(
-        third.ran.filled[0].1, second.ran.filled[0].1,
-        "object 10's units"
-    );
-    let record = shard_record(&third.left.0.0);
-    let closed = record.ancestry.as_slice().iter();
-    let closed = closed.filter(|suffix| suffix.session == last.session);
-    let ends: Vec<u64> = closed.map(|suffix| suffix.certified).collect();
-    assert_eq!(ends, [tail], "the open certified that suffix to the hole");
-    media.borrow_mut()[at] ^= 0xff;
-    let fourth = opened(&third.left, TRUSTED, &[Step::Get(10), Step::Get(11)]);
-    let hit = (11, Fetched::Complete, content(11, 11));
-    assert_eq!(fourth.ran.served, [missing(10), hit]);
-    assert_eq!(fourth.counts.0, 1, "the refill alone installs");
+    for (present, whole) in [(true, false), (false, false), (false, true)] {
+        let name =
+            format!("the refill's pair present {present}, the fourth load under OpenTail {whole}");
+        let second = opened(&absent_cut(), TRUSTED, &[Step::Fill(10)]);
+        let pairs = saved(&second.left, second.ran.durable);
+        assert_eq!(pairs, [vec![(9, false)], vec![(10, true)]]);
+        let ((store, media), _) = &second.left;
+        let last = *shard_record(store).ancestry.as_slice().last().unwrap();
+        let tail = second.ran.durable - 1;
+        assert!(
+            tail >= last.certified && tail >= last.start,
+            "object 10's block is the suffix's last and lies at or above its certified end: {last:?}"
+        );
+        let at = block_unit(tail) as usize * IO_UNIT + IO_UNIT / 2;
+        media.borrow_mut()[at] ^= 0xff;
+        let later = if present { TRUSTED } else { UNTRUSTED };
+        let steps = [Step::Reads(later), Step::Fill(11)];
+        let third = opened(&second.left, UNTRUSTED, &steps);
+        assert_eq!(
+            third.counts,
+            (0, 1, 0),
+            "{name}: the load reads object 9's entry alone"
+        );
+        let (_, units, pair) = third.ran.filled[0];
+        assert_eq!(units, second.ran.filled[0].1, "{name}: object 10's units");
+        assert_eq!(pair != (0, 0), present, "{name}: object 11's pair");
+        let record = shard_record(&third.left.0.0);
+        let closed = record.ancestry.as_slice().iter();
+        let closed = closed.filter(|suffix| suffix.session == last.session);
+        let ends: Vec<u64> = closed.map(|suffix| suffix.certified).collect();
+        assert_eq!(
+            ends,
+            [tail],
+            "{name}: the open certified that suffix to the hole"
+        );
+        media.borrow_mut()[at] ^= 0xff;
+        REPLAY_PLANT.with(|plant| plant.set(whole.then_some(ReplayPlant::OpenTail)));
+        let fourth = restart(&third.left, later, &[Step::Get(10), Step::Get(11)]);
+        REPLAY_PLANT.with(|plant| plant.set(None));
+        let seen = fourth.map(|opened| (opened.counts.0, opened.ran.served));
+        let expected = match (present, whole) {
+            (true, _) => {
+                let hit = (11, Fetched::Complete, content(11, 11));
+                Ok((1, vec![missing(10), hit]))
+            }
+            (false, false) => Ok((0, vec![missing(10), missing(11)])),
+            (false, true) => Err(clocked()),
+        };
+        assert_eq!(seen, expected, "{name}");
+    }
+}
+
+fn stopped_ahead_of_its_reservation(
+    left: &Left,
+    reading: Reading,
+    fill: bool,
+) -> (Left, Option<((u64, u32), Result<(), FillPublishError>)>) {
+    let ((store, media), registry) = left;
+    let volume = (store.clone(), media.clone());
+    staged_reading_on(volume, registry.clone(), reading, |staged| {
+        let mut stage = staged.unwrap_or_else(|short| panic!("the restart held: {short:?}"));
+        let mut duties = capture_duties_under(&stage, policy_every(20_000_000));
+        duties.lane.inline_mut().hold();
+        let storage = stage.storage;
+        let mut filling: Filling<'_> = None;
+        let (mut units, mut published) = (None, None);
+        let done = Cell::new(false);
+        let (ending, _) = stage.serve_until(
+            |_, _, stop| {
+                if done.get() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                let exit = duties.turn(owner, now);
+                if duties.open != Open::Confirming {
+                    duties.lane.inline_mut().release();
+                    return exit;
+                }
+                assert!(
+                    !log_open(storage),
+                    "the log is closed while the open confirms"
+                );
+                if fill && published.is_none() {
+                    if let Some((fill, _)) = filling.as_ref() {
+                        units = Some(held_units(storage, fill.id()));
+                    }
+                    published = fill_step(owner, storage, &mut filling, 11);
+                }
+                done.set(!fill || published.is_some());
+                exit
+            },
+        );
+        assert_eq!(ending.exit, Exit::Stopped);
+        assert_eq!(duties.open, Open::Confirming, "the open ended confirming");
+        (left_by(&stage), units.zip(published))
+    })
+}
+
+#[test]
+fn a_tail_entry_a_later_load_installs_over_units_a_payload_write_took_answers_a_miss() {
+    let arms = [
+        (UNTRUSTED, false),
+        (UNTRUSTED, true),
+        (TRUSTED, false),
+        (TRUSTED, true),
+    ];
+    for (reading, fill) in arms {
+        let name = format!(
+            "the third start reads {:?}, its FILL writes {fill}",
+            reading.trust
+        );
+        let second = opened(&absent_cut(), TRUSTED, &[Step::Fill(10)]);
+        let pairs = saved(&second.left, second.ran.durable);
+        assert_eq!(pairs, [vec![(9, false)], vec![(10, true)]]);
+        let ((store, media), _) = &second.left;
+        let before = shard_record(store);
+        let last = *before.ancestry.as_slice().last().unwrap();
+        let tail = second.ran.durable - 1;
+        assert!(
+            tail >= last.certified && tail >= last.start,
+            "object 10's block is the suffix's last and lies at or above its certified end: {last:?}"
+        );
+        let at = block_unit(tail) as usize * IO_UNIT + IO_UNIT / 2;
+        media.borrow_mut()[at] ^= 0xff;
+        let (left, filled) = stopped_ahead_of_its_reservation(&second.left, reading, fill);
+        let history = Err(FillPublishError::History);
+        let expected = fill.then_some((second.ran.filled[0].1, history));
+        assert_eq!(
+            filled, expected,
+            "{name}: the FILL took object 10's units and its publication ended on the closed log"
+        );
+        let after = shard_record(&left.0.0);
+        assert_eq!(
+            (after.checkpoint, after.cut, after.ancestry.as_slice()),
+            (before.checkpoint, before.cut, before.ancestry.as_slice()),
+            "{name}: the third tenure recorded no certified end and no suffix"
+        );
+        media.borrow_mut()[at] ^= 0xff;
+        let steps = [Step::Get(9), Step::Get(10), Step::Get(11)];
+        let trusted = opened(&left, TRUSTED, &steps);
+        assert_eq!(
+            (trusted.counts.0, trusted.resident),
+            (1, 1),
+            "{name}: the fourth load read the tail block whole and installed object 10"
+        );
+        let ten = match fill {
+            true => missing(10),
+            false => (10, Fetched::Complete, content(10, 10)),
+        };
+        assert_eq!(trusted.ran.served, [missing(9), ten, missing(11)], "{name}");
+        let refused = restart(&left, UNTRUSTED, &steps).map(|opened| opened.counts);
+        assert_eq!(refused, Err(clocked()), "{name}: object 10's present pair");
+    }
 }
 
 #[test]
