@@ -465,9 +465,9 @@ fn a_run_reads_the_mark_of_the_boot_under_the_owner_lock_ahead_of_the_bring_up()
 
     std::fs::write(&mark, BOOT).expect("a mark of the running boot");
     let before = snapshot([&files, &state]);
-    let current = "kestrike-owner: run: cell-unstopped holds this boot's id: a process took this state \
-                   directory's device in this boot and no stop of it was proven; reboot the host before the \
-                   next start\n";
+    let current = "kestrike-owner: run: cell-unstopped holds this boot's id: a process may have taken this \
+                   state directory's device in this boot, and no stop of it was proven; reboot the host \
+                   before the next start\n";
     assert_eq!(run(&config, Some(BOOT)), (10, current.to_owned()));
     let unread = "kestrike-owner: run: cell-unstopped stands and the host's boot id cannot be read; reboot \
                   the host before the next start\n";
@@ -601,8 +601,9 @@ fn the_mark_stands_from_ahead_of_a_listed_bring_up_until_a_release_and_refuses_t
         ruled(Some(BOOT), true, true),
         (kept, Some(marked.clone()), marked.clone())
     );
-    let current = "Marked: cell-unstopped holds this boot's id: a process took this state directory's \
-                   device in this boot and no stop of it was proven; reboot the host before the next start";
+    let current = "Marked: cell-unstopped holds this boot's id: a process may have taken this state \
+                   directory's device in this boot, and no stop of it was proven; reboot the host before \
+                   the next start";
     for listed in [true, false] {
         let refused = (current.to_owned(), None, marked.clone());
         assert_eq!(ruled(Some(BOOT), listed, false), refused, "listed {listed}");
@@ -626,8 +627,8 @@ fn the_mark_stands_from_ahead_of_a_listed_bring_up_until_a_release_and_refuses_t
         Ok((Custody::Released(7), Some(unlifted))) => unlifted.to_string(),
         _ => "the rule gave no release with a lift's refusal beside it".to_owned(),
     };
-    let displaced =
-        "cell-unstopped is not removed: its name links another file than the one to remove";
+    let displaced = "cell-unstopped: its name links another file than the one this process laid or read, \
+                     which stays as it stands";
     assert_eq!(
         (unlifted.as_str(), read()),
         (displaced, Some(EARLIER.to_owned()))
