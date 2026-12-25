@@ -5048,6 +5048,11 @@ fn a_store_step_that_finds_the_capture_mutex_held_returns_no_signal() {
         ..LostTries::default()
     };
     assert_eq!(lost, sample, "the step counts its lost sample alone");
+    assert_eq!(
+        storage.capture_lost(),
+        0,
+        "the lane's lost sample raises nothing of the pool's count"
+    );
     let (_, due) = suffix_step(&mut host, &mut possible, (read, own), &storage, bounds);
     assert_eq!(
         due,

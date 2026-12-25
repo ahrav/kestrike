@@ -123,6 +123,8 @@ enum Applied {
 struct Stepped {
     /// The step's counts of lost tries.
     lost: LostTries,
+    /// The signals the step returned.
+    due: Option<SuffixDue>,
     /// The ends the step's last committed read records.
     stored: (u64, u64),
     /// The log's ends behind the step.
@@ -131,6 +133,8 @@ struct Stepped {
     next: (LostTries, (u64, u64), (u64, u64)),
     /// The writes of the shard record that the next step committed.
     rewrites: usize,
+    /// The pool's count of lost tries on the owner thread behind both steps.
+    pool: usize,
 }
 
 /// Runs a step whose applies are `applied` and then a second step. When `hold` is set, the capture mutex is taken
@@ -184,7 +188,7 @@ fn step_behind_a_commit(applied: Applied, hold: bool) -> Stepped {
     let (mut lane, held) = holding(&records, storage, hold);
     let read = lane.read::<ShardRecord>(record()).unwrap();
     let mut lost = LostTries::default();
-    let (stepped, _) = suffix_step(
+    let (stepped, due) = suffix_step(
         &mut lane,
         &mut possible,
         (read, own),
@@ -209,17 +213,21 @@ fn step_behind_a_commit(applied: Applied, hold: bool) -> Stepped {
     let read = stepped.expect("the store commits each write of the next step");
     Stepped {
         lost,
+        due,
         stored: committed,
         logged: behind,
         next: (next, stored(&read), logged(storage)),
         rewrites: commits() - before,
+        pool: storage.capture_lost(),
     }
 }
 
 /// Holds a step whose applies were `applied`, run by [`step_behind_a_commit`], to the property of a lost try: the
 /// step counted one lost try for each apply it made and none elsewhere, the store holds the committed ends while
 /// the log holds the ends the step's sample read, and the next step counted nothing, wrote the store once for
-/// each end the log lacked and left the log's ends at the store's.
+/// each end the log lacked and left the log's ends at the store's. A lost apply changes nothing else: the step
+/// returns the signals that the same history returns with the mutex free, and the pool's count of the owner
+/// thread's lost tries stays at 0. The same history with the mutex free counts nothing and lands each end.
 fn lost_then_landed(applied: Applied, hold: bool) {
     let stepped = step_behind_a_commit(applied, hold);
     let (tried, sampled, committed, rewrites) = match applied {
@@ -260,12 +268,31 @@ fn lost_then_landed(applied: Applied, hold: bool) {
         ((LostTries::default(), committed, committed), rewrites),
         "{applied:?}: the next step loses no try, writes each stale end again and leaves the log's ends at the store's"
     );
+    let free = step_behind_a_commit(applied, false);
+    assert_eq!(
+        (free.lost, free.stored, free.logged),
+        (LostTries::default(), committed, committed),
+        "{applied:?}: with the mutex free the step counts nothing and lands each end"
+    );
+    assert!(
+        stepped.due.is_some() && stepped.due == free.due,
+        "{applied:?}: the signals behind a lost apply, {:?}, are the sampled ones, {:?}",
+        stepped.due,
+        free.due
+    );
+    assert_eq!(
+        (stepped.pool, free.pool),
+        (0, 0),
+        "{applied:?}: no try of the lane's reaches the pool's count"
+    );
 }
 
 /// With the capture mutex held across a step's tries behind the store's commit, the step counts one lost try for
 /// each kind it tried, the certification alone, the certification with the extension, or the continuation, and no
 /// other; the log's ends stay where the step's sample read them, below the ends the store committed; and the next
-/// step's tries, with the mutex free, bring the log's ends to the store's behind a second write of each.
+/// step's tries, with the mutex free, bring the log's ends to the store's behind a second write of each. The step
+/// returns the signals its sample read, and the pool's count stays at 0. Each history run with the mutex free
+/// counts nothing.
 #[test]
 fn a_step_whose_applies_find_the_capture_mutex_held_counts_each_and_the_next_step_lands_the_ends() {
     lost_then_landed(Applied::Certified, true);
@@ -282,8 +309,11 @@ fn negative_control_a_step_whose_applies_land_fails_the_lost_try_check() {
 
 /// An open whose placement finds the capture mutex held counts that try and sends no reservation. An open whose
 /// placement landed and whose write of the log finds the mutex held, behind the reservation's commit, counts that
-/// try, returns the committed read and leaves the log closed. The repeat, with the mutex free, reuses the
-/// reservation with no store write, opens the log at the store's ends and counts nothing.
+/// try, returns the committed read and leaves the log as it was, closed. The repeat, with the mutex free, reuses
+/// the reservation with no store write and opens the log at the store's ends, and a further open over the opened
+/// log lands its try and opens nothing; neither counts. The four calls share one value of counts, so each raise
+/// adds to what the value holds. Each call's decision that the record is spent reads false, and the pool's count
+/// of the owner thread's lost tries stays at 0.
 #[test]
 fn an_open_counts_its_lost_placement_and_its_lost_write_and_its_repeat_opens_the_log() {
     let storage = leaked();
@@ -294,50 +324,47 @@ fn an_open_counts_its_lost_placement_and_its_lost_write_and_its_repeat_opens_the
     let read = lane.read::<ShardRecord>(record()).unwrap();
     let own = Own::of(read.value());
     let bounds = bounds(1);
+    let mut lost = LostTries::default();
 
     let busy = storage.pool().capture_lock().unwrap();
-    let mut lost = LostTries::default();
-    let (read, opened) = open_suffix(
+    let (opened, spent) = open_suffix(
         &mut lane,
         &mut possible,
         (read, own),
         (storage, &[]),
         bounds,
         &mut lost,
-    )
-    .0
-    .unwrap();
+    );
+    let (read, opened) = opened.unwrap();
     drop(busy);
     let placement = LostTries {
         placement: 1,
         ..LostTries::default()
     };
     assert_eq!(
-        (opened, lost, commits() - before),
-        (false, placement, 0),
+        (opened, spent, lost, commits() - before),
+        (false, false, placement, 0),
         "a lost placement reserves nothing"
     );
 
-    let mut lost = LostTries::default();
-    let (read, opened) = open_suffix(
+    let (opened, spent) = open_suffix(
         &mut lane,
         &mut possible,
         (read, own),
         (storage, &[]),
         bounds,
         &mut lost,
-    )
-    .0
-    .unwrap();
+    );
+    let (read, opened) = opened.unwrap();
     drop(held.borrow_mut().take());
-    let write = LostTries {
+    let both = LostTries {
         open: 1,
-        ..LostTries::default()
+        ..placement
     };
     assert_eq!(
-        (opened, lost, commits() - before),
-        (false, write, 1),
-        "a lost write of the log follows the committed reservation"
+        (opened, spent, lost, commits() - before),
+        (false, false, both, 1),
+        "a lost write of the log follows the committed reservation, and its count joins the placement's"
     );
     assert_eq!(
         stored(&read),
@@ -347,27 +374,46 @@ fn an_open_counts_its_lost_placement_and_its_lost_write_and_its_repeat_opens_the
     let tenure = storage.with_suffix(|log| log.tenure()).unwrap();
     assert_eq!(tenure, None, "the log stays closed");
 
-    let mut lost = LostTries::default();
-    let (read, opened) = open_suffix(
+    let (opened, spent) = open_suffix(
         &mut lane,
         &mut possible,
         (read, own),
         (storage, &[]),
         bounds,
         &mut lost,
-    )
-    .0
-    .unwrap();
+    );
+    let (read, opened) = opened.unwrap();
     assert_eq!(
-        (opened, lost, commits() - before),
-        (true, LostTries::default(), 1),
-        "the repeat opens the log over the reservation the store holds"
+        (opened, spent, lost, commits() - before),
+        (true, false, both, 1),
+        "the repeat opens the log over the reservation the store holds and counts nothing"
     );
     assert_eq!(logged(storage), stored(&read));
+
+    let (opened, spent) = open_suffix(
+        &mut lane,
+        &mut possible,
+        (read, own),
+        (storage, &[]),
+        bounds,
+        &mut lost,
+    );
+    let (_, opened) = opened.unwrap();
+    assert_eq!(
+        (opened, spent, lost, commits() - before),
+        (false, false, both, 1),
+        "an open over the opened log lands its try, opens nothing and counts nothing"
+    );
+    assert_eq!(
+        storage.capture_lost(),
+        0,
+        "no try of the lane's reaches the pool's count"
+    );
 }
 
 /// A step and an open whose tries find the capture mutex free count nothing, and so do a step and an open over a
-/// poisoned mutex, which keep the results a poisoned mutex gives them: no signal and a log left closed.
+/// poisoned mutex, which keep the results a poisoned mutex gives them: no signal and a log left closed. The calls
+/// share a value of six distinct counts, which each leaves as it was, and the pool's counts stay at 0.
 #[test]
 fn a_step_and_an_open_count_nothing_over_a_free_or_a_poisoned_capture_mutex() {
     let poison = |storage: &Storage<TestPlatform>| {
@@ -383,7 +429,15 @@ fn a_step_and_an_open_count_nothing_over_a_free_or_a_poisoned_capture_mutex() {
     let read = host.read::<ShardRecord>(record()).unwrap();
     let own = Own::of(read.value());
     let bounds = bounds(21);
-    let mut lost = LostTries::default();
+    let held = LostTries {
+        sample: 1,
+        continuation: 2,
+        certification: 3,
+        extension: 4,
+        placement: 5,
+        open: 6,
+    };
+    let mut lost = held;
     let (read, opened) = open_suffix(
         &mut host,
         &mut possible,
@@ -413,7 +467,7 @@ fn a_step_and_an_open_count_nothing_over_a_free_or_a_poisoned_capture_mutex() {
         ((1, 3), (1, 3)),
         "the step's certification and its extension land"
     );
-    assert_eq!(lost, LostTries::default(), "tries that land count nothing");
+    assert_eq!(lost, held, "tries that land leave each count as it was");
 
     poison(&storage);
     let (stepped, due) = suffix_step(
@@ -440,9 +494,10 @@ fn a_step_and_an_open_count_nothing_over_a_free_or_a_poisoned_capture_mutex() {
     )
     .0;
     assert!(matches!(opened, Ok((_, false))), "{opened:?}");
+    assert_eq!(lost, held, "a poisoned mutex leaves each count as it was");
     assert_eq!(
-        lost,
-        LostTries::default(),
-        "a poisoned mutex counts nothing"
+        (storage.capture_lost(), unplaced.capture_lost()),
+        (0, 0),
+        "no try of the lane's reaches a pool's count"
     );
 }
