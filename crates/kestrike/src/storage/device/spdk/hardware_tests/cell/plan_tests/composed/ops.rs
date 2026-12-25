@@ -39,6 +39,14 @@ impl Word {
             Self::Replace => "replace",
         }
     }
+
+    fn op(self) -> Op {
+        match self {
+            Self::Get => Op::Get,
+            Self::Fill | Self::Replace => Op::Fill,
+            Self::Invalidate => Op::Invalidate,
+        }
+    }
 }
 
 pub(super) const OUTCOMES: [Outcome; 6] = [
@@ -67,11 +75,13 @@ pub(super) struct Tally {
     pub(super) maintained: BTreeMap<&'static str, (u64, u64)>,
 }
 
+/// `Ended` holds the word and key of each ended operation in the order in which [`Counted`] hands the outcomes to the timed loop, from `start` or from `settle`.
 pub(super) type Ended = RefCell<Vec<(Word, u64)>>;
 
+/// `taken` removes and returns the word of the first entry of `key` whose word issues as `op`. A fill and a replace of one key both issue as `Op::Fill`, and the order of `ended` tells them apart.
 pub(super) fn taken(ended: &Ended, op: Op, key: u64) -> Option<Word> {
     let mut ended = ended.borrow_mut();
-    let asked = |&(word, held): &(Word, u64)| held == key && (word == Word::Get) == (op == Op::Get);
+    let asked = |&(word, held): &(Word, u64)| held == key && word.op() == op;
     let at = ended.iter().position(asked)?;
     Some(ended.remove(at).0)
 }
@@ -95,7 +105,7 @@ pub(super) struct Counted<'c, 's, O> {
     owed: bool,
     flights: Vec<Flight>,
     again: Vec<u64>,
-    early: Vec<(u64, Outcome)>,
+    early: Vec<(u64, Outcome, Word, u64)>,
     invalidated: HashMap<u64, u64>,
     sequence: u64,
     evicted: u64,
@@ -243,7 +253,6 @@ impl<'c, 's, O: Ops> Counted<'c, 's, O> {
         }
         let count = &mut self.tally.ended[word as usize][outcome_at(outcome)];
         *count = count.saturating_add(1);
-        self.ended.borrow_mut().push((word, request.key));
         Some(outcome)
     }
 
@@ -274,12 +283,14 @@ impl<'c, 's, O: Ops> Counted<'c, 's, O> {
                 continue;
             };
             let flight = self.flights.swap_remove(held);
+            let (word, key) = (flight.word, flight.request.key);
             self.tally.restarted = self.tally.restarted.saturating_add(1);
             match self.ops.start(id, flight.request) {
                 None => self.flights.push(flight),
                 Some(outcome) => {
                     let handed = self.handed(flight, outcome, true);
-                    self.early.extend(handed.map(|outcome| (id, outcome)));
+                    self.early
+                        .extend(handed.map(|outcome| (id, outcome, word, key)));
                 }
             }
         }
@@ -314,7 +325,13 @@ impl<O: Ops> Ops for Counted<'_, '_, O> {
                 self.flights.push(flight);
                 None
             }
-            Some(outcome) => self.handed(flight, outcome, true),
+            Some(outcome) => {
+                let handed = self.handed(flight, outcome, true);
+                if handed.is_some() {
+                    self.ended.borrow_mut().push((word, request.key));
+                }
+                handed
+            }
         }
     }
 
@@ -335,8 +352,11 @@ impl<O: Ops> Ops for Counted<'_, '_, O> {
     }
 
     fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+        for (id, outcome, word, key) in self.early.drain(..) {
+            self.ended.borrow_mut().push((word, key));
+            ended.push((id, outcome));
+        }
         let mut at = ended.len();
-        ended.append(&mut self.early);
         self.ops.settle(ended);
         while at < ended.len() {
             let (id, outcome) = ended[at];
@@ -345,8 +365,10 @@ impl<O: Ops> Ops for Counted<'_, '_, O> {
                 continue;
             };
             let flight = self.flights.swap_remove(held);
+            let (word, key) = (flight.word, flight.request.key);
             match self.handed(flight, outcome, false) {
                 Some(outcome) => {
+                    self.ended.borrow_mut().push((word, key));
                     ended[at].1 = outcome;
                     at += 1;
                 }

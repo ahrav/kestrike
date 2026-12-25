@@ -334,3 +334,47 @@ fn a_replace_is_a_fill_of_version_two_or_more_and_each_refusal_is_counted_by_its
     assert_eq!(ran.tally.issued, [1, 3, 2, 2]);
     assert_eq!((ran.tally.history, ran.tally.absent), (0, 2));
 }
+
+#[test]
+fn a_restarted_fill_that_ends_at_once_and_a_mutation_of_its_key_that_ends_in_the_same_turn_each_keep_their_word()
+ {
+    let mutations = [
+        (fill(1, 2), Word::Replace),
+        (row(Op::Invalidate, 1, 1), Word::Invalidate),
+    ];
+    for (mutation, word) in mutations {
+        let rows = [fill(1, 1), fill(2, 1), mutation];
+        let answers: [(u64, &[Answer]); 1] = [(
+            1,
+            &[
+                Answer::Now(Outcome::Refused),
+                Answer::Now(Outcome::Acked),
+                Answer::Now(Outcome::Acked),
+            ],
+        )];
+        let ran = looped(&rows, &answers, true);
+        assert_eq!(ran.ran.as_ref().err(), None, "{word:?}");
+        assert_eq!(ran.tally.restarted, 1, "{word:?}");
+        let mut of_the_key = ran.samples.iter().filter(|(_, sample)| sample.key == 1);
+        let (Some(first), Some(second), None) =
+            (of_the_key.next(), of_the_key.next(), of_the_key.next())
+        else {
+            panic!("{word:?}: two samples of key 1 in {:?}", ran.samples);
+        };
+        assert!(
+            first.1.start_us > second.1.start_us && first.1.end_us < second.1.end_us,
+            "{word:?}: the mutation starts behind the fill and ends ahead of it: {:?}",
+            ran.samples
+        );
+        assert_eq!((first.1.op, first.0), (mutation.request.op, word));
+        assert_eq!((second.1.op, second.0), (Op::Fill, Word::Fill), "{word:?}");
+    }
+
+    let ended = Ended::default();
+    ended
+        .borrow_mut()
+        .extend([(Word::Fill, 1), (Word::Invalidate, 1)]);
+    assert_eq!(taken(&ended, Op::Invalidate, 1), Some(Word::Invalidate));
+    assert_eq!(taken(&ended, Op::Invalidate, 1), None);
+    assert_eq!(taken(&ended, Op::Fill, 1), Some(Word::Fill));
+}
