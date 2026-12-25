@@ -765,7 +765,15 @@ pub(crate) fn cleared(
     }
 }
 
+fn owner_ruled(owner: u32) -> bool {
+    let overflow = fs::read_to_string("/proc/sys/kernel/overflowuid").ok();
+    super::measure::owner_apart(owner, overflow.as_deref())
+}
+
 pub(crate) fn prepare_state_dir(state: &Path, owner: u32) -> io::Result<()> {
+    if !owner_ruled(owner) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
     bind::prepare_state_dir(state, owner)
 }
 
@@ -1051,9 +1059,11 @@ fn record_discarded(lock: &OwnerLock) -> io::Result<()> {
 }
 
 pub(crate) fn state_admitted(lock: &OwnerLock) -> Result<(), String> {
-    (lock.0.check_authority_directory()).map_err(|error| format!("{error:?}"))?;
+    let owner = (lock.0.check_authority_directory()).map_err(|error| format!("{error:?}"))?;
     match state_type(lock.0.state_dir()) {
-        Ok(kind) if !matches!(kind, libc::TMPFS_MAGIC | RAMFS_MAGIC) => Ok(()),
+        Ok(kind) if owner_ruled(owner) && !matches!(kind, libc::TMPFS_MAGIC | RAMFS_MAGIC) => {
+            Ok(())
+        }
         Ok(_) | Err(_) => Err("StateDirectory".to_owned()),
     }
 }
@@ -1167,6 +1177,9 @@ pub(crate) fn serial_normal(serial: &str) -> String {
 /// `private_state_dir` checks that only root or `owner` can write `state` or its ancestors or retarget a link on
 /// the way to it. The error names an entry that breaks the rule.
 pub(crate) fn private_state_dir(state: &Path, owner: u32) -> Result<(), PathBuf> {
+    if !owner_ruled(owner) {
+        return Err(state.to_owned());
+    }
     bind::private_state_dir(state, owner)
 }
 

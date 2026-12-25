@@ -8285,16 +8285,7 @@ pub(super) fn ran_as_a_child(
     listing: bool,
     base: impl FnMut() -> Option<u64>,
 ) -> Result<(std::process::ExitStatus, String), super::units::Ran> {
-    ran_as_a_child_within(name, child, listing, (base, CHILD_LIMIT_S))
-}
-
-fn ran_as_a_child_within(
-    name: &str,
-    child: std::process::Command,
-    listing: bool,
-    (base, limit_s): (impl FnMut() -> Option<u64>, u64),
-) -> Result<(std::process::ExitStatus, String), super::units::Ran> {
-    let limit = std::time::Duration::from_secs(limit_s);
+    let limit = std::time::Duration::from_secs(CHILD_LIMIT_S);
     super::units_tests::ran_since_the_spawn(name, child, listing, (base, limit))
 }
 
@@ -8310,18 +8301,13 @@ fn child_read(
     set: impl FnOnce(&mut std::process::Command),
     listing: bool,
 ) -> (std::process::ExitStatus, String) {
-    child_read_by(
-        &std::env::current_exe().unwrap(),
-        case,
-        set,
-        listing,
-        CHILD_LIMIT_S,
-    )
+    let program = std::env::current_exe().unwrap();
+    child_read_by(&program, (case, case), set, listing, CHILD_LIMIT_S)
 }
 
 fn child_read_by(
     program: &Path,
-    case: &str,
+    (case, row): (&str, &str),
     set: impl FnOnce(&mut std::process::Command),
     listing: bool,
     limit_s: u64,
@@ -8329,9 +8315,33 @@ fn child_read_by(
     let mut child = std::process::Command::new(program);
     child.args(["--exact", case, "--nocapture", "--test-threads=1"]);
     set(&mut child);
-    let limit = (super::measure::clock_us, limit_s);
-    let ran = ran_as_a_child_within(case, child, listing, limit);
-    ran.unwrap_or_else(|ran| panic!("{case}: {}", String::from(ran)))
+    let limit = std::time::Duration::from_secs(limit_s);
+    let ran = super::units_tests::ran_within(row, child, listing, limit);
+    ran.unwrap_or_else(|ran| panic!("{}", String::from(ran)))
+}
+
+#[test]
+fn a_child_read_past_its_limit_fails_under_its_row_s_label() {
+    const HELD: &str = "KESTRIKE_CELL_CASE_HELD_PAST_THE_LIMIT";
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::cell::commands_tests::",
+        "a_child_read_past_its_limit_fails_under_its_row_s_label",
+    );
+    if std::env::var_os(HELD).is_some() {
+        std::thread::sleep(std::time::Duration::from_secs(CHILD_LIMIT_S / 2));
+        return;
+    }
+    assert_eq!(super::tools::children_awaited(), Ok(()));
+    let program = std::env::current_exe().unwrap();
+    let held = |child: &mut std::process::Command| {
+        child.env(HELD, "1");
+    };
+    let read = std::panic::catch_unwind(|| {
+        child_read_by(&program, (case, "the row's label"), held, false, 1)
+    });
+    let why = read.expect_err("a child that outlasts its limit of one second");
+    let why = why.downcast_ref::<String>().expect("a formatted panic");
+    assert_eq!(why, "the row's label: unfinished at the limit");
 }
 
 /// `launched_behind_a_held_guard` runs `launch` on a second thread and returns what `launch` returns. The calling thread acquires the spawn guard before starting `launch`, so the caller must hold no spawn guard and no fixture membership. `launch` must read the supplied clock once before waiting for the guard and take its second reading after acquiring the guard. The clock captures the first value before signaling the calling thread. The calling thread then advances the offset by `CHILD_LIMIT_S + 1` seconds before releasing the guard, so the readings span the child limit even when the guard wait is short.
@@ -13636,18 +13646,19 @@ fn fill_and_check_as_the_successor_of_a_former_peer_write_and_read_above_its_ver
 
 const MATRIX_PARENT_STEP: &str = "state/../state";
 
-fn matrix_socket_room(root: &Path) -> Result<(), String> {
-    let socket = root.join(MATRIX_PARENT_STEP).join(SOCKET);
+fn socket_room(root: &Path, step: &str) -> Result<(), String> {
+    let socket = root.join(step).join(SOCKET);
     std::os::unix::net::SocketAddr::from_pathname(&socket)
         .map(drop)
         .map_err(|why| format!("owner socket {}: {why}", socket.display()))
 }
 
+fn matrix_socket_room(root: &Path) -> Result<(), String> {
+    socket_room(root, MATRIX_PARENT_STEP)
+}
+
 fn state_socket_room(root: &Path) -> Result<(), String> {
-    let socket = root.join("state").join(SOCKET);
-    std::os::unix::net::SocketAddr::from_pathname(&socket)
-        .map(drop)
-        .map_err(|why| format!("state socket {}: {why}", socket.display()))
+    socket_room(root, "state")
 }
 
 fn scratch_admitted(root: &Path) -> Result<(), String> {
@@ -13663,52 +13674,157 @@ fn chained(root: &Path) -> Result<(), String> {
 }
 
 pub(super) fn private_scratch() -> Scratch {
-    let temporary = match admitted(Scratch::new()) {
-        Ok(scratch) => return scratch,
-        Err(why) => why,
-    };
+    private_scratch_from(made(Scratch::new))
+}
+
+type Base<'b> = (&'b str, &'b dyn Fn() -> Result<std::path::PathBuf, String>);
+
+fn private_scratch_from(candidate: Result<Scratch, String>) -> Scratch {
     let executable = std::env::current_exe().unwrap();
-    let beside = match admitted(Scratch::under(executable.parent().unwrap())) {
-        Ok(beside) => return beside,
-        Err(why) => why,
-    };
-    let home = home_base(std::env::var_os("HOME").map(std::path::PathBuf::from));
-    let home = home.and_then(|base| admitted(Scratch::under(&base)));
-    home.unwrap_or_else(|why| {
-        panic!(
-            "no usable scratch directory: temporary {temporary}; beside executable {beside}; under home {why}"
-        )
+    let beside = || Ok(executable.parent().unwrap().to_owned());
+    let home = || home_base(std::env::var_os("HOME").map(std::path::PathBuf::from));
+    let later: [Base<'_>; 2] = [("beside executable", &beside), ("under home", &home)];
+    let selected = selected(candidate, &later);
+    selected.unwrap_or_else(|why| panic!("no usable scratch directory: {why}"))
+}
+
+fn made(make: impl FnOnce() -> Scratch) -> Result<Scratch, String> {
+    let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(make));
+    made.map_err(|panic| match panic.downcast::<String>() {
+        Ok(why) => *why,
+        Err(_) => "the root could not be made".to_owned(),
     })
 }
 
+fn selected(first: Result<Scratch, String>, later: &[Base<'_>]) -> Result<Scratch, String> {
+    let mut refused = match first.and_then(admitted) {
+        Ok(scratch) => return Ok(scratch),
+        Err(why) => vec![format!("temporary {why}")],
+    };
+    for (label, base) in later {
+        let candidate = base().and_then(|base| made(|| Scratch::under(&base)));
+        match candidate.and_then(admitted) {
+            Ok(scratch) => return Ok(scratch),
+            Err(why) => refused.push(format!("{label} {why}")),
+        }
+    }
+    Err(refused.join("; "))
+}
+
+#[test]
+fn a_base_whose_root_cannot_be_made_is_refused_and_the_next_base_is_tried() {
+    let scratch = private_scratch();
+    let closed = scratch.path().join("closed");
+    let open = scratch.path().parent().unwrap().to_owned();
+    super::owner_tests::private(&closed);
+    let moded = |mode| std::fs::set_permissions(&closed, Permissions::from_mode(mode)).unwrap();
+    moded(0o500);
+    if std::fs::create_dir(closed.join("probe")).is_ok() {
+        moded(0o700);
+        eprintln!("skipped: a base without room for a root: its user makes entries at mode 0500");
+        return;
+    }
+    let (first, second) = (|| Ok(closed.clone()), || Ok(open.clone()));
+    let taken = selected(made(|| Scratch::under(&closed)), &[("first", &first)]);
+    let unmade = taken.err().expect("no base takes a root");
+    let both = unmade
+        .split("; ")
+        .map(|why| why.starts_with("temporary create "));
+    assert_eq!(both.collect::<Vec<_>>(), [true, false], "{unmade}");
+    assert!(unmade.contains("; first create "), "{unmade}");
+    let later: [Base<'_>; 2] = [("first", &first), ("second", &second)];
+    let taken = selected(made(|| Scratch::under(&closed)), &later);
+    moded(0o700);
+    let taken = taken.expect("the second base takes the root");
+    assert_eq!(taken.path().parent(), Some(open.as_path()));
+}
+
 fn home_base(home: Option<std::path::PathBuf>) -> Result<std::path::PathBuf, String> {
+    home_base_by(home, &tmp_made)
+}
+
+fn tmp_made(tmp: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new().mode(0o700).create(tmp)
+}
+
+/// `home_base_by` opens `HOME` once and reads and creates `.tmp` through that descriptor. `make` receives the
+/// descriptor-relative path of `.tmp` and runs only when `.tmp` is absent and `HOME` passes the private-chain rule.
+///
+/// # Errors
+///
+/// `home_base_by` returns an error when `.tmp` is a symbolic link, is not a directory, has the device and inode of
+/// `HOME`, or has the set-group-ID bit, and when `HOME` resolves to another directory after those reads. A root
+/// created under a set-group-ID `.tmp` inherits the bit.
+fn home_base_by(
+    home: Option<std::path::PathBuf>,
+    make: &dyn Fn(&Path) -> std::io::Result<()>,
+) -> Result<std::path::PathBuf, String> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let home = home.filter(|home| home.is_absolute());
     let home = home.ok_or("HOME names no absolute directory")?;
-    let directory = |read: std::io::Result<std::fs::Metadata>, path: &Path| match read {
-        Ok(meta) if meta.is_dir() => Ok(()),
-        Ok(_) => Err(format!("{} is no directory", path.display())),
-        Err(error) => Err(format!("{}: {error}", path.display())),
-    };
-    directory(std::fs::metadata(&home), &home)?;
-    let base = home.join(".tmp");
-    match std::fs::symlink_metadata(&base) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        read => directory(read, &base)?,
+    let unread = |path: &Path, error: std::io::Error| format!("{}: {error}", path.display());
+    let mut held = std::fs::OpenOptions::new();
+    let held = held.read(true).custom_flags(libc::O_PATH).open(&home);
+    let held = held.map_err(|error| unread(&home, error))?;
+    let own = held.metadata().map_err(|error| unread(&home, error))?;
+    if !own.is_dir() {
+        return Err(format!("{} is no directory", home.display()));
     }
-    let prepared = super::binding::prepare_state_dir(&base, euid());
-    prepared.map_err(|error| format!("{}: {error}", base.display()))?;
-    directory(std::fs::symlink_metadata(&base), &base)?;
+    let base = home.join(".tmp");
+    let through = within(&held).join(".tmp");
+    let read = || match std::fs::symlink_metadata(&through) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            Err(format!("{} is a symbolic link", base.display()))
+        }
+        Ok(meta) if !meta.is_dir() => Err(format!("{} is no directory", base.display())),
+        Ok(meta) => Ok(Some(meta)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(unread(&base, error)),
+    };
+    let ruled = |path: &Path| {
+        let shared = super::binding::private_state_dir(path, euid());
+        shared.map_err(|shared| {
+            let (base, shared) = (base.display(), shared.display());
+            format!("{base}: the private-chain rule refuses {shared}")
+        })
+    };
+    if read()?.is_none() {
+        ruled(&home)?;
+        if own.mode() & 0o2000 != 0 {
+            return Err(format!("{} has the set-group-ID bit", home.display()));
+        }
+        match make(&through) {
+            Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => {
+                return Err(unread(&base, error));
+            }
+            _ => {}
+        }
+    }
+    let tmp = read()?.ok_or_else(|| format!("{} is no directory", base.display()))?;
+    if (tmp.dev(), tmp.ino()) == (own.dev(), own.ino()) {
+        return Err(format!("{} is the home directory itself", base.display()));
+    }
+    if tmp.mode() & 0o2000 != 0 {
+        return Err(format!("{} has the set-group-ID bit", base.display()));
+    }
+    ruled(&base)?;
+    let named = std::fs::metadata(&home).map_err(|error| unread(&home, error))?;
+    if (named.dev(), named.ino()) != (own.dev(), own.ino()) {
+        return Err(format!("{} names another directory", home.display()));
+    }
     Ok(base)
 }
 
 pub(super) fn state_scratch() -> Scratch {
-    let scratch = Scratch::new();
-    let text = scratch.path().to_str().is_some();
-    let room = text && state_socket_room(scratch.path()).is_ok();
-    match room && chained(scratch.path()).is_ok() {
-        true => scratch,
-        false => private_scratch(),
+    match made(Scratch::new) {
+        Ok(scratch) if plain_root_kept(scratch.path()) => scratch,
+        candidate => private_scratch_from(candidate),
     }
+}
+
+fn plain_root_kept(root: &Path) -> bool {
+    state_socket_room(root).is_ok() && chained(root).is_ok()
 }
 
 fn admitted(candidate: Scratch) -> Result<Scratch, String> {
@@ -13744,28 +13860,85 @@ fn deep(base: &Path) -> std::path::PathBuf {
     padded(base, DEEP)
 }
 
-/// `padded` appends a nonempty name. The result is the longer of `length` bytes and the byte length of
-/// `base.join("t")`.
+/// Each name that `padded` appends has at most `PADDED_NAME` bytes.
+const PADDED_NAME: usize = 16;
+
+/// `padded` appends at least one nonempty name. The result has `length` bytes, or the byte length of
+/// `base.join("t")` when that is longer.
 fn padded(base: &Path, length: usize) -> std::path::PathBuf {
-    let joined = base.join("t").as_os_str().len();
-    base.join("t".repeat(1 + length.saturating_sub(joined)))
+    let mut path = base.join("t");
+    while path.as_os_str().len() < length {
+        let short = length - path.as_os_str().len();
+        let name = path.file_name().map_or(0, |name| name.len());
+        match name < PADDED_NAME - 1 || short == 1 {
+            true => path.as_mut_os_string().push("t"),
+            false => path.push("t"),
+        }
+    }
+    path
+}
+
+fn made_private(base: &Path, below: &Path) {
+    let mut level = base.to_owned();
+    for name in below.strip_prefix(base).unwrap() {
+        level.push(name);
+        super::owner_tests::private(&level);
+    }
 }
 
 #[test]
-fn deep_adds_the_bytes_the_state_socket_s_limit_needs_and_one_at_least() {
+fn deep_adds_the_bytes_the_state_socket_s_limit_needs_in_short_names_and_one_name_at_least() {
     let long = Path::new("/").join("b".repeat(4000));
     for (base, added) in [
         (Path::new("/"), DEEP - 1),
-        (Path::new("/a"), DEEP - 3),
-        (long.as_path(), 1),
+        (Path::new("/a"), DEEP - 2),
+        (long.as_path(), 2),
     ] {
         let deep = deep(base);
-        assert_eq!(deep.parent(), Some(base), "{}", base.display());
-        let name = deep.file_name().unwrap().len();
-        assert_eq!(name, added, "{}", base.display());
+        let names: Vec<usize> = (deep.strip_prefix(base).unwrap().iter())
+            .map(|name| name.len())
+            .collect();
+        let bytes = deep.as_os_str().len() - base.as_os_str().len();
+        assert_eq!(bytes, added, "{}", base.display());
+        let short = names.iter().all(|name| (1..=PADDED_NAME).contains(name));
+        assert!(short, "{}: {names:?}", base.display());
         let roomless = state_socket_room(&rooted(&deep, NARROWEST)).is_err();
         assert!(roomless, "{}", base.display());
     }
+}
+
+#[test]
+fn a_plain_root_is_kept_only_where_its_path_is_text_and_its_state_socket_fits() {
+    use std::os::unix::ffi::OsStrExt;
+    let scratch = private_scratch();
+    let text = scratch.path().join("text");
+    super::owner_tests::private(&text);
+    assert!(plain_root_kept(&text), "premise: a text root is kept");
+    let long = rooted(&deep(&text), NARROWEST);
+    made_private(&text, &long);
+    assert_eq!(
+        chained(&long),
+        Ok(()),
+        "premise: the path rule passes the long root"
+    );
+    assert!(!plain_root_kept(&long), "a root without room goes on");
+    let bytes = scratch
+        .path()
+        .join(std::ffi::OsStr::from_bytes(b"byte\xff"));
+    if let Err(error) = std::fs::create_dir(&bytes) {
+        eprintln!("skipped: a root outside UTF-8: its directory: {error}");
+        return;
+    }
+    std::fs::set_permissions(&bytes, Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(state_socket_room(&bytes), Ok(()), "premise");
+    assert!(!plain_root_kept(&bytes), "a root outside UTF-8 goes on");
+    let base = scratch.path().parent().unwrap();
+    let beside = || Ok(base.to_owned());
+    let other = selected(Ok(Scratch::under(&bytes)), &[("beside", &beside)]);
+    let other = other.expect("the next base takes the root");
+    assert_eq!(other.path().parent(), Some(base));
+    let none = Vec::<std::ffi::OsString>::new();
+    assert_eq!(listed(&bytes), none, "the refused candidate is gone");
 }
 
 /// `root_widths` returns the shortest and the longest root name length that `Scratch::under` makes in this build.
@@ -13813,7 +13986,10 @@ fn by_width(base: &Path, chain: Result<(), String>, widths: (usize, usize)) -> B
 }
 
 fn probed(base: &Path) -> ByWidth {
-    let candidate = Scratch::under(base);
+    let candidate = match made(|| Scratch::under(base)) {
+        Ok(candidate) => candidate,
+        Err(why) => return ByWidth::Refused(why),
+    };
     let root = candidate.path().to_owned();
     let (narrowest, widest) = root_widths();
     let width = root.file_name().map_or(0, |name| name.len());
@@ -13972,7 +14148,7 @@ fn each_case_that_binds_a_socket_below_its_scratch_passes_under_a_temporary_dire
     assert_eq!(super::tools::children_awaited(), Ok(()));
     let scratch = Scratch::new();
     let long = padded(scratch.path(), ROOMLESS);
-    super::owner_tests::private(&long);
+    made_private(scratch.path(), &long);
     let entry = rooted(&long, NARROWEST).join("x");
     let premise = std::os::unix::net::SocketAddr::from_pathname(&entry).is_err();
     assert!(premise, "premise: {} leaves room", long.display());
@@ -14013,31 +14189,45 @@ fn each_case_that_binds_a_socket_below_its_scratch_passes_under_a_temporary_dire
 #[test]
 fn home_base_takes_a_private_tmp_below_an_absolute_home_directory_and_refuses_each_other_home() {
     use std::os::unix::fs::MetadataExt;
-    let scratch = private_scratch();
-    let root = scratch.path();
     let absolute = "HOME names no absolute directory";
     assert_eq!(home_base(None), Err(absolute.to_owned()));
     assert_eq!(home_base(Some("relative".into())), Err(absolute.to_owned()));
+    let scratch = private_scratch();
+    let root = std::fs::canonicalize(scratch.path()).unwrap();
+    let root = root.as_path();
+    let moded = |path: &Path, mode: u32| {
+        std::fs::set_permissions(path, Permissions::from_mode(mode)).unwrap();
+    };
+    let home = |name: &str, mode: u32| {
+        let home = root.join(name);
+        super::owner_tests::private(&home);
+        moded(&home, mode);
+        home
+    };
+    let stat = |path: &Path| {
+        let meta = std::fs::symlink_metadata(path).unwrap();
+        (meta.ino(), meta.mode() & 0o7777)
+    };
+    let refused = |home: &Path, why: &str| {
+        let tmp = home.join(".tmp");
+        let stood = std::fs::symlink_metadata(&tmp).is_ok().then(|| stat(&tmp));
+        let read = home_base(Some(home.to_owned()));
+        assert_eq!(read, Err(format!("{}{why}", tmp.display())));
+        let left = std::fs::symlink_metadata(&tmp).is_ok().then(|| stat(&tmp));
+        assert_eq!(left, stood, "{why}: the entry at .tmp stands as it stood");
+    };
     let missing = root.join("missing");
     let why = home_base(Some(missing.clone())).unwrap_err();
     assert!(why.starts_with(missing.to_str().unwrap()), "{why}");
     assert_eq!(listed(root), Vec::<std::ffi::OsString>::new(), "{why}");
-    let filed = root.join("filed");
-    super::owner_tests::private(&filed);
-    drop(std::fs::File::create_new(filed.join(".tmp")).unwrap());
-    let why = home_base(Some(filed.clone())).unwrap_err();
-    assert!(
-        why.starts_with(filed.join(".tmp").to_str().unwrap()),
-        "{why}"
-    );
-    let fresh = root.join("fresh");
-    super::owner_tests::private(&fresh);
+    let filed = home("filed", 0o700);
+    std::fs::write(filed.join(".tmp"), b"kept").unwrap();
+    refused(&filed, " is no directory");
+    assert_eq!(std::fs::read(filed.join(".tmp")).unwrap(), b"kept");
+    let fresh = home("fresh", 0o700);
     let made = home_base(Some(fresh.clone()));
     assert_eq!(made, Ok(fresh.join(".tmp")));
-    let mode = std::fs::symlink_metadata(fresh.join(".tmp"))
-        .unwrap()
-        .mode();
-    assert_eq!(mode & 0o7777, 0o700, "{mode:o}");
+    assert_eq!(stat(&fresh.join(".tmp")).1, 0o700);
     drop(std::fs::File::create_new(fresh.join(".tmp/kept")).unwrap());
     assert_eq!(
         home_base(Some(fresh.clone())),
@@ -14049,24 +14239,167 @@ fn home_base_takes_a_private_tmp_below_an_absolute_home_directory_and_refuses_ea
         ["kept"],
         "and left as it stands"
     );
-    let shared = root.join("shared");
-    super::owner_tests::private(&shared);
-    std::fs::set_permissions(&shared, Permissions::from_mode(0o1777)).unwrap();
+    let link = root.join("link");
+    std::os::unix::fs::symlink("fresh", &link).unwrap();
+    assert_eq!(home_base(Some(link.clone())), Ok(link.join(".tmp")));
+    let open = home("open", 0o755);
+    assert_eq!(home_base(Some(open.clone())), Ok(open.join(".tmp")));
+    let sealed = home("sealed", 0o700);
+    super::owner_tests::private(&sealed.join(".tmp"));
+    moded(&sealed, 0o500);
+    let read = home_base(Some(sealed.clone()));
+    moded(&sealed, 0o300);
+    let unlisted = home_base(Some(sealed.clone()));
+    moded(&sealed, 0o700);
+    assert_eq!(read, Ok(sealed.join(".tmp")), "a HOME no user can write");
+    assert_eq!(unlisted, read, "a HOME its user can search and cannot list");
+    let shared = home("shared", 0o1777);
     let why = home_base(Some(shared.clone())).unwrap_err();
-    assert!(
-        why.starts_with(shared.join(".tmp").to_str().unwrap()),
-        "{why}"
+    let chain = "the private-chain rule refuses";
+    let ruled_out = format!(
+        "{}: {chain} {}",
+        shared.join(".tmp").display(),
+        shared.display()
     );
+    assert_eq!(why, ruled_out);
     assert_eq!(listed(&shared), Vec::<std::ffi::OsString>::new(), "{why}");
-    let linked = root.join("linked");
-    super::owner_tests::private(&linked);
+    let loose = home("loose", 0o700);
+    super::owner_tests::private(&loose.join(".tmp"));
+    drop(std::fs::File::create_new(loose.join(".tmp/kept")).unwrap());
+    moded(&loose.join(".tmp"), 0o770);
+    let ruled_out = format!(": {chain} {}", loose.join(".tmp").display());
+    refused(&loose, &ruled_out);
+    assert_eq!(listed(&loose.join(".tmp")), ["kept"]);
+    let grouped = home("grouped", 0o700);
+    super::owner_tests::private(&grouped.join(".tmp"));
+    moded(&grouped.join(".tmp"), 0o2700);
+    assert_eq!(stat(&grouped.join(".tmp")).1, 0o2700, "premise");
+    refused(&grouped, " has the set-group-ID bit");
+    let inheriting = home("inheriting", 0o2700);
+    assert_eq!(stat(&inheriting).1, 0o2700, "premise");
+    let bit = format!("{} has the set-group-ID bit", inheriting.display());
+    assert_eq!(home_base(Some(inheriting.clone())), Err(bit));
+    assert_eq!(listed(&inheriting), Vec::<std::ffi::OsString>::new());
+    let raced = home("raced", 0o700);
+    let twice = |tmp: &Path| tmp_made(tmp).and_then(|()| tmp_made(tmp));
+    let taken = home_base_by(Some(raced.clone()), &twice);
+    assert_eq!(taken, Ok(raced.join(".tmp")), "a .tmp another caller made");
+    let calls = std::cell::Cell::new(0_u32);
+    let linked = home("linked", 0o750);
     std::os::unix::fs::symlink(".", linked.join(".tmp")).unwrap();
-    let why = home_base(Some(linked.clone())).unwrap_err();
-    assert!(
-        why.starts_with(linked.join(".tmp").to_str().unwrap()),
-        "{why}"
+    let uncalled = |_: &Path| -> std::io::Result<()> {
+        calls.set(calls.get() + 1);
+        Ok(())
+    };
+    let symbolic = |home: &Path| {
+        Err(format!(
+            "{} is a symbolic link",
+            home.join(".tmp").display()
+        ))
+    };
+    let read = home_base_by(Some(linked.clone()), &uncalled);
+    assert_eq!(
+        (read, calls.get()),
+        (symbolic(&linked), 0),
+        "the first read"
     );
-    assert_eq!(listed(&linked), [".tmp"], "{why}");
+    let target = std::fs::read_link(linked.join(".tmp")).unwrap();
+    assert_eq!((target.as_path(), stat(&linked).1), (Path::new("."), 0o750));
+    assert_eq!(listed(&linked), [".tmp"]);
+    let planted = home("planted", 0o700);
+    let plants = |tmp: &Path| {
+        calls.set(calls.get() + 1);
+        std::os::unix::fs::symlink(".", tmp)
+    };
+    let read = home_base_by(Some(planted.clone()), &plants);
+    assert_eq!(
+        (read, calls.get()),
+        (symbolic(&planted), 1),
+        "the second read"
+    );
+    let (leaving, left) = (home("leaving", 0o700), root.join("left"));
+    let leaves = |tmp: &Path| {
+        std::fs::rename(&leaving, &left)?;
+        tmp_made(tmp)
+    };
+    let why = home_base_by(Some(leaving.clone()), &leaves).unwrap_err();
+    assert!(why.starts_with(leaving.to_str().unwrap()), "{why}");
+    let again = std::fs::symlink_metadata(&leaving).map(drop);
+    let again = again.map_err(|error| error.kind());
+    assert_eq!(
+        again,
+        Err(std::io::ErrorKind::NotFound),
+        "HOME is not made again"
+    );
+    assert_eq!(listed(&left), [".tmp"], "the held directory takes the base");
+    let (swapped, aside) = (home("swapped", 0o700), root.join("aside"));
+    let swaps = |tmp: &Path| {
+        std::fs::rename(&swapped, &aside)?;
+        super::owner_tests::private(&swapped);
+        super::owner_tests::private(&swapped.join(".tmp"));
+        tmp_made(tmp)
+    };
+    let another = format!("{} names another directory", swapped.display());
+    assert_eq!(home_base_by(Some(swapped.clone()), &swaps), Err(another));
+}
+
+#[test]
+fn home_base_refuses_a_fifo_at_home_with_no_wait_for_its_writer() {
+    const ID: &str = concat!(
+        "storage::device::spdk::hardware_tests::cell::commands_tests::",
+        "home_base_refuses_a_fifo_at_home_with_no_wait_for_its_writer",
+    );
+    super::tools_tests::in_a_child_this_process_reaps(ID, || {
+        let scratch = Scratch::new();
+        let home = scratch.path().join("home");
+        super::inputs_tests::fifo(&home);
+        let refused = format!("{} is no directory", home.display());
+        assert_eq!(home_base(Some(home)), Err(refused));
+    });
+}
+
+#[test]
+fn home_base_refuses_the_home_directory_bound_at_its_own_tmp() {
+    let id = concat!(
+        "storage::device::spdk::hardware_tests::cell::commands_tests::",
+        "home_base_refuses_the_home_directory_bound_at_its_own_tmp",
+    );
+    super::binding_tests::in_namespaces(id, "a bind mount of HOME at .tmp", || {
+        use super::device_tests::{BuildScratch, bind, bind_admitted, unbind};
+        bind_admitted()?;
+        let scratch = BuildScratch::new();
+        let home = scratch.path().join("home");
+        let tmp = home.join(".tmp");
+        super::owner_tests::private(&home);
+        super::owner_tests::private(&tmp);
+        bind(&home, &tmp).unwrap_or_else(|error| panic!("the bind mount: {error}"));
+        let read = home_base(Some(home.clone()));
+        unbind(&tmp).unwrap_or_else(|error| panic!("the unmount: {error}"));
+        let itself = format!("{} is the home directory itself", tmp.display());
+        assert_eq!(read, Err(itself));
+        Ok(())
+    });
+}
+
+#[test]
+fn the_start_form_s_path_rule_refuses_an_owner_the_overflow_user_id_cannot_be_told_from() {
+    use super::measure::owner_apart;
+    assert!(owner_apart(1000, Some("65534\n")));
+    let refused = [
+        (65534, Some("65534\n")),
+        (1000, Some("0\n")),
+        (0, Some("0\n")),
+        (1000, None),
+        (1000, Some("65534")),
+        (1000, Some("\n")),
+        (1000, Some("+65534\n")),
+        (1000, Some("4294967296\n")),
+    ];
+    for (owner, overflow) in refused {
+        assert!(!owner_apart(owner, overflow), "{owner} {overflow:?}");
+    }
+    let start = include_str!("binding_start.rs");
+    assert_eq!(start.matches("owner_ruled(owner)").count(), 3);
 }
 
 #[test]
@@ -16169,8 +16502,14 @@ fn full_out_child(case: &str, name: &str) -> (String, String) {
     );
     let err = read_kept_stream(&kept).unwrap_or_else(|why| panic!("{case}: {why}"));
     assert!(status.success(), "{case}: {status}\n{err}");
+    for root in lines_of(&out, TAKEN) {
+        println!("\n{TAKEN} {root}");
+    }
     (out, err)
 }
+
+const STOP_SKIPPED: &str = "skipped: stop's release needs a caller the guard admits";
+const TAKEN: &str = "TAKEN";
 
 /// When stop's `RELEASE` write times out on a full pipe, `stop_by` returns 1 and the lifecycle lock is free. The kind's release runs once, the mappings record is gone, and standard output contains zero `RELEASE` lines.
 #[test]
@@ -16186,6 +16525,8 @@ fn a_stop_whose_release_line_finds_standard_output_full_returns_with_the_lifecyc
         let _quiet = super::binding::spawn_quiet();
         let system = Host::system();
         let scratch = private_scratch();
+        let root = scratch.path().to_str().unwrap();
+        super::measure::tagged(&mut std::io::stdout().lock(), TAKEN, root).unwrap();
         let state = scratch.path().join("state");
         std::fs::create_dir(&state).unwrap();
         std::fs::set_permissions(&state, Permissions::from_mode(0o700)).unwrap();
@@ -16218,7 +16559,7 @@ fn a_stop_whose_release_line_finds_standard_output_full_returns_with_the_lifecyc
     }
     let (out, err) = full_out_child(case, FULL_OUT);
     if lines_of(&out, ENDED) == ["skipped"] {
-        eprintln!("skipped: stop's release needs a caller the guard admits");
+        eprintln!("{STOP_SKIPPED}");
         return;
     }
     let stopped = "1 [\"release_under whole\"] false true";
@@ -16244,6 +16585,8 @@ fn a_start_whose_hand_back_ahead_of_its_launch_finds_standard_output_full_frees_
         let _quiet = super::binding::spawn_quiet();
         let (scratch, mut vars) = launchable_in(state_scratch());
         let root = scratch.path();
+        let taken = root.to_str().unwrap();
+        super::measure::tagged(&mut std::io::stdout().lock(), TAKEN, taken).unwrap();
         vars.insert("KESTRIKE_CELL_LIMIT_S".to_owned(), "1".to_owned());
         let host = super::measure_steps_tests::made_host(&root.join("host"), INSTANCE, BOOT);
         let (admitted, _) = Record::sample().standing(Check::Current).unwrap();
@@ -16288,148 +16631,165 @@ fn a_start_whose_hand_back_ahead_of_its_launch_finds_standard_output_full_frees_
     );
 }
 
+const PANICKED: &str = "KESTRIKE_CELL_CASE_PANIC_BEHIND_A_PRIVATE_SCRATCH";
+const PLANTED_PANIC: &str = "a planted panic behind the private scratch's selection";
+const FULL_OUT_STOP: &str =
+    "a_stop_whose_release_line_finds_standard_output_full_returns_with_the_lifecycle_lock_free";
+const FULL_OUT_HAND_BACK: &str = "a_start_whose_hand_back_ahead_of_its_launch_finds_standard_output_full_frees_the_lifecycle_lock";
+const FULL_OUT_CASES: [&str; 3] = [
+    "a_start_whose_open_line_finds_standard_output_full_ends_its_unit_and_hands_the_device_back",
+    FULL_OUT_STOP,
+    FULL_OUT_HAND_BACK,
+];
+const FULL_OUT_ROWS: &str =
+    "each_full_out_case_passes_under_a_long_temporary_directory_and_leaves_no_root_under_home";
+
+#[derive(Clone, Copy)]
+enum Home<'a> {
+    Inherited,
+    Set(&'a Path),
+    Unset,
+}
+
+#[derive(Clone, Copy)]
+struct Row<'a> {
+    label: &'a str,
+    program: &'a Path,
+    temporary: &'a Path,
+    home: Home<'a>,
+}
+
+struct LongRows {
+    scratch: Scratch,
+    long: std::path::PathBuf,
+    away: std::path::PathBuf,
+    executable: std::path::PathBuf,
+    beside: ByWidth,
+    home: Result<std::path::PathBuf, String>,
+    staged: Scratch,
+    staging: std::path::PathBuf,
+    linked: Result<std::path::PathBuf, String>,
+    eligible: Result<bool, String>,
+    runs: std::cell::Cell<u32>,
+}
+
+type Ran = (String, std::process::ExitStatus, String, String);
+
+fn standing_home_base() -> Result<std::path::PathBuf, String> {
+    let unmade = |_: &Path| Err(std::io::Error::other("the case makes no entry in HOME"));
+    home_base_by(
+        std::env::var_os("HOME").map(std::path::PathBuf::from),
+        &unmade,
+    )
+}
+
+fn directory_id(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.dev(), meta.ino()))
+}
+
+fn some_full_out_row_ran(ran: &[bool]) {
+    let some = ran.contains(&true);
+    assert!(some, "every row under the long TMPDIR was skipped");
+}
+
 #[test]
-fn each_full_out_case_passes_under_a_long_temporary_directory_and_leaves_no_root_under_home() {
-    const PANICKED: &str = "KESTRIKE_CELL_CASE_PANIC_BEHIND_A_PRIVATE_SCRATCH";
-    const TAKEN: &str = "TAKEN";
-    const PLANTED_PANIC: &str = "a planted panic behind the private scratch's selection";
-    const PREFIX: &str = "storage::device::spdk::hardware_tests::cell::commands_tests::";
-    const STOP: &str =
-        "a_stop_whose_release_line_finds_standard_output_full_returns_with_the_lifecycle_lock_free";
-    const HAND_BACK: &str = "a_start_whose_hand_back_ahead_of_its_launch_finds_standard_output_full_frees_the_lifecycle_lock";
-    const CASES: [&str; 3] = [
-        "a_start_whose_open_line_finds_standard_output_full_ends_its_unit_and_hands_the_device_back",
-        STOP,
-        HAND_BACK,
-    ];
-    const THIS: &str =
-        "each_full_out_case_passes_under_a_long_temporary_directory_and_leaves_no_root_under_home";
-    const STOP_SKIPPED: &str = "skipped: stop's release needs a caller the guard admits";
-    if std::env::var_os(PANICKED).is_some() {
-        let scratch = private_scratch();
-        let root = scratch.path().to_str().unwrap();
-        super::measure::tagged(&mut std::io::stdout().lock(), TAKEN, root).unwrap();
-        panic!("{PLANTED_PANIC}");
-    }
-    #[derive(Clone, Copy)]
-    enum Home<'a> {
-        Inherited,
-        Set(&'a Path),
-        Unset,
-    }
-    assert_eq!(super::tools::children_awaited(), Ok(()));
-    let roomless = |base: &Path| matrix_socket_room(&rooted(base, NARROWEST)).is_err();
-    let stateless = |base: &Path| state_socket_room(&rooted(base, NARROWEST)).is_err();
-    let shortest = deep(Path::new("/"));
-    assert!(
-        roomless(&shortest) && stateless(&shortest),
-        "premise: a root under {} has no room",
-        shortest.display()
-    );
-    let scratch = Scratch::new();
-    let long = deep(scratch.path());
-    super::owner_tests::private(&long);
-    let premise = "premise: no root under the long TMPDIR has room";
-    assert!(
-        roomless(&long) && stateless(&long),
-        "{premise}: {}",
-        long.display()
-    );
-    let away = long.join("home");
-    super::owner_tests::private(&away);
-    let executable = std::env::current_exe().unwrap();
-    let beside = executable.parent().unwrap();
-    let real = home_base(std::env::var_os("HOME").map(std::path::PathBuf::from));
-    let real = real.map(|base| {
-        let read = probed(&base);
-        (base, read)
-    });
-    let home = match &real {
-        Ok((base, ByWidth::Every)) => Ok(base),
-        Ok((_, read)) => Err(read.to_string()),
-        Err(why) => Err(why.clone()),
-    };
-    let mut rows = Vec::new();
-    let row = ("the executable", executable.as_path(), long.as_path());
-    match (probed(beside), &home) {
-        (ByWidth::Every, _) => rows.push((row, Home::Inherited, beside.to_owned())),
-        (ByWidth::Refused(_), Ok(base)) => rows.push((row, Home::Inherited, base.to_path_buf())),
-        (read, home) => {
-            let home = home
-                .as_ref()
-                .map_or_else(Clone::clone, |_| ByWidth::Every.to_string());
-            eprintln!("skipped: the long TMPDIR row: beside executable {read}; under home {home}");
+#[should_panic(expected = "every row under the long TMPDIR was skipped")]
+fn a_full_out_matrix_whose_every_row_is_skipped_fails() {
+    some_full_out_row_ran(&[false, false]);
+}
+
+impl LongRows {
+    fn new() -> Self {
+        let roomless = |base: &Path| matrix_socket_room(&rooted(base, NARROWEST)).is_err();
+        let stateless = |base: &Path| state_socket_room(&rooted(base, NARROWEST)).is_err();
+        let shortest = deep(Path::new("/"));
+        assert!(
+            roomless(&shortest) && stateless(&shortest),
+            "premise: a root under {} has no room",
+            shortest.display()
+        );
+        let scratch = Scratch::new();
+        let long = deep(scratch.path());
+        made_private(&scratch.anchored(), &scratch.held_at(&long));
+        let premise = "premise: no root under the long TMPDIR has room";
+        assert!(
+            roomless(&long) && stateless(&long),
+            "{premise}: {}",
+            long.display()
+        );
+        let away = long.join("home");
+        super::owner_tests::private(&scratch.held_at(&away));
+        let executable = std::env::current_exe().unwrap();
+        let beside = executable.parent().unwrap();
+        let beside_read = probed(beside);
+        let home = match beside_read {
+            ByWidth::Every => standing_home_base(),
+            _ => home_base(std::env::var_os("HOME").map(std::path::PathBuf::from)),
+        };
+        let home = home.and_then(|base| match probed(&base) {
+            ByWidth::Every => Ok(base),
+            read => Err(read.to_string()),
+        });
+        let staged = Scratch::under(beside);
+        let staging = deep(staged.path());
+        made_private(&staged.anchored(), &staged.held_at(&staging));
+        assert!(roomless(&staging), "premise: {}", staging.display());
+        let linked = staging.join("kestrike");
+        let link = std::fs::hard_link(&executable, staged.held_at(&linked));
+        let pid = super::binding::Host::system().in_initial_pid_namespace();
+        Self {
+            long,
+            away,
+            beside: beside_read,
+            home,
+            staging,
+            linked: link.map(|()| linked).map_err(|why| why.to_string()),
+            eligible: pid.map_err(|why| why.to_string()),
+            runs: std::cell::Cell::new(0),
+            executable,
+            staged,
+            scratch,
         }
     }
-    let staged = Scratch::under(beside);
-    let staging = deep(staged.path());
-    super::owner_tests::private(&staging);
-    assert!(roomless(&staging), "premise: {}", staging.display());
-    let linked = staging.join("kestrike");
-    let linked = std::fs::hard_link(&executable, &linked).map(|()| linked);
-    let own;
-    match (&linked, &home) {
-        (Err(why), _) => eprintln!("skipped: the rows of a linked executable: {why}"),
-        (Ok(_), Err(why)) => eprintln!("skipped: the rows under HOME: {why}"),
-        (Ok(linked), Ok(base)) => {
-            let row = (
-                "a linked executable, the caller's HOME",
-                linked.as_path(),
-                long.as_path(),
-            );
-            rows.push((row, Home::Inherited, base.to_path_buf()));
-            own = super::device_tests::BuildScratch::made(base, "h");
-            let probe = home_base(Some(own.path().to_owned()));
-            match probe.map(|base| probed(&base)) {
-                Ok(ByWidth::Every) => {
-                    let row = (
-                        "a linked executable, the case's HOME",
-                        linked.as_path(),
-                        long.as_path(),
-                    );
-                    rows.push((row, Home::Set(own.path()), own.path().join(".tmp")));
-                }
-                Ok(read) => eprintln!("skipped: the row under the case's own HOME: {read}"),
-                Err(why) => eprintln!("skipped: the row under the case's own HOME: {why}"),
+
+    fn left(&self, row: Row<'_>) -> Vec<std::ffi::OsString> {
+        let rooted = |name: &std::ffi::OsString| name.as_encoded_bytes().starts_with(b"cell-");
+        let mut left = listed(&self.scratch.held_at(row.temporary));
+        left.retain(rooted);
+        if row.program.parent() == Some(self.staging.as_path()) {
+            let mut beside = listed(&self.staged.held_at(&self.staging));
+            beside.retain(|name| name != "kestrike");
+            left.extend(beside);
+        }
+        if let Home::Set(home) = row.home {
+            let mut under = listed(home);
+            let tmp = std::fs::symlink_metadata(home.join(".tmp"));
+            let at = under.iter().position(|name| name == ".tmp");
+            if let Some(at) = at.filter(|_| tmp.is_ok_and(|tmp| tmp.is_dir())) {
+                under.remove(at);
+                under.extend(listed(&home.join(".tmp")));
             }
+            left.extend(under);
         }
+        left
     }
-    if let Ok(linked) = &linked {
-        let one = scratch.path();
-        let two = rooted(one, NARROWEST);
-        match (roomless(&two), probed(one)) {
-            (true, ByWidth::Every) => {
-                let row = (
-                    "a linked executable, TMPDIR one level",
-                    linked.as_path(),
-                    one,
-                );
-                rows.push((row, Home::Set(&away), one.to_owned()));
-            }
-            (nested, read) => eprintln!(
-                "skipped: the row one level under TMPDIR: none two levels down {nested}: {read}"
-            ),
-        }
-    }
-    let eligible = super::binding::Host::system()
-        .in_initial_pid_namespace()
-        .ok()
-        == Some(true);
-    let mut runs = 0_u32;
-    let mut run = |(label, program, temporary): (&str, &Path, &Path),
-                   home: Home<'_>,
-                   name: &str| {
-        runs += 1;
-        let planted = name == THIS;
-        let err = std::fs::File::create_new(scratch.path().join(format!("err.{runs}"))).unwrap();
+
+    fn run(&self, row: Row<'_>, name: &str) -> Ran {
+        self.runs.set(self.runs.get() + 1);
+        let planted = name == FULL_OUT_ROWS;
+        let capture = (self.scratch.path()).join(format!("err.{}", self.runs.get()));
+        let err = std::fs::File::create_new(self.scratch.held_at(&capture)).unwrap();
         let kept = err.try_clone().unwrap();
         let limit_s = match planted {
             true => CHILD_LIMIT_S,
             false => CHILD_LIMIT_S + 30,
         };
         let set = move |child: &mut std::process::Command| {
-            child.env("TMPDIR", temporary).stderr(err);
-            match home {
+            super::tools_tests::without_case_markers(child);
+            child.env("TMPDIR", row.temporary).stderr(err);
+            match row.home {
                 Home::Inherited => {}
                 Home::Set(home) => {
                     child.env("HOME", home);
@@ -16442,92 +16802,220 @@ fn each_full_out_case_passes_under_a_long_temporary_directory_and_leaves_no_root
                 child.env(PANICKED, "1");
             }
         };
-        let case = format!("{PREFIX}{name}");
-        let (status, out) = child_read_by(program, &case, set, true, limit_s);
-        let case = format!("{case} ({label})");
-        let err = read_kept_stream(&kept).unwrap_or_else(|why| panic!("{case}: {why}"));
-        if let Home::Set(home) = home {
-            let mut left = listed(home);
-            if let Some(at) = left.iter().position(|name| name == ".tmp") {
-                left.remove(at);
-                left.extend(listed(&home.join(".tmp")));
-            }
-            let none = Vec::<std::ffi::OsString>::new();
-            assert_eq!(left, none, "{case}: roots left under HOME\n{out}\n{err}");
-        }
-        (case, status, out, err)
-    };
-    let passed = |(case, status, out, err): (String, std::process::ExitStatus, String, String)| {
+        let case = format!("storage::device::spdk::hardware_tests::cell::commands_tests::{name}");
+        let labelled = format!("{case} ({})", row.label);
+        let held = self.scratch.held_at(row.temporary);
+        let made = || {
+            let named = directory_id(row.temporary);
+            named.is_some() && named == directory_id(&held)
+        };
+        let moved = format!("{labelled}: {} left its name", row.temporary.display());
+        assert!(made(), "{moved}");
+        let (status, out) = child_read_by(row.program, (&case, &labelled), set, true, limit_s);
+        assert!(made(), "{moved}");
+        let err = read_kept_stream(&kept).unwrap_or_else(|why| panic!("{labelled}: {why}"));
+        let none = Vec::<std::ffi::OsString>::new();
+        let left = self.left(row);
+        assert_eq!(left, none, "{labelled}: roots left\n{out}\n{err}");
+        (labelled, status, out, err)
+    }
+
+    fn passes(&self, row: Row<'_>, name: &str) -> Ran {
+        let (case, status, out, err) = self.run(row, name);
         assert!(status.success(), "{case}: {status}\n{out}\n{err}");
         assert!(out.contains("test result: ok. 1 passed;"), "{case}: {out}");
-        err
-    };
-    for (row, home, base) in &rows {
-        for name in CASES {
-            let err = passed(run(*row, *home, name));
-            let skipped = name == STOP && eligible && err.contains(STOP_SKIPPED);
-            assert!(!skipped, "{name} ({}) skipped its stop: {err}", row.0);
-        }
-        let (case, status, out, err) = run(*row, *home, THIS);
-        let panicked = !status.success() && err.contains(PLANTED_PANIC);
-        assert!(panicked, "{case}: {status}\n{out}\n{err}");
-        let [root] = lines_of(&out, TAKEN)[..] else {
-            panic!("{case}: one {TAKEN} line: {out}\n{err}")
+        let none = Vec::<&str>::new();
+        assert_eq!(lines_of(&out, ENDED), none, "{case}: a worker's arm ran");
+        (case, status, out, err)
+    }
+
+    fn took(case: &str, out: &str, base: Option<&Path>) {
+        let [root] = lines_of(out, TAKEN)[..] else {
+            panic!("{case}: one {TAKEN} line: {out}")
         };
         let root = Path::new(root);
-        let on = root.parent() == Some(base.as_path());
-        assert!(
-            on,
-            "{case}: {} stands on {}",
-            root.display(),
-            base.display()
-        );
+        let on = base.is_none_or(|base| root.parent() == Some(base));
+        assert!(on, "{case}: {} stands on {base:?}", root.display());
         let gone = root.symlink_metadata().map_err(|error| error.kind());
         let gone = gone.err() == Some(std::io::ErrorKind::NotFound);
-        assert!(gone, "{case}: {} stands behind the panic", root.display());
+        assert!(gone, "{case}: {} stands behind its case", root.display());
     }
-    if let Ok(linked) = &linked {
-        let width = scratch.path().as_os_str().len() + 1;
-        match 59_usize.checked_sub(width).filter(|pad| *pad > 0) {
-            None => eprintln!("skipped: the row under a shared TMPDIR: {width} bytes"),
-            Some(_) if home.is_err() => {
-                eprintln!("skipped: the row under a shared TMPDIR: no base under HOME")
+
+    fn handed_back(&self, row: Row<'_>, base: Option<&Path>) {
+        let (case, _, out, _) = self.passes(row, FULL_OUT_HAND_BACK);
+        Self::took(&case, &out, base);
+    }
+
+    fn takes(&self, row: Row<'_>, base: &Path) {
+        for name in FULL_OUT_CASES {
+            let (case, _, out, err) = self.passes(row, name);
+            if name != FULL_OUT_CASES[0] {
+                Self::took(&case, &out, Some(base));
             }
-            Some(pad) => {
-                let shared = scratch.path().join("s".repeat(pad));
-                let held = scratch.held_at(&shared);
-                super::owner_tests::private(&held);
-                std::fs::set_permissions(&held, Permissions::from_mode(0o1777)).unwrap();
-                let refused = probed(&shared);
-                let shared_by = format!("{} is writable by another user", shared.display());
-                let refused = matches!(&refused, ByWidth::Refused(why) if why.contains(&shared_by));
-                let state = state_socket_room(&rooted(&shared, WIDEST)).is_ok();
-                let matrix = matrix_socket_room(&rooted(&shared, NARROWEST)).is_err();
-                let premise = format!("premise: {refused} {state} {matrix}");
-                assert!(
-                    refused && state && matrix,
-                    "{premise}: {}",
-                    shared.display()
-                );
-                let row = (
-                    "a linked executable, a shared TMPDIR",
-                    linked.as_path(),
-                    shared.as_path(),
-                );
-                passed(run(row, Home::Inherited, HAND_BACK));
+            if name == FULL_OUT_STOP && err.contains(STOP_SKIPPED) {
+                match &self.eligible {
+                    Ok(false) => eprintln!("{STOP_SKIPPED}: {case}"),
+                    Ok(true) => panic!("{case} skipped its stop: {err}"),
+                    Err(why) => panic!("{case} skipped its stop, the PID namespace unread: {why}"),
+                }
             }
         }
-        let row = (
-            "a linked executable, no base",
-            linked.as_path(),
-            long.as_path(),
+        let (case, status, out, err) = self.run(row, FULL_OUT_ROWS);
+        let panicked = !status.success() && err.contains(PLANTED_PANIC);
+        assert!(panicked, "{case}: {status}\n{out}\n{err}");
+        Self::took(&case, &out, Some(base));
+    }
+
+    fn home_base(&self) -> Result<&Path, String> {
+        self.home.as_deref().map_err(Clone::clone)
+    }
+
+    fn linked(&self) -> Result<&Path, String> {
+        let unlinked = |why: &String| format!("no link of the executable: {why}");
+        self.linked.as_deref().map_err(unlinked)
+    }
+
+    fn beside_or_home(&self) -> Result<&Path, String> {
+        match (&self.beside, &self.home) {
+            (ByWidth::Every, _) => Ok(self.executable.parent().unwrap()),
+            (ByWidth::Refused(_), Ok(base)) => Ok(base),
+            (read, Ok(_)) => Err(format!("beside executable {read}")),
+            (read, Err(home)) => Err(format!("beside executable {read}; under home {home}")),
+        }
+    }
+
+    fn the_executable(&self) -> Result<(), String> {
+        let row = Row {
+            label: "the executable",
+            program: &self.executable,
+            temporary: &self.long,
+            home: Home::Inherited,
+        };
+        self.takes(row, self.beside_or_home()?);
+        Ok(())
+    }
+
+    fn a_linked_executable_under_the_caller_s_home(&self) -> Result<(), String> {
+        if matches!(self.beside, ByWidth::Refused(_)) {
+            return Err("the executable's row shows the base under HOME".to_owned());
+        }
+        let row = Row {
+            label: "a linked executable, the caller's HOME",
+            program: self.linked()?,
+            temporary: &self.long,
+            home: Home::Inherited,
+        };
+        self.takes(row, self.home_base()?);
+        Ok(())
+    }
+
+    fn a_linked_executable_under_the_case_s_home(&self) -> Result<(), String> {
+        let program = self.linked()?;
+        let own = super::device_tests::BuildScratch::made(self.home_base()?, "h");
+        let base = home_base(Some(own.path().to_owned()));
+        let base = base.unwrap_or_else(|why| panic!("the case's own HOME: {why}"));
+        match probed(&base) {
+            ByWidth::Every => {}
+            read => return Err(read.to_string()),
+        }
+        let row = Row {
+            label: "a linked executable, the case's HOME",
+            program,
+            temporary: &self.long,
+            home: Home::Set(own.path()),
+        };
+        self.takes(row, &base);
+        Ok(())
+    }
+
+    fn a_linked_executable_one_level_under_tmpdir(&self) -> Result<(), String> {
+        let one = self.scratch.path();
+        let nested = matrix_socket_room(&rooted(&rooted(one, NARROWEST), NARROWEST));
+        match (nested, probed(one)) {
+            (Err(_), ByWidth::Every) => {}
+            (Ok(()), _) => return Err("a root two levels down has room".to_owned()),
+            (_, read) => return Err(read.to_string()),
+        }
+        let row = Row {
+            label: "a linked executable, TMPDIR one level",
+            program: self.linked()?,
+            temporary: one,
+            home: Home::Set(&self.away),
+        };
+        self.takes(row, one);
+        Ok(())
+    }
+
+    fn below_tmpdir(
+        &self,
+        name: &std::ffi::OsStr,
+        mode: u32,
+    ) -> Result<std::path::PathBuf, String> {
+        let below = self.scratch.path().join(name);
+        let held = self.scratch.held_at(&below);
+        let made = std::fs::create_dir(&held);
+        made.map_err(|why| format!("{}: {why}", below.display()))?;
+        std::fs::set_permissions(&held, Permissions::from_mode(mode)).unwrap();
+        Ok(below)
+    }
+
+    fn a_linked_executable_under_a_shared_tmpdir(&self) -> Result<(), String> {
+        let program = self.linked()?;
+        self.home_base()?;
+        let width = self.scratch.path().as_os_str().len() + 1;
+        let pad = 59_usize.checked_sub(width).filter(|pad| *pad > 0);
+        let pad = pad.ok_or_else(|| format!("TMPDIR and a separator hold {width} bytes"))?;
+        let shared = self.below_tmpdir("s".repeat(pad).as_ref(), 0o1777)?;
+        let text = shared.to_str().ok_or("the shared TMPDIR is not UTF-8")?;
+        let shared_by = format!("{text} is writable by another user");
+        let refused = matches!(probed(&shared), ByWidth::Refused(why) if why.contains(&shared_by));
+        assert!(refused, "premise: the path rule passes {text}");
+        let state = state_socket_room(&rooted(&shared, WIDEST));
+        assert_eq!(state, Ok(()), "premise: the state socket's room");
+        let matrix = matrix_socket_room(&rooted(&shared, NARROWEST)).is_err();
+        assert!(matrix, "premise: the matrix socket fits under {text}");
+        let row = Row {
+            label: "a linked executable, a shared TMPDIR",
+            program,
+            temporary: &shared,
+            home: Home::Inherited,
+        };
+        self.handed_back(row, None);
+        Ok(())
+    }
+
+    fn a_tmpdir_outside_utf_8(&self) -> Result<(), String> {
+        use std::os::unix::ffi::OsStrExt;
+        let base = self.beside_or_home()?;
+        let bytes = self.below_tmpdir(std::ffi::OsStr::from_bytes(b"u\xff"), 0o700)?;
+        state_socket_room(&rooted(&bytes, WIDEST))?;
+        let row = Row {
+            label: "the executable, a TMPDIR outside UTF-8",
+            program: &self.executable,
+            temporary: &bytes,
+            home: Home::Inherited,
+        };
+        self.handed_back(row, Some(base));
+        Ok(())
+    }
+
+    fn no_base(&self) -> Result<(), String> {
+        let program = self.linked()?;
+        let row = |home| Row {
+            label: "a linked executable, no base",
+            program,
+            temporary: &self.long,
+            home,
+        };
+        let temporary = format!(
+            "no usable scratch directory: temporary {}/",
+            self.long.display()
         );
-        let temporary = format!("no usable scratch directory: temporary {}/", long.display());
-        let executable = format!("; beside executable {}/", staging.display());
+        let executable = format!("; beside executable {}/", self.staging.display());
         let refusals = [
             (
-                Home::Set(&away),
-                format!("; under home {}", away.join(".tmp").display()),
+                Home::Set(&self.away),
+                format!("; under home {}", self.away.join(".tmp").display()),
             ),
             (
                 Home::Unset,
@@ -16535,13 +17023,62 @@ fn each_full_out_case_passes_under_a_long_temporary_directory_and_leaves_no_root
             ),
         ];
         for (home, refused) in refusals {
-            let (case, status, out, err) = run(row, home, THIS);
+            let (case, status, out, err) = self.run(row(home), FULL_OUT_ROWS);
             let named = [temporary.as_str(), executable.as_str(), refused.as_str()];
             let refusal = !status.success() && named.iter().all(|part| err.contains(part));
             assert!(refusal, "{case}: {status}\n{out}\n{err}");
             assert_eq!(lines_of(&out, TAKEN), Vec::<&str>::new(), "{case}: {out}");
         }
+        Ok(())
     }
+}
+
+#[test]
+fn each_full_out_case_passes_under_a_long_temporary_directory_and_leaves_no_root_under_home() {
+    if std::env::var_os(PANICKED).is_some() {
+        let scratch = private_scratch();
+        let root = scratch.path().to_str().unwrap();
+        super::measure::tagged(&mut std::io::stdout().lock(), TAKEN, root).unwrap();
+        panic!("{PLANTED_PANIC}");
+    }
+    assert_eq!(super::tools::children_awaited(), Ok(()));
+    let rows = LongRows::new();
+    let text = match rows.executable.to_str() {
+        Some(_) => Ok(()),
+        None => Err("the test executable's path is not UTF-8".to_owned()),
+    };
+    let run = |label: &str, row: fn(&LongRows) -> Result<(), String>| {
+        let ran = text.clone().and_then(|()| row(&rows));
+        if let Err(why) = &ran {
+            eprintln!("skipped: {label}: {why}");
+        }
+        ran.is_ok()
+    };
+    let long = [
+        run("the executable", LongRows::the_executable),
+        run(
+            "a linked executable, the caller's HOME",
+            LongRows::a_linked_executable_under_the_caller_s_home,
+        ),
+        run(
+            "a linked executable, the case's HOME",
+            LongRows::a_linked_executable_under_the_case_s_home,
+        ),
+    ];
+    run(
+        "a linked executable, TMPDIR one level",
+        LongRows::a_linked_executable_one_level_under_tmpdir,
+    );
+    run(
+        "a linked executable, a shared TMPDIR",
+        LongRows::a_linked_executable_under_a_shared_tmpdir,
+    );
+    run(
+        "the executable, a TMPDIR outside UTF-8",
+        LongRows::a_tmpdir_outside_utf_8,
+    );
+    run("a linked executable, no base", LongRows::no_base);
+    some_full_out_row_ran(&long);
 }
 
 #[test]

@@ -214,6 +214,14 @@ pub(crate) fn outside_run(path: &Path) -> bool {
     !(path.starts_with("/run") || path.starts_with("/var/run"))
 }
 
+#[cfg(test)]
+pub(crate) fn owner_apart(owner: u32, overflow: Option<&str>) -> bool {
+    let digits = overflow.and_then(|text| text.strip_suffix('\n'));
+    let digits = digits.filter(|digits| digits.bytes().all(|byte| byte.is_ascii_digit()));
+    let id = digits.and_then(|digits| digits.parse::<u32>().ok());
+    id.is_some_and(|id| id != owner && id != 0)
+}
+
 pub(crate) fn state_rule(dir: &Path, owner: u32) -> Result<(), String> {
     let meta = fs::symlink_metadata(dir).map_err(|error| format!("{:?}", error.kind()))?;
     if !meta.is_dir() || meta.uid() != owner || meta.mode() & 0o7777 != 0o700 {
