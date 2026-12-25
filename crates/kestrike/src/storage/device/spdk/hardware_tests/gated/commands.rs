@@ -1474,3 +1474,9 @@ fn probe() {
 fn refused() {
     commands::run(super::boundary::refused_command);
 }
+
+#[test]
+#[ignore = "needs a cell: root, a state directory whose last gated start stopped cleanly with its device handed back, a second disposable EBS volume attached to this instance at KESTRIKE_CELL_DEVICE, and the variables of the gated guide's step replace; the exercise's step replace runs it once a cycle, between stop and the second gated start"]
+fn replace() {
+    commands::run(super::replace::replace_command);
+}

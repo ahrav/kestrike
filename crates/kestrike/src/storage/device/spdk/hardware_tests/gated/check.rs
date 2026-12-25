@@ -60,7 +60,8 @@ pub(crate) fn check_command(var: Var<'_>) -> i32 {
             seen.note(&exercise.base.state);
             remote(exercise, pattern, opening)
         };
-        commands::check_as(var, caller, (answers, calls), &mut clock_us, printed)
+        let seams = (answers, calls);
+        super::covered::checked(var, caller, seams, remote, &mut clock_us, printed)
     };
     check_under(var, caller.0, cell, &mut Printed)
 }
@@ -369,7 +370,7 @@ fn lined<'t>(text: &'t str, tag: &str) -> Result<&'t str, String> {
 
 /// `stated` is the result object of the one `RESULT` line in `cell`, the output of the cell's check, or `None`
 /// where it holds no such line.
-fn stated(cell: &[u8]) -> Option<Value> {
+pub(super) fn stated(cell: &[u8]) -> Option<Value> {
     let result = lined(std::str::from_utf8(cell).ok()?, "RESULT").ok()?;
     serde_json::from_str(result).ok()
 }
