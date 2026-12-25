@@ -171,29 +171,42 @@ fn the_aggregate_reports_each_lane_and_the_quint_gates_over_a_catalog_with_a_fai
     assert_eq!(quint_gates(&report), GATES);
 }
 
-#[test]
-fn credit_of_the_quint_lane_reports_a_failing_record_by_its_code_and_the_gates() {
-    let planted = checkout(&with_text_item(catalog_with_quint_record()), &[]);
+fn credited(planted: &Planted, job: &str) -> (u8, Object) {
     let evidence = planted.work.join("evidence");
     let words = [
         "credit".into(),
         "--job".into(),
-        "quint".into(),
+        job.into(),
         "--evidence".into(),
         evidence.into_os_string(),
         "--revision".into(),
         REVISION.into(),
     ];
-    let (code, report) = ran(&planted.top, &words);
-    assert_eq!(code, 1, "{report:?}");
+    ran(&planted.top, &words)
+}
+
+fn malformed(report: &Object) -> Vec<(String, String)> {
     let Some(Value::Array(refusals)) = report.get("refusals") else {
         panic!("the report lists its refusals: {report:?}");
     };
-    let malformed = |refusal: &Value| {
-        matches!(refusal, Value::Object(refusal)
-            if refusal.get("code").map(json::line).as_deref() == Some("\"malformed-record\""))
-    };
-    assert!(refusals.iter().any(malformed), "{report:?}");
+    let member = |refusal: &Object, name: &str| refusal.get(name).map(json::line);
+    let rows = refusals.iter().filter_map(|refusal| match refusal {
+        Value::Object(refusal)
+            if member(refusal, "code").as_deref() == Some("\"malformed-record\"") =>
+        {
+            member(refusal, "record").zip(member(refusal, "reason"))
+        }
+        _ => None,
+    });
+    rows.collect()
+}
+
+#[test]
+fn credit_of_the_quint_lane_reports_a_failing_record_by_its_code_and_the_gates() {
+    let planted = checkout(&with_text_item(catalog_with_quint_record()), &[]);
+    let (code, report) = credited(&planted, "quint");
+    assert_eq!(code, 1, "{report:?}");
+    assert_eq!(malformed(&report).len(), 1, "{report:?}");
     assert_eq!(
         report.get("blocked").map(json::line).as_deref(),
         Some(GATES)
@@ -211,4 +224,22 @@ fn the_second_judgment_refuses_a_catalog_with_no_records_by_the_catalog_s_code()
         "credit refused: ['malformed-record']"
     );
     assert_eq!(quint_gates(&report), "{}");
+}
+
+#[test]
+fn credit_refuses_a_catalog_with_no_records_under_a_null_record_and_admits_an_empty_list() {
+    let mut bare = catalog_with_quint_record();
+    assert!(bare.remove("records").is_some());
+    let (code, report) = credited(&checkout(&bare, &[]), "workspace");
+    assert_eq!(code, 1, "{report:?}");
+    let refused = (
+        "null".to_owned(),
+        "\"the catalog holds no records\"".to_owned(),
+    );
+    assert_eq!(malformed(&report), [refused]);
+
+    bare.insert("records", Value::Array(Vec::new()));
+    let (code, report) = credited(&checkout(&bare, &[]), "workspace");
+    assert_eq!(code, 1, "{report:?}");
+    assert_eq!(malformed(&report), []);
 }

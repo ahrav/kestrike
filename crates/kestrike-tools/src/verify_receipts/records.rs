@@ -15,6 +15,16 @@ use crate::python;
 /// The code of the refusal of a record that [`check_shape`] fails.
 pub(super) const MALFORMED: &str = "malformed-record";
 
+/// A catalog with an empty `records` array satisfies the member-presence check.
+pub(super) fn absent(catalog: &Value) -> Result<Option<Refusal>, Fault> {
+    let held = members(catalog)?.get("records").is_some();
+    Ok((!held).then(|| Refusal {
+        code: MALFORMED,
+        record: Value::Null,
+        reason: "the catalog holds no records".into(),
+    }))
+}
+
 /// `records_of` returns the items of the `records` array of `catalog`, borrowed from it. A catalog
 /// with no `records` lends an empty list, and so does a `records` object or text: iteration over
 /// those yields keys and code points, which [`unlisted`] counts and which hold no member.

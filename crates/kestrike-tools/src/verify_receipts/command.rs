@@ -20,7 +20,7 @@ use super::evidence::read_committed;
 use super::fault::Fault;
 use super::lane_evidence::lane_evidence;
 use super::receipt::{COMMITTED, LaneRun, Passed, ci_of, derived};
-use super::records::{MALFORMED, failing, keyed, records_of};
+use super::records::{MALFORMED, absent, failing, keyed, records_of};
 use super::report::{Output, Refusal, TOOL};
 use super::saved::{open_evidence, receipt_report, save_receipt};
 use super::shapes::{ID_CHARS, receipt_shape_gap};
@@ -701,12 +701,8 @@ fn listed_refusal(reason: Text, named: &Value) -> Refused {
 ///
 /// `malformed_records` returns the fault of [`records_of`].
 fn malformed_records(catalog: &Value, fuzz: &[Text]) -> Result<Vec<Refused>, Fault> {
-    if super::values::members(catalog)?.get("records").is_none() {
-        return Ok(vec![Refused {
-            code: MALFORMED,
-            record: Value::Null,
-            reason: Value::String("the catalog holds no records".into()),
-        }]);
+    if let Some(refusal) = absent(catalog)? {
+        return Ok(vec![lane_refusal(refusal)]);
     }
     let records = records_of(catalog)?.iter().enumerate();
     let listed = records
