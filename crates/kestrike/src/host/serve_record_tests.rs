@@ -2077,7 +2077,7 @@ fn a_volume_latched_before_the_crossing_gives_way_to_the_bump_s_volume_at_the_li
     });
 }
 
-fn no_instance(
+pub(crate) fn no_instance(
     _: crate::failover::records::Host,
 ) -> Option<crate::failover::attachments::InstanceId> {
     None

@@ -2999,6 +2999,7 @@
             "host::duties::step_tests::power_cut_tests::a_cut_at_every_round_of_a_tenure_of_two_unit_bodies_restarts_on_a_durable_prefix_of_the_ledger",
             "host::duties::step_tests::power_cut_tests::a_cut_at_every_round_of_a_warm_restart_and_of_a_cold_open_leaves_a_volume_that_opens",
             "host::duties::step_tests::power_cut_tests::a_cut_at_every_round_of_a_warm_tenure_restarts_on_a_durable_prefix_of_the_ledger",
+            "host::duties::step_tests::power_cut_tests::a_cut_at_every_round_of_an_instance_reach_tenure_over_a_sealed_area_restarts_on_a_durable_prefix_of_the_ledger",
             "host::duties::step_tests::power_cut_tests::a_cut_at_every_round_over_a_sealed_metadata_area_restarts_on_a_durable_prefix_of_the_ledger",
             "host::duties::step_tests::power_cut_tests::a_cut_at_every_round_taken_over_by_the_standby_serves_a_durable_prefix_of_the_ledger",
             "host::duties::step_tests::power_cut_tests::a_cut_at_every_round_under_store_faults_restarts_on_a_durable_prefix_of_the_ledger",
@@ -3020,12 +3021,16 @@
             "host::duties::step_tests::power_cut_tests::control_a_replay_that_drops_every_insert_fails_the_older_image_sweep",
             "host::duties::step_tests::power_cut_tests::control_a_replay_that_drops_every_insert_fails_the_warm_sweep_at_every_cut",
             "host::duties::step_tests::power_cut_tests::control_a_replay_that_drops_intact_inserts_fails_the_warm_sweep",
+            "host::duties::step_tests::power_cut_tests::control_a_replay_that_excludes_nothing_fails_the_prefix_of_the_instance_reach_sweep",
             "host::duties::step_tests::power_cut_tests::control_a_replay_that_excludes_nothing_fails_the_warm_sweep",
+            "host::duties::step_tests::power_cut_tests::control_a_replay_that_excludes_nothing_serves_an_invalidated_version_behind_a_cut_of_the_instance_reach_sweep",
             "host::duties::step_tests::power_cut_tests::control_a_reservation_table_changed_with_no_command_is_marked_as_the_table_s_change",
+            "host::duties::step_tests::power_cut_tests::control_a_restart_handed_no_enrolled_read_fails_the_instance_reach_sweep_at_every_cut",
             "host::duties::step_tests::power_cut_tests::control_a_restart_that_accepts_another_owner_s_record_fails_the_displaced_owner_s_sweep_at_every_cut",
             "host::duties::step_tests::power_cut_tests::control_a_tenure_that_ends_deposed_one_round_ahead_of_its_drawn_cut_fails_the_chain",
             "host::duties::step_tests::power_cut_tests::control_a_write_behind_the_last_round_s_sample_fails_the_quiet_restart",
             "host::duties::step_tests::power_cut_tests::control_coverage_pages_rolled_back_behind_a_cut_fail_the_covered_sweep",
+            "host::duties::step_tests::power_cut_tests::control_coverage_pages_rolled_back_behind_a_cut_fail_the_instance_reach_covered_sweep",
             "host::duties::step_tests::power_cut_tests::control_flipped_payload_bytes_fail_the_warm_sweep_at_every_cut",
             "host::duties::step_tests::power_cut_tests::the_grown_sweep_reaches_no_state_the_hole_skipping_or_the_span_blind_replay_changes",
             "host::duties::step_tests::two_seeded_restart_cycles_load_the_published_cut_plus_the_suffix",
@@ -10436,6 +10441,35 @@
           ],
           "witnesses": [
             "^handoff: 16 seeds of 8 planned exits; transfers [1-9][0-9]*; restarts [1-9][0-9]*; fills [1-9][0-9]*; removals [1-9][0-9]*; checks 1728$"
+          ]
+        },
+        {
+          "id": "single-reach-cuts",
+          "kind": "campaign",
+          "tests": [
+            "single_reach::seeded_cuts_of_an_instance_reach_tenure_restart_on_a_durable_prefix"
+          ],
+          "member": "^single-reach cuts: (seed [0-9]+): every restart served a durable prefix; plain [1-9][0-9]* cuts, [1-9][0-9]* short of the ledger; two-unit [1-9][0-9]* cuts, [1-9][0-9]* over a landed two-unit write; covered [1-9][0-9]* cuts, [1-9][0-9]* behind an acknowledged cover; cold [1-9][0-9]* cuts, [1-9][0-9]* ahead of the first named checkpoint and [1-9][0-9]* behind it over a served object; chain [1-9][0-9]* cuts, [0-9]+ over a ledger; identity [0-9a-f]{16}$",
+          "members": [
+            "seed 1",
+            "seed 2",
+            "seed 3",
+            "seed 4",
+            "seed 5",
+            "seed 6",
+            "seed 7",
+            "seed 8",
+            "seed 9",
+            "seed 10",
+            "seed 11",
+            "seed 12",
+            "seed 13",
+            "seed 14",
+            "seed 15",
+            "seed 16"
+          ],
+          "witnesses": [
+            "^single-reach cuts: 16 seeds; [1-9][0-9]* cuts, each restart on a durable prefix of its ledger$"
           ]
         },
         {

@@ -37,6 +37,7 @@ use crate::host::fallback::{Fallback, fall_back};
 use crate::host::serve::Custody;
 use crate::host::serve::loop_tests::{
     TRUSTED, staged_fresh, staged_over_on, staged_reading_on, staged_restart_as,
+    staged_single_reach,
 };
 use crate::storage::device::Operation;
 use crate::storage::device::sim::Captured;
@@ -100,6 +101,7 @@ enum Planted {
     DurableBlock,
     Payload,
     Pages,
+    Unenrolled,
 }
 
 thread_local! {
@@ -186,7 +188,8 @@ fn damage(left: &Left) {
             | Planted::Capture
             | Planted::Kept
             | Planted::Overflow
-            | Planted::Ends,
+            | Planted::Ends
+            | Planted::Unenrolled,
         )
         | None => {}
     }
@@ -212,6 +215,7 @@ enum Start {
     Owner,
     Fresh,
     Table(Vec<Registrant>, u8),
+    Single,
 }
 
 fn table_of(registry: &Control) -> (Vec<Registrant>, u8) {
@@ -221,7 +225,7 @@ fn table_of(registry: &Control) -> (Vec<Registrant>, u8) {
 
 fn registry_of(start: &Start) -> Control {
     match start {
-        Start::Owner | Start::Fresh => crate::host::recover_tests::own_holds(),
+        Start::Owner | Start::Fresh | Start::Single => crate::host::recover_tests::own_holds(),
         Start::Table(entries, rtype) => {
             let registry = crate::storage::gate_fixture::registry();
             registry.borrow_mut().entries = entries.clone();
@@ -233,6 +237,13 @@ fn registry_of(start: &Start) -> Control {
 
 fn plain_storage() -> Storage<TestPlatform> {
     crate::storage::warm_sim::storage(1)
+}
+
+fn storage_of(wide: bool) -> fn() -> Storage<TestPlatform> {
+    match wide {
+        true => crate::storage::warm_sim::wide_storage,
+        false => plain_storage,
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -287,8 +298,8 @@ fn sized(n: u8, fill: u64, body: usize) -> Vec<u8> {
     [&object_key(n)[..4], &bytes[..]].concat()
 }
 
-fn fill_sized<'w>(
-    owner: &mut TestOwner<'w>,
+fn fill_sized<'w, D: crate::storage::Disk>(
+    owner: &mut TestOwner<'w, D>,
     storage: &'w Storage<TestPlatform>,
     filling: &mut Filling<'w>,
     (n, payload): (u8, &[u8]),
@@ -428,6 +439,16 @@ fn region_of(unit: u64) -> String {
     }
 }
 
+struct Run<'r> {
+    start: &'r Held,
+    choices: &'r mut Choices,
+    fills: &'r mut u64,
+    shape: Shape,
+    acquire: &'r Start,
+    cut: Option<(u64, u64)>,
+    taken: Rc<RefCell<Option<Left>>>,
+}
+
 fn tenure(
     volume: (Shared, Media),
     start: &Held,
@@ -441,8 +462,31 @@ fn tenure(
     let registry = registry_of(acquire);
     let left = Rc::new(RefCell::new(None::<Left>));
     let taken = Rc::clone(&left);
+    let (store, media) = (volume.0.clone(), volume.1.clone());
+    let run = Run {
+        start,
+        choices,
+        fills,
+        shape,
+        acquire,
+        cut,
+        taken,
+    };
     let ran = crate::sim::unwind::caught(|| {
-        let served = |mut stage: Stage<'_>| {
+        fn served<D: crate::storage::Disk>(
+            mut stage: Stage<'_, D>,
+            run: Run<'_>,
+        ) -> Result<Option<Left>, String> {
+            let Run {
+                start,
+                choices,
+                fills,
+                shape,
+                acquire,
+                cut,
+                taken,
+            } = run;
+            let identity = crate::host::recover_tests::Identity::owner();
             if PLANTED.get() == Some(Planted::Overflow) {
                 stage.rounds.control.set_capture_bound(0);
             }
@@ -453,6 +497,9 @@ fn tenure(
             let mut duties = step_duties_on(&stage, faulty, Some(policy_every(1_000_000)), STEP_US);
             if matches!(acquire, Start::Owner) {
                 duties.records = crate::host::duties::tests::records_for(identity.host);
+            }
+            if matches!(acquire, Start::Single) {
+                duties.records.instance = &crate::host::serve::record_tests::no_instance;
             }
             if let Some(flush_ns) = shape.flush_ns {
                 duties.bounds.limits.flush_ns = flush_ns;
@@ -736,17 +783,33 @@ fn tenure(
                 first_ack: first_ack.get(),
                 own: own.get(),
             }))
-        };
+        }
         match (acquire, shape.wide()) {
-            (Start::Owner, false) => staged_restart_as(identity, (volume, registry), served),
+            (Start::Owner, false) => {
+                staged_restart_as(identity, (volume, registry), |stage| served(stage, run))
+            }
             (Start::Owner, true) => staged_over_on(
                 volume,
                 registry,
                 crate::storage::warm_sim::wide_storage,
-                served,
+                |stage| served(stage, run),
             ),
-            (Start::Fresh, _) => staged_fresh(volume.0, served),
-            (Start::Table(..), _) => staged_over_on(volume, registry, plain_storage, served),
+            (Start::Fresh, _) => staged_fresh(volume.0, |stage| served(stage, run)),
+            (Start::Table(..), _) => {
+                staged_over_on(volume, registry, plain_storage, |stage| served(stage, run))
+            }
+            (Start::Single, _) => staged_single_reach(
+                volume,
+                storage_of(shape.wide()),
+                |arena, serving| single_tenure((&store, &media), arena, serving),
+                |staged| match staged {
+                    Ok(stage) if !record_basis(&stage) => Err(OTHER_BASIS.to_owned()),
+                    Ok(stage) => served(stage, run),
+                    Err((exit, outcome)) => {
+                        Err(format!("the bring-up ended {exit:?} with {outcome:?}"))
+                    }
+                },
+            ),
         }
     });
     let cut_left = left.borrow_mut().take();
@@ -775,7 +838,7 @@ enum Opened {
     Panicked(String),
 }
 
-fn read_keys(mut stage: Stage<'_>) -> Opened {
+fn read_keys<D: crate::storage::Disk>(mut stage: Stage<'_, D>) -> Opened {
     let owner = stage.owner.as_mut().expect("a Live stage holds its owner");
     let warm = owner.warm_committed();
     let named =
@@ -833,6 +896,42 @@ fn read_keys(mut stage: Stage<'_>) -> Opened {
     }
 }
 
+fn probed<D: crate::storage::Disk>(
+    staged: Result<Stage<'_, D>, crate::host::serve::loop_tests::Short>,
+) -> Opened {
+    match staged {
+        Err((exit, outcome)) => Opened::Short {
+            exit: format!("{exit:?}"),
+            outcome: format!("{outcome:?}"),
+        },
+        Ok(stage) => read_keys(stage),
+    }
+}
+
+const OTHER_BASIS: &str = "the tenure crossed on another basis than its record's";
+
+fn record_basis(stage: &Stage<'_, crate::storage::device::sim::SimDisk>) -> bool {
+    let owner = stage.owner.as_ref().expect("a Live stage holds its owner");
+    owner.window_basis() == Some(crate::storage::Basis::Record)
+        && owner.volume_label() != crate::storage::Labeled::Shared
+}
+
+fn single_tenure<'a>(
+    (store, media): (&Shared, &Media),
+    arena: &'a crate::storage::BufferArena<TestPlatform>,
+    serving: crate::host::serve::loop_tests::ServingClock,
+) -> (
+    crate::host::Tenure<'a, TestPlatform, crate::storage::device::sim::SimDisk>,
+    crate::storage::device::sim::SimControl,
+) {
+    use crate::host::recover_reach_tests::{local_for, recovered_under, tenure};
+    let log = crate::failover::fresh::tests::Log::default();
+    let inputs = crate::host::recover_tests::inputs();
+    let sources = (&inputs, |role| local_for(role, store, &log));
+    let (recovery, control) = recovered_under(store, (media, true), (arena, serving), sources);
+    (tenure(recovery), control)
+}
+
 fn restart_over(store: &Shared, media: &Media, wide: bool, acquire: &Start) -> Opened {
     let registry = registry_of(acquire);
     let volume = (store.clone(), media.clone());
@@ -844,18 +943,25 @@ fn restart_over(store: &Shared, media: &Media, wide: bool, acquire: &Start) -> O
                 crate::storage::warm_sim::wide_storage,
                 read_keys,
             ),
-            (Start::Owner, false) => {
-                staged_reading_on(volume, registry, TRUSTED, |staged| match staged {
-                    Err((exit, outcome)) => Opened::Short {
-                        exit: format!("{exit:?}"),
-                        outcome: format!("{outcome:?}"),
-                    },
-                    Ok(stage) => read_keys(stage),
-                })
-            }
+            (Start::Owner, false) => staged_reading_on(volume, registry, TRUSTED, probed),
             (Start::Fresh | Start::Table(..), _) => {
                 staged_over_on(volume, registry, plain_storage, read_keys)
             }
+            (Start::Single, _) => staged_single_reach(
+                volume,
+                storage_of(wide),
+                |arena, serving| {
+                    let (mut tenure, control) = single_tenure((store, media), arena, serving);
+                    if PLANTED.get() == Some(Planted::Unenrolled) {
+                        tenure.enrolled = None;
+                    }
+                    (tenure, control)
+                },
+                |staged| match staged {
+                    Ok(stage) if !record_basis(&stage) => Opened::Panicked(OTHER_BASIS.to_owned()),
+                    staged => probed(staged),
+                },
+            ),
         })
     });
     ran.unwrap_or_else(Opened::Panicked)
@@ -1081,12 +1187,16 @@ fn reopened(store: &Shared, media: &Media, over: (bool, &Start)) -> Reopened {
     let text = format!(" -> Short {exit} {outcome}; fallback {answer};");
     if !dropped {
         let mark = format!("FELL: the fallback of the refused restart answered {answer}");
+        let marks = match over.1 {
+            Start::Single => Vec::new(),
+            _ => vec![mark],
+        };
         return Reopened {
             opened: first,
             refused: true,
             dropped: false,
             text,
-            marks: vec![mark],
+            marks,
         };
     }
     let mut marks = Vec::new();
@@ -1252,6 +1362,78 @@ enum Base {
     Warm,
     Dropped,
     Sealed,
+    Single,
+    Blank,
+}
+
+type Based = ((Shared, Media), Held, Start);
+
+fn labeled_instance(record: &ShardRecord) -> bool {
+    use crate::failover::records::{LabelState, Reach};
+    let committed = |label: crate::failover::records::Label| label.state == LabelState::Committed;
+    record.reach == Reach::Instance && record.label.is_some_and(committed)
+}
+
+fn single_store() -> Shared {
+    use crate::failover::fresh::tests as fresh;
+    use crate::failover::single_reach::tests::{created, single};
+    let volume = crate::failover::records::VolumeRecord {
+        layout: layout(),
+        ..fresh::volume_record()
+    };
+    let record = single(
+        fresh::shard_record(0),
+        crate::failover::records::Reach::Instance,
+    );
+    created(record, |shared| fresh::store(shared, volume))
+}
+
+fn sealed_base(
+    over: Base,
+    prior: usize,
+    shape: Shape,
+    choices: &mut Choices,
+    fills: &mut u64,
+) -> Result<Based, String> {
+    let from = |base: &(Shared, Media)| (copied_store(&base.0), copied_media(&base.1));
+    let blank = crate::storage::device::sim::media(crate::storage::volume_fixture::MEDIA);
+    let (store, fresh) = match over {
+        Base::Single | Base::Blank => (single_store(), Start::Single),
+        Base::Warm | Base::Dropped | Base::Sealed => (
+            crate::host::duties::capture_tests::fresh_store(),
+            Start::Fresh,
+        ),
+    };
+    if over == Base::Blank {
+        return Ok(((store, blank), Held::new(), fresh));
+    }
+    let earlier = Shape {
+        cover: false,
+        ..shape
+    };
+    let first = tenure(
+        (store, blank),
+        &Held::new(),
+        choices,
+        fills,
+        earlier,
+        &fresh,
+        None,
+    )
+    .map_err(|failure| format!("the fresh tenure: {failure}"))?;
+    let mut held = state_after(&Held::new(), &first.acked, first.acked.len());
+    let mut base = (first.store, first.media);
+    let acquire = match fresh {
+        Start::Single => Start::Single,
+        _ => Start::Table(first.table.0, first.table.1),
+    };
+    for at in 0..prior {
+        let next = tenure(from(&base), &held, choices, fills, earlier, &acquire, None)
+            .map_err(|failure| format!("prior tenure {at}: {failure}"))?;
+        held = state_after(&held, &next.acked, next.acked.len());
+        base = (next.store, next.media);
+    }
+    Ok((base, held, acquire))
 }
 
 fn sweep(
@@ -1261,7 +1443,7 @@ fn sweep(
     shape: Shape,
     over: Base,
 ) -> Result<Swept, String> {
-    let sealed = over == Base::Sealed;
+    let sealed = !matches!(over, Base::Warm | Base::Dropped);
     let _facts = sealed.then(|| {
         crate::storage::volume_fixture::OneBlock::hold(crate::storage::device::BlockWrite::Sealed)
     });
@@ -1272,7 +1454,7 @@ fn sweep(
         false => {
             let (mut base, mut held) = match over {
                 Base::Dropped => (dropped_volume()?, Held::new()),
-                Base::Warm | Base::Sealed => (warm_volume_certified(0), warm_objects()),
+                _ => (warm_volume_certified(0), warm_objects()),
             };
             for at in 0..prior {
                 (base, _, _) = contained((seed, at), || {
@@ -1281,43 +1463,7 @@ fn sweep(
             }
             (base, held, Start::Owner)
         }
-        true => {
-            let blank = crate::storage::device::sim::media(crate::storage::volume_fixture::MEDIA);
-            let store = crate::host::duties::capture_tests::fresh_store();
-            let fills = &mut reached.fills;
-            let earlier = Shape {
-                cover: false,
-                ..shape
-            };
-            let first = tenure(
-                (store, blank),
-                &Held::new(),
-                &mut choices,
-                fills,
-                earlier,
-                &Start::Fresh,
-                None,
-            )
-            .map_err(|failure| format!("the fresh tenure: {failure}"))?;
-            let mut held = state_after(&Held::new(), &first.acked, first.acked.len());
-            let mut base = (first.store, first.media);
-            let acquire = Start::Table(first.table.0, first.table.1);
-            for at in 0..prior {
-                let next = tenure(
-                    from(&base),
-                    &held,
-                    &mut choices,
-                    fills,
-                    earlier,
-                    &acquire,
-                    None,
-                )
-                .map_err(|failure| format!("prior tenure {at}: {failure}"))?;
-                held = state_after(&held, &next.acked, next.acked.len());
-                base = (next.store, next.media);
-            }
-            (base, held, acquire)
-        }
+        true => sealed_base(over, prior, shape, &mut choices, &mut reached.fills)?,
     };
     let whole = tenure(
         from(&base),
@@ -1368,6 +1514,12 @@ fn sweep(
                     left.ended
                 ));
             }
+            if matches!(acquire, Start::Single) && !labeled_instance(&left.record) {
+                return Err(format!(
+                    "round {round} cut seed {cut_seed}: the cut's record states {:?} under {:?}",
+                    left.record.reach, left.record.label
+                ));
+            }
             let drawn = (left.image.clone(), left.released);
             if seen.contains(&drawn) {
                 continue;
@@ -1398,6 +1550,7 @@ fn sweep(
             let again = match &acquire {
                 Start::Owner => Start::Owner,
                 Start::Fresh | Start::Table(..) => Start::Table(left.table.0.clone(), left.table.1),
+                Start::Single => Start::Single,
             };
             let (opened, behind) = match (shape.returned, shape.takeover) {
                 (true, _) => returned(&left.store, &left.media),
@@ -1738,12 +1891,18 @@ fn swept_open(name: &str, base: &(Shared, Media), expected: &Held) -> Swept {
     sweep_open(name, base, expected, 4).unwrap_or_else(|failure| panic!("{failure}"))
 }
 
-fn chain(seed: u64, depth: usize, shape: Shape, span: u64) -> Swept {
+fn chain(seed: u64, depth: usize, shape: Shape, span: u64, over: Base) -> Swept {
     let mut choices = Choices::of(seed);
     let mut draws = Choices::of(seed ^ 0x5eed_c0de);
     let mut fills = 0;
-    let mut held = warm_objects();
-    let mut base = warm_volume_certified(0);
+    let _facts = (over == Base::Single).then(|| {
+        crate::storage::volume_fixture::OneBlock::hold(crate::storage::device::BlockWrite::Sealed)
+    });
+    let (mut base, mut held, acquire) = match over {
+        Base::Single => sealed_base(over, 0, shape, &mut choices, &mut fills)
+            .unwrap_or_else(|failure| panic!("chain seed {seed}: {failure}")),
+        _ => (warm_volume_certified(0), warm_objects(), Start::Owner),
+    };
     let mut lines = Vec::new();
     let mut rows = Vec::new();
     let (mut cuts, mut marked) = (0, 0);
@@ -1760,13 +1919,19 @@ fn chain(seed: u64, depth: usize, shape: Shape, span: u64) -> Swept {
             &mut choices,
             &mut fills,
             shape,
-            &Start::Owner,
+            &acquire,
             Some((round, cut_seed)),
         );
         let ran = ran.and_then(|left| match &left.ended {
             Some(exit) if *exit != Exit::Stopped => Err(format!(
                 "the tenure ended {exit:?} ahead of its drawn round"
             )),
+            _ if matches!(acquire, Start::Single) && !labeled_instance(&left.record) => {
+                Err(format!(
+                    "the tenure's record states {:?} under {:?}",
+                    left.record.reach, left.record.label
+                ))
+            }
             Some(_) | None => Ok(left),
         });
         let left = match ran {
@@ -1816,7 +1981,7 @@ fn chain(seed: u64, depth: usize, shape: Shape, span: u64) -> Swept {
         let (waiting, ledger) = (regions(&left.waiting), left.acked.len());
         let waits = left.waiting.clone();
         let mut served_prefix = None;
-        let again = reopened(&probe.0, &probe.1, (shape.wide(), &Start::Owner));
+        let again = reopened(&probe.0, &probe.1, (shape.wide(), &acquire));
         line.push_str(&again.text);
         let dropped = again.dropped;
         let mut marks = again.marks;
@@ -2314,7 +2479,7 @@ fn chains_of_cut_tenures_restart_on_a_durable_prefix_of_each_ledger() {
     };
     for shape in [PLAIN, faulted] {
         for seed in 1..=12 {
-            let swept = crate::host::serve::tests::inline(|| chain(seed, 8, shape, 40));
+            let swept = crate::host::serve::tests::inline(|| chain(seed, 8, shape, 40, Base::Warm));
             unmarked("chain", &swept);
         }
     }
@@ -2328,7 +2493,7 @@ fn control_a_tenure_that_ends_deposed_one_round_ahead_of_its_drawn_cut_fails_the
     };
     for shape in [PLAIN, faulted] {
         let swept = planted(Planted::Ends, || {
-            crate::host::serve::tests::inline(|| chain(1, 8, shape, 40))
+            crate::host::serve::tests::inline(|| chain(1, 8, shape, 40, Base::Warm))
         });
         let failure = failure_of("chain", &swept);
         let ended = "ENDED: the tenure ended Deposed ahead of its drawn round";
@@ -2779,5 +2944,177 @@ fn a_restart_over_an_earlier_tenure_s_image_under_a_later_record_drops_and_opens
         earlier.iter().filter(dropped).count(),
         earlier.len(),
         "{earlier:#?}"
+    );
+}
+
+const TWO_UNITS: Shape = Shape {
+    body: 6000,
+    ..PLAIN
+};
+
+const COVERING: Shape = Shape {
+    cover: true,
+    ..PLAIN
+};
+
+struct SingleReach {
+    plain: Swept,
+    wide: Swept,
+    covered: Swept,
+    cold: Swept,
+    chained: Swept,
+}
+
+fn single_reach(seed: u64) -> Result<SingleReach, String> {
+    use crate::host::serve::tests::inline;
+    let swept = |name: &str, prior, shape, over| {
+        inline(|| sweep(seed, prior, 4, shape, over))
+            .map_err(|failure| format!("seed {seed} {name}: {failure}"))
+    };
+    Ok(SingleReach {
+        plain: swept("plain", 1, PLAIN, Base::Single)?,
+        wide: swept("two-unit", 1, TWO_UNITS, Base::Single)?,
+        covered: swept("covered", 0, COVERING, Base::Single)?,
+        cold: swept("cold", 0, PLAIN, Base::Blank)?,
+        chained: inline(|| chain(seed, 8, PLAIN, 40, Base::Single)),
+    })
+}
+
+impl SingleReach {
+    fn each(&self) -> [(&'static str, &Swept); 5] {
+        [
+            ("plain", &self.plain),
+            ("two-unit", &self.wide),
+            ("covered", &self.covered),
+            ("cold", &self.cold),
+            ("chain", &self.chained),
+        ]
+    }
+
+    fn line(&self, seed: u64) -> Result<(String, usize), String> {
+        for (name, swept) in self.each() {
+            clean(name, swept).map_err(|failure| format!("seed {seed}: {failure}"))?;
+        }
+        let count = |swept: &Swept, of: fn(&&Row) -> bool| swept.rows.iter().filter(of).count();
+        let short = count(&self.plain, |row| {
+            row.prefix.is_some_and(|prefix| prefix < row.ledger)
+        });
+        let double = self.wide.reached("x2", "payload");
+        let covers = count(&self.covered, |row| row.covered > 0);
+        let ahead = count(&self.cold, |row| !row.named);
+        let unserved = count(&self.cold, |row| !row.named && row.prefix == Some(0));
+        let behind = count(&self.cold, |row| {
+            row.named && row.prefix.is_some_and(|prefix| prefix > 0)
+        });
+        let ledgers = count(&self.chained, |row| row.ledger > 0);
+        if unserved != ahead {
+            return Err(format!(
+                "seed {seed} cold: {} cuts ahead of the first named checkpoint serve an object",
+                ahead - unserved
+            ));
+        }
+        let mut identity = 0xcbf2_9ce4_8422_2325_u64;
+        let lines = self.each().into_iter().flat_map(|(_, swept)| &swept.lines);
+        for byte in lines.flat_map(|line| line.bytes()) {
+            identity = (identity ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3);
+        }
+        let cuts = self.each().map(|(_, swept)| swept.cuts);
+        let line = format!(
+            "single-reach cuts: seed {seed}: every restart served a durable prefix; plain {} cuts, {short} short of \
+             the ledger; two-unit {} cuts, {double} over a landed two-unit write; covered {} cuts, {covers} behind \
+             an acknowledged cover; cold {} cuts, {ahead} ahead of the first named checkpoint and {behind} behind \
+             it over a served object; chain {} cuts, {ledgers} over a ledger; identity {identity:016x}",
+            cuts[0], cuts[1], cuts[2], cuts[3], cuts[4],
+        );
+        Ok((line, cuts.iter().sum()))
+    }
+}
+
+pub(crate) fn single_reach_cuts(
+    seeds: std::ops::RangeInclusive<u64>,
+) -> Result<Vec<String>, String> {
+    let mut lines = Vec::new();
+    let mut total = 0;
+    for seed in seeds.clone() {
+        let (line, cuts) = single_reach(seed)?.line(seed)?;
+        lines.push(line);
+        total += cuts;
+    }
+    lines.push(format!(
+        "single-reach cuts: {} seeds; {total} cuts, each restart on a durable prefix of its ledger",
+        seeds.count()
+    ));
+    Ok(lines)
+}
+
+#[test]
+fn a_cut_at_every_round_of_an_instance_reach_tenure_over_a_sealed_area_restarts_on_a_durable_prefix_of_the_ledger()
+ {
+    let cuts = single_reach(1).unwrap_or_else(|failure| panic!("{failure}"));
+    let (line, _) = cuts.line(1).unwrap_or_else(|failure| panic!("{failure}"));
+    for region in ["payload", "delta", "slot"] {
+        assert!(cuts.plain.reached(region, region) > 0, "{region} landed");
+    }
+    for reached in [
+        " 27 short of the ledger;",
+        " 76 over a landed two-unit write;",
+        " 70 behind an acknowledged cover;",
+        " 73 ahead of the first named checkpoint and 33 behind it over a served object;",
+        " chain 8 cuts, 1 over a ledger;",
+    ] {
+        assert!(line.contains(reached), "{reached}: {line}");
+    }
+}
+
+fn single_reach_under(plant: Planted, prior: usize, shape: Shape) -> Swept {
+    planted(plant, || swept(1, prior, 4, shape, Base::Single))
+}
+
+#[test]
+fn control_a_replay_that_excludes_nothing_serves_an_invalidated_version_behind_a_cut_of_the_instance_reach_sweep()
+ {
+    let plant = Planted::Replay(ReplayPlant::NoExclusion);
+    let unexcluded = single_reach_under(plant, 1, PLAIN);
+    let failure = failure_of("plain", &unexcluded);
+    assert!(failure.contains("BYTES: object"), "{failure}");
+    assert!(unexcluded.marked("BYTES") > 0);
+}
+
+#[test]
+fn control_coverage_pages_rolled_back_behind_a_cut_fail_the_instance_reach_covered_sweep() {
+    let paged = single_reach_under(Planted::Pages, 0, COVERING);
+    let failure = failure_of("covered", &paged);
+    assert!(failure.contains("COVERED: object"), "{failure}");
+    assert!(paged.marked("COVERED") > 0);
+}
+
+#[test]
+fn control_a_replay_that_excludes_nothing_fails_the_prefix_of_the_instance_reach_sweep() {
+    let plant = Planted::Replay(ReplayPlant::NoExclusion);
+    let unexcluded = single_reach_under(plant, 1, PLAIN);
+    let failure = failure_of("plain", &unexcluded);
+    assert!(
+        failure.contains("PREFIX: the served set equals no prefix"),
+        "{failure}"
+    );
+    assert!(unexcluded.marked("PREFIX") > 0);
+}
+
+#[test]
+fn control_a_restart_handed_no_enrolled_read_fails_the_instance_reach_sweep_at_every_cut() {
+    let held = single_reach_under(Planted::Unenrolled, 1, PLAIN);
+    let failure = failure_of("plain", &held);
+    assert!(
+        failure.contains("OPENS: the restart ended short of Live"),
+        "{failure}"
+    );
+    assert_eq!(held.marked("OPENS"), held.rows.len());
+    assert!(
+        held.lines
+            .iter()
+            .skip(1)
+            .all(|line| line.contains("-> Short Held")),
+        "{:#?}",
+        held.lines
     );
 }

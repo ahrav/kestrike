@@ -118,7 +118,7 @@ mod cases {
 
     /// Every case the worker runs, in listing order; a build under
     /// `cfg(protocol_contract)` ends it with the protocol contract case.
-    pub(super) const CASES: [Case; 64 + cfg!(protocol_contract) as usize] = [
+    pub(super) const CASES: [Case; 65 + cfg!(protocol_contract) as usize] = [
         (
             "choice::derivation_vectors_match_in_a_fresh_process",
             vectors_hold,
@@ -318,6 +318,10 @@ mod cases {
             seeded_handoff_cycles_hold_every_acknowledged_mutation_across_both_hosts,
         ),
         (
+            SINGLE_REACH_CUTS,
+            seeded_cuts_of_an_instance_reach_tenure_restart_on_a_durable_prefix,
+        ),
+        (
             COLLISION,
             a_key_on_a_resident_fingerprint_reads_missing_on_roots_1_to_16,
         ),
@@ -394,6 +398,10 @@ mod cases {
     const HANDOFF: &str =
         "handoff::seeded_handoff_cycles_hold_every_acknowledged_mutation_across_both_hosts";
 
+    /// The long-run lane selects `SINGLE_REACH_CUTS` with `--ignored`.
+    const SINGLE_REACH_CUTS: &str =
+        "single_reach::seeded_cuts_of_an_instance_reach_tenure_restart_on_a_durable_prefix";
+
     /// The long-run lane selects `COLLISION` with `--ignored`.
     const COLLISION: &str =
         "boundary::a_key_on_a_resident_fingerprint_reads_missing_on_roots_1_to_16";
@@ -403,7 +411,7 @@ mod cases {
     /// attribute. Each names, after its last `::`, a function of this
     /// file whose ignore attribute carries the registry's cause text; the
     /// run reads this list, and the attribute only states the cause.
-    pub(super) const IGNORED: [&str; 20] = [
+    pub(super) const IGNORED: [&str; 21] = [
         LONG_RUN,
         SEEDS,
         GEOMETRIES,
@@ -423,6 +431,7 @@ mod cases {
         FLEET_DELAYS,
         FLEET_ERRORS,
         FLEET_RECONCILERS,
+        SINGLE_REACH_CUTS,
         COLLISION,
     ];
 
@@ -6014,6 +6023,15 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
     fn seeded_handoff_cycles_hold_every_acknowledged_mutation_across_both_hosts()
     -> Result<(), String> {
         for line in crate::host::duties::transfer_tests::handoff_cycles(1..=16, 8)? {
+            println!("{line}");
+        }
+        Ok(())
+    }
+
+    #[ignore = "seeded power cuts of an Instance-reach tenure over a sealed metadata area, 16 seeds of four sweeps and a chain of 8 tenures each; the long-run lane runs it with --ignored"]
+    fn seeded_cuts_of_an_instance_reach_tenure_restart_on_a_durable_prefix() -> Result<(), String> {
+        use crate::host::duties::step_tests::power_cut_tests::single_reach_cuts;
+        for line in single_reach_cuts(1..=16)? {
             println!("{line}");
         }
         Ok(())
