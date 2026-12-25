@@ -417,10 +417,6 @@ pub(crate) fn transferable(record: &ShardRecord, held: &VolumeRecord, target: Ho
     active && held.enrolled(target).is_some() && owned.any(|recorded| held.preemptable(recorded))
 }
 
-/// The transfer job's own reads behind `record`, the shard record its write conditions on: the active volume's
-/// record, which [`transferable`] judges, then, where `record` names a spare, the replacement receipt.
-/// ONE-FENCE: while that receipt records the spare as created at the next generation, a loss attempt can detach
-/// `target`, so the transfer refuses.
 pub(crate) fn admits_transfer<S: Store, L: WatermarkLog>(
     client: &mut Client<S, L>,
     record: &ShardRecord,

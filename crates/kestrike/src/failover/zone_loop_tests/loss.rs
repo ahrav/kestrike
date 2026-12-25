@@ -28,7 +28,6 @@ use super::observe::{
 };
 use super::survey::{reserves, roomy_fixture, state_of, surveyed};
 
-/// The shard's active volume reads available beside a pending receipt with no named spare, so the shard enrolls.
 fn enrolls(survey: &Survey, number: u32) -> bool {
     let (state, blocker) = state(survey, number);
     matches!(state, ShardState::Enrolling { .. }) && blocker.is_none()

@@ -229,8 +229,6 @@ pub(crate) type Fences = BTreeMap<Shard, Fencing>;
 
 pub(crate) type Unfenced = BTreeMap<Shard, VolumeId>;
 
-/// ATTEMPT-OVER: the request and attempt of a shard's pending receipt at this loop's last survey that read them, and
-/// what that survey showed of the attempt's fence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Attempted {
     attempt: (Request, u32),
@@ -239,11 +237,8 @@ pub(crate) struct Attempted {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AttemptFence {
-    /// No survey read the shard record naming the attempt's spare.
     Unnamed,
-    /// The last survey read a flip that awaits, so a loop can send a detach of the attempt.
     Awaits,
-    /// The first survey behind the attempt's fence. Each detach of the attempt started less than a tick behind it.
     Over(u64),
 }
 
@@ -363,8 +358,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .for_each(|fencing| fencing.kept = None);
     }
 
-    /// ATTEMPT-OVER: a survey that reads no awaiting flip behind one that did, behind another attempt's, or two ticks or
-    /// more behind the loop's last survey ends the attempt's fence at its own time.
     pub(super) fn keep_attempts(&mut self, view: &ZoneView, now_us: u64) {
         let tick_us = self.bounds.config().tick_us;
         let gap = self.survey.last_us.map(|last| now_us.saturating_sub(last));
@@ -397,7 +390,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 .insert(held.shard, Attempted { attempt, fence });
             let volume = records.record.active;
             match fence {
-                // Beside an awaiting flip only the takeover fence's pair stands, behind the owner's mark or a lapse.
                 AttemptFence::Awaits => {
                     let own = |(at, _): &(VolumeId, u32)| *at == volume;
                     (self.clean).retain(|entry, kept| !own(entry) || kept.attempt.is_some());
@@ -415,7 +407,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
     }
 
-    /// The least time that the start of every loss attempt's detach of `shard` precedes: `Err` while a flip awaits.
     pub(super) fn attempt_over(&self, shard: Shard) -> Result<u64, Reason> {
         let tick_us = self.bounds.config().tick_us;
         match self.attempts.get(&shard).map(|attempted| attempted.fence) {

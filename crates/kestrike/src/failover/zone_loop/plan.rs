@@ -1221,7 +1221,6 @@ impl<'a> Zone<'a> {
         let (record, volume) = (&records.record, &records.active);
         let candidate = self.candidate(host);
         let closed = Closed::reserving(volume, record, candidate, self.bounds.bounds());
-        // RESUMES: beside a pending receipt a new attach leaves the rows of the marks that a flip or a takeover owes.
         let crowds = || pending(records).is_some() && attach_crowds(volume, record, candidate);
         closed.or_else(|| crowds().then_some(Closed::EntryCap))
     }
@@ -2536,9 +2535,7 @@ impl<'a> Zone<'a> {
 
     /// Whether `view`'s report shows a recovery slot and an attachment slot beyond the census reservations awaiting
     /// a standby entry in `view`'s report (HEADROOM), the host's debts for volumes other than `placed`
-    /// (ATTACH-DEBT) and the `extra` attachments this plan gave the host. The shard's own reservation of a host with
-    /// no live attach of the active volume takes no slot from the shard's replacement: the pending receipt stops its
-    /// attach.
+    /// (ATTACH-DEBT) and the `extra` attachments this plan gave the host.
     fn attachable(
         &self,
         view: &HostView,
@@ -2902,16 +2899,12 @@ pub(crate) fn flip_awaits(records: &ShardRecords) -> bool {
     pending(records).is_some_and(|receipt| flip_pends(&records.record, receipt))
 }
 
-/// RESUMES: no flip of the pending, unheld receipt awaits, since the shard record names no spare of it, and the
-/// active volume reads available. The plan then reads the shard as it reads one with no receipt.
 pub(crate) fn resumes(records: &ShardRecords) -> bool {
     let unheld = pending(records).is_some_and(|receipt| !receipt.held);
     let healthy = records.judgement.health == Some(Health::Available);
     unheld && healthy && !flip_awaits(records)
 }
 
-/// Whether the shard's replacement serves the need that its own end of the named standby's attach left: a pending
-/// receipt stops every enrollment of the shard until it resumes ([`resumes`]).
 pub(crate) fn attempt_serves(records: &ShardRecords) -> bool {
     let latest = |host| records.active.latest_entry(host);
     let standby = records.record.standby.and_then(latest);

@@ -617,8 +617,6 @@ pub(crate) fn mark_reserved(
     volume.live(record.owner).is_none() && attach_crowds(volume, record, candidate)
 }
 
-/// Whether a new attach entry of `host` leaves a mark that the record owes behind it with no row
-/// ([`attach_fits`]).
 pub(crate) fn attach_crowds(
     volume: &VolumeRecord,
     record: &ShardRecord,

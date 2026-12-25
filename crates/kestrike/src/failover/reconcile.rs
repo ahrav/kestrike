@@ -576,6 +576,7 @@ impl Displacement {
         entry.instance.or_else(looked_up)
     }
 
+    /// Two witnesses name one fence when their fields match or only the displaced record's version differs.
     pub(crate) fn fences_as(&self, other: &Self) -> bool {
         let displaced_version = other.displaced_version;
         let read = Self {
@@ -2099,6 +2100,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         Ok(barred)
     }
 
+    /// The write to the displaced volume's record precedes the detach request.
     pub fn end_named(
         &mut self,
         _gate: &StandbyGate,

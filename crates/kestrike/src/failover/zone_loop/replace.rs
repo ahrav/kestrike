@@ -342,8 +342,6 @@ pub(crate) struct Stage {
     healthy: Healthy,
 }
 
-/// WITHDRAW-HEALTHY: the consecutive numbered ticks, `tick` the last of them, whose complete view read the stage's
-/// active volume available.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Healthy {
     tick: u64,
@@ -540,7 +538,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return self.abandon(gate, (shard, target), (&receipt, volume, beside), budget);
         }
         let health = self.volumes.health(volume, self.ticks);
-        // WITHDRAW-HEALTHY
         let advances = kept
             && health == Some(Health::Available)
             && !spare_host_lost(tick.view, records)
@@ -789,8 +786,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         self.stages.keys().copied().filter(stalled).collect()
     }
 
-    /// WITHDRAW-HEALTHY: the loss stage of a named spare is past its bound, and the displaced volume read available
-    /// on the last `loss_run` numbered ticks, the run of complete views that admits a loss.
     fn withdraws(&self, tick: &Tick<'_>, shard: Shard, held: &ShardRecords) -> bool {
         let needed = loss_run(self.bounds.config().loss_ticks);
         let stage = self.stages.get(&shard);
@@ -1482,7 +1477,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                         return (verdict, None);
                     }
                 };
-                // DETACH-ENDS-FIRST
                 let ended = match batch.is_empty() {
                     true => Ok(witness.clone()),
                     false => self.reconciler.end_named(gate, &witness, &batch),

@@ -1898,7 +1898,6 @@ fn a_transfer_to_a_target_whose_entry_ended_writes_nothing_and_restarts_once() {
     }
 }
 
-/// Records the shard record's spare as created by a replacement of the next generation.
 fn await_flip(store: &crate::storage::store::sim::Shared) {
     use crate::failover::loss::{Decision, Health, Phase, Receipt, decide};
     use crate::storage::store::{Key, Store, Write};

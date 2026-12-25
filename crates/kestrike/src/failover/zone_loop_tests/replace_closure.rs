@@ -878,7 +878,6 @@ impl takeover::Device for NoDevice {
     }
 }
 
-/// The check that refused the standby's takeover, or `None` where its compare-and-swap committed.
 type Swapped = Rc<RefCell<Option<Option<Check>>>>;
 
 fn swaps(cell: &Cell, standby: Host, swapped: Swapped) -> Peer {
@@ -1032,7 +1031,6 @@ fn an_enrollment_beside_a_pending_receipt_leaves_the_row_that_the_attempt_s_flip
     assert!(flipped(&cell, &lost), "the attempt's flip finds its rows");
 }
 
-/// The planned transfer's own reads and its write, as `host::lane` makes them.
 type Handed = Rc<RefCell<Vec<Result<(), Option<StoreError>>>>>;
 
 struct Transfer {
