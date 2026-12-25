@@ -2109,30 +2109,39 @@ fn a_host_key_that_fails_to_read_ends_the_provision_unremoved_over_a_staged_assi
 /// REMOVES-RECORDS-ALONE: the provision does nothing of its own at a record's displaced name. A whole host
 /// key of the calling thread's user with one link stands under `host.key.displaced`, the name an exchanging
 /// write of the host key would leave a displaced entry under, in a state directory that holds no staged
-/// entry. The provision writes its three files, as it does in a state directory that holds no such file,
-/// and the file keeps its bytes and its inode.
+/// entry. The provision writes its three files, as it does in a state directory that holds no such file. A
+/// watch on the file, read ahead of the case's own read, shows that the provision opens it for no data. The
+/// file holds its bytes, and its name links the file laid there, by a descriptor the case holds across the
+/// provision, with its one name.
 #[test]
 fn a_provision_leaves_a_whole_file_at_the_host_key_s_displaced_name_and_ends_as_without_it() {
+    use crate::bind::fixture::{data_opened, laid};
     let [beside, plain] = [Rig::new(), Rig::new()];
     let displaced = beside.state.file("host.key.displaced", &[7; 32], 0o600);
-    let stood = fs::metadata(&displaced).unwrap().ino();
+    let held = fs::File::open(&displaced).unwrap();
     let provisioned = |rig: &Rig| {
         let (provision, _) = rig.provision();
         provision.written(&rig.lock(), HOST, draws())
     };
-    let (ended, control) = (provisioned(&beside), provisioned(&plain));
+    let mut ended = None;
+    let opened = data_opened(&displaced, || ended = Some(provisioned(&beside)));
+    let control = provisioned(&plain);
     assert_eq!(
         (ended, control),
-        (Ok([true; 3]), Ok([true; 3])),
+        (Some(Ok([true; 3])), Ok([true; 3])),
         "(beside the file, without it): the three files are written"
     );
-    let left = (
-        fs::read(&displaced).ok(),
-        fs::metadata(&displaced).ok().map(|meta| meta.ino()),
-    );
     assert_eq!(
-        left,
-        (Some(vec![7; 32]), Some(stood)),
-        "the displaced name's file: its bytes and its inode"
+        (fs::read(&displaced).ok(), laid(&displaced, &held)),
+        (Some(vec![7; 32]), Some((true, 1))),
+        "the displaced name's file: its bytes, and whether its name links the file laid there with its \
+         one name"
+    );
+    let watched = data_opened(&displaced, || drop(fs::read(&displaced)));
+    assert_eq!(
+        (opened, watched),
+        (false, true),
+        "(whether the provision opened the displaced name's file for data, control: whether the watch \
+         reports a read of the file)"
     );
 }
