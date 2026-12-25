@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 38 |
+| Revision | 39 |
 | Status | DRAFT |
 | Outcome | After diagnosis of the zone, either the held replacement is released once and goes on to start the shard cold on a new volume, or the hold stays and no later create, spare naming or flip advances it. Behind a shard row that reads `RetirementRequested` a release ends otherwise: the row stays as it reads and the release shows in the receipt alone, no replacement advances while the request stands (`assess` and `replacements` in `failover/zone_loop/plan.rs`), and step 3 of [RB-retirement](RB-retirement.md) decides by the receipt's phase, so that behind its exit B the flip raises the shard record to the receipt's generation, the released replacement creates no volume and the shard goes on with the spare as its active volume, and behind neither exit the receipt stays released, counts as one of the zone's `replacements_inflight_max` replacements in flight while the request stands, so that another shard's released replacement at `Open` waits behind it, and goes on only once the request ends. A receipt held at `Created` records its volume, which is no orphan. A receipt held at `Issued` records the attempt's token and no volume: a volume its create made carries that token in the tag `kestrike:create-token`, and a repeat under the token returns that volume while EC2 retains the token, for a time EC2 does not state; once EC2 drops the token a repeat makes another volume under it, and once the receipt records one of the token's volumes, each other volume under the token is a candidate of the orphan cleanup ([RB-orphan-cleanup](RB-orphan-cleanup.md)). For a volume lost alone, the operator watches the replacement the loop provisions and acts on nothing; a replacement that has not completed within `{replacement_wait}` is escalated. For a shard of single reach the loss is retained and no replacement comes: its row reads `Protected`, or `Initial` at `E = 0`, the escalation is recorded, and the page stays with the table of the device guide's step G1. For an exhausted generation, the operator confirms the record's generation and escalates; nothing is provisioned. |
 | Applies to / excludes | A replacement receipt held by CORRELATED-HOLD: a volume lost beside another impaired or lost volume of the zone. Its last two sections cover a loss observed alone, which provisions without an operator, and an exhausted generation. |
@@ -29,6 +29,23 @@ or lost (LOSS-NEEDS-EVIDENCE). A loss beside another impaired or lost volume ret
 `Reconciler::replacement` latches the receipt held, and every create step that reads a held receipt refuses
 before its provider call until `Reconciler::release_hold`, the operator's write after diagnosis
 (`failover/loss.rs`, `failover/reconcile.rs`). `add_spare` and `flip` refuse while the receipt holds the volume.
+
+A hold of a receipt at `Created` counts from a second write. Behind the receipt's hold the step writes the shard
+record back unchanged (HOLD-BARRIER, `Reconciler::latch`), and a flip that read the receipt ahead of the hold can
+commit until that write commits. The loop repeats the write on later ticks while it has not committed. Where the flip
+commits first the hold is lost: the shard record stands at the receipt's generation with the replacement active, the
+receipt still reads `held: true`, the step ends in `Step(HoldLost)`, and `zones.events.errors.held` of `status.json`
+counts it once. No row fires on that count. Step 2 reads such a receipt as an earlier replacement's and releases
+nothing.
+
+While a held receipt at `Created` records the volume that the shard record names its spare, the fence of a takeover
+stands down (`flip_awaits` in `failover/zone_loop/plan.rs`): a standby that nominates a takeover waits. The release
+ends that wait, by the flip or by the abandon of the attempt behind it. So does the loss fence's own bound, where the
+running loop holds a fence of that attempt that sent no detach and the receipt holds no fence mark
+(`ZoneLoop::lapse`). Until then `replacement-held` stands, and `fence-overdue`
+pages for the owner's held end from three settle times behind the first survey that held the nomination
+([RB-retirement step F1](RB-retirement.md#step-f1-find-the-attachment-that-stops-the-fence)).
+
 A shard whose record states single reach (`Reach::Instance` or `Reach::Attached`) is retained by the decision for
 every evidence, given no standby need, and refused by the flip and by `Reconciler::replacement` with
 `SingleReach`, so the loop writes no receipt and latches no hold for it; a receipt stored beside it drives no
