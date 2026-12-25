@@ -872,6 +872,8 @@
             "failover::reconcile_tests::the_standby_persists_before_enrollment_and_returns_the_enrolled_pair",
             "failover::reconcile_tests::two_shards_cannot_both_name_and_activate_one_volume",
             "failover::reconcile_tests::under_another_shard_s_name_the_steps_on_an_attach_entry_act_for_the_shard_s_own_candidate_alone",
+            "failover::reconcile_tests::a_slot_of_the_named_shard_that_moves_onto_the_host_behind_the_exit_s_reads_meets_the_entry_ended",
+            "failover::reconcile_tests::a_volume_write_behind_the_exit_s_reads_refuses_the_end_and_the_gone_mark_on_their_version_condition",
             "failover::reconcile_tests::unknown_outcome_adopts_nothing",
             "failover::reconcile_witness_tests::a_retired_state_write_of_unknown_outcome_returns_no_witness_and_the_retry_returns_it_after_one_committed_write",
             "failover::reconcile_witness_tests::a_settling_write_of_unknown_outcome_returns_no_witness_and_the_retry_returns_it_from_its_own_acknowledged_write",

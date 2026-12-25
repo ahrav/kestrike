@@ -15410,3 +15410,104 @@ fn under_another_shard_s_name_the_steps_on_an_attach_entry_act_for_the_shard_s_o
         );
     }
 }
+
+/// The exit's reads against a write that lands behind them. The scene is the row of the exit above, and the
+/// step's store runs one more write when the step's census read returns, behind its read of the volume record
+/// and ahead of its write. The end of the live entry and the gone mark of the ended one each write the volume
+/// record under the version they read, so a volume write in that window refuses them on that condition: the
+/// candidate's enrollment, which pins a pair to the entry the pair test read unpinned, leaves the entry live and
+/// the pair recorded, and a write that leaves the record's value as it was leaves the entry ended.
+#[test]
+fn a_volume_write_behind_the_exit_s_reads_refuses_the_end_and_the_gone_mark_on_their_version_condition()
+ {
+    let gate = &StandbyGate::qualified();
+    let active = record().active;
+    let third = host(SPARE);
+    let moved = Err(ReconcileError::Store(StoreError::Refused(
+        Refusal::Condition,
+    )));
+    let kind =
+        |store: &Shared| (stored_volume(store, active).latest(third)).map(|(_, event)| event.kind);
+    let racing = |store: &Shared, write: fn(&Shared)| {
+        let inner = store.clone();
+        let hook = hooked(store, Key::Standbys(ZONE), Point::AfterRead, move || {
+            write(&inner)
+        });
+        Reconciler::new(Client::open(AsReconciler(hook), MemLog::default()).unwrap())
+    };
+
+    let live = standby_world(&[SPARE], &[]);
+    stand_beside(&live, Beside::Exit);
+    name_the_active_volume(&live, another_shard());
+    let seq = latest_seq(&live, SPARE);
+    let enroll = |store: &Shared| {
+        edit_volume(store, record().active, |held| {
+            held.enroll(host(SPARE), attach_pair(held, SPARE), &wide())
+                .unwrap()
+                .unwrap()
+        });
+    };
+    let ended =
+        racing(&live, enroll).end_attach_bound(gate, ZONE, sid(), active, third, seq, &[], &[]);
+    assert_eq!(ended.map(drop), moved);
+    assert_eq!(kind(&live), Some(EventKind::Attach));
+    assert!(stored_volume(&live, active).enrolled(third).is_some());
+
+    let ended = standby_world(&[SPARE], &[]);
+    (reconciler(&ended).end_attach(gate, sid(), active, third, seq)).unwrap();
+    stand_beside(&ended, Beside::Exit);
+    name_the_active_volume(&ended, another_shard());
+    let clean = owner_listing();
+    let settled = [400, 700].map(|at| Listing {
+        at,
+        instances: &clean,
+    });
+    let instance = crate::failover::sim::instance_of_host(third);
+    let witness = Detachable::forged(ZONE, active, third, seq, instance);
+    let rewrite = |store: &Shared| edit_volume(store, record().active, VolumeRecord::clone);
+    let before = commits(&ended, Key::Volume(active));
+    let released = racing(&ended, rewrite).release_attach(
+        gate,
+        &shard_held(&ended),
+        &witness,
+        &settled,
+        SETTLE,
+        &[],
+    );
+    assert_eq!(released, moved);
+    assert_eq!(commits(&ended, Key::Volume(active)), before + 1);
+    assert_eq!(kind(&ended), Some(EventKind::Ended));
+}
+
+/// The stated limit of the exit's reads: its census read and its read of the named shard's record stand on no
+/// version, so a slot of the named shard that moves onto the host behind them meets the entry ended. The scene
+/// is the row of the exit above, and the step's store writes the named shard's slot onto the candidate when the
+/// step's census read returns. The end commits. The next step reads the census again: the witness of the
+/// entry's detach is refused `ForeignVolume`, so the entry stays ended and its attachment stays.
+#[test]
+fn a_slot_of_the_named_shard_that_moves_onto_the_host_behind_the_exit_s_reads_meets_the_entry_ended()
+ {
+    use crate::failover::standbys::tests::joined;
+    let gate = &StandbyGate::qualified();
+    let active = record().active;
+    let third = host(SPARE);
+    let store = standby_world(&[SPARE], &[]);
+    stand_beside(&store, Beside::Exit);
+    name_the_active_volume(&store, another_shard());
+    let seq = latest_seq(&store, SPARE);
+    let inner = store.clone();
+    let hook = hooked(&store, Key::Standbys(ZONE), Point::AfterRead, move || {
+        let mut census = client(&inner);
+        let read = census.read::<Census>(Key::Standbys(ZONE)).unwrap();
+        let own = entry_of(&inner, SPARE).unwrap();
+        let moved = joined(read.value(), another_shard().unwrap(), own).unwrap();
+        census.replace(&read, moved).unwrap();
+    });
+    let mut racing = Reconciler::new(Client::open(AsReconciler(hook), MemLog::default()).unwrap());
+    let ended = racing.end_attach_bound(gate, ZONE, sid(), active, third, seq, &[], &[]);
+    assert_eq!(ended.map(drop), Ok(()));
+    let kind = (stored_volume(&store, active).latest(third)).map(|(_, event)| event.kind);
+    assert_eq!(kind, Some(EventKind::Ended));
+    let given = reconciler(&store).detachable(ZONE, &shard_held(&store), active, third, &[]);
+    assert_eq!(given, Err(ReconcileError::ForeignVolume));
+}
