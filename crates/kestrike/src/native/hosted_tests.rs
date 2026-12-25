@@ -32,7 +32,7 @@ use super::hosted::runtime::HELD_IN_REACH;
 use super::hosted::{
     ACCEPTS, Counts, Credential, Failure, Free, Given, Kind, Locked, PrincipalKey, START_WORDS,
     Slot, Start, StartError, Step, Stream, Streams, Unserved, check, credential as credential_of,
-    free_hugepages, native, native_stages, notified, parse, run_client, served_run,
+    free_hugepages, in_time, native, native_stages, notified, parse, run_client, served_run,
 };
 use crate::bind::fixture::{Live, StandInOverflow};
 use crate::bind::record_step::{RecordStep, SCRIPT, Script};
@@ -4459,6 +4459,27 @@ fn a_ready_line_whose_flush_does_not_return_leaves_ready_unreported_and_the_star
         let ready = format!("READY format=1 word=serve run={RUN} first=");
         assert!(lines[0].0.starts_with(&ready), "{lines:?}");
     });
+}
+
+/// The judgment the lines' helper makes of its job, by the clock of the
+/// thread that ran the job, read once the job has returned: a job that
+/// returns past the deadline it was given is not credited, whatever it
+/// returned, and a job whose deadline stands far ahead is credited with
+/// what it returned. The late job sleeps until its own clock reads past
+/// its deadline, so no order of two threads decides the case. A helper
+/// that sends whatever its job returned credits the late job.
+#[test]
+fn a_job_that_returns_past_its_deadline_is_not_credited_and_one_far_ahead_of_it_is() {
+    let until = Instant::now() + Duration::from_millis(5);
+    let late = in_time(until, || {
+        while Instant::now() <= until {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        "late"
+    });
+    assert_eq!(late, None, "a job that returned past its deadline");
+    let timely = in_time(Instant::now() + DEADLINE, || "timely");
+    assert_eq!(timely, Some("timely"), "a job far ahead of its deadline");
 }
 
 /// A served start whose ready goes unreported while its error stream is a
