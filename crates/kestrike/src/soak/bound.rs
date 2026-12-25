@@ -1523,7 +1523,8 @@ fn drive_under<'c, N: Native, P: Platform, W: Write>(
         Ok(Some(failure)) => {
             format!("{error}; ahead of this stop the run recorded the failure {failure:?}")
         }
-        _ => error,
+        Err(earlier) => format!("{error}; ahead of this stop the run ended with: {earlier}"),
+        Ok(None) => error,
     })?;
     let drained = drain(storage);
     Ok((conclude(outcome, drained), watchdog))

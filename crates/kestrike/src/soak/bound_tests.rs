@@ -4085,6 +4085,32 @@ fn a_second_attach_whose_queue_grants_fewer_than_24_commands_ends_the_run_with_t
     assert!(!scripted_attached(ADDRESS));
 }
 
+#[test]
+fn a_stop_refused_behind_a_failed_bump_names_the_bump_s_error_in_its_own() {
+    crate::exact_child::run(
+        "soak::bound_tests::a_stop_refused_behind_a_failed_bump_names_the_bump_s_error_in_its_own",
+        Duration::from_secs(120),
+        || {
+            const ADDRESS: &str = "scripted:soak-stop-behind-failed-bump";
+            const FAILED: &str = "soak session: the scripted bump fails behind its acknowledgement";
+            let (storage, mut steps) = first_steps(ADDRESS, &[(QUEUE_ENTRIES, 262_144)]);
+            steps.lease_first = true;
+            let error = attached_with(&mut steps, (storage, serving_arena()), || {
+                Err(FAILED.to_owned())
+            })
+            .expect_err("the registration keeps a device that proved no stop");
+            assert!(error.starts_with("unregister: "), "{error}");
+            assert!(
+                error.ends_with(&format!(
+                    "; ahead of this stop the run ended with: {FAILED}"
+                )),
+                "{error}"
+            );
+            assert!(scripted_attached(ADDRESS));
+        },
+    );
+}
+
 const ACT: &str = "no input of the soak changes the shape, so stop soaking this volume, since each run spends an attempt of its soak store, keep this line and escalate";
 
 fn a_second_attach_of_another_device_ends_the_run(
