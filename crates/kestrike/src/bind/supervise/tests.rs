@@ -1,8 +1,9 @@
 //! The shell's cases, over stub children: each child is `sh` under one script, which marks itself as the
 //! volume's holder, prints what its act says, writes the frames its act names to its status pipe and ends
-//! as its act says. A child writes its line of `starts`
-//! last: once its lines stand written and, where it serves, its trap of `SIGTERM` stands, so a script that
-//! waits for that line signals or stops a child that is ready for it. A case that starts a child runs in a
+//! as its act says. A child of a named act writes its line of `starts` last: once its lines stand written
+//! and, where it serves, its trap of `SIGTERM` stands, so a script that waits for that line signals or stops
+//! a child that is ready for it. A child of a list of steps writes that line where its step `b` stands,
+//! behind its trap where the case stops it. A case that starts a child runs in a
 //! fresh process of the test executable (`exact_child`), on whose one test thread the shell runs, so the
 //! parent-death request of a child is tied to that thread and no other case's descriptors or locks stand in
 //! the process.
@@ -1928,9 +1929,10 @@ fn a_kept_line_is_read_while_its_child_still_runs_and_is_not_returned_behind_a_l
 /// The history of an exit behind a child's last frames. The first child writes its `Starting` status, which
 /// the case takes from the cell, and then the status of each entry of `last`, one at a time: the entry's
 /// frame name, its phase, and whether the case holds the cell, as its other side would, while that frame
-/// comes, so that the cell refuses it. Behind each frame the case takes what the cell holds. The child then exits with `code`, and the case
-/// takes from the cell once more behind the second start, whose child writes no frame. Returns the first
-/// child's incarnation, what the cell held behind each frame, and what it held behind the exit.
+/// comes, so that the cell refuses it. Behind each frame the case takes what the cell holds. The child then
+/// exits with `code`, and the case takes from the cell once more behind the second start, whose child
+/// writes no frame. Returns the first child's incarnation, what the cell held behind each frame, and what
+/// it held behind the exit.
 fn exited_behind(
     tag: &str,
     last: &[(&'static str, Phase, bool)],

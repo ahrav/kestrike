@@ -8,10 +8,10 @@
 //! - NEWEST-BY-ORDER: the record is appended to, so the newest start and the newest end are the last `start`
 //!   line and the last `end` line of the bytes, and what the reader says of a start or of an end it takes
 //!   from the lines behind or ahead of that line. The reader compares no time, and an incarnation only to
-//!   tell whose a `status` line or a `line` line is: the record
-//!   holds no mark between two boots' lines, and the times and incarnations of two lines compare only within
-//!   one boot (`record`). Within one incarnation a `line` or a `cut` line ahead of the `end` line can carry a
-//!   later time than it, since the end's time is the reading right behind the wait.
+//!   tell whose a `status` line or a `line` line is: the record holds no mark between two boots' lines, and
+//!   the times and incarnations of two lines compare only within one boot (`record`). Within one
+//!   incarnation a `line` or a `cut` line ahead of the `end` line can carry a later time than it, since the
+//!   end's time is the reading right behind the wait.
 //! - WHOLE-LINES-ONLY: the reader splits the record at the line feed alone. A line counts only where it ends
 //!   in its line feed, does not end in a carriage return, and reads as the record's writer writes it: the
 //!   three fields every line carries, in their order, and its kind's own. A part of a line that a write left

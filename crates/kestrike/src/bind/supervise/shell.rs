@@ -9,10 +9,9 @@
 //!   loop steps and does not change. The shell decides when to read its clock and its child, and nothing of
 //!   the policy. It gives the core a status event for each status of the running child it takes from that
 //!   child's status pipe, ahead of the child's end, so the core reads an incarnation that published
-//!   `Serving` as having served. The
-//!   backoff is therefore the policy's first value behind a supervision's first end and behind each
-//!   incarnation that served, and doubles behind each further end of an incarnation that did not, up to
-//!   the cap, however long an incarnation ran.
+//!   `Serving` as having served. The backoff is therefore the policy's first value behind a supervision's
+//!   first end and behind each incarnation that served, and doubles behind each further end of an
+//!   incarnation that did not, up to the cap, however long an incarnation ran.
 //! - ONE-END-A-START: each start the core asks for is answered with one end, built by the keeper's
 //!   constructor in one function (`Shell::end`) with the incarnation that start carried. The end of a child
 //!   comes from the wait through that child's own descriptor. A start that made no child is answered at
@@ -43,11 +42,10 @@
 //!   (`frames`) that names the supervision's volume and the incarnation the child was started as. The shell
 //!   publishes that status to the volume's cell, writes the record's `status` line for the child's first
 //!   status and for each change of its phase, gives the core the status and keeps of it what the child's
-//!   end reads: its phase, and
-//!   the status itself only where the cell refused it. A frame the reader refuses, and a status of another
-//!   volume or incarnation, is dropped with a line on the error stream: the pipe stays open, the next read
-//!   takes the next frame, and the child is not ended for it. A publication the cell refuses is dropped
-//!   while the child runs: the child's next status replaces it.
+//!   end reads: its phase, and the status itself only where the cell refused it. A frame the reader
+//!   refuses, and a status of another volume or incarnation, is dropped with a line on the error stream:
+//!   the pipe stays open, the next read takes the next frame, and the child is not ended for it. A
+//!   publication the cell refuses is dropped while the child runs: the child's next status replaces it.
 //! - HAND-OVER-BY-THE-KEEPER: behind an exit by status that the wait returned, the shell gives the keeper,
 //!   as the final status the core's hand-over publishes, the child's newest status only where the cell
 //!   refused it when it came and its phase is `Held`, `Closing` or `Parked`. So the shell publishes no
@@ -494,9 +492,9 @@ impl Shell<'_> {
     /// standard output and its status pipe for a turn at most, its lines and its frames, and its end once
     /// the wait through its descriptor returns its status (REAPED-BEFORE-NEXT). A child whose descriptor
     /// reads ended writes no further frame, so the frames it left are taken ahead of that wait, [`DRAIN`]
-    /// reads at most. Behind the wait the shell takes what the child left in its
-    /// standard output, [`DRAIN`] reads at most; where that count ends the take with the stream still open,
-    /// the record's `cut` line says so ahead of the `end` line.
+    /// reads at most. Behind the wait the shell takes what the child left in its standard output,
+    /// [`DRAIN`] reads at most; where that count ends the take with the stream still open, the record's
+    /// `cut` line says so ahead of the `end` line.
     fn attend(&mut self, mut child: Child) -> Result<Option<Output>, Failed> {
         let polled = descriptor::poll(
             [
