@@ -3,7 +3,7 @@
 use std::ffi::OsStr;
 use std::fs;
 
-use super::peak::peak_gap;
+use super::peak::{peak_gap, run_gap};
 use crate::json::{self, Integer, Value};
 use crate::paths::tests::Scratch;
 use crate::python;
@@ -176,4 +176,108 @@ fn the_process_of_storage_unit_or_of_cell_unit_past_the_bound_or_without_a_row_i
             ))
         );
     }
+}
+
+const RAN: &str = "     Running unittests src/lib.rs (target/debug/deps/kestrike-0a1b)\n\
+                   \x20    Running tests/net_unit.rs (target/debug/deps/net_unit-1f)\n\
+                   \x20    Running tests/failover_unit.rs (target/debug/deps/failover_unit-2e)\n\
+                   test a::case ... ok\n\
+                   \x20    Running tests/storage_unit.rs (target/debug/deps/storage_unit-3d)\n\
+                   \x20    Running tests/cell_unit.rs (target/debug/deps/cell_unit-4c)\n\
+                   \x20  Doc-tests kestrike\n";
+
+fn unrun(name: &str, record: &str, log: &str, bound: bool) -> Option<String> {
+    let scratch = Scratch::new(name);
+    fs::write(scratch.0.join("peak-rss.txt"), record).expect("the record is written");
+    fs::write(scratch.0.join("run.txt"), log).expect("the log is written");
+    let digest = |text: &str| python::hexdigest(text.as_bytes());
+    let log = if bound { digest(log) } else { digest("") };
+    let inputs: Value = json::parse(&format!(
+        r#"{{"peak-rss.txt": "{}", "run.txt": "{log}"}}"#,
+        digest(record)
+    ))
+    .expect("the case's JSON");
+    run_gap(&scratch.0, &inputs, &PROCESSES.map(OsStr::new))
+        .expect("the inputs are an object")
+        .map(|gap| gap.to_string())
+}
+
+#[test]
+fn the_rows_of_the_listed_processes_are_the_executables_the_bound_run_log_names() {
+    assert_eq!(unrun("ran-each", WITHIN, RAN, true), None);
+    let other = format!("{WITHIN}sim_worker-5b\texited\t9\t9\n");
+    assert_eq!(unrun("ran-unlisted", &other, RAN, true), None);
+    assert_eq!(
+        unrun("ran-unbound", WITHIN, RAN, false),
+        Some(format!(
+            "{GAP}: the receipt binds no run.txt that names the executables the run started"
+        ))
+    );
+    let stale = WITHIN.replace("net_unit-1f", "net_unit-9a");
+    assert_eq!(
+        unrun("ran-stale", &stale, RAN, true),
+        Some(format!(
+            "{GAP}: peak-rss.txt holds a row of net_unit-9a, which no Running line of the run names"
+        ))
+    );
+    let second =
+        format!("{RAN}     Running unittests src/main.rs (target/debug/deps/kestrike-77)\n");
+    assert_eq!(
+        unrun("ran-rowless", WITHIN, &second, true),
+        Some(format!(
+            "{GAP}: peak-rss.txt holds no row of kestrike-77, which a Running line of the run names"
+        ))
+    );
+    let twice = format!("{WITHIN}net_unit-1f\texited\t9\t9\n");
+    assert_eq!(
+        unrun("ran-two-rows", &twice, RAN, true),
+        Some(format!(
+            "{GAP}: peak-rss.txt names net_unit-1f in 2 rows, and the Running lines of the run \
+             name it 1 times"
+        ))
+    );
+    let again = format!("{RAN}     Running tests/net_unit.rs (target/debug/deps/net_unit-1f)\n");
+    assert_eq!(
+        unrun("ran-two-headers", WITHIN, &again, true),
+        Some(format!(
+            "{GAP}: peak-rss.txt names net_unit-1f in 1 rows, and the Running lines of the run \
+             name it 2 times"
+        ))
+    );
+    assert_eq!(unrun("ran-two-each", &twice, &again, true), None);
+    let colored = RAN.replace("     Running", "\u{1b}[1m\u{1b}[32m     Running\u{1b}[0m");
+    assert_eq!(unrun("ran-colored", WITHIN, &colored, true), None);
+    let returned = RAN.replace("test a::case ... ok\n", "test a::case ... ok\r");
+    assert_eq!(unrun("ran-returned", WITHIN, &returned, true), None);
+    let words = format!("{RAN}Running the cases of a suite (net_unit-9a)\n");
+    assert_eq!(unrun("ran-words", WITHIN, &words, true), None);
+    let stale = WITHIN.replace("net_unit-1f", "net_unit-9a");
+    assert!(unrun("ran-words-stale", &stale, &words, true).is_some());
+    let other = [RAN.as_bytes(), b"\xff\n"].concat();
+    let scratch = Scratch::new("ran-undecoded");
+    fs::write(scratch.0.join("peak-rss.txt"), WITHIN).expect("the record is written");
+    fs::write(scratch.0.join("run.txt"), &other).expect("the log is written");
+    let inputs: Value = json::parse(&format!(
+        r#"{{"peak-rss.txt": "{}", "run.txt": "{}"}}"#,
+        python::hexdigest(WITHIN.as_bytes()),
+        python::hexdigest(&other)
+    ))
+    .expect("the case's JSON");
+    let gap = run_gap(&scratch.0, &inputs, &PROCESSES.map(OsStr::new)).expect("the inputs read");
+    assert_eq!(
+        gap.map(|gap| gap.to_string()),
+        Some(format!(
+            "{GAP}: the bound run.txt is no text that the selection judge reads"
+        ))
+    );
+    let quoted = RAN.replace(
+        "     Running tests/cell_unit.rs (target/debug/deps/cell_unit-4c)\n",
+        "test b::case ... ok (target/debug/deps/cell_unit-4c)\n",
+    );
+    assert_eq!(
+        unrun("ran-no-header", WITHIN, &quoted, true),
+        Some(format!(
+            "{GAP}: peak-rss.txt holds a row of cell_unit-4c, which no Running line of the run names"
+        ))
+    );
 }

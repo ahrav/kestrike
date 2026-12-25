@@ -264,6 +264,12 @@ pub fn target_of(stripped: &str) -> Option<String> {
     None
 }
 
+pub fn executable_of(stripped: &str) -> Option<&str> {
+    stripped
+        .rsplit_once(" (")
+        .and_then(|(_, path)| path.strip_suffix(')'))
+}
+
 /// `parse_summaries` returns each target that holds a summary line or a recorded case, in the order of
 /// its first record, with its [`Summary`].
 ///

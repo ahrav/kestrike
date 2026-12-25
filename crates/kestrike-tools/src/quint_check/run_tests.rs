@@ -766,7 +766,10 @@ fn a_name_in_the_case_s_directory_is_one_plain_file_name() {
 #[test]
 fn a_replay_case_s_directory_whose_path_holds_a_colon_is_refused_ahead_of_its_bin() {
     let scratch = Scratch::new("quint-replay");
-    let environ = vec![("PATH".into(), "/usr/bin:/bin".into())];
+    let environ = vec![
+        ("CARGO_TERM_QUIET".into(), "true".into()),
+        ("PATH".into(), "/usr/bin:/bin".into()),
+    ];
     for below in [
         OsStr::new("output:held/case"),
         OsStr::new("case:held"),
@@ -790,7 +793,8 @@ fn a_replay_case_s_directory_whose_path_holds_a_colon_is_refused_ahead_of_its_bi
     let taken = replay_environment(OsStr::new("/opt/quint:held"), false, &sibling, &environ);
     let mut path = sibling.join("bin").into_os_string();
     path.push(":/usr/bin:/bin");
-    assert_eq!(taken, Ok(vec![("PATH".into(), path)]));
+    let quiet = ("CARGO_TERM_QUIET".into(), "false".into());
+    assert_eq!(taken, Ok(vec![("PATH".into(), path), quiet]));
     assert!(sibling.join("bin/quint").is_file());
 }
 

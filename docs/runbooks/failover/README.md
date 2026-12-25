@@ -160,7 +160,10 @@ only on the form it can read in full, and every other form is held:
   `<a id="..."></a>` that leads it, and a link only as `[text](destination)`
   with a destination free of spaces, quotes, parentheses, angle brackets,
   backslashes, `%` and `&`: no other tag, no image, no reference link and no
-  link title. A code span is one `check` pairs on one line: a run of
+  link title. A runbook that a word table of the tools crate's cases names
+  holds no anchor either: the tables' reader refuses every tag outside a
+  code span and a fenced block, as the section on the readiness word tables
+  of `docs/agents/tools.md` states. A code span is one `check` pairs on one line: a run of
   backticks, not behind a backslash, up to the next run of that length on
   the line. The page pairs a run with one on a later line of the paragraph
   too, and can show as text what stands between two spans of a line. It
