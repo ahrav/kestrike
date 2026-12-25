@@ -43,6 +43,7 @@ pub(crate) enum Step<'p> {
     Exists(&'p Path),
     Mkdir(&'p Path),
     Rmdir,
+    FileSystem(PathBuf),
 }
 
 pub(crate) type Plant = Box<dyn FnMut(&mut State, &Step<'_>) -> Option<io::Error>>;
@@ -111,6 +112,7 @@ pub(crate) struct Steps {
     pub(crate) held: Rc<RefCell<Option<Held>>>,
     /// Set by a case that holds the lock on purpose, so a taken lock is refused at once.
     pub(crate) contended: Rc<Cell<bool>>,
+    pub(crate) kind: Rc<Cell<Option<u32>>>,
 }
 
 impl Steps {
@@ -229,6 +231,14 @@ impl Files for Steps {
     fn rmdir(&self, path: &Path) -> io::Result<()> {
         self.enter(&Step::Rmdir)?;
         Disk.rmdir(path)
+    }
+
+    fn file_system(&self, file: &File) -> io::Result<u32> {
+        self.enter(&Step::FileSystem(named(file)))?;
+        match self.kind.get() {
+            Some(kind) => Ok(kind),
+            None => Disk.file_system(file),
+        }
     }
 
     fn read_synced(

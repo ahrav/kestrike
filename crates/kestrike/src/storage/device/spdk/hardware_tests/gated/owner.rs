@@ -34,6 +34,7 @@ use std::sync::mpsc;
 use serde_json::{Value, json};
 
 use super::super::super::disk::SpdkDisk;
+use super::super::cell::binding::{WAITS, ended_code, retire_code};
 use super::super::cell::cap::Capped;
 use super::super::cell::channel::{Desk, Server, Stamp};
 use super::super::cell::commands::{self, Put};
@@ -46,7 +47,7 @@ use super::super::cell::shape::Planner;
 use super::super::cell::state;
 use super::ops::{Memory, Wire};
 use super::relay::Relayed;
-use super::sizing::{self, INTERVALS, Pattern, Sized};
+use super::sizing::{self, INTERVALS, Pattern, Sized, Wide};
 use crate::bind::FreshRecords;
 use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::InstanceId;
@@ -59,7 +60,7 @@ use crate::failover::records::{
     Ancestry, AttachmentEvent, CoveragePage, CreationSource, ERA, EXECUTION, EventKind, Execution,
     Layout, Lineage, Namespace, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
-use crate::failover::report::{RecoveryRefusal, RecoveryStatus};
+use crate::failover::report::{Ended, RecoveryRefusal, RecoveryStatus};
 use crate::failover::restart::LocalSource;
 use crate::failover::single_reach::SingleReachCheck;
 use crate::host::cause::Cause;
@@ -137,6 +138,8 @@ thread_local! {
     pub(super) static UNBROUGHT: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
     /// A tenure runs the hook after `prepared` returns `Ok`.
     pub(super) static PREPARED: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
+    /// A tenure runs the hook at each call of its park, ahead of the park's store of the halt flag.
+    pub(super) static PARKING: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
     /// `HANDED` holds the final status the gated owner last took from its link's cell behind a completed hand-over on
     /// this thread.
     pub(super) static HANDED: Cell<Option<crate::host::link::Status>> = const { Cell::new(None) };
@@ -144,6 +147,7 @@ thread_local! {
     /// if the incarnation ran no park) with the status in the link's cell when the incarnation returned. An
     /// incarnation that waits, and a tenure that ends ahead of its incarnation, leave it as it was.
     pub(super) static PARKED: Cell<Option<(Option<Exit>, Option<Status>)>> = const { Cell::new(None) };
+    pub(super) static UNBROUGHT_EXIT: Cell<Option<Exit>> = const { Cell::new(None) };
 }
 
 pub(crate) const BOUNDS: SuffixBounds = SuffixBounds {
@@ -273,7 +277,8 @@ pub(crate) struct Gated<'g> {
     pub(crate) ordinal: u64,
     pub(crate) pair: Pair,
     pub(crate) local: FreshRecords<'g>,
-    pub(crate) shape: &'g Shape,
+    /// The exercise's shape beside the PUT width of the tenure's workload, which the sizing, the arena's check and the endpoint read the PUT cap from.
+    pub(crate) shape: &'g Wide<'g>,
     pub(crate) pattern: Pattern,
     pub(crate) seed: u64,
     /// The exercise's key count, which the start's record states beside `seed`.
@@ -474,6 +479,7 @@ struct Scope<'d> {
     spared: AtomicBool,
     /// `offered` holds the accepted line and the spare from the start of `accepted`.
     offered: OnceLock<(String, String)>,
+    read: OnceLock<(u64, u64)>,
 }
 
 impl Scope<'_> {
@@ -597,7 +603,7 @@ impl Scope<'_> {
     /// note includes the removal error kind when removal fails.
     fn refused(&self, code: &str, fallback: Option<&str>) -> (Recorded, Option<String>) {
         let name = self.name();
-        let line = self.line(Opened::Refused, code, None, fallback);
+        let line = self.line(Opened::Refused, code, self.read.get().copied(), fallback);
         let stays = format!("{name} holds another writer's entry, which stays");
         let removal = match self.offered.get() {
             Some((accepted, spare)) if !self.foreign.load(Ordering::Acquire) => {
@@ -642,6 +648,16 @@ impl Scope<'_> {
             Err(error) => (Recorded::Unresolved, Some(record_error(&error))),
         }
     }
+    fn noted(&self, record: &ShardRecord) {
+        let generation = record.generation.get();
+        let session = (u32::try_from(generation).ok())
+            .zip(record.attempts.checked_mul(2))
+            .map(|(generation, epoch)| session_of(generation, epoch))
+            .filter(|session| crate::storage::recovery::Session::is_activated(*session));
+        if let Some(session) = session {
+            let _ = self.read.set((generation, session));
+        }
+    }
 }
 
 fn store_code(error: &StoreError) -> String {
@@ -650,8 +666,8 @@ fn store_code(error: &StoreError) -> String {
 
 fn exit_code(exit: &Exit) -> String {
     match exit {
-        Exit::Refused(refusal) => format!("Exit::Refused {refusal:?}"),
-        exit => format!("Exit::{}", variant(exit)),
+        Exit::Refused(refusal) => format!("{} {refusal:?}", ended_code(Ended::Refused)),
+        exit => ended_code(Ended::from(exit)),
     }
 }
 
@@ -744,6 +760,7 @@ where
         foreign: AtomicBool::new(false),
         spared: AtomicBool::new(false),
         offered: OnceLock::new(),
+        read: OnceLock::new(),
     };
     let mut tenured = match opened(rig, inside, gated, &scope) {
         Ok(mut tenured) => {
@@ -847,7 +864,13 @@ fn refused(
         }
         _ => {
             let why = exit_reason(exit).or_else(|| refusal.map(|refusal| format!("{refusal:?}")));
-            (exit_code(exit), why)
+            let code = match (exit, &cause) {
+                (Exit::Retire(_), Cause::Fresh(check)) => retire_code(check),
+                (Exit::Retire(_), Cause::Restart(check)) => retire_code(check),
+                (Exit::Retire(_), Cause::Takeover(check)) => retire_code(check),
+                _ => exit_code(exit),
+            };
+            (code, why)
         }
     };
     let fallback = match &fallen {
@@ -857,7 +880,18 @@ fn refused(
         Some(Fell::Back(Fallback::Refused(StoreError::Log))) => Some("dropped-log-error"),
         Some(Fell::Back(Fallback::Refused(StoreError::Unknown | StoreError::Regression(_))))
         | Some(Fell::Unwound) => Some("unknown"),
-        Some(Fell::Back(Fallback::Refused(_))) => Some("refused"),
+        Some(Fell::Back(Fallback::Refused(
+            StoreError::Unavailable
+            | StoreError::Refused(_)
+            | StoreError::Absent
+            | StoreError::Codec(_)
+            | StoreError::Successor(_)
+            | StoreError::Flip(_)
+            | StoreError::Stale(_)
+            | StoreError::AttemptsExhausted
+            | StoreError::Withdrawn
+            | StoreError::Namespace,
+        ))) => Some("refused"),
     };
     if let Some(Some(status)) = taken {
         HANDED.set(Some(status));
@@ -910,12 +944,25 @@ fn pooled(
     }
     let retired = arena.report(PoolKind::ReceiveWrite).retired;
     let buffers = receive.count.saturating_sub(retired);
+    fills_held(buffers, storage).map_err(Ending::named("bounds"))
+}
+
+/// `fills_held` is the gated owner's one comparison of a tenure's receive-write buffers with its storage's fills,
+/// the bound the volume's attach holds behind it. [`pooled`] hands it the buffers of the arena as placed, less the
+/// retired ones, and the commands' preflight ([`super::commands::carried`]) those of the pool plan that the tenure
+/// places. Where the placed arena holds every buffer of its plan, a width the tenure's check refuses is refused
+/// ahead of the launch with the same figures; where it has retired a buffer, the tenure's check alone refuses a
+/// width that the plan still holds.
+///
+/// # Errors
+///
+/// The sentence with both figures, where `buffers` fall below the storage's fill records and one.
+pub(super) fn fills_held(buffers: u32, storage: &Storage<TestPlatform>) -> Result<(), String> {
     let needed = storage.fill_records.saturating_add(1);
     if (buffers as usize) < needed {
-        let why = format!(
+        return Err(format!(
             "the arena's {buffers} receive-write buffers fall below the {needed} the storage's fills need"
-        );
-        return Err(Ending::named("bounds")(why));
+        ));
     }
     Ok(())
 }
@@ -978,6 +1025,7 @@ fn prepared(
     };
     let (role, recorded, record) = crate::host::survey(&mut client, shard, &holder)
         .map_err(|error| Ending::clean(store_code(&error)))?;
+    scope.noted(&record);
     let ours = matches!(role, Role::Fresh | Role::Restart);
     if ours && record.reach != Reach::Shared {
         let check = SingleReachCheck::Reach(record.reach);
@@ -1116,14 +1164,6 @@ where
         );
         return Err(Ending::named("bounds")(why));
     }
-    let read_ops = gated.shape.values().read_ops;
-    let put = endpoint(u32::MAX, read_ops).put;
-    if put.puts == 0 || put.peer_puts == 0 {
-        let why = format!(
-            "read_ops {read_ops}: the endpoint's GET reserves leave no request slot for a PUT"
-        );
-        return Err(Ending::named("sizing-pattern")(why));
-    }
     let (planner, arena) = (rig.planner(), rig.arena());
     carried((&planner, arena), limits, gated.shape).map_err(Ending::named("bounds"))?;
     Ok(Checked {
@@ -1184,20 +1224,32 @@ fn carried(
     Ok(())
 }
 
-fn fill_capacity(storage: &Storage<TestPlatform>) -> u32 {
-    u32::try_from(storage.fill_capacity()).unwrap_or(u32::MAX)
+/// The control buffers the owner's receive pool keeps from data use.
+const RECEIVE_RESERVE: u32 = 8;
+
+/// The owner's endpoint for a tenure of `shape` over `arena`. Its one principal runs the whole PUT cap, [`sizing::put_cap`]. The request table holds that cap beside the read-backed slots, the lesser of the shape's read operations and the arena's response buffers over one read's, which is the count the owner's start hands its serve core. Both GET reserves are those slots, and the session and serve slots are the table's.
+pub(super) fn endpoint(shape: &Wide<'_>, arena: &BufferArena<TestPlatform>) -> OwnerConfig {
+    let values = shape.values();
+    let response = arena.config().pool(PoolKind::ReadResponse).count;
+    let backed = crate::net::read_backed(values.read_ops, response, values.read_ahead);
+    let puts = sizing::put_cap(shape);
+    let slots = puts.saturating_add(backed);
+    let mut config = crate::net::owner_tests::OWNER;
+    (config.request_slots, config.peer_requests) = (slots, slots);
+    (config.get_reserve, config.peer_get_reserve) = (backed, backed);
+    (config.caps.slots, config.serve.slots) = (slots, slots);
+    (
+        config.put.puts,
+        config.put.peer_puts,
+        config.put.run_waiters,
+    ) = (puts, puts, puts);
+    config
 }
 
-fn endpoint(fills: u32, read_ops: u32) -> OwnerConfig {
-    let mut config = crate::net::owner_tests::OWNER;
-    config.request_slots = config.request_slots.min(read_ops).max(1);
-    config.peer_requests = config.peer_requests.min(config.request_slots);
-    let room = config.request_slots.saturating_sub(config.get_reserve);
-    config.put.puts = config.put.puts.min(fills).min(room);
-    let peer_room = config.peer_requests.saturating_sub(config.peer_get_reserve);
-    config.put.peer_puts = config.put.peer_puts.min(config.put.puts).min(peer_room);
-    config.put.run_waiters = config.put.run_waiters.min(config.put.puts);
-    config
+/// The buffers of the owner's receive pool under `config`: [`RECEIVE_RESERVE`] control buffers and a data buffer for each fragment of each PUT's window, 24 at the least.
+pub(super) fn receive_buffers(config: &OwnerConfig) -> u32 {
+    let windows = config.put.puts.saturating_mul(config.put.window);
+    windows.max(24).saturating_add(RECEIVE_RESERVE)
 }
 
 fn opened<'a, R, W>(
@@ -1233,9 +1285,6 @@ where
         (STORE_DEADLINE_US, LISTING_DEADLINE_US),
     )
     .map_err(|error| bounded(&error))?;
-    let packets = crate::net::owner_tests::packet_arena(32, 16_384);
-    let receive = PacketPool::new(&packets, PoolKind::PacketReceive, 8)
-        .map_err(|error| Ending::named("packets")(format!("{error:?}")))?;
     let sized = sizing::sized(gated.shape, gated.pattern, &BOUNDS)
         .map_err(Ending::named("sizing-pattern"))?;
     if crate::storage::contain(gated.ticks_ns)
@@ -1256,6 +1305,11 @@ where
         storage,
         sized_on,
     } = prepared(&gated, scope, &sized, (bounds, limits, arena))?;
+    // The pool is built behind the sizing: for a role that owns, its checks held the PUT cap to the arena's receive-write buffers, so the pool's bytes follow a cap the rig carries.
+    let config = endpoint(gated.shape, arena);
+    let packets = crate::net::owner_tests::packet_arena(receive_buffers(&config), 16_384);
+    let receive = PacketPool::new(&packets, PoolKind::PacketReceive, RECEIVE_RESERVE)
+        .map_err(|error| Ending::named("packets")(format!("{error:?}")))?;
     inside.laid(&sized_on.1);
     PREPARED.with(|hook| {
         if let Some(hook) = hook.borrow_mut().as_mut() {
@@ -1370,18 +1424,23 @@ where
     let storage = match &storage {
         Ok(storage) => storage,
         Err(ending) => {
-            // `prepared` sizes a storage for each role that runs a sequence of this host, so the role read named
-            // none: an incarnation would run no sequence and touch no device, and would end as that role does.
-            let code = match role {
-                Role::Retired => exit_code(&Exit::Retired),
-                Role::Standby { .. } | Role::Unnamed => "Recovery::Waits".to_owned(),
-                Role::Fresh | Role::Restart => ending.code.clone(),
+            // `prepared` returns a refused sizing only beside a role that is no owner's. A retired role and an
+            // unnamed one run no sequence and touch no device, so the tenure ends as an incarnation of that role
+            // does. A named standby waits inside its incarnation and may take over, which needs the storage: no
+            // wait ran, and the tenure ends on the refused sizing with its reason.
+            let ending = match role {
+                Role::Retired => Ending::clean(exit_code(&Exit::Retired)),
+                Role::Unnamed => Ending::clean(WAITS),
+                Role::Standby { .. } | Role::Fresh | Role::Restart => Ending {
+                    reason: ending.reason.clone(),
+                    ..Ending::clean(ending.code.clone())
+                },
             };
-            return Err(clocked(Ending::clean(code)));
+            return Err(clocked(ending));
         }
     };
     let endpoint = Endpoint {
-        config: endpoint(fill_capacity(storage), gated.shape.values().read_ops),
+        config,
         keys: Keys {
             principals,
             entries: &entries[..1],
@@ -1449,6 +1508,12 @@ where
             status_us: None,
         },
         stop: &halt,
+        // A standby's wait here ends at its first view period, since the park stores `halt`: no detector window
+        // and no enrollment. A boot clock that cannot be read reads behind every expiry, so no witness starts a
+        // takeover.
+        witness_us: &mut || boot_ticks().map_or(u64::MAX, |ticks| ticks / 1_000),
+        window_us: 0,
+        persist: &mut |_| Err(AdmissionError::AttemptConsumed),
         record: &mut recovery,
         sink: &mut discarded,
         opens: &mut unprinted,
@@ -1743,12 +1808,16 @@ where
                 hooked
             },
             release,
-            // A park of the gated owner ends at once: `release` and a refused open store `halt` ahead of it. The
-            // caller's stop request is copied here too, so a park that neither store ended ends on that request.
+            // A park of the gated owner ends at once and stores `halt` at every call. `release` and a refused open
+            // store it ahead of a park; a standby's wait, whose view period this is, ends `Stopped` at its first
+            // call with no role read of its own.
             |_| {
-                if gated.stop.load(Ordering::Acquire) {
-                    halt.store(true, Ordering::Release);
-                }
+                PARKING.with(|hook| {
+                    if let Some(hook) = hook.borrow_mut().as_mut() {
+                        hook();
+                    }
+                });
+                halt.store(true, Ordering::Release);
                 true
             },
         );
@@ -1771,10 +1840,13 @@ where
         refusal: class,
         ..
     } = match incarnated {
-        Incarnated::Waits { .. } => return Err(clocked(Ending::clean("Recovery::Waits"))),
+        Incarnated::Waits { .. } => return Err(clocked(Ending::clean(WAITS))),
         Incarnated::Ended(ending) => ending,
     };
     PARKED.set(Some((left, link.status.take())));
+    if fallback.is_some() {
+        UNBROUGHT_EXIT.set(Some(exit.clone()));
+    }
     let released = match released {
         incarnation::Stopped::Custody(released) => released,
         incarnation::Stopped::Nothing(_) => Ok(()),

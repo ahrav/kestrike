@@ -93,13 +93,14 @@ use std::time::Duration;
 
 use super::burst::{Burst, BurstError, BurstRefusal, Port, Unproven};
 use super::dataplane::{
-    DataplaneError, StartupReport, allowed_devices, attach_port, current, start_port, stations,
-    stop_port,
+    Claimed, DataplaneError, StartupReport, allowed_devices, attach_port, claim, current,
+    start_port, stations, stop_port,
 };
 use super::dma::{DmaPolicy, DmaReport};
-use super::ena::{EnaPort, PortError};
+use super::ena::{EnaPort, PortError, PortReading, Unclosed, identified};
 use super::env::{EnvConfig, EnvError, Environment, Reservation, Unfinished};
 use super::mempool::{MempoolError, OpsReport, PacketMempool};
+use super::pci::Command;
 use super::recovery::RecoveryWatch;
 use super::registration::{
     ArenaRegistration, DeviceId, DeviceLease, DeviceStopped, RegistrationError, Retained,
@@ -213,6 +214,9 @@ pub enum StartError<E> {
     /// host's identity is unreadable; no stage ran and this start reserved
     /// nothing.
     Inventory(DataplaneError),
+    /// The caller's stage refused its claim of its device, as where the PCI pair at the recorded address is not
+    /// the recorded one; no stage ran, this start reserved nothing and the environment was given no address.
+    CallerClaim(E),
     /// Another start of the process holds or spent its one environment; no stage ran.
     Second,
     /// The calling thread's core is unreadable; no stage ran.
@@ -222,14 +226,32 @@ pub enum StartError<E> {
     Arena(ArenaFailure),
     /// The environment's initialization failed. A failure behind a started
     /// EAL leaves the EAL started: the arena's release is safe, since
-    /// nothing registered it, and the process is to exit. The release
+    /// nothing registered it, and a later start needs a fresh process.
+    /// Where the network function may have been probed, a direct caller
+    /// does not let the process exit until the function's writes are
+    /// proved stopped or the device is contained from outside. The release
     /// report then covers the arena alone, and the pages the EAL holds
-    /// become free at the process's exit, not at the arena's release. A
+    /// become free at the process's exit, not at the arena's release. Such
+    /// a failure can stand behind the EAL's probe of the network function,
+    /// which turns the function's bus mastering on, and this release stops
+    /// no function: neither the failure nor a cleanup at the process's
+    /// exit proves the device's writes stopped.
+    /// A
     /// refused configuration ([`EnvError::Config`]) started nothing and
     /// leaves the process's one environment unspent.
     Environment(EnvError),
+    /// The registration refused. The environment's probe may have reached
+    /// the network function by then, and this refusal's release stops no
+    /// port: what [`Environment`](Self::Environment) says of a direct
+    /// caller's exit holds here.
     Registration(RegistrationError),
+    /// The caller's attach refused, behind the environment's probe and with
+    /// no port stopped: what [`Environment`](Self::Environment) says of a
+    /// direct caller's exit holds here.
     CallerAttach(E),
+    /// The port's attach refused, behind the environment's probe and with
+    /// no port stopped: what [`Environment`](Self::Environment) says of a
+    /// direct caller's exit holds here.
     PortAttach(DataplaneError),
     Map(RegistrationError),
     Verify(RegistrationError),
@@ -250,12 +272,13 @@ pub enum StartError<E> {
 
 impl<E> StartError<E> {
     /// The stage the error belongs to: `None` for a stale inventory, a
-    /// second start and an unreadable core, which belong to none. An
+    /// refused claim of the caller's stage, a second start and an
+    /// unreadable core, which belong to none. An
     /// invalid arena configuration belongs to the arena's stage, though it
     /// is refused ahead of that stage's call.
     pub fn stage(&self) -> Option<Stage> {
         Some(match self {
-            Self::Inventory(_) | Self::Second | Self::Core => return None,
+            Self::Inventory(_) | Self::CallerClaim(_) | Self::Second | Self::Core => return None,
             Self::Config(_) | Self::Arena(_) => Stage::Arena,
             Self::Environment(_) => Stage::Environment,
             Self::Registration(_) => Stage::Registration,
@@ -346,7 +369,8 @@ pub struct Held<E> {
 
 /// A release that ran to its end: its stages, in order, the arena's unmap
 /// last where an arena was mapped. Empty for a start that acquired nothing:
-/// a stale inventory, a second start, an unreadable core, an invalid
+/// a stale inventory, a refused claim of the caller's stage, a second
+/// start, an unreadable core, an invalid
 /// configuration, and an arena stage that failed with its rollback complete.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReleaseReport {
@@ -366,10 +390,28 @@ pub struct Ended<R, E> {
 }
 
 /// The caller's own device beside the port, on the one registration: none
-/// for a client, the volume's controller for an owner. A start runs its four
-/// places in order around the port's.
+/// for a client, the volume's controller for an owner. A start runs its
+/// claim ahead of every acquisition and its four other places in order
+/// around the port's.
 pub trait CallerStage<P: Platform> {
     type Error;
+
+    /// Up, behind the inventory's check and ahead of every acquisition, the environment's stage among them:
+    /// claims the stage's device. The environment's initialization is given the inventory's addresses, so an
+    /// owner's stage takes its controller's device claim here, which holds the PCI pair the host reads at the
+    /// recorded address to the recorded pair under the device lock, and keeps the claim for its attach: a device
+    /// that took the recorded address then keeps the environment's stage from every device of the inventory.
+    /// The default claims nothing. A stage that claims nothing leaves the inventory's addresses on the
+    /// environment's list as they are: a client's stage attaches no controller, and a stage that attaches one
+    /// without this claim has its address given to the environment with no look at its pair ahead of it.
+    ///
+    /// # Errors
+    ///
+    /// The claim's refusal. The start then ends with [`StartError::CallerClaim`] and nothing acquired: no
+    /// reservation, no arena and no environment.
+    fn claim(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
 
     /// Up, behind the registration and ahead of the port's attach: attaches
     /// the device and leases it from `registration`.
@@ -511,6 +553,7 @@ pub(crate) trait Stages<P: Platform> {
         mappings: &Mappings,
         receive: u32,
         supervisor: Arc<dyn Supervisor>,
+        read: &mut PortReading,
     ) -> Result<EnaPort<'e>, DataplaneError>;
     fn map(&mut self, registration: &mut ArenaRegistration<'_>) -> Result<(), RegistrationError>;
     fn verify(
@@ -600,7 +643,7 @@ pub(crate) trait Stages<P: Platform> {
         &mut self,
         port: EnaPort<'e>,
         undone: &Unregistered<'_>,
-    ) -> Result<(), Box<(EnaPort<'e>, PortError)>>;
+    ) -> Result<(), Unclosed<'e>>;
     fn finish(&mut self, env: Environment, watchdog: &Watchdog) -> Result<(), Unfinished>;
     fn drop_view(&mut self, view: PacketPool<'_>);
     #[expect(
@@ -608,12 +651,82 @@ pub(crate) trait Stages<P: Platform> {
         reason = "a refused release hands the arena back by value, as the arena's own release does"
     )]
     fn release_arena(&mut self, arena: BufferArena<P>) -> Result<Released, ReleaseBlocked<P>>;
+    /// Claims the network function `mappings` record for a hosted start, ahead of the start's bring-up and so of its environment's native initialization: the inventory is this host's, from this boot, the function stands on `vfio-pci` and shows an ENA's PCI id, and its command register opens by the judged open of its `config`. The stages keep what they claimed for [`stop_function`](Self::stop_function). The bring-up calls this nowhere, so a start that is no hosted start claims nothing.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of the dataplane's `claim`: a stale inventory, one that records no network interface, a function that does not stand on `vfio-pci` or shows another device than an ENA, or a `config` that refuses its open.
+    fn claim(&mut self, mappings: &Mappings) -> Result<(), DataplaneError>;
+    /// Reads the port at the claimed address for a hosted start's claim, and keeps what the reading shows of the start's control of the function, as [`Custody::record`] judges it. The bring-up calls this where the environment's stage completed and again ahead of the port's attach; stages that claimed nothing read no port.
+    fn shown(&mut self, env: &Environment);
+    /// Keeps what `reading`, the attach's own reading of its port, shows of a hosted start's control of the function, as the two readings of [`shown`](Self::shown) are kept. The bring-up calls this behind the port's attach, whatever the attach answered.
+    fn attached(&mut self, reading: PortReading);
+    /// Shows the claimed function's bus mastering off for a hosted start that ends with no stop of a port proven. Where the start's environment holds a port at the claimed address, which shows the start to control the function, this clears its bus mastering and reads the clear back. Where it holds none, this writes nothing and passes only where the function's command register reads bus mastering off. The bring-up calls this nowhere: its release clears a function's bus mastering through an attached port's stop alone.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` where nothing was claimed, and the error of the claim's `stop`.
+    fn stop_function(&mut self) -> std::io::Result<()>;
     /// The environment's native log of initialization, taken once, where
     /// the stages kept it for their caller in place of its write to the
     /// process's error stream; `None` where they wrote it there or made
     /// none.
     fn native_log(&mut self) -> Option<String> {
         None
+    }
+}
+
+/// A hosted start's claim of its network function, with what shows the start to control that function.
+///
+/// SHOWN CONTROL: the start writes the clear only to a function it is shown to control. Control is shown once the start has read its own recorded port in this environment: a port at the claimed address that reports the ENA driver's name and the recorded MAC. It lasts until a reading shows another port there, a reading finds no port there, which is the port having left the environment, or the port is closed. A reading that fails shows nothing either way, so it changes nothing. The bring-up has the port read three times: where the environment's initialization returned, again ahead of the port's attach, and by the attach itself, whose own reading it records whatever the attach then answers. So a start refused at its registration has the answer, and so has one whose attach read its port and then refused at a later step. A start that claimed nothing reads no port and is shown to control none.
+#[derive(Debug, Default)]
+pub(crate) struct Custody {
+    claimed: Option<Claimed>,
+    held: bool,
+}
+
+impl Custody {
+    /// Keeps `claimed` for the start's end, with no control shown yet.
+    pub(crate) fn claim(&mut self, claimed: Claimed) {
+        self.claimed = Some(claimed);
+        self.held = false;
+    }
+
+    /// Records what `read` gives for the port at the claimed address, as [`record`](Self::record) judges it. `read` is not called where nothing was claimed.
+    pub(crate) fn shown(&mut self, read: impl FnOnce(&str) -> PortReading) {
+        if let Some(claimed) = &self.claimed {
+            let reading = read(claimed.bdf());
+            self.record(reading);
+        }
+    }
+
+    /// Records one reading of the port at the claimed address. A port there shows control where [`identified`] takes its driver's name and its MAC for the ENA driver's and the recorded MAC, and ends it where not. No port there ends it. A reading that failed changes nothing. Nothing is recorded where nothing was claimed.
+    pub(crate) fn record(&mut self, reading: PortReading) {
+        let Some(claimed) = &self.claimed else {
+            return;
+        };
+        match reading {
+            PortReading::Port(driver, mac) => {
+                self.held = identified(&driver, mac, claimed.mac());
+            }
+            PortReading::Absent => self.held = false,
+            PortReading::Failed => {}
+        }
+    }
+
+    /// A closed port is the environment's hold of the function no longer.
+    pub(crate) fn closed(&mut self) {
+        self.held = false;
+    }
+
+    /// [`Claimed::stop`] with what the readings showed.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` where nothing was claimed, and the error of the claim's `stop`.
+    pub(crate) fn stop(&self) -> std::io::Result<()> {
+        let claimed = self.claimed.as_ref();
+        claimed.ok_or(std::io::ErrorKind::NotFound)?.stop(self.held)
     }
 }
 
@@ -624,6 +737,8 @@ pub(crate) struct Native {
     /// itself: the environment's stage puts the log here and writes none of
     /// it to standard error.
     log: Option<String>,
+    /// What a hosted start claimed ahead of its bring-up and what shows it to control that function; empty for every other start.
+    custody: Custody,
 }
 
 impl Native {
@@ -634,6 +749,7 @@ impl Native {
     pub(crate) fn keeping_log() -> Self {
         Self {
             log: Some(String::new()),
+            ..Self::default()
         }
     }
 
@@ -672,7 +788,8 @@ impl<P: Platform> Stages<P> for Native {
         config: &EnvConfig<'_>,
         reservation: &mut Option<Reservation<'static>>,
     ) -> Result<Environment, EnvError> {
-        Environment::initialize_reserved(config, reservation, self.log.as_mut())
+        let env = Environment::initialize_reserved(config, reservation, self.log.as_mut())?;
+        Ok(env)
     }
 
     fn register<'a>(
@@ -691,9 +808,18 @@ impl<P: Platform> Stages<P> for Native {
         mappings: &Mappings,
         receive: u32,
         supervisor: Arc<dyn Supervisor>,
+        read: &mut PortReading,
     ) -> Result<EnaPort<'e>, DataplaneError> {
         let host = Host::system();
-        attach_port(env, registration, &host, mappings, receive, supervisor)
+        attach_port(
+            env,
+            registration,
+            &host,
+            mappings,
+            receive,
+            supervisor,
+            read,
+        )
     }
 
     fn map(&mut self, registration: &mut ArenaRegistration<'_>) -> Result<(), RegistrationError> {
@@ -824,8 +950,13 @@ impl<P: Platform> Stages<P> for Native {
         &mut self,
         port: EnaPort<'e>,
         undone: &Unregistered<'_>,
-    ) -> Result<(), Box<(EnaPort<'e>, PortError)>> {
-        port.close(undone)
+    ) -> Result<(), Unclosed<'e>> {
+        let closed = port.close(undone);
+        // SHOWN CONTROL: a port that the driver's close consumed, whatever its status, is the environment's hold of the function no longer.
+        if !matches!(closed, Err(Unclosed::Refused(_))) {
+            self.custody.closed();
+        }
+        closed
     }
 
     fn finish(&mut self, env: Environment, watchdog: &Watchdog) -> Result<(), Unfinished> {
@@ -838,6 +969,24 @@ impl<P: Platform> Stages<P> for Native {
 
     fn release_arena(&mut self, arena: BufferArena<P>) -> Result<Released, ReleaseBlocked<P>> {
         arena.release()
+    }
+
+    fn claim(&mut self, mappings: &Mappings) -> Result<(), DataplaneError> {
+        self.custody
+            .claim(claim(&Host::system(), mappings, Command::open)?);
+        Ok(())
+    }
+
+    fn shown(&mut self, env: &Environment) {
+        self.custody.shown(|bdf| EnaPort::read(env, bdf));
+    }
+
+    fn attached(&mut self, reading: PortReading) {
+        self.custody.record(reading);
+    }
+
+    fn stop_function(&mut self) -> std::io::Result<()> {
+        self.custody.stop()
     }
 
     fn native_log(&mut self) -> Option<String> {
@@ -870,12 +1019,17 @@ impl<P: Platform> Stages<P> for Native {
 /// refuses ends the start: the release runs for what was acquired, and the
 /// result holds that stage's [`StartError`] in the body's place. A start
 /// over an inventory that is not this host's, from this boot, returns
-/// [`StartError::Inventory`] before anything else, and a second start in
+/// [`StartError::Inventory`] before anything else; a caller's stage whose
+/// claim of its device refuses returns [`StartError::CallerClaim`] behind
+/// that check and before any stage, so the environment is given no address;
+/// and a second start in
 /// the process, one that overlaps a start still under way included, returns
 /// [`StartError::Second`] before any stage.
 ///
 /// A body that unwinds runs no release stage and returns no result, and so
-/// does a caller's attach, check or `completed` that unwinds. A started port stops as
+/// does a caller's attach, check or `completed` that unwinds. A caller's
+/// claim that unwinds does so ahead of the start's reservation, with nothing
+/// acquired. A started port stops as
 /// its drop stops it, which asks the supervisor to contain where that stop
 /// stays unproven, and no port is closed. The caller's stage gets neither
 /// its stop nor its detach. The pools, the registration and the arena stay
@@ -914,6 +1068,7 @@ where
         &mut Native::default(),
         config,
         mappings,
+        None,
         supervisor,
         platform,
         budget,
@@ -926,14 +1081,22 @@ where
 /// frame's: every stage between them borrows one or both, so those stages
 /// and their release run inside [`Start::devices`], and the environment's
 /// finish, the view's drop and the arena's release follow here.
+///
+/// `reserved` is the start's reservation of the process's one environment
+/// where the caller took it ahead of this call, as a start does that
+/// answers a second start ahead of what it builds for itself; the
+/// bring-up then uses that reservation and takes none of its own. A
+/// reservation handed over is given back where a stale inventory ends the
+/// start ahead of it.
 #[expect(
     clippy::too_many_arguments,
-    reason = "the arguments of `bring_up` and the binding of its stages"
+    reason = "the arguments of `bring_up`, the binding of its stages and the caller's reservation"
 )]
 pub(crate) fn run<P, S, C, B, R>(
     stages: &mut S,
     config: &DataplaneConfig<'_>,
     mappings: &Mappings,
+    reserved: Option<Reservation<'static>>,
     supervisor: Arc<dyn Supervisor>,
     platform: P,
     budget: &mut EngineBudget,
@@ -953,8 +1116,16 @@ where
     if let Err(error) = stages.current(mappings) {
         return unstarted(StartError::Inventory(error));
     }
+    // The caller's claim stands ahead of the reservation, the arena and the environment, whose initialization is
+    // given the inventory's addresses. What that initialization does to an allowed NVMe function is the pinned
+    // library's and is not read here, so the claim precedes it whatever it does. For a start that is not
+    // hosted, the ENI's address has no recorded PCI pair and no claim: the port's attach holds it by its own
+    // checks. A hosted start claimed that address ahead of this bring-up and held it to the ENA's IDs.
+    if let Err(error) = caller.claim() {
+        return unstarted(StartError::CallerClaim(error));
+    }
     // The slot keeps the process's one start, and gives it back only where this start returns with nothing mapped: at each return ahead of the arena's stage, at a failed arena stage whose rollback unmapped, and behind an arena's release that ran to its end where the environment's stage refused its configuration.
-    let Some(reservation) = stages.reserve() else {
+    let Some(reservation) = reserved.or_else(|| stages.reserve()) else {
         return unstarted(StartError::Second);
     };
     let mut reservation = Slot(Some(reservation));
@@ -1009,6 +1180,8 @@ where
     let (body, ended) = match start.stages.environment(&environment, &mut reservation.0) {
         Err(error) => (Err(StartError::Environment(error)), Ok(())),
         Ok(env) => {
+            // SHOWN CONTROL: read here, with the environment live and ahead of every stage that can refuse, so that a start refused at its registration has the answer as one refused at its port's attach has.
+            start.stages.shown(&env);
             caller.completed(Stage::Environment);
             let mut view = None;
             let (body, devices) = start.devices(budget, &env, &arena, &mut view, caller, body);
@@ -1153,13 +1326,19 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
         caller.completed(Stage::CallerAttach);
         let supervisor = Arc::clone(&self.supervisor);
         let mappings = self.mappings;
-        let mut port = match self.stages.attach_port(
+        // SHOWN CONTROL: read again ahead of the attach, by the reading the attach itself makes first, and then by the attach, whose own reading is recorded whatever the attach answers: an attach that reads its port and then refuses at a later step leaves what its reading shows. A reading the attach did not make stands as one that failed, and changes nothing.
+        self.stages.shown(env);
+        let mut own = PortReading::Failed;
+        let attached = self.stages.attach_port(
             env,
             &mut registration,
             mappings,
             config.receive,
             supervisor,
-        ) {
+            &mut own,
+        );
+        self.stages.attached(own);
+        let mut port = match attached {
             Ok(port) => port,
             Err(error) => {
                 let release = self.descend(caller, registration, true, None, [None, None, None]);
@@ -1352,7 +1531,8 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
         if let Some(port) = port {
             in_time(&watchdog, ReleaseStage::PortClose)?;
             self.stages.close_port(port, &undone).map_err(|refused| {
-                behind(&watchdog, (ReleaseStage::PortClose, Cause::Port(refused.1)))
+                let cause = Cause::Port(refused.error());
+                behind(&watchdog, (ReleaseStage::PortClose, cause))
             })?;
             self.ran.push(ReleaseStage::PortClose);
         }
@@ -1427,3 +1607,7 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "bringup_custody_tests.rs"]
+mod custody_tests;

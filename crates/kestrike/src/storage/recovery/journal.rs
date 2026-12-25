@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use super::super::coverage::release;
 use super::super::device::BlockWrite;
-use super::durable::{LSN_LIMIT, NO_RECORD};
+use super::durable::{LSN_LIMIT, LSN_READ_LIMIT, LSN_SHIFT, NO_RECORD, RESERVED};
 use crate::failover::records::Layout;
 use crate::net::ownership::Shard;
 
@@ -16,7 +16,11 @@ use crate::net::ownership::Shard;
 pub(crate) const PARKED_EPOCH: [u64; 2] = [u64::MAX - 4, u64::MAX - 5];
 
 // Every marker lies above every position, so `reusable` holds each as it holds a position past the durable prefix.
-const _: () = assert!(PARKED_EPOCH[1] >> 32 > LSN_LIMIT);
+const _: () = assert!(
+    PARKED_EPOCH[1] == RESERVED
+        && PARKED_EPOCH[1] >> LSN_SHIFT > LSN_READ_LIMIT
+        && LSN_LIMIT <= LSN_READ_LIMIT
+);
 
 /// The epoch a parked position word carries.
 pub(crate) fn epoch_of(position: u64) -> Option<u64> {
@@ -100,6 +104,12 @@ impl JournalWords {
             SEALED => Some(BlockWrite::Sealed),
             _ => None,
         }
+    }
+
+    /// The probe leaves synchronization with verdict publication to the reader under test.
+    #[cfg(test)]
+    pub(crate) fn verdict_stored_relaxed(&self) -> bool {
+        matches!(self.block_write.load(Ordering::Relaxed), ATOMIC | SEALED)
     }
 
     fn store_attached(&self, (shard, session): (Shard, u64)) {

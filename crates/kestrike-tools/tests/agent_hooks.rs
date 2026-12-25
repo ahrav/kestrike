@@ -16,6 +16,8 @@ use std::process::{Command, Output, Stdio};
 use std::sync::{OnceLock, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 
+#[cfg(target_os = "linux")]
+use crate::locale_support::turkish;
 use crate::pre_push_checks::chaos_checks::CONTRACT_CHECK;
 use crate::pre_push_checks::push::{
     BINARY, Fixture, LAUNCHER_STUB, RUN_LIMIT, Run, STUB, State, VALIDATOR, cases, changed,
@@ -346,6 +348,37 @@ fn full_scan_rejects_marker() {
     assert_eq!(done.code, Some(1), "{done}");
 }
 
+#[cfg(target_os = "linux")]
+fn turkish_scan(case: &str, mode: &[&str]) -> Option<Run> {
+    let repo = Repo::new(case);
+    let locale = turkish(&repo.path)?;
+    repo.stage("a.rs", &format!("// {}\n", MARKER.to_uppercase()));
+    let mut scan = repo.scan();
+    scan.args(mode)
+        .envs(locale.iter().map(|(name, value)| (name, value)));
+    Some(run(&mut scan))
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_staged_scan_rejects_the_marker_in_capitals_under_a_turkish_locale() {
+    let Some(done) = turkish_scan("turkish-staged", &["--staged"]) else {
+        return;
+    };
+    assert_eq!(done.code, Some(1), "{done}");
+    assert!(done.stderr.contains("a.rs:1:"), "{done}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_full_scan_rejects_the_marker_in_capitals_under_a_turkish_locale() {
+    let Some(done) = turkish_scan("turkish-full", &[]) else {
+        return;
+    };
+    assert_eq!(done.code, Some(1), "{done}");
+    assert!(done.stdout.contains("a.rs:1:"), "{done}");
+}
+
 #[test]
 fn binary_attributes_do_not_hide_markers() {
     let repo = Repo::new("binary");
@@ -385,6 +418,48 @@ fn retired_local_artifacts_remain_ignored() {
         "paths that check-ignore does not report:\n{}",
         unignored.join("\n")
     );
+}
+
+#[test]
+fn a_directory_named_target_is_ignored_at_every_depth_by_the_one_line() {
+    let repo = Repo::new("target");
+    fs::copy(top().join(".gitignore"), repo.path.join(".gitignore")).expect("the rules are copied");
+    match fs::remove_file(repo.path.join(".git/info/exclude")) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => panic!("{error}"),
+        _ => {}
+    }
+    let reported = |name: &str| run(repo.command("git").args(["check-ignore", "-v", "--", name]));
+    let nested = [
+        "verification/genmc/packages/kernels/target",
+        "verification/genmc/packages/kernels/ops/target",
+        "verification/reach/tool/target",
+    ];
+    for directory in nested {
+        fs::create_dir_all(repo.path.join(directory)).expect("the directory is made");
+    }
+    let below = nested.map(|directory| format!("{directory}/CACHEDIR.TAG"));
+    let names = [
+        "crates/kestrike/target/reproduce",
+        "crates/kestrike/fuzz/target/debug/deps",
+        "target/reproduce",
+    ];
+    let names = names.into_iter().chain(nested);
+    for name in names.chain(below.iter().map(String::as_str)) {
+        let done = reported(name);
+        let (source, rest) = done.stdout.split_once(':').unwrap_or_default();
+        let pattern = rest.split_once(':').map_or("", |(_, pattern)| pattern);
+        assert_eq!(
+            (done.code, source, pattern),
+            (Some(0), ".gitignore", format!("target/\t{name}\n").as_str()),
+            "{name}: {done}"
+        );
+    }
+    let done = reported("crates/kestrike/src/target.rs");
+    assert_eq!(done.code, Some(1), "{done}");
+    fs::create_dir(repo.path.join("docs")).expect("the directory is made");
+    fs::write(repo.path.join("docs/target"), "").expect("the file is written");
+    let done = reported("docs/target");
+    assert_eq!(done.code, Some(1), "{done}");
 }
 
 #[test]
@@ -1053,12 +1128,13 @@ fn a_refused_commit_leaves_the_index_and_the_worktree_as_they_were() {
     fs::create_dir(&scripts).expect("the directory is made");
     let script = top().join("scripts/forbid-comment-markers.sh");
     symlink(script, scripts.join("forbid-comment-markers.sh")).expect("the link is made");
-    // The repository's files are the push fixtures', a Python stub among them, so the launcher's
-    // stand-in passes the index; the cases of `no_python` hold the hook to the rule.
+    // The repository's files are the push fixtures', and its tree holds no port list, which leaves
+    // the rule of `no-python` without a verdict, so the launcher's stand-in passes the index; the
+    // cases of `no_python` hold the hook to the rule.
     executable(&scripts.join("tool.sh"), "#!/bin/sh\nexit 0\n");
     for (name, text) in [
         ("obligations.json", records()),
-        ("test_cases.py", cases()),
+        ("test_cases.txt", cases()),
         ("flagged.txt", "flagged\n".to_owned()),
     ] {
         fs::write(repo.path.join(name), text).expect("the file is written");
@@ -1121,7 +1197,7 @@ fn a_refused_commit_leaves_the_index_and_the_worktree_as_they_were() {
     let commits: [&[&str]; 5] = [
         &["commit", "-q", "-m", "m"],
         &["commit", "-q", "-a", "-m", "m"],
-        &["commit", "-q", "-m", "m", "--only", "--", "test_cases.py"],
+        &["commit", "-q", "-m", "m", "--only", "--", "test_cases.txt"],
         &[
             "commit",
             "-q",
@@ -1409,7 +1485,7 @@ fn a_refused_push_leaves_the_index_and_the_worktree_as_they_were() {
     let mut fx = Fixture::new();
     let base = fx.commit(&[
         ("obligations.json", &records()),
-        ("test_cases.py", &cases()),
+        ("test_cases.txt", &cases()),
         ("flagged.txt", "flagged\n"),
         ("scripts/tool.sh", LAUNCHER_STUB),
         (VALIDATOR, &format!("{STUB}# env\n")),
@@ -1639,9 +1715,9 @@ const DEAF_TOOL: &str =
 /// arguments, on its own standard input.
 const LAUNCHER: &str = "#!/bin/sh\nexec \"$TOOLS_BINARY\" \"$TOOLS_TOP\" \"$@\"\n";
 
-/// [`LAUNCHER`] for a repository whose tips hold the push fixtures' Python stubs: it reads the input
-/// of `no-python` to its end and passes, and starts every other tool. The cases of `no_python` hold
-/// the hook to the rule.
+/// [`LAUNCHER`] for a repository whose tree holds no port list, which leaves the rule of `no-python`
+/// without a verdict: it reads the input of `no-python` to its end and passes, and starts every other
+/// tool. The cases of `no_python` hold the hook to the rule.
 const CHECKS_LAUNCHER: &str = "#!/bin/sh\nif [ \"$1\" = no-python ]; then cat > /dev/null; exit 0; fi\nexec \"$TOOLS_BINARY\" \"$TOOLS_TOP\" \"$@\"\n";
 
 /// The launcher's stand-in that writes its standard input to `tool.input.<tool>` in the repository, by

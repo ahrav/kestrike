@@ -47,11 +47,11 @@ use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{ShardRecord, VolumeRecord, VolumeState};
 use crate::failover::report::tests::bare;
 use crate::failover::report::{
-    Exit, ExitOperation, ExitStatus, RecordedRole, Recovery, RecoveryKind, RecoveryOutcome,
-    Restart, Resume, VolumeEntry,
+    Exit, ExitOperation, ExitStatus, Phase, RecordedRole, Recovery, RecoveryKind, RecoveryOutcome,
+    Restart, Resume, VolumeEntry, Withdrawal,
 };
 use crate::failover::retire::Stale;
-use crate::failover::rollout::{Bounds, Command, Decision, MoveId, Reason, State};
+use crate::failover::rollout::{Bounds, Command, Decision, Detail, MoveId, Reason, State};
 use crate::failover::serving::State as Serving;
 use crate::failover::sim::host;
 use crate::failover::zone_loop::ZoneLoop;
@@ -214,6 +214,7 @@ impl Zone {
         VolumeEntry {
             shard: record.shard,
             named: Some(true),
+            phase: Some(Phase::Standby),
             ..bare(volume(1).as_str(), RecordedRole::Standby)
         }
     }
@@ -1964,11 +1965,6 @@ fn a_named_standby_without_an_enrolled_pair_admits_no_handoff_until_its_pair_enr
     assert_eq!(zone.requests().len(), 1);
 }
 
-/// One tick of `cell`'s loop over the reports of [`surveyed_with`].
-fn turn(cell: &mut Actuated, exit: Option<Exit>) -> Survey {
-    turn_over(cell, exit.map(|exit| (1, exit)))
-}
-
 /// One tick of `cell`'s loop over the reports of [`surveyed_over`].
 fn turn_over(cell: &mut Actuated, exit: Option<(u32, Exit)>) -> Survey {
     let survey = surveyed_over(cell, exit);
@@ -2035,6 +2031,7 @@ pub(super) fn surveyed_as(cell: &mut Actuated, edit: impl Fn(&mut VolumeEntry)) 
                 entries.push(VolumeEntry {
                     shard: record.shard,
                     named: Some(true),
+                    phase: Some(Phase::Standby),
                     ..bare(name.as_str(), RecordedRole::Standby)
                 });
             }
@@ -3226,6 +3223,7 @@ fn actuate_sends_no_due_copy_on_a_survey_taken_before_the_loop_accepted_a_newer_
 /// shard 2's.
 fn shared_candidate() -> Actuated {
     let mut cell = Actuated::new(6, 2);
+    cell.fixture.waiting = true;
     for entry in &mut cell.fixture.listing.as_mut().unwrap().hosts {
         entry.placement.color = Color(u16::from(matches!(entry.host.get(), 1 | 5)));
     }
@@ -3470,6 +3468,7 @@ fn name_checkpoint(cell: &mut Actuated, number: u32) {
 #[test]
 fn a_survey_reads_an_owner_in_flight_by_its_unreleased_action_and_by_its_wave_slot() {
     let mut cell = Actuated::new(4, 5);
+    cell.fixture.waiting = true;
     for entry in &mut cell.fixture.listing.as_mut().unwrap().hosts {
         entry.placement.color = Color([1, 2, 0, 1][entry.host.get() as usize - 1]);
     }
@@ -3598,10 +3597,10 @@ fn a_committed_transfer_keeps_its_slot_until_the_loop_names_and_enrolls_a_standb
         attempts: before.attempts,
     };
     for _ in 0..3 {
-        turn(&mut cell, None);
+        turn_over(&mut cell, None);
     }
     cell.zone.command(handoff).unwrap();
-    turn(&mut cell, None);
+    turn_over(&mut cell, None);
     let admitted = cell.zone.deployed().unwrap().clone();
     assert!(
         matches!(admitted.decisions[..], [Decision::Admitted(_)]),
@@ -3616,15 +3615,19 @@ fn a_committed_transfer_keeps_its_slot_until_the_loop_names_and_enrolls_a_standb
             .unreleased()
             .count()
     };
-    let withdrawn = Some(Exit {
-        operation,
-        status: ExitStatus::Withdrawn,
-    });
+    // The owner withdrew for the plan: its entry of the shard holds the planned cause beside the exit's label.
+    let withdrawn = |owned: &mut VolumeEntry| {
+        owned.withdrawal = Some(Withdrawal::Planned);
+        owned.exit = Some(Exit {
+            operation,
+            status: ExitStatus::Withdrawn,
+        });
+    };
     let census = super::actuate::census_of(cell.store());
-    let survey = turn(&mut cell, None);
+    let survey = turn_over(&mut cell, None);
     assert_eq!(census_steps(&survey), 0, "{:?}", survey.plan().steps);
     for _ in 0..3 {
-        let survey = turn(&mut cell, withdrawn);
+        let survey = turn_as(&mut cell, withdrawn);
         assert_eq!(census_steps(&survey), 0, "{:?}", survey.plan().steps);
     }
     assert_eq!(super::actuate::census_of(cell.store()), census);
@@ -4635,7 +4638,7 @@ fn hold_tick_as(cell: &mut Actuated, edit: impl Fn(&mut VolumeEntry)) -> HoldTic
     let outcome = cell.zone.deployed().unwrap();
     HoldTick {
         row: (row.state, row.blocker),
-        due: crate::failover::zone_loop::plan::hold_due(records),
+        due: crate::failover::zone_loop::plan::hold_due(records, false),
         held: receipt(cell, 1).map(|receipt| receipt.held),
         gate: (outcome.state, outcome.reason),
     }
@@ -4669,6 +4672,41 @@ fn the_gate_halts_on_the_tick_that_latches_a_replacing_shard_s_correlated_hold()
         (latched.row, latched.due, latched.held),
         (replacing, true, Some(true)),
         "the survey reads the shard replacing and the actuation latches its hold"
+    );
+    assert_eq!(
+        latched.gate,
+        (State::Halted, Some(Reason::ReplacementHeld)),
+        "the deploy phase of the tick that latched the hold"
+    );
+}
+
+#[test]
+fn the_gate_halts_on_the_tick_that_latches_a_hold_due_on_kept_loss_evidence_alone() {
+    use super::world::Event;
+    let mut cell = lost_under_a_wave();
+    let owner = cell.shard(1).owner;
+    let sent = |cell: &Actuated| {
+        let events = cell.fixture.world.events();
+        let of = |event: &Event| matches!(event, Event::Detach(at, _) if *at == volume(1));
+        events.iter().any(of)
+    };
+    for _ in 0..80 {
+        if sent(&cell) {
+            break;
+        }
+        assert_ne!(hold_tick(&mut cell, false).gate.0, State::Halted);
+    }
+    assert!(sent(&cell), "the loss fence detaches {owner:?}");
+    cell.fixture.world.volume(volume(1), in_use());
+    let kept = hold_tick(&mut cell, false);
+    assert_eq!((kept.due, kept.held), (false, Some(false)));
+    assert_ne!(kept.gate.0, State::Halted, "{:?}", kept.gate);
+    cell.fixture.world.volume(volume(2), warning());
+    let latched = hold_tick(&mut cell, false);
+    assert_eq!(
+        (latched.due, latched.held),
+        (false, Some(true)),
+        "the survey reads no loss and the kept evidence makes the hold due"
     );
     assert_eq!(
         latched.gate,
@@ -5629,6 +5667,11 @@ fn a_host_that_moves_to_another_report_schema_holds_an_accepted_rollback_stale_a
     zone.fixture.zone.command(zone.handoff(7)).unwrap();
     let handoff = zone.tick_with(&[]);
     assert_eq!(handoff.outcome.decisions, [Decision::Refused(Reason::Busy)]);
+    let restart = Detail::Unreleased {
+        host: host(OWNER),
+        id: ticks[0].outcome.admitted[0].id,
+    };
+    assert_eq!(handoff.outcome.details, [Some(restart)]);
 
     let (_, failures, gates) = stale_host_failures(BYSTANDER);
     assert_eq!(gates, [(State::Held, Some(Reason::Stale)); 10]);
@@ -5860,13 +5903,15 @@ fn an_unread_survey_publishes_the_latched_halt_where_a_whole_survey_s_phase_read
     let conflict = crate::failover::rollout::RebuildError::Move(host(1));
     assert_eq!(failed, Some(Err(conflict)));
     let rebuilding = (State::Held, Some(Reason::Rebuilding));
-    let outcome = |state: (State, Option<Reason>), decisions: Vec<Decision>| {
+    let outcome = |state: (State, Option<Reason>), decisions: Vec<Decision>, now_us: u64| {
         crate::failover::rollout::TickOutcome {
+            details: vec![None; decisions.len()],
             decisions,
             admitted: Vec::new(),
             state: state.0,
             reason: state.1,
             hold_alarm: false,
+            now_us,
         }
     };
     let held = |zone: &Zone| {
@@ -5885,7 +5930,7 @@ fn an_unread_survey_publishes_the_latched_halt_where_a_whole_survey_s_phase_read
         Some(rebuilding),
         "a whole survey publishes the reading of the phase ahead of it"
     );
-    let phase = outcome(rebuilding, refused);
+    let phase = outcome(rebuilding, refused, zone.now_us - 10 * S);
     assert_eq!(zone.fixture.zone.deployed(), Some(&phase));
     assert_eq!(held(&zone), (halted.1, false));
 
@@ -5895,7 +5940,7 @@ fn an_unread_survey_publishes_the_latched_halt_where_a_whole_survey_s_phase_read
         Some(halted),
         "an unread survey publishes the halt the gate holds"
     );
-    let refreshed = outcome(halted, Vec::new());
+    let refreshed = outcome(halted, Vec::new(), zone.now_us - 10 * S);
     assert_eq!(
         zone.fixture.zone.deployed(),
         Some(&refreshed),
@@ -5909,7 +5954,7 @@ fn an_unread_survey_publishes_the_latched_halt_where_a_whole_survey_s_phase_read
         Some(halted),
         "the next whole survey publishes the outcome the unread survey cached"
     );
-    let phase = outcome(rebuilding, Vec::new());
+    let phase = outcome(rebuilding, Vec::new(), zone.now_us - 10 * S);
     assert_eq!(zone.fixture.zone.deployed(), Some(&phase));
     assert_eq!(held(&zone), (halted.1, false));
     let whole = zone.step();
@@ -6057,5 +6102,176 @@ fn a_rollback_refused_oversized_and_a_resume_refused_full_or_closed_reach_no_pha
     assert_eq!(
         (read(&zone), halt_of(&zone)),
         ((State::Admitting, None), None)
+    );
+}
+
+#[test]
+fn a_reopen_over_a_latched_halt_admits_no_second_restart_under_an_identity_the_replaced_gate_abandoned()
+ {
+    let halt_of = |zone: &Zone| zone.fixture.zone.gate().unwrap().halt();
+    let (mut zone, _) = reporting_old();
+    let ticks = zone.rolled_back(&[], 2);
+    assert_eq!(ticks[0].admitted(), [OWNER]);
+    let restart = ticks[0].outcome.admitted[0];
+    for _ in 0..70 {
+        zone.step();
+    }
+    let halted = (State::Halted, Some(Reason::ProgressUnverified));
+    let outcome = zone.fixture.zone.deployed().unwrap();
+    assert_eq!(
+        (outcome.state, outcome.reason, halt_of(&zone)),
+        (halted.0, halted.1, halted.1)
+    );
+    let abandon = Command::Abandon { id: restart.id };
+    zone.fixture.zone.command(abandon.clone()).unwrap();
+    zone.step();
+    let abandoned = zone.fixture.zone.deployed().unwrap().clone();
+    assert_eq!(abandoned.decisions, [Decision::Accepted]);
+    assert_eq!((zone.unreleased(), halt_of(&zone)), (0, halted.1));
+
+    zone.open(101);
+    zone.rebuild(Vec::new());
+    assert_eq!(halt_of(&zone), halted.1);
+    let mut renewed = rollback_of(zone.owner_color());
+    if let Command::Rollback { authorization, .. } = &mut renewed {
+        authorization.until_us = u64::MAX - 1;
+    }
+    zone.fixture.zone.command(renewed).unwrap();
+    zone.fixture.zone.command(abandon).unwrap();
+    let decided = zone.tick_with(&[]);
+    assert_eq!(
+        decided.outcome.decisions,
+        [Decision::Accepted, Decision::Accepted],
+        "the new gate installs the renewed rollback and answers the abandon from the row it kept"
+    );
+    assert_eq!(
+        (decided.admitted(), zone.unreleased(), halt_of(&zone)),
+        (Vec::new(), 0, None),
+        "the installed wave admits no restart under the abandoned identity"
+    );
+}
+
+/// A restart stands unreleased when the gate halts `ProgressUnverified`, and the log the controller hands the
+/// reopened phase leaves it out. The rebuild ends the restart as its `Abandon` would and keeps the row: the gate
+/// holds no unreleased action, a copy of that `Abandon` answers `Accepted` behind a renewed `Rollback`, the wave
+/// admits no second restart under the identity, and the loop sends no request. A rebuild that deletes the row
+/// answers the `Abandon` `Refused` with `unknown` and admits the restart again.
+#[test]
+fn a_reopen_over_a_latched_halt_abandons_a_restart_that_the_rebuild_s_log_leaves_out() {
+    let halt_of = |zone: &Zone| zone.fixture.zone.gate().unwrap().halt();
+    let (mut zone, _) = reporting_old();
+    let ticks = zone.rolled_back(&[], 2);
+    assert_eq!(ticks[0].admitted(), [OWNER]);
+    let restart = ticks[0].outcome.admitted[0];
+    for _ in 0..70 {
+        zone.step();
+    }
+    let halted = Some(Reason::ProgressUnverified);
+    assert_eq!((zone.unreleased(), halt_of(&zone)), (1, halted));
+    let sent = zone.requests().len();
+
+    zone.open(101);
+    zone.rebuild(Vec::new());
+    assert_eq!(
+        (zone.unreleased(), halt_of(&zone)),
+        (0, halted),
+        "the rebuild ends the restart that its log leaves out and keeps the halt"
+    );
+    let mut renewed = rollback_of(zone.owner_color());
+    if let Command::Rollback { authorization, .. } = &mut renewed {
+        authorization.until_us = u64::MAX - 1;
+    }
+    let abandon = Command::Abandon { id: restart.id };
+    zone.fixture.zone.command(renewed).unwrap();
+    zone.fixture.zone.command(abandon).unwrap();
+    let decided = zone.tick_with(&[]);
+    assert_eq!(
+        decided.outcome.decisions,
+        [Decision::Accepted, Decision::Accepted],
+        "the gate installs the renewed rollback and answers the abandon from the row it kept"
+    );
+    assert_eq!(
+        (decided.admitted(), zone.unreleased(), halt_of(&zone)),
+        (Vec::new(), 0, None),
+        "the installed wave admits no restart under the identity that the log left out"
+    );
+    assert_eq!(zone.requests().len(), sent, "the loop sends no request");
+}
+
+/// The phase stands open under a host cap of two and no spacing when a restart's progress bound latches a halt
+/// over its unsettled wave. A reopen under a wider spacing would keep that gate with state that does not fit the
+/// new bounds: the loop refuses it `Unfit` with `Spacing` and leaves the phase as it stood. The gate stays
+/// rebuilt with its halt and unreleased restart. The loop actuates the pre-refusal survey.
+/// The gate decides the queued `Abandon`.
+#[test]
+fn a_reopen_under_bounds_that_a_halted_gate_s_state_does_not_fit_is_refused_and_leaves_the_phase() {
+    let halt_of = |zone: &Zone| zone.fixture.zone.gate().unwrap().halt();
+    let bounds = |hosts: u32, handoffs: u32, spacing_us: u64| {
+        Bounds::new(
+            hosts,
+            handoffs,
+            10 * S,
+            600 * S,
+            300 * S,
+            30 * S,
+            spacing_us,
+        )
+        .unwrap()
+    };
+    let gate = StandbyGate::qualified();
+    let (mut zone, _) = reporting_old();
+    let widened = (zone.fixture.zone).open_served(&gate, bounds(2, 3, 0), deadline(), 101);
+    assert_eq!(
+        widened,
+        Ok(()),
+        "a reopen over a gate with no halt takes any bounds"
+    );
+    zone.rebuild(Vec::new());
+    let ticks = zone.rolled_back(&[], 2);
+    assert_eq!(ticks[0].admitted(), [OWNER]);
+    let restart = ticks[0].outcome.admitted[0];
+    for _ in 0..70 {
+        zone.step();
+    }
+    let halted = Some(Reason::ProgressUnverified);
+    assert_eq!((zone.unreleased(), halt_of(&zone)), (1, halted));
+
+    zone.publish();
+    let standing = zone.survey();
+    let abandon = Command::Abandon { id: restart.id };
+    zone.fixture.zone.command(abandon).unwrap();
+    let refusals = [bounds(2, 3, 1), bounds(1, 3, 0), bounds(2, 2, 0)]
+        .map(|to| (zone.fixture.zone).open_served(&gate, to, deadline(), 102));
+    assert_eq!(
+        refusals,
+        [Reason::Spacing, Reason::HostCap, Reason::HandoffCap]
+            .map(|bound| Err(OpenRefusal::Unfit(bound))),
+        "a wider spacing, a lower host cap and a lower handoff cap over the unreleased restart"
+    );
+    let kept = zone.fixture.zone.gate().unwrap();
+    assert_eq!(
+        (kept.rebuilt(), kept.unreleased().count(), kept.halt()),
+        (true, 1, halted),
+        "the refused reopen leaves the gate rebuilt, with its row and its halt"
+    );
+    zone.actuated(standing);
+    let decided = zone.fixture.zone.deployed().unwrap().clone();
+    assert_eq!(
+        (decided.decisions, zone.unreleased()),
+        (vec![Decision::Accepted], 0),
+        "the survey taken ahead of the refusal is actuated, and the gate decides the queued abandon"
+    );
+    let lower = (zone.fixture.zone).open_served(&gate, bounds(1, 3, 0), deadline(), 102);
+    assert_eq!(
+        lower,
+        Err(OpenRefusal::Unfit(Reason::HostCap)),
+        "a host cap below the gate's own is refused over its unsettled wave"
+    );
+    let own = (zone.fixture.zone).open_served(&gate, bounds(2, 3, 0), deadline(), 102);
+    let reopened = zone.fixture.zone.gate().unwrap();
+    assert_eq!(
+        (own, reopened.rebuilt(), reopened.halt()),
+        (Ok(()), false, halted),
+        "the gate's own bounds are taken, and the reopen keeps the gate in its rebuild wait"
     );
 }

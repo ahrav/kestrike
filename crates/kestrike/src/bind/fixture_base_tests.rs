@@ -106,6 +106,16 @@ fn a_scratch_base_another_account_can_write_falls_back_before_anything_is_made_i
         Err(open.clone()),
         "a private base under an open one is refused at the open one"
     );
+    let below = dir_at(own, "home-below", 0o700);
+    assert_eq!(
+        select(&inner, Some(&below), euid()),
+        Ok(below.join(HOME_BASE)),
+        "a private base under an open one gives the checked home fallback"
+    );
+    assert!(
+        listed(&inner).is_empty() && listed(&open) == ["inner"],
+        "nothing was made in the private base or beside it"
+    );
     fs::remove_dir(&inner).unwrap();
     let deeper = dir_at(&open, "deeper", 0o777);
     assert_eq!(
@@ -409,6 +419,8 @@ fn a_scratch_base_on_a_served_file_system_type_is_refused_with_its_metadata_unch
         libc::EXT4_SUPER_MAGIC,
         libc::XFS_SUPER_MAGIC,
         libc::BTRFS_SUPER_MAGIC,
+        libc::F2FS_SUPER_MAGIC,
+        libc::BCACHEFS_SUPER_MAGIC,
         libc::OVERLAYFS_SUPER_MAGIC,
     ] {
         assert_eq!(

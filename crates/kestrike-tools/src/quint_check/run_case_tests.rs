@@ -696,8 +696,11 @@ fn typecheck(name: &str, deadline: Option<Integer>) -> Case {
     Case::try_from(fields).unwrap()
 }
 
+/// The stand-in sleeps an hour, so that a deadline alone ends it. The runner counts its seconds
+/// from the return of the stand-in's start, which beside other cases can stand minutes behind the
+/// stand-in's own first line; a stand-in that sleeps a minute can have ended by itself by then.
 const SLEEPER: &str =
-    "#!/bin/sh\necho \"$*\" > args\necho $$ > pids\nsleep 60 &\necho $! >> pids\nwait\n";
+    "#!/bin/sh\necho \"$*\" > args\necho $$ > pids\nsleep 3600 &\necho $! >> pids\nwait\n";
 
 fn pids(directory: &Path) -> Vec<u32> {
     let read = fs::read_to_string(directory.join("pids")).unwrap();
@@ -717,28 +720,20 @@ fn a_case_with_no_deadline_runs_under_the_runner_s_seconds_and_ends_as_the_sente
     assert!(started.into_iter().all(gone));
 }
 
-const DECLARED: &str = "KESTRIKE_QUINT_DECLARED_DEADLINE";
-
-/// The 30 seconds hold the write of the stand-in through a child and the stand-in's start beside
-/// the declared second, so the case runs alone in a child process, where a start waits behind no
-/// fork of another case.
 #[test]
 fn a_declared_deadline_stands_in_the_place_of_the_runner_s_seconds() {
-    const NAME: &str = "a_declared_deadline_stands_in_the_place_of_the_runner_s_seconds";
-    if crate::restart::started_again(DECLARED).is_none() {
-        let executable = std::env::current_exe().expect("the test executable");
-        let launcher = std::process::Command::new(executable);
-        crate::restart::rerun(launcher, module_path!(), NAME, DECLARED);
-        return;
-    }
+    // The runner's seconds bound the run as well. The stand-in sleeps an hour, past them, so a
+    // deadline alone ends the run: the declared second returns it inside those seconds, and the
+    // runner's own would return it no sooner than they pass.
+    const RUNNER: u64 = 600;
     let case = typecheck("declared", Some(Integer::from(1u64)));
     let at = std::time::Instant::now();
-    let ran = own(&case, SLEEPER, 600, &Interrupt::new());
+    let ran = own(&case, SLEEPER, RUNNER, &Interrupt::new());
     assert_eq!(
         ran.end,
         End::Incomplete("declared: incomplete command exit 124".into())
     );
-    assert!(at.elapsed() < Duration::from_secs(30));
+    assert!(at.elapsed() < Duration::from_secs(RUNNER));
     assert!(pids(&ran.output.0.join("declared")).into_iter().all(gone));
     let safety = listed("safety");
     assert_eq!(safety.fields().deadline, Some(Integer::from(5400u64)));
@@ -775,24 +770,51 @@ fn a_signal_ends_the_case_with_its_code_and_no_result() {
     let interrupt = Interrupt::new();
     let marks = Scratch::new("quint-marks");
     let args = marks.0.join("args");
+    // The stand-in sleeps an hour, so that no start, which beside other cases can take minutes,
+    // outlasts it and the signal finds the case running. The runner's seconds are that hour as
+    // well: a runner whose wait reads no signal then returns no sooner than the hour, far past
+    // the bound on the return behind the record, where under seconds within that bound it would
+    // end the case at them with the signal's code.
     let quint = format!(
-        "#!/bin/sh\necho \"$*\" > {0}.new\nmv {0}.new {0}\nsleep 60 &\nwait\n",
+        "#!/bin/sh\necho \"$*\" > {0}.new\nmv {0}.new {0}\nsleep 3600 &\nwait\n",
         args.display()
     );
     let case = listed("progress");
-    let ran = std::thread::scope(|scope| {
-        let run = scope.spawn(|| own(&case, &quint, 600, &interrupt));
-        while !args.exists() && !run.is_finished() {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        interrupt.record(libc::SIGTERM);
-        run.join()
+    let (ran, returned, (marked, recorded)) = std::thread::scope(|scope| {
+        let waiter = scope.spawn(|| {
+            // The signal follows the stand-in's mark. The wait for the mark spans the stand-in's
+            // install and start beside other cases, so it runs far past either. A wait that ends
+            // with no mark records the signal as well, so that the case ends, and returns that it
+            // saw none.
+            let limit = std::time::Instant::now() + Duration::from_secs(600);
+            let marked = loop {
+                if args.exists() {
+                    break true;
+                }
+                if std::time::Instant::now() >= limit {
+                    break false;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            let recorded = std::time::Instant::now();
+            interrupt.record(libc::SIGTERM);
+            (marked, recorded)
+        });
+        let ran = own(&case, &quint, 3600, &interrupt);
+        let returned = std::time::Instant::now();
+        (ran, returned, waiter.join().expect("the waiter ends"))
     });
-    let ran = ran.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
     assert!(
-        args.exists(),
-        "the stand-in wrote no arguments while the case ran to {:?}",
-        ran.end
+        marked,
+        "the signal was recorded ahead of the stand-in's mark"
+    );
+    // The record can stand ahead of the return of the stand-in's start, which beside other cases
+    // can take minutes, so the bound outlasts such a start. A return ahead of the record is no
+    // answer to the signal and fails the bound as well.
+    let span = returned.checked_duration_since(recorded);
+    assert!(
+        span.is_some_and(|span| span < Duration::from_secs(600)),
+        "the run returned {span:?} behind the record"
     );
     assert_eq!(ran.end, End::Stopped(143));
     assert_eq!(ran.lines, "RUN  progress\n");

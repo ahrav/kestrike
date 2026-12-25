@@ -14,37 +14,39 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use super::bringup::{
-    CallerStage, Cause, Dataplane, DataplaneConfig, Ended, Held, ReleaseStage, Returned, Stage,
-    Stages, StartError, run,
+    CallerStage, Cause, Custody, Dataplane, DataplaneConfig, Ended, Held, Native, ReleaseStage,
+    Returned, Stage, Stages, StartError, run,
 };
-use super::burst::{Burst, BurstError, BurstRefusal, Link, Port, Unproven};
+use super::burst::{Burst, BurstError, BurstRefusal, BurstReport, Link, Port, Unproven};
 use super::dataplane::{
-    DataplaneError, SOURCE_PORTS, StartupReport, allowed_devices, current, stations, stop_port,
+    DataplaneError, SOURCE_PORTS, StartupReport, allowed_devices, claim, current, stations,
+    stop_port,
 };
-use super::dataplane_tests::{host, mappings};
+use super::dataplane_tests::{bound, host, mappings};
 use super::dma::{DmaPolicy, DmaReport};
-use super::ena::{EnaPort, PortError};
+use super::ena::{EnaPort, PortError, PortReading, Unclosed};
 use super::env::{EnvConfig, EnvError, Environment, Reservation, Unfinished};
-use super::hosted::{self, Free, Given, Locked, Record, Streams};
+use super::hosted::{self, Counts, Given, Locked, Ran, Record, Streams};
 use super::mempool::{MempoolError, OpsState, PacketMempool, Role};
 use super::mock::{self, MockPool};
-use super::pci::{BUS_MASTER, Function};
+use super::pci::{BUS_MASTER, Command, Function};
 use super::pci_tests::Dir;
 use super::recovery::RecoveryWatch;
 use super::registration::{
     ArenaRegistration, DeviceId, DeviceLease, DeviceStopped, RegistrationError, RegistrationStep,
     Retained, Unregistered,
 };
-use super::registration_tests::{Call, Fake, Recorder, new_arena, register};
+use super::registration_tests::{Call, Fake, Recorder, new_arena, ready, register, watchdog};
 use super::watchdog::{Supervisor, Watchdog};
 use super::watchdog_tests::{self, scripted};
 use super::wire::{Station, Wire, WireError};
-use crate::bind::{Host, Mappings};
+use crate::bind::{Host, Mappings, NvmeBinding, VFIO};
 use crate::net::{MAX_PEERS, PacketPool, PacketPoolError};
+use crate::storage::device::DeviceClaim;
 use crate::storage::test_platform::{Fail, Log, Op, TestPlatform};
 use crate::storage::{
     ArenaFailure, BufferArena, BufferConfig, BufferConfigError, EngineBudget, EngineBudgetExceeded,
@@ -133,6 +135,8 @@ pub(super) enum Plant {
     LatePayload,
     /// The arena stage fails with a rollback whose unmap the kernel refused.
     KeptMapping,
+    /// The arena stage's hugepage map fails with `ENOMEM`.
+    ShortMap,
     /// The kernel refuses the unmap of the arena's release.
     Unmappable,
     /// The registration stage fails with a cleanup that failed too, so its
@@ -143,6 +147,8 @@ pub(super) enum Plant {
     /// The port's stop stage refuses, as a stop repeated behind a proven one
     /// does where its write to the function fails.
     NoRepeat,
+    /// The port's driver fails its close with [`CLOSE_STATUS`].
+    FailedClose,
     /// The burst's hand-back stops the port, as a burst that settles a
     /// quarantined chain does.
     SettledBack,
@@ -165,6 +171,8 @@ pub(super) enum Plant {
     Unconfigured,
     /// The environment stage refuses its configuration, and the kernel then refuses the unmap of the arena's release.
     UnconfiguredUnmappable,
+    /// The port's attach, where the script fails it, refuses with this error of the port's own, as the attach of a recorded interface does: a qualification's error ahead of the driver's configure, or a native step's behind it.
+    Attach(PortError),
     /// The caller's hook behind the arena's stage unwinds.
     HookUnwinds,
 }
@@ -172,8 +180,61 @@ pub(super) enum Plant {
 /// The calling thread's core under the script.
 const CORE: u32 = 5;
 
+/// The MAC the scripted port at the recorded address reports: the one the cases' inventory records for its interface.
+const PORT_MAC: [u8; 6] = [0x0a, 0x11, 0x22, 0x33, 0x44, 0x55];
+
+/// Another MAC than the cases' inventory records, for a port that is not the recorded one.
+const OTHER_MAC: [u8; 6] = [0x0a, 0x11, 0x22, 0x33, 0x44, 0x56];
+
+/// What one reading of the port at the recorded address gives, where a case scripts the readings one by one.
+#[derive(Clone, Copy)]
+pub(super) enum Seen {
+    /// The recorded port: the ENA driver's name and the recorded MAC.
+    Own,
+    /// No port at the address.
+    Gone,
+    /// A reading that failed: it shows nothing either way.
+    Failed,
+}
+
 /// The code the planted unmap refusals return.
 const KEPT: OsCode = OsCode(libc::EBUSY);
+
+/// The status the port's driver gives its close under [`Plant::FailedClose`].
+const CLOSE_STATUS: i32 = -libc::EIO;
+
+/// What a script has recorded, for a case on another thread than the script's own: a hosted start's stages run on its polling thread. It counts the acquisition and the release steps and how often a hosted start asked the stages to show its network function's bus mastering off, and holds that function's command register as the stages left it.
+#[derive(Default)]
+pub(super) struct Steps {
+    ups: AtomicUsize,
+    downs: AtomicUsize,
+    /// How often a start asked the stages to show the scripted function's bus mastering off, which it owes where it ends with no stop of a port proven.
+    clears: AtomicUsize,
+    /// The scripted function's command register where the stages dropped, beside [`LEFT`]; zero until then.
+    left: AtomicU32,
+}
+
+/// Marks a command register [`Steps`] holds, whose own value may be zero.
+const LEFT: u32 = 1 << 16;
+
+impl Steps {
+    /// The acquisition and release steps recorded so far.
+    pub(super) fn read(&self) -> (usize, usize) {
+        let read = |count: &AtomicUsize| count.load(Ordering::SeqCst);
+        (read(&self.ups), read(&self.downs))
+    }
+
+    /// How often a start asked the stages to show the scripted function's bus mastering off.
+    pub(super) fn clears(&self) -> usize {
+        self.clears.load(Ordering::SeqCst)
+    }
+
+    /// The scripted function's command register as the stages left it where they dropped; `None` while they stand.
+    pub(super) fn function(&self) -> Option<u16> {
+        let left = self.left.load(Ordering::SeqCst);
+        (left & LEFT != 0).then_some(left as u16)
+    }
+}
 
 /// What a start's stages and its caller's stage share: the faults and the calls in order.
 #[derive(Default)]
@@ -181,6 +242,30 @@ pub(super) struct Script {
     /// The acquisition stage that refuses.
     pub(super) fail: Cell<Option<Stage>>,
     pub(super) plant: Cell<Option<Plant>>,
+    /// The count of the steps [`up`](Self::up) and [`down`](Self::down) recorded, which a case may keep past the script's own thread.
+    pub(super) counted: Arc<Steps>,
+    /// The receive ring's bound and the reserve of a start whose case sizes them otherwise than the bring-up cases' configuration.
+    pub(super) sized: Cell<Option<(u32, u32)>>,
+    /// The command register the scripted network function reads from the environment's stage on, for the port's handle and for every later open, where a case sets one: zero for a register that reads all zeroes, and bus-master enable alone for a function whose clear writes zero. Unset, the function reads as the fixture makes it, live with bus mastering on.
+    pub(super) function: Cell<Option<u16>>,
+    /// Whether the scripted network function's command register refuses its open where a hosted start claims the function, where a case sets it: the function's `config` entry is gone by then.
+    pub(super) unopenable: Cell<bool>,
+    /// Whether the scripted network function has no `reset` entry where a hosted start claims it, where a case sets it: its `config` stands, so its command register still opens and can be cleared and read back.
+    pub(super) resetless: Cell<bool>,
+    /// The driver the scripted host shows the recorded network function bound to, where a case sets one: unset, the function stands on `vfio-pci`, as a completed bind leaves it.
+    pub(super) driver: Cell<Option<&'static str>>,
+    /// Whether the scripted environment holds no port at the recorded address, where a case sets it: the start is then shown to control no function.
+    pub(super) unheld: Cell<bool>,
+    /// Whether the port at the recorded address stands only from the bring-up's reading ahead of the attach on, where a case sets it: the reading at the environment's stage finds none, and that later reading and the attach's own find the port with its driver's name and the recorded MAC, ahead of the step that refuses the attach.
+    pub(super) late: Cell<bool>,
+    /// Whether the port at the recorded address reports another MAC than the inventory records, where a case sets it: the driver's name is the ENA's, so only the MAC tells the port from the recorded one.
+    pub(super) foreign: Cell<bool>,
+    /// What the readings of the port at the recorded address give, where a case sets them: the bring-up's reading at the environment's stage, its reading ahead of the attach, and the attach's own, in that order. Set, they stand in place of what `unheld`, `late` and `foreign` give.
+    pub(super) seen: Cell<Option<[Seen; 3]>>,
+    /// Whether the access a hosted start claims to the scripted function's command register takes no write, where a case sets it: the register reads, and a clear through that access fails at its write. The scripted port's own access is another one, and writes.
+    pub(super) unwritable: Cell<bool>,
+    /// Whether the scripted host stands in the physical-address posture, where a case sets it: no IOMMU, with a physical address for every page. The registration's stage then expects the policy that admits that posture.
+    pub(super) physical: Cell<bool>,
     log: RefCell<Vec<Step>>,
     /// The stages the caller's stage was told are reached, in order.
     reached: RefCell<Vec<Stage>>,
@@ -194,18 +279,23 @@ pub(super) struct Script {
     kept: RefCell<Option<String>>,
     /// The scripted clock of the teardown watchdog under [`Plant::Expire`], [`Plant::ExpireInFinish`], [`Plant::Cross`] and [`Plant::Late`].
     deadline: RefCell<Option<watchdog_tests::Scripted>>,
+    /// Whether the inventory the start is given records the volume's controller, whose address the environment's
+    /// stage is then given beside the ENI's.
+    volume: Cell<bool>,
 }
 
 impl Script {
     /// Records the acquisition `stage` and tells whether the script fails it.
     fn up(&self, stage: Stage) -> bool {
         self.log.borrow_mut().push(Step::Up(stage));
+        self.counted.ups.fetch_add(1, Ordering::SeqCst);
         self.fail.get() == Some(stage)
     }
 
     /// Records the release `stage` and tells whether the script refuses it.
     fn down(&self, stage: ReleaseStage) -> bool {
         self.log.borrow_mut().push(Step::Down(stage));
+        self.counted.downs.fetch_add(1, Ordering::SeqCst);
         self.plants(Plant::Refuse(stage)) || self.plants(Plant::Late(stage))
     }
 
@@ -222,10 +312,9 @@ impl Script {
         self.plant.get() == Some(plant)
     }
 
-    /// How many acquisition and release steps the script has recorded so far.
-    pub(super) fn steps(&self) -> (usize, usize) {
-        let log = self.log.borrow();
-        (ups(&log).len(), downs(&log).len())
+    /// The receive ring's bound and the reserve the stages are to be given: the case's own where it set them, else the bring-up cases' configuration's.
+    fn sizes(&self) -> (u32, u32) {
+        (self.sized.get()).unwrap_or((config().receive, config().reserve))
     }
 }
 
@@ -254,9 +343,34 @@ struct Scripted {
     late: Option<&'static OpsState>,
     /// How often the start in hand asked for a teardown watchdog.
     armed: u32,
+    /// What a hosted start claimed ahead of its bring-up, over the scripted host and the scripted function's file-backed register, and what shows it to control that function: the bring-up's own custody, which the script gives its port's reading alone.
+    custody: Custody,
+    /// How often the start in hand read the port at the claimed address: the reading at the environment's stage is the first, the bring-up's reading ahead of the attach the second, and the attach's own the third.
+    readings: u32,
 }
 
 impl Scripted {
+    /// The script's port at the recorded address as the next reading gives it: what the case set for that reading, where it set the readings one by one; else the ENA driver's name with the recorded MAC, or with another where the script says so; none where the script holds none; and none at the first reading, the environment's, where the port stands only from the later readings on. What a reading shows of the start's control is the custody's own judgment.
+    fn reading(&mut self) -> PortReading {
+        let at = self.readings as usize;
+        self.readings += 1;
+        let own = || PortReading::Port(c"net_ena".to_owned(), PORT_MAC);
+        if let Some(seen) = self.script.seen.get() {
+            return match seen[at.min(seen.len() - 1)] {
+                Seen::Own => own(),
+                Seen::Gone => PortReading::Absent,
+                Seen::Failed => PortReading::Failed,
+            };
+        }
+        if self.script.unheld.get() || (at == 0 && self.script.late.get()) {
+            PortReading::Absent
+        } else if self.script.foreign.get() {
+            PortReading::Port(c"net_ena".to_owned(), OTHER_MAC)
+        } else {
+            own()
+        }
+    }
+
     /// Passes the teardown watchdog's deadline where the script plants `expiry`.
     fn expire(&self, expiry: Plant) {
         if self.script.plants(expiry) {
@@ -283,6 +397,11 @@ impl Scripted {
 
 impl Drop for Scripted {
     fn drop(&mut self) {
+        // The function's directory stands until this value's fields drop, behind this body.
+        if let Some(command) = self.pci.command_read() {
+            let left = LEFT | u32::from(command);
+            self.script.counted.left.store(left, Ordering::SeqCst);
+        }
         let _ = std::fs::remove_dir_all(&self.host.1);
     }
 }
@@ -375,6 +494,15 @@ impl Stages<TestPlatform> for Scripted {
             overlap();
         }
         if self.script.up(Stage::Arena) {
+            if self.script.plants(Plant::ShortMap) {
+                platform.fail_at(Fail {
+                    op: Op::MapHuge(config.hugepage()),
+                    ordinal: 1,
+                    code: OsCode(libc::ENOMEM),
+                    region: None,
+                });
+                return BufferArena::initialize(config, platform, budget);
+            }
             if !self.script.plants(Plant::KeptMapping) {
                 return Err(ArenaFailure {
                     error: InitError::PageSizeUnavailable(OsCode(libc::ENOMEM)),
@@ -414,8 +542,12 @@ impl Stages<TestPlatform> for Scripted {
     ) -> Result<Environment, EnvError> {
         assert_eq!(config.core, CORE, "the environment's core is the caller's");
         assert_eq!(config.hugepage_dir, self::config().hugepage_dir);
-        assert_eq!(config.allowed, allowed_devices(&mappings(false)));
+        let inventory = mappings(self.script.volume.get());
+        assert_eq!(config.allowed, allowed_devices(&inventory));
         let refused = self.script.up(Stage::Environment);
+        if let Some(command) = self.script.function.get() {
+            self.pci.set_command(command);
+        }
         // The stage keeps the scripted native log for its start, whatever its outcome.
         *self.script.kept.borrow_mut() = self.script.probe.get().map(str::to_owned);
         let unconfigured = [Plant::Unconfigured, Plant::UnconfiguredUnmappable];
@@ -447,7 +579,15 @@ impl Stages<TestPlatform> for Scripted {
         if self.script.up(Stage::Registration) {
             return Err(refused(RegistrationStep::Mode));
         }
-        assert_eq!(policy, config().dma);
+        // The physical-address posture is the host's, and the start's own words admit it.
+        let physical = self.script.physical.get();
+        let admitted = DmaPolicy {
+            allow_no_iommu: physical,
+        };
+        assert_eq!(policy, admitted);
+        if physical {
+            self.fake.physical();
+        }
         let unfinished = Plant::Late(ReleaseStage::EnvironmentFinish);
         if self.script.plants(Plant::RetainedRegistration) || self.script.plants(unfinished) {
             let cleanup = Call::ExtmemUnregister;
@@ -465,23 +605,45 @@ impl Stages<TestPlatform> for Scripted {
         _: &Mappings,
         receive: u32,
         supervisor: Arc<dyn Supervisor>,
+        read: &mut PortReading,
     ) -> Result<EnaPort<'e>, DataplaneError> {
+        // The attach's own reading of its port, which the port's attach makes first and hands out whatever it then answers.
+        *read = self.reading();
         if self.script.up(Stage::PortAttach) {
-            return Err(DataplaneError::NoEni);
+            let Some(Plant::Attach(refusal)) = self.script.plant.get() else {
+                return Err(DataplaneError::NoEni);
+            };
+            if matches!(refusal, PortError::Native(..)) {
+                // A native step's refusal comes out of a constructed port: the port's own order of its last steps runs over a file-backed port whose configure refuses, and the port drops there with no lease taken.
+                let function = Function::file_backed(&self.pci.0).unwrap();
+                let id = registration.id();
+                let port = EnaPort::detached(function, None, id, false, supervisor);
+                let configure = |_: &mut EnaPort<'e>| Err(refusal);
+                let Err(refused) = port.leased_behind(registration, configure, |_| Ok(())) else {
+                    unreachable!("the scripted configure refuses");
+                };
+                return Err(DataplaneError::Port(refused));
+            }
+            return Err(DataplaneError::Port(refusal));
         }
-        assert_eq!(receive, config().receive, "the receive ring's bound");
+        assert_eq!(receive, self.script.sizes().0, "the receive ring's bound");
         let unproven = self.script.plants(Plant::Refuse(ReleaseStage::PortStop))
             || self.script.plants(Plant::UnprovenDrop);
-        let function = Function::open(&self.pci.0).unwrap();
+        let function = Function::file_backed(&self.pci.0).unwrap();
         // A receive pool makes the port's drop stop it, as a started port's does; nothing reads the pointer.
         let receive = Some(std::ptr::NonNull::dangling());
         let port = EnaPort::detached(function, receive, registration.id(), false, supervisor);
         if self.script.plants(Plant::Unleased) {
             return Ok(port);
         }
+        let closed = match self.script.plants(Plant::FailedClose) {
+            true => CLOSE_STATUS,
+            false => 0,
+        };
         Ok(port
             .leased(registration.device_attached())
-            .driver_stop(move |_| if unproven { -libc::EIO } else { 0 }))
+            .driver_stop(move |_| if unproven { -libc::EIO } else { 0 })
+            .driver_close(move || closed))
     }
 
     fn map(&mut self, registration: &mut ArenaRegistration<'_>) -> Result<(), RegistrationError> {
@@ -509,7 +671,7 @@ impl Stages<TestPlatform> for Scripted {
         if self.script.up(Stage::View) {
             return Err(PacketPoolError::Reserve);
         }
-        assert_eq!(reserve, config().reserve);
+        assert_eq!(reserve, self.script.sizes().1);
         all_free(arena, PoolKind::PacketReceive);
         // SAFETY: the assertion above shows every buffer of the receive kind free, so no handle of one is out and no reference into its bytes is live while the mock writes their mbufs. The mock's ops run through the pool the receive stage returns and the burst over it, which borrow the arena and so end ahead of its release and of its drop; a mock that no receive stage took is dropped unused when the start's call ends, and so is the state a late release kept. Behind a release the arena refused, the script only ends the kind's served claim, which is the arena's own state: a refused release hands the arena back alive and mapped.
         let mock =
@@ -766,10 +928,10 @@ impl Stages<TestPlatform> for Scripted {
         &mut self,
         port: EnaPort<'e>,
         undone: &Unregistered<'_>,
-    ) -> Result<(), Box<(EnaPort<'e>, PortError)>> {
+    ) -> Result<(), Unclosed<'e>> {
         if self.script.down(ReleaseStage::PortClose) {
             self.script.late_in(ReleaseStage::PortClose);
-            return Err(Box::new((port, PortError::State)));
+            return Err(Unclosed::Refused(Box::new(port)));
         }
         let closed = port.close(undone);
         self.expire_ahead_of(ReleaseStage::CallerDetach);
@@ -812,6 +974,47 @@ impl Stages<TestPlatform> for Scripted {
     fn native_log(&mut self) -> Option<String> {
         self.script.kept.take()
     }
+
+    fn claim(&mut self, mappings: &Mappings) -> Result<(), DataplaneError> {
+        // The scripted host shows the recorded function on the driver the script names: `vfio-pci` where it names none.
+        if let Some(eni) = &mappings.eni {
+            let driver = self.script.driver.get().unwrap_or(VFIO);
+            bound(&self.host.0, &eni.eni.bdf, driver);
+        }
+        // A removal that fails leaves the function as it stood, and the case then reads another end than the one it scripts.
+        if self.script.unopenable.get() {
+            let _ = std::fs::remove_file(self.pci.0.join("config"));
+        }
+        if self.script.resetless.get() {
+            let _ = std::fs::remove_file(self.pci.0.join("reset"));
+        }
+        // The production claim over the scratch host. Its opener alone is the script's: the judged open refuses a scratch file, so the scripted function's file-backed register stands in its place.
+        let function = self.pci.0.clone();
+        let unwritable = self.script.unwritable.get();
+        let open = |_: &Host, _: &str| {
+            if unwritable {
+                Command::read_only(&function)
+            } else {
+                Command::file_backed(&function)
+            }
+        };
+        self.custody.claim(claim(&self.host.0, mappings, open)?);
+        Ok(())
+    }
+
+    fn shown(&mut self, _: &Environment) {
+        let reading = self.reading();
+        self.custody.shown(|_| reading);
+    }
+
+    fn attached(&mut self, reading: PortReading) {
+        self.custody.record(reading);
+    }
+
+    fn stop_function(&mut self) -> std::io::Result<()> {
+        self.script.counted.clears.fetch_add(1, Ordering::SeqCst);
+        self.custody.stop()
+    }
 }
 
 /// The caller's stage's refusal.
@@ -826,10 +1029,22 @@ struct Caller {
     spare: Option<DeviceLease>,
     /// A stop proof a body handed the stage: its stop returns this one and keeps its own lease.
     handed: Option<DeviceStopped>,
+    /// The controller entry the stage claims ahead of the environment, with the host it reads, where a case gives
+    /// it one.
+    claiming: Option<(Host, NvmeBinding)>,
+    /// The claim the stage took at its claim and keeps for its attach.
+    claimed: Option<DeviceClaim>,
 }
 
 impl CallerStage<TestPlatform> for Caller {
     type Error = Refused;
+
+    fn claim(&mut self) -> Result<(), Refused> {
+        if let Some((host, nvme)) = &self.claiming {
+            self.claimed = Some(DeviceClaim::acquire(host, nvme).map_err(|_| Refused)?);
+        }
+        Ok(())
+    }
 
     fn attach(&mut self, registration: &mut ArenaRegistration<'_>) -> Result<(), Refused> {
         if self.script.up(Stage::CallerAttach) {
@@ -984,12 +1199,16 @@ impl Process {
                 receive: None,
                 late: None,
                 armed: 0,
+                custody: Custody::default(),
+                readings: 0,
             },
             caller: Caller {
                 script: Rc::clone(&script),
                 lease: None,
                 spare: None,
                 handed: None,
+                claiming: None,
+                claimed: None,
             },
             supervisor: Arc::new(Recorder::new()),
             inventory: mappings(false),
@@ -1017,56 +1236,9 @@ impl Process {
         self.stages.latch.load(Ordering::Acquire)
     }
 
-    /// Whether the script holds a receive mock over a start's arena, and
-    /// whether it holds the state of a late release.
-    pub(super) fn cached(&self) -> [bool; 2] {
-        [self.stages.receive.is_some(), self.stages.late.is_some()]
-    }
-
-    /// The hosted program's [`hosted::started`] over this process's stages
-    /// and its supervisor, on a fresh heap platform, with what that
-    /// function returns. The script keeps no mock over the start's arena
-    /// behind the call, however the call ends.
-    pub(super) fn started(
-        &mut self,
-        given: Given<'_>,
-        counts: &mut dyn FnMut() -> Option<Free>,
-        at_ready: impl FnOnce(&Record) -> Result<(), String>,
-    ) -> (Record, bool, Vec<String>) {
-        let (platform, supervisor) = (TestPlatform::heap(4096), self.supervisor.clone());
-        let stages = Uncached(&mut self.stages);
-        hosted::started(
-            given,
-            &mut *stages.0,
-            platform,
-            supervisor,
-            counts,
-            at_ready,
-        )
-    }
-
-    /// The hosted program's [`hosted::guarded`] over this process's stages
-    /// and its supervisor, on a fresh heap platform, with the status that
-    /// function returns. The script keeps no mock over the start's arena
-    /// behind the call, however the call ends.
-    pub(super) fn guarded(
-        &mut self,
-        locked: Locked<'_>,
-        counts: &mut dyn FnMut() -> Option<Free>,
-        notify: Option<&OsStr>,
-        streams: Streams,
-    ) -> u8 {
-        let (platform, supervisor) = (TestPlatform::heap(4096), self.supervisor.clone());
-        let stages = Uncached(&mut self.stages);
-        hosted::guarded(
-            locked,
-            &mut *stages.0,
-            platform,
-            supervisor,
-            counts,
-            notify,
-            streams,
-        )
+    /// The directory of the scripted network function, whose `config` a case reads while the process's stages stand.
+    pub(super) fn function_dir(&self) -> PathBuf {
+        self.stages.pci.0.clone()
     }
 
     /// One start whose `fail` stage refuses, under `plant`, with `body`: how it ended and the calls it made, in order.
@@ -1094,6 +1266,7 @@ impl Process {
             &mut *stages.0,
             config,
             &self.inventory,
+            None,
             self.supervisor.clone(),
             platform,
             &mut budget,
@@ -1137,6 +1310,176 @@ impl Drop for Uncached<'_> {
         self.0.receive = None;
         self.0.late = None;
     }
+}
+
+/// What a case of the hosted program runs on its start's polling thread: between two turns, with the time the thread waits to, and where the body ends, with the port's own report and what crossed the silent transport. And the supervisor of that start, where the case gives another than the scripted process's own, which records each containment it is asked for and returns.
+pub(super) struct Hooks {
+    pub(super) between: Box<dyn FnMut(u64)>,
+    pub(super) crossed: Box<dyn FnMut(BurstReport, Option<hosted::runtime::Tally>)>,
+    pub(super) supervisor: Option<Arc<dyn Supervisor>>,
+}
+
+impl Default for Hooks {
+    fn default() -> Self {
+        Self {
+            between: Box::new(|_| {}),
+            crossed: Box::new(|_, _| {}),
+            supervisor: None,
+        }
+    }
+}
+
+/// What the polling thread of a hosted program's start builds for itself in a case: a fresh scripted process under `latch`, its stages on a fresh heap platform and its supervisor. `prepare` runs on that thread ahead of the stages, with the process, where a case plants its faults and takes what it reads back across threads. The stages are the start's own and drop with its polling thread, behind the release, so no mock stays cached over the start's arena.
+fn bench(
+    latch: &'static AtomicBool,
+    prepare: impl FnOnce(&Process) -> Hooks + Send + 'static,
+) -> impl FnOnce() -> hosted::Bench<Scripted, TestPlatform> + Send + 'static {
+    move || {
+        let process = Process::under(latch);
+        let hooks = prepare(&process);
+        let recording: Arc<dyn Supervisor> = process.supervisor;
+        hosted::Bench {
+            placed: Ok(()),
+            stages: process.stages,
+            platform: TestPlatform::heap(4096),
+            supervisor: hooks.supervisor.unwrap_or(recording),
+            // The scripted stages' port has no device behind it, and a service of it calls into native libraries that never started.
+            wire: hosted::runtime::Wire::Silent,
+            between: hooks.between,
+            crossed: hooks.crossed,
+        }
+    }
+}
+
+/// The hosted program's [`hosted::started`] over the scripted stages of a fresh process, which the start's polling thread builds and `prepare` scripts, with what that function returns.
+pub(super) fn hosted_started(
+    given: Given<'_>,
+    prepare: impl FnOnce(&Process) -> Hooks + Send + 'static,
+    counts: &Counts,
+    at_ready: impl FnOnce(&Record, &hosted::Handle) -> Result<(), hosted::Unserved>,
+) -> Ran {
+    hosted_started_in(process_latch(), given, prepare, counts, at_ready)
+}
+
+/// [`hosted_started`] in the scripted process whose latch is `latch`, which a case shares between the starts of one process.
+pub(super) fn hosted_started_in(
+    latch: &'static AtomicBool,
+    given: Given<'_>,
+    prepare: impl FnOnce(&Process) -> Hooks + Send + 'static,
+    counts: &Counts,
+    at_ready: impl FnOnce(&Record, &hosted::Handle) -> Result<(), hosted::Unserved>,
+) -> Ran {
+    let reserve = move || Reservation::of(latch);
+    hosted::started(given, reserve, bench(latch, prepare), counts, at_ready)
+}
+
+/// The hosted program's [`hosted::guarded`] over the scripted stages of a fresh process, which the start's polling thread builds and `prepare` scripts, with the status that function returns.
+pub(super) fn hosted_guarded(
+    locked: Locked<'_>,
+    prepare: impl FnOnce(&Process) -> Hooks + Send + 'static,
+    counts: &Counts,
+    notify: Option<&OsStr>,
+    streams: Streams,
+) -> u8 {
+    let latch = process_latch();
+    let reserve = move || Reservation::of(latch);
+    let bench = bench(latch, prepare);
+    hosted::guarded(locked, reserve, bench, counts, notify, streams)
+}
+
+/// Runs `body` as test `id` in a fresh child, as [`crate::exact_child::run`] does, with the child's scratch base a directory of its own. The parent makes that directory under its own checked scratch base, gives it to the child as its `TMPDIR`, and removes it with everything under it once the child is reaped, whatever the child's outcome. It is for a case whose child ends with a thread parked for good: what that thread holds never drops, so the child removes none of those fixtures' directories itself.
+///
+/// The directory is removed only behind an outcome that shows the child reaped. Where no wait reaped the child, and where the spawn failed, which can leave a live child to the deferred reaper, a process may still use what stands there: the directory is kept. The panic names its path where the child's end came back unreaped and where the spawn failed; where polling the child's status failed, the panic is the child's own and names no path.
+///
+/// # Panics
+///
+/// As [`crate::exact_child::run`], naming the kept directory where the child's end came back unreaped or its spawn failed, and where the scratch directory cannot be removed. Where polling the child's status failed, the child's own panic stands, which names no directory.
+pub(super) fn run_in_scratch(id: &str, deadline: Duration, body: impl FnOnce()) {
+    use crate::exact_child::{ExactChild, Outcome, credited, entered, is_child, report};
+    let caller = std::thread::current();
+    let declared = "the test on this thread declares another ID";
+    assert_eq!(caller.name(), Some(id), "{declared}");
+    if is_child(id) {
+        report(&entered(id));
+        return body();
+    }
+    let base = crate::bind::fixture::temp_base();
+    let root = crate::scratch::own_dir(&base, "child-scratch", 0o700);
+    let kept = || format!("its scratch directory is kept at {}", root.display());
+    let started = ExactChild::spawn(id, &[("TMPDIR", root.as_os_str())]);
+    let child = started.unwrap_or_else(|error| panic!("spawn {id}: {error}; {}", kept()));
+    let outcome = child.finish(std::time::Instant::now() + deadline);
+    if let Outcome::Unreaped { .. } = outcome {
+        panic!("{id} in a fresh child: {outcome:?}; {}", kept());
+    }
+    let removed = std::fs::remove_dir_all(&root);
+    assert!(credited(id, &outcome), "{id} in a fresh child: {outcome:?}");
+    removed.unwrap_or_else(|error| panic!("remove {}: {error}", root.display()));
+}
+
+/// A latch of a scripted process that several hosted starts share, as the
+/// starts of one process share its one environment.
+pub(super) fn process_latch() -> &'static AtomicBool {
+    Box::leak(Box::new(AtomicBool::new(false)))
+}
+
+/// The hosted runtime's start from `config` over the scripted stages of a
+/// process whose latch is `latch`, on a fresh heap platform. `prepare` runs
+/// on the polling thread ahead of the stages, with the process's script,
+/// where a case plants its faults, and gives what the runtime's body runs
+/// between two turns. The stages are the start's own and drop with its
+/// polling thread, behind the release, so no mock stays cached over the
+/// start's arena.
+pub(super) fn hosted_start(
+    config: hosted::Config,
+    latch: &'static AtomicBool,
+    prepare: impl FnOnce(&Script) -> Box<dyn FnMut(u64)> + Send + 'static,
+) -> Result<hosted::Runtime, hosted::StartError> {
+    let reserve = move || Reservation::of(latch);
+    hosted::runtime::start_over(config, reserve, move |_| {
+        let process = Process::under(latch);
+        let between = prepare(&process.script);
+        Ok(hosted::runtime::Rig {
+            stages: process.stages,
+            platform: TestPlatform::heap(4096),
+            supervisor: process.supervisor,
+            mappings: process.inventory,
+            guard: None,
+            // The scripted stages' port has no device behind it, and a service of it calls into native libraries that never started.
+            wire: hosted::runtime::Wire::Silent,
+            observer: Box::new(()),
+            hold: None,
+            between,
+            crossed: Box::new(|_, _| {}),
+        })
+    })
+}
+
+/// The hosted runtime's start from `config` on the public start's own path,
+/// [`hosted::runtime::public`], over the scripted stages of a process whose
+/// latch is `latch`: the rig takes the lock of the directory `config` names
+/// for its mappings and reads the inventory under it, as the public start
+/// does. `prepare` is [`hosted_start`]'s, and gets the transport that rig
+/// names beside the script; it runs only for a start whose rig was built.
+/// The driver is then lent the silent transport in that transport's place,
+/// since the scripted stages' port has no device behind it.
+pub(super) fn hosted_public_start(
+    config: hosted::Config,
+    latch: &'static AtomicBool,
+    prepare: impl FnOnce(&Script, hosted::runtime::Wire) -> Box<dyn FnMut(u64)> + Send + 'static,
+) -> Result<hosted::Runtime, hosted::StartError> {
+    let reserve = move || Reservation::of(latch);
+    hosted::runtime::start_over(config, reserve, move |config| {
+        let process = Process::under(latch);
+        let platform = TestPlatform::heap(4096);
+        let rig = hosted::runtime::public(config, process.stages, platform, process.supervisor)?;
+        let between = prepare(&process.script, rig.wire);
+        Ok(hosted::runtime::Rig {
+            wire: hosted::runtime::Wire::Silent,
+            between,
+            ..rig
+        })
+    })
 }
 
 fn ups(log: &[Step]) -> Vec<Stage> {
@@ -1497,6 +1840,79 @@ fn a_stale_inventory_refuses_the_start_ahead_of_every_stage() {
     assert!(!process.latched(), "the start reserved nothing");
 }
 
+/// A caller's stage that claims its controller, as an owner's stage does, over an inventory that records the
+/// volume. Another device took the recorded address: the PCI pair the host reads there is not the recorded one.
+/// The claim refuses under the device lock, and the start ends with the claim's error ahead of every stage: no
+/// call of the script ran, so the environment's stage, whose initialization is given the inventory's addresses,
+/// did not; nothing was reserved and nothing mapped, and the device lock is free again. A start whose refusal
+/// came only at its attach would have run the environment's stage over that address first. With the recorded
+/// pair at the address the same start runs its stages, the environment's among them, and the stage holds its
+/// claim, and so the device lock, from ahead of the environment through its attach.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_caller_s_claim_that_reads_another_pci_pair_ends_the_start_ahead_of_the_environment() {
+    use crate::storage::{IdentityPart, SpdkAttachError};
+    let mut process = Process::new();
+    let inventory = mappings(true);
+    let nvme = inventory
+        .nvme
+        .clone()
+        .expect("the inventory records the volume");
+    // The stage reads its controller on a host of its own, which shows a function at the recorded address.
+    let owner = crate::bind::authority_tests::Setup::new();
+    let host = owner.host().clone();
+    let function = host.pci(&nvme.bdf);
+    let stamp = |pair: (u16, u16)| {
+        std::fs::write(function.join("vendor"), format!("{:#06x}\n", pair.0)).unwrap();
+        std::fs::write(function.join("device"), format!("{:#06x}\n", pair.1)).unwrap();
+    };
+    let other = (nvme.pci.0, nvme.pci.1 ^ 0x0100);
+    stamp(other);
+    process.script.volume.set(true);
+    process.inventory = inventory;
+    process.caller.claiming = Some((host.clone(), nvme.clone()));
+    let (ended, log) = process.served(None, None);
+    let refused = StartError::CallerClaim(Refused);
+    assert_eq!(refused.stage(), None);
+    assert_eq!(ended.body, Err(refused));
+    assert_eq!(ended.release, Ok(super::ReleaseReport::default()));
+    assert_eq!(
+        log,
+        [],
+        "no acquisition ran: the environment's stage was given no address"
+    );
+    let memory = process.memory.as_ref().expect("the start ran");
+    assert!(memory.all().is_empty(), "nothing was mapped");
+    assert!(!process.latched(), "the start reserved nothing");
+    assert!(process.caller.claimed.is_none(), "the stage holds no claim");
+    let pair = IdentityPart::Pci { read: Some(other) };
+    assert_eq!(
+        DeviceClaim::acquire(&host, &nvme).err(),
+        Some(SpdkAttachError::Identity(pair)),
+        "the refusal is the claim's read of the pair, and the device lock is free behind it"
+    );
+    stamp(nvme.pci);
+    let (current, log) = process.served(None, None);
+    current.body.expect("the recorded pair starts");
+    assert_eq!(
+        ups(&log),
+        UP,
+        "every stage ran, the environment's behind the claim"
+    );
+    assert!(
+        matches!(
+            DeviceClaim::acquire(&host, &nvme),
+            Err(SpdkAttachError::DeviceLock(_))
+        ),
+        "the stage holds its claim's device lock"
+    );
+    assert!(process.caller.claimed.is_some());
+    released(current.release);
+}
+
 /// A start that cannot begin calls no stage: an unreadable core and an
 /// invalid arena configuration each return their error with nothing
 /// acquired and the environment unspent.
@@ -1718,6 +2134,105 @@ fn each_refused_release_stage_ends_the_release_there() {
             "{plant:?}: a port the release did not stop stops as its drop stops it"
         );
     }
+}
+
+/// A served start under `plant` whose release is required held at the
+/// port's close with the driver's status as the port's cause: each stage
+/// ahead of the port's close ran and is reported so, the port's close is
+/// called and is not among them, no stage behind it is called, the arena
+/// makes no unmap call and stays mapped, one teardown watchdog is armed,
+/// and nothing asks for containment: the port's stop was proven, which
+/// the function's clear bus mastering shows beside the stop's place among
+/// the stages that ran, and the teardown's deadline has not passed.
+fn held_at_the_failed_close(plant: Option<Plant>) {
+    let mut process = Process::new();
+    let (ended, log) = process.served(None, plant);
+    ended.body.expect("the start reached its body");
+    let stage = ReleaseStage::PortClose;
+    let at = DOWN.iter().position(|(down, _)| *down == stage).unwrap();
+    let ran: Vec<_> = DOWN[..at].iter().map(|(down, _)| *down).collect();
+    let held = match ended.release {
+        Err(held) => held,
+        Ok(report) => {
+            let stages = report.stages;
+            assert!(
+                stages.contains(&stage),
+                "a complete release closed the port"
+            );
+            panic!("the release names the port's close among the stages that ran: {stages:?}")
+        }
+    };
+    let called: Vec<_> = ran.iter().copied().chain([stage]).collect();
+    let cause = Cause::Port(PortError::Native("close", CLOSE_STATUS));
+    assert_eq!(held, Held { stage, cause, ran });
+    assert_eq!(downs(&log), called, "no stage behind the close is called");
+    assert_eq!(process.unmaps(), 0, "the arena makes no unmap call");
+    assert_eq!(process.mapped(), 1, "the held arena stays mapped");
+    assert_eq!(process.stages.armed, 1, "one teardown watchdog is armed");
+    let mastering = process.stages.pci.command() & BUS_MASTER;
+    assert_eq!(mastering, 0, "the port's stop cleared bus mastering");
+    let asked = process.supervisor.requests();
+    assert_eq!(asked, 0, "a proven stop, and the deadline has not passed");
+}
+
+/// Record `port-close-returns-the-drivers-failure`: a start whose port's
+/// driver fails its close ends with the release held at the port's close,
+/// with the driver's status as the port's cause. The caller's detach and
+/// every later stage are not called, so the caller keeps what its detach
+/// gives up, and the port's close is not among the stages the release
+/// reports as ran.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_port_whose_driver_fails_its_close_holds_the_release_at_the_port_s_close() {
+    held_at_the_failed_close(Some(Plant::FailedClose));
+}
+
+/// The control of `port-close-returns-the-drivers-failure`: over a driver
+/// whose close returns zero the release runs to its end, and the same
+/// check fails at its read of the release's outcome, which names the
+/// port's close among the stages that ran. A close that drops its driver's
+/// status gives a failed close that outcome as well.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+#[should_panic(expected = "the release names the port's close among the stages that ran")]
+fn negative_control_a_driver_whose_close_returns_zero_fails_the_hold_at_the_port_s_close() {
+    held_at_the_failed_close(None);
+}
+
+/// The native stages' close stage returns what the port's close returns:
+/// the release reads the port's close through it on a device. Over a
+/// stopped, detached port whose scripted driver fails its close, the stage
+/// hands back the native error of the step `close` with the status, and
+/// over a driver whose close returns zero it returns `Ok`. The stage makes
+/// the port's close and no other call, so no environment starts and no
+/// device is reached.
+///
+/// The case rejects a native stage that drops the port's refusal and
+/// returns `Ok`, over which a release on a device records a failed close
+/// as a stage that ran.
+#[test]
+fn the_native_close_stage_returns_what_the_port_s_close_returns() {
+    let (env, arena) = (Environment::detached(), new_arena());
+    let dir = Dir::new(0x0402, None);
+    let closed = |status: i32| {
+        let registration = ready(&env, &arena);
+        let function = Function::file_backed(&dir.0).unwrap();
+        let supervisor = Arc::new(Recorder::new());
+        let port = EnaPort::detached(function, None, registration.id(), true, supervisor)
+            .driver_close(move || status);
+        let undone = registration.unregister(&watchdog()).unwrap();
+        let closed = Stages::<TestPlatform>::close_port(&mut Native::default(), port, &undone);
+        closed.map_err(|refused| refused.error())
+    };
+    let refused = PortError::Native("close", CLOSE_STATUS);
+    assert_eq!(closed(CLOSE_STATUS), Err(refused));
+    assert_eq!(closed(0), Ok(()));
 }
 
 /// A watched release stage that refuses behind the teardown's deadline is
@@ -2294,6 +2809,7 @@ fn a_caller_s_lease_without_a_stop_proof_holds_the_release_at_the_caller_s_stop(
         &mut process.stages,
         &config(),
         &mappings(false),
+        None,
         process.supervisor.clone(),
         TestPlatform::heap(4096),
         &mut EngineBudget::unlimited(),
@@ -2324,6 +2840,7 @@ fn a_start_without_a_caller_s_stage_or_a_peer_runs_every_other_stage() {
         &mut process.stages,
         &peerless,
         &mappings(false),
+        None,
         process.supervisor.clone(),
         TestPlatform::heap(4096),
         &mut EngineBudget::unlimited(),
@@ -2344,20 +2861,24 @@ fn a_start_without_a_caller_s_stage_or_a_peer_runs_every_other_stage() {
 /// each peer's station in the configuration's order, which is the order of
 /// their `PeerId`s: a base port other than the fixture's, and two peers in
 /// an order that sorting by address, by port or by next-hop MAC would
-/// change.
+/// change. The first is the fixture's peer behind the subnet's router and
+/// the second a peer of the subnet under a MAC of its own, as a record the
+/// mappings read admits holds two next-hop MACs. The inventory records the
+/// two in the other order, so a start that paired the configured peers with
+/// the recorded MACs by position would address each peer to the other's.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
 fn the_wire_gets_the_configured_base_port_and_the_peers_in_their_order() {
-    let far = (Ipv4Addr::new(10, 0, 2, 9), 9400, [0x0a, 0, 0, 0, 1, 9]);
-    let near = (PEERS[0].0, PEERS[0].1, [0x0a, 0, 0, 0, 1, 1]);
+    let routed = (PEERS[0].0, PEERS[0].1, [0x0a, 0, 0, 0, 1, 1]);
+    let inside = (Ipv4Addr::new(10, 0, 1, 9), 8400, [0x0a, 0, 0, 0, 1, 0]);
     let mut process = Process::new();
     let eni = process.inventory.eni.as_mut().expect("the fixture's ENI");
-    eni.next_hops.push((far.0, far.2));
+    eni.next_hops.insert(0, (inside.0, inside.2));
     let (ip, mac) = (eni.eni.ipv4, eni.eni.mac);
-    let peers = [(far.0, far.1), (near.0, near.1)];
+    let peers = [(routed.0, routed.1), (inside.0, inside.1)];
     let ordered = DataplaneConfig {
         port: 7411,
         peers: &peers,
@@ -2378,8 +2899,8 @@ fn the_wire_gets_the_configured_base_port_and_the_peers_in_their_order() {
     let expected = (
         station(ip, 7411, mac, SOURCE_PORTS),
         vec![
-            station(far.0, far.1, far.2, SOURCE_PORTS),
-            station(near.0, near.1, near.2, SOURCE_PORTS),
+            station(routed.0, routed.1, routed.2, SOURCE_PORTS),
+            station(inside.0, inside.1, inside.2, SOURCE_PORTS),
         ],
     );
     assert_eq!(addressed, Some(expected));
@@ -2444,8 +2965,9 @@ fn the_native_binding_s_state_directory_is_an_entry_of_the_checked_scratch_base(
 /// latch back. Once an environment's attempt spent the latch, a start over
 /// this host's own inventory is refused as a second start. No start here
 /// calls the platform, charges the budget or runs its body. Where the
-/// host's identity is unreadable, the inventory's check refuses every start,
-/// and the case ends behind its first part.
+/// host's instance or boot ID cannot be read or stands under a mount, the
+/// inventory's check refuses every start, and the case ends behind its
+/// first part.
 #[test]
 fn the_native_binding_refuses_a_stale_inventory_and_a_second_start_with_nothing_acquired() {
     let id = concat!(
@@ -2496,7 +3018,7 @@ fn the_native_binding_refuses_a_stale_inventory_and_a_second_start_with_nothing_
             !Environment::latched(),
             "a stale inventory reserves nothing"
         );
-        if let Some((instance, boot)) = Host::system().instance_and_boot() {
+        if let Some((instance, boot)) = Host::system().shown_instance_and_boot() {
             let current = Mappings {
                 instance,
                 boot,

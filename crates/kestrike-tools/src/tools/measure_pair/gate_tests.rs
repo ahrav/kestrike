@@ -809,7 +809,7 @@ fn the_draw_the_large_row_and_the_table_follow_the_workload_file() {
     let ended = desk.lines(&lines, &["--record", path.to_str().expect("UTF-8")]);
     assert_eq!(ended.code, 0, "{:?}", ended.err);
     let figures = |row: &str| {
-        let head = format!("MEASURE {{\"target\": \"io2.{row}\", ");
+        let head = format!("MEASURE {{\"target\": \"io2-served.{row}\", ");
         let line = ended.out.lines().find_map(|line| line.strip_prefix(&head));
         line.expect("the row's line").to_owned()
     };

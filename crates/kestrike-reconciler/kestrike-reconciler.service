@@ -10,7 +10,8 @@ User=kestrike-reconciler
 Group=kestrike-reconciler
 ExecStart=/usr/local/bin/kestrike-reconciler run --config /etc/kestrike-reconciler/config.json
 Restart=always
-RestartSec=30
+# The delay exceeds the 60 s window of the alarm row status-absent.
+RestartSec=75
 # A refused configuration (2), a withdrawn store client (3) and a refused state directory (4) wait for an operator.
 RestartPreventExitStatus=2 3 4
 # SIGTERM ends the run after the tick in progress; a tick reads every shard's records under the store client's

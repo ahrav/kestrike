@@ -18,7 +18,9 @@
 //! - A slot holds a reading and a verdict. The reading is what the snapshot
 //!   holds for the supply, on every kind; a snapshot that does not decode
 //!   reads [`Observation::Undecodable`] with its [`IdentifyMalformed`], and
-//!   S4 reads nothing at attach.
+//!   S4 reads [`LossReading::LabelAtOpen`] where its mechanism is
+//!   [`Mechanism::LabelAtOpen`] on a single-reach identity, and
+//!   [`LossReading::NothingAtAttach`] otherwise.
 //! - The verdict is the judgment of the one mechanism [`mechanism`] gives
 //!   the kind for the supply, subject to the sealed rule when the supply is S2
 //!   and the kind is `nvme` or `hdd`. A kind with none reads
@@ -36,12 +38,12 @@
 //!   [`Mechanism::SingleReach`], which reads
 //!   [`SupplyRefusal::SharedNamespace`] when NMIC bit 0 of the mapped
 //!   namespace's Identify data is set. S4 uses [`Mechanism::LabelAtOpen`]
-//!   only when [`assume_supplies`] or [`assume_label`] selects the kind in a
-//!   crate test. With no such selection S4 reads
+//!   only when `assume_supplies` or `assume_label` selects the kind in a
+//!   crate test, or when a `kinds-*` subcommand of the `measure` build
+//!   selects it through `assume_label`. By default, S4 reads
 //!   [`SupplyRefusal::NoMechanism`], so the driver's attach of a
 //!   single-reach kind ends unsupplied before Get Features and the I/O
-//!   queue. Under [`assume_label`] S1 and S2 read the verdicts their
-//!   mechanisms judge.
+//!   queue.
 //! - On a kind whose S1 or S2 has a mechanism, both slots take their
 //!   verdicts from one call of [`PersistenceProfile::derive`] over the facts
 //!   the volume later reads.
@@ -57,8 +59,12 @@
 
 use std::fmt;
 
-use super::identify::{AttachFacts, BlockWrite, IdentifyFacts, IdentifyMalformed, ReadShare};
+use super::identify::{
+    AttachFacts, BlockWrite, IDENTIFY_LEN, IdentifyFacts, IdentifyMalformed, IdentifySnapshot,
+    ReadShare,
+};
 use super::profile::{DeriveRefusal, PersistenceProfile, UnitSource};
+use super::torn_write::TornWriteFields;
 use super::{SpdkAttachError, recorded_identity};
 
 use crate::bind::{
@@ -335,6 +341,7 @@ impl LossState {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Assumption {
     /// `Supplies` accepts S1, S2 and S4 unjudged.
+    #[cfg(test)]
     Supplies,
     Label,
 }
@@ -351,7 +358,7 @@ fn assumed(kind: DeviceKind) -> bool {
     ASSUMED.get().is_some_and(|(selected, _)| selected == kind)
 }
 
-#[cfg(any(test, feature = "measure"))]
+#[cfg(test)]
 fn unjudged(kind: DeviceKind) -> bool {
     ASSUMED.get() == Some((kind, Assumption::Supplies))
 }
@@ -361,20 +368,21 @@ const fn assumed(_: DeviceKind) -> bool {
     false
 }
 
-#[cfg(not(any(test, feature = "measure")))]
+#[cfg(not(test))]
 const fn unjudged(_: DeviceKind) -> bool {
     false
 }
 
 #[cfg(not(any(test, feature = "measure")))]
 const _: () = assert!(
-    !assumed(DeviceKind::Ebs)
-        && !assumed(DeviceKind::Nvme)
-        && !assumed(DeviceKind::Hdd)
-        && !unjudged(DeviceKind::Ebs)
-        && !unjudged(DeviceKind::Nvme)
-        && !unjudged(DeviceKind::Hdd),
-    "only the crate's tests and the measure build select a kind whose supplies are assumed"
+    !assumed(DeviceKind::Ebs) && !assumed(DeviceKind::Nvme) && !assumed(DeviceKind::Hdd),
+    "only the crate's tests and a build with the feature `measure` select a kind whose label is assumed"
+);
+
+#[cfg(not(test))]
+const _: () = assert!(
+    !unjudged(DeviceKind::Ebs) && !unjudged(DeviceKind::Nvme) && !unjudged(DeviceKind::Hdd),
+    "only the crate's tests select a kind whose supplies are accepted unjudged"
 );
 
 /// Each call selects `kind` for S1, S2 and S4 acceptance on the calling thread.
@@ -471,9 +479,41 @@ pub(crate) fn attaches_kind(kind: DeviceKind, pci: (u16, u16)) -> bool {
     crate::bind::identity_row(kind, pci).is_some() && attaches_row(mechanisms(kind, pci))
 }
 
-/// `shared_namespace` tests NMIC bit 0 at byte 30 of the Identify Namespace structure in `raw`.
-fn shared_namespace(raw: &super::identify::IdentifyRaw) -> bool {
-    raw.namespace()[std::mem::offset_of!(spdk_sys::spdk_nvme_ns_data, nmic)] & 1 == 1
+/// `shared_namespace` tests NMIC bit 0 at byte 30 of the Identify Namespace structure `page`.
+fn shared_namespace(page: &[u8; IDENTIFY_LEN]) -> bool {
+    page[std::mem::offset_of!(spdk_sys::spdk_nvme_ns_data, nmic)] & 1 == 1
+}
+
+/// Whether `controller` and `namespace`, later bytes of the two Identify structures `accepted` holds, still
+/// report what a driver holds of them while it runs: every fact the attach decodes and reads, with NMIC bit 0,
+/// the torn-write fields and the reservation capabilities.
+///
+/// - Every fact [`IdentifyFacts::decode`] reads: the controller's vendor, serial, model, firmware, version,
+///   volatile write cache, ONCS, CTRATT, MDTS, AWUN, AWUPF and ACWU, and the namespace's size (NSZE), active
+///   format with its block size and metadata size, NSFEAT bits 1 and 6, NAWUN, NAWUPF, NACWU, NABSN, NABO,
+///   NABSPF and NOIOB.
+/// - NMIC bit 0, which S3 reads, and the torn-write fields the profile reads.
+/// - RESCAP, the namespace's reservation capabilities: a driver that fences by reservations rests on the
+///   reservation types the namespace takes and on whether a reservation persists through a power loss.
+///
+/// The fields it does not hold are the namespace's allocation counts (NCAP, NUSE, NVMCAP) and the fields that
+/// neither the acceptance, the driver's limits nor the persistence profile reads, so bytes that differ in those
+/// alone answer `true`. A snapshot that did not decode has no facts to hold: it is held byte for byte. The
+/// comparison reads the bytes in place and allocates nothing.
+pub(crate) fn facts_hold(
+    accepted: &IdentifySnapshot,
+    controller: &[u8; IDENTIFY_LEN],
+    namespace: &[u8; IDENTIFY_LEN],
+) -> bool {
+    let raw = accepted.raw();
+    let Ok(facts) = accepted.decoded() else {
+        return controller == raw.controller() && namespace == raw.namespace();
+    };
+    let rescap = std::mem::offset_of!(spdk_sys::spdk_nvme_ns_data, nsrescap);
+    raw.decoded_bytes_hold(facts.lba_format, controller, namespace)
+        && shared_namespace(namespace) == shared_namespace(raw.namespace())
+        && TornWriteFields::of_page(namespace, facts) == TornWriteFields::decode(raw, facts)
+        && namespace[rescap] == raw.namespace()[rescap]
 }
 
 fn observe<T>(
@@ -569,9 +609,9 @@ impl DeviceAcceptance {
             below_unit(kind).filter(|_| unit_bytes < UNIT_BYTES)
         });
         let refusal = derived.err();
-        let shared_namespace = shared_namespace(facts.identify.raw());
+        let shared_namespace = shared_namespace(facts.identify.raw().namespace());
         let verdict = |supply: Supply| {
-            let unjudged = unjudged(kind) && supply != Supply::Ownership;
+            let assumed_supply = unjudged(kind) && supply != Supply::Ownership;
             let mechanism = row[supply.index()].map(|mechanism| match (mechanism, small) {
                 (Mechanism::IdentifyAtomicUnit, Some(sealed)) => sealed,
                 (mechanism, _) => mechanism,
@@ -581,7 +621,7 @@ impl DeviceAcceptance {
                 Some(Mechanism::SingleReach) if shared_namespace => {
                     SupplyVerdict::Refused(SupplyRefusal::SharedNamespace)
                 }
-                Some(mechanism) if unjudged => SupplyVerdict::Accepted(mechanism),
+                Some(mechanism) if assumed_supply => SupplyVerdict::Accepted(mechanism),
                 Some(mechanism) => mechanism.judge(refusal),
             }
         };

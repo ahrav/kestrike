@@ -89,6 +89,8 @@ use crate::storage::store_tests::{OWNER, SPARE, record, shard as sid};
 
 const MODEL: &[u8] = include_bytes!("../../../../quint/creation.qnt");
 const STATE: &str = "creationCase::creation::st";
+/// The traces the `creation_fixtures` tool writes: ten directed recipes, then sixteen seeded runs of twenty-four
+/// steps of the model's `step`. Each seeded run's name consists of `step_` followed by its hexadecimal seed.
 const FIXTURES: [(&str, &str); 26] = [
     (
         "create_then_replay",

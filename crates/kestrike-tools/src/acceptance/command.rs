@@ -112,7 +112,7 @@ const fn optional(names: &'static [&'static str]) -> Opt {
 /// line to standard error and returns 2 where that write succeeds.
 ///
 /// The caller trusts the checkout at `top`: the checks build the lister from it with Cargo and start
-/// the lister, the Python command and Git's listing of the tracked files there, each under the limit of
+/// the lister and Git's listing of the tracked files there, each under the limit of
 /// the `Sources`, and `judge` starts the tool `verify-receipts` of this process's image, [`IMAGE`],
 /// on the resolved `top` at most once for each lane whose paths and pins pass the lane's checks, under
 /// [`LANE_TIMEOUT`]. The lane's pins bind the verifier's judgment since it reads the catalog and the
