@@ -6069,10 +6069,11 @@ fn starts_behind_a_hold(shard: &ShardReport) -> Vec<(u64, u64, u64)> {
 }
 
 /// Under the fleet's rerun arm the held processes of the lost-alone script rerun with no event of the script. The
-/// script is that of the case above less its `Action::Rerun`: H3's restart over the lost volume holds, H0's
-/// takeover of it is refused and its next incarnation holds, and behind the replacement H1's fresh activation
-/// holds at a kept command. The arm queues the next incarnation of each, so the activation's retry serves s3 cold
-/// at `E = 2`, as the scripted rerun's does, and the lone loss earns its credit. Each start behind a `Held` end
+/// script is that of the case above less its `Action::Rerun`: H3's restart over the lost volume holds, and each
+/// rerun of it holds again until the volume is replaced; no process of H0, the shard's standby, ends held; and
+/// behind the replacement H1's fresh activation holds at a kept command. The arm queues the next incarnation of
+/// each held process, so the activation's retry serves s3 cold at `E = 2`, as the scripted rerun's does, and the
+/// lone loss earns its credit. Each start behind a `Held` end
 /// stands [`HELD_RERUN_ROUNDS`] rounds or more behind the round the held run ended: the queue holds the entry to
 /// that round, which is the earliest the host loop runs it. The host log's count of reruns reads those starts
 /// and the starts behind a `Refused` end together, less one, the activation's retry, which the activation's own
@@ -6108,10 +6109,10 @@ fn under_the_rerun_arm_each_held_process_reruns_with_no_script_event_and_the_act
     let early = |&&(_, held, next): &&(u64, u64, u64)| next < held + HELD_RERUN_ROUNDS;
     assert_eq!(behind.iter().find(early), None, "{behind:?}");
     let hosts: BTreeSet<u64> = behind.iter().map(|&(host, ..)| host).collect();
-    assert_eq!(hosts, BTreeSet::from([H0, H1, H3]), "{behind:?}");
-    // H0's incarnation behind its refused takeover held and reran, and a rerun of it that held again reran.
-    let successor = behind.iter().filter(|&&(host, ..)| host == H0).count();
-    assert!(successor >= 2, "{behind:?}");
+    assert_eq!(hosts, BTreeSet::from([H1, H3]), "{behind:?}");
+    // H3's restart over the lost volume held and reran, and a rerun of it that held again reran.
+    let restarts = behind.iter().filter(|&&(host, ..)| host == H3).count();
+    assert!(restarts >= 2, "{behind:?}");
     // H1's fresh activation held, and its one retry started behind that hold.
     assert!(behind.iter().any(|&(host, ..)| host == H1), "{behind:?}");
     // The queue also runs the next incarnation of a process whose run ended under `Refused`, and the host log
