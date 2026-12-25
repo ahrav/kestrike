@@ -69,6 +69,7 @@ fn carried(from: &Setup, to: &Setup) {
 fn words(former_session: u64) -> Words {
     let listed = |at_us| Listed {
         at_us,
+        volume: former_binding().volume,
         rows: vec![SUCCESSOR_INSTANCE.to_owned()],
     };
     Words {
@@ -203,7 +204,7 @@ fn successor_record(setup: &Setup, ordinal: u64) -> (serde_json::Value, Record) 
 
 fn outcomes(record: &Record) -> Vec<(&str, &str)> {
     (record.acts.iter())
-        .map(|(act, outcome)| (act.as_str(), outcome.as_str()))
+        .map(|(act, _, outcome)| (act.as_str(), outcome.as_str()))
         .collect()
 }
 
@@ -216,6 +217,14 @@ fn warm(setup: &Setup, ordinal: u64) -> Result<(), String> {
             said.unwrap_or("nothing")
         )),
     }
+}
+
+fn played(acts: usize) -> Vec<(&'static str, &'static str)> {
+    let outcome = |act: &&'static str| match *act {
+        "enroll" => (*act, "seen"),
+        act => (act, "ok"),
+    };
+    ACTS[..acts].iter().map(outcome).collect()
 }
 
 fn hex(bytes: [u8; 16]) -> String {
@@ -264,7 +273,7 @@ fn a_successor_takes_the_carried_store_s_volume_warm_and_serves_what_the_former_
     );
 
     let (value, parsed) = successor_record(&took.setup, 1);
-    let all: Vec<(&str, &str)> = ACTS.iter().map(|act| (*act, "ok")).collect();
+    let all = played(6);
     assert_eq!(outcomes(&parsed), all, "{value}");
     assert_eq!(
         (parsed.former, parsed.session),
@@ -421,7 +430,11 @@ fn listings_nearer_than_the_settle_time_or_naming_the_former_owner_end_at_the_ma
         let former = words.former.as_str().to_owned();
         words.listings[1].rows.push(former);
     };
-    let plants: [(&str, Plant<'_>); 2] = [("near", &near), ("named", &named)];
+    let early = |words: &mut Words, _: &Taking| {
+        words.listings[0].at_us -= 1;
+        words.listings[1].at_us -= 1;
+    };
+    let plants: [(&str, Plant<'_>); 3] = [("near", &near), ("named", &named), ("detach", &early)];
     for (what, plant) in plants {
         let refused = refused_by(plant, own(), unspoiled);
         let tenured = &refused.took.tenured;
@@ -431,11 +444,11 @@ fn listings_nearer_than_the_settle_time_or_naming_the_former_owner_end_at_the_ma
             "{what}: {tenured:?}"
         );
         let (value, parsed) = successor_record(&refused.took.setup, 1);
-        let mut expected: Vec<(&str, &str)> = ACTS.iter().map(|act| (*act, "ok")).collect();
+        let mut expected = played(6);
         expected[5].1 = "Conflict";
         assert_eq!(outcomes(&parsed), expected, "{what}: {value}");
         assert_eq!(parsed.session, None, "{what}: {value}");
-        assert_eq!(parsed.reports, 0, "{what}: {value}");
+        assert_eq!(parsed.reports.len(), 0, "{what}: {value}");
         let open = record(&refused.took.setup, "cell-open.1");
         assert_eq!(
             (&open["open"], &open["reason_code"]),
@@ -469,7 +482,7 @@ fn a_takeover_nominated_with_the_mark_skipped_is_refused_unfenced_with_no_device
         "{tenured:?}"
     );
     let (value, parsed) = successor_record(&refused.took.setup, 1);
-    let played: Vec<(&str, &str)> = ACTS[..5].iter().map(|act| (*act, "ok")).collect();
+    let played = played(5);
     assert_eq!(outcomes(&parsed), played, "{value}");
     let stored = shard_record(&refused.took.setup);
     assert_eq!(
@@ -539,9 +552,23 @@ fn a_carried_store_that_lacks_a_page_or_is_of_another_tenure_is_refused_with_not
     let elsewhere = |words: &mut Words, _: &Taking| {
         words.former = InstanceId::new("i-0cccccccccccccccc").unwrap();
     };
-    let plants: [(&str, Plant<'_>, &str); 2] = [
+    let foreign = |words: &mut Words, _: &Taking| {
+        words.listings[0].volume = "vol-0aaaaaaaaaaaaaaaa".to_owned();
+    };
+    let unlisted = |words: &mut Words, _: &Taking| words.listings[1].rows.clear();
+    let plants: [(&str, Plant<'_>, &str); 4] = [
         ("session", &later, "KESTRIKE_CELL_FORMER_SESSION"),
         ("instance", &elsewhere, "KESTRIKE_CELL_FORMER_INSTANCE"),
+        (
+            "volume",
+            &foreign,
+            "KESTRIKE_CELL_LISTING_FIRST names another volume",
+        ),
+        (
+            "unlisted",
+            &unlisted,
+            "KESTRIKE_CELL_LISTING_SECOND lists no attachment",
+        ),
     ];
     for (what, plant, named) in plants {
         let refused = refused_by(plant, own(), unspoiled);
@@ -743,7 +770,7 @@ fn a_restart_whose_first_report_names_nobody_is_refused_and_its_record_shows_the
         "{tenured:?}"
     );
     let (value, parsed) = successor_record(&again.setup, 2);
-    assert_eq!((parsed.reports, parsed.session), (1, None), "{value}");
+    assert_eq!((parsed.reports.len(), parsed.session), (1, None), "{value}");
     assert_eq!(
         value["reports"][0]["rows"],
         serde_json::json!([]),
@@ -841,6 +868,23 @@ fn a_successor_that_opens_cold_though_the_former_owner_s_device_holds_the_checkp
         warm(&again.setup, 2),
         Err("the open record says cold".to_owned())
     );
+    let dir = &again.setup.state;
+    let text = super::super::cell::state::read(dir, "cell-successor.2").unwrap();
+    let held = Record::parse(&text.unwrap())
+        .unwrap()
+        .held_to(&opening(dir, 2));
+    assert_eq!(
+        held,
+        Err("the open record says cold: a successor's start opens warm".to_owned())
+    );
+    for ordinal in [1, 2] {
+        std::fs::write(dir.join(format!("cell-start.{ordinal}")), "{}\n").unwrap();
+    }
+    assert_eq!(
+        successor::recorded(dir, false),
+        1,
+        "a cold open fails the start"
+    );
 }
 
 fn worded(words: &[(&str, &str)]) -> Result<Words, String> {
@@ -856,8 +900,11 @@ const STATED: [(&str, &str); 5] = [
     ("FORMER_INSTANCE", "i-0123456789abcdef0"),
     ("FORMER_SESSION", "4294967298"),
     ("DETACHED_US", "1700000000000000"),
-    ("LISTING_FIRST", "1700000300000000:i-0bbbbbbbbbbbbbbb0"),
-    ("LISTING_SECOND", "1700000600000000:"),
+    (
+        "LISTING_FIRST",
+        "1700000300000000:vol-0123456789abcdef0:i-0bbbbbbbbbbbbbbb0",
+    ),
+    ("LISTING_SECOND", "1700000600000000:vol-0123456789abcdef0:"),
 ];
 
 #[test]
@@ -870,10 +917,12 @@ fn the_takeover_s_words_read_as_stated_and_a_word_out_of_its_rule_is_refused_by_
     );
     let first = Listed {
         at_us: 1_700_000_300_000_000,
+        volume: "vol-0123456789abcdef0".to_owned(),
         rows: vec!["i-0bbbbbbbbbbbbbbb0".to_owned()],
     };
     let second = Listed {
         at_us: 1_700_000_600_000_000,
+        volume: "vol-0123456789abcdef0".to_owned(),
         rows: Vec::new(),
     };
     assert_eq!(read.listings, [first, second]);
@@ -892,10 +941,24 @@ fn the_takeover_s_words_read_as_stated_and_a_word_out_of_its_rule_is_refused_by_
         ("FORMER_SESSION", "+4294967298"),
         ("DETACHED_US", "1.7e15"),
         ("LISTING_FIRST", "1700000300000000"),
-        ("LISTING_FIRST", ":i-0bbbbbbbbbbbbbbb0"),
-        ("LISTING_SECOND", "1700000600000000:i-0bbbbbbbbbbbbbbb0,"),
-        ("LISTING_SECOND", "1700000600000000:i-0bbb bbbb"),
-        ("LISTING_SECOND", "-1:"),
+        (
+            "LISTING_FIRST",
+            ":vol-0123456789abcdef0:i-0bbbbbbbbbbbbbbb0",
+        ),
+        ("LISTING_FIRST", "1700000300000000:i-0bbbbbbbbbbbbbbb0"),
+        (
+            "LISTING_FIRST",
+            "1700000300000000:volume:i-0bbbbbbbbbbbbbbb0",
+        ),
+        (
+            "LISTING_SECOND",
+            "1700000600000000:vol-0123456789abcdef0:i-0bbbbbbbbbbbbbbb0,",
+        ),
+        (
+            "LISTING_SECOND",
+            "1700000600000000:vol-0123456789abcdef0:i-0bbb bbbb",
+        ),
+        ("LISTING_SECOND", "-1:vol-0123456789abcdef0:"),
     ];
     for (short, value) in rows {
         let mut words = STATED;
@@ -917,15 +980,24 @@ fn the_start_s_read_of_the_record_exits_1_where_the_reader_refuses_it_behind_an_
     let (_former, _doubled, took, _) = taken_over();
     let dir = &took.setup.state;
     std::fs::write(dir.join("cell-start.1"), "{}\n").unwrap();
-    assert_eq!(successor::recorded(dir), 0);
+    assert_eq!(successor::recorded(dir, true), 0);
+    assert_eq!(
+        successor::recorded(dir, false),
+        1,
+        "a takeover's record behind a restart"
+    );
     let name = dir.join("cell-successor.1");
     let text = std::fs::read_to_string(&name).unwrap();
     let mut value: serde_json::Value = serde_json::from_str(&text).unwrap();
     drop(value["acts"].as_array_mut().unwrap().pop());
     std::fs::write(&name, format!("{value}\n")).unwrap();
-    assert_eq!(successor::recorded(dir), 1, "a record with no mark act");
+    assert_eq!(
+        successor::recorded(dir, true),
+        1,
+        "a record with no mark act"
+    );
     std::fs::remove_file(&name).unwrap();
-    assert_eq!(successor::recorded(dir), 1, "no record");
+    assert_eq!(successor::recorded(dir, true), 1, "no record");
 }
 
 #[test]
@@ -1032,7 +1104,10 @@ fn the_reader_holds_each_member_of_the_record_to_its_form() {
     let open = opening(dir, 1);
     let value: serde_json::Value = serde_json::from_str(&text).unwrap();
     type Alter = fn(&mut serde_json::Value);
-    let unparsed: [(&str, Alter); 9] = [
+    let unparsed: [(&str, Alter); 10] = [
+        ("rows", |value| {
+            value["reports"][0]["rows"] = serde_json::json!([])
+        }),
         ("form", |value| value["form"] = 2.into()),
         ("start", |value| value["start"] = "flip".into()),
         ("store", |value| value["store"] = "own".into()),
@@ -1055,7 +1130,20 @@ fn the_reader_holds_each_member_of_the_record_to_its_form() {
         alter(&mut altered);
         assert!(Record::parse(&format!("{altered}\n")).is_err(), "{what}");
     }
-    let unheld: [(&str, Alter); 4] = [
+    let unheld: [(&str, Alter); 10] = [
+        ("enroll", |value| value["acts"][1]["outcome"] = "ok".into()),
+        ("mark ahead", |value| value["acts"][5]["at_us"] = 1.into()),
+        ("mark stale", |value| {
+            let second = value["listings"][1]["at_us"].as_u64().unwrap();
+            value["acts"][5]["at_us"] = (second + 900_000_001).into();
+        }),
+        ("report", |value| value["reports"][0]["at_us"] = 1.into()),
+        ("holder", |value| {
+            value["former"]["pair"]["host_id"] = "03".repeat(16).into()
+        }),
+        ("alone", |value| {
+            value["successor"]["pair"]["host_id"] = "03".repeat(16).into()
+        }),
         ("run", |value| value["run"] = "another".into()),
         ("cycle", |value| value["cycle"] = 2.into()),
         ("reason_code", |value| {
@@ -1073,7 +1161,11 @@ fn the_reader_holds_each_member_of_the_record_to_its_form() {
     let mut other = value.clone();
     other["ordinal"] = 2.into();
     std::fs::write(dir.join("cell-successor.1"), format!("{other}\n")).unwrap();
-    assert_eq!(successor::recorded(dir), 1, "a record of another start");
+    assert_eq!(
+        successor::recorded(dir, true),
+        1,
+        "a record of another start"
+    );
 }
 
 #[test]
@@ -1109,4 +1201,45 @@ fn the_launch_s_owner_names_the_successor_s_case_and_hands_its_unit_the_takeover
     assert_eq!(owner.read_names(), names);
     assert_eq!(owner.state_dir(), inner.state_dir());
     assert_eq!(owner.waits_behind_its_bind(), inner.waits_behind_its_bind());
+}
+
+#[test]
+fn listings_of_the_future_in_nanoseconds_or_long_past_are_refused_ahead_of_the_end_of_the_owner_s_attach()
+ {
+    const AHEAD: u64 = 4 * SETTLE_US;
+    let future = |words: &mut Words, _: &Taking| {
+        words.detached_us += AHEAD;
+        words.listings[0].at_us += AHEAD;
+        words.listings[1].at_us += AHEAD;
+    };
+    let nanoseconds = |words: &mut Words, _: &Taking| {
+        words.detached_us *= 1_000;
+        words.listings[0].at_us *= 1_000;
+        words.listings[1].at_us *= 1_000;
+    };
+    let past = |words: &mut Words, _: &Taking| {
+        words.detached_us -= 1_000_000_000;
+        words.listings[0].at_us -= 1_000_000_000;
+        words.listings[1].at_us -= 1_000_000_000;
+    };
+    let plants: [(&str, Plant<'_>); 3] = [
+        ("future", &future),
+        ("nanoseconds", &nanoseconds),
+        ("past", &past),
+    ];
+    for (what, plant) in plants {
+        let refused = refused_by(plant, own(), unspoiled);
+        let tenured = &refused.took.tenured;
+        let why =
+            "the second listing lies ahead of this host's reading or more than 900 s behind it";
+        assert_eq!(
+            (tenured.code.as_str(), tenured.reason.as_deref()),
+            ("mark", Some(why)),
+            "{what}: {tenured:?}"
+        );
+        let (value, parsed) = successor_record(&refused.took.setup, 1);
+        assert_eq!(outcomes(&parsed), played(4), "{what}: {value}");
+        let stored = shard_record(&refused.took.setup);
+        assert_ne!(stored.owner, successor::host(), "{what}: no takeover write");
+    }
 }

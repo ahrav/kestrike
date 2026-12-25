@@ -54,9 +54,13 @@ pub(crate) const CARRIED: &str = "carried";
 const FORM: u64 = 1;
 const ZONE: Zone = Zone(1);
 const REPORTS: usize = 2;
+pub(crate) const FRESH_US: u64 = 900_000_000;
 
-pub(crate) const PLAYED: &str = "the harness played the zone loop's acts through the product's reconciler, \
-                                 behind the provider's detach and both listings";
+pub(crate) const PLAYED: &str = "the harness established the mark this takeover starts from: it played the \
+                                 zone loop's record writes through the product's reconciler behind the \
+                                 provider's detach and both listings, with no attach recorded ahead of the \
+                                 attach, no end ahead of the detach, no live nomination, no fresh listing \
+                                 of its own and no host report read";
 pub(crate) const WAITED: &str = "the enrollment ran in a first call of the product's wait and the takeover in a \
                                  second one, as a standby's process that was started again between the two";
 pub(crate) const WRITERS: &str = "one host at a time wrote the store: the former owner's directory was copied \
@@ -77,6 +81,7 @@ pub(crate) fn pair() -> Pair {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Listed {
     pub(crate) at_us: u64,
+    pub(crate) volume: String,
     pub(crate) rows: Vec<String>,
 }
 
@@ -89,7 +94,9 @@ pub(crate) struct Words {
 }
 
 fn listed(text: &str) -> Option<Listed> {
-    let (at, rows) = text.split_once(':')?;
+    let (at, named) = text.split_once(':')?;
+    let (volume, rows) = named.split_once(':')?;
+    crate::failover::records::VolumeId::new(volume)?;
     let plain = !at.is_empty() && at.bytes().all(|byte| byte.is_ascii_digit());
     let at_us = plain.then(|| at.parse::<u64>().ok()).flatten()?;
     let row = |row: &str| {
@@ -101,7 +108,11 @@ fn listed(text: &str) -> Option<Listed> {
         "" => Some(Vec::new()),
         rows => rows.split(',').map(row).collect(),
     };
-    Some(Listed { at_us, rows: rows? })
+    Some(Listed {
+        at_us,
+        volume: volume.to_owned(),
+        rows: rows?,
+    })
 }
 
 impl Words {
@@ -173,6 +184,7 @@ pub(crate) struct Taking {
     reports: Rc<RefCell<Vec<Reported>>>,
     former: Cell<Option<Former>>,
     target: Cell<Option<Target>>,
+    barrier: Cell<Option<crate::storage::store::Version>>,
     pub(crate) unmarked: Cell<bool>,
 }
 
@@ -194,6 +206,7 @@ impl Taking {
             reports: Rc::new(RefCell::new(Vec::with_capacity(REPORTS))),
             former: Cell::new(None),
             target: Cell::new(None),
+            barrier: Cell::new(None),
             unmarked: Cell::new(false),
         }
     }
@@ -248,6 +261,24 @@ impl Taking {
         if record.active != holder.volume {
             return Err("the shard record names another volume than the bound one".to_owned());
         }
+        if record.checkpoint.map(|named| named.session) != Some(words.session) {
+            let named = Reader::name(FORMER_SESSION);
+            return Err(format!(
+                "the shard record names no checkpoint of the tenure {named} states"
+            ));
+        }
+        for (listing, short) in words.listings.iter().zip(LISTINGS) {
+            let named = Reader::name(short);
+            if listing.volume != holder.volume.as_str() {
+                return Err(format!("{named} names another volume than the bound one"));
+            }
+            let own = holder.instance.as_str();
+            if !listing.rows.iter().any(|row| row == own) {
+                return Err(format!(
+                    "{named} lists no attachment of this host's instance"
+                ));
+            }
+        }
         let held = match client.read::<VolumeRecord>(Key::Volume(holder.volume)) {
             Ok(read) => read.into_value(),
             Err(StoreError::Absent) => {
@@ -294,11 +325,11 @@ impl Taking {
 }
 
 impl Taking {
-    fn read<T>(&self, name: &'static str, read: Result<T, StoreError>) -> Result<T, Refusal> {
+    fn read<T>(&self, read: Result<T, StoreError>) -> Result<T, Refusal> {
         read.map_err(|error| {
             let outcome = format!("{:?}", ReconcileError::Store(error));
-            (self.acts.borrow_mut()).push((name, (self.wall_us)(), outcome.clone()));
-            (name, outcome)
+            (self.acts.borrow_mut()).push(("read", (self.wall_us)(), outcome.clone()));
+            ("read", outcome)
         })
     }
 
@@ -309,7 +340,7 @@ impl Taking {
         (shard, holder): (Shard, &Holder),
         (bounds, words): (&crate::failover::bounds::Bounds, &Words),
     ) -> Result<(), Refusal> {
-        let record = self.read("attach", steps.read::<ShardRecord>(Key::Shard(shard)))?;
+        let record = self.read(steps.read::<ShardRecord>(Key::Shard(shard)))?;
         let peers = [Peer {
             host: record.value().owner,
             instance: words.former,
@@ -321,7 +352,10 @@ impl Taking {
         };
         let (volume, host) = (holder.volume, holder.host);
         let recorded = steps.record_standby(gate, shard, volume, host, ERA, bounds, &binding);
-        self.act("attach", recorded.map(drop))
+        self.act("attach", recorded.map(drop))?;
+        let barrier = self.read(steps.read::<ShardRecord>(Key::Shard(shard)))?;
+        self.barrier.set(Some(barrier.version()));
+        Ok(())
     }
 
     fn fenced<S: Store, L: WatermarkLog>(
@@ -330,20 +364,21 @@ impl Taking {
         gate: &StandbyGate,
         (shard, holder): (Shard, &Holder),
         (bounds, words): (&crate::failover::bounds::Bounds, &Words),
-        persisted: Option<String>,
+        (pair, persisted): (Pair, Option<String>),
     ) -> Result<(), Refusal> {
-        let held = steps.read::<VolumeRecord>(Key::Volume(holder.volume));
-        let held = self.read("enroll", held)?;
-        let outcome = match held.value().enrolled(holder.host) {
-            Some(_) => Ok(()),
-            None => Err(persisted.unwrap_or_else(|| {
-                "the wait's role read enrolled no pair for this host's attach".to_owned()
+        let held = self.read(steps.read::<VolumeRecord>(Key::Volume(holder.volume)))?;
+        let record = self.read(steps.read::<ShardRecord>(Key::Shard(shard)))?;
+        let barred = Some(record.version()) != self.barrier.get();
+        let outcome = match held.value().enrolled(holder.host) == Some(pair) && barred {
+            true => Ok(()),
+            false => Err(persisted.unwrap_or_else(|| {
+                "the records show no enrollment of this host's pair behind its barrier write"
+                    .to_owned()
             })),
         };
-        let word = outcome.clone().err().unwrap_or_else(|| "ok".to_owned());
+        let word = outcome.clone().err().unwrap_or_else(|| "seen".to_owned());
         (self.acts.borrow_mut()).push(("enroll", (self.wall_us)(), word));
         outcome.map_err(|why| ("enroll", why))?;
-        let record = self.read("reserve", steps.read::<ShardRecord>(Key::Shard(shard)))?;
         let target = Target::of(record.value());
         self.target.set(Some(target));
         let candidate = crate::failover::standbys::tests::roomy(holder.host);
@@ -372,6 +407,13 @@ impl Taking {
                 instance: holder.instance,
             },
         ];
+        let second = &words.listings[1];
+        let behind = (self.wall_us)().and_then(|now| now.checked_sub(second.at_us));
+        if !behind.is_some_and(|behind| behind <= FRESH_US) {
+            let why =
+                "the second listing lies ahead of this host's reading or more than 900 s behind it";
+            return Err(("mark", why.to_owned()));
+        }
         let standby = holder.host;
         let shown = &words.listings[0].rows;
         let ended = (steps.deposition(gate, shard, target, standby, &peers)).and_then(|witness| {
@@ -398,7 +440,7 @@ impl Taking {
 impl Taking {
     pub(crate) fn enrolled<S: Store, L: WatermarkLog>(
         &self,
-        lock: &crate::bind::OwnerLock,
+        (lock, pair): (&crate::bind::OwnerLock, Pair),
         inputs: &Inputs,
         (client, local): (&mut Client<S, L>, &FreshRecords<'_>),
         (arena, clock): (&BufferArena<TestPlatform>, &dyn ServingClock),
@@ -420,7 +462,13 @@ impl Taking {
                 _ => {
                     stop.store(true, Ordering::Release);
                     let persisted = persisted.borrow_mut().take();
-                    self.fenced(&mut steps, &standby, named, (&bounds, words), persisted)
+                    self.fenced(
+                        &mut steps,
+                        &standby,
+                        named,
+                        (&bounds, words),
+                        (pair, persisted),
+                    )
                 }
             };
             if let Err(refusal) = played {
@@ -431,7 +479,7 @@ impl Taking {
         };
         let persist = |key: ReservationKey| {
             let kept = (LocalSource::local(local).map_err(|_| AdmissionError::Record)).and_then(
-                |record| match record.pair().key == key {
+                |record| match record.pair() == pair && pair.key == key {
                     true => Ok(record),
                     false => Err(AdmissionError::Key),
                 },
@@ -589,7 +637,7 @@ impl Taking {
             })
         });
         let listings: Vec<Value> = (words.listings.iter())
-            .map(|listed| json!({"at_us": listed.at_us, "instances": listed.rows}))
+            .map(|listed| json!({"at_us": listed.at_us, "volume": listed.volume, "instances": listed.rows}))
             .collect();
         let acts: Vec<Value> = (self.acts.borrow().iter())
             .map(|(act, at_us, outcome)| json!({"act": act, "at_us": at_us, "outcome": outcome}))
@@ -620,8 +668,11 @@ pub(crate) struct Record {
     pub(crate) ordinal: u64,
     pub(crate) former: Option<u64>,
     pub(crate) session: Option<u64>,
-    pub(crate) acts: Vec<(String, String)>,
-    pub(crate) reports: usize,
+    pub(crate) acts: Vec<(String, Option<u64>, String)>,
+    pub(crate) listings: Vec<u64>,
+    pub(crate) reports: Vec<Option<u64>>,
+    pub(crate) holders: Vec<(usize, Vec<String>)>,
+    pub(crate) hosts: (Option<String>, Option<String>),
     pub(crate) open: String,
     pub(crate) reason_code: String,
 }
@@ -717,6 +768,9 @@ impl Record {
         let successor = members(&object["successor"], &TENURE, "successor")?;
         let session = optional(&successor["session"], "the successor's session")?;
         let reports = (object["reports"].as_array()).ok_or("reports is no array")?;
+        let mut stamped = Vec::with_capacity(reports.len());
+        let mut held = Vec::with_capacity(reports.len());
+        let host_id = |tenure: &Value| tenure["pair"]["host_id"].as_str().map(str::to_owned);
         for report in reports {
             let report = members(report, &["at_us", "bytes", "rows"], "a report")?;
             let bytes = report["bytes"]
@@ -728,6 +782,17 @@ impl Record {
             if !digits || bytes.len() % 2 != 0 {
                 return Err("a report's bytes are no lowercase hexadecimal".to_owned());
             }
+            stamped.push(optional(&report["at_us"], "a report's at_us")?);
+            let raw: Option<Vec<u8>> = (bytes.as_bytes().chunks(2))
+                .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok())
+                .collect();
+            if json!(raw.as_deref().and_then(rows)) != report["rows"] {
+                return Err("a report's rows are not what its bytes hold".to_owned());
+            }
+            let listed = report["rows"].as_array().map_or(&[][..], Vec::as_slice);
+            let holding = (listed.iter().filter(|row| row["holder"] == true))
+                .filter_map(|row| row["host_id"].as_str().map(str::to_owned));
+            held.push((listed.len(), holding.collect()));
         }
         if reports.len() > REPORTS {
             return Err(format!("the record holds more than {REPORTS} reports"));
@@ -740,7 +805,10 @@ impl Record {
             former: None,
             session,
             acts: Vec::new(),
-            reports: reports.len(),
+            listings: Vec::new(),
+            reports: stamped,
+            holders: held,
+            hosts: (None, host_id(&object["successor"])),
             open: word("open")?,
             reason_code: word("reason_code")?,
         };
@@ -763,16 +831,22 @@ impl Record {
         if !object["former"].is_null() {
             let former = members(&object["former"], &TENURE, "former")?;
             record.former = optional(&former["session"], "the former's session")?;
+            record.hosts.0 = host_id(&object["former"]);
         }
         let listings = (object["listings"].as_array()).filter(|listings| listings.len() == 2);
         for listing in listings.ok_or("listings holds other than two listings")? {
-            members(listing, &["at_us", "instances"], "a listing")?;
+            let listing = members(listing, &["at_us", "instances", "volume"], "a listing")?;
+            let at_us = listing["at_us"]
+                .as_u64()
+                .ok_or("a listing's at_us is no number")?;
+            record.listings.push(at_us);
         }
         let acts = object["acts"].as_array().ok_or("acts is no array")?;
         for (at, act) in acts.iter().enumerate() {
             let act = members(act, &["act", "at_us", "outcome"], "an act")?;
             let name = act["act"].as_str().ok_or("an act's name is no text")?;
-            if ACTS.get(at) != Some(&name) {
+            let read = name == "read" && at + 1 == acts.len();
+            if !read && ACTS.get(at) != Some(&name) {
                 return Err(format!(
                     "act {at} is {name}: the acts are {ACTS:?} in that order"
                 ));
@@ -780,7 +854,10 @@ impl Record {
             let outcome = act["outcome"]
                 .as_str()
                 .ok_or("an act's outcome is no text")?;
-            record.acts.push((name.to_owned(), outcome.to_owned()));
+            let at_us = optional(&act["at_us"], "an act's at_us")?;
+            record
+                .acts
+                .push((name.to_owned(), at_us, outcome.to_owned()));
         }
         Ok(record)
     }
@@ -799,16 +876,66 @@ impl Record {
         if self.session.is_none() || self.session != open.session {
             return Err("the record names another tenure than the open record's".to_owned());
         }
-        if self.reports == 0 {
-            return Err("the record of an accepted open holds no Report".to_owned());
+        if open.open != super::super::cell::owner::Opened::Warm {
+            return Err(format!(
+                "the open record says {}: a successor's start opens warm",
+                open.open.word()
+            ));
         }
-        let played = (self.acts.iter())
-            .filter(|(_, outcome)| outcome == "ok")
-            .count();
-        if self.takeover && (played != ACTS.len() || self.acts.len() != ACTS.len()) {
+        let Some(first) = self.reports.first() else {
+            return Err("the record of an accepted open holds no Report".to_owned());
+        };
+        if !self.takeover {
+            let own = self.holders.first().is_some_and(|(_, holding)| {
+                holding
+                    .iter()
+                    .any(|host| Some(host) == self.hosts.1.as_ref())
+            });
+            if !own {
+                return Err(
+                    "the restart's first Report shows the successor's pair holding nothing"
+                        .to_owned(),
+                );
+            }
+            return Ok(());
+        }
+        let outcomes = (self.acts.iter()).map(|(_, _, outcome)| outcome.as_str());
+        let named = self.acts.iter().map(|(act, _, _)| act.as_str());
+        let expected = ACTS.map(|act| match act {
+            "enroll" => "seen",
+            _ => "ok",
+        });
+        if !named.eq(ACTS) || !outcomes.eq(expected) {
             return Err(format!(
                 "the record of an accepted takeover lacks an act of {ACTS:?}"
             ));
+        }
+        let marked = self.acts.last().and_then(|(_, at_us, _)| *at_us);
+        let second = self.listings.get(1).copied();
+        let behind = marked
+            .zip(second)
+            .and_then(|(marked, second)| marked.checked_sub(second));
+        if !behind.is_some_and(|behind| behind <= FRESH_US) {
+            return Err(
+                "the mark stands ahead of its second listing or more than 900 s behind it"
+                    .to_owned(),
+            );
+        }
+        let one = |host: &Option<String>| host.clone().map(|host| vec![host]);
+        let before = self.holders.first().map(|(_, holding)| holding.clone());
+        let after = self.holders.get(1).filter(|(rows, _)| *rows == 1);
+        let after = after.map(|(_, holding)| holding.clone());
+        if self.reports.len() != REPORTS
+            || before != one(&self.hosts.0)
+            || after != one(&self.hosts.1)
+        {
+            return Err("the Reports show another holder than the former owner first and the successor alone last".to_owned());
+        }
+        if first
+            .zip(marked)
+            .is_none_or(|(first, marked)| first < marked)
+        {
+            return Err("the first Report's reading stands ahead of the mark's".to_owned());
         }
         Ok(())
     }
@@ -982,7 +1109,7 @@ pub(super) fn restart_owner_command(var: Var<'_>) -> i32 {
     owner_of(var, false)
 }
 
-pub(crate) fn recorded(dir: &Path) -> i32 {
+pub(crate) fn recorded(dir: &Path, takes: bool) -> i32 {
     let read = |name: String| match state::read(dir, &name) {
         Ok(Some(text)) => Ok(text),
         Ok(None) => Err(format!("{name} is absent")),
@@ -993,6 +1120,9 @@ pub(crate) fn recorded(dir: &Path) -> i32 {
         let record = Record::parse(&read(record_name(ordinal))?)?;
         let open = Opening::parse(&read(format!("cell-open.{ordinal}"))?);
         let open = open.ok_or("the open record does not parse")?;
+        if record.takeover != takes {
+            return Err("the record is of another start than this command's".to_owned());
+        }
         if record.ordinal != ordinal {
             return Err("the record states another start".to_owned());
         }
@@ -1049,7 +1179,7 @@ fn start_of(var: Var<'_>, takes: bool) -> i32 {
                 (0, &host),
             );
             match launched {
-                0 => recorded(&pinned(held)),
+                0 => recorded(&pinned(held), takes),
                 exit => exit,
             }
         },
