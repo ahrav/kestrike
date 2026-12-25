@@ -2014,9 +2014,17 @@ second ticket: step T1 keeps the first one open and repeats its reads.
   clocks. Step T2 places its recheck as its Target proof states. The bracket shows that the two reads cover the
   window and not how long the named read waited: on that path the wait counts only where the owner-side read
   shows the same named read received and waiting ahead of the sealing of the window's first report and still
-  waiting behind the sealing of its last. A report's arrival behind the start of an observation does not show
-  that it was sealed behind it. The source of the time basis and of its error bound, and the event of the
-  writer host that shows both observations begun ahead of the sealing of the window's first report:
+  waiting behind the sealing of its last. That order proves the wait only where the interval between those two
+  seals itself is shown to be no shorter than `{stall_window}`: the earliest moment the last report can have
+  been sealed, less the latest moment the first can have been sealed, counting the delay between a turn's
+  sample and its seal and a stamp that was held to an earlier stamp. Seven reports of one `writer.boot` bound
+  six report periods between the turns' samples and put no such bound between the seals. An interval timed by
+  another source that lies wholly between the two seals serves as well, where its lower bound reaches the
+  window. A span whose stamps read 100 s and 160 s, with its first report sealed at 101 s and its last at
+  160 s, is refused on that path at a window of 60 s: its stamps pass the window and its seals lie 59 s apart. A report's arrival behind the start of an observation does not show
+  that it was sealed behind it. The source of the time basis and of its error bound, the event of the
+  writer host that shows both observations begun ahead of the sealing of the window's first report, and the
+  source of the lower bound on the interval between the two seals:
   `TBD - BLOCKS EXECUTION`. Where neither the basis nor the bracket is recorded, the span is unprovable. Confirm from the client's
   side that reads for the shard were outstanding inside
   that span and stayed unanswered: a read sent inside it, or one sent ahead of the baseline report and still
@@ -2097,7 +2105,10 @@ second ticket: step T1 keeps the first one open and repeats its reads.
   the span carry one `sealed_at_us`, as a backward step of the writer host's clock leaves them. It is
   unprovable as well where no one time basis is recorded whose error bound leaves the coverage, the order of the
   reads and the named read's wait standing at its worst case, and the two reads do not causally bracket a fresh
-  window of the same tenure that elapsed in full. On a mixed,
+  window of the same tenure that elapsed in full. On the bracket's path a lower bound on the interval between
+  the two bounding seals that is missing leaves the span unprovable, and one shorter than `{stall_window}`
+  leaves it short, whatever the two stamps read; the repeats behind either stand under the bound on repeats
+  that this Deviation states. On a mixed,
   short or unprovable span, diagnose neither a stall nor an idle owner, and take no step T2. Take a new window
   whose every report carries the current `writer.boot` and the one tenure, by a repeat of this step at the next
   report of the tenure; where no such window can be established, record the stamps, the sequences and the
@@ -2162,7 +2173,9 @@ second ticket: step T1 keeps the first one open and repeats its reads.
   by this tenure's process and to the owner's work it waits on, the moment of that receipt and the length of
   the wait counted from it, and the process's `pending`, `io` and
   `completions`; the time basis that the stamps and the two reads stand on with its error bound, or the order
-  of events that brackets the two reads over the window; each take's counts with its time; and each repeat of
+  of events that brackets the two reads over the window, and on that path the two bounding reports by writer
+  host, `writer.boot` and sequence, the witness of the lower bound on the interval between their seals, and
+  that bound; each take's counts with its time; and each repeat of
   the step.
 
 ### Step T2: Stop the stalled owner process
