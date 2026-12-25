@@ -868,6 +868,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return Err(AttachError::AuthorityBounds);
         }
         let read_windows = read.windows();
+        let per_read = crate::net::BUFFERS_PER_READ + u32::from(storage.read_ahead);
+        let backed = crate::net::read_backed(read_ops, response_buffers as u32, storage.read_ahead);
+        let spare = (response_buffers as u32).saturating_sub(backed.saturating_mul(per_read));
         let bulk_max = warm
             .map_or(0, |plan| plan.read_len())
             .max(u64::from(area.layout().unit));
@@ -894,11 +897,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             cells,
             checkpoint_run,
             read_share: facts.read_share,
-            following: super::following::Following::on(
-                facts,
-                pools.pool(PoolKind::ReadResponse).buffer_len,
-                geometry.max_transfer(),
-            ),
+            following: super::following::Following::on(facts, read.limit(), spare),
         })
     }
 

@@ -757,7 +757,8 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         );
         self.read_free += 1;
         if let Some(following) = self.following.as_mut() {
-            let whole = (record.whole()).then_some((record.start_unit, record.command.len));
+            let whole = (matches!(record.stage, Stage::Reading) && record.whole())
+                .then_some((record.start_unit, record.command.len));
             following.read_ended(whole);
         }
         let arrived = matches!(terminal, Terminal::Read { .. });

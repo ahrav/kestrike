@@ -5,12 +5,12 @@
 use super::super::checkpoint::PossiblyNamed;
 use super::super::device::identify_fixture::{INSTANCE_MODEL, edited};
 use super::super::device::sim::{
-    Captured, Fault, Mode, QuiesceMode, SCRIPT, SimConfig, SimControl, SimDisk, StatusForm, Unwind,
-    media, sim_attached,
+    Captured, Fault, Mode, Origin, QuiesceMode, SCRIPT, SimConfig, SimControl, SimDisk, StatusForm,
+    Unwind, media, sim_attached,
 };
 use super::super::device::{
-    AttachFacts, BufferArena, DeviceAcceptance, DeviceStatus, IO_UNIT, Operation, PoolKind,
-    QuiesceProgress, Quiesced, RefusalReason, SubmitRefusal,
+    Admission, AttachFacts, BufferArena, DeviceAcceptance, DeviceStatus, IO_UNIT, Operation,
+    PoolKind, QuiesceProgress, Quiesced, RefusalReason, SubmitRefusal,
 };
 use super::super::owner::Storage;
 use super::super::record::RecordConfig;
@@ -18,8 +18,8 @@ use super::super::test_platform::TestPlatform;
 use super::super::volume_fixture::{arena_sized, device_byte, facts_for};
 use super::placement_tests::default_prefix_layout;
 use super::volume_tests::{
-    CAPACITY, CHUNK, DEPTH, Record, SESSION, TICK, TestVolume, attach_over, place, record,
-    record_at, sized_units, storage_edited, write_set,
+    CAPACITY, CHUNK, DEPTH, Record, SESSION, TICK, TestVolume, UnwindingClock, attach_over, place,
+    record, record_at, sized_units, storage_edited, write_set,
 };
 use super::{ReadEvent, ReadOp, ReadRefusal, ReadStatus};
 use crate::bind::DeviceKind;
@@ -30,6 +30,8 @@ const LARGE: u32 = 241_664;
 const FOLLOWING: u32 = 262_144;
 
 const PACE: u64 = 30_000;
+
+const BUFFERS: u32 = 12;
 
 #[derive(Clone, Copy)]
 struct Memory {
@@ -239,7 +241,7 @@ impl<'s, 'a> Scene<'s, 'a> {
     }
 
     fn run_to(&mut self, until: u64) {
-        while let Some(due) = self.control.next_due().filter(|due| *due <= until) {
+        while let Some(due) = self.control.next_due().filter(|due| *due < until) {
             self.now = due;
             self.poll();
         }
@@ -248,9 +250,20 @@ impl<'s, 'a> Scene<'s, 'a> {
     }
 
     fn settle(&mut self) {
-        while let Some(due) = self.control.next_due() {
-            self.run_to(due);
+        for _ in 0..100_000 {
+            match self.control.next_due() {
+                Some(due) => self.run_to(due.max(self.now)),
+                None if self.control.outstanding() > 0 => {
+                    self.poll();
+                }
+                None => return,
+            }
         }
+        panic!(
+            "the scene never settled: {} following reads sent\n{}",
+            self.sent(),
+            self.control.describe()
+        );
     }
 
     fn sent(&self) -> u64 {
@@ -331,7 +344,7 @@ const GETS: usize = 1_000;
 #[test]
 fn behind_each_lone_short_read_one_following_read_goes_and_the_next_read_is_fast() {
     let storage = storage(4, 4);
-    let arena = arena_sized(4, FOLLOWING, 4);
+    let arena = arena_sized(BUFFERS, FOLLOWING, 4);
     let mut scene = Scene::new(&storage, &arena, Row::NetworkHdd, MEMORY, FOLLOWING);
     let stream = Stream::placed(&scene);
     let ops = stream.paced(&mut scene, GETS);
@@ -371,7 +384,7 @@ fn behind_each_lone_short_read_one_following_read_goes_and_the_next_read_is_fast
 fn the_ebs_nvme_and_direct_hdd_rows_send_the_stream_s_own_commands_alone() {
     for row in [Row::Ebs, Row::Nvme, Row::DirectHdd] {
         let storage = storage(4, 4);
-        let arena = arena_sized(4, FOLLOWING, 4);
+        let arena = arena_sized(BUFFERS, FOLLOWING, 4);
         let mut scene = Scene::new(&storage, &arena, row, MEMORY, FOLLOWING);
         assert!(scene.volume.following.is_none(), "{row:?}");
         let stream = Stream::placed(&scene);
@@ -409,9 +422,8 @@ fn following_reads_beside_a_client_read(control: &SimControl) -> usize {
     let (mut out, mut beside) = (Vec::new(), 0);
     for event in &capture.events {
         match event {
-            Captured::Submitted { token, device, .. } if device.byte_len() == FOLLOWING => {
+            Captured::Submitted { device, .. } if device.byte_len() == FOLLOWING => {
                 beside += usize::from(!out.is_empty());
-                let _ = token;
             }
             Captured::Submitted { token, .. } => out.push(*token),
             Captured::Delivered { token, .. } => out.retain(|held| held != token),
@@ -425,7 +437,7 @@ fn following_reads_beside_a_client_read(control: &SimControl) -> usize {
 fn a_closed_loop_gets_no_following_read_while_a_read_waits_or_is_in_flight() {
     for (depth, waited) in [(2usize, 0), (8, 196)] {
         let storage = storage(8, 4);
-        let arena = arena_sized(12, FOLLOWING, 4);
+        let arena = arena_sized(20, FOLLOWING, 4);
         let mut scene = Scene::new(&storage, &arena, Row::NetworkHdd, FLAT, FOLLOWING);
         let small = scene.place(0, SMALL, 1);
         let mut issued = 0;
@@ -435,7 +447,12 @@ fn a_closed_loop_gets_no_following_read_while_a_read_waits_or_is_in_flight() {
             issued += 1;
         }
         let mut answered = 0;
-        loop {
+        for step in 0.. {
+            assert!(
+                step < 10_000,
+                "depth {depth}: the loop never drained: {} following reads sent",
+                scene.sent()
+            );
             while answered < scene.finished.len() {
                 answered += 1;
                 if issued < 200 {
@@ -484,7 +501,7 @@ fn join<'s, 'a>(
 #[test]
 fn a_write_and_a_metadata_command_due_at_a_short_read_s_end_go_with_no_following_read() {
     let storage = storage_joining(4, 4, 16_384);
-    let arena = arena_sized(4, FOLLOWING, 4);
+    let arena = arena_sized(BUFFERS, FOLLOWING, 4);
     let mut scene = Scene::new(&storage, &arena, Row::NetworkHdd, FLAT, FOLLOWING);
     let small = scene.place(0, SMALL, 1);
     let shard = crate::net::ownership::Shard::new(7).unwrap();
@@ -565,7 +582,7 @@ fn a_get_that_arrives_while_a_following_read_is_out_is_submitted_by_its_own_call
         (Row::Ebs, 0, 3_600, 3_600, 0),
     ] {
         let storage = storage(4, 2);
-        let arena = arena_sized(4, FOLLOWING, 4);
+        let arena = arena_sized(BUFFERS, FOLLOWING, 4);
         let mut scene = Scene::new(&storage, &arena, row, MEMORY, FOLLOWING);
         let stream = Stream::placed(&scene);
         scene.get(&stream.small);
@@ -608,9 +625,9 @@ fn a_get_that_arrives_while_a_following_read_is_out_is_submitted_by_its_own_call
 /// With one read-response buffer free at a short read's end the volume skips the following read; with two free it submits one.
 #[test]
 fn a_following_read_leaves_one_read_buffer_free() {
-    for (lent, sent) in [(2, 0), (1, 1)] {
+    for (lent, sent) in [(BUFFERS - 2, 0), (BUFFERS - 3, 1)] {
         let storage = storage(4, 4);
-        let arena = arena_sized(4, FOLLOWING, 4);
+        let arena = arena_sized(BUFFERS, FOLLOWING, 4);
         let mut scene = Scene::new(&storage, &arena, Row::NetworkHdd, FLAT, FOLLOWING);
         let small = scene.place(0, SMALL, 1);
         let held: Vec<_> = (0..lent)
@@ -622,7 +639,7 @@ fn a_following_read_leaves_one_read_buffer_free() {
             .collect();
         scene.get(&small);
         scene.settle();
-        assert_eq!(scene.sent(), sent, "{lent} of four read buffers lent");
+        assert_eq!(scene.sent(), sent, "{lent} of {BUFFERS} read buffers lent");
         drop(held);
     }
 }
@@ -631,7 +648,7 @@ fn a_following_read_leaves_one_read_buffer_free() {
 #[test]
 fn no_following_read_goes_while_a_read_waits_for_room() {
     let storage = storage(4, 4);
-    let arena = arena_sized(4, FOLLOWING, 4);
+    let arena = arena_sized(BUFFERS, FOLLOWING, 4);
     let mut scene = Scene::new(&storage, &arena, Row::NetworkHdd, FLAT, 196_608);
     scene.grants = false;
     let small = scene.place(0, SMALL, 1);
@@ -650,9 +667,10 @@ fn no_following_read_goes_while_a_read_waits_for_room() {
     assert_eq!(
         (
             scene.end_of(short).status,
-            scene.volume.report().reads_refused
+            scene.volume.report().reads_refused,
+            scene.control.outstanding()
         ),
-        (ReadStatus::Complete, 2),
+        (ReadStatus::Complete, 2, 0),
         "premise: the short read ended in the tick that left the long read waiting for the device queue"
     );
     assert_eq!(scene.sent(), 0);
@@ -678,7 +696,7 @@ fn no_following_read_goes_while_a_read_waits_for_room() {
 #[test]
 fn a_read_share_of_one_command_stays_with_the_gets() {
     let storage = storage(4, 1);
-    let arena = arena_sized(4, FOLLOWING, 4);
+    let arena = arena_sized(BUFFERS, FOLLOWING, 4);
     let mut scene = Scene::new(&storage, &arena, Row::NetworkHdd, FLAT, FOLLOWING);
     let small = scene.place(0, SMALL, 1);
     for index in 0..4 {
@@ -689,50 +707,194 @@ fn a_read_share_of_one_command_stays_with_the_gets() {
     assert_eq!((scene.finished.len(), scene.sent()), (4, 0));
 }
 
-/// A scene whose one short GET ended at tick 1,000 and whose following read is outstanding until tick 2,000.
-fn followed<'s, 'a>(
+fn free_read_buffers(arena: &BufferArena<TestPlatform>) -> (u32, u32) {
+    let pool = arena.report(PoolKind::ReadResponse);
+    (pool.free, pool.quarantined)
+}
+
+const CHAIN: [u64; 3] = [0, 5_000, 7_000];
+
+fn three_out<'s, 'a>(
     storage: &'s Storage<TestPlatform>,
     arena: &'a BufferArena<TestPlatform>,
-) -> (Scene<'s, 'a>, Record) {
-    let mut scene = Scene::new(storage, arena, Row::NetworkHdd, FLAT, FOLLOWING);
-    let small = scene.place(0, SMALL, 1);
-    scene.get(&small);
-    scene.run_to(1_000);
+) -> (Scene<'s, 'a>, Stream) {
+    let mut scene = Scene::new(storage, arena, Row::NetworkHdd, MEMORY, FOLLOWING);
+    let stream = Stream::placed(&scene);
+    for at in CHAIN {
+        scene.run_to(at);
+        scene.get(&stream.small);
+    }
+    scene.run_to(8_000);
     assert_eq!(
         (
             scene.sent(),
             scene.control.outstanding(),
             scene.finished.len()
         ),
-        (1, 1, 1),
-        "premise: the following read is the one command outstanding"
+        (3, 3, 3),
+        "premise: three following reads are the commands outstanding"
     );
-    (scene, small)
+    (scene, stream)
 }
 
-fn free_read_buffers(arena: &BufferArena<TestPlatform>) -> (u32, u32) {
-    let pool = arena.report(PoolKind::ReadResponse);
-    (pool.free, pool.quarantined)
+#[test]
+fn up_to_three_following_reads_are_out_and_a_fourth_short_read_is_not_followed() {
+    let storage = storage(8, 6);
+    let arena = arena_sized(20, FOLLOWING, 4);
+    let mut scene = Scene::new(&storage, &arena, Row::NetworkHdd, MEMORY, FOLLOWING);
+    let small = scene.place(0, SMALL, 1);
+    let start = scene.device_start(&small);
+    let at = [0, 5_000, 7_000, 9_000, 11_000];
+    let ops = at.map(|at| {
+        scene.run_to(at);
+        scene.get(&small)
+    });
+    scene.run_to(15_000);
+    let took: Vec<u64> = (ops.iter().zip(at))
+        .map(|(op, at)| scene.end_of(*op).at - at)
+        .collect();
+    assert_eq!(took, [3_600, 550, 550, 550, 3_600]);
+    let (get, following) = ((start, SMALL), (start, FOLLOWING));
+    assert_eq!(
+        scene.read_commands(),
+        [get, following, get, following, get, following, get, get],
+        "the fourth and the fifth short read end beside three following reads"
+    );
+    assert_eq!(
+        (
+            scene.sent(),
+            scene.control.outstanding(),
+            scene.volume.read_free
+        ),
+        (3, 3, 3)
+    );
+    scene.settle();
+    assert_eq!((scene.sent(), scene.volume.read_free), (3, 6));
+    scene.run_to(2 * PACE);
+    scene.get(&small);
+    scene.settle();
+    assert_eq!(scene.sent(), 4, "a lone short read is followed again");
+}
+
+#[test]
+fn a_client_read_in_flight_beside_a_following_read_holds_the_next_one_back() {
+    let storage = storage(8, 6);
+    let arena = arena_sized(20, FOLLOWING, 4);
+    let mut scene = Scene::new(&storage, &arena, Row::NetworkHdd, MEMORY, FOLLOWING);
+    let stream = Stream::placed(&scene);
+    scene.get(&stream.small);
+    scene.run_to(5_000);
+    let short = scene.get(&stream.small);
+    let long = scene.get(&stream.large);
+    scene.run_to(6_000);
+    assert_eq!(
+        (
+            scene.end_of(short).at,
+            scene.control.outstanding(),
+            scene.sent()
+        ),
+        (5_550, 2, 1),
+        "the short read ended beside one following read and the large GET"
+    );
+    scene.settle();
+    assert_eq!(
+        (scene.end_of(long).status, &scene.end_of(long).bytes),
+        (ReadStatus::Complete, &stream.large.payload)
+    );
+    assert_eq!(scene.sent(), 1);
+}
+
+#[test]
+fn a_short_read_and_a_following_read_that_end_in_one_tick_are_followed_in_either_order() {
+    for get_first in [true, false] {
+        let storage = storage(4, 4);
+        let arena = arena_sized(BUFFERS, FOLLOWING, 4);
+        let mut scene = Scene::new(&storage, &arena, Row::NetworkHdd, MEMORY, FOLLOWING);
+        let small = scene.place(0, SMALL, 1);
+        scene.get(&small);
+        scene.run_to(26_050);
+        let op = scene.get(&small);
+        let held = scene.control.held();
+        let token = |len: u32| {
+            let found = held.iter().find(|held| held.len == len);
+            found.expect("a held command of that length").token
+        };
+        let order = match get_first {
+            true => [token(SMALL), token(FOLLOWING)],
+            false => [token(FOLLOWING), token(SMALL)],
+        };
+        scene.now = 26_600;
+        scene.control.advance_to(26_600);
+        for token in order {
+            scene.control.post(token);
+        }
+        let report = scene.volume.poll_storage(26_600, &mut scene.events);
+        scene.collect();
+        scene.delay_accepted();
+        assert_eq!(
+            (report.terminals, report.submitted, scene.sent()),
+            (2, 1, 2),
+            "the GET's terminal posted first: {get_first}"
+        );
+        assert_eq!(scene.end_of(op).status, ReadStatus::Complete);
+        scene.settle();
+        assert_eq!(scene.volume.read_free, 4);
+    }
+}
+
+#[test]
+fn a_burst_of_gets_beside_three_following_reads_takes_the_free_read_command_and_the_rest_in_turn() {
+    let storage = storage(8, 4);
+    let arena = arena_sized(20, FOLLOWING, 4);
+    let (mut scene, stream) = three_out(&storage, &arena);
+    scene.run_to(10_000);
+    let accepted = scene.control.accepted(Operation::Read);
+    let burst = [&stream.small, &stream.medium, &stream.small];
+    let ops = burst.map(|record| scene.get(record));
+    assert_eq!(
+        (
+            scene.control.accepted(Operation::Read) - accepted,
+            scene.volume.report().reads_waited
+        ),
+        (1, 2),
+        "the first GET takes the read command the following reads left"
+    );
+    scene.run_to(20_000);
+    for ((op, record), at) in ops.iter().zip(burst).zip([10_550, 14_150, 17_750]) {
+        let end = scene.end_of(*op);
+        assert_eq!((end.at, end.status), (at, ReadStatus::Complete));
+        assert_eq!(end.bytes, record.payload);
+    }
+    let commands = scene.read_commands();
+    let expected = burst.map(|record| scene.device_start(record));
+    assert_eq!(
+        commands[6..]
+            .iter()
+            .map(|(start, _)| *start)
+            .collect::<Vec<_>>(),
+        expected
+    );
+    assert_eq!(scene.sent(), 3);
 }
 
 /// A closing volume keeps the outstanding following read's buffer until the command ends or the device proves a stop, then returns it to the pool. The read events stay empty and `following_failed` stays zero.
 #[test]
-fn a_close_waits_for_the_outstanding_following_read_and_returns_its_buffer() {
+fn a_close_waits_for_the_outstanding_following_reads_and_returns_their_buffers() {
     for mode in [QuiesceMode::AllReturned, QuiesceMode::Reset] {
         let storage = storage(4, 4);
-        let arena = arena_sized(4, FOLLOWING, 4);
-        let (mut scene, _small) = followed(&storage, &arena);
+        let arena = arena_sized(BUFFERS, FOLLOWING, 4);
+        let (mut scene, _stream) = three_out(&storage, &arena);
+        assert_eq!(
+            scene.volume.read_free, 1,
+            "premise: each holds a read command"
+        );
         let proof = if mode == QuiesceMode::AllReturned {
             assert_eq!(
                 scene.volume.close(),
-                QuiesceProgress::Draining { outstanding: 1 }
+                QuiesceProgress::Draining { outstanding: 3 }
             );
-            assert_eq!(
-                free_read_buffers(&arena),
-                (3, 0),
-                "the command holds its buffer"
-            );
-            scene.control.advance_to(2_000);
+            assert_eq!(free_read_buffers(&arena), (BUFFERS - 3, 0));
+            scene.control.advance_to(30_550);
             scene.control.tick(64);
             Quiesced::AllReturned
         } else {
@@ -744,47 +906,92 @@ fn a_close_waits_for_the_outstanding_following_read_and_returns_its_buffer() {
             QuiesceProgress::Quiesced(proof),
             "{mode:?}"
         );
-        scene.volume.poll_storage(2_000, &mut scene.events);
+        scene.volume.poll_storage(30_550, &mut scene.events);
         assert!(scene.events.is_empty(), "{mode:?}: {:?}", scene.events);
         let report = scene.volume.report();
         assert_eq!(
-            (report.following_sent, report.following_failed),
-            (1, 0),
+            (
+                report.following_sent,
+                report.following_failed,
+                scene.volume.read_free
+            ),
+            (3, 0, 4),
             "{mode:?}"
         );
         assert_eq!(scene.volume.release().ok(), Some(proof), "{mode:?}");
-        assert_eq!(free_read_buffers(&arena), (4, 0), "{mode:?}");
+        assert_eq!(free_read_buffers(&arena), (BUFFERS, 0), "{mode:?}");
     }
 }
 
 #[test]
-fn a_lost_device_is_read_at_the_next_poll_with_a_following_read_outstanding() {
+fn a_lost_device_is_read_at_the_next_poll_with_three_following_reads_outstanding() {
     let storage = storage(4, 4);
-    let arena = arena_sized(4, FOLLOWING, 4);
-    let (mut scene, small) = followed(&storage, &arena);
+    let arena = arena_sized(BUFFERS, FOLLOWING, 4);
+    let (mut scene, stream) = three_out(&storage, &arena);
     scene.control.set_gone();
-    scene.now = 1_100;
+    scene.now = 8_100;
     scene.poll();
     assert!(scene.volume.is_lost());
-    let refused = scene.volume.read_raw(&small.read, u64::MAX);
+    let refused = scene.volume.read_raw(&stream.small.read, u64::MAX);
     assert_eq!(refused, Err(ReadRefusal::Lost));
+    assert_eq!(scene.volume.read_free, 1, "the loss frees no read command");
     scene.control.set_quiesce(QuiesceMode::Reset);
     assert_eq!(
         scene.volume.close(),
         QuiesceProgress::Quiesced(Quiesced::DeviceStopped)
     );
-    scene.volume.poll_storage(1_200, &mut scene.events);
+    scene.volume.poll_storage(8_200, &mut scene.events);
     assert!(scene.events.is_empty(), "{:?}", scene.events);
-    assert_eq!(scene.volume.report().following_failed, 0);
+    assert_eq!(
+        (
+            scene.volume.report().following_failed,
+            scene.volume.read_free
+        ),
+        (0, 4)
+    );
     assert_eq!(scene.volume.release().ok(), Some(Quiesced::DeviceStopped));
-    assert_eq!(free_read_buffers(&arena), (4, 0));
+    assert_eq!(free_read_buffers(&arena), (BUFFERS, 0));
+}
+
+/// When the device fails a following read, the volume increments `following_failed` and ends following reads for the rest of the tenure.
+#[test]
+fn a_failed_following_read_is_counted_and_ends_the_following_reads_of_the_tenure() {
+    let storage = storage(4, 4);
+    let arena = arena_sized(BUFFERS, FOLLOWING, 4);
+    let (mut scene, stream) = three_out(&storage, &arena);
+    let out: Vec<_> = (scene.control.held().into_iter())
+        .filter(|held| held.len == FOLLOWING)
+        .collect();
+    let failure = Fault::Status(DeviceStatus::Kernel(-libc::EIO));
+    scene.control.fault(out[1].token, failure);
+    scene.settle();
+    assert!(scene.volume.following.is_none());
+    assert_eq!(
+        scene.volume.read_free, 4,
+        "the three commands left the share"
+    );
+    for (index, took) in [(2, 550), (3, 3_600), (4, 3_600)] {
+        scene.run_to(index * PACE);
+        let op = scene.get(&stream.small);
+        scene.settle();
+        let end = scene.end_of(op);
+        assert_eq!(
+            (end.at - index * PACE, end.status, &end.bytes),
+            (took, ReadStatus::Complete, &stream.small.payload),
+            "GET {index}"
+        );
+    }
+    let report = scene.volume.report();
+    assert_eq!((report.following_sent, report.following_failed), (3, 1));
+    assert_eq!((report.reads_submitted, report.reads_failed), (6, 0));
+    assert_eq!(free_read_buffers(&arena), (BUFFERS, 0));
 }
 
 /// If the driver's submit unwinds, the GET has already completed, and the lost volume retains the following read's command in the table.
 #[test]
 fn a_following_read_whose_submit_unwinds_loses_the_volume_and_holds_its_buffer_to_the_stop() {
     let storage = storage(4, 4);
-    let arena = arena_sized(4, FOLLOWING, 4);
+    let arena = arena_sized(BUFFERS, FOLLOWING, 4);
     let mut scene = Scene::new(&storage, &arena, Row::NetworkHdd, FLAT, FOLLOWING);
     let small = scene.place(0, SMALL, 1);
     let op = scene.get(&small);
@@ -808,11 +1015,15 @@ fn a_following_read_whose_submit_unwinds_loses_the_volume_and_holds_its_buffer_t
     );
     assert!(scene.volume.is_lost());
     assert_eq!(
-        (scene.sent(), scene.volume.table_report().pending),
-        (0, 1),
+        (
+            scene.sent(),
+            scene.volume.table_report().pending,
+            scene.volume.read_free
+        ),
+        (0, 1, 4),
         "the table keeps the command the volume never mapped"
     );
-    assert_eq!(free_read_buffers(&arena), (3, 0));
+    assert_eq!(free_read_buffers(&arena), (BUFFERS - 1, 0));
     scene.control.set_quiesce(QuiesceMode::Reset);
     assert_eq!(
         scene.volume.close(),
@@ -821,34 +1032,43 @@ fn a_following_read_whose_submit_unwinds_loses_the_volume_and_holds_its_buffer_t
     let stale = scene.volume.report().stale;
     scene.volume.poll_storage(1_100, &mut scene.events);
     assert!(scene.events.is_empty(), "{:?}", scene.events);
-    assert_eq!(scene.volume.report().stale, stale + 1);
+    assert_eq!(
+        (scene.volume.report().stale, scene.volume.read_free),
+        (stale + 1, 4)
+    );
     assert_eq!(scene.volume.release().ok(), Some(Quiesced::DeviceStopped));
-    assert_eq!(free_read_buffers(&arena), (4, 0));
+    assert_eq!(free_read_buffers(&arena), (BUFFERS, 0));
 }
 
-/// When the device fails a following read, the volume increments `following_failed` and ends following reads for the rest of the tenure.
 #[test]
 fn a_volume_lost_by_an_unwound_poll_or_withdrawn_by_its_serving_machine_sends_no_following_read() {
+    use crate::failover::serving::{Cause, Event, Operation as Admitted};
     for withdrawn in [false, true] {
         let storage = storage(4, 4);
-        let arena = arena_sized(4, FOLLOWING, 4);
+        let arena = arena_sized(BUFFERS, FOLLOWING, 4);
         let mut scene = Scene::new(&storage, &arena, Row::NetworkHdd, FLAT, FOLLOWING);
         let small = scene.place(0, SMALL, 1);
+        let unwinds = std::rc::Rc::new(std::cell::Cell::new(false));
+        scene.volume.authority.clock = Box::new(UnwindingClock(std::rc::Rc::clone(&unwinds)));
         let op = scene.get(&small);
         let status = if withdrawn {
-            use crate::failover::serving::{Cause, Event};
             scene
                 .volume
                 .authority_event(Event::Withdraw(Cause::Planned));
             ReadStatus::Quiesced
         } else {
-            scene.control.unwind_next(Some(Unwind::Pick));
+            unwinds.set(true);
             let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 scene.volume.poll_storage(500, &mut scene.events)
             }));
-            scene.control.unwind_next(None);
             assert!(unwound.is_err(), "premise: the poll unwound");
-            assert!(scene.volume.is_lost());
+            let token = scene.volume.serving_token();
+            assert!(
+                scene.volume.is_lost()
+                    && scene.volume.table_report().admission == Admission::Open
+                    && scene.volume.admit_authority(Admitted::Read, token).is_ok(),
+                "premise: the volume is lost on an open table under an authority that admits a read"
+            );
             ReadStatus::Lost
         };
         scene.run_to(1_000);
@@ -865,35 +1085,6 @@ fn a_volume_lost_by_an_unwound_poll_or_withdrawn_by_its_serving_machine_sends_no
     }
 }
 
-#[test]
-fn a_failed_following_read_is_counted_and_ends_the_following_reads_of_the_tenure() {
-    let storage = storage(4, 4);
-    let arena = arena_sized(4, FOLLOWING, 4);
-    let (mut scene, small) = followed(&storage, &arena);
-    let out = (scene.control.held().into_iter())
-        .find(|held| held.len == FOLLOWING)
-        .expect("the following read");
-    let failure = Fault::Status(DeviceStatus::Kernel(-libc::EIO));
-    scene.control.fault(out.token, failure);
-    scene.settle();
-    assert!(scene.volume.following.is_none());
-    for index in 1..5 {
-        scene.run_to(index * PACE);
-        let op = scene.get(&small);
-        scene.settle();
-        let end = scene.end_of(op);
-        assert_eq!(
-            (end.at - index * PACE, end.status, &end.bytes),
-            (1_000, ReadStatus::Complete, &small.payload),
-            "GET {index}"
-        );
-    }
-    let report = scene.volume.report();
-    assert_eq!((report.following_sent, report.following_failed), (1, 1));
-    assert_eq!((report.reads_submitted, report.reads_failed), (5, 0));
-    assert_eq!(free_read_buffers(&arena), (4, 0));
-}
-
 /// The volume sends the short GET alone when the smaller of the read-response buffer length and the largest transfer, rounded down to whole units, is below 196,608 bytes.
 #[test]
 fn a_following_read_below_196_608_bytes_is_never_sent() {
@@ -901,9 +1092,10 @@ fn a_following_read_below_196_608_bytes_is_never_sent() {
         (131_072, FOLLOWING, None),
         (FOLLOWING, 192_512, None),
         (FOLLOWING, 196_608, Some(196_608)),
+        (524_288, 524_288, Some(FOLLOWING)),
     ] {
         let storage = storage(4, 4);
-        let arena = arena_sized(4, buffer, 4);
+        let arena = arena_sized(BUFFERS, buffer, 4);
         let mut scene = Scene::new(&storage, &arena, Row::NetworkHdd, FLAT, transfer);
         let small = scene.place(0, SMALL, 1);
         scene.get(&small);
@@ -925,9 +1117,54 @@ fn a_following_read_below_196_608_bytes_is_never_sent() {
 }
 
 #[test]
+fn a_read_is_short_below_three_quarters_of_the_following_read() {
+    for (transfer, command, following) in [
+        (FOLLOWING, 196_096, Some(FOLLOWING)),
+        (FOLLOWING, 196_608, None),
+        (196_608, 146_944, Some(196_608)),
+        (196_608, 147_456, None),
+    ] {
+        let storage = storage(4, 4);
+        let arena = arena_sized(BUFFERS, FOLLOWING, 4);
+        let mut scene = Scene::new(&storage, &arena, Row::NetworkHdd, FLAT, transfer);
+        let record = scene.place(0, command, 1);
+        scene.get(&record);
+        scene.settle();
+        let start = scene.device_start(&record);
+        let commands: Vec<_> = [Some(command), following]
+            .into_iter()
+            .flatten()
+            .map(|len| (start, len))
+            .collect();
+        assert_eq!(
+            scene.read_commands(),
+            commands,
+            "a GET of {command} bytes under transfers of {transfer}"
+        );
+    }
+}
+
+#[test]
+fn a_pool_with_fewer_than_three_buffers_beyond_the_gets_backing_follows_no_read() {
+    for (buffers, sent) in [(10, 0), (11, 1)] {
+        let storage = storage(4, 4);
+        let arena = arena_sized(buffers, FOLLOWING, 4);
+        let mut scene = Scene::new(&storage, &arena, Row::NetworkHdd, FLAT, FOLLOWING);
+        let small = scene.place(0, SMALL, 1);
+        scene.get(&small);
+        scene.settle();
+        assert_eq!(
+            (scene.sent(), scene.volume.following.is_some()),
+            (sent, sent == 1),
+            "{buffers} read buffers for four reads of two buffers each"
+        );
+    }
+}
+
+#[test]
 fn the_commands_of_a_read_of_several_commands_are_followed_by_none() {
     let storage = storage(4, 4);
-    let arena = arena_sized(4, FOLLOWING, 4);
+    let arena = arena_sized(BUFFERS, FOLLOWING, 4);
     let mut scene = Scene::new(&storage, &arena, Row::NetworkHdd, FLAT, 196_608);
     let small = scene.place(0, SMALL, 1);
     let large = scene.place(2, LARGE, 2);
@@ -955,7 +1192,7 @@ fn the_commands_of_a_read_of_several_commands_are_followed_by_none() {
 #[test]
 fn a_following_read_near_the_payload_s_end_starts_where_its_length_fits() {
     let storage = storage(4, 4);
-    let arena = arena_sized(4, FOLLOWING, 4);
+    let arena = arena_sized(BUFFERS, FOLLOWING, 4);
     let mut scene = Scene::new(&storage, &arena, Row::NetworkHdd, FLAT, FOLLOWING);
     let units = storage.pool().descriptor().geometry.payload_units();
     let last = record_at(units - 2, 0, body_for(SMALL), SESSION, 1);
@@ -968,4 +1205,75 @@ fn a_following_read_near_the_payload_s_end_starts_where_its_length_fits() {
         [(start, SMALL), (start - 62 * IO_UNIT as u64, FOLLOWING)],
         "the 64 units of the following read end at the payload's last unit"
     );
+}
+
+#[test]
+fn the_owner_s_two_calls_of_one_turn_send_the_following_read_in_the_second() {
+    let storage = storage(4, 4);
+    let arena = arena_sized(BUFFERS, FOLLOWING, 4);
+    let mut scene = Scene::new(&storage, &arena, Row::NetworkHdd, FLAT, FOLLOWING);
+    let small = scene.place(0, SMALL, 1);
+    let op = scene.get(&small);
+    scene.now = 1_000;
+    scene.control.advance_to(1_000);
+    scene.control.tick(64);
+    scene.volume.poll_terminals(1_000, &scene.events);
+    assert_eq!(scene.sent(), 0, "the terminals call submits nothing");
+    let report = scene.volume.poll_storage_prepared(1_000, &mut scene.events);
+    scene.collect();
+    scene.delay_accepted();
+    assert_eq!(
+        (report.submitted, scene.sent(), scene.end_of(op).status),
+        (1, 1, ReadStatus::Complete)
+    );
+}
+
+#[test]
+fn a_following_read_the_device_refuses_is_dropped_and_a_gone_device_loses_the_volume() {
+    for gone in [false, true] {
+        let storage = storage(4, 4);
+        let arena = arena_sized(BUFFERS, FOLLOWING, 4);
+        let mut scene = Scene::new(&storage, &arena, Row::NetworkHdd, FLAT, FOLLOWING);
+        let small = scene.place(0, SMALL, 1);
+        let op = scene.get(&small);
+        let reason = match gone {
+            true => RefusalReason::DeviceGone,
+            false => RefusalReason::QueueFull,
+        };
+        scene
+            .control
+            .refuse_next(SubmitRefusal { reason, code: None });
+        scene.run_to(1_000);
+        assert_eq!(
+            scene.end_of(op).status,
+            ReadStatus::Complete,
+            "gone: {gone}"
+        );
+        assert_eq!(
+            (
+                scene.sent(),
+                scene.control.refused(Origin::Script),
+                scene.volume.report().reads_refused,
+                scene.volume.read_free,
+                scene.volume.lost
+            ),
+            (0, 1, 0, 4, gone),
+            "gone: {gone}: the following read's submit took the refusal"
+        );
+        assert_eq!(free_read_buffers(&arena), (BUFFERS, 0), "gone: {gone}");
+        if gone {
+            continue;
+        }
+        let mut full = Vec::with_capacity(1);
+        scene.volume.poll_storage(1_500, &mut full);
+        assert_eq!(
+            scene.control.accepted(Operation::Read),
+            1,
+            "a work step with no read terminal sends nothing"
+        );
+        scene.run_to(PACE);
+        scene.get(&small);
+        scene.settle();
+        assert_eq!(scene.sent(), 1, "the next lone short read is followed");
+    }
 }
