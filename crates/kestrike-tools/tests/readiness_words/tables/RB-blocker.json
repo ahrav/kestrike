@@ -1257,10 +1257,10 @@
    "document": "docs/runbooks/failover/RB-retirement.md",
    "region": [{"section": "## What the code does"}, {"flat": true}],
    "in": ["The reconciler admits a request only for the shard it was issued for, and only while that shard's record still holds its `(g, owner, E)`",
-          "A request carries its issuing shard: the admission, the flip and the spare retirement of another shard refuse it `Stale` before any write, also where the two shard records hold one `(g, owner, E)` and name one volume."],
+          "A request carries its issuing shard: the admission of another shard refuses it `Stale`, and the flip and the spare retirement of another shard refuse it before any store request, `Conflict` where the request is of the other role than the step serves and `Stale` where it is of the step's own role, also where the two shard records hold one `(g, owner, E)` and name one volume."],
    "out": ["The reconciler admits a request only while the shard record still holds its"]},
   {"case": "the_committed_retirement_runbook_serves_a_request_for_its_issuing_shard_alone",
    "document": "docs/runbooks/failover/RB-retirement.md",
    "region": [{"step": "6 (exit B)", "field": "Expected invariant"}],
-   "in": ["the flip refuses `Stale`, before any store request, for a request that another shard than the one the step is given issued, and `Stale` when the record moved"]}
+   "in": ["the flip refuses `Conflict`, before any store request, when the request is for no active volume, then `Stale`, before any store request, for a request of the active role that was issued for another shard than the one the step is given, `Stale` when the record moved"]}
 ]}
