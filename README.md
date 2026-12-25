@@ -60,7 +60,8 @@ tag installs. One of them is the Python module `elftools` (the package
 `pyelftools`): without it the command ends in a Python traceback that names the
 module. Run the command as the user who owns the checkout. `PREFIX` is an
 absolute path to an empty directory that this user owns, or to an absent name
-in a directory that this user owns;
+in a directory that this user owns. In either case the directory's mode gives
+its group and others no write access: one made under a umask of 002 is refused.
 [docs/agents/tools.md](docs/agents/tools.md#the-tool-native-install) states
 the whole rule of `PREFIX`. A build accepts an install only where a record
 under `crates/spdk-sys/src/generated/installs/` holds the install's target and
