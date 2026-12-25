@@ -190,7 +190,9 @@ impl Bench {
         };
         let mut execution = Execution::new(&self.args, host, prepared, &self.interrupt);
         let facts = test_run::Host {
-            uname: Text::from("uname"),
+            kernel: Text::from("kernel"),
+            architecture: Text::from("architecture"),
+            processors: Some(2),
             cpu: Text::from("cpu"),
         };
         let opened = execution.prepared.run.open(&Text::from("local-1-2"), facts);
@@ -409,6 +411,72 @@ fn a_mappings_file_that_is_absent_or_of_another_format_fails_the_case_unstarted(
 #[test]
 fn a_mappings_file_runs_its_case_only_where_it_binds_functions_of_the_platform_row() {
     each(&["mappings-unbound", "mappings-outside", "mappings-bound"]);
+}
+
+/// [`went`] for a role whose `env` pins `KESTRIKE_MAPPINGS` at `value`, with no path input declared
+/// by its case and the same value in the lane's environment; each `{root}` of `value` reads as the
+/// scratch directory's path. `mappings` is the text of the file `mappings` under that directory,
+/// where one is written.
+fn pinned(label: &str, value: &str, mappings: Option<&str>) -> Ran {
+    let mut bench = Bench::new(label, plain());
+    let value = value.replace("{root}", bench.root());
+    let mut env = Object::new();
+    env.insert("KESTRIKE_MAPPINGS", text(&value));
+    let mut role = Object::new();
+    role.insert("env", Value::Object(env));
+    let Some(Value::Object(profiles)) = bench.manifest.get_mut("profiles") else {
+        panic!("the bench's manifest holds its profiles")
+    };
+    profiles.insert(
+        "host-pair",
+        Value::Object(profile(&json::text(&Value::Object(role)), "{}")),
+    );
+    if let Some(mappings) = mappings {
+        bench.set("mappings", mappings);
+    }
+    let host = bench.host();
+    let mut execution =
+        bench.execution(&host, &[("KESTRIKE_MAPPINGS", &value)], Path::new("/proc"));
+    run(&mut execution, &bench)
+}
+
+/// The lane gives a case the names of its role's `env` beside its own inputs and reads the case's
+/// mappings file from them, so a path input that the role alone names comes under the lane's path
+/// checks as a declared one does: a relative path, a file that does not read and a file that binds
+/// a function outside the platform row each fail the case unstarted with the sentence a declared
+/// input gets, and a file of the row's function runs the case, with its digest recorded ahead of
+/// the case and behind it. A lane that reads the case's inputs alone starts all four cases.
+#[test]
+fn a_path_input_that_the_role_s_env_alone_names_comes_under_the_lane_s_path_checks() {
+    pinned("pinned-relative", "relative/mappings", None).failed(
+        "the::case names a relative KESTRIKE_MAPPINGS 'relative/mappings'; the lane takes an \
+         absolute path",
+    );
+    pinned("pinned-absent", "{root}/mappings", None)
+        .failed("the::case names no readable mappings file of format 4 at '{root}/mappings'");
+    pinned(
+        "pinned-outside",
+        "{root}/mappings",
+        Some("format=4\nnvme.bdf=0000:00:1f.0\n"),
+    )
+    .failed(
+        "the::case binds PCI functions ['0000:00:1f.0'] outside platform row row's envelope \
+         devices ['0000:00:1e.0']",
+    );
+    let ran = pinned(
+        "pinned-bound",
+        "{root}/mappings",
+        Some("format=4\nnvme.bdf=0000:00:1e.0\nnvme.volume=vol-1\n"),
+    );
+    assert_eq!((ran.halt, ran.failure.as_deref()), (None, None));
+    // The SHA-256 of the file's 49 bytes, which `sha256sum` gives for them and the recorded row
+    // `mappings-bound` holds.
+    let digest = text("e3212a87731d8fd2a080644d617e39e9210c1a9124170ec47dca21a042c309d4");
+    let Value::Object(mappings) = ran.get("mappings") else {
+        panic!("the entry records its mappings file: {:?}", ran.entry)
+    };
+    assert_eq!(mappings.get("sha256"), Some(&digest));
+    assert_eq!(ran.get("mappings_after"), digest);
 }
 
 #[test]
