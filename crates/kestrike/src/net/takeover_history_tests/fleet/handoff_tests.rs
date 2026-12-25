@@ -1834,3 +1834,117 @@ fn a_handoff_over_a_record_the_lane_refuses_issues_no_transfer() {
         assert!(live[HANDOFF_CELL].is_some(), "the outgoing owner stays");
     });
 }
+
+/// A restart that parks on a request to retire publishes no status in the fleet, and the fleet's rules on a
+/// parked restart read its run clean. The fleet calls `host::incarnation::begin` and never the blocking driver, so
+/// no fleet run reaches the driver's handover of the request: this case holds what the fleet does model of that
+/// park. The handoff commits its transfer to H1, and the volume's record then takes a modification record, so
+/// H1's restart refuses at its record reads with a flip request, `Exit::Retire`, and parks. The record names the
+/// outgoing owner's host standby, and every agent holds the handoff's scaled restart grace. Across that grace the
+/// park runs its view periods and the host log lists no status of the parked process: the park counts none, and
+/// the parked-status rule's list stays empty. H1's health bit reads true inside the grace and false past it, as
+/// silence behind a `Starting` status reads. The host rules read the run past both rules on a parked restart, to
+/// the lineage witness the parked target cannot give, and the same report with one status listed for the park
+/// fails the parked-status rule.
+#[test]
+fn a_restart_s_handover_publishes_no_status() {
+    use crate::failover::records::Modification;
+    let config = Config::handoff(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.faults = super::faults::Faults::new(Vec::new(), fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _inline = Inline::set();
+    let grace = hosts::HANDOFF_GRACE_ROUNDS;
+    // Whether H1's agent read its host unhealthy as the restart parked, half a grace on and a grace behind that.
+    let mut unhealthy = [false; 3];
+    let ran = fleet.play_script_with(draws, |fleet, live, slots| {
+        let mut rounds = 0;
+        while !(hosts::booted(fleet) && fleet.cells[HANDOFF_CELL].waiting.is_some()) {
+            assert!(rounds < 4 * hosts::TAIL_ROUNDS, "the fleet boots");
+            fleet.turn(live);
+            rounds += 1;
+        }
+        fleet.hand_off(live, HANDOFF_CELL, false)?;
+        assert!(fleet.log.handoffs[0].committed, "{:?}", fleet.log.handoffs);
+        let (target, outgoing) = {
+            let placement = &fleet.cells[HANDOFF_CELL].placement;
+            (placement.standby, placement.owner)
+        };
+        let record = fleet.record_now(HANDOFF_CELL);
+        let held = fleet.volume_record(record.active);
+        let modified = VolumeRecord {
+            modification: Some(Modification::InProgress),
+            ..held.expect("the active volume's record")
+        };
+        super::host_tests::commit(fleet, Key::Volume(record.active), modified.encode());
+        let named = ShardRecord {
+            standby: Some(fleet.topology.members[outgoing].host),
+            ..record
+        };
+        super::host_tests::commit_shard(fleet, &named);
+        fleet.reread_hosts(HANDOFF_CELL);
+        fleet.grace_us = Some(grace * ROUND_US);
+        for host in &mut fleet.hosts {
+            if let Some(agent) = host.agent.as_mut() {
+                agent.set_restart_grace(grace * ROUND_US);
+            }
+        }
+        let mut rounds = 0;
+        while fleet.parks.is_empty() {
+            assert!(rounds < hosts::TAIL_ROUNDS, "the target parks");
+            match fleet.refused_due() {
+                Some(due) => fleet.rerun_refused(live, slots, due)?,
+                None => fleet.turn(live),
+            }
+            rounds += 1;
+        }
+        assert_eq!(fleet.parked_on(HANDOFF_CELL), [target]);
+        unhealthy[0] = fleet.log.exempt.contains(&S6);
+        for _ in 0..grace / 2 {
+            fleet.turn(live);
+        }
+        unhealthy[1] = fleet.log.exempt.contains(&S6);
+        for _ in 0..grace {
+            fleet.turn(live);
+        }
+        unhealthy[2] = fleet.log.exempt.contains(&S6);
+        Ok(())
+    });
+    let report = ran.expect("a run inside the limits");
+    let [park] = &report.hosts.parks[..] else {
+        panic!("one park: {:?}", report.hosts.parks);
+    };
+    assert_eq!((park.shard, park.host), (S6, H1));
+    assert!(matches!(park.exit, Exit::Retire(_)), "{park:?}");
+    assert!(park.periods > 1, "{park:?}");
+    assert_eq!((park.published, park.left.clone()), (0, None), "{park:?}");
+    let published = &report.hosts.parked_published;
+    assert!(published.is_empty(), "{published:?}");
+    assert!(
+        !held(&report).contains(&(H1, S6)),
+        "{:?}",
+        report.hosts.held
+    );
+    assert_eq!(
+        unhealthy,
+        [false, false, true],
+        "H1 reads healthy as its restart parks and inside the grace, and unhealthy once its silence passed it"
+    );
+    assert_eq!(
+        hosts::expected(&report),
+        Verdict::Unrun("witness target-lineage-served missing"),
+        "{}",
+        report.lines().join("\n")
+    );
+    let mut listed = report.clone();
+    (listed.hosts.parked_published).push((park.round, park.host, park.shard));
+    assert_eq!(
+        hosts::expected(&listed),
+        Verdict::Fail(
+            hosts::PARKED_STATUS,
+            format!("shard {S6} host {H1} round {}", park.round)
+        )
+    );
+}

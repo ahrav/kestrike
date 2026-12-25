@@ -92,7 +92,7 @@ fn watched() -> Watched {
 /// The absent fields are those of the report cases' own fixture, which writes each field out and does not call
 /// [`VolumeEntry::unobserved`], so a value that constructor would supply for a field no end observed fails the
 /// comparison of the decoded entry.
-fn early(phase: Phase, ended: Label) -> VolumeEntry {
+pub(super) fn early(phase: Phase, ended: Label) -> VolumeEntry {
     let fixed = inputs();
     let volume = fixed.holder().volume;
     VolumeEntry {

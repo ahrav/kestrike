@@ -5,18 +5,22 @@ use crate::failover::report::{
 };
 use crate::host::Inbound;
 
-struct Turned {
-    at: u64,
-    took: Vec<Status>,
-    report: Vec<u8>,
-    healthy: bool,
+pub(super) struct Turned {
+    pub(super) at: u64,
+    pub(super) took: Vec<Status>,
+    pub(super) report: Vec<u8>,
+    pub(super) healthy: bool,
 }
 
-type Turns = Rc<RefCell<Vec<Turned>>>;
+pub(super) type Turns = Rc<RefCell<Vec<Turned>>>;
 
 /// Each callback invocation advances the clock by `STATUS_US` and runs `own`'s agent with `link.status.take()`
 /// and the latest shard record from `store`.
-fn watched(own: Host, store: &Shared, link: &'static Link) -> (impl FnMut() + use<>, Turns) {
+pub(super) fn watched(
+    own: Host,
+    store: &Shared,
+    link: &'static Link,
+) -> (impl FnMut() + use<>, Turns) {
     let peer = if own == c_host() {
         inputs().holder().host
     } else {
@@ -56,7 +60,7 @@ fn watched(own: Host, store: &Shared, link: &'static Link) -> (impl FnMut() + us
     (turn, turns)
 }
 
-fn sealed(turns: &Turns) -> Vec<Vec<VolumeEntry>> {
+pub(super) fn sealed(turns: &Turns) -> Vec<Vec<VolumeEntry>> {
     let shard = inputs().shard();
     let mut reader = Reader::default();
     (turns.borrow().iter())
@@ -68,8 +72,9 @@ fn sealed(turns: &Turns) -> Vec<Vec<VolumeEntry>> {
         .collect()
 }
 
-/// `fired` maps each firing catalog row to its severity and first firing turn (numbered from 1).
-fn fired(turns: &Turns) -> BTreeMap<String, (&'static str, u64)> {
+/// Each firing of a catalog row over the turns' reports, in the catalog's order of rows: the row, its severity
+/// and the turn it fired at (numbered from 1).
+pub(super) fn firings(turns: &Turns) -> Vec<(String, &'static str, u64)> {
     use crate::failover::report::alarm_tests::{Deltas, Input, catalog, evaluate};
     let mut reader = Reader::default();
     let records: Vec<Input> = (turns.borrow().iter())
@@ -84,10 +89,18 @@ fn fired(turns: &Turns) -> BTreeMap<String, (&'static str, u64)> {
         .collect();
     let catalog = catalog();
     let rows = catalog["rows"].as_array().expect("the catalog's rows");
+    (rows.iter())
+        .flat_map(|row| evaluate(row, &records, Deltas::ResetAware))
+        .map(|alarm| (alarm.row, alarm.severity, alarm.at_us / STATUS_US))
+        .collect()
+}
+
+/// `fired` maps each firing catalog row to its severity and first firing turn (numbered from 1).
+fn fired(turns: &Turns) -> BTreeMap<String, (&'static str, u64)> {
     let mut fired = BTreeMap::new();
-    for alarm in (rows.iter()).flat_map(|row| evaluate(row, &records, Deltas::ResetAware)) {
-        let first = fired.entry(alarm.row).or_insert((alarm.severity, u64::MAX));
-        first.1 = first.1.min(alarm.at_us / STATUS_US);
+    for (row, severity, at) in firings(turns) {
+        let first = fired.entry(row).or_insert((severity, u64::MAX));
+        first.1 = first.1.min(at);
     }
     fired
 }
@@ -305,7 +318,7 @@ fn single_reach() -> World {
     world
 }
 
-fn unrecorded_registrant() -> World {
+pub(super) fn unrecorded_registrant() -> World {
     let mut world = World::warm(false);
     let unrecorded = vec![registrant(own(), 1, true), registrant(foreign(), 2, false)];
     world.registry = shared_table(unrecorded);

@@ -1736,7 +1736,9 @@ where
             started
         };
         let gates = (&gate, StandbyGate::qualified());
-        let starts = (vet, lane, opened);
+        // The gated owner runs under no supervisor that keeps a restart's request to retire: its intake refuses,
+        // and the request comes back in the incarnation's end.
+        let starts = (vet, lane, opened, |_: incarnation::Retiring| false);
         let published = |name: &str, bytes: &[u8]| scope.written(name, bytes, Put::Replacing);
         let incarnated = incarnate(
             gates,

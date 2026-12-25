@@ -153,10 +153,13 @@ use crate::failover::record::LocalRecord;
 use crate::failover::records::{
     Execution, Host, NamedCheckpoint, Reach, ShardRecord, VolumeId, VolumeRecord,
 };
-use crate::failover::report::{Ended as Label, Phase, RecoveryRefusal, RecoveryStatus};
+use crate::failover::report::{
+    Ended as Label, Phase, RecoveryCheck, RecoveryNext, RecoveryRefusal, RecoveryStatus, StoreClass,
+};
 use crate::failover::restart::LocalSource;
+use crate::failover::retire::Target;
 use crate::failover::single_reach::{HoldRecords, HoldSource, SingleReachCheck};
-use crate::net::ownership::{ActivatedEpoch, ShardGeneration};
+use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 use crate::net::{Blockers, Datagrams, Owner, Shutdown};
 use crate::storage::checkpoint::SuffixBounds;
 use crate::storage::store::{Client, Store, WatermarkLog};
@@ -1333,6 +1336,37 @@ pub struct Ending<S, L, Z, T> {
     /// start that lost the lane it had begun among them, and a lane whose end unwound, drop it. An exit that
     /// parks runs no park where the client is lost, and `left` is `None` then.
     pub client: Option<Client<S, L>>,
+    /// The request to retire of a restart whose caller's intake refused it or unwound (RETIRE-HANDED). `None`
+    /// where the intake took the request and where the incarnation handed none over.
+    pub unreceived: Option<Box<Retiring>>,
+}
+
+/// A restart's request to retire, as its incarnation hands it to its caller's intake (RETIRE-HANDED): what the
+/// restart observed and what its refusal asks, for a caller that keeps the request where an operator reads it.
+/// It is no status: it names no tenure, no phase and no flip flag, and the host's agent reads nothing of it.
+///
+/// A holder reads it against its own run and its own observed record. A request of a later run of the volume
+/// supersedes it, and a shard record of another generation, owner or attempt than `observed` has moved on from
+/// what the restart read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Retiring {
+    pub host: Host,
+    pub volume: VolumeId,
+    pub shard: Shard,
+    /// The process id and incarnation of the run that refused ([`Announce::run`]).
+    pub run: Run,
+    /// The `(g, owner, E)` the request names: the target of the run's [`Exit::Retire`].
+    pub target: Target,
+    /// The `(g, owner, E)` of the shard record the run's role read returned.
+    pub observed: Target,
+    /// The refusal's check, as the volume's recovery status took it.
+    pub check: Option<RecoveryCheck>,
+    /// The class of the store error behind the refusal, for a check that has one.
+    pub store: Option<StoreClass>,
+    /// The refusal's next step, which reads `flip` for a request.
+    pub next: Option<RecoveryNext>,
+    /// The label of the run's exit, `retire`.
+    pub ended: Label,
 }
 
 /// What became of the custody an incarnation left.
@@ -1512,10 +1546,11 @@ pub fn incarnate<'s, 'a, 'm, 'l, P, D, C, T, S, L, R, K, Z>(
     (gate, standby): (&HostGate, StandbyGate),
     incarnation: Composition<'_, 's, 'a, 'm, 'l, P, C, T, S, L, R, K>,
     mut now_us: impl FnMut() -> u64,
-    (vet, lane, opened): (
+    (vet, lane, opened, _intake): (
         impl FnOnce(&mut Client<S, L>, Role, &VolumeRecord, &ShardRecord) -> Result<(), String>,
         impl FnOnce(&mut Option<Client<S, L>>) -> std::io::Result<Lane<'l, S, L, P>>,
         impl FnOnce(&Opening),
+        impl FnOnce(Retiring) -> bool,
     ),
     mut hook: impl FnMut(&mut Owner<'s, 'a, 'm, P, D, T>, &Duties<'l, S, L, P>, u64) -> Option<Exit>,
     stop: impl FnOnce(Held<'s, 'a, 'm, P, D, T>) -> Result<(), Z>,
@@ -2024,6 +2059,7 @@ where
         unpublished,
         stopped,
         client,
+        unreceived: None,
     })
 }
 

@@ -1902,6 +1902,15 @@ fn a_flip_request_at_the_current_tenure_plans_no_step() {
     }
 }
 
+/// The phase and the exit label under which each row of the two cases below reads its entry: as an owner's duties
+/// publish it, with neither, and as a bring-up that parked on its request publishes it, in the phase `parked`
+/// under the label `retire`. The planner reads the request from the serving state, the metadata outcome and the
+/// flip flag, so both forms read alike.
+const PUBLISHED: [Option<(OwnerPhase, crate::failover::report::Ended)>; 2] = [
+    None,
+    Some((OwnerPhase::Parked, crate::failover::report::Ended::Retire)),
+];
+
 #[test]
 fn a_foreign_format_owner_entry_requests_the_retirement_and_plans_no_step() {
     use crate::failover::report::Metadata;
@@ -1918,24 +1927,29 @@ fn a_foreign_format_owner_entry_requests_the_retirement_and_plans_no_step() {
         (Metadata::OtherDevice, Some(State::Recovering), false),
         (Metadata::BlankDevice, Some(State::Recovering), false),
     ] {
-        let mut scene = Scene::standby_needs(1);
-        scene.shards[0].entries = vec![owner_entry(1, |entry| {
-            entry.metadata = Some(metadata);
-            entry.serving = serving;
-        })];
-        let plan = scene.plan();
-        let state = state_of(&plan, 1);
-        let retirement = (
-            ShardState::RetirementRequested,
-            Some(Blocker::RetirementRequested),
-        );
-        assert_eq!(
-            state == retirement,
-            retires,
-            "{metadata:?} {serving:?}: {state:?}"
-        );
-        if retires {
-            assert!(plan.steps.is_empty());
+        for published in PUBLISHED {
+            let mut scene = Scene::standby_needs(1);
+            scene.shards[0].entries = vec![owner_entry(1, |entry| {
+                entry.metadata = Some(metadata);
+                entry.serving = serving;
+                if let Some((phase, ended)) = published {
+                    (entry.phase, entry.ended) = (Some(phase), Some(ended));
+                }
+            })];
+            let plan = scene.plan();
+            let state = state_of(&plan, 1);
+            let retirement = (
+                ShardState::RetirementRequested,
+                Some(Blocker::RetirementRequested),
+            );
+            assert_eq!(
+                state == retirement,
+                retires,
+                "{metadata:?} {serving:?} {published:?}: {state:?}"
+            );
+            if retires {
+                assert!(plan.steps.is_empty());
+            }
         }
     }
 }
@@ -1958,13 +1972,19 @@ fn a_foreign_format_owner_entry_of_a_single_reach_shard_requests_no_retirement()
             State::Closed,
         ] {
             let stands = !matches!(serving, State::Withdrawn | State::Closed);
-            for flip in [false, true] {
+            for (flip, published) in [false, true]
+                .into_iter()
+                .flat_map(|flip| PUBLISHED.map(|published| (flip, published)))
+            {
                 let mut scene = Scene::standby_needs(1);
                 scene.shards[0].record.reach = reach;
                 scene.shards[0].entries = vec![owner_entry(1, |entry| {
                     entry.metadata = Some(Metadata::ForeignFormat);
                     entry.serving = Some(serving);
                     entry.flip = flip;
+                    if let Some((phase, ended)) = published {
+                        (entry.phase, entry.ended) = (Some(phase), Some(ended));
+                    }
                 })];
                 let plan = scene.plan();
                 let state = state_of(&plan, 1);
@@ -1976,10 +1996,13 @@ fn a_foreign_format_owner_entry_of_a_single_reach_shard_requests_no_retirement()
                 assert_eq!(
                     signals,
                     (requested, requested),
-                    "{reach:?} {serving:?} flip {flip}: the state and the blocker both read the request or neither does: {state:?}"
+                    "{reach:?} {serving:?} flip {flip} {published:?}: the state and the blocker both read the request or neither does: {state:?}"
                 );
                 if state == retirement {
-                    assert!(plan.steps.is_empty(), "{reach:?} {serving:?} flip {flip}");
+                    assert!(
+                        plan.steps.is_empty(),
+                        "{reach:?} {serving:?} flip {flip} {published:?}"
+                    );
                 }
             }
         }
