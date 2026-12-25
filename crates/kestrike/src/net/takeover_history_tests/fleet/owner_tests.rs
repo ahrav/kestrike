@@ -80,7 +80,7 @@ fn a_rise_that_becomes_active_in_the_sweep_of_a_rise_behind_it_is_accounted_in_t
     let late = late.expect("a cell of another owner");
     let second = fleet.cells[late].placement.owner;
     let members = [first, second];
-    let grounds = members.map(|member| Grounds::over(storage_shared(1, fleet.share_on(member))));
+    let grounds = members.map(|member| Grounds::shared(fleet.share_on(member)));
     let pools = [Pools::new(&grounds[0]), Pools::new(&grounds[1])];
     let mut slots = Slots {
         grounds: &grounds,
@@ -138,7 +138,7 @@ fn endings_after_a_bring_up_that_ended_at_once(logged: bool) -> (Vec<Ending>, En
     fleet.draws = Some(draws);
     let at = hosts::FAULTED;
     let member = fleet.cells[at].placement.owner;
-    let grounds = [Grounds::over(storage_shared(1, fleet.share_on(member)))];
+    let grounds = [Grounds::shared(fleet.share_on(member))];
     let pools = [Pools::new(&grounds[0])];
     let mut slots = Slots {
         grounds: &grounds,
@@ -211,7 +211,7 @@ fn a_bring_up_ends_the_incarnation_that_returned_its_tenure_and_no_other_of_its_
 /// looks at the rises, one fleet turn apart, until the rise is accounted. Returns the sweep of its recovery.
 fn restarted_sweep(fleet: &mut Fleet<'_>, at: usize) -> Option<(u32, u32)> {
     let owner = fleet.cells[at].placement.owner;
-    let grounds = [Grounds::over(storage_shared(1, fleet.share_on(owner)))];
+    let grounds = [Grounds::shared(fleet.share_on(owner))];
     let pools = [Pools::new(&grounds[0])];
     let mut slots = Slots {
         grounds: &grounds,
@@ -347,7 +347,12 @@ fn a_served_get_counts_beside_its_holders_takeover_load_only_while_the_load_is_i
         queue(&mut fleet, 0, (0, 3, then));
         fleet.cells[1].holder = 3;
         alter(&mut fleet);
-        fleet.settle(at, (Purpose::Neighbour, None), (served, false, served));
+        let got = Got {
+            served,
+            whole: served,
+            ..Got::default()
+        };
+        fleet.settle(at, (Purpose::Neighbour, None), got);
         fleet.log.served_beside_load
     };
     let unaltered = |_: &mut Fleet<'_>| {};
