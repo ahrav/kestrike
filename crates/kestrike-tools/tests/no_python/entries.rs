@@ -1615,6 +1615,56 @@ fn a_first_parent_s_lines_are_those_of_a_form_once_each_whatever_the_class_takes
     );
 }
 
+/// `git_in` starts Git in `repo` as a read of the range check asks for it: with pipes as its
+/// standard output and standard error, and with a pipe as its standard input where `piped` is
+/// set.
+fn git_in(repo: &Repo) -> impl Fn(&[&str], bool) -> std::io::Result<std::process::Child> + '_ {
+    move |args, piped| {
+        use std::process::Stdio;
+        let input = if piped { Stdio::piped() } else { Stdio::null() };
+        let mut git = repo.command("git");
+        git.args(args).stdin(input);
+        git.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
+    }
+}
+
+/// The text of a source that holds [`BOTH`] under a constant that names the interpreter, so
+/// that the read of a tree gives the line as a finding of the class on a program's name alone
+/// and the count of a first parent's lines reads the file a second time.
+fn classed() -> String {
+    format!("const RUNNER: &str = \"python3\";\n\nfn run() {{\n{BOTH}\n}}\n")
+}
+
+/// A line that the second read of a first parent's file gives is charged to the room of a
+/// commit's lists, as a line of the first read is. The first parent holds the source of
+/// [`classed`], so the one line it counts is a line of the second read. The list of the lines
+/// asks once for 32 slots of two buffers, six words a slot, and the line takes the 10 bytes of
+/// its path and its own bytes with 32 bytes for the allocator's record of each of its two
+/// buffers. A room of that request and that charge holds the line and is left empty, and with
+/// one byte less the read gives no line, in the one sentence of a commit's lists. A read that
+/// keeps a line of the second read outside the room leaves the room as it was given.
+#[test]
+fn a_line_of_a_first_parent_s_second_read_is_charged_to_the_room_of_a_commit_s_lists() {
+    use kestrike_tools::tools::no_python::{LISTING, Tree, started_of};
+
+    use super::rule::LISTS_FULL;
+
+    let repo = passing("no-python-range-classed-room");
+    let path = "src/run.rs";
+    added(&repo, path, &classed());
+    let parent = repo.commit(NOTHING);
+    let start = git_in(&repo);
+    let read = |mut spare: usize| {
+        let paths = [path.as_bytes()];
+        let lines = started_of(&start, Tree::Commit(&parent), &paths, LISTING, &mut spare);
+        lines.map(|lines| (lines, spare))
+    };
+    let line = (path.as_bytes().to_vec(), BOTH.as_bytes().to_vec());
+    let charge = 32 * 6 * size_of::<usize>() + 2 * 32 + 10 + BOTH.len();
+    assert_eq!(read(charge), Ok((vec![line], 0)));
+    assert_eq!(read(charge - 1), Err(LISTS_FULL.to_owned()));
+}
+
 /// A line that a literal's text makes a starting line waits in a row as every starting line
 /// does, and its row enters by the same comparison: the first parent holds the line in a Rust
 /// source and lists it not, and the commit that lists it passes the hosted step. A comparison
