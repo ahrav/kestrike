@@ -23,16 +23,19 @@
 //!   started ahead of the bind, so they keep the thread's whole set, and the store lane sets the recovery
 //!   set.
 //! - MARK-BEFORE-MEMORY: the start takes the state directory's owner lock first and reads the mark of the
-//!   boot under it (`OwnerLock::admit_boot`), ahead of the bring-up, which takes the start's first hugepage
-//!   and whose environment stage is the first step that sets a function's bus mastering. A mark the
-//!   admission refuses ends the run with its own status, with no hugepage taken, no environment started and
-//!   no claim of the device. Where the plan's DMA policy admits a host without an IOMMU, the start lays the
-//!   mark behind the admission and ahead of every step below, and lifts it only behind an end that left no
-//!   device in reach of memory (`hold::in_reach`). Nothing else lifts a mark: the run reads no option and no
-//!   environment word for it. Behind the admission and ahead of every step below the start holds the mappings
-//!   to the instance and the boot its reader gave (`Mappings::check_current`): a start whose pair does not
-//!   read, or whose mappings are another instance's or another boot's, ends there, on a listed host and on
-//!   an unlisted one.
+//!   boot under it (`OwnerLock::admit_boot`), ahead of the bring-up, which takes the first memory of the
+//!   dataplane, its arena's hugepages, and whose environment stage is the first step that sets a
+//!   function's bus mastering. A mark the admission refuses ends the run with its own status, with no
+//!   memory of the dataplane taken, no environment started and no claim of the device. The plan's storage
+//!   stands initialized, mapped and populated, ahead of the lock, since the endpoint's caps are judged
+//!   over it ahead of the lock: it is the engine's memory, which no device is given, and a refused start
+//!   has paid for its initialization. Where the plan's DMA policy admits a host without an IOMMU, the start
+//!   lays the mark behind the admission and ahead of every step below, and lifts it only behind an end that
+//!   left no device in reach of memory (`hold::in_reach`). Nothing else lifts a mark: the run reads no
+//!   option and no environment word for it. Behind the admission and ahead of every step below the start
+//!   holds the mappings to the instance and the boot its reader gave (`Mappings::check_current`): a start
+//!   whose pair does not read, or whose mappings are another instance's or another boot's, ends there, on a
+//!   listed host and on an unlisted one.
 //! - ORDER: under the mark's rule the start reads the mappings and the verified assignment with the binding
 //!   its admission checks admit, ends short where that assignment gives no permission to format
 //!   (`permits_format`), builds the qualification and both lab gates from that assignment, opens the file

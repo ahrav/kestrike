@@ -19,11 +19,11 @@
 //!    which it sampled once beside the recovery CPUs, and takes the state directory's owner lock. An end
 //!    here is status 1.
 //! 4. Under the lock it reads the mark of the boot. A mark of the running boot, or one it cannot read or tell
-//!    stale, ends the run with status 10, with no hugepage taken and no device touched; a mark of another
-//!    boot is removed, and a removal that fails ends the run with status 10 as well. On a host its
-//!    configuration lists as one that may run without an IOMMU the start then lays the mark. It then reads
-//!    the mappings and holds them to the host's instance and boot as its own reader gave them: where that
-//!    pair does not read, or the mappings are another's, the run ends with status 1.
+//!    stale, ends the run with status 10, with no memory of the dataplane taken and no device touched; a
+//!    mark of another boot is removed, and a removal that fails ends the run with status 10 as well. On a
+//!    host its configuration lists as one that may run without an IOMMU the start then lays the mark. It
+//!    then reads the mappings and holds them to the host's instance and boot as its own reader gave them:
+//!    where that pair does not read, or the mappings are another's, the run ends with status 1.
 //! 5. The verified assignment, the qualification and both lab gates and the file store's client follow. An
 //!    end here is status 1.
 //! 6. The dataplane comes up with the owner role's stage. The stage takes the bound claim of the mapped device

@@ -45,11 +45,12 @@ pub(crate) enum End {
     /// incarnation returned no store client, or an exit of it unwound): the cycle ended, and the next start
     /// follows a reset.
     Cycle = 9,
-    /// The admission of the boot's mark refused the start, with no memory taken and no device touched: a mark
-    /// of the running boot stands; a mark stands and the host's boot id was not read; a mark of another boot
-    /// stands and the host's boot id is malformed; the mark does not read or holds no boot's id; or a mark
-    /// of another boot was not removed. The run's line is the admission's refusal: it says which refusal it
-    /// is, and names the reboot where one is asked.
+    /// The admission of the boot's mark refused the start, with no memory of the dataplane taken and no
+    /// device touched: a mark of the running boot stands; a mark stands and the host's boot id was not read;
+    /// a mark of another boot stands and the host's boot id is malformed; the mark does not read or holds no
+    /// boot's id; or a mark of another boot was not removed. The run's line is the admission's refusal: it
+    /// says which refusal it is, and names the reboot where one is asked. The plan's storage, the engine's
+    /// memory, stands initialized ahead of the admission.
     Marked = 10,
 }
 
@@ -111,9 +112,10 @@ pub(crate) const ENDS: [(End, u8, &str); 11] = [
     (
         End::Marked,
         End::Marked.status(),
-        "the mark of the boot in the state directory refused the start, with no memory taken and no device \
-         touched: a mark of this boot stands that no proven stop lifted, or the mark cannot be read, told \
-         stale or removed; the run's line says which refusal it is, and names the reboot where one is asked",
+        "the mark of the boot in the state directory refused the start, with no memory of the dataplane \
+         taken and no device touched: a mark of this boot stands that no proven stop lifted, or the mark \
+         cannot be read, told stale or removed; the run's line says which refusal it is, and names the \
+         reboot where one is asked",
     ),
 ];
 
