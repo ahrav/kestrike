@@ -274,6 +274,8 @@ fn closed(mut lines: Vec<String>, changes: &[(&str, i64)]) -> Vec<String> {
 /// 1 with the point's refusal, a row's with its line number.
 /// Each steady-phase fill immediately follows a GET with outcome `miss` in the same phase, so
 /// the command refuses a fill on the phase's first row at that row.
+/// Each steady-phase miss requires its fill on the next row.
+/// The command reports the refusal at the miss's row when the fill arrives one GET late.
 #[test]
 fn each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it() {
     let base = driver();
@@ -431,6 +433,10 @@ fn each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it() {
             row(miss, UNFILLED),
         ),
         (ends_missed, row(last_get, UNFILLED)),
+        (
+            edited(&base, |lines| lines.swap(fill, fill + 1)),
+            row(miss, UNFILLED),
+        ),
         (raised(&base, fill, 4, 1), row(fill, UNANSWERED)),
         (raised(&base, fill, 0, 1), row(fill, UNANSWERED)),
         (
