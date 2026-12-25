@@ -1,0 +1,172 @@
+//! The cases of the report file's writer: what a reader of the file's name finds behind each install, at
+//! what mode, and what a failed install leaves.
+
+use std::fs;
+use std::os::unix::fs::{MetadataExt, symlink};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use super::super::OwnerLock;
+use super::super::fixture::temp_base;
+use super::super::held_directory::HeldDirectory;
+use super::super::mappings::STAGING_SUFFIX;
+use super::report::{REPORT_NAME, install};
+use super::tests::file_size_limit;
+use crate::exact_child;
+
+/// Bounds the fresh process of a case that changes its process's limits from its spawn.
+const CHILD_DEADLINE: Duration = Duration::from_secs(60);
+
+/// A private directory of the case's own, which stands for a state directory, and its descriptor.
+fn state(tag: &str) -> (PathBuf, HeldDirectory) {
+    let dir = crate::scratch::own_dir(&temp_base(), tag, 0o700);
+    let held = HeldDirectory::open(&dir).expect("the directory's descriptor");
+    (dir, held)
+}
+
+/// The names of the entries of `dir`, in name order.
+fn names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+/// The bytes and the permission bits of the file `report` of `dir`, the name a reader outside the
+/// supervisor's process opens.
+fn report(dir: &Path) -> (Vec<u8>, u32) {
+    let path = dir.join("report");
+    let mode = fs::symlink_metadata(&path).unwrap().mode() & 0o7777;
+    (fs::read(&path).unwrap(), mode)
+}
+
+/// Each install leaves the report file holding that seal's bytes alone, at mode `0o600`, and no other entry:
+/// a longer seal over a shorter one and a shorter over a longer, over a staging entry an earlier install
+/// left, over bytes of another writer at the report's name, and over a link there, whose target keeps its
+/// bytes. An acquisition of the owner lock leaves the report file and an entry at its staging name as they
+/// stood. A writer that wrote into the standing file would keep the longer seal's tail and write through
+/// the link.
+#[test]
+fn each_install_leaves_the_report_file_holding_one_seal_alone_at_mode_0600() {
+    let (dir, held) = state("report-install");
+    let staging = dir.join(format!("{REPORT_NAME}{STAGING_SUFFIX}"));
+    let (short, long) = (vec![0x5A; 300], vec![0xA5; 61_000]);
+    install(&held, &short).unwrap();
+    assert_eq!(report(&dir), (short.clone(), 0o600));
+    install(&held, &long).unwrap();
+    assert_eq!(report(&dir), (long.clone(), 0o600));
+    fs::write(&staging, b"an install that was cut short").unwrap();
+    install(&held, &short).unwrap();
+    assert_eq!(report(&dir), (short.clone(), 0o600));
+    assert_eq!(names(&dir), [REPORT_NAME]);
+    fs::write(
+        dir.join(REPORT_NAME),
+        b"bytes of another writer, longer than a short seal",
+    )
+    .unwrap();
+    fs::set_permissions(
+        dir.join(REPORT_NAME),
+        std::os::unix::fs::PermissionsExt::from_mode(0o644),
+    )
+    .unwrap();
+    install(&held, &short).unwrap();
+    assert_eq!(report(&dir), (short.clone(), 0o600));
+    let target = dir.join("elsewhere");
+    fs::write(&target, b"the link's target").unwrap();
+    fs::remove_file(dir.join(REPORT_NAME)).unwrap();
+    symlink(&target, dir.join(REPORT_NAME)).unwrap();
+    install(&held, &long).unwrap();
+    assert_eq!(report(&dir), (long.clone(), 0o600));
+    assert_eq!(fs::read(&target).unwrap(), b"the link's target");
+    fs::remove_file(&target).unwrap();
+    fs::write(&staging, b"an install that was cut short").unwrap();
+    drop(OwnerLock::acquire(&dir).expect("the owner lock of the directory"));
+    assert_eq!(report(&dir), (long, 0o600));
+    assert_eq!(
+        fs::read(&staging).unwrap(),
+        b"an install that was cut short"
+    );
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A reader that opens the report file's name while it is replaced reads one seal whole at each read: its
+/// bytes are those of one of the two seals the writer alternates, a long one and a short one, and of no
+/// part or mix of them. A writer that truncated the standing file and wrote into it would hand a reader an
+/// empty file, a part of a seal, or the head of one seal before the tail of the other.
+#[test]
+fn a_reader_finds_one_seal_whole_at_each_read_while_the_report_file_is_replaced() {
+    const INSTALLS: usize = 400;
+    let (dir, held) = state("report-read");
+    let seals = [vec![0xA5; 61_000], vec![0x5A; 300]];
+    install(&held, &seals[0]).unwrap();
+    let done = AtomicBool::new(false);
+    let path = dir.join(REPORT_NAME);
+    let reads = std::thread::scope(|scope| {
+        let reader = scope.spawn(|| {
+            let mut reads = 0_usize;
+            loop {
+                // The flag is read ahead of the read, so one read follows the last install.
+                let last = done.load(Ordering::Acquire);
+                let bytes = fs::read(&path).expect("the report file's read");
+                assert!(
+                    seals.contains(&bytes),
+                    "a read of {} bytes that begin {:?} is no seal whole",
+                    bytes.len(),
+                    &bytes[..bytes.len().min(4)]
+                );
+                reads += 1;
+                if last {
+                    return reads;
+                }
+            }
+        });
+        for turn in 1..=INSTALLS {
+            install(&held, &seals[turn % 2]).unwrap();
+        }
+        done.store(true, Ordering::Release);
+        reader.join().expect("the reader's thread")
+    });
+    assert!(reads >= 1, "the reader read the file");
+    assert_eq!(report(&dir), (seals[INSTALLS % 2].clone(), 0o600));
+    assert_eq!(names(&dir), [REPORT_NAME]);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// An install that fails ahead of its rename leaves the report file as it stood. Under a limit on the size
+/// of a file the process writes, with `SIGXFSZ` ignored, a seal longer than the limit is refused: the report
+/// file still holds the earlier seal whole at mode `0o600`, and no staging entry stands. With the limit
+/// lifted the same seal installs. Under a umask that takes the owner's write bit from a created file, an
+/// install still leaves the file at mode `0o600`. A writer that wrote into the standing file would leave it
+/// cut at the limit, and one that kept the mode its create left would leave it at `0o400`.
+#[test]
+fn a_failed_install_leaves_the_earlier_report_whole_and_no_staging_entry() {
+    exact_child::run(
+        "bind::supervise::report_tests::a_failed_install_leaves_the_earlier_report_whole_and_no_staging_entry",
+        CHILD_DEADLINE,
+        || {
+            // SAFETY: `signal` takes its arguments by value and changes this process's action for `SIGXFSZ`.
+            let ignored = unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_IGN) };
+            assert_ne!(ignored, libc::SIG_ERR);
+            let (dir, held) = state("report-failed");
+            let (earlier, later) = (vec![0x5A; 300], vec![0xA5; 61_000]);
+            install(&held, &earlier).unwrap();
+            file_size_limit(Some(4096));
+            let refused = install(&held, &later).expect_err("a seal longer than the limit");
+            assert_eq!(refused.raw_os_error(), Some(libc::EFBIG), "{refused}");
+            assert_eq!(report(&dir), (earlier, 0o600));
+            assert_eq!(names(&dir), [REPORT_NAME]);
+            file_size_limit(None);
+            install(&held, &later).unwrap();
+            assert_eq!(report(&dir), (later.clone(), 0o600));
+            // SAFETY: `umask` takes its argument by value and changes this process's file mode mask.
+            unsafe { libc::umask(0o277) };
+            install(&held, &later).unwrap();
+            assert_eq!(report(&dir), (later, 0o600));
+            assert_eq!(names(&dir), [REPORT_NAME]);
+            fs::remove_dir_all(&dir).unwrap();
+        },
+    );
+}

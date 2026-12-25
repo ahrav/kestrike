@@ -26,6 +26,11 @@ mod read;
 #[cfg(test)]
 mod read_tests;
 mod record;
+// The report file's writer compiles for its cases alone: no function of the shell seals a report.
+#[cfg(test)]
+mod report;
+#[cfg(test)]
+mod report_tests;
 mod shell;
 #[cfg(test)]
 mod tests;
