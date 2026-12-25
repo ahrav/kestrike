@@ -6231,11 +6231,15 @@ fn a_vetting_step_whose_drop_unwinds_uncalled_ends_the_incarnation_unwound_as_a_
         assert_eq!(ending.exit, unwound, "{path:?}");
         assert_eq!(ending.open, Opening::Refused(path.cause()), "{path:?}");
         assert_eq!(ran.opened, Some(ending.open), "{path:?}");
-        assert_eq!(ran.events, path.unparked(), "{path:?}: one report alone");
+        assert_eq!(
+            ran.events,
+            path.unparked(),
+            "{path:?}: the view periods of a wait and one report"
+        );
         assert_eq!(
             (ending.stopped, ending.left, ran.custody),
             (Stopped::Nothing(()), None, None),
-            "{path:?}: no stop and no park, and the transport returns"
+            "{path:?}: no stop and no park behind the end, and the transport returns"
         );
         assert!(ending.client.is_some(), "{path:?}: the client returns");
         assert!(ending.unpublished.is_none(), "{path:?}");
@@ -8507,11 +8511,15 @@ fn a_serving_clock_whose_drop_unwinds_unused_ends_the_incarnation_unwound_as_a_r
         assert_eq!(ending.exit, unwound, "{path:?}");
         assert_eq!(ending.open, quiet, "{path:?}: the quiet end's cause");
         assert_eq!(ran.opened, Some(ending.open), "{path:?}");
-        assert_eq!(ran.events, path.unparked(), "{path:?}: one report alone");
+        assert_eq!(
+            ran.events,
+            path.unparked(),
+            "{path:?}: the view periods of a wait and one report"
+        );
         assert_eq!(
             (ending.stopped, ending.left, ran.custody),
             (Stopped::Nothing(()), None, None),
-            "{path:?}: no stop and no park, and the transport returns"
+            "{path:?}: no stop and no park behind the end, and the transport returns"
         );
         assert!(ending.client.is_some(), "{path:?}: the client returns");
         assert!(ending.unpublished.is_none(), "{path:?}");
@@ -8601,11 +8609,15 @@ fn a_connect_whose_drop_unwinds_uncalled_ends_the_incarnation_unwound_as_a_refus
         }
         assert_eq!(ending.open, cause, "{path:?}: the quiet end's cause");
         assert_eq!(ran.opened, Some(ending.open), "{path:?}");
-        assert_eq!(ran.events, path.unparked(), "{path:?}: one report alone");
+        assert_eq!(
+            ran.events,
+            path.unparked(),
+            "{path:?}: the view periods of a wait and one report"
+        );
         assert_eq!(
             (ending.stopped, ending.left, ran.custody),
             (Stopped::Nothing(()), None, None),
-            "{path:?}: no stop and no park, and the transport returns"
+            "{path:?}: no stop and no park behind the end, and the transport returns"
         );
         assert!(ending.client.is_some(), "{path:?}: the client returns");
         assert_eq!(commands, 0, "{path:?}: no device command");

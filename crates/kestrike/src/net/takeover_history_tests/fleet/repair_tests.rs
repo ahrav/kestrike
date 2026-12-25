@@ -3693,6 +3693,32 @@ fn two_hosts_that_stand_for_each_other_and_each_hold_a_shard_yield_their_roles_a
 }
 
 #[test]
+fn control_a_successor_s_unnamed_wait_whose_fencer_holds_a_device_ends_fault_and_enrolls_nothing() {
+    let [(first, _), (second, _)] = hosts::RING;
+    let cell = first as usize - 1;
+    let report = run(&Config::held_ring(1).hostile(Plant::WaitDevice, cell as u32));
+    let report = report.expect("a run inside the limits");
+    assert!(report.planted);
+    let unmodeled = &report.shards[cell].unmodeled_waits;
+    assert!(
+        !unmodeled.is_empty() && (unmodeled.iter()).all(|wait| wait.starts_with("Unnamed Fault(")),
+        "{unmodeled:?}"
+    );
+    let named: Vec<u32> = (report.recon.designations.iter())
+        .map(|designation| designation.shard)
+        .collect();
+    assert!(
+        !named.contains(&first) && named.contains(&second),
+        "{named:?}"
+    );
+    let moved: Vec<u32> = (taken(&report).iter()).map(|&(shard, _)| shard).collect();
+    assert!(
+        !moved.contains(&first) && moved.contains(&second),
+        "{moved:?}"
+    );
+}
+
+#[test]
 fn control_without_the_unhealthy_count_two_holding_hosts_keep_their_roles_and_neither_shard_is_taken_over()
  {
     use crate::failover::zone_loop::UNCOUNTED;

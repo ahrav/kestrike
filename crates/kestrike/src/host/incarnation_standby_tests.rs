@@ -855,33 +855,49 @@ fn a_standby_through_the_driver_waits_in_the_caller_s_park_and_ends_stopped_with
 /// line, with no stop, no park and no sequence of the new role, and the transport and the client returned.
 #[test]
 fn a_role_change_while_a_standby_waits_through_the_driver_ends_with_its_transport_and_no_stop() {
-    let (world, link) = (World::standby(), Link::default());
-    let mut owned = || rewrite(&world.store, |record| taken(&record, c_host()));
-    let drive = Drive {
-        holder: c_holder(),
-        park: &mut owned,
-        ..Drive::plain()
-    };
-    let ran = incarnation(&world, &link, drive);
-    let lines: Vec<String> = open_lines(&ran).into_iter().map(str::to_owned).collect();
-    let ending = ran.ending.expect("a standby's wait ends");
-    let changed = Exit::Rerun(Rerun::RoleChanged);
-    assert_eq!((ending.exit.clone(), ending.left), (changed.clone(), None));
-    assert_eq!(ending.open, Opening::Refused(Cause::Exit(changed)));
-    assert_eq!(ran.opened, Some(ending.open));
-    assert_eq!(ran.events, ["park", "told"], "no stop and no park");
-    assert_eq!((ending.stopped, ran.custody), (Stopped::Nothing(()), None));
-    assert!(ending.client.is_some() && ending.unpublished.is_none());
-    assert_eq!(
-        lines,
-        ["open volume=vol-0123456789abcdef0 incarnation=3 refused Exit::Rerun rerun=RoleChanged"]
-    );
-    assert!(commands(&world.registry).is_empty());
-    assert_eq!(
-        shard_now(&world.store).attempts,
-        5,
-        "no bump of the new role"
-    );
+    for named in [true, false] {
+        let (world, link) = (World::standby(), Link::default());
+        if !named {
+            designate(&world.store, None);
+        }
+        let mut owned = || rewrite(&world.store, |record| taken(&record, c_host()));
+        let drive = Drive {
+            holder: c_holder(),
+            park: &mut owned,
+            ..Drive::plain()
+        };
+        let ran = incarnation(&world, &link, drive);
+        let lines: Vec<String> = open_lines(&ran).into_iter().map(str::to_owned).collect();
+        let ending = ran.ending.expect("a wait ends");
+        let changed = Exit::Rerun(Rerun::RoleChanged);
+        assert_eq!(
+            (ending.exit.clone(), ending.left),
+            (changed.clone(), None),
+            "named standby {named}"
+        );
+        assert_eq!(
+            ending.role.map(|role| role == Role::Unnamed),
+            Some(!named),
+            "the role the incarnation read"
+        );
+        assert_eq!(ending.open, Opening::Refused(Cause::Exit(changed)));
+        assert_eq!(ran.opened, Some(ending.open));
+        assert_eq!(ran.events, ["park", "told"], "no stop and no park");
+        assert_eq!((ending.stopped, ran.custody), (Stopped::Nothing(()), None));
+        assert!(ending.client.is_some() && ending.unpublished.is_none());
+        assert_eq!(
+            lines,
+            [
+                "open volume=vol-0123456789abcdef0 incarnation=3 refused Exit::Rerun rerun=RoleChanged"
+            ]
+        );
+        assert!(commands(&world.registry).is_empty());
+        assert_eq!(
+            shard_now(&world.store).attempts,
+            5,
+            "no bump of the new role"
+        );
+    }
 }
 
 /// The rule of a `park` that ends at once: behind it a standby's wait issued the two requests of one role
@@ -1052,9 +1068,84 @@ fn a_standby_s_takeover_through_the_driver_opens_warm_and_serves_to_the_stop() {
 
 #[test]
 fn an_unnamed_role_s_takeover_through_the_driver_opens_warm_and_its_park_waits_as_a_restart() {
-    let (world, link) = (World::standby(), Link::default());
+    for leaves in [false, true] {
+        let (world, link) = (World::standby(), Link::default());
+        designate(&world.store, None);
+        let retire = Exit::Retire(Target::of(&shard_now(&world.store)));
+        let calls = Cell::new(0_u32);
+        let mut named = || {
+            calls.set(calls.get() + 1);
+            match calls.get() {
+                1 => {
+                    designate(&world.store, Some(c_host()));
+                    fence_owner(&world.store);
+                    let witness = witness_of(&world.store);
+                    assert!(link.inbox.deliver(Inbound::Nominate(witness)));
+                }
+                2 if leaves => rewrite(&world.store, |record| taken(&record, d_host())),
+                _ => {}
+            }
+        };
+        let drive = Drive {
+            exit: Some(retire.clone()),
+            park_periods: 3,
+            ..nominated(&mut named)
+        };
+        let ran = incarnation(&world, &link, drive);
+        let lines: Vec<String> = open_lines(&ran).into_iter().map(str::to_owned).collect();
+        let ending = ran.ending.expect("a takeover's tenure ends");
+        let record = shard_now(&world.store);
+        let (owner, attempts) = if leaves { (d_host(), 6) } else { (c_host(), 5) };
+        assert_eq!(
+            (record.owner, record.standby, record.attempts),
+            (owner, None, attempts)
+        );
+        let Opening::Warm(generation, epoch) = ending.open else {
+            panic!("the open ended {:?}", ending.open);
+        };
+        assert_eq!((generation, epoch.get()), (record.generation, 10));
+        let line = format!(
+            "open volume=vol-0123456789abcdef0 incarnation=3 opened warm tenure={}.10",
+            generation.get()
+        );
+        assert_eq!(lines, [line]);
+        assert_eq!(ran.opened, Some(ending.open.clone()));
+        let (left, periods): (Exit, &[&str]) = match leaves {
+            false => (Exit::Stopped, &["park", "park"]),
+            true => (Exit::Rerun(Rerun::RoleChanged), &["park"]),
+        };
+        assert_eq!(
+            (ending.exit, ending.role, ending.left),
+            (retire, Some(Role::Unnamed), Some(left)),
+            "the record names another owner in the park: {leaves}"
+        );
+        let served = ["park", "told", "turn", "stop", "lane"];
+        assert_eq!(
+            ran.events,
+            [&served[..], periods].concat(),
+            "one view period of the wait, the tenure, then the periods of the park"
+        );
+        assert_eq!(
+            (ending.stopped, ran.custody),
+            (Stopped::Custody(Ok(())), Some(Handed::Driver))
+        );
+    }
+}
+
+#[test]
+fn an_unnamed_role_s_takeover_over_a_record_that_names_no_checkpoint_opens_cold() {
+    let mut world = World::warm(true);
+    let cleared = incarnation(&world, &Link::default(), Drive::plain());
+    assert!(cleared.ending.is_some(), "the owner's restart ends");
+    let before = shard_now(&world.store);
+    assert_eq!(
+        (before.attempts, before.checkpoint),
+        (5, None),
+        "premise: the owner's fallback cleared the checkpoint"
+    );
+    world.standby = true;
     designate(&world.store, None);
-    let retire = Exit::Retire(Target::of(&shard_now(&world.store)));
+    let link = Link::default();
     let calls = Cell::new(0_u32);
     let mut named = || {
         calls.set(calls.get() + 1);
@@ -1065,43 +1156,22 @@ fn an_unnamed_role_s_takeover_through_the_driver_opens_warm_and_its_park_waits_a
             assert!(link.inbox.deliver(Inbound::Nominate(witness)));
         }
     };
-    let drive = Drive {
-        exit: Some(retire.clone()),
-        park_periods: 3,
-        ..nominated(&mut named)
-    };
-    let ran = incarnation(&world, &link, drive);
+    let ran = incarnation(&world, &link, nominated(&mut named));
     let lines: Vec<String> = open_lines(&ran).into_iter().map(str::to_owned).collect();
     let ending = ran.ending.expect("a takeover's tenure ends");
     let record = shard_now(&world.store);
-    assert_eq!(
-        (record.owner, record.standby, record.attempts),
-        (c_host(), None, 5)
-    );
-    let Opening::Warm(generation, epoch) = ending.open else {
+    assert_eq!((record.owner, record.attempts), (c_host(), 6));
+    assert_eq!(ending.role, Some(Role::Unnamed));
+    let Opening::Cold(generation, epoch) = ending.open else {
         panic!("the open ended {:?}", ending.open);
     };
-    assert_eq!((generation, epoch.get()), (record.generation, 10));
+    assert_eq!((generation, epoch.get()), (record.generation, 12));
     let line = format!(
-        "open volume=vol-0123456789abcdef0 incarnation=3 opened warm tenure={}.10",
+        "open volume=vol-0123456789abcdef0 incarnation=3 opened cold tenure={}.12",
         generation.get()
     );
     assert_eq!(lines, [line]);
-    assert_eq!(ran.opened, Some(ending.open.clone()));
-    assert_eq!(
-        (ending.exit, ending.role, ending.left),
-        (retire, Some(Role::Unnamed), Some(Exit::Stopped)),
-        "the park kept two reads of the owner role and ended at its stop"
-    );
-    assert_eq!(
-        ran.events,
-        ["park", "told", "turn", "stop", "lane", "park", "park"],
-        "one view period of the wait, the tenure, then two periods of the park"
-    );
-    assert_eq!(
-        (ending.stopped, ran.custody),
-        (Stopped::Custody(Ok(())), Some(Handed::Driver))
-    );
+    assert_eq!(ran.opened, Some(ending.open));
 }
 
 #[test]

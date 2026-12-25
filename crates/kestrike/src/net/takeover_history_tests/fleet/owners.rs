@@ -1809,6 +1809,8 @@ impl Fleet<'_> {
                 Some(held) => held,
                 None => (self.cells[at].pair, Stored(Err(Local::Absent))),
             };
+            let early = self.config.planted_at(super::Plant::WaitDevice, at);
+            self.planted |= early;
             let failed = Rc::new(RefCell::new(Vec::new()));
             let mut client = self.enroll_client(member, &failed);
             let mut persisted = None;
@@ -1819,7 +1821,7 @@ impl Fleet<'_> {
                     ((self.round, self.run_or_start(member, at)), &self.store),
                     grounds,
                     (&mut client, &local),
-                    (None, false, None),
+                    (None, early, None),
                     persist,
                 );
                 let Stood::Ended(exit, _) = stood else {
