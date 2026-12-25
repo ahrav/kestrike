@@ -48,9 +48,9 @@ const CONFIGURATION: u64 = 0x14;
 const STATUS: u64 = 0x1c;
 
 /// The most reads of the status one wait of step 6 takes.
-pub(crate) const READS: u32 = 1_000;
+const READS: u32 = 1_000;
 /// The pause ahead of each read of a wait.
-pub(crate) const INTERVAL: Duration = Duration::from_millis(10);
+const INTERVAL: Duration = Duration::from_millis(10);
 
 /// The steps of the proof, by their numbers in the module's table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,8 +85,8 @@ impl Step {
 /// The step that refused a proof and what it read. Every step below it did not run.
 #[derive(Debug)]
 pub(crate) struct Refusal {
-    pub(crate) step: Step,
-    pub(crate) why: String,
+    step: Step,
+    why: String,
 }
 
 impl Refusal {
@@ -109,20 +109,6 @@ pub(crate) struct Certificate {
     configuration: u32,
     status: u32,
     command: u16,
-}
-
-impl fmt::Display for Certificate {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Self {
-            configuration,
-            status,
-            command,
-        } = self;
-        write!(
-            f,
-            "configuration {configuration:#010x}, status {status:#010x}, command {command:#06x}"
-        )
-    }
 }
 
 /// The volume's controller as the proof reaches it: its function's configuration space by `config` alone, and its registers by the function's device file.
@@ -165,22 +151,145 @@ pub(crate) trait Registers {
     fn close(self) -> io::Result<()>;
 }
 
-/// Calls `lift`, the mark's removal, with a certificate that nothing was read for: no step of the module's table is walked, and the cases of each refusal fail over it.
+/// Walks the proof's nine steps against `controller` in the module's order and returns `Ok` only behind the last: `lift`, the mark's removal, called with the certificate once every descriptor of the function is closed. `pause` waits out one [`INTERVAL`] ahead of each read of a wait.
+///
+/// The caller holds the volume's owner lock and the lock of the controller's address through the call, and starts its environment only behind `Ok`.
 ///
 /// # Errors
 ///
-/// [`Refusal`] at [`Step::Mark`] where `lift` fails.
+/// [`Refusal`] at the first step that does not pass. `lift` was not called, so the mark stands, unless the refusal names [`Step::Mark`], where `lift` itself failed. The proof's one write, the controller's disable, has been made where the refusal is the second wait of [`Step::Disable`] or a later step and the enable bit read set; no write follows a refusal.
 pub(crate) fn admitted<C: Controller>(
-    _: &C,
-    _: impl FnMut(Duration),
+    controller: &C,
+    mut pause: impl FnMut(Duration),
     lift: impl FnOnce(Certificate) -> io::Result<()>,
 ) -> Result<(), Refusal> {
-    let certificate = Certificate {
-        configuration: 0,
-        status: 0,
-        command: MEMORY,
-    };
+    let config = (controller.config()).map_err(|error| Refusal::at(Step::Function, error))?;
+    match config.flr() {
+        Ok(false) => {}
+        Ok(true) => {
+            let why = "the function-level-reset bit reads set";
+            return Err(Refusal::at(Step::Shape, why));
+        }
+        Err(error) => return Err(Refusal::at(Step::Shape, error)),
+    }
+    let registers =
+        (controller.registers()).map_err(|error| Refusal::at(Step::DeviceFile, error))?;
+    let certificate = certified(&config, &registers, &mut pause)?;
+    let closes = [registers.close(), config.close()];
+    (closes.into_iter().collect::<io::Result<()>>())
+        .map_err(|error| Refusal::at(Step::Close, error))?;
     lift(certificate).map_err(|error| Refusal::at(Step::Mark, error))
+}
+
+/// Steps 4 to 7 over the open function: the command register, the controller's registers, the disable where the enable bit reads set, and the certificate.
+fn certified(
+    config: &impl Config,
+    registers: &impl Registers,
+    pause: &mut impl FnMut(Duration),
+) -> Result<Certificate, Refusal> {
+    let (enable, ready) = masks();
+    quiet_command(config).map_err(|why| Refusal::at(Step::Command, why))?;
+    let read = |step, what, value: io::Result<u32>| match value {
+        Ok(u32::MAX) => Err(Refusal::at(step, format!("the {what} reads all ones"))),
+        Ok(value) => Ok(value),
+        Err(error) => Err(Refusal::at(step, format!("the {what}: {error}"))),
+    };
+    let capabilities = match registers.capabilities() {
+        Ok(u64::MAX) => Err(Refusal::at(
+            Step::Registers,
+            "the capabilities read all ones",
+        )),
+        Ok(capabilities) => Ok(capabilities),
+        Err(error) => Err(Refusal::at(
+            Step::Registers,
+            format!("the capabilities: {error}"),
+        )),
+    }?;
+    let configuration = read(Step::Registers, "configuration", registers.configuration())?;
+    let status = read(Step::Registers, "status", registers.status())?;
+    if configuration & enable != 0 {
+        let reads = reads_within(capabilities);
+        if reads == 0 {
+            let why = "the controller's timeout leaves a wait no read of the status";
+            return Err(Refusal::at(Step::Disable, why));
+        }
+        let mut awaited = |set: bool| {
+            for _ in 0..reads {
+                pause(INTERVAL);
+                let status = read(Step::Disable, "status", registers.status())?;
+                if (status & ready != 0) == set {
+                    return Ok(());
+                }
+            }
+            let stayed = if set { "clear" } else { "set" };
+            let why = format!("ready stayed {stayed} through {reads} reads of the status");
+            Err(Refusal::at(Step::Disable, why))
+        };
+        if status & ready == 0 {
+            awaited(true)?;
+        }
+        (registers.configure(configuration & !enable))
+            .map_err(|error| Refusal::at(Step::Disable, format!("the disable's write: {error}")))?;
+        awaited(false)?;
+    }
+    let configuration = read(
+        Step::Certificate,
+        "configuration",
+        registers.configuration(),
+    )?;
+    let status = read(Step::Certificate, "status", registers.status())?;
+    if !disable_proven(configuration, status, enable, ready) {
+        let why = format!(
+            "configuration {configuration:#010x} and status {status:#010x} do not read disabled"
+        );
+        return Err(Refusal::at(Step::Certificate, why));
+    }
+    let command = quiet_command(config).map_err(|why| Refusal::at(Step::Certificate, why))?;
+    Ok(Certificate {
+        configuration,
+        status,
+        command,
+    })
+}
+
+/// The command register of a function that decodes its registers and cannot write memory: a valid read with memory decoding set and bus mastering clear.
+fn quiet_command(config: &impl Config) -> Result<u16, String> {
+    let command = match config.command() {
+        Ok(command) => command,
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+            return Err("the command register reads all zeroes".to_owned());
+        }
+        Err(error) => return Err(format!("the command register: {error}")),
+    };
+    let why = if command == u16::MAX {
+        "the command register reads all ones"
+    } else if command & MEMORY == 0 {
+        "memory decoding reads clear"
+    } else if command & BUS_MASTER != 0 {
+        "bus mastering reads set"
+    } else {
+        return Ok(command);
+    };
+    Err(why.to_owned())
+}
+
+/// The reads one wait takes: [`READS`], or as many as fit the controller's own timeout where that is shorter.
+fn reads_within(capabilities: u64) -> u32 {
+    let field = (capabilities >> TIMEOUT_SHIFT) as u8;
+    let timeout = TIMEOUT_UNIT * u32::from(field);
+    let fit = timeout.as_millis() / INTERVAL.as_millis();
+    READS.min(fit as u32)
+}
+
+/// The masks of the configuration's enable bit and the status's ready bit, from the native layout the driver reads them from.
+fn masks() -> (u32, u32) {
+    // SAFETY: the mask accessors read native constants.
+    unsafe {
+        (
+            sys::spdk_sys_nvme_cc_en_mask(),
+            sys::spdk_sys_nvme_csts_rdy_mask(),
+        )
+    }
 }
 
 /// The controller at `bdf` on `host`, by the kernel's own files: `config` as [`Command::open`] judges it, and the device file as [`DeviceFile::open`] takes it through the group.

@@ -18297,6 +18297,36 @@
       "reference": "the selector library's test_outputs and judge_rows; credit-trusts-stored-selection"
     },
     {
+      "id": "quiet-controller-proof-refuses-at-each-step-with-the-mark-kept",
+      "property": "quiet-controller-proof-refuses-at-each-step-with-the-mark-kept",
+      "transition": "the proof that a volume's controller is quiet while it cannot write memory (storage/device/spdk/quiet.rs admitted), over the file-backed function of the PCI cases and a scripted double of the controller's registers on a scripted clock, with a mark that the case's removal takes by its bytes: a killed owner's controller that reads enabled and ready, one that reads disabled, and one that reads enabled with ready clear; a function whose function-level-reset bit reads set; a device file whose open answers a busy group or a refused request; a command register that the open left all zeroes, all ones, with memory decoding clear or with bus mastering set; a register of the controller that reads all ones behind an open that returned; a ready that never sets, one that never drops, a timeout field of 1 and of 0, and an invalid status inside a wait; a certificate whose configuration or status reads enabled, ready or all ones, and one behind which the command register shows bus mastering set; a close that fails; and a removal that fails",
+      "invariant": "the proof returns Ok only behind its nine steps in the order of the module's table, which the order log of the passing case holds call for call, with the mark's removal the last call and the controller's configuration written once, with its enable bit clear, only where that bit read set; a controller that reads disabled is certified by read-backs with nothing written; each refusal names its step and what the step read, leaves the mark with its bytes, makes no call of the removal, writes nothing behind the refusal and leaves the function's command register as the device file's open left it; each of the two waits ends at its count of reads, 1,000 reads 10 ms apart on the scripted clock, or at the controller's own timeout where that is shorter, and a timeout that leaves a wait no read is refused ahead of the write",
+      "job": "workspace",
+      "tests": [
+        "storage::device::spdk::quiet::tests::the_proof_disables_an_enabled_controller_in_the_table_s_order_and_lifts_the_mark_last",
+        "storage::device::spdk::quiet::tests::a_controller_that_reads_disabled_is_certified_by_read_backs_with_nothing_written",
+        "storage::device::spdk::quiet::tests::ready_is_awaited_ahead_of_the_disable_where_an_enabled_controller_reads_it_clear",
+        "storage::device::spdk::quiet::tests::a_function_with_function_level_reset_is_refused_at_its_shape",
+        "storage::device::spdk::quiet::tests::a_busy_group_and_a_refused_request_are_refused_at_the_device_file",
+        "storage::device::spdk::quiet::tests::a_command_register_that_is_invalid_or_not_quiet_behind_the_open_is_refused",
+        "storage::device::spdk::quiet::tests::registers_that_read_invalid_behind_an_open_that_returned_are_refused",
+        "storage::device::spdk::quiet::tests::a_ready_that_never_sets_is_refused_at_the_wait_s_count_with_nothing_written",
+        "storage::device::spdk::quiet::tests::a_ready_that_never_drops_is_refused_at_the_wait_s_count_behind_the_one_write",
+        "storage::device::spdk::quiet::tests::a_wait_is_held_to_the_controller_s_own_timeout_where_that_is_shorter",
+        "storage::device::spdk::quiet::tests::a_status_that_reads_invalid_inside_a_wait_is_refused",
+        "storage::device::spdk::quiet::tests::a_certificate_that_reads_a_mismatch_or_an_invalid_register_is_refused",
+        "storage::device::spdk::quiet::tests::a_close_that_fails_is_refused_with_the_mark_standing",
+        "storage::device::spdk::quiet::tests::a_removal_that_fails_is_the_proof_s_refusal"
+      ],
+      "controls": [
+        {
+          "test": "storage::device::spdk::quiet::tests::negative_control_a_proof_that_certifies_unread_lifts_the_mark_over_bus_mastering_set",
+          "violation": "the mark was lifted: None"
+        }
+      ],
+      "reference": "the table of storage/device/spdk/quiet.rs against the constant ORDER of quiet_tests.rs, which holds the calls of the passing case beside the table's step numbers; the scripted registers' clock, which the proof's pause alone advances, against the count and the interval the module states; the predicate certify::disable_proven, which the certificate asks unchanged; the capabilities, the configuration and the status of the cases' controller, the values a controller of the kind read with no driver bound. The control runs the check of the refusal at the command register over certified_unread, a planted proof of quiet_tests.rs that certifies with nothing opened and nothing read and goes to the removal: the mark is lifted and the check's first assertion fails. The doubles stand in for the kernel: what the kernel's acts at the open of a function's device file leave of the function and of its controller, and the requests of native/device_file.rs, are read on a host of the kind by the ignored case storage::device::spdk::hardware_tests::quiet_route::the_route_reads_a_controller_no_owner_holds_and_opens_again_behind_its_close, which no lane runs"
+    },
+    {
       "id": "rc11-credit-fence-shapes-match-the-declared-matrix",
       "property": "EBS4-E-19",
       "transition": "credit park and scan store-then-load pairs at each fence and strength encoding",
