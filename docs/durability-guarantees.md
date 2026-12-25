@@ -1350,10 +1350,19 @@ object's absence is accounted to it.
   "insertion while a pass is in flight makes the pass unpublishable. The member's step lies above the pass's";
   `Capture::left`:
   "an unrecorded member of the snapshot makes the pass unpublishable. A recorded removal lies at or above the").
-  The pass ends unpublished with the publication still due, and the retry starts at the earlier of two times:
+  The pass ends unpublished with the publication still due. Where it staged no unit write, its slot is free,
+  and the retry starts at the earlier of two times:
   one view period behind that end, and the turn at which the policy's time ceiling next comes due. So under a
   ceiling shorter than one view period the retry starts where the ceiling alone would place it, and under a
-  longer one it waits the view period. A refused start between them waits one view period more, and a start
+  longer one it waits the view period. Where the pass at the open staged a unit write, it spent its slot,
+  whether or not it published, and the retry waits for the time ceiling alone, under either ceiling: a stage
+  whose unit writes fail, a pass that a change released behind a unit write, a Publish that is refused and a
+  Publish that the store does not answer each spend a slot, and the publication that the open made due spends
+  the tenure's K captures no faster than the ceiling does, one ceiling apart
+  (`crates/kestrike/src/host/duties_capture.rs`, the module's documentation:
+  "the slot; a Publish whose outcome is unknown leaves its slot possibly named until a later success settles it.";
+  `Duties::finish`, the sentence of its documentation on a pass that staged a unit write).
+  A refused start between them waits one view period more, and a start
   that a planned exit asks for inside that
   time waits behind the same bound
   (`crates/kestrike/src/host/duties_capture.rs`, `Duties::finish`:
@@ -1381,14 +1390,15 @@ object's absence is accounted to it.
   `crates/kestrike/src/net/put.rs`, `publish_status`:
   "FillPublishError::IndexFull | FillPublishError::History => Status::ObjectPressure,"). A retry that ends
   ahead of its proof, as on a refused stage, ends its hold with it: fills commit with no suffix record again
-  until the next retry starts, one view period or more later, and that retry holds the log again
+  until the next retry starts, no sooner than the same rule places it, and that retry holds the log again
   (`crates/kestrike/src/storage/recovery/suffix.rs`, `SuffixLog::hold`:
   "hold withdraws that requirement and leaves one that"). Where a pass at the open that no change releases
   reaches its proof, the log refuses the same way each fill published from that proof
   until the open behind a committed Publish. The tree gives a
   floor for the retry's start and no upper bound. With `e` the turn time at which the released pass ends,
   `s` the turn time at which the retry starts, `v` the view period and `c` the turn time at which the policy's
-  time ceiling next comes due, `s >= min(e + v, c)`, and each refused start between them sets the floor one view
+  time ceiling next comes due, `s >= min(e + v, c)`, and `s >= c` where the released pass staged a unit
+  write; each refused start between them sets the floor one view
   period behind its own turn (`crates/kestrike/src/host/duties_capture.rs`, `Duties::finish`, in its body:
   "capture.start_at = capture.start_at.max(now.saturating_add(view_us));"; `Duties::start`, in its body:
   "capture.start_at = now.saturating_add(view_us);"). A view period is at most half the withholding window,
@@ -1421,7 +1431,14 @@ object's absence is accounted to it.
   open settles and that the retry starts one view period or more behind the released pass's end, and it counts
   the fills refused `History` behind the retry's start and the span they fall in, on a scripted clock and a
   simulated device; a second test holds the same start under a time ceiling that is due at the open and
-  shorter than one view period, and that the retry there starts at the ceiling
+  shorter than one view period, and that the retry there starts at the ceiling; three more hold the retry
+  behind a pass that staged a unit write: a cold tenure whose unit writes fail starts its passes one ceiling
+  apart, and behind a first Publish that times out at the store with nothing committed the retry starts where
+  the ceiling places it, on the turn the open stands opened again under a ceiling already due and one ceiling
+  behind the first start under a longer one
   (`crates/kestrike/src/host/duties_capture_tests.rs`, the cases
-  `a_cold_tenure_under_fills_starts_its_first_pass_when_its_open_settles` and
-  `a_cold_open_under_a_time_ceiling_already_due_serves_the_owed_publication_and_retries_at_the_ceiling`).
+  `a_cold_tenure_under_fills_starts_its_first_pass_when_its_open_settles`,
+  `a_cold_open_under_a_time_ceiling_already_due_serves_the_owed_publication_and_retries_at_the_ceiling`,
+  `a_cold_tenure_under_failing_unit_writes_spends_its_slots_one_time_ceiling_apart`,
+  `a_cold_first_publish_that_times_out_uncommitted_retries_when_its_open_stands_opened_again` and
+  `a_cold_first_publish_that_times_out_uncommitted_holds_its_retry_to_a_long_time_ceiling`).

@@ -1520,12 +1520,13 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
     }
 
-    /// A committed Publish settles the publication the tenure owed. It clears the capture's flag and the publication
-    /// bit of the last suffix step's signal: that step sampled the log before the Publish, and the next one samples
-    /// the floor the Publish raised. The handoff bit stays as sampled.
+    /// A committed Publish settles the publication the tenure owed. It clears the capture's flag, with the wait for
+    /// the time ceiling that a retry of that publication held, and the publication bit of the last suffix step's
+    /// signal: that step sampled the log before the Publish, and the next one samples the floor the Publish
+    /// raised. The handoff bit stays as sampled.
     fn publication_settled(&mut self) {
         if let Some(capture) = self.capture.as_mut() {
-            capture.publish_due = false;
+            (capture.publish_due, capture.waits_ceiling) = (false, false);
         }
         if let Some(due) = self.due.as_mut() {
             due.publication = false;

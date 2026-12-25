@@ -2924,17 +2924,31 @@ fn a_cold_open_under_a_time_ceiling_already_due_serves_the_owed_publication_and_
     });
 }
 
-/// A cold tenure's first Publish that ends in a store error with nothing committed keeps the cold open's cause
-/// for its retry. Under a time ceiling already due as the open settles, and shorter than one view period, the
-/// first pass serves the owed publication and its Publish times out at the store. The duties then hold no read,
-/// and the open runs again from the next view. The retry serves the owed publication as well and starts on the
-/// turn that open stands opened again, where the ceiling alone would place it and inside one view period of the
-/// first pass's end; its Publish commits, and the record names the tenure's first checkpoint.
-#[test]
-fn a_cold_first_publish_that_times_out_uncommitted_retries_when_its_open_stands_opened_again() {
-    const CEILING_US: u64 = 1_000;
+/// What a cold tenure read whose first Publish timed out at the store.
+struct TimedOut {
+    /// The turn the open settled, and whether the policy's time ceiling was due ahead of it.
+    opened: (u64, bool),
+    /// Each pass's start, with whether it serves a due publication.
+    starts: Vec<(bool, u64)>,
+    /// Each pass's end, with the Publishes settled and the last Publish's refusal by then.
+    ends: Vec<(u64, u64, Option<WriteRefused>)>,
+    /// The slots quarantined, and the slots quarantined or held for an unsettled write, as the first pass ended.
+    slots: (usize, u64),
+    /// The turn the open stood opened again behind the store error.
+    reopened: u64,
+    /// The turn the open's Confirm settled a Publish that committed with its reply lost.
+    settled: Option<u64>,
+    /// Whether the record names a checkpoint at the end.
+    named: bool,
+}
+
+/// Serves a cold tenure under a time ceiling of `ceiling_us` whose store takes a timeout at the first pass's
+/// Publish, until a second pass ends. Where `commit` is false nothing commits, and the second pass is the retry.
+/// Where it is true the write commits with its reply lost, and the open that runs again settles it; on that
+/// turn the case marks a publication due, as a suffix step's signal does, and the second pass serves it.
+fn a_cold_first_publish_times_out(ceiling_us: u64, commit: bool) -> TimedOut {
     staged_fresh(fresh_store(), |mut stage| {
-        let unanswered = Unanswered::over(&stage.store, Arm::Timeout { commit: false });
+        let unanswered = Unanswered::over(&stage.store, Arm::Timeout { commit });
         let armed = Rc::clone(&unanswered.armed);
         let client = Client::open(unanswered, MemLog::default()).unwrap();
         let mut duties = Duties::new(
@@ -2948,14 +2962,12 @@ fn a_cold_first_publish_that_times_out_uncommitted_retries_when_its_open_stands_
             bounds(),
             periods(),
         )
-        .capturing(policy_every(CEILING_US * 1_000), EngineBudget::unlimited())
+        .capturing(policy_every(ceiling_us * 1_000), EngineBudget::unlimited())
         .unwrap();
         let store = stage.store.clone();
-        let (mut opened_at, mut premise) = (None, false);
-        let (mut left, mut reopened) = (false, None);
-        // Each pass's start with whether it serves a due publication, and each pass's end with the Publishes
-        // settled and the last Publish's refusal by then, at their turns' times.
-        let (mut starts, mut ends) = (Vec::new(), Vec::new());
+        let (mut opened_at, mut left, mut reopened) = (None, false, None);
+        let (mut starts, mut ends, mut slots) = (Vec::new(), Vec::new(), None);
+        let mut settled = None;
         let done = Cell::new(false);
         let (served, _) = crate::host::serve::tests::inline(|| {
             stage.serve_until(
@@ -2973,7 +2985,7 @@ fn a_cold_first_publish_that_times_out_uncommitted_retries_when_its_open_stands_
                         if !opened {
                             return exit;
                         }
-                        (opened_at, premise) = (Some(now), ceiling);
+                        opened_at = Some((now, ceiling));
                     }
                     left |= !opened;
                     if left && opened && reopened.is_none() {
@@ -2986,47 +2998,271 @@ fn a_cold_first_publish_that_times_out_uncommitted_retries_when_its_open_stands_
                     }
                     match (was_idle, matches!(capture.pass, Pass::Idle)) {
                         (true, false) => starts.push((capture.serving_due, now)),
-                        (false, true) => ends.push((now, capture.published, capture.refusal)),
+                        (false, true) => {
+                            ends.push((now, capture.published, capture.refusal));
+                            if let (None, super::Set::Here(possible)) = (slots, &duties.possible) {
+                                slots =
+                                    Some((possible.quarantined().len(), possible.unresolved().0));
+                            }
+                        }
                         _ => {}
                     }
-                    done.set(capture.published > 0 && ends.len() == 2);
+                    let confirmed = commit && capture.published == 1 && ends.len() == 1;
+                    if confirmed && settled.is_none() {
+                        settled = Some(now);
+                        duties.capture.as_mut().unwrap().publish_due = true;
+                    }
+                    done.set(ends.len() == 2);
+                    exit
+                },
+            )
+        });
+        assert_eq!(served.exit, Exit::Stopped);
+        TimedOut {
+            opened: opened_at.expect("the open settles"),
+            starts,
+            ends,
+            slots: slots.expect("the set is on the owner thread as the first pass ends"),
+            reopened: reopened.expect("the open runs again from the view and stands opened"),
+            settled,
+            named: shard_record(&store).checkpoint.is_some(),
+        }
+    })
+}
+
+/// A cold tenure's first Publish that ends in a store error with nothing committed keeps the cold open's cause
+/// for its retry. Under a time ceiling already due as the open settles, and shorter than one view period, the
+/// first pass serves the owed publication and its Publish times out at the store. The duties then hold no read,
+/// and the open runs again from the next view. The retry serves the owed publication as well and starts on the
+/// turn that open stands opened again, where the ceiling alone would place it and inside one view period of the
+/// first pass's end; its Publish commits, and the record names the tenure's first checkpoint.
+#[test]
+fn a_cold_first_publish_that_times_out_uncommitted_retries_when_its_open_stands_opened_again() {
+    const CEILING_US: u64 = 1_000;
+    let read = a_cold_first_publish_times_out(CEILING_US, false);
+    let (opened_at, ceiling_due) = read.opened;
+    assert!(
+        ceiling_due && CEILING_US < VIEW_US,
+        "premise: the time ceiling, shorter than one view period, is due ahead of the turn the open settles"
+    );
+    assert_eq!(
+        read.starts[0],
+        (true, opened_at),
+        "the first pass starts on the open's turn and serves the owed publication: {:?}",
+        read.starts
+    );
+    let (ended, published, refusal) = read.ends[0];
+    assert!(
+        published == 0 && matches!(refusal, Some(WriteRefused::Store(_))),
+        "premise: the first pass's Publish ends in a store error: {:?}",
+        read.ends
+    );
+    assert!(
+        ended < read.reopened && read.reopened < ended + VIEW_US,
+        "premise: the open stands opened again inside one view period of the first pass's end at {ended}: {}",
+        read.reopened
+    );
+    assert_eq!(
+        read.starts[1],
+        (true, read.reopened),
+        "the retry serves the owed publication and starts on the turn the open stands opened again, and waits \
+         no view period behind the first pass's end at {ended}: {:?}",
+        read.starts
+    );
+    assert_eq!(
+        read.ends[1].1, 1,
+        "the retry's Publish commits: {:?}",
+        read.ends
+    );
+    assert!(read.named, "the record names the tenure's first checkpoint");
+}
+
+/// A Publish that was sent spends its stage's slot as a failed stage does, so the retry behind a cold tenure's
+/// first Publish that ends in a store error waits for the time ceiling. The stage's slot is not quarantined: the
+/// set holds it for the unsettled write, and no reservation may take it. Under a time ceiling of 24 view periods
+/// the open stands opened again, and one view period passes behind the first pass's end, far ahead of the
+/// ceiling; the retry serves the owed publication and starts when the ceiling is next due, one ceiling behind
+/// the first start. Its Publish commits, and the record names the tenure's first checkpoint.
+#[test]
+fn a_cold_first_publish_that_times_out_uncommitted_holds_its_retry_to_a_long_time_ceiling() {
+    const CEILING_US: u64 = 24 * VIEW_US;
+    let read = a_cold_first_publish_times_out(CEILING_US, false);
+    let (opened_at, ceiling_due) = read.opened;
+    assert!(
+        !ceiling_due,
+        "premise: the time ceiling is not due as the open settles"
+    );
+    assert_eq!(
+        read.starts[0],
+        (true, opened_at),
+        "the first pass starts on the open's turn and serves the owed publication: {:?}",
+        read.starts
+    );
+    let (ended, published, refusal) = read.ends[0];
+    assert!(
+        published == 0 && matches!(refusal, Some(WriteRefused::Store(_))),
+        "premise: the first pass's Publish ends in a store error: {:?}",
+        read.ends
+    );
+    assert_eq!(
+        read.slots,
+        (0, 1),
+        "premise: the stage's slot is held for the unsettled write and is not quarantined"
+    );
+    assert!(
+        read.reopened.max(ended) + VIEW_US < opened_at + CEILING_US,
+        "premise: the open stands opened again, and one view period ends behind the first pass's end at \
+         {ended}, ahead of the ceiling: {}",
+        read.reopened
+    );
+    assert_eq!(
+        read.starts[1],
+        (true, opened_at + CEILING_US),
+        "the retry serves the owed publication and starts when the time ceiling is next due, one ceiling \
+         behind the first start: {:?}",
+        read.starts
+    );
+    assert_eq!(
+        read.ends[1].1, 1,
+        "the retry's Publish commits: {:?}",
+        read.ends
+    );
+    assert!(read.named, "the record names the tenure's first checkpoint");
+}
+
+/// A first Publish that commits with its reply lost is settled by the Confirm of the open that runs again, and
+/// that settle ends the wait for the time ceiling which the first pass's end set while the publication stood
+/// due. Under a time ceiling of 24 view periods a publication that comes due on the settle's turn starts its
+/// pass inside one view period of it, far ahead of the ceiling, and that pass publishes.
+#[test]
+fn the_settle_of_a_cold_first_publish_with_a_lost_reply_ends_the_wait_for_the_time_ceiling() {
+    const CEILING_US: u64 = 24 * VIEW_US;
+    let read = a_cold_first_publish_times_out(CEILING_US, true);
+    let (opened_at, _) = read.opened;
+    let (_, published, refusal) = read.ends[0];
+    assert!(
+        published == 0 && matches!(refusal, Some(WriteRefused::Store(_))),
+        "premise: the first pass's Publish ends in a store error: {:?}",
+        read.ends
+    );
+    let settled = read
+        .settled
+        .expect("the open's Confirm settles the committed Publish");
+    assert!(
+        settled + VIEW_US < opened_at + CEILING_US,
+        "premise: one view period behind the settle at {settled} lies ahead of the ceiling"
+    );
+    let (serving, started) = read.starts[1];
+    assert!(
+        serving && settled < started && started < settled + VIEW_US,
+        "the pass that serves the publication due at the settle starts inside one view period of it, at \
+         {settled}, and waits for no ceiling: {:?}",
+        read.starts
+    );
+    assert_eq!(
+        read.ends[1].1, 2,
+        "that pass's Publish commits behind the one the Confirm settled: {:?}",
+        read.ends
+    );
+}
+
+/// A cold tenure whose stage's unit writes fail spends its checkpoint slots one time ceiling apart, the pace of
+/// duties that set no publication due at a cold open. The tenure is idle, and its device fails every write from
+/// the open's settle on, under a time ceiling of 24 view periods. The pass at the open serves the owed
+/// publication, stages its unit write four times and ends abandoned with its slot quarantined. Each retry
+/// serves the owed publication as well and starts when the ceiling is next due, one ceiling behind the start
+/// before it and not one view period behind the pass before it; each ends as the first did. The layout holds
+/// three slots, so the third pass spends the last, two ceilings behind the open, and the start the next ceiling
+/// brings is refused for want of a slot.
+#[test]
+fn a_cold_tenure_under_failing_unit_writes_spends_its_slots_one_time_ceiling_apart() {
+    use crate::storage::device::sim::{Captured, Fault};
+    use crate::storage::device::{DeviceStatus, Operation};
+    const CEILING_US: u64 = 24 * VIEW_US;
+    staged_fresh(fresh_store(), |mut stage| {
+        let mut duties = capture_duties_under(&stage, policy_every(CEILING_US * 1_000));
+        let mut opened_at = None;
+        // Each pass's start with whether it serves a due publication, and each pass's end with the passes
+        // abandoned and the slots quarantined by then, at their turns' times.
+        let (mut starts, mut ends) = (Vec::new(), Vec::new());
+        let mut refused_at = None;
+        let (failing, done) = (Cell::new(false), Cell::new(false));
+        let (served, _) = crate::host::serve::tests::inline(|| {
+            stage.serve_until(
+                |rounds, _, stop| {
+                    if failing.get() {
+                        for event in &rounds.control.capture().events {
+                            if let Captured::Submitted {
+                                token,
+                                operation: Operation::Write,
+                                ..
+                            } = *event
+                            {
+                                let status = Fault::Status(DeviceStatus::Kernel(-5));
+                                let _ = rounds.control.try_fault(token, status);
+                            }
+                        }
+                    }
+                    rounds.control.clear_capture();
+                    if done.get() {
+                        stop.store(true, Ordering::Release);
+                    }
+                },
+                |owner, now| {
+                    let was_idle = matches!(duties.capture.as_ref().unwrap().pass, Pass::Idle);
+                    let exit = duties.turn(owner, now);
+                    if opened_at.is_none() {
+                        if duties.open != Open::Opened {
+                            return exit;
+                        }
+                        opened_at = Some(now);
+                        failing.set(true);
+                    }
+                    let quarantined = duties.here().quarantined().len();
+                    let capture = duties.capture.as_ref().unwrap();
+                    match (was_idle, matches!(capture.pass, Pass::Idle)) {
+                        (true, false) => starts.push((capture.serving_due, now)),
+                        (false, true) => ends.push((now, capture.abandoned, quarantined)),
+                        _ => {}
+                    }
+                    if capture.refused > 0 && refused_at.is_none() {
+                        refused_at = Some((now, duties.roll_due));
+                    }
+                    done.set(refused_at.is_some() || published(&duties) > 0);
                     exit
                 },
             )
         });
         assert_eq!(served.exit, Exit::Stopped);
         let opened_at = opened_at.expect("the open settles");
+        assert_eq!(
+            starts,
+            [
+                (true, opened_at),
+                (true, opened_at + CEILING_US),
+                (true, opened_at + 2 * CEILING_US)
+            ],
+            "each pass serves the owed publication and starts one time ceiling behind the start before it"
+        );
+        let passes: Vec<(u64, usize)> = (ends.iter())
+            .map(|&(_, abandoned, quarantined)| (abandoned, quarantined))
+            .collect();
+        assert_eq!(
+            passes,
+            [(1, 1), (2, 2), (3, 3)],
+            "each pass ends abandoned with its stage's slot quarantined: {ends:?}"
+        );
         assert!(
-            premise && CEILING_US < VIEW_US,
-            "premise: the time ceiling, shorter than one view period, is due ahead of the turn the open settles"
+            ends[0].0 + VIEW_US < starts[1].1,
+            "premise: one view period behind the first pass's end at {} lies ahead of the ceiling: {starts:?}",
+            ends[0].0
         );
         assert_eq!(
-            starts[0],
-            (true, opened_at),
-            "the first pass starts on the open's turn and serves the owed publication: {starts:?}"
+            refused_at,
+            Some((opened_at + 3 * CEILING_US, true)),
+            "the start the next ceiling brings is refused for want of a slot, and the roll is due"
         );
-        let (ended, published, refusal) = ends[0];
-        assert!(
-            published == 0 && matches!(refusal, Some(WriteRefused::Store(_))),
-            "premise: the first pass's Publish ends in a store error: {ends:?}"
-        );
-        let reopened = reopened.expect("the open runs again from the view and stands opened");
-        assert!(
-            ended < reopened && reopened < ended + VIEW_US,
-            "premise: the open stands opened again inside one view period of the first pass's end at {ended}: \
-             {reopened}"
-        );
-        assert_eq!(
-            starts[1],
-            (true, reopened),
-            "the retry serves the owed publication and starts on the turn the open stands opened again, and \
-             waits no view period behind the first pass's end at {ended}: {starts:?}"
-        );
-        assert_eq!(ends[1].1, 1, "the retry's Publish commits: {ends:?}");
-        assert!(
-            shard_record(&store).checkpoint.is_some(),
-            "the record names the tenure's first checkpoint"
-        );
+        assert_eq!(published(&duties), 0);
     });
 }
 
