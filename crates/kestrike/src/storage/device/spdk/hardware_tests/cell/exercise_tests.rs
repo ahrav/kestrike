@@ -4703,3 +4703,114 @@ fn a_generation_that_returns_behind_a_later_one_is_refused_as_a_stale_session() 
         assert_eq!(verdict(&control), (false, "check:open".to_owned()), "{row}");
     }
 }
+
+/// The four lines are written out here by hand, for the run `made-run-1`, cycle 4 and start 1 of [`base`].
+#[test]
+fn an_end_record_reads_with_a_cause_and_without_one_and_a_cause_outside_its_form_is_no_end_record()
+{
+    use super::exercise::{caused_end_record, ended, ending, pending_end_record};
+    const CLEAN: &str =
+        "{\"cycle\":4,\"form\":1,\"ordinal\":1,\"run\":\"made-run-1\",\"status\":0}\n";
+    const FAILED: &str =
+        "{\"cycle\":4,\"form\":1,\"ordinal\":1,\"run\":\"made-run-1\",\"status\":1}\n";
+    const PENDING: &str = concat!(
+        "{\"cycle\":4,\"form\":1,\"ordinal\":1,\"pending\":true,",
+        "\"run\":\"made-run-1\",\"status\":0}\n"
+    );
+    const CAUSED: &str = concat!(
+        "{\"cause\":\"Exit::Rerun(ControllerEvent)\",\"cycle\":4,\"form\":1,\"ordinal\":1,",
+        "\"run\":\"made-run-1\",\"status\":1}\n"
+    );
+    let cycle = Cycle::new();
+    let (dir, base) = (cycle.dir(), &cycle.base);
+    assert_eq!(end_record(base, 1, Ended::Clean), CLEAN);
+    assert_eq!(end_record(base, 1, Ended::Failed), FAILED);
+    assert_eq!(pending_end_record(base, 1), PENDING);
+    let lost = "Exit::Rerun(ControllerEvent)";
+    assert_eq!(caused_end_record(base, 1, lost).as_deref(), Some(CAUSED));
+    assert_eq!(ended(dir, 1, base), Ok(None), "no end record");
+    let written = std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_798_106_403_700);
+    let lodge = |line: &str| {
+        cycle.publish("end", 1, line);
+        let path = dir.join(record_name("end", 1));
+        let entry = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        entry.set_modified(written).unwrap();
+    };
+    for (line, status, claimed, cause) in [
+        (CLEAN, 0, true, None),
+        (FAILED, 1, false, None),
+        (PENDING, 1, true, None),
+        (CAUSED, 1, false, Some(lost.to_owned())),
+    ] {
+        lodge(line);
+        assert_eq!(ending(dir, 1, base), Ok(Some((status, claimed))), "{line}");
+        assert_eq!(end_status(dir, 1, base), Ok(Some(status)), "{line}");
+        assert_eq!(ended(dir, 1, base), Ok(Some((cause, written))), "{line}");
+    }
+    let longest = "c".repeat(256);
+    let line = CAUSED.replace(lost, &longest);
+    assert_eq!(
+        caused_end_record(base, 1, &longest).as_deref(),
+        Some(&*line)
+    );
+    lodge(&line);
+    assert_eq!(ended(dir, 1, base), Ok(Some((Some(longest), written))));
+    assert_eq!(caused_end_record(base, 1, &"c".repeat(257)), None);
+    assert_eq!(caused_end_record(base, 1, ""), None);
+    let refused = Err("cell-end.1 is no record of this run, cycle and ordinal".to_owned());
+    for (what, line) in [
+        (
+            "a cause of 257 bytes",
+            CAUSED.replace(lost, &"c".repeat(257)),
+        ),
+        ("an empty cause", CAUSED.replace(lost, "")),
+        (
+            "a cause that is a number",
+            CAUSED.replace("\"Exit::Rerun(ControllerEvent)\"", "7"),
+        ),
+        (
+            "a cause that is null",
+            CAUSED.replace("\"Exit::Rerun(ControllerEvent)\"", "null"),
+        ),
+        (
+            "a cause beside a clean status",
+            CAUSED.replace("\"status\":1", "\"status\":0"),
+        ),
+        (
+            "a cause beside the pending member",
+            CAUSED.replace("\"ordinal\":1,", "\"ordinal\":1,\"pending\":true,"),
+        ),
+        (
+            "a cause stated twice",
+            CAUSED.replace("{\"cause\"", "{\"cause\":\"Exit::Stopped\",\"cause\""),
+        ),
+        (
+            "a cause behind a space",
+            CAUSED.replace("{\"cause\":", "{\"cause\": "),
+        ),
+        (
+            "a caused line of another ordinal",
+            CAUSED.replace("\"ordinal\":1", "\"ordinal\":2"),
+        ),
+        (
+            "a caused line of another cycle",
+            CAUSED.replace("\"cycle\":4", "\"cycle\":5"),
+        ),
+        (
+            "a caused line of another run",
+            CAUSED.replace("made-run-1", "made-run-2"),
+        ),
+        (
+            "a caused line with no line feed",
+            CAUSED.trim_end().to_owned(),
+        ),
+        (
+            "a clean line of another run",
+            CLEAN.replace("made-run-1", "made-run-2"),
+        ),
+    ] {
+        lodge(&line);
+        assert_eq!(ending(dir, 1, base), refused, "{what}");
+        assert_eq!(ended(dir, 1, base), Ok(None), "{what}");
+    }
+}

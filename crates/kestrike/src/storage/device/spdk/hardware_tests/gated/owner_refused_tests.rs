@@ -104,3 +104,38 @@ fn an_accepted_tenure_whose_store_lane_s_end_unwound_is_no_clean_tenure() {
         Some("Exit::Deposed")
     );
 }
+
+/// The takeover's check passes a former owner by these words alone, so the end of a tenure that lost its device
+/// reads them, and no end beside a failed clock or an unwound lane does.
+#[test]
+fn a_tenure_that_lost_its_device_ends_in_the_words_the_takeover_s_check_passes_a_former_by() {
+    use super::super::super::cell::boundary::LOST_DEVICE;
+    use crate::host::exit::Rerun;
+    let lost = Exit::Rerun(Rerun::ControllerEvent);
+    assert_eq!(
+        ended_of(&lost, false, false).as_deref(),
+        Some("Exit::Rerun(ControllerEvent)")
+    );
+    assert_eq!(LOST_DEVICE, "Exit::Rerun(ControllerEvent)");
+    for (clock_failed, lane_unwound) in [(true, false), (false, true), (true, true)] {
+        let ended = ended_of(&lost, clock_failed, lane_unwound);
+        assert!(
+            ended.as_deref().is_some_and(|ended| ended != LOST_DEVICE),
+            "{ended:?}"
+        );
+    }
+    for other in [
+        Exit::Rerun(Rerun::Unwound),
+        Exit::Rerun(Rerun::Metadata),
+        Exit::Rerun(Rerun::RecordedHolder),
+        Exit::Deposed,
+        Exit::Retired,
+        Exit::Stopped,
+    ] {
+        assert_ne!(
+            ended_of(&other, false, false).as_deref(),
+            Some(LOST_DEVICE),
+            "{other:?}"
+        );
+    }
+}

@@ -6,8 +6,8 @@ use super::owner::Opened;
 use super::owner_tests::Scratch;
 use super::pattern::{Act, DEFAULT_KEYS, Fate, Pattern};
 use super::rules::{
-    Answer, Arm, Boundary, Case, Cell, Composition, Event, Inherited, Opening, Order, Peer, Six,
-    Stood, Store, Takeover, Tenure, admitted, covered, filled, follows, unjudged, unwritten,
+    Answer, Arm, Boundary, Case, Cell, Composition, Event, Former, Inherited, Opening, Order, Peer,
+    Six, Stood, Store, Takeover, Tenure, admitted, covered, filled, follows, unjudged, unwritten,
 };
 
 pub(crate) const SEED: u64 = 11;
@@ -109,6 +109,7 @@ pub(crate) fn takeover(
         replies,
         store: Store::Apart,
         silent: false,
+        ended: None,
     }
 }
 
@@ -2346,7 +2347,7 @@ fn a_takeover_gives_each_of_its_two_cells_its_boundary_and_refuses_a_third_cell_
     let record = takeover(pair, Some(4), &replies);
     let seen = |here: bool| {
         format!(
-            "Boundary {{ here: {here}, former: {}, successor: {}, last_seq: Some(4), replies: [(Get, Miss)], store: Apart, silent: false }}",
+            "Boundary {{ here: {here}, former: {}, successor: {}, last_seq: Some(4), replies: [(Get, Miss)], store: Apart, silent: false, ended: None }}",
             pair.0, pair.1
         )
     };
@@ -5372,6 +5373,55 @@ fn a_silent_former_fails_rule_6_and_a_former_that_answers_two_errors_passes() {
         scene.case(&warm, &held, behind).successor(),
         Ok(Err(Six::Late)),
         "a line of the former's ledger behind the boundary"
+    );
+}
+
+#[test]
+fn a_silent_former_whose_own_end_the_boundary_states_passes_rule_6_and_a_late_line_beside_it_fails()
+{
+    let scene = Carried::new();
+    let warm = opening(Opened::Warm, session(3, 6));
+    let held = scene.answers();
+    let judged = |record: Takeover<'_>| {
+        let case = scene.case(&warm, &held, record);
+        (case.verdict(), case.successor())
+    };
+    let end = ("Exit::Rerun(ControllerEvent)", "2026-12-24T10:00:03Z");
+    let ended = Takeover {
+        silent: true,
+        ended: Some(end),
+        ..scene.record(Store::Carried, &[])
+    };
+    assert_eq!(judged(ended), (Ok(None), Ok(Ok(()))));
+    fn stated<'t>(record: Takeover<'t>) -> Option<Former<'t>> {
+        record.boundary(B).unwrap().former()
+    }
+    let (cause, at) = end;
+    assert_eq!(stated(ended), Some(Former::Ended { cause, at }));
+    let unstated = Takeover {
+        ended: None,
+        ..ended
+    };
+    assert_eq!(stated(unstated), None);
+    assert_eq!(
+        judged(unstated),
+        (Ok(Some("6-silent")), Ok(Err(Six::Silent)))
+    );
+    let answered = Takeover {
+        ended: Some(end),
+        ..scene.record(Store::Carried, &ANSWERED)
+    };
+    assert_eq!(
+        stated(answered),
+        Some(Former::Answered(&ANSWERED)),
+        "a former that answered is judged by its replies"
+    );
+    let mut behind = ended;
+    behind.last_seq = behind.last_seq.map(|last| last - 1);
+    assert_eq!(
+        judged(behind),
+        (Ok(Some("6")), Ok(Err(Six::Late))),
+        "a line of the former's ledger behind the boundary, beside the former's own end"
     );
 }
 

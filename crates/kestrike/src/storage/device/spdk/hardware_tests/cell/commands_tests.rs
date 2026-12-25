@@ -19897,7 +19897,7 @@ fn an_owner_reaches_its_hand_back_and_its_end_record_ahead_of_a_stalled_diagnost
         let text = &source[source.find(from).unwrap()..];
         &text[..text.find("\n}\n").unwrap()]
     };
-    let owned = body("\npub(crate) fn owned(");
+    let owned = body("\npub(crate) fn owned<");
     let scope = [
         ") -> i32 {\n    let _said = super::said::Deferred::begin();\n",
         "OwnerLock::acquire(&base.state)",
@@ -19912,12 +19912,14 @@ fn an_owner_reaches_its_hand_back_and_its_end_record_ahead_of_a_stalled_diagnost
     let places = scope.map(|step| owned.find(step).expect(step));
     assert!(places.is_sorted(), "{places:?}");
     assert_eq!(owned.matches("_said").count(), 1, "{owned}");
-    let held = body("\npub(crate) fn owner_held(");
+    let held = body("\npub(crate) fn owner_held<");
     assert_eq!(held.matches(" owned(base, ordinal, tenure)").count(), 1);
-    assert_eq!(source.matches(" owned(").count(), 2, "commands.rs");
+    assert_eq!(source.matches(" fn owned<").count(), 1, "commands.rs");
+    assert_eq!(source.matches(" owned(").count(), 1, "commands.rs");
     let served = body("\nfn served(");
     assert_eq!(served.matches(" owner_held(&exercise.base, ").count(), 1);
-    assert_eq!(source.matches(" owner_held(").count(), 2, "commands.rs");
+    assert_eq!(source.matches(" fn owner_held<").count(), 1, "commands.rs");
+    assert_eq!(source.matches(" owner_held(").count(), 1, "commands.rs");
     let tenure = body("\nfn tenure(");
     let order = [
         "open(&mut rig, dir, shape, &storages",
@@ -22277,3 +22279,59 @@ fn judged_under_refuses_a_gated_scene_with_the_event_successor_or_a_peer_ahead_o
 }
 
 mod takeover;
+
+/// The three lines are written out here by hand, for the run `made-run-1` and cycle 4 of the base.
+#[test]
+fn an_owner_s_failed_end_record_states_the_cause_its_tenure_hands_and_every_other_end_reads_as_before()
+ {
+    use super::commands::Parted;
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    let end = |ordinal: u64| state::read(dir, &record_name("end", ordinal)).unwrap();
+    let failed = |ordinal: u64| {
+        format!(
+            "{{\"cycle\":4,\"form\":1,\"ordinal\":{ordinal},\"run\":\"made-run-1\",\"status\":1}}\n"
+        )
+    };
+    let lost = "Exit::Rerun(ControllerEvent)";
+    let parted = |clean: bool, cause: &str| Parted {
+        clean,
+        cause: Some(cause.to_owned()),
+    };
+    started(&scratch.held_at(dir), 1);
+    assert_eq!(owned(&base, 1, |_| parted(false, lost)), 1);
+    let caused = concat!(
+        "{\"cause\":\"Exit::Rerun(ControllerEvent)\",\"cycle\":4,\"form\":1,\"ordinal\":1,",
+        "\"run\":\"made-run-1\",\"status\":1}\n"
+    );
+    assert_eq!(end(1).as_deref(), Some(caused));
+    assert_eq!(end_status(dir, 1, &base), Ok(Some(1)));
+
+    started(&scratch.held_at(dir), 2);
+    assert_eq!(owned(&base, 2, |_| false), 1);
+    assert_eq!(end(2), Some(failed(2)), "a tenure that hands no cause");
+
+    started(&scratch.held_at(dir), 3);
+    assert_eq!(owned(&base, 3, |_| parted(false, &"c".repeat(257))), 1);
+    assert_eq!(end(3), Some(failed(3)), "a cause above the record's bound");
+
+    started(&scratch.held_at(dir), 4);
+    assert_eq!(owned(&base, 4, |_| parted(false, "")), 1);
+    assert_eq!(end(4), Some(failed(4)), "an empty cause");
+
+    started(&scratch.held_at(dir), 5);
+    let open = open_record(&base, 5, &opened(Opened::Warm));
+    let exit = owned(&base, 5, |lock| {
+        let held = scratch.held_at(dir);
+        state::publish(&held, &record_name("open", 5), open.as_bytes()).unwrap();
+        drop(lock);
+        parted(true, lost)
+    });
+    let clean = "{\"cycle\":4,\"form\":1,\"ordinal\":5,\"run\":\"made-run-1\",\"status\":0}\n";
+    assert_eq!(
+        (exit, end(5).as_deref()),
+        (0, Some(clean)),
+        "a clean tenure states no cause"
+    );
+}

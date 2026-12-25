@@ -323,7 +323,7 @@ pub(crate) enum Store {
     Reopened,
 }
 
-/// One `Takeover` serves cases from either cell. `former` and `successor` identify the tenures at exclusion. `last_seq` records the former ledger's last sequence number at exclusion, and `replies` records the former owner's subsequent reply outcomes.
+/// One `Takeover` serves cases from either cell. `former` and `successor` identify the tenures at exclusion. `last_seq` records the former ledger's last sequence number at exclusion, and `replies` records the former owner's subsequent reply outcomes. `silent` states that the former left an ask unanswered, and `ended` is the cause and the instant of the former's own end where the product ended its tenure ahead of the exclusion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Takeover<'t> {
     pub(crate) former: Tenure<'t>,
@@ -332,6 +332,7 @@ pub(crate) struct Takeover<'t> {
     pub(crate) replies: &'t [(Op, Outcome)],
     pub(crate) store: Store,
     pub(crate) silent: bool,
+    pub(crate) ended: Option<(&'t str, &'t str)>,
 }
 
 impl<'t> Takeover<'t> {
@@ -361,6 +362,7 @@ impl<'t> Takeover<'t> {
             replies: self.replies,
             store: self.store,
             silent: self.silent,
+            ended: self.ended,
         })
     }
 }
@@ -379,9 +381,26 @@ pub(crate) struct Boundary<'b> {
     replies: &'b [(Op, Outcome)],
     store: Store,
     silent: bool,
+    ended: Option<(&'b str, &'b str)>,
 }
 
-impl Boundary<'_> {
+/// `Former` is the evidence rule 6 judges the former owner by behind its exclusion: the replies it gave, or its own end ahead of the exclusion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Former<'b> {
+    Answered(&'b [(Op, Outcome)]),
+    Ended { cause: &'b str, at: &'b str },
+}
+
+impl<'b> Boundary<'b> {
+    /// `former` is `None` for a former owner that left an ask unanswered and whose own end the boundary does not state.
+    pub(crate) fn former(&self) -> Option<Former<'b>> {
+        match (self.silent, self.ended) {
+            (false, _) => Some(Former::Answered(self.replies)),
+            (true, Some((cause, at))) => Some(Former::Ended { cause, at }),
+            (true, None) => None,
+        }
+    }
+
     fn behind(&self, line: &Line) -> bool {
         self.last_seq.is_none_or(|last| line.seq > last)
     }
@@ -416,7 +435,7 @@ pub(crate) enum Six {
     BoundaryAbsent,
     /// After the boundary, the former ledger records a line, or the former owner acknowledges an operation or ends an `Op::Get` as a hit or a mismatched read.
     Late,
-    /// The former owner left an ask unanswered past the boundary.
+    /// The former owner left an ask unanswered past the boundary, and the boundary states no end of its tenure by the product ahead of it.
     Silent,
     /// Rule 6 requires former line sessions below the successor's open session, successor line sessions above the former's open session and every former line's session, and hits answered by the successor's cell alone.
     Sessions,
@@ -1046,7 +1065,7 @@ impl Judged<'_> {
         if late_line || boundary.late() {
             return Err(Six::Late);
         }
-        if boundary.silent {
+        if boundary.former().is_none() {
             return Err(Six::Silent);
         }
         let tenure =

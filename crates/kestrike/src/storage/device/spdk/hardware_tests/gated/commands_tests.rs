@@ -3975,7 +3975,8 @@ fn the_owner_command_sizes_and_watches_from_the_unit_s_instant_around_its_tenure
         "instants::Watch::of(&base.state, base, of, crash.instant, instants::parked())",
         "Armed::lodged(&base.state, base, ordinal, crash)",
         "let watching = instants::watching(watch);",
-        "commands::owner_held(&exercise.base, ordinal, |lock| {\n        tenure(",
+        "commands::owner_held(&exercise.base, ordinal, |lock| {\n        let clean = tenure(",
+        "            (armed, &mut road),\n        );\n        commands::Parted {\n            clean,\n            cause: road.0,\n        }\n",
         "    });\n    drop(watching);\n    exit",
     ];
     let places = steps.map(|step| served.find(step).unwrap_or_else(|| panic!("{step}")));
@@ -4175,4 +4176,27 @@ fn a_gated_start_writes_its_armed_record_behind_a_launch_that_returned_0_and_beh
     assert_eq!(started(1, 0), 0);
     let armed = Armed::read(&cycle.state, &base, 1).unwrap().unwrap();
     assert_eq!(armed.instant, Instant::PayloadWrite);
+}
+
+#[test]
+fn the_gated_owner_s_road_keeps_the_words_of_its_tenure_s_end_for_the_end_record() {
+    use super::commands::{Owned, Road};
+    use super::owner::Recorded;
+    for ended in [Some("Exit::Rerun(ControllerEvent)"), None] {
+        let tenured = Tenured {
+            open: Opened::Warm,
+            code: String::new(),
+            reason: None,
+            ended: ended.map(str::to_owned),
+            stopped: Stopped::Clean,
+            installed: 0,
+            record: Recorded::Written,
+            start_unsettled: false,
+        };
+        let mut road = Owned::default();
+        assert_eq!(road.0, None, "ahead of the tenure's end");
+        let served = road.served(&tenured, (true, true), Some(&Ok(Vec::new())));
+        assert_eq!(served, ended.is_none(), "{ended:?}");
+        assert_eq!(road.0.as_deref(), ended, "{ended:?}");
+    }
 }

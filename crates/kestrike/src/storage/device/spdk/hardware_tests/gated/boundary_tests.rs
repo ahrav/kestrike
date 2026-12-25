@@ -20,7 +20,7 @@ use super::super::cell::rules::{Arm, Composition, Event, OPENED_WARM, Opening};
 use super::super::cell::state;
 use super::super::cell::tools::sha256_of;
 use super::boundary::{
-    DETACHED, FORMER, LISTED, Listening, SESSION, SUCCESSOR, dated, marking, probing,
+    ASKED, DETACHED, FORMER, LISTED, Listening, SESSION, SUCCESSOR, dated, marking, probing,
 };
 use super::commands_tests::{FIRST_BOOT, based};
 use super::owner_tests::SEED;
@@ -135,10 +135,14 @@ impl Former {
     }
 
     fn mark(&self, words: &HashMap<String, OsString>) -> (i32, String) {
+        self.mark_heard(words, true)
+    }
+
+    fn mark_heard(&self, words: &HashMap<String, OsString>, listened: bool) -> (i32, String) {
         let mut out = Vec::new();
         let var = |name: &str| words.get(name).cloned();
         let now = UNIX_EPOCH + Duration::from_secs(MARKED);
-        let listening = |_: &Path| Ok(true);
+        let listening = |_: &Path| Ok(listened);
         let seen = (now, &listening as Listening<'_>);
         let exit = marking(&var, &self.exercise, own_euid(), seen, &mut out);
         (exit, String::from_utf8(out).unwrap())
@@ -149,6 +153,7 @@ fn words(more: &[(&str, &str)]) -> HashMap<String, OsString> {
     let given = [
         (FORMER, A),
         (SUCCESSOR, B),
+        (ASKED, "2026-12-24T09:59:58Z"),
         (DETACHED, "2026-12-24T10:00:00Z"),
         (LISTED[0], "2026-12-24T10:05:00Z"),
         (LISTED[1], "2026-12-24T10:10:00Z"),
@@ -175,6 +180,7 @@ fn marked(former: &Former, last: Option<(u64, u64)>, invalidated: Vec<(u64, u64)
             at: "2026-12-24T09:59:30Z".to_owned(),
         }),
         invalidated,
+        asked: "2026-12-24T09:59:58Z".to_owned(),
         detached: "2026-12-24T10:00:00Z".to_owned(),
         at: [
             "2026-12-24T10:05:00Z".to_owned(),
@@ -185,6 +191,7 @@ fn marked(former: &Former, last: Option<(u64, u64)>, invalidated: Vec<(u64, u64)
         ledger: None,
         replies: Vec::new(),
         silent: None,
+        former_end: None,
     }
 }
 
@@ -276,16 +283,28 @@ fn mark_refuses_a_fill_under_way_a_held_lifecycle_lock_and_each_word_outside_its
             "an instant in another form",
         ),
         (DETACHED, "1798106400", "an instant as a number"),
+        (
+            ASKED,
+            "2026-12-24T10:00:01Z",
+            "an ask behind the detach's return",
+        ),
+        (ASKED, "2026-12-24 09:59:58", "an ask in another form"),
     ] {
         refused(&words(&[(name, value)]), what);
     }
-    for name in [FORMER, SUCCESSOR, DETACHED, LISTED[0], LISTED[1]] {
+    for name in [FORMER, SUCCESSOR, ASKED, DETACHED, LISTED[0], LISTED[1]] {
         let mut without = words(&[]);
         without.remove(&format!("KESTRIKE_CELL_{name}"));
         refused(&without, name);
     }
-    let (exit, _) = former.mark(&words(&[]));
-    assert_eq!(exit, 0, "the same directory with the words whole");
+    let (exit, _) = former.mark(&words(&[(ASKED, "2026-12-24T10:00:00Z")]));
+    assert_eq!(
+        exit, 0,
+        "the same directory with the words whole, the ask at the instant of its return"
+    );
+    let line = former.record().expect("the boundary record");
+    let asked = Record::parse(&line).map(|record| record.asked);
+    assert_eq!(asked.as_deref(), Ok("2026-12-24T10:00:00Z"));
 }
 
 #[test]
@@ -631,4 +650,167 @@ fn probe_refuses_a_session_at_or_below_the_former_s_a_missing_or_probed_record_a
     let (exit, _) = probe.run(&TAKEN.to_string(), Ok(&mut owner));
     assert_eq!((exit, owner.asked.len()), (2, 0), "no record of mark");
     assert_eq!(unmarked.record(), None);
+}
+
+const LOST: &str = "Exit::Rerun(ControllerEvent)";
+const ENDED: u64 = WRITTEN + 33;
+
+/// The end record of the former's start 1, written out by hand for the fixture's run and cycle.
+fn end_line(former: &Former, cause: Option<&str>, status: u64) -> String {
+    let base = &former.exercise.base;
+    let cause = cause.map_or(String::new(), |cause| format!("\"cause\":\"{cause}\","));
+    format!(
+        "{{{cause}\"cycle\":{},\"form\":1,\"ordinal\":1,\"run\":\"{}\",\"status\":{status}}}\n",
+        base.cycle, base.run
+    )
+}
+
+fn lodged(former: &Former, line: &str) {
+    let name = record_name("end", 1);
+    state::publish(former.dir(), &name, line.as_bytes()).unwrap();
+    let path = former.dir().join(name);
+    let entry = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+    let written = UNIX_EPOCH + Duration::from_secs(ENDED) + Duration::from_millis(700);
+    entry.set_modified(written).unwrap();
+}
+
+fn unheard() -> (Former, String) {
+    let former = Former::new();
+    former.filled(former.acts.acts().len());
+    assert_eq!(former.mark_heard(&words(&[]), false).0, 0);
+    let line = former.record().unwrap();
+    assert_eq!(
+        Record::parse(&line).map(|record| record.listened),
+        Ok(false)
+    );
+    (former, line)
+}
+
+#[test]
+fn probe_states_the_end_of_a_former_that_nobody_heard_from_the_end_record_of_its_last_start() {
+    let at = "2026-12-24T10:00:03Z".to_owned();
+    assert_eq!(
+        dated(UNIX_EPOCH + Duration::from_secs(ENDED)),
+        Some(at.clone())
+    );
+    type Row<'r> = (
+        &'r str,
+        Option<(Option<&'r str>, u64)>,
+        Option<Option<&'r str>>,
+    );
+    let rows: [Row<'_>; 5] = [
+        (
+            "an end on the loss of the device",
+            Some((Some(LOST), 1)),
+            Some(Some(LOST)),
+        ),
+        (
+            "another cause",
+            Some((Some("Exit::Deposed"), 1)),
+            Some(Some("Exit::Deposed")),
+        ),
+        (
+            "a failed end that states no cause",
+            Some((None, 1)),
+            Some(None),
+        ),
+        ("a clean stop", Some((None, 0)), Some(None)),
+        ("a killed owner, which leaves no end record", None, None),
+    ];
+    for (what, end, stated) in rows {
+        let (former, line) = unheard();
+        if let Some((cause, status)) = end {
+            lodged(&former, &end_line(&former, cause, status));
+        }
+        let mut owner = Owner::answering([]);
+        let probe = Probe::over(&former, &[false, false]);
+        let (exit, out) = probe.run(&TAKEN.to_string(), Ok(&mut owner));
+        let probed = former.record().unwrap();
+        assert_eq!((exit, out), (0, format!("\nBOUNDARY {probed}")), "{what}");
+        let expected = Record {
+            successor: (B.to_owned(), Some(TAKEN)),
+            ledger: Some(closed(&former)),
+            silent: Some(Silent::Ended),
+            former_end: stated.map(|cause| (cause.map(str::to_owned), at.clone())),
+            ..Record::parse(&line).unwrap()
+        };
+        assert_eq!(Record::parse(&probed), Ok(expected), "{what}");
+        assert_eq!((probe.connects.get(), owner.asked.len()), (0, 0), "{what}");
+    }
+}
+
+#[test]
+fn probe_states_no_end_for_an_end_record_of_another_start_run_or_cycle_and_for_an_owner_it_heard() {
+    fn other(from: &'static str, to: &'static str) -> impl Fn(String) -> String {
+        move |line| line.replacen(from, to, 1)
+    }
+    type Change<'c> = &'c dyn Fn(String) -> String;
+    let rows: [(&str, Change<'_>); 5] = [
+        ("another start", &other("\"ordinal\":1", "\"ordinal\":2")),
+        ("another run", &other("\"run\":\"", "\"run\":\"other-")),
+        ("another cycle", &other("\"cycle\":", "\"cycle\":1")),
+        ("another form", &other("\"form\":1", "\"form\":2")),
+        ("no canonical line", &other("{\"cause\":", "{\"cause\": ")),
+    ];
+    for (what, change) in rows {
+        let (former, line) = unheard();
+        let own = end_line(&former, Some(LOST), 1);
+        let planted = change(own.clone());
+        assert_ne!(planted, own, "{what}");
+        lodged(&former, &planted);
+        let mut owner = Owner::answering([]);
+        let probe = Probe::over(&former, &[false, false]);
+        let (exit, _) = probe.run(&TAKEN.to_string(), Ok(&mut owner));
+        let expected = Record {
+            successor: (B.to_owned(), Some(TAKEN)),
+            ledger: Some(closed(&former)),
+            silent: Some(Silent::Ended),
+            ..Record::parse(&line).unwrap()
+        };
+        let probed = former.record().unwrap();
+        assert_eq!((exit, Record::parse(&probed)), (0, Ok(expected)), "{what}");
+    }
+    let ended = || Err("the channel ended".to_owned());
+    type Heard<'h> = (&'h str, &'h [bool], Vec<Result<Replied, String>>, Silent);
+    let heard: [Heard<'_>; 2] = [
+        (
+            "an owner that listened at the first look and was gone at the second",
+            &[true, false],
+            vec![ended()],
+            Silent::Ended,
+        ),
+        (
+            "an owner that listens at the second look",
+            &[false, true],
+            Vec::new(),
+            Silent::Unanswered,
+        ),
+    ];
+    for (what, listens, replies, silent) in heard {
+        let (former, line) = unheard();
+        lodged(&former, &end_line(&former, Some(LOST), 1));
+        let mut owner = Owner::answering(replies);
+        let probe = Probe::over(&former, listens);
+        let (exit, _) = probe.run(&TAKEN.to_string(), Ok(&mut owner));
+        let expected = Record {
+            successor: (B.to_owned(), Some(TAKEN)),
+            ledger: Some(closed(&former)),
+            silent: Some(silent),
+            ..Record::parse(&line).unwrap()
+        };
+        let probed = former.record().unwrap();
+        assert_eq!((exit, Record::parse(&probed)), (0, Ok(expected)), "{what}");
+    }
+    let (former, line) = unheard();
+    std::fs::create_dir(former.dir().join(record_name("end", 1))).unwrap();
+    let mut owner = Owner::answering([]);
+    let probe = Probe::over(&former, &[false, false]);
+    let (exit, out) = probe.run(&TAKEN.to_string(), Ok(&mut owner));
+    assert_eq!(
+        (exit, out.as_str()),
+        (2, ""),
+        "an end record's name whose entry is no regular file"
+    );
+    assert_eq!(former.record(), Some(line), "the record as mark left it");
+    assert_eq!(probe.looks.get(), 0, "no look at the socket");
 }

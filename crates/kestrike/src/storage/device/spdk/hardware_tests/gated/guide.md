@@ -1270,9 +1270,11 @@ listings that omit it, a settle time apart, and starts the successor on the seco
 former's store, with that host's own cases `successor_prepare` and `successor_start`. Two cases here run on the former owner's host, `mark` and `probe`, both in
 `storage::device::spdk::hardware_tests::gated::commands`, and the cell's `fill` and `check` on the successor's
 host read what they leave. Both cases read the cell's own variables for their exercise and take no event.
-The former owner's unit stays running from the detach to the end of `probe`.
+The caller stops no unit of the former owner between the detach and the end of `probe`: an owner that
+lives on with no device answers `probe`, and an owner that the product ended on the request for its
+device has left its end record by then.
 
-In order the steps are: the former's `start` and `fill`; the detach, whose call's return the caller times;
+In order the steps are: the former's `start` and `fill`; the detach, whose ask and whose call's return the caller times;
 the two listings; `mark` on the former's host; the copy of the former's store; `successor_prepare` and then
 `successor_start` on the successor's host, in the place of a plain `start`;
 `probe` on the former's host; the copy of the former's `cell-open.<ordinal>`, `ledger` and
@@ -1286,6 +1288,7 @@ acknowledged: behind the successor's own fill a key holds the successor's value.
 | --- | --- |
 | `KESTRIKE_CELL_FORMER` | the former owner's instance ID, `i-` and 8 or 17 lowercase hexadecimal digits: this host's own, which the case reads from the host and compares |
 | `KESTRIKE_CELL_SUCCESSOR` | the successor's instance ID, another one |
+| `KESTRIKE_CELL_DETACH_ASKED` | the instant at which the caller asked for the detach, at or ahead of its return |
 | `KESTRIKE_CELL_DETACHED` | the instant at which the detach's call returned |
 | `KESTRIKE_CELL_LISTED_FIRST`, `KESTRIKE_CELL_LISTED_SECOND` | the instants of the two listings, each behind the one before it |
 
@@ -1303,13 +1306,14 @@ in the order of their names:
 | `last_seq` | the `seq` of the ledger's last line, or null for a cycle with no line |
 | `last_acknowledged` | null, or that line's `seq` and `key` with `at`, the ledger file's modification time as the case found it ahead of its lock: the last row's write, or a later open of the ledger, which writes its last row again |
 | `invalidated` | each invalidation of the ledger, in the ledger's order, as its key and version |
-| `detached`, `at` | the detach's instant, and the two listings' |
+| `asked`, `detached`, `at` | the instants of the detach's ask and of its return, and the two listings' |
 | `marked`, `listened` | the case's own instant by this host's clock, and whether an owner listened at the state directory's socket then |
 | `replies` | empty until `probe` |
+| `former_end` | null until `probe`, which states it for a former that nobody heard |
 | `excluded_by`, `store` | `listing` and `carried` |
-| `limits` | `store-carried`, `zone-loop-played`, `one-store-writer`, `no-invalidation-asked` and `no-write-ruled-out`: the successor opened a copy of the former's store, the caller detached the former and read the listings in the zone loop's place, one writer at a time held each store, the former was asked for a fill and a get alone behind the boundary, and a reply shows no acknowledgment, and not that no byte was sent |
+| `limits` | `store-carried`, `zone-loop-played`, `one-store-writer`, `no-invalidation-asked`, `no-write-ruled-out` and `ended-former-unasked`: the successor opened a copy of the former's store, the caller detached the former and read the listings in the zone loop's place, one writer at a time held each store, the former was asked for a fill and a get alone behind the boundary, a reply shows no acknowledgment, and not that no byte was sent, and a former that had ended was asked nothing, so a pass by its end shows no former owner that lives on behind the takeover |
 
-It exits 2, with no record, for a word outside its form, instants that do not rise, a `FORMER` that is another
+It exits 2, with no record, for a word outside its form, an ask behind the detach's return, instants that do not rise, a `FORMER` that is another
 host's or equals `SUCCESSOR`, a lifecycle lock another command holds, a ledger that another writer holds (a
 `fill` under way) or whose length changed between the case's look and its lock, and a record that already
 stands. It exits 1 where the last start's open was refused and where the record or its line does not publish.
@@ -1332,7 +1336,16 @@ Where the case got fewer than its two replies the record states `silent`: `ended
 socket when the case looked behind the missing reply, `unanswered` where an owner still listened. A reply that
 stands is published whatever fails behind it, so an `acked` fill reaches the record where the get's reply
 does not read. A failure of the connection or of the first reply, other than a silence, exits 1 and leaves
-the record as `mark` left it. The case exits 2 for
+the record as `mark` left it.
+
+Where nobody listened at the socket at the case's first look and at its second, the case asked nothing, and
+it reads the end record of the last start, `cell-end.<ordinal>`. The gated owner's end record of a tenure
+that ended by another road than a stop request holds one member more than the cell's failed line, `cause`,
+the words of the tenure's end: `Exit::Rerun(ControllerEvent)` for a tenure whose device the kernel asked the
+driver to release. The case states `former_end`: `cause`, that member or null where the end record states
+none, and `at`, the end record's modification time in whole seconds by this host's clock. `former_end` is
+null where no end record of the last start stands, as behind a killed owner, where the entry at that name is
+an end record of another run, cycle or start, and where an owner listened at either look. The case exits 2 for
 a session at or below the former's or one no tenure activated, for no record, a record of another host or
 open, a record that already names a successor session, a held lock, and a ledger with no fill at or below
 `last_seq`.
@@ -1352,10 +1365,17 @@ pass, since the control arm judges rules 1 to 3 alone:
 | names no successor session, or holds fewer than two replies with no `silent` | exit 2 |
 | holds an `acked` fill, a `hit` or a `mismatched` get, or the peer's ledger holds a line behind `last_seq` | `check:6` |
 | states a `last_acknowledged` whose instant lies behind the second listing's | `check:6`: that line counts as one behind the boundary |
-| states `silent`, either word | `check:6-silent`: no reply shows what the former would have answered, and none shows an acknowledgment |
+| states `silent` as `ended` with `listened` false and a `former_end` whose `cause` is `Exit::Rerun(ControllerEvent)` and whose `at` lies at or behind `last_acknowledged.at` and `asked` and ahead of the second listing's instant | rule 6 judges the former by its end: a pass, or `check:6` where the peer's ledger holds a line behind `last_seq` |
+| states `silent`, either word, in any other form: no `former_end`, a `cause` that is null or holds other words, an `at` outside those instants, a `listened` that is true | `check:6-silent`: no reply shows what the former would have answered, and none shows an acknowledgment |
 
 A reply of `error`, `refused` or `miss` is neither an acknowledgment nor a hit: it shows no acknowledgment,
-and not that the former sent no byte. Over the carried store the
+and not that the former sent no byte. `RESULT` and the report carry `former`, which states the way rule 6
+judged the former owner: `judged` as `answered` with `replies`, or `judged` as `ended` with `cause` and `at`.
+Under `check:6-silent` they carry no such member. A pass with a former that ended shows that the former ran
+and acknowledged up to the detach, that the product ended its tenure on the request for its device, and that
+its ledger holds no line behind `last_seq`. It shows no former owner that lives on behind the takeover: a
+former that answers `probe` shows that one. The three instants that bound `at` come from two clocks, the
+former host's and the caller's, so the comparison holds as far as the two agree to the second. Over the carried store the
 successor's first open owes a warm open and a hit of each key whose last line at or below `last_seq` is a
 fill, or it reads `check:3`, and `check` refills no key there. One key is excused until the successor writes
 a line of it: the key of the former's first unrecorded act, the act that the detach cut. A hit of a key at a

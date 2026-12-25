@@ -12,7 +12,8 @@ use super::owner::{
 };
 use super::pattern::{DEFAULT_KEYS, Pattern};
 use super::rules::{
-    Answer, Arm, Boundary, Case, Composition, Event, Opening, Peer, Stood, UNREAD, unwritten,
+    Answer, Arm, Boundary, Case, Composition, Event, Former, Opening, Peer, Stood, UNREAD,
+    unwritten,
 };
 use super::state;
 use crate::storage::warm_cycle::{Patience, Rig};
@@ -215,7 +216,19 @@ Optional:
                              acknowledgment, a hit or a mismatched read, where the peer's ledger holds a
                              line behind last_seq, where the record's last acknowledgment bears an instant
                              behind the second listing's, and check:6-silent where the record states silent,
-                             which shows no reply and no acknowledgment. The record states
+                             which shows no reply and no acknowledgment, with one silence excepted: a
+                             former owner that the product ended on the request for its device. The
+                             record shows it where nobody listened at mark and at probe and its
+                             former_end states the cause Exit::Rerun(ControllerEvent) at an instant at or
+                             behind the last acknowledgment's and the detach's ask and ahead of the
+                             second listing's; every other end, and a former with no end record, reads
+                             check:6-silent. RESULT's member former states which way the former was
+                             judged: judged answered with its replies, or judged ended with the cause
+                             and the instant; under check:6-silent RESULT holds no such member. A pass
+                             by the former's end shows that it ran and acknowledged up to the detach,
+                             that the product ended its tenure on the request for its device and that
+                             its ledger holds no line behind last_seq; it shows no former owner that
+                             lives on behind the takeover. The record states
                              the store as carried: rule 2 then holds a hit to the former's lines at or
                              below last_seq ahead of the cell's own, and at the open that took the store
                              over rule 3 owes a warm open and a hit of each key whose last such line is
@@ -906,6 +919,16 @@ pub(crate) fn pending_end_record(base: &Base, ordinal: u64) -> String {
     pending(end_value(base, ordinal, Ended::Clean))
 }
 
+/// The longest `cause` an end record states, in bytes.
+pub(crate) const CAUSE_LIMIT: usize = 256;
+
+/// `caused_end_record` is the failed end line with one more member, `cause`: the words the gated owner states of a tenure that ended by another road than a stop request. It is `None` for an empty cause and for one longer than `CAUSE_LIMIT`.
+pub(crate) fn caused_end_record(base: &Base, ordinal: u64, cause: &str) -> Option<String> {
+    let mut value = end_value(base, ordinal, Ended::Failed);
+    value["cause"] = cause.into();
+    (!cause.is_empty() && cause.len() <= CAUSE_LIMIT).then(|| format!("{value}\n"))
+}
+
 pub(crate) fn pending(mut value: Value) -> String {
     value["pending"] = true.into();
     format!("{value}\n")
@@ -966,19 +989,61 @@ fn one_of<T: Copy>(dir: &Path, name: &str, lines: &[(String, T)]) -> Result<Opti
         ))
 }
 
-/// `end_status` accepts only the three lines `end_record` and `pending_end_record` write for `base` and `ordinal`, so an end record of another run, cycle or ordinal is an error. The pending clean text reads as status 1.
-pub(crate) fn end_status(dir: &Path, ordinal: u64, base: &Base) -> Result<Option<i64>, String> {
-    Ok(ending(dir, ordinal, base)?.map(|(status, _)| status))
-}
-
-/// The boolean indicates whether the record claims a clean stop. A pending end record claims a clean stop but yields status 1.
-pub(crate) fn ending(dir: &Path, ordinal: u64, base: &Base) -> Result<Option<(i64, bool)>, String> {
-    let read = [
+/// `end_stated` reads `text` as an end record of `base` and `ordinal`: its status, whether it claims a clean stop, and its cause. It takes the three lines `end_record` and `pending_end_record` write, which state no cause, and the line `caused_end_record` writes, byte for byte. The pending clean text reads as status 1.
+fn end_stated(text: &str, base: &Base, ordinal: u64) -> Option<(i64, bool, Option<String>)> {
+    let plain = [
         (end_record(base, ordinal, Ended::Clean), (0, true)),
         (end_record(base, ordinal, Ended::Failed), (1, false)),
         (pending_end_record(base, ordinal), (1, true)),
     ];
-    one_of(dir, &record_name("end", ordinal), &read)
+    if let Some((_, (status, claimed))) = plain.iter().find(|(line, _)| line == text) {
+        return Some((*status, *claimed, None));
+    }
+    let value: Value = serde_json::from_str(text.strip_suffix('\n')?).ok()?;
+    let cause = value.get("cause")?.as_str()?;
+    let caused = caused_end_record(base, ordinal, cause)?;
+    (caused == text).then(|| (1, false, Some(cause.to_owned())))
+}
+
+/// `end_status` accepts only the lines `end_stated` takes for `base` and `ordinal`, so an end record of another run, cycle or ordinal is an error.
+pub(crate) fn end_status(dir: &Path, ordinal: u64, base: &Base) -> Result<Option<i64>, String> {
+    Ok(ending(dir, ordinal, base)?.map(|(status, _)| status))
+}
+
+/// The boolean indicates whether the record claims a clean stop. A pending end record claims a clean stop but yields status 1. An end record that states a cause reads as the failed line does.
+pub(crate) fn ending(dir: &Path, ordinal: u64, base: &Base) -> Result<Option<(i64, bool)>, String> {
+    let name = record_name("end", ordinal);
+    let read = state::read(dir, &name).map_err(|error| format!("{name}: {:?}", error.kind()))?;
+    let Some(text) = read else {
+        return Ok(None);
+    };
+    let stated = end_stated(&text, base, ordinal).map(|(status, claimed, _)| (status, claimed));
+    stated.map(Some).ok_or(format!(
+        "{name} is no record of this run, cycle and ordinal"
+    ))
+}
+
+/// `ended` is the cause the end record of start `ordinal` states and the record's modification time, both read through one descriptor of the entry. It is `None` where no entry stands at the name and where the entry is no end record of `base` and `ordinal`.
+#[cfg(test)]
+pub(crate) fn ended(
+    dir: &Path,
+    ordinal: u64,
+    base: &Base,
+) -> Result<Option<(Option<String>, std::time::SystemTime)>, String> {
+    let name = record_name("end", ordinal);
+    let unread = |error: std::io::Error| format!("{name}: {:?}", error.kind());
+    let limit = state::TEXT_LIMIT;
+    let Some((file, bytes)) = state::opened(dir, &name, limit).map_err(unread)? else {
+        return Ok(None);
+    };
+    let text = String::from_utf8(bytes).ok();
+    let stated =
+        (text.filter(|text| text.len() <= limit)).and_then(|text| end_stated(&text, base, ordinal));
+    let Some((_, _, cause)) = stated else {
+        return Ok(None);
+    };
+    let at = file.metadata().and_then(|entry| entry.modified());
+    Ok(Some((cause, at.map_err(unread)?)))
 }
 
 pub(crate) fn opening(
@@ -1701,6 +1766,18 @@ pub(crate) fn judged_under(
     });
     if let Some(order) = case.order().filter(|_| failed.is_none()) {
         result["order"] = order.word().into();
+    }
+    match boundary.as_ref().and_then(Boundary::former) {
+        Some(Former::Answered(replies)) => {
+            let replies: Vec<[&str; 2]> = (replies.iter())
+                .map(|(op, outcome)| [op.word(), outcome.word()])
+                .collect();
+            result["former"] = json!({"judged": "answered", "replies": replies});
+        }
+        Some(Former::Ended { cause, at }) => {
+            result["former"] = json!({"judged": "ended", "cause": cause, "at": at});
+        }
+        None => {}
     }
     if let Some(inherited) = case.inherited_under(arm)? {
         if !scene.clean {

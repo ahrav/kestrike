@@ -74,6 +74,7 @@ fn marked_at(cell: &Cell, at: usize, replies: &[(Op, Outcome)]) -> Record {
             .filter(|line| line.op == Op::Invalidate)
             .map(|line| (line.key, line.version))
             .collect(),
+        asked: "2026-12-24T09:59:58Z".to_owned(),
         detached: "2026-12-24T10:00:00Z".to_owned(),
         at: [
             "2026-12-24T10:05:00Z".to_owned(),
@@ -86,7 +87,27 @@ fn marked_at(cell: &Cell, at: usize, replies: &[(Op, Outcome)]) -> Record {
         ),
         replies: replies.to_vec(),
         silent: None,
+        former_end: None,
     }
+}
+
+const LOST: &str = "Exit::Rerun(ControllerEvent)";
+
+/// A record of a former owner that nobody heard at `mark` and at `probe`, whose end record states `cause` and bears the instant `at`.
+fn ended_by(record: Record, cause: Option<&str>, at: &str) -> Record {
+    Record {
+        listened: false,
+        replies: Vec::new(),
+        silent: Some(Silent::Ended),
+        former_end: Some((cause.map(str::to_owned), at.to_owned())),
+        ..record
+    }
+}
+
+fn resulted(cell: &Cell, mem: &mut Mem) -> Value {
+    let (exit, out) = cell.check(&seen("b1", true), Some(mem));
+    assert_eq!(exit, 0, "{out}");
+    super::tagged(&out, "RESULT").expect("the check's result")
 }
 
 fn given(cell: &mut Cell, record: &Record) -> PathBuf {
@@ -586,4 +607,179 @@ fn a_last_acknowledgment_behind_the_second_listing_reads_check_6() {
         (0, passed),
         "at the second listing's instant"
     );
+}
+
+#[test]
+fn a_former_the_product_ended_on_its_device_s_loss_passes_and_the_result_says_which_way_it_was_judged()
+ {
+    let warm = json!(OPENED_WARM);
+    for (asked, acknowledged, at) in [
+        (
+            "2026-12-24T09:59:58Z",
+            "2026-12-24T09:59:30Z",
+            "2026-12-24T10:00:03Z",
+        ),
+        (
+            "2026-12-24T09:59:58Z",
+            "2026-12-24T09:59:30Z",
+            "2026-12-24T09:59:58Z",
+        ),
+        (
+            "2026-12-24T09:59:30Z",
+            "2026-12-24T09:59:30Z",
+            "2026-12-24T09:59:30Z",
+        ),
+        (
+            "2026-12-24T09:59:58Z",
+            "2026-12-24T09:59:30Z",
+            "2026-12-24T10:09:59Z",
+        ),
+    ] {
+        let (mut cell, mut mem) = taken_over(Opened::Warm, true);
+        let mut record = ended_by(probed(&cell, &[]), Some(LOST), at);
+        record.asked = asked.to_owned();
+        record.last_acknowledged.as_mut().unwrap().at = acknowledged.to_owned();
+        given(&mut cell, &record);
+        let result = resulted(&cell, &mut mem);
+        let what = format!("{asked} {acknowledged} {at}: {result}");
+        assert_eq!(
+            (&result["ok"], &result["reason_code"]),
+            (&json!(true), &warm),
+            "{what}"
+        );
+        let former = json!({"judged": "ended", "cause": "Exit::Rerun(ControllerEvent)", "at": at});
+        assert_eq!(result["former"], former, "{what}");
+    }
+    let (mut cell, mut mem) = taken_over(Opened::Warm, true);
+    let record = probed(&cell, &ANSWERED);
+    given(&mut cell, &record);
+    let result = resulted(&cell, &mut mem);
+    assert_eq!(
+        (&result["ok"], &result["reason_code"]),
+        (&json!(true), &warm)
+    );
+    let answered = json!({"judged": "answered", "replies": [["fill", "refused"], ["get", "miss"]]});
+    assert_eq!(result["former"], answered, "a former that answered");
+}
+
+#[test]
+fn a_silent_former_reads_check_6_silent_where_its_end_is_another_than_the_loss_of_its_device_ahead_of_the_boundary()
+ {
+    type Change<'c> = &'c dyn Fn(Record) -> Record;
+    let lost_at = |at: &'static str| move |record| ended_by(record, Some(LOST), at);
+    let caused =
+        |cause: &'static str| move |record| ended_by(record, Some(cause), "2026-12-24T10:00:03Z");
+    let rows: [(&str, Change<'_>); 14] = [
+        (
+            "a former its caller stopped, whose end record states no cause",
+            &|record| ended_by(record, None, "2026-12-24T10:00:03Z"),
+        ),
+        ("a deposed former", &caused("Exit::Deposed")),
+        ("a former that parked retired", &caused("Exit::Retired")),
+        (
+            "a former that withdrew",
+            &caused("Exit::Rerun(RecordedHolder)"),
+        ),
+        ("a former that unwound", &caused("Exit::Rerun(Unwound)")),
+        (
+            "a former that faulted",
+            &caused("Exit::Fault: Exit::Rerun(ControllerEvent)"),
+        ),
+        (
+            "a lost device beside a failed clock",
+            &caused("clock, Exit::Rerun(ControllerEvent)"),
+        ),
+        (
+            "a lost device beside a store lane whose end unwound",
+            &caused("Exit::Rerun(ControllerEvent); the store lane's end unwound"),
+        ),
+        (
+            "the cause in another case",
+            &caused("exit::rerun(controllerevent)"),
+        ),
+        (
+            "an end ahead of the detach's ask",
+            &lost_at("2026-12-24T09:59:57Z"),
+        ),
+        (
+            "an end at the second listing",
+            &lost_at("2026-12-24T10:10:00Z"),
+        ),
+        (
+            "an end behind the second listing",
+            &lost_at("2026-12-24T10:10:01Z"),
+        ),
+        ("an end ahead of the last acknowledgment", &|record| {
+            let mut record = ended_by(record, Some(LOST), "2026-12-24T10:00:03Z");
+            record.last_acknowledged.as_mut().unwrap().at = "2026-12-24T10:00:04Z".to_owned();
+            record
+        }),
+        (
+            "an owner that listened at mark and was gone at probe",
+            &|record| Record {
+                listened: true,
+                ..ended_by(record, Some(LOST), "2026-12-24T10:00:03Z")
+            },
+        ),
+    ];
+    for (what, change) in rows {
+        let (mut cell, mut mem) = taken_over(Opened::Warm, true);
+        let record = change(probed(&cell, &[]));
+        given(&mut cell, &record);
+        let result = resulted(&cell, &mut mem);
+        assert_eq!(
+            (&result["ok"], &result["reason_code"]),
+            (&json!(false), &json!("check:6-silent")),
+            "{what}"
+        );
+        assert_eq!(result.get("former"), None, "{what}: {result}");
+    }
+}
+
+/// An owner that died leaves no end record, and nobody listens behind it either: with no word of the product on
+/// why its tenure ended, the silence shows no exclusion.
+#[test]
+fn a_former_that_died_and_left_no_end_record_reads_check_6_silent() {
+    for listened in [false, true] {
+        let (mut cell, mut mem) = taken_over(Opened::Warm, true);
+        let record = Record {
+            listened,
+            replies: Vec::new(),
+            silent: Some(Silent::Ended),
+            former_end: None,
+            ..probed(&cell, &[])
+        };
+        given(&mut cell, &record);
+        let result = resulted(&cell, &mut mem);
+        assert_eq!(
+            (&result["ok"], &result["reason_code"]),
+            (&json!(false), &json!("check:6-silent")),
+            "listened at mark: {listened}"
+        );
+        assert_eq!(result.get("former"), None, "{result}");
+    }
+}
+
+#[test]
+fn a_line_behind_last_seq_beside_a_former_s_rightful_end_reads_check_6() {
+    let (mut cell, mut mem) = taken_over(Opened::Warm, true);
+    let last = former(&cell).lines.len() - 1;
+    let record = ended_by(
+        marked_at(&cell, last - 1, &[]),
+        Some(LOST),
+        "2026-12-24T10:00:03Z",
+    );
+    given(&mut cell, &record);
+    let late = former(&cell).lines[last];
+    match late.op {
+        Op::Fill => drop(mem.held.remove(&late.key)),
+        _ => drop(mem.held.insert(late.key, late.version)),
+    }
+    let result = resulted(&cell, &mut mem);
+    assert_eq!(
+        (&result["ok"], &result["reason_code"]),
+        (&json!(false), &json!("check:6"))
+    );
+    let ended = json!({"judged": "ended", "cause": LOST, "at": "2026-12-24T10:00:03Z"});
+    assert_eq!(result["former"], ended, "the way the former was judged");
 }

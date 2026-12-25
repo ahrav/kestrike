@@ -10,7 +10,7 @@ use super::super::cell::channel::{Call, outcome};
 use super::super::cell::commands::{
     self, Var, answering, last_open, outside_state, own_euid, roomed, stated_as, told,
 };
-use super::super::cell::exercise::{Exercise, record_name};
+use super::super::cell::exercise::{Exercise, ended, record_name};
 use super::super::cell::inputs::{Base, Reader};
 use super::super::cell::ledger::{Book, LEDGER, Ledger};
 use super::super::cell::measure::tagged;
@@ -27,6 +27,7 @@ use crate::storage::recovery::Session;
 pub(super) const KIND: &str = "boundary";
 pub(super) const FORMER: &str = "FORMER";
 pub(super) const SUCCESSOR: &str = "SUCCESSOR";
+pub(super) const ASKED: &str = "DETACH_ASKED";
 pub(super) const DETACHED: &str = "DETACHED";
 pub(super) const LISTED: [&str; 2] = ["LISTED_FIRST", "LISTED_SECOND"];
 pub(super) const SESSION: &str = "SUCCESSOR_SESSION";
@@ -61,6 +62,7 @@ pub(super) fn dated(time: SystemTime) -> Option<String> {
 pub(super) struct Words {
     former: String,
     successor: String,
+    asked: String,
     detached: String,
     at: [String; 2],
 }
@@ -73,7 +75,8 @@ pub(super) fn words(var: Var<'_>) -> Result<Words, String> {
     };
     let (former, successor) = (formed(FORMER, celled)?, formed(SUCCESSOR, celled)?);
     Reader::held(SUCCESSOR, former != successor)?;
-    let detached = formed(DETACHED, instant)?;
+    let (asked, detached) = (formed(ASKED, instant)?, formed(DETACHED, instant)?);
+    Reader::held(DETACHED, asked <= detached)?;
     let at = [formed(LISTED[0], instant)?, formed(LISTED[1], instant)?];
     Reader::held(LISTED[0], detached < at[0])?;
     Reader::held(LISTED[1], at[0] < at[1])?;
@@ -84,6 +87,7 @@ pub(super) fn words(var: Var<'_>) -> Result<Words, String> {
     Ok(Words {
         former,
         successor,
+        asked,
         detached,
         at,
     })
@@ -176,6 +180,7 @@ pub(super) fn marking(
         successor: (words.successor, None),
         last_acknowledged,
         invalidated,
+        asked: words.asked,
         detached: words.detached,
         at: words.at,
         marked,
@@ -183,6 +188,7 @@ pub(super) fn marking(
         ledger: None,
         replies: Vec::new(),
         silent: None,
+        former_end: None,
     };
     let (name, line) = (record_name(KIND, last), record.line());
     let published = state::lodged_first(dir, &name, line.as_bytes());
@@ -313,10 +319,11 @@ pub(super) fn probing<C: Call>(
             "the ledger holds no fill at or below the boundary to ask the former owner for",
         );
     };
-    let asked = match listening(dir) {
+    let heard = listening(dir);
+    let asked = match &heard {
         Ok(true) => asked(connect(&exercise, &pattern, &opening), &pattern, key),
         Ok(false) => Ok((Vec::new(), true)),
-        Err(why) => Err(why),
+        Err(why) => Err(why.clone()),
     };
     let silent = asked.and_then(|(replies, silent)| {
         let silent = match silent {
@@ -324,9 +331,15 @@ pub(super) fn probing<C: Call>(
             true if listening(dir)? => Some(Silent::Unanswered),
             true => Some(Silent::Ended),
         };
-        Ok((replies, silent))
+        // The former's end is read only where nobody listened at either look, so it is the end of an owner
+        // that this probe asked nothing.
+        let former_end = match (&heard, silent) {
+            (Ok(false), Some(Silent::Ended)) => former_end(dir, last, base)?,
+            _ => None,
+        };
+        Ok((replies, silent, former_end))
     });
-    let (replies, silent) = match silent {
+    let (replies, silent, former_end) = match silent {
         Ok(asked) => asked,
         Err(why) => return failed(&why),
     };
@@ -339,6 +352,7 @@ pub(super) fn probing<C: Call>(
         successor: (record.successor.0, Some(session)),
         replies,
         silent,
+        former_end,
         ..record
     };
     let (name, line) = (record_name(KIND, last), record.line());
@@ -349,6 +363,19 @@ pub(super) fn probing<C: Call>(
         Ok(()) => printed(out, &line),
         Err(error) => failed(&format!("{name}: {:?}", error.kind())),
     }
+}
+
+/// `former_end` is the cause the end record of the start `last` states, or none, with the record's modification time in whole seconds, and `None` where no end record of that start stands.
+fn former_end(
+    dir: &Path,
+    last: u64,
+    base: &Base,
+) -> Result<Option<(Option<String>, String)>, String> {
+    let Some((cause, written)) = ended(dir, last, base)? else {
+        return Ok(None);
+    };
+    let at = dated(written).ok_or("the end record's modification time is unread")?;
+    Ok(Some((cause, at)))
 }
 
 fn unanswered(error: &str) -> bool {

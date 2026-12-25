@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-use super::exercise::{Exercise, GATED_SUCCESSOR, opening, ordinals};
+use super::exercise::{CAUSE_LIMIT, Exercise, GATED_SUCCESSOR, opening, ordinals};
 use super::inputs::{Base, Reader};
 use super::ledger::Ledger;
 use super::ops::{Op, Outcome};
@@ -13,15 +13,18 @@ use super::state;
 pub(crate) const BOUNDARY: &str = "BOUNDARY";
 pub(crate) const INVALIDATED: &str = "INVALIDATED";
 /// The successor opens a copy of the former's store. The harness detaches the former and reads the listings. Each store has one writer at a time.
-pub(crate) const LIMITS: [&str; 5] = [
+pub(crate) const LIMITS: [&str; 6] = [
     "store-carried",
     "zone-loop-played",
     "one-store-writer",
     "no-invalidation-asked",
     "no-write-ruled-out",
+    "ended-former-unasked",
 ];
 pub(crate) const UNMARKED: &str = "KESTRIKE_CELL_BOUNDARY: unset: a successor under the gated owner is judged by its takeover boundary";
-const MEMBERS: usize = 16;
+/// The words the product states of a tenure that ended on the loss of its device, as the gated owner's end record gives them in `cause`.
+pub(crate) const LOST_DEVICE: &str = "Exit::Rerun(ControllerEvent)";
+const MEMBERS: usize = 18;
 const ASKS: [Op; 2] = [Op::Fill, Op::Get];
 
 /// `Last` identifies the former ledger's last line at the boundary. `at` is the ledger file's modification time when `mark` read it.
@@ -49,7 +52,7 @@ impl Silent {
     }
 }
 
-/// `former` and `successor` pair each cell's instance ID with its open's session. The successor's session is `None` until `probe` records it. `at` holds the instants of the two listings.
+/// `former` and `successor` pair each cell's instance ID with its open's session. The successor's session is `None` until `probe` records it. `asked` and `detached` are the instants at which the detach was asked and at which its call returned, and `at` holds the instants of the two listings. `former_end` is the cause and the modification time of the former's end record, which `probe` states where nobody listened at the former's socket and an end record of the last start stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Record {
     pub(crate) run: String,
@@ -58,6 +61,7 @@ pub(crate) struct Record {
     pub(crate) successor: (String, Option<u64>),
     pub(crate) last_acknowledged: Option<Last>,
     pub(crate) invalidated: Vec<(u64, u64)>,
+    pub(crate) asked: String,
     pub(crate) detached: String,
     pub(crate) at: [String; 2],
     pub(crate) marked: String,
@@ -65,6 +69,7 @@ pub(crate) struct Record {
     pub(crate) ledger: Option<(u64, String)>,
     pub(crate) replies: Vec<(Op, Outcome)>,
     pub(crate) silent: Option<Silent>,
+    pub(crate) former_end: Option<(Option<String>, String)>,
 }
 
 pub(crate) fn celled(cell: &str) -> bool {
@@ -174,6 +179,7 @@ impl Record {
         let former = (former.1.map(|session| (former.0, session)))
             .filter(|former| former.0 != successor.0)
             .ok_or_else(|| refused("former"))?;
+        let asked = timed(object.get("asked"), "asked")?;
         let detached = timed(object.get("detached"), "detached")?;
         let at = match object
             .get("at")
@@ -183,9 +189,9 @@ impl Record {
             Some([first, second]) => [timed(Some(first), "at")?, timed(Some(second), "at")?],
             _ => return Err(refused("at")),
         };
-        if !(detached < at[0] && at[0] < at[1]) {
+        if !(asked <= detached && detached < at[0] && at[0] < at[1]) {
             return Err(refused(
-                "instants: the detach, the first listing and the second rise",
+                "instants: the detach's ask is at or ahead of its return, and the return, the first listing and the second rise",
             ));
         }
         let marked = timed(object.get("marked"), "marked")?;
@@ -248,6 +254,26 @@ impl Record {
                 "silent: it stands where a probed record holds fewer than two replies, and nowhere else",
             ));
         }
+        let former_end = match object.get("former_end") {
+            Some(Value::Null) => None,
+            Some(Value::Object(end)) if end.len() == 2 => {
+                let cause = match end.get("cause") {
+                    Some(Value::Null) => Some(None),
+                    Some(cause) => (cause.as_str())
+                        .filter(|cause| !cause.is_empty() && cause.len() <= CAUSE_LIMIT)
+                        .map(|cause| Some(cause.to_owned())),
+                    None => None,
+                };
+                let cause = cause.ok_or_else(|| refused("former_end"))?;
+                Some((cause, timed(end.get("at"), "former_end")?))
+            }
+            _ => return Err(refused("former_end")),
+        };
+        if former_end.is_some() && !(silent == Some(Silent::Ended) && replies.is_empty()) {
+            return Err(refused(
+                "former_end: it stands beside silent as ended and no reply, and nowhere else",
+            ));
+        }
         Ok(Self {
             run: run.to_owned(),
             cycle,
@@ -255,6 +281,7 @@ impl Record {
             successor,
             last_acknowledged,
             invalidated,
+            asked,
             detached,
             at,
             marked,
@@ -262,6 +289,7 @@ impl Record {
             ledger,
             replies,
             silent,
+            former_end,
         })
     }
 
@@ -280,12 +308,15 @@ impl Record {
             "last_seq": last.map(|last| last.seq),
             "last_acknowledged": last.map(|last| serde_json::json!({"seq": last.seq, "key": last.key, "at": last.at})),
             "invalidated": self.invalidated,
+            "asked": self.asked,
             "detached": self.detached,
             "at": self.at,
             "marked": self.marked,
             "listened": self.listened,
             "ledger": self.ledger.as_ref().map(|(bytes, digest)| serde_json::json!({"bytes": bytes, "sha256": digest})),
             "replies": replies,
+            "former_end": (self.former_end.as_ref())
+                .map(|(cause, at)| serde_json::json!({"cause": cause, "at": at})),
             "excluded_by": "listing",
             "store": "carried",
             "limits": LIMITS,
@@ -304,6 +335,16 @@ impl Record {
         }
     }
 
+    /// `left` is the former's own end, its cause and its instant, where the record shows a former that the product ended on the loss of its device between the detach's ask and the boundary: nobody listened at `mark` and at `probe`, the end record's cause is [`LOST_DEVICE`], and its instant lies at or behind the last acknowledgment's and the ask's and ahead of the second listing's. A record with no acknowledged line shows no such end.
+    fn left(&self) -> Option<(&str, &str)> {
+        let (cause, at) = self.former_end.as_ref()?;
+        let acknowledged = &self.last_acknowledged.as_ref()?.at;
+        let unheard = self.silent == Some(Silent::Ended) && !self.listened;
+        let lost = cause.as_deref() == Some(LOST_DEVICE);
+        let between = acknowledged <= at && &self.asked <= at && at < &self.at[1];
+        (unheard && lost && between).then_some((LOST_DEVICE, at.as_str()))
+    }
+
     fn takeover(&self, store: Store) -> Result<Takeover<'_>, String> {
         let session = (self.successor.1)
             .ok_or("the boundary record names no successor session: the probe has not run")?;
@@ -320,6 +361,7 @@ impl Record {
             replies: &self.replies,
             store,
             silent: self.silent.is_some(),
+            ended: self.left(),
         })
     }
 

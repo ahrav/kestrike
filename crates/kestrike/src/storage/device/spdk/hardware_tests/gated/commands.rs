@@ -843,16 +843,21 @@ pub(crate) fn served(
     }
     let _composed = composing(Composition::Cache { named: None });
     let watching = instants::watching(watch);
+    let mut road = Owned::default();
     let exit = commands::owner_held(&exercise.base, ordinal, |lock| {
-        tenure(
+        let clean = tenure(
             exercise,
             (ordinal, lock),
             loaded,
             (shape, pattern),
             binder,
             records,
-            (armed, &mut Owned),
-        )
+            (armed, &mut road),
+        );
+        commands::Parted {
+            clean,
+            cause: road.0,
+        }
     });
     drop(watching);
     exit
@@ -880,8 +885,10 @@ pub(super) trait Road {
     ) -> bool;
 }
 
-/// `Owned` is the gated owner's road: the driver's own adapter and [`tenure_served`].
-pub(super) struct Owned;
+/// `Owned` is the gated owner's road: the driver's own adapter and [`tenure_served`]. It keeps
+/// [`Tenured::ended`] of the tenure it judged, which the owner's command hands the end record as its cause.
+#[derive(Default)]
+pub(super) struct Owned(pub(super) Option<String>);
 
 impl Road for Owned {
     type Adapter<'a, 'l> = Direct;
@@ -901,6 +908,7 @@ impl Road for Owned {
         (clean, _): (bool, bool),
         readied: Option<&Result<Vec<String>, Vec<String>>>,
     ) -> bool {
+        self.0.clone_from(&tenured.ended);
         tenure_served(tenured, clean, readied)
     }
 }
