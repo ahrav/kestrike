@@ -226,7 +226,7 @@ fn shows(tid: u32, name: &str) -> bool {
 /// leader and one more, and every listing names a third beside them
 /// through a link. A run of the ring pass that lists the process fails for
 /// want of an exact pair.
-fn unpaired(fixture: &Fixture) {
+pub(in crate::bind) fn unpaired(fixture: &Fixture) {
     fixture.process(UNPAIRED);
     let task = fixture.host.proc.join(format!("{UNPAIRED}/task"));
     symlink(UNPAIRED.to_string(), task.join((UNPAIRED + 1).to_string())).unwrap();

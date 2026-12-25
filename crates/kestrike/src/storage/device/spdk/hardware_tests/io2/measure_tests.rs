@@ -2381,7 +2381,7 @@ fn the_targets_file_is_read_bounded_and_as_a_regular_file() {
     );
     let pipe = dir.path().join("pipe");
     let name = std::ffi::CString::new(pipe.as_os_str().as_encoded_bytes()).unwrap();
-    // SAFETY: `mkfifo` borrows the NUL-terminated path from `name` only for the duration of the call.
+    // SAFETY: `mkfifo` reads the NUL-terminated path `name` and keeps no pointer.
     let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
     assert_eq!(made, 0, "premise: a pipe");
     assert_eq!(targets_read(&pipe).err().map(|error| error.kind()), refused);
