@@ -1758,7 +1758,7 @@ fn attach_refuses_a_held_device_lock_before_connecting() {
 fn attach_refuses_a_device_lock_directory_open_to_its_group_before_connecting() {
     use std::os::unix::fs::PermissionsExt;
     let setup = crate::bind::authority_tests::Setup::new();
-    let bdf = "0000:ab:1f.5";
+    let bdf = "0000:ab:1e.1";
     let mut mappings = setup.lock.mappings().unwrap();
     mappings.nvme.as_mut().unwrap().bdf = bdf.into();
     mappings.write(&setup.state.join("mappings")).unwrap();
