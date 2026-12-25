@@ -207,6 +207,7 @@ native/hosted.rs :: bootstrap_attempts: BOOTSTRAP_ATTEMPTS, :: c_words.h :: clie
 native/hosted.rs :: batch: batch.min(self.reserve).min(INVALIDATED_INBOX), :: c_words.h :: client->batch = INVALIDATED_INBOX;
 native/hosted.rs :: key_epoch: credential.epoch, :: c_words.h :: config->key_epoch = EPOCH;
 native/hosted.rs :: endpoints: vec![0], :: c_words.h :: start->endpoint = 0;
+native/hosted.rs :: key_function: KeyFunction::KeyNumber, :: c_words.h :: config->key_function = KESTRIKE_KEY_FUNCTION_KEY_NUMBER;
 native/hosted.rs :: entries: words::ENTRIES.max(self.slots), :: c_words.h :: config->entries = read[SLOTS] > ENTRIES ? (uint32_t)read[SLOTS] : ENTRIES;
 native/hosted.rs :: metadata_cap: words::METADATA, :: c_words.h :: config->metadata_cap = METADATA;
 native/hosted.rs :: body_cap: words::BODY_CAP, :: c_words.h :: config->body_cap = BODY_CAP;

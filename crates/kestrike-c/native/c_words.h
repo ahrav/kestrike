@@ -303,6 +303,7 @@ static int start_read(int count, char **given, struct start *start)
 	config->clients_count = 1;
 	config->slots = &start->slot;
 	config->slots_count = 1;
+	config->key_function = KESTRIKE_KEY_FUNCTION_KEY_NUMBER;
 	config->batch = read[BATCH];
 	config->recovery_us = read[RECOVERY_MS] * 1000;
 	config->teardown_us = read[TEARDOWN_MS] * 1000;
