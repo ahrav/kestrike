@@ -8,6 +8,8 @@ mod authority;
 mod authority_tests;
 mod check;
 mod check_tests;
+mod clock;
+mod clock_tests;
 pub(super) mod commands;
 mod commands_tests;
 pub(super) mod crash;

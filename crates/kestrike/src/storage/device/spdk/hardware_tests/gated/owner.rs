@@ -45,6 +45,7 @@ use super::super::cell::ops::{Ops, Outcome};
 use super::super::cell::owner::{CellRig, Cut, FORM, MARKED, Opened, Refused, Shape, variant};
 use super::super::cell::shape::Planner;
 use super::super::cell::state;
+use super::clock::{Provider, Source, Stated};
 use super::ops::{Memory, Wire};
 use super::relay::Relayed;
 use super::sizing::{self, INTERVALS, Pattern, Sized, Wide};
@@ -79,7 +80,6 @@ use crate::net::{Keys, OwnerConfig, PacketPool};
 use crate::storage::checkpoint::SuffixBounds;
 use crate::storage::device::spdk::connect::ConnectError;
 use crate::storage::owner_fixture::TestPlatform;
-use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::recovery::suffix::SuffixLimits;
 use crate::storage::store::{Client, ITEM_LIMIT, Key, Store, StoreError, WatermarkLog};
 use crate::storage::{
@@ -301,6 +301,7 @@ pub(crate) struct Gated<'g> {
     pub(crate) timed: &'g dyn Fn() -> bool,
     pub(crate) publish: &'g Publisher<'g>,
     pub(crate) launch: Option<String>,
+    pub(crate) clock: Source<'g>,
 }
 
 impl Gated<'_> {
@@ -468,6 +469,7 @@ struct Scope<'d> {
     pattern: (u64, u64),
     publish: &'d Publisher<'d>,
     launch: Option<String>,
+    clock: Provider,
     /// `kept` latches when a start-record publish fails with an entry at the staging name. While that entry stands,
     /// `written` returns `AlreadyExists` before calling the publisher on a later start-record attempt.
     kept: AtomicBool,
@@ -554,6 +556,7 @@ impl Scope<'_> {
         code: &str,
         session: Option<(u64, u64)>,
         fallback: Option<&str>,
+        stated: Option<&Stated>,
     ) -> String {
         let mut value = json!({
             "open": open.word(),
@@ -573,12 +576,21 @@ impl Scope<'_> {
         if let Some(launch) = &self.launch {
             value["launch"] = launch.clone().into();
         }
+        if let Some((clock, load)) = self.clock.members(open, stated) {
+            (value["clock"], value["load"]) = (clock, load);
+        }
         format!("{value}\n")
     }
 
-    fn accepted(&self, open: Opened, code: &str, session: (u64, u64)) -> Result<(), String> {
-        let line = self.line(open, code, Some(session), None);
-        let spare = self.line(Opened::Refused, "record", None, None);
+    fn accepted(
+        &self,
+        open: Opened,
+        code: &str,
+        session: (u64, u64),
+        stated: &Stated,
+    ) -> Result<(), String> {
+        let line = self.line(open, code, Some(session), None, Some(stated));
+        let spare = self.line(Opened::Refused, "record", None, None, None);
         let (line, spare) = self.offered.get_or_init(|| (line, spare));
         let mut publish =
             |_: &Path, name: &str, bytes: &[u8], form: Put| self.written(name, bytes, form);
@@ -603,7 +615,8 @@ impl Scope<'_> {
     /// note includes the removal error kind when removal fails.
     fn refused(&self, code: &str, fallback: Option<&str>) -> (Recorded, Option<String>) {
         let name = self.name();
-        let line = self.line(Opened::Refused, code, self.read.get().copied(), fallback);
+        let read = self.read.get().copied();
+        let line = self.line(Opened::Refused, code, read, fallback, None);
         let stays = format!("{name} holds another writer's entry, which stays");
         let removal = match self.offered.get() {
             Some((accepted, spare)) if !self.foreign.load(Ordering::Acquire) => {
@@ -758,6 +771,7 @@ where
         pattern: (gated.seed, gated.keys),
         publish: gated.publish,
         launch: gated.launch.clone(),
+        clock: gated.clock.provider,
         kept: AtomicBool::new(false),
         taken: AtomicBool::new(false),
         unsettled: AtomicBool::new(false),
@@ -1001,7 +1015,9 @@ fn prepared(
         (scope.start(named, seeded, Value::Null)).map_err(Ending::named("record"))
     };
     let carried = |layout| {
-        sizing::storage(gated.shape, gated.pattern, layout).map_err(Ending::named("sizing-storage"))
+        sizing::storage(gated.shape, gated.pattern, layout)
+            .map(|storage| gated.clock.provider.contracted(storage))
+            .map_err(Ending::named("sizing-storage"))
     };
     let (named, seeded, built) = match client.read::<ShardRecord>(Key::Shard(shard)) {
         Ok(read) => {
@@ -1298,6 +1314,7 @@ where
         gated.stop.store(true, Ordering::Release);
         return Err(Ending::clean("clock"));
     }
+    let provider = (gated.clock.open)().map_err(Ending::named("clock-provider"))?;
     let Prepared {
         client,
         holder,
@@ -1496,7 +1513,7 @@ where
         recovery: &mut status,
         attachment: Attachment {
             storage,
-            clock: ScriptedClock::trusted(),
+            clock: provider,
             depth: planner.table_depth,
             tick: planner.tick,
         },
@@ -1657,18 +1674,18 @@ where
         }
     };
     let (incarnated, write) = std::thread::scope(|threads| {
-        let (submit, submitted) = mpsc::channel::<(u64, Accepted)>();
+        let (submit, submitted) = mpsc::channel::<(u64, Accepted, Stated)>();
         let (report, reported) = mpsc::channel::<Result<(), String>>();
         let seeded_here = &seeded;
         let writer = move || {
-            let Ok((turn_us, (open, fresh, session))) = submitted.recv() else {
+            let Ok((turn_us, (open, fresh, session), stated)) = submitted.recv() else {
                 return;
             };
             let first = json!({"cause": "time-ceiling", "turn_us": turn_us});
             let code = open_code(open, fresh);
             let written = crate::storage::contain(|| {
                 (scope.start(named, seeded_here, first))
-                    .and_then(|()| scope.accepted(open, &code, session))
+                    .and_then(|()| scope.accepted(open, &code, session, &stated))
             });
             let panicked = || "open record writer panicked".to_owned();
             let written = written.unwrap_or_else(|_| Err(panicked()));
@@ -1783,7 +1800,11 @@ where
                             let named = checkpoint.is_some_and(|named| named.session == session.1);
                             if named && !turns.failed() && serving.wire.ready() {
                                 observed.set(Some(now));
-                                *write = match submit.send((now, (open, fresh, session))) {
+                                let stated = Stated::of(
+                                    &owner.volume_report().clock,
+                                    &owner.recovery_report(),
+                                );
+                                *write = match submit.send((now, (open, fresh, session), stated)) {
                                     Ok(()) => Write::Running,
                                     Err(_) => Write::Done(Err("open record writer".to_owned())),
                                 };

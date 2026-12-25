@@ -242,6 +242,7 @@ pub(super) struct Run<'r> {
     pub(super) local: Option<FreshRecords<'r>>,
     pub(super) stops_at_open: bool,
     pub(super) launch: Option<String>,
+    pub(super) clock: super::clock::Source<'r>,
     pub(super) intake: &'r dyn Fn() -> bool,
 }
 
@@ -272,6 +273,7 @@ impl Run<'_> {
             local: None,
             stops_at_open: true,
             launch: None,
+            clock: super::clock::Provider::Scripted.source(),
             intake: &|| true,
         }
     }
@@ -342,6 +344,7 @@ where
                 timed: &|| run.timed,
                 publish: run.publish,
                 launch: run.launch.clone(),
+                clock: run.clock,
             },
         )
     });
