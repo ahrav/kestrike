@@ -1303,9 +1303,10 @@ fn a_step_whose_own_write_back_reads_unknown_waits_unknown_behind_a_return_besid
         (cell.fixture.world).attach(lost.active, instance(lost.owner.get()));
         fault(&cell);
         let ahead = turn(&mut cell);
+        assert_eq!(stands, Verdict::Alarm(Reason::Fence), "{unknown}");
         assert_eq!(
             verdict(&ahead),
-            read(stands),
+            Some(stands),
             "{unknown}: the step that waits ahead of the fence over a relisting"
         );
         assert_eq!(ahead.detaches, [], "{unknown}");
@@ -1642,13 +1643,17 @@ fn a_fence_made_in_a_step_that_outlasts_its_tick_behind_a_peer_s_detach_holds_th
 }
 
 fn takeover_marks(cell: &Cell, lost: &Lost) {
+    mark_owner(cell.store(), lost.active, lost.owner);
+}
+
+fn mark_owner(store: &Shared, active: VolumeId, owner: Host) {
     use crate::failover::records::ERA;
-    super::super::actuate::plant_record(cell, lost.active, |held| {
-        let seq = held.live(lost.owner).expect("the owner's live entry");
+    super::super::actuate::plant_stored(store, active, |held| {
+        let seq = held.live(owner).expect("the owner's live entry");
         let entry = held.events.iter_mut().find(|entry| entry.seq == seq);
         entry.unwrap().kind = EventKind::Ended;
-        held.push(EventKind::Detach, lost.owner, ERA).unwrap();
-        assert!(held.deposed(lost.owner).is_some());
+        held.push(EventKind::Detach, owner, ERA).unwrap();
+        assert!(held.deposed(owner).is_some());
     });
 }
 
@@ -1872,7 +1877,9 @@ fn a_peer_s_flip_parked_at_the_version_that_refused_a_loop_s_barrier_is_refused_
         let (hook, after) = (Hook::default(), After::default());
         let mut stalled = Cell::open(&peer.fixture, &quiet, &hook, &after, &peer.bounds);
         let mut kept = None;
+        let mut ticks = 0..2 * FLIP_TICKS;
         while kept.is_none_or(|kept| peer.now_us < kept + SETTLE_US) {
+            assert!(ticks.next().is_some(), "no settled first listing: {kept:?}");
             let directory = Ok(peer.fixture.directory());
             let theirs = stalled.survey(directory, &mut peer.fixture.world, peer.now_us);
             let world = &mut peer.fixture.world;
@@ -3255,3 +3262,6 @@ fn a_second_loop_behind_its_own_detach_reads_a_mark_of_another_clock_as_kept_evi
     assert!(!behind.contains(&(false, fence)), "{behind:?}");
     assert!(flip_at >= detached + TICK_US + 2 * SETTLE_US);
 }
+
+#[path = "replace_order.rs"]
+mod order;

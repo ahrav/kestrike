@@ -1487,7 +1487,7 @@ fn a_second_activate_row_of_a_notes_tenure_and_cut_stops_the_judgment() {
 /// raised by one install, at C's `Activate` row, and `World::judged` returns the monitor's rule.
 #[test]
 fn a_history_the_ownership_monitor_fails_returns_its_verdict_ahead_of_a_broken_leg() {
-    let (mut world, ..) = deposed_fill(false);
+    let (mut world, ..) = deposed_fill(false, false);
     let units = Ok(9..11);
     assert_eq!(world.loads[0].slot, units, "a checkpoint of four entries");
     assert_eq!(
@@ -2488,7 +2488,7 @@ fn a_lied_unit_of_a_live_load_fails_a_report_that_counts_none() {
 /// `Activate` row.
 #[test]
 fn a_later_load_of_a_history_is_noted_and_fails_at_its_own_row() {
-    let (mut world, ..) = deposed_fill(true);
+    let (mut world, ..) = deposed_fill(true, true);
     let activations = world.events.iter().enumerate();
     let activations = activations.filter_map(|(at, event)| match event {
         Event::Activate { tenure, cut } => Some((at, *tenure, *cut)),
