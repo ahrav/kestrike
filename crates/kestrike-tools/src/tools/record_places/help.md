@@ -37,9 +37,10 @@ Each other quotation is read in the tree of the commit the record names, from Gi
 store, with replacement objects and lazy fetches off. The tool takes a cited file's object
 from the commit's listing (`git ls-tree`) and has Git look the same path up
 (`git rev-parse COMMIT:PATH`): a path at which the two name different objects has no verdict.
-`pinned` reads commits of the project's history, whose trees Git wrote. It holds a commit's
-listing to the form and the order Git writes and each cited file to Git's own look-up of its
-path, and it runs no object check (`git fsck`) of the commit. Git reads the repository whose `.git`
+`pinned` reads commits of the project's history, whose trees Git wrote. It lists the tree of
+each commit a record names, also where no row cites a path of it, holds the listing to the
+form and the order Git writes and each cited file to Git's own look-up of its path, and it
+runs no object check (`git fsck`) of the commit. Git reads the repository whose `.git`
 entry stands at the checkout's top level: its search ends there, whatever `GIT_DIR`, object
 directory or alternate object directory the caller's environment names. `pinned` first asks
 Git for the top level of the repository it reads (`git rev-parse --show-toplevel`) and has no

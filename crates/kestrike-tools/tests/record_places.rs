@@ -621,6 +621,32 @@ fn pinned_has_no_verdict_for_a_tree_that_names_a_path_twice() {
 }
 
 #[test]
+fn pinned_lists_the_tree_of_a_declared_commit_that_no_row_cites() {
+    let fixture = fixture("record-places-uncited");
+    let repo = &fixture.repo;
+    let first = repo.blob(AT_COMMIT.as_bytes());
+    let second = repo.blob(b"other words\n");
+    let twice: [(&str, &[u8], &str); 2] = [
+        ("100644", b"a.rs", first.as_str()),
+        ("100644", b"a.rs", second.as_str()),
+    ];
+    let source = repo.tree(&twice);
+    let root = repo.tree(&[("40000", b"src", source.as_str())]);
+    let commit = repo.git(&["commit-tree", "-m", "a tree", root.as_str()]);
+    let rows = "The decision in `docs/DECISIONS.md` opens \"A decision that opens here.\"\n";
+    for name in RECORDS {
+        let text = record(&commit, rows);
+        repo.write(name.as_bytes(), text.as_bytes());
+    }
+    let (code, stdout, stderr) = fixture.run("pinned");
+    let refused = format!(
+        "{NAME}: git ls-tree -r -t -z --full-tree {commit}: the record of the path src/a.rs \
+         repeats a path or breaks Git's order\n"
+    );
+    assert_eq!((code, stdout.as_str(), stderr), (Some(2), "", refused));
+}
+
+#[test]
 fn pinned_has_no_verdict_for_a_tree_that_names_a_directory_twice() {
     let fixture = fixture("record-places-directory-twice");
     let repo = &fixture.repo;
