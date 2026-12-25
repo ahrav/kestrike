@@ -23,7 +23,10 @@
 //! port closed. A tenure whose authority withdrew before its port closed
 //! ends `Rerun::PortClosed` too, ahead of each row of a withdrawn
 //! authority, and so does a tenure whose planned transfer was submitted on
-//! the turn whose poll read the port closed. A receive that reports a
+//! the turn whose poll read the port closed. An owner whose admission is
+//! closed makes no receive: a port that closes behind the owner's close
+//! sets no flag, and that tenure ends by its transfer's own rows. A
+//! receive that reports a
 //! failure of its own sets no flag
 //! and names no exit: that case turns an owner over one simulated link
 //! whose every call toward the owner fails.
@@ -476,6 +479,45 @@ fn a_closed_port_outranks_an_outstanding_transfer() {
         exit,
         Some(Exit::Rerun(Rerun::PortClosed)),
         "a closed port ends the tenure ahead of its outstanding transfer"
+    );
+}
+
+/// An owner whose admission is closed makes no receive, so a port that
+/// closes behind the owner's close sets no flag. The duties of a planned
+/// transfer withdraw, close the owner and record the handoff; the port
+/// closes on a later turn, and the tenure goes on waiting on its
+/// outstanding transfer, whose own rows end it.
+#[test]
+fn a_port_that_closes_behind_the_owner_s_close_sets_no_flag() {
+    let storage = storage(8);
+    let mut c = composed(&storage, &[], |port| port.restart_error = Some(libc::EIO));
+    let now = c.turn * 100;
+    c.owner
+        .authority_event(Event::Withdraw(Cause::Planned), now);
+    c.owner.close(now);
+    let target = Host::new(2).expect("a host number above zero");
+    let recorded = c.owner.transfer_submitted(target);
+    c.port().reset = true;
+    c.turns(8);
+    let link = c.owner.transport().link();
+    let closed = c.owner.transport_closed();
+    let exit = ended(&c.owner);
+    drop(c);
+    drop(storage);
+
+    assert!(
+        recorded,
+        "premise: the closed owner recorded the transfer its duties submitted"
+    );
+    assert_eq!(
+        link,
+        Link::Down,
+        "premise: the port closed behind the owner's close"
+    );
+    assert!(!closed, "a closed owner makes no receive and sets no flag");
+    assert_eq!(
+        exit, None,
+        "the tenure waits on its outstanding transfer and reads no port"
     );
 }
 

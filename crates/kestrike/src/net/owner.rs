@@ -2580,7 +2580,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// Whether the owner's own receive returned its transport closed ([`DatagramError::Closed`]), as the burst
     /// logic returns it for a link that is down or lost. A receive alone sets the flag, which stays set for the
     /// rest of the attach: a receive that reports a failure sets none, and neither does a send the transport
-    /// refuses. The flag changes no admission and no send; the tenure's exit reads it (`host::serve::ended`).
+    /// refuses. An owner whose admission is closed makes no receive, so a transport that closes behind
+    /// [`Owner::close`] sets none either. The flag changes no admission and no send; the tenure's exit reads it
+    /// (`host::serve::ended`).
     pub fn transport_closed(&self) -> bool {
         self.transport_closed
     }

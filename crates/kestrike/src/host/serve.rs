@@ -1127,7 +1127,9 @@ fn record_line<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
 ///   ([`Rerun::ControllerEvent`]);
 /// - an owner whose own receive returned its transport closed reruns ([`Rerun::PortClosed`]). The row stands
 ///   behind the two above, so a turn that shows a lost device and a closed transport ends as the lost device's
-///   rerun;
+///   rerun. It stands ahead of every row below of a withdrawn or closed authority. An owner whose admission is
+///   closed makes no receive ([`Owner::transport_closed`]), so a tenure whose owner closed before its port did
+///   takes those rows: a planned transfer of an earlier turn ends by its own;
 /// - a volume whose metadata ended `MetadataFailed` reruns under a standing authority ([`Rerun::Metadata`]);
 /// - a planned transfer the owner's driver has outstanding ([`Handoff::Outstanding`]) keeps the withdrawn tenure
 ///   polling with no exit, and an acknowledged one ([`Handoff::Committed`]) ends it [`Exit::Stopped`], ahead of the
