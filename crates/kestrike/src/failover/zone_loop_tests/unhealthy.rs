@@ -300,11 +300,11 @@ fn a_successor_whose_process_is_stopped_takes_no_designation_once_the_standby_re
 
 #[test]
 fn a_successor_whose_report_reads_unhealthy_takes_no_designation_until_a_report_reads_healthy() {
-    let mut cell = Cell::new(8, 1);
+    let mut cell = Cell::new(6, 1);
     cell.fixture.waiting = true;
     cell.run_until(80, Cell::designated);
     let named = cell.shard(1).standby.unwrap();
-    let others = (1..=8).filter(|&number| number != named.get());
+    let others = (1..=6).filter(|&number| number != named.get());
     cell.fixture
         .stopped
         .extend(others.map(|number| (number, 1)));
@@ -389,4 +389,44 @@ fn an_owner_lost_while_the_successor_of_a_standby_at_the_count_enrolls_moves_no_
             );
         }
     }
+}
+
+#[test]
+fn a_successor_at_the_unhealthy_count_on_a_full_volume_loses_its_attach_to_a_host_that_waits() {
+    let mut cell = Cell::new(8, 1);
+    cell.fixture.waiting = true;
+    cell.run_until(80, Cell::designated);
+    let named = cell.shard(1).standby.unwrap();
+    let others = (1..=8).filter(|&number| number != named.get());
+    cell.fixture
+        .stopped
+        .extend(others.map(|number| (number, 1)));
+    declare(&mut cell, &[named.get()], Health::Unhealthy);
+    let slot = |cell: &Cell| slot_host(cell, 1);
+    let enrolled = |cell: &Cell| {
+        slot(cell).is_some_and(|host| host != named && cell.volume(1).enrolled(host).is_some())
+    };
+    cell.run_until(20, enrolled);
+    let successor = slot(&cell).unwrap();
+    cell.fixture.stopped.clear();
+    declare(&mut cell, &[successor.get()], Health::Unhealthy);
+    for at in 0..2 {
+        let (survey, _) = cell.tick();
+        assert_eq!(steps(&survey), [0u32; 0], "report {at}");
+        let held = (cell.shard(1).standby, slot(&cell));
+        assert_eq!(held, (Some(named), Some(successor)), "report {at}");
+    }
+    let (survey, _) = cell.tick();
+    let ends = |step: &Step| matches!(step, Step::End { host, .. } if *host == successor);
+    let planned = &survey.plan().steps;
+    assert!(
+        planned.len() == 1 && planned.iter().all(ends),
+        "{planned:?}"
+    );
+    assert!(cell.volume(1).live(successor).is_none());
+    let succeeded = |cell: &Cell| {
+        let standby = cell.shard(1).standby;
+        standby.is_some_and(|host| host != named && host != successor)
+    };
+    cell.run_until(8, succeeded);
 }

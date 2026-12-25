@@ -708,3 +708,31 @@ fn a_standby_that_states_its_refusal_behind_a_lost_owner_keeps_its_role_and_the_
         assert_eq!(held, (vec![], Some(refusing), Some(refusing)), "tick {at}");
     }
 }
+
+#[test]
+fn a_replaced_standby_s_attach_ends_on_a_full_volume_for_the_successor_of_a_standby_that_refuses() {
+    let mut cell = designated(9);
+    let record = cell.shard(1);
+    let first = record.standby.unwrap();
+    cell.fixture.stopped.insert((first.get(), 1));
+    let replaced = |cell: &Cell| cell.shard(1).standby.is_some_and(|named| named != first);
+    cell.run_until(40, replaced);
+    let second = cell.shard(1).standby.unwrap();
+    let live = |cell: &Cell| cell.volume(1).live_hosts().collect::<Vec<_>>();
+    assert_eq!(live(&cell), [record.owner, first, second]);
+    assert_eq!(live(&cell).len(), crate::failover::records::MAX_ATTACHED);
+    cell.fixture.refusing.insert((second.get(), 1));
+    let (survey, named, _) = tick(&mut cell);
+    assert_eq!(kinds(&survey), [("end", first)]);
+    assert_eq!(
+        (named, live(&cell)),
+        (Some(second), vec![record.owner, second])
+    );
+    let succeeded = |cell: &Cell| {
+        let named = cell.shard(1).standby;
+        named.is_some_and(|named| named != first && named != second)
+    };
+    cell.run_until(6, succeeded);
+    let third = cell.shard(1).standby.unwrap();
+    assert_eq!(live(&cell), [record.owner, second, third]);
+}

@@ -2065,6 +2065,7 @@ impl<'a> Zone<'a> {
     /// ends none. The end applies to a shard with a need whose `plan` reads `Closed` under `AttachClosed` or
     /// `NoCandidate` under `Headroom`, on a reservable volume of known health that holds `MAX_ATTACHED` live
     /// attaches, in a tick that plans no other end for the shard (`ends`) under no hold that withholds it (`held`).
+    /// `need_of` treats the shard's silent standby (`Zone::silent`) as lost.
     /// The plan judges a copy of the records with the chosen attach ended.
     ///
     /// The end serves a new attach alone: it is planned only when the current entry host, or with no current entry
@@ -2110,11 +2111,9 @@ impl<'a> Zone<'a> {
         let (seq, host) = (volume.live_attaches()).find(|&(_, host)| {
             reclaimable(record, host) && end_ready(volume, host).is_some() && !waits(host)
         })?;
-        let reported = need_of(records, |host| self.lost(host));
+        let lost = |host| self.lost(host) || self.silent(records) == Some(host);
+        let reported = need_of(records, lost);
         let need = reported.or_else(|| self.displaced(records).map(|_| Need::Standby))?;
-        if reported.is_none() && self.incumbent(records, ends).is_none() {
-            return None;
-        }
         let mut freed = records.clone();
         let entry = freed
             .active
