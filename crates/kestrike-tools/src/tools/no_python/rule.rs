@@ -185,6 +185,10 @@ pub fn quoted(length: usize, marks: usize, mut byte: impl FnMut(usize) -> u8) ->
     (0..length).find(closes).unwrap_or(length)
 }
 
+/// The two lists that [`pieces`] gives: the pieces of a source, each with the offset of its
+/// first byte, and the counts of the pieces up to its char literals.
+type Cut<'a> = (Vec<(usize, Piece<'a>)>, Vec<usize>);
+
 /// `pieces` cuts Rust source into its pieces, each with the offset of its first byte. A line
 /// comment, a block comment with the comments nested in it and a char literal hold no piece. A
 /// string literal is one piece, its prefix `b` or `c` and, where it is raw, its `r` and `#` marks
@@ -198,7 +202,7 @@ pub fn quoted(length: usize, marks: usize, mut byte: impl FnMut(usize) -> u8) ->
 /// most, and so do those counts, of which there is one a piece at the most: the room for
 /// each list is charged and reserved ahead of what it takes, and a spent limit or a
 /// refused reserve gives `None`.
-fn pieces(held: &[u8], most: usize) -> Option<(Vec<(usize, Piece<'_>)>, Vec<usize>)> {
+fn pieces(held: &[u8], most: usize) -> Option<Cut<'_>> {
     let word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || byte >= 0x80;
     // The length of the word that opens `text`, which ends at white space outside ASCII as well.
     let run = |text: &[u8]| {
