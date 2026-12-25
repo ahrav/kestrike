@@ -594,7 +594,7 @@
    "count": {".is_some_and(|state| !matches!(state, ServingState::Withdrawn | ServingState::Closed))": 1}},
   {"case": "a_committed_capacity_proof_counts_a_deposed_owner_from_its_first_report_with_no_standing_serving_machine",
    "document": "crates/kestrike/src/failover/zone_loop/plan.rs",
-   "region": [{"after": "    fn choose("}, {"before": "\n    }\n"}],
+   "region": [{"after": "    fn choose_under("}, {"before": "\n    }\n"}],
    "order": [".filter(|view| view.verdict == HostEvidence::Live && view.entry.host != record.owner)",
             ".filter(|view| !Self::unwithdrawn(view, records))",
             ".filter(|view| fixed.is_none_or(|host| view.entry.host == host))",

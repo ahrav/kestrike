@@ -713,21 +713,37 @@ later, the survey reads the volume's listing and finds the host's instance
 omitted, the host stands under no move, and the record is admitted. A slot
 whose host's instance an attach or ended entry already binds is parked the
 same way, and so is a slot whose full record holds no gone entry that the
-write may shed: the write and the plan select that entry by one function
-(`shed_of`), among the removable gone entries whose instance the listing
-omits or a live entry binds, and prefer one whose removal leaves the
-takeover fence room for the mark of the owner's entry. Where no entry
-leaves that room the record is written, and the owner's `End` then waits
-at the entry cap: once the standby's nomination stands, each tick's
-outcomes read `Alarm(EntryCap)` on that `End`, and nothing names the
-missing room before it. The plan reads no report for
+write may remove. The write removes entries by one function (`shed_of`),
+among the removable gone entries whose instance the listing omits or a live
+entry binds: the smallest set whose removal leaves the record a row for
+each mark the takeover fence owes (FENCE-ROOM), so a record below the
+entry cap can lose an entry and a full record more than one, and a record
+that has the room loses none. Among sets of one size an entry whose removal
+closes its host leaves last, then the one gone entry by which a relisted
+instance of another host is detached, then the entries in record order.
+Where no set leaves the room the record is written with one entry removed
+at the cap and none below it, and the owner's `End` then waits at the
+entry cap: once the standby's nomination stands, each tick's outcomes read
+`Alarm(EntryCap)` on that `End`. Before the nomination the shard's row
+names the state: it reads `Protected` with the blocker `AttachClosed` and
+`closed: EntryCap` on every survey that reads the volume's listing and
+finds no row for an owed mark while the owner's attach is live, and the
+status counts it under `attach-closed`. The plan reads no report for
 this check, so a parked slot stays parked while the survey holds no report
 of its host. A start passes over a host that needs a new attach entry and
 whose instance an attach or ended entry binds; a host that holds its own
-live attach stays a candidate. The capacity end frees no attach for an
-entry host whose instance such an entry binds. The
+live attach stays a candidate. On a record with no spare row for the new
+entry and one mark of each attach or ended entry, a start ranks a host
+whose first record is written with the room ahead of one whose record
+takes the last row, and that one ahead of one whose record the plan parks;
+it excludes none of them. The capacity end frees an attach only where the
+record with that attach ended admits the first record of the host it
+serves (`Zone::parks`), and it reads the ended entry's own binding and
+listed instance as released where that release is admitted. The
 record step and the end below read the survey's listing with the
-attachment IDs that the steps of their tick read behind the survey. The end of an unbound
+attachment IDs that the steps of their tick read behind the survey; the
+takeover fence's end of an owner's unbound entry reads the newest listing
+its call holds. The end of an unbound
 entry is a separate write under the same rule: where such an entry of a
 host outside the shard's roles grows stuck, its end binds the host's
 directory instance (`Reconciler::end_attach_bound`), and the detach behind
@@ -1128,7 +1144,9 @@ The files:
   `Enrolling`; `phase` and `volume` for `Replacing`; `source`, `error` and
   `ticks` for `Unobserved`), `blocker`, `closed` (for a shard that reads `Closed`
   on its active volume's attach bound, the bound: `LiveCap`, `EntryCap`,
-  `PairCap`, `OwnEntry` or `KeyTaken`; `null` otherwise), `target`
+  `PairCap`, `OwnEntry` or `KeyTaken`; `EntryCap` for a shard that reads
+  `Protected` while its record has no row for a mark the takeover fence
+  owes; `null` otherwise), `target`
   (`generation`, `owner`, `attempts`), `exposure_us`, `overdue` and `class`
   (the serving class the tick's status builder counted for the shard:
   `Served`, `Recovering`, `Withdrawn`, `Blocked`, `Silent`, `Cold` or
