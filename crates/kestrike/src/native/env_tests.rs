@@ -382,24 +382,18 @@ const ROUTED: &str =
 /// `on_a_pipe` restores descriptor 2 before returning `body`'s output as a `String` or resuming `body`'s panic. Invalid UTF-8 in the output causes a panic during the read.
 fn on_a_pipe(end: &str, body: impl FnOnce()) -> String {
     use std::io::Read;
-    use std::os::fd::{AsFd, AsRawFd};
+    use std::os::fd::AsFd;
     let (mut read, write) = std::io::pipe().expect("a pipe");
-    let saved = std::io::stderr()
-        .as_fd()
-        .try_clone_to_owned()
-        .expect("descriptor 2 is saved");
-    // SAFETY: both descriptors are open, and `dup2` repoints descriptor 2, which no `OwnedFd` owns.
-    assert_eq!(unsafe { libc::dup2(write.as_raw_fd(), 2) }, 2);
-    drop(write);
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body));
     let mut text = Vec::new();
-    while outcome.is_ok() && !text.ends_with(end.as_bytes()) {
-        let mut part = [0u8; 4096];
-        let len = read.read(&mut part).expect("the pipe's bytes");
-        text.extend_from_slice(&part[..len]);
-    }
-    // SAFETY: `saved` is open, and `dup2` repoints descriptor 2 at it, which closes the pipe's last write end.
-    assert_eq!(unsafe { libc::dup2(saved.as_raw_fd(), 2) }, 2);
+    let outcome = crate::exact_child::on_standard_error(write.as_fd(), || {
+        body();
+        while !text.ends_with(end.as_bytes()) {
+            let mut part = [0u8; 4096];
+            let len = read.read(&mut part).expect("the pipe's bytes");
+            text.extend_from_slice(&part[..len]);
+        }
+    });
+    drop(write);
     if let Err(panic) = outcome {
         std::panic::resume_unwind(panic);
     }
@@ -418,7 +412,7 @@ fn a_capture_restores_the_shim_s_stream_and_the_echo_writes_to_it_alone() {
         let other = unsafe { libc::open_memstream(&raw mut (*cell).0, &raw mut (*cell).1) };
         assert!(!other.is_null(), "premise: the child's stream opened");
         let selected = || {
-            // SAFETY: `other` is open, and the child has one thread.
+            // SAFETY: `other` is open, and the calling thread has exclusive use of DPDK's log stream during the call.
             let _ = unsafe { sys::rte_openlog_stream(other.cast()) };
         };
         // SAFETY: `other` is open, and its flush stores the stream's length in the leaked cell.
@@ -687,11 +681,9 @@ const BEHIND: &str =
 
 #[test]
 fn another_writer_s_line_follows_the_tail_of_an_echo_it_found_in_progress() {
-    use std::io::Read;
-    use std::os::fd::{AsFd, AsRawFd};
-    use std::sync::atomic::{AtomicBool, Ordering};
     unsafe extern "C" {
         fn ftrylockfile(stream: *mut libc::FILE) -> libc::c_int;
+        fn flockfile(stream: *mut libc::FILE);
         fn funlockfile(stream: *mut libc::FILE);
     }
     crate::exact_child::run(BEHIND, Duration::from_secs(120), || {
@@ -702,73 +694,37 @@ fn another_writer_s_line_follows_the_tail_of_an_echo_it_found_in_progress() {
         // SAFETY: the call touches the shim's own state alone.
         unsafe { sys::spdk_sys_log_release() };
         let shim = dpdk_stream() as usize;
-        let lines: String = (0..4000).map(|line| format!("e{line:04}\n")).collect();
-        let log = format!("{lines}{}", "t".repeat(1000));
-        let line = format!("{}\n", "w".repeat(999));
-        let (mut read, write) = std::io::pipe().unwrap();
-        let saved = std::io::stderr().as_fd().try_clone_to_owned().unwrap();
-        // SAFETY: both descriptors are open, and `dup2` repoints descriptor 2, which no `OwnedFd` owns.
-        assert_eq!(unsafe { libc::dup2(write.as_raw_fd(), 2) }, 2);
-        drop(write);
-        let mut met = false;
-        let mut whole = true;
-        for _ in 0..1000 {
-            let (probing, echoed) = (AtomicBool::new(false), AtomicBool::new(false));
-            met = std::thread::scope(|scope| {
-                let writer = scope.spawn(|| {
-                    let stream = shim as *mut libc::FILE;
-                    // SAFETY: the shim's stream stays open, and each lock this thread takes it releases.
-                    let met = unsafe {
-                        loop {
-                            if ftrylockfile(stream) != 0 {
-                                break true;
-                            }
-                            funlockfile(stream);
-                            if echoed.load(Ordering::Acquire) {
-                                break false;
-                            }
-                            probing.store(true, Ordering::Release);
-                            std::thread::yield_now();
-                        }
-                    };
-                    if met {
-                        // SAFETY: The shim keeps `stream` open. The writer holds the stream lock through `fwrite` and releases it afterward. `line` provides `line.len()` readable bytes.
-                        unsafe {
-                            while ftrylockfile(stream) != 0 {
-                                std::hint::spin_loop();
-                            }
-                            libc::fwrite(line.as_ptr().cast(), 1, line.len(), stream);
-                            funlockfile(stream);
-                        }
+        let (ask, asked) = std::sync::mpsc::channel();
+        let (tell, told) = std::sync::mpsc::channel();
+        let mut met = None;
+        let printed = on_a_pipe("other\n", || {
+            let other = std::thread::spawn(move || {
+                let stream = shim as *mut libc::FILE;
+                asked.recv().unwrap();
+                // SAFETY: the shim's stream stays open, and each lock this thread takes it releases.
+                unsafe {
+                    let met = ftrylockfile(stream) != 0;
+                    if !met {
+                        funlockfile(stream);
                     }
-                    met
-                });
-                while !probing.load(Ordering::Acquire) {
-                    std::thread::yield_now();
+                    tell.send(met).unwrap();
+                    flockfile(stream);
+                    libc::fputs(c"other\n".as_ptr(), stream);
+                    funlockfile(stream);
                 }
-                super::env::echo(&log);
-                echoed.store(true, Ordering::Release);
-                writer.join().unwrap()
             });
-            let sent = if met {
-                [&*log, &*line].concat()
-            } else {
-                log.clone()
-            };
-            let mut text = vec![0u8; sent.len()];
-            read.read_exact(&mut text).unwrap();
-            whole = text == sent.as_bytes();
-            if met || !whole {
-                break;
-            }
-        }
-        // SAFETY: `saved` is open, and `dup2` repoints descriptor 2 at it.
-        assert_eq!(unsafe { libc::dup2(saved.as_raw_fd(), 2) }, 2);
-        assert!(
-            whole,
-            "the echo whole, and the writer's line behind its tail"
-        );
-        assert!(met, "premise: the writer finds the stream's lock taken");
+            let lines = ["first\n", "second\n", "tail"].into_iter().inspect(|line| {
+                if *line == "second\n" {
+                    ask.send(()).unwrap();
+                    met = told.recv_timeout(Duration::from_secs(10)).ok();
+                }
+            });
+            // SAFETY: The shim keeps its stream open through the call.
+            unsafe { super::env::echoed(shim as *mut libc::FILE, lines) };
+            other.join().unwrap();
+        });
+        assert_eq!(met, Some(true), "the stream's lock between two lines");
+        assert_eq!(printed, "first\nsecond\ntailother\n");
     });
 }
 
