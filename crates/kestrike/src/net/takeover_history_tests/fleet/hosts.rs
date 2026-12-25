@@ -2421,8 +2421,7 @@ pub(crate) fn unscripted_wait(report: &super::Report) -> Option<super::Verdict> 
 /// admitted clears of each of its history rows. A history row admits a clear when [`paired`] returns store
 /// versions for that row. The rule fails a shard if two history rows that name it hold different records, if a
 /// history row that names it holds records of two shard ids, or if a
-/// version that names a checkpoint immediately precedes a lower-generation version with a different checkpoint
-/// field. From an
+/// version that names a checkpoint immediately precedes a lower-generation version. From an
 /// admitted clear on,
 /// each version of that generation has an
 /// empty checkpoint field or a published checkpoint later, in (session, capture) order, than the checkpoint the
