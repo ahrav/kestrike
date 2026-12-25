@@ -3363,10 +3363,12 @@ fn batched_calls_make_their_raised_marks_durable_with_one_log_write() {
 /// `Grouped` records each `read_all` and `write_all` call's keys and the value of `taken` at entry.
 struct Grouped {
     store: Shared,
-    calls: std::rc::Rc<std::cell::RefCell<Vec<(Vec<Key>, usize)>>>,
+    calls: GroupedCalls,
     taken: std::rc::Rc<std::cell::Cell<usize>>,
     reversed: bool,
 }
+
+type GroupedCalls = std::rc::Rc<std::cell::RefCell<Vec<(Vec<Key>, usize)>>>;
 
 impl Grouped {
     fn over(store: &Shared, reversed: bool) -> Self {
