@@ -2404,7 +2404,10 @@ pub(crate) fn native_stages() -> Native {
 /// record by STATUS. Ahead of the words it notes the run a whole ready
 /// record names, by [`served_run`], and whether an end record stands; only an entry the
 /// lookup finds absent counts as absent. A stop that found no run ahead of
-/// its words has no start to bind the end record to and ends at 1. The
+/// its words has no start to bind the end record to and ends at 1. A stop
+/// whose state directory is refused ran its words all the same: behind the
+/// refusal's line it writes how they ended, at 0 among the ways, so the
+/// refusal alone never reads as a stop that was not sent. The
 /// words run ahead of every line the step writes on the error stream, so a
 /// reader that takes none of that stream holds no stop back. The state
 /// directory keeps one end record: a start that begins there between the
@@ -2430,7 +2433,10 @@ fn stop(state: &Path, program: &OsStr, arguments: &[OsString]) -> u8 {
         Err(error) => return failed(format_args!("the stop's words did not run: {error}")),
     }
     let Some((state, trusted, run, stood)) = before else {
-        return 1;
+        // STATUS: where a `check` or a request word writes the state directory's refusal, the step ran nothing. Here the words ran, so the step says how they ended on a line of its own, as it does for words that failed.
+        return failed(
+            "the stop's words ran and ended at 0: a stop was sent, and no record of it was read",
+        );
     };
     match stood {
         Err(absent) if absent.kind() == std::io::ErrorKind::NotFound => {}

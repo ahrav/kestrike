@@ -898,7 +898,9 @@ fn a_refused_state_directory_names_the_check_its_path_failed() {
         let stopped = client(&stop);
         let said = String::from_utf8_lossy(&stopped.stderr);
         assert_eq!(stopped.status.code(), Some(1), "{said}");
-        assert_eq!(said, format!("kestrike-client: --state: {slip}\n"));
+        // The refusal's line is the one a `check` writes of a step that ran nothing, and the stop ran its words, `true`. Behind the refusal it says that they ran and how they ended: a stop that wrote the refusal alone would read as one that sent no stop.
+        let sent = "kestrike-client: the stop's words ran and ended at 0: a stop was sent, and no record of it was read\n";
+        assert_eq!(said, format!("kestrike-client: --state: {slip}\n{sent}"));
     }
     let mappings = bound.join("mappings");
     for (state, slip) in &slips[..3] {
