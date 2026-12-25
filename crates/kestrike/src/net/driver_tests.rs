@@ -46,6 +46,7 @@ mod invalidates;
 mod occupied;
 mod offers;
 mod owners;
+mod refused_sends;
 mod session_limits;
 mod sessions;
 
@@ -142,6 +143,8 @@ pub(super) enum Plant {
     RecoveryKept,
     /// An endpoint with no active session reads as holding its slot's route.
     SessionlessHolds,
+    /// A pass offers each waiting INVALIDATE, also behind one that its endpoint's transport refused in that turn.
+    EveryInvalidateOffered,
 }
 
 thread_local! {

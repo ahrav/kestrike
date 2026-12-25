@@ -2305,6 +2305,62 @@ fn a_sent_invalidate_stays_pending_across_another_endpoints_activating_ready() {
     });
 }
 
+/// A send that one endpoint's link refuses holds no INVALIDATE of another endpoint. Two slots list one endpoint each, and both owners serve. Slot 0's owner then takes no turn, and 64 invalidates of slot 0's key, each under an interval of its own, fill its link. An invalidate of slot 0's key, two of slot 1's keys and a second of slot 0's key are submitted in that order. The turn behind them leaves the first unsent, which endpoint 0's link refuses, sends the two of slot 1, whose link has room, in submit order, the earlier under the lower request field of endpoint 1's client, and leaves the last waiting; the two end `Acknowledged` by endpoint 1 while slot 0's owner still takes no turn. One stop for a whole pass, set by endpoint 0's refusal, leaves the invalidates of slot 1 unsent in that turn and in each turn in which the first still waits.
+#[test]
+fn an_invalidate_one_endpoint_s_transport_refused_stops_no_invalidate_of_another_endpoint() {
+    owners_of(72, 0x570C, &two_slots(), 2, 2, |mut scene| {
+        scene.launch(0, (SHARDS[0], 1, 0));
+        scene.launch(1, (SHARDS[1], 1, 0));
+        scene.until(4_000, "both owners serve", |scene| {
+            scene.serves(0) && scene.serves(1)
+        });
+        scene.round();
+        scene.cells[0].silent = true;
+        let own = |n: u64| Request::Invalidate { low: n, high: n };
+        let filling: Vec<OperationId> = (0..64)
+            .map(|n| scene.submit(key(100), own(n), &[], 400_000))
+            .collect();
+        scene.round();
+        assert!(
+            (filling.iter()).all(|id| scene.driver.admitted_us(*id).is_some()),
+            "premise: endpoint 0's link took the 64 INVALIDATEs that fill it"
+        );
+        let standing = scene.cells[0].net.borrow().pending(1);
+        assert_eq!(standing, 64, "premise: a full link toward slot 0's owner");
+        let refused = scene.submit(key(100), own(64), &[], 400_000);
+        let others = [101, 103].map(|n| scene.submit(key(n), own(0), &[], 400_000));
+        let behind = scene.submit(key(100), own(65), &[], 400_000);
+        let now = scene.now();
+        scene.round();
+        assert_eq!(
+            [refused, others[0], others[1], behind].map(|id| scene.driver.admitted_us(id)),
+            [None, Some(now), Some(now), None],
+            "the turn behind an INVALIDATE that endpoint 0's link refuses and two of endpoint 1's slot"
+        );
+        let sent: Vec<([u8; 32], u64)> = scene.cells[1].invalidates.iter().copied().collect();
+        assert_eq!(
+            sent,
+            [(key(101), 1), (key(103), 2)],
+            "endpoint 1's two INVALIDATEs left in submit order under its client's first two request fields"
+        );
+        for other in others {
+            let ended = scene.end(other, 400);
+            assert_eq!(
+                (ended.outcome, ended.endpoint),
+                (Outcome::Acknowledged, Some(1))
+            );
+        }
+        scene.cells[0].silent = false;
+        for id in filling.into_iter().chain([refused, behind]) {
+            let ended = scene.end(id, 4_000);
+            assert_eq!(
+                (ended.outcome, ended.endpoint),
+                (Outcome::Acknowledged, Some(0))
+            );
+        }
+    });
+}
+
 /// The invalidate behind a takeover. Slot 0 lists two endpoints. The owner at `former` serves, stops taking turns, and is sent an invalidate it never answers, which stays pending toward a deadline 400 ms ahead. The slot's other endpoint then starts under a higher tenure of the slot's shard and its READY raises the shared route, so the route has moved from the former owner to it. A second invalidate of the first one's key and interval is submitted there with a deadline 20 ms ahead: it ends `Acknowledged` by the endpoint that holds the route, while the first is still pending, and each invalidate left under one request field toward its own endpoint alone. The first ends `Expired` at its own deadline, by no endpoint. With the former owner listed first the walk passes it on the refusal of its client, which sends nothing; listed second it is not reached. A turn that held the second behind the first whatever endpoint the route stands at would offer it to no one until the first's deadline, and it would end `Expired` unsent.
 fn the_invalidate_behind_a_takeover(former: usize) {
     let standby = 1 - former;
