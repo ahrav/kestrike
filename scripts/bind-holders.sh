@@ -17,30 +17,38 @@
 # It prints two headings, the names it looks for and the device numbers it looks for. Behind them it prints one
 # line for each descriptor and each memory mapping that is open on one of those devices, by device number, with
 # the process it belongs to; one line for each mapping of a file of one of those names, for each thread; one
-# line for each file of one of those names that a ring holds registered; and one line for each error of a scan,
-# which starts with the name of the program that failed. It leaves out the two errors that a process which
-# ended during the read produces under its own /proc/PID. No scan opens a directory named `net`.
+# line for each file of one of those names that a ring holds registered; one line for each slot of a ring's
+# table of registered files that shows no name to match; and one line for each error of a scan, which starts
+# with the name of the program that failed. It leaves out the two errors that a process which ended during the
+# read produces under its own /proc/PID. No scan opens a directory named `net`.
 #
 # A holder's line starts with a mark, by the scan that printed it. `device confirmed: ` starts a line of the scan
 # by device number: the descriptor or the mapping is open on one of the device numbers of the second heading.
 # `name match only: ` starts a line of the scan of a task's `maps` and a line of the scan of a ring's registered
 # files. A line of `maps` ends in one of the looked-for names behind a `/` or a blank, and in a ring's slot the
 # path is that name alone or ends in `/` and that name, each with or without the kernel's mark of an unlinked
-# file behind the name. Both scans compare text and no device number, so a file of that name on another device
-# can print with the same mark. A process can choose a file's name, so behind the mark of a line of those two
-# scans each byte outside printable ASCII prints as `?`, each run of blanks prints as one blank, and then the
-# texts `device confirmed:` and `name match only:` print as `device?confirmed:` and `name?match?only:`: no
-# carriage return or escape sequence of a name redraws the mark on a terminal, and no name puts one of those
-# two texts at the start of a terminal's row. A name that holds them in another spelling, as with a capital
-# letter or with no colon, prints as it is. An error's line carries no mark. The script makes no read of its
-# own to confirm a name match, so that a read it missed never passes for no holder: step 2 of the runbook
-# states the read the operator makes of the mapping that a line of `maps` names, which alone confirms such a
-# line. A ring's line names no mapping and has no such read.
+# file behind the name. Through Linux 6.13 the kernel prints a ring's slot by the name of the registered file's
+# own directory entry, and from Linux 6.14 by the file's path, and the scan matches the last part of either.
+# Both scans compare text and no device number, so a file of that name on another device can print with the
+# same mark. `no name shown: ` starts a line of the scan of a ring's registered files as well, for a slot whose
+# text shows no name to match: `/` and no more, or `/` and the kernel's mark of an unlinked file and no more, as
+# the kernel prints a root, or a text whose last part, behind its last `/`, is longer than 4,096 bytes. The file
+# of such a slot can be any, a node of the volume among them, and `kestrike-bind` refuses each bind beside it as
+# `rings-unread`, whichever volume the bind names. A process can choose a file's name, so behind the mark of a
+# line of the scans by text each byte outside printable ASCII prints as `?`, each run of blanks prints as one
+# blank, and then the texts `device confirmed:`, `name match only:` and `no name shown:` print as
+# `device?confirmed:`, `name?match?only:` and `no?name?shown:`: no carriage return or escape sequence of a name
+# redraws the mark on a terminal, and no name puts one of those three texts at the start of a terminal's row. A
+# name that holds them in another spelling, as with a capital letter or with no colon, prints as it is. An
+# error's line carries no mark. The script makes no read of its own to confirm a name match, so that a read it
+# missed never passes for no holder: step 2 of the runbook states the read the operator makes of the mapping
+# that a line of `maps` names, which alone confirms such a line. A ring's line names no mapping and has no such
+# read.
 #
 # Exit 0: no line behind the two headings: the four passes, each over one listing of the process table, matched
-# no descriptor, mapping or registered file, and no scan printed an error that the filter keeps. The script reads
-# no program's exit status. Exit 1: at least one line behind the headings,
-# a holder's of either mark or an error's; do not bind.
+# no descriptor, mapping, registered file or slot that shows no name, and no scan printed an error that the
+# filter keeps. The script reads no program's exit status. Exit 1: at least one line behind the headings, a
+# holder's of either mark, a slot's that shows no name or an error's; do not bind.
 # Every refusal of the kernel that the tests below do not name ends here, as a scan's error line beside the
 # holders found. Exit 2: no scan ran, and one line on standard error says why: the script does not run as root in
 # the host's PID and user namespaces with CAP_SYS_PTRACE and one of CAP_SYS_ADMIN and CAP_CHECKPOINT_RESTORE, the
@@ -50,9 +58,15 @@
 #
 # The read stands for its own moment. It does not see a process that opens the namespace after it, a task the
 # host is still starting, a ring that no task holds as a descriptor, a file a ring holds registered through a
-# node of another name, the files of a ring that is submitting while the read runs, which can print its count
-# alone, a mapping made through a node of another name in a process whose first thread has exited, a
-# descriptor in flight between two processes over a socket, or a kernel-side user such as a mount. It does not
+# node that the kernel prints under another name than the device's, the files of a ring that is submitting
+# while the read runs, which can print its count alone, a mapping made through a node of another name in a
+# process whose first thread has exited, a descriptor in flight between two processes over a socket, or a
+# kernel-side user such as a mount. The kernel prints another name for a node made under one, on every kernel,
+# and, from Linux 6.14, for the device's own node bound over a file of another name and opened there: it prints
+# that file's path while the mount stays attached, whose last part the scan does not match. Through Linux 6.13
+# it prints such a bound node by the node's own name, where the name fits the kernel's buffer, and the scan
+# matches it. The tool's count of open files stands behind the block device and its partitions alone: no count
+# stands behind the two character devices. It does not
 # see a close or an exit that has not finished its release of the device, or a process that enters the table
 # while a pass runs, which that pass's listing may not hold. A scan's program that a signal ends prints no
 # error, and the script reads no status, so such a pass can end short with no line. The patterns rest on the GNU
@@ -140,6 +154,11 @@ names=$(ls -d /sys/block/$ns /sys/block/$ns/$ns* /sys/class/nvme/$ctrl /sys/clas
 # and each mapping of the process table as a confirmed holder. So the read has a name and a number to look
 # for, or nothing is read.
 [ -n "$want" ] && [ -n "$names" ] || refuse "no node of $ns and $ctrl has a device number that could be read"
+# The text of a ring's slot that shows no name to match, as the scan of a ring's registered files finds it and
+# as the filter behind the scans by text marks it: `/` and no more, `/` and the kernel's mark of an unlinked
+# file and no more, or a last part, behind the last `/`, of more than 4,096 bytes, the mark of an unlinked file
+# counted with it.
+unnamed='/(\\040\(deleted\))?|(.*/)?[^/]{4097,}'
 echo "looks for: $names"; echo "$want" | sed 's, /proc$,,' | paste -s -d ';'
 found=$(
 { errors=$( export LC_ALL=C
@@ -149,10 +168,12 @@ found=$(
       { find /proc -maxdepth 4 -name net -prune -o -path '/proc/[0-9]*/task/[0-9]*/maps' -print |
           xargs -r grep -H -E "[ /]($names)( \\(deleted\\))?\$"
         find /proc -maxdepth 5 -name net -prune -o -path '/proc/[0-9]*/task/[0-9]*/fd/*' \
-          -lname 'anon_inode:\[io_uring\]' -print |
-          sed 's,/fd/,/fdinfo/,' | xargs -r grep -H -E "^ *[0-9]+: (.*/)?($names)(\\\\040\\(deleted\\))?\$"
-      } | sed -e 's/[^ -~]/?/g; s/ \{2,\}/ /g; s/device confirmed:/device?confirmed:/g' \
-          -e 's/name match only:/name?match?only:/g; s/^/name match only: /'
+          -lname 'anon_inode:\[io_uring\]' -print | sed 's,/fd/,/fdinfo/,' |
+          xargs -r grep -H -E "^ *[0-9]+: ((.*/)?($names)(\\\\040\\(deleted\\))?|$unnamed)\$"
+      } | sed -E "s#^[^:]*/fdinfo/[0-9]+: *[0-9]+: ($unnamed)\$#!&#" |
+        sed -e 's/[^ -~]/?/g; s/ \{2,\}/ /g; s/device confirmed:/device?confirmed:/g' \
+          -e 's/name match only:/name?match?only:/g; s/no name shown:/no?name?shown:/g' \
+          -e 's/^!/no name shown: /; /^no name shown: /!s/^/name match only: /'
     } 2>&1 >&3 | grep -v -E "/proc/[0-9]+.*: No such (file or directory|process)\$" ); } 3>&1
 [ -z "$errors" ] || printf '%s\n' "$errors"
 )

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 50 |
+| Revision | 51 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals, and a release, whose procedure this runbook does not hold. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its reads, its move and its sync alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. |
@@ -98,7 +98,12 @@ last open, unless another process set the block size in the instant between the 
   with several gigabytes of memory; or a task moves onto a copy of its table by `unshare` behind the check's last
   read of that task;
 - a ring holds the file registered and no task holds the ring as a descriptor, or the file was registered through
-  a node of another name;
+  a node that the kernel prints under another name than the device's: a node made under another name, on every
+  kernel, and, from Linux 6.14, the device's own node bound over a file of another name and opened there, for
+  which that kernel prints the file's path while the mount stays attached. Through Linux 6.13 the kernel prints
+  such a bound node by the node's own name, where the name fits the kernel's buffer, and the check reports it.
+  The count stands behind the block device and its partitions alone: no count stands behind the two character
+  devices;
 - a process mapped the namespace into its memory and closed the descriptor: the check reads no mapping;
 - a descriptor on the namespace is in flight between two processes over a socket, in no table.
 
@@ -494,6 +499,14 @@ statements, and what does not:
   device it printed one line of each mark and exited 1, and it exited 1 beside either entry alone. From
   that session's `/proc` it printed the case's own process by its descriptor on `/dev/zero` behind
   `device confirmed: `, and by its mapping and by its ring's registered file behind `name match only: `.
+  The line of a ring's slot that shows no name to match came behind those runs. Its rows ran over the trees
+  alone, on one aarch64 host (Linux 6.12) as an unprivileged user in a user namespace and a PID namespace of
+  that user's session: behind `no name shown: ` the read printed a slot whose text was `/`, one whose text was
+  `/\040(deleted)` and one whose last part was 4,097 bytes long, and exited 1 beside each; it printed no line
+  for a file under a root, for that mark of an unlinked file with a byte behind it and for a last part of
+  4,096 bytes, and it printed a ring's file whose path held the words `no name shown:` behind
+  `name match only: `, with `no?name?shown:` for those words. The read printed a line behind
+  `no name shown: ` from a real ring's record 0 times.
   Before
   the script refused another user than root, it ran once for an NVMe namespace, the root volume of that host,
   as an unprivileged user: it printed its two headings, 6,429 error lines and no holder's line, and exited 1.
@@ -1145,17 +1158,23 @@ done
   controller's name, refuses a controller that does not list exactly one namespace, and prints two headings: the
   names and the device numbers it looks for. Behind its two headings it prints one line for each descriptor and each
   memory mapping that is open on one of those devices, by device number, with the process it belongs to; one line
-  for each mapping of a file of one of those names, for each thread; and one line for each file of one of those
-  names that a ring holds registered. Each of those lines starts with a mark, by the scan that printed it. A line of
+  for each mapping of a file of one of those names, for each thread; one line for each file of one of those
+  names that a ring holds registered; and one line for each slot of a ring's table of registered files that shows
+  no name to match. Each of those lines starts with a mark, by the scan that printed it. A line of
   the scan by device number starts `device confirmed: `: the descriptor or the mapping is open on one of the device
   numbers of the second heading. A line of the two scans by name, of a thread's mappings and of a ring's registered
   files, starts `name match only: `: in `maps` the line ends in a name of the first heading behind a `/` or a space,
   with or without ` (deleted)` behind it. In a ring's slot the path is that name alone or ends in `/` and that name,
   with or without `\040(deleted)` behind it. Both scans compare text, not link state or device number, so a file of
-  that name on another device can print with the same mark. Behind its mark, each byte outside printable ASCII
-  prints as `?`; each run of spaces is first reduced to one space, then `device confirmed:` and `name match only:`
-  print as `device?confirmed:` and `name?match?only:`. A process can choose a file's name. The script makes no read
-  of its own to confirm a name match, and a line of either mark ends it with exit 1. Behind those it prints one line
+  that name on another device can print with the same mark. A line of a ring's slot that shows no name to match
+  starts `no name shown: `: the slot's text is `/` and no more, or `/\040(deleted)` and no more, as the kernel
+  prints a root, or its last part, behind its last `/`, is longer than 4,096 bytes. The file of such a slot can be
+  any, a node of the volume among them, and step 3's tool refuses each bind beside it under `rings-unread`,
+  whichever volume the bind names. Behind its mark, each byte outside printable ASCII
+  prints as `?`; each run of spaces is first reduced to one space, then `device confirmed:`, `name match only:`
+  and `no name shown:` print as `device?confirmed:`, `name?match?only:` and `no?name?shown:`. A process can choose
+  a file's name. The script makes no read
+  of its own to confirm a name match, and a line of any of the three marks ends it with exit 1. Behind those it prints one line
   for each error of a scan, which carries no mark and starts with the name of the program that failed (`find:`,
   `stat:`, `grep:`, `sed:` or `xargs:`). It leaves out the two errors that a process which ended during the read
   produces under its own `/proc/PID`: no such file or directory, and no such process. No scan opens a directory
@@ -1204,7 +1223,8 @@ done
   for other devices than step 1 named, and no line behind them shows a holder of step 1's namespace or its absence.
   Do not bind, and stop no process on such a read; run step 1 and this step again, and where the headings still
   differ, escalate to `{escalation_owner}` with both outputs. Behind headings that hold step 1's device lines, a
-  line behind the two headings: a scan by device number matched, a scan by name matched, or the error filter kept a
+  line behind the two headings: a scan by device number matched, a scan by name matched, a ring's slot showed no
+  name to match, or the error filter kept a
   line. Do not bind. A holder's line starts with its mark and names the process by its path
   (`/proc/PID/task/TID/...`, or `/proc/PID/map_files/...` for a mapping by device number). A mark counts at the
   start of a line of the script's output alone, and a terminal can wrap a line that is longer than its row. No
@@ -1279,7 +1299,15 @@ done
   the read of the path out, a read prints an error, or a read does not return within `{bind_wait}`, the read cannot
   be made. For every line by name that the read of its mapping did not confirm, whatever a read of its path printed:
   stop nothing, keep the bind blocked and escalate to `{escalation_owner}` with this step's output and the reads'
-  output. An error's line names what a scan could not read, and the read shows nothing for it: a process the read
+  output. A line that starts `no name shown: ` shows a slot of a ring's table whose text shows no name to match,
+  in the ring that the line's `/proc/PID/task/TID/fdinfo/<descriptor>` names. The slot's file can be any file: the
+  line shows neither that the ring holds a device of the namespace nor that it holds none. Step 3's tool refuses
+  each bind on the host beside that slot under `rings-unread`, until the ring's table no longer holds the file or
+  the slot prints a name the tool reads: the process unregisters the file, closes the ring or exits. On that line
+  alone stop nothing, keep the bind blocked and escalate to `{escalation_owner}` with the line and the output of
+  `ps -o pid,user,lstart,comm -p <pid>` and of `readlink /proc/<pid>/exe`, as for a line by device number. Which
+  of the three the process is brought to is the escalation's to decide, and this step is run again from its start
+  behind it. An error's line names what a scan could not read, and the read shows nothing for it: a process the read
   could not see into is not shown to hold nothing. Check the required access, root in the host's PID namespace with
   the host's own `/proc`, and run this step again from its start; where the line stays, escalate to
   `{escalation_owner}` with the read's output. A line that ends `Permission denied` or `Operation not permitted` is
@@ -1349,8 +1377,14 @@ What the read does not see:
   namespace, so the read prints no line for one. The Entry conditions' rule holds the reads of a
   client's stop, and this step's read stands in for none of them;
 - a task the host is still starting, which has its copy of a table and is not yet listed;
-- a ring that no task holds as a descriptor, a file a ring holds registered through a node of another name, and
-  the files of a ring that is submitting while the read runs, which can print its count alone;
+- a ring that no task holds as a descriptor, a file a ring holds registered through a node that the kernel
+  prints under another name than the device's, and the files of a ring that is submitting while the read runs,
+  which can print its count alone. The kernel prints another name for a node made under one, on every kernel,
+  and, from Linux 6.14, for the device's own node bound over a file of another name and opened there: it prints
+  that file's path while the mount stays attached, whose last part the read does not match. Through Linux 6.13
+  it prints such a bound node by the node's own name, where the name fits the kernel's buffer, and the read
+  prints its line. The tool's count stands behind the block device and its partitions alone, and no count stands
+  behind the two character devices;
 - a mapping made through a node of another name, in a process whose first thread has exited while others run;
 - a descriptor in flight between two processes over a socket;
 - a mount, a swap area, a holding device and the other kernel-side users. The tool's check reads those and
@@ -1552,16 +1586,21 @@ What the read does not see:
     unreadable count of entered tasks does; take the required access, which step 2 tests, and run step 2 and
     this step again. These two lines also stand for a wait between two passes that the host refused the tool, as
     a system call policy over it can, and for a wait that eight interrupts in a row each left no shorter, as a
-    policy that interrupts the tool's sleep and runs none can. The rings' line of the two also stands for a slot
+    policy that interrupts the tool's sleep and runs none can. The rings' line of the two stands as well for a
+    ring's record that the tool cannot read as a table: a record that is no regular file, which the tool does
+    not read, and a malformed one, whose count of registered files is no number the tool reads or which ends
+    inside a line behind that count. The rings' line of the two also stands for a slot
     of a ring's table that shows the tool no name to tell the volume's node by: a registered file whose last
     path component is above 4,096 bytes as the kernel prints it, which a FUSE mount allows, and a slot the
     kernel prints as `/` or as `/\040(deleted)` and no more. Through Linux 6.13 the kernel prints `/` for a file
     system's root directory, for a namespace's file and, from Linux 6.9, for a pidfd, and an empty text for an
     unnamed pipe, which does not refuse; from Linux 6.14, by the kernel's source, it prints `/` for what stands
     at the root of a detached mount, which can be a device's node. So a registration that has nothing to do with
-    the volume refuses too, whichever volume the bind names, and step 2 prints no line for such a slot: each
-    bind that reads the slot refuses until the ring's table no longer holds the file or the slot prints a name
-    the tool reads.
+    the volume refuses too, whichever volume the bind names: through Linux 6.13 a ring that holds a file
+    system's root directory or a namespace's file registered, and on Linux 6.9 to 6.13 one that holds a pidfd,
+    refuses every bind on the host until the ring's table no longer holds that file or the slot prints a name
+    the tool reads. Step 2 prints a line for such a slot behind `no name shown: `, with the ring's process: run
+    step 2, follow its Deviation for that line, and run this step again once step 2 prints no line.
   - Under each of these labels, where the refusal stays, escalate to `{escalation_owner}` with the output.
   - `kestrike-bind: identity: unverifiable what=loops` behind a bind whose readings waited: the host may have
     sent a device event between the check's two readings of the loop devices, which stand ahead of the three

@@ -3,7 +3,8 @@
 //! No line of that read stands for no holder, so a holder's line the read fails to print is a miss, and
 //! so is the error of a scan that could not read a process. A caller refuses a bind on the read's exit
 //! status, so the status follows the lines. A holder's line starts with the mark of the scan that printed
-//! it, [`CONFIRMED`] or [`NAME_ONLY`], and an error's line carries none: a caller that stops what a line
+//! it, [`CONFIRMED`] or [`NAME_ONLY`], the line of a ring's slot that shows no name to match starts
+//! [`NO_NAME`], and an error's line carries none: a caller that stops what a line
 //! names stops a holder that a device number confirmed. The cases that run the read take its commands
 //! from the committed script and run them with `/bin/sh`, through the crate's bounded start of a child:
 //! a case over fixtures runs a shell for each tree it reads, the locale's case one more for each locale
@@ -36,6 +37,11 @@ const CONFIRMED: &str = "device confirmed: ";
 /// registered files: a line of `maps` ends in a looked-for name behind a `/` or a blank, a ring's slot
 /// holds that name alone or behind a `/`, and neither scan compared a device number.
 const NAME_ONLY: &str = "name match only: ";
+
+/// The mark that starts the line of a ring's slot whose text shows no name to match: `/` and no more,
+/// `/` and the kernel's mark of an unlinked file and no more, or a last part longer than 4,096 bytes.
+/// The bind tool refuses each bind beside such a slot, whichever volume the bind names.
+const NO_NAME: &str = "no name shown: ";
 
 /// The longest wait for a shell that runs the read's commands over a fixture. Such a run takes well
 /// under a second; the bound ends a shell that would not end, on a host however loaded.
@@ -142,12 +148,17 @@ fn shell(script: &str, arguments: &[&str], variables: &[(&str, &str)]) -> Ran {
 }
 
 /// The ring scan prints each registered file whose name is one of the looked-for names, with or without
-/// the kernel's escaped ` (deleted)` behind it, and no other slot: the kernel prints an unlinked file's
-/// name with that suffix, and the bind tool strips the suffix before it compares the name. The case runs
-/// the scan's own `grep` over a ring's listing of eight slots and expects the first four.
+/// the kernel's escaped ` (deleted)` behind it, and no other slot that shows a name: the kernel prints an
+/// unlinked file's name with that suffix, and the bind tool strips the suffix before it compares the name.
+/// The case runs the scan's own `grep`, with the script's own text of a slot that shows no name, over a
+/// ring's listing of eight slots and expects the first four.
 #[test]
 fn a_committed_bind_runbook_s_ring_scan_prints_the_unlinked_file_a_ring_holds_registered() {
     let block = read(SCRIPT);
+    let unnamed = block
+        .lines()
+        .find(|line| line.starts_with("unnamed="))
+        .unwrap_or_else(|| panic!("{SCRIPT}: no text of a slot that shows no name: {block}"));
     let scans: Vec<&str> = block
         .lines()
         .filter_map(|line| line.split_once("xargs -r ").map(|(_, command)| command))
@@ -176,7 +187,7 @@ fn a_committed_bind_runbook_s_ring_scan_prints_the_unlinked_file_a_ring_holds_re
     }
     held.push_str("UserBufs:\t0\n");
     fs::write(&listing, held).expect("the listing is written");
-    let script = format!(r#"names="nvme7n1|nvme7n1p2|nvme7|ng7n1"; {scan} "$1""#);
+    let script = format!(r#"names="nvme7n1|nvme7n1p2|nvme7|ng7n1"; {unnamed}; {scan} "$1""#);
     let listing = listing.to_str().expect("the scratch path is UTF-8");
     let ran = shell(&script, &["sh", listing], &[("LC_ALL", "C")]);
     assert_eq!(ran.err, "");
@@ -527,6 +538,10 @@ enum Holder {
     Ring,
     RingVeiled,
     RingPadded,
+    RingRoot,
+    RingRootUnlinked,
+    RingLong,
+    RingMarked,
     Unreadable,
     Ended,
 }
@@ -551,6 +566,7 @@ fn printable(line: &str) -> String {
     shown
         .replace("device confirmed:", "device?confirmed:")
         .replace("name match only:", "name?match?only:")
+        .replace("no name shown:", "no?name?shown:")
 }
 
 impl Holder {
@@ -580,13 +596,19 @@ impl Holder {
             let printed = printable(&format!("{shown}/fdinfo/3:{slot}"));
             vec![format!("{NAME_ONLY}{printed}")]
         };
+        let unnamed = |slot: &str| {
+            registered(slot);
+            let printed = printable(&format!("{shown}/fdinfo/3:{slot}"));
+            vec![format!("{NO_NAME}{printed}")]
+        };
         // A name with a carriage return, an escape sequence, a delete character and a character outside
         // ASCII, which would redraw the line's start on a terminal: a scan by name prints `?` for each
         // such byte.
         let veiled = format!("/srv/\r{CONFIRMED}\x1b[K\x7f\u{9b}/nvme7n1");
         // A name that pads itself with blanks to the width of a terminal's row, so that the words of
-        // each mark and a line as the scan by device number prints it would start the rows behind it:
-        // a scan by name prints one blank for each run and breaks the words of each mark.
+        // both marks of a holder's line and a line as the scan by device number prints it would start
+        // the rows behind it: a scan by name prints one blank for each run and breaks the words of each
+        // mark.
         let pad = " ".repeat(200);
         let padded = format!(
             "/srv/x{pad}{NAME_ONLY}{pad}{CONFIRMED}block special file 103:7 /proc/1/task/1/fd/nvme7n1"
@@ -658,9 +680,10 @@ impl Holder {
                     "{NAME_ONLY}{shown}/maps:ffff8000-ffff9000 rw-s 00000000 fd:01 12 {unpadded}"
                 )]
             }
-            // The name holds the words of each mark with two blanks between them, and each mark once
-            // more as it is written: the scan prints one blank for the run ahead of its break of a
-            // mark's words, and breaks each place of a mark. The expected line is written out.
+            // The name holds the words of both marks of a holder's line with two blanks between them,
+            // and each of the two once more as it is written: the scan prints one blank for the run
+            // ahead of its break of a mark's words, and breaks each place of a mark. The expected line
+            // is written out.
             Self::MappedSpread => {
                 mapped(
                     "ffff8000-ffff9000 rw-s 00000000 fd:01 12                    /srv/x device  confirmed: \
@@ -677,6 +700,15 @@ impl Holder {
                 registered(&format!("    0: {padded}"));
                 vec![format!("{NAME_ONLY}{shown}/fdinfo/3: 0: {unpadded}")]
             }
+            // A slot the kernel prints as a root, with and without its mark of an unlinked file, and
+            // a slot whose last part is one byte longer than the 4,096 the bind tool holds of a
+            // name: each shows no name to match, and the bind tool refuses a bind beside it.
+            Self::RingRoot => unnamed("    0: /"),
+            Self::RingRootUnlinked => unnamed(r"    0: /\040(deleted)"),
+            Self::RingLong => unnamed(&format!("    0: /srv/{}", "n".repeat(4097))),
+            // A name that holds the words of the third mark is a name match, and the scan breaks
+            // the mark's words in it.
+            Self::RingMarked => ring(&format!("    0: /srv/{NO_NAME}/nvme7n1")),
             Self::Unreadable => {
                 fs::remove_file(task.join("maps")).expect("the maps is removed");
                 fs::create_dir(task.join("maps")).expect("the unreadable maps is made");
@@ -691,7 +723,7 @@ impl Holder {
 }
 
 /// The holders of the table's rows, in the order the cases read them.
-const HOLDERS: [Holder; 17] = [
+const HOLDERS: [Holder; 21] = [
     Holder::Nothing,
     Holder::Descriptor,
     Holder::MappedDevice,
@@ -707,6 +739,10 @@ const HOLDERS: [Holder; 17] = [
     Holder::Ring,
     Holder::RingVeiled,
     Holder::RingPadded,
+    Holder::RingRoot,
+    Holder::RingRootUnlinked,
+    Holder::RingLong,
+    Holder::RingMarked,
     Holder::Unreadable,
     Holder::Ended,
 ];
@@ -714,8 +750,10 @@ const HOLDERS: [Holder; 17] = [
 /// One row of the table of holders: a tree shaped as `/proc`, read in the place of the host's with
 /// `variables` in the shell's environment. Process 100 holds near misses only: a node of another
 /// number, files whose names start or end with a wanted name, and a ring whose registered files are
-/// such files. Process 200 holds `holder`. The read prints its two headings and the holder's lines, and
-/// exits 0 with no line behind the headings and 1 with one.
+/// such files, a file under a root, a file whose name is the kernel's mark of an unlinked file with a
+/// byte behind it, and a file whose last part is 4,096 bytes long. Process 200 holds `holder`. The
+/// read prints its two headings and the holder's lines, and exits 0 with no line behind the headings
+/// and 1 with one.
 fn reads_the_holder(holder: Holder, variables: &[(&str, &str)]) {
     let row = format!("{holder:?} under {variables:?}");
     let scratch = Tree::new();
@@ -732,7 +770,11 @@ fn reads_the_holder(holder: Holder, variables: &[(&str, &str)]) {
     fs::create_dir(idle.join("fdinfo")).expect("the listing's directory is made");
     fs::write(
         idle.join("fdinfo/6"),
-        "UserFiles:\t2\n    0: /dev/xnvme7n1\n    1: /dev/nvme7n10\n",
+        format!(
+            "UserFiles:\t5\n    0: /dev/xnvme7n1\n    1: /dev/nvme7n10\n    2: /null\n    3: \
+             /\\040(deleted)x\n    4: /srv/{}\n",
+            "n".repeat(4096)
+        ),
     )
     .expect("the ring's listing is written");
     let expected = holder.place(&held, scratch.path());
@@ -752,7 +794,8 @@ fn reads_the_holder(holder: Holder, variables: &[(&str, &str)]) {
 }
 
 /// A caller refuses a bind on the read's exit status, so the status follows the lines: 0 with none
-/// behind the two headings, 1 with a holder's line or an error's. Each row of [`HOLDERS`] is a tree of
+/// behind the two headings, 1 with a holder's line, the line of a slot that shows no name or an
+/// error's. Each row of [`HOLDERS`] is a tree of
 /// [`reads_the_holder`], read with no variable but `PATH`. A tree shows the script's comparisons and its
 /// status; it does not show what a kernel lists for the holder of a block device.
 #[test]
@@ -837,15 +880,15 @@ fn the_bind_read_marks_a_holder_s_line_by_its_scan_and_exits_1_for_either_mark()
     }
 }
 
-/// Step 2 of the bind runbook routes a holder's line by the mark it starts with, in the words the read
-/// prints: its Deviation opens one path with each of the two marks the cases here compare, and its Action
-/// and the script's head comment state each mark once.
+/// Step 2 of the bind runbook routes a line by the mark it starts with, in the words the read
+/// prints: its Deviation opens one path with each of the three marks the cases here compare, and its
+/// Action and the script's head comment state each mark once.
 #[test]
 fn the_bind_runbook_s_step_2_routes_a_holder_s_line_by_each_mark_the_read_prints() {
     let runbook = read("docs/runbooks/failover/RB-bind-volume.md");
     let words = runbook.split_whitespace().collect::<Vec<_>>().join(" ");
     let script = read(SCRIPT);
-    for mark in [CONFIRMED, NAME_ONLY] {
+    for mark in [CONFIRMED, NAME_ONLY, NO_NAME] {
         // The Deviation's route, the Action's statement, and the statement of the script's head comment.
         for (text, stated) in [
             (&words, format!("A line that starts `{mark}` shows")),

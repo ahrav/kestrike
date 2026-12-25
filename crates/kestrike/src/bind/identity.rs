@@ -758,7 +758,9 @@ impl Host {
     /// `"rings-passes"` when every pass it allows over one task's table
     /// showed a sign of a moved ring; `"rings-unread"` for
     /// any other failed or malformed read, an unreadable descriptor table
-    /// among them, and for a failed wait as the walk's.
+    /// among them, for a slot of a ring's table that the kernel prints as
+    /// a root, `/` or `/\040(deleted)` and no more, which shows no name to
+    /// tell the namespace's node by, and for a failed wait as the walk's.
     /// `"processes-covered"` when the mount table names a mount at a
     /// process's directory or inside it, or one that covers the kernel's
     /// release, the host's last task ID, its uptime or its count of
@@ -1183,8 +1185,14 @@ impl Host {
                 return Err(IdentityError::InUse(namespace.to_owned()));
             }
             // An open character node takes no claim on the block device, so the
-            // exclusive open below is granted beside it. A ring that holds one
-            // registered lists it by the name the kernel gives the node.
+            // exclusive open below is granted beside it, and no count of open
+            // files stands behind the two character nodes. A ring that holds
+            // one registered is matched by the last component of the text the
+            // kernel prints for its slot, as the ring pass states. A node
+            // bound over a file of another name and opened there prints the
+            // node's name through Linux 6.13, where it fits the kernel's
+            // buffer, and matches; from Linux 6.14 it prints that file's
+            // path while the mount stays attached, and does not match.
             let ringed = characters_named.is_some_and(|(controller, generic)| {
                 registered.contains(&controller) || registered.contains(&generic)
             });

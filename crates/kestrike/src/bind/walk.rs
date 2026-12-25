@@ -684,7 +684,9 @@ pub(crate) enum Unanswered {
     Walker,
     /// Any other read failed or returned malformed data, the count of
     /// entered tasks among them, a listing found a process without a
-    /// start tick under an ID an earlier listing found without one, or the
+    /// start tick under an ID an earlier listing found without one, a
+    /// ring's record held a slot that the kernel prints as a root, `/` or
+    /// `/\040(deleted)` and no more, which shows no name, or the
     /// wait behind a closing pass failed, as [`slept`] states: the host
     /// refused it, or interrupted it to its bound with no fall of the span
     /// left.
