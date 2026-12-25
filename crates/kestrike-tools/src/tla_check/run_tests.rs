@@ -1069,7 +1069,10 @@ const JAVA_DEADLINE: &str = "KESTRIKE_TLC_JAVA_DEADLINE";
 /// observation, and the run starts nothing behind it.
 ///
 /// The four seconds hold the stop and the end of the capture's thread, so the case runs alone in a
-/// child process, where they wait behind no other case's use of the address space.
+/// child process, where they wait behind no other case's use of the address space. The rerun's
+/// limit, `restart::RERUN`, is shorter than [`STARTED`] and than the control row's step limits.
+/// Where a stamp never stands or the control stand-in hangs, the rerun ends the child once its
+/// limit has passed, ahead of the hold's expiry and of the step's own limit.
 #[test]
 fn a_java_deadline_retains_only_the_files_reached_before_it() {
     if crate::restart::started_again(JAVA_DEADLINE).is_none() {
