@@ -658,11 +658,11 @@ pub fn content_depth(lines: &[String]) -> usize {
 
 /// `scalar` returns the indices of the lines of the block scalar under the key line
 /// `lines[header]`, a line that ends `: |` or `: >-`. The scalar's content depth is the
-/// [`content_depth`] of the lines behind the header, and at least one space more than the header's.
-/// The scalar holds each line behind the header up to the first nonblank line indented by fewer
-/// spaces than that depth, a comment as any other line, or up to the end of `lines`; a blank line
-/// ends no scalar. Where the first nonblank line behind the header is indented no deeper than the
-/// header, the scalar holds the blank lines ahead of it and no content.
+/// [`content_depth`] of the lines behind the header, and at least one space more than the header's
+/// indentation. The scalar holds each line behind the header up to the first nonblank line indented by
+/// fewer spaces than that depth, a comment as any other line, or up to the end of `lines`; a blank
+/// line ends no scalar. Where the first nonblank line behind the header is indented no deeper than
+/// the header, the scalar holds the blank lines ahead of it and no content.
 pub fn scalar(lines: &[String], header: usize) -> std::ops::Range<usize> {
     let start = header + 1;
     let filled = |at: &usize| !lstrip(&lines[*at]).is_empty();

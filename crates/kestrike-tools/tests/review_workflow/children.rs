@@ -299,13 +299,13 @@ pub fn fetch(body: &str, token: &str) -> (Run, Transcript) {
 /// `fetch_under` is [`fetch`] with its scratch tree under `root`. The tree's paths reach the child
 /// in its environment and its working directory, as the file system holds them.
 pub fn fetch_under(root: &Path, body: &str, token: &str) -> (Run, Transcript) {
-    let options = ["--noprofile", "--norc", "-eo", "pipefail"];
+    let args = ["--noprofile", "--norc", "-eo", "pipefail", "-c", body];
     let env = [
         ("GH_TOKEN", token),
         ("BASE_REF", BASE_REF),
         ("HEAD_SHA", HEAD_SHA),
     ];
-    step_under(root, &options, body, &env)
+    step_under(root, &args, &env)
 }
 
 /// `first_step` runs `body` as `bash -e -c <body>`, under the one option with which the hosted runner
@@ -315,17 +315,12 @@ pub fn fetch_under(root: &Path, body: &str, token: &str) -> (Run, Transcript) {
 /// starts inherits both names.
 pub fn first_step(body: &str, base: &str, default: &str) -> (Run, Transcript) {
     let env = [("BASE_BRANCH", base), ("DEFAULT_BRANCH", default)];
-    step_under(scratch_root(), &["-e"], body, &env)
+    step_under(scratch_root(), &["-e", "-c", body], &env)
 }
 
-/// `step_under` runs `body` under `bash` with `options`, in a scratch tree under `root`, as [`fetch`]
-/// states; `env` holds the entries of the step's own `env`.
-fn step_under(
-    root: &Path,
-    options: &[&str],
-    body: &str,
-    env: &[(&str, &str)],
-) -> (Run, Transcript) {
+/// `step_under` runs `bash` with `args` in a scratch tree under `root`, as [`fetch`] states; `env`
+/// holds the entries of the step's own `env`.
+fn step_under(root: &Path, args: &[&str], env: &[(&str, &str)]) -> (Run, Transcript) {
     let scratch = Tree::under(root);
     let root = scratch.path();
     let binaries = root.join("bin");
@@ -341,8 +336,7 @@ fn step_under(
     let asked = root.join("gh-calls");
     let mut command = Command::new("bash");
     command
-        .args(options)
-        .args(["-c", body])
+        .args(args)
         .current_dir(root)
         .env_clear()
         .env("PATH", path)

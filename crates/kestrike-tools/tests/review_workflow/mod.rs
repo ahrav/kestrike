@@ -852,10 +852,11 @@ fn shell_text(step: &str) -> String {
     cut.join("\n")
 }
 
-/// YAML cuts the indentation of a block's first nonblank line from each of its lines, whatever that
-/// indentation is (YAML 1.2.2, section 8.1.1.1). In a block that stands twelve spaces deep, a cut of
-/// ten leaves two spaces ahead of `END`, and the shell then reads the here-document past it. The
-/// line that stands two spaces deeper than the block keeps those two.
+/// Under a header with no indentation indicator, as `run: |`, YAML cuts the indentation of a block's
+/// first nonblank line from each of its lines (YAML 1.2.2, section 8.1.1.1). This block stands twelve
+/// spaces deep. A cut of ten, the depth of the committed bodies, leaves two spaces ahead of `END`,
+/// and the shell then reads the here-document past it. The line that stands two spaces deeper than
+/// the block keeps those two.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_body_that_stands_deeper_than_ten_spaces_is_cut_by_its_own_depth() {
@@ -868,13 +869,14 @@ fn a_body_that_stands_deeper_than_ten_spaces_is_cut_by_its_own_depth() {
 }
 
 /// A blank line with fewer spaces than the block's depth is an empty line of the block, and one with
-/// more keeps those beyond the depth (YAML 1.2.2, sections 6.4 and 8.1.2).
+/// more keeps those beyond the depth (YAML 1.2.2, sections 6.4 and 8.1.2). The blank line ahead of
+/// `one` sets no depth.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_blank_line_of_fewer_spaces_than_the_bodys_depth_is_an_empty_line() {
-    let body = ["          one", "    ", "", "            ", "          two"];
+    let body = ["    ", "          one", "", "            ", "          two"];
     let step = format!("      - name: Blank\n        run: |\n{}", body.join("\n"));
-    assert_eq!(shell_text(&step), "one\n\n\n  \ntwo");
+    assert_eq!(shell_text(&step), "\none\n\n  \ntwo");
 }
 
 #[cfg(target_os = "linux")]
@@ -1123,18 +1125,12 @@ struct End {
 /// `ended` runs `body` behind the line `first` and returns what the run left.
 #[cfg(target_os = "linux")]
 fn ended(first: &str, body: &str) -> End {
-    left(&format!("{first}\n{body}"))
+    left(children::fetch(&format!("{first}\n{body}"), "token"))
 }
 
-/// `left` runs `body` through [`children::fetch`] and returns what the run left.
+/// `left` returns what a run left. A run that started no `git` call has no record of one.
 #[cfg(target_os = "linux")]
-fn left(body: &str) -> End {
-    end(children::fetch(body, "token"))
-}
-
-/// `end` returns what a run left. A run that started no `git` call has no record of one.
-#[cfg(target_os = "linux")]
-fn end((run, transcript): (Run, children::Transcript)) -> End {
+fn left((run, transcript): (Run, children::Transcript)) -> End {
     let git = match transcript.started {
         0 => Vec::new(),
         _ => recorded(&transcript.complete()),
@@ -1323,7 +1319,7 @@ fn a_stand_in_exits_1_where_its_answer_or_its_count_fails_and_by_a_set_switch_al
     let failed: Vec<_> = rows
         .into_iter()
         .filter_map(|(body, held)| {
-            let left = left(&body);
+            let left = left(children::fetch(&body, "token"));
             (left != held).then_some((body, left))
         })
         .collect();
@@ -1419,7 +1415,7 @@ fn a_base_branch_whose_name_differs_from_the_default_branchs_in_case_ends_the_fi
     pairs.push(("main".to_owned(), "Main"));
     for (base, default) in pairs {
         assert_eq!(
-            end(children::first_step(&body, &base, default)),
+            left(children::first_step(&body, &base, default)),
             compared(1, rule),
             "under `{base}` against `{default}`"
         );
@@ -1435,7 +1431,7 @@ fn a_base_branch_named_as_the_default_branch_passes_the_first_step() {
     let body = shell_text(&Workflow::read().step_named(EXACT_BASE));
     for name in ["main", "Main"] {
         assert_eq!(
-            end(children::first_step(&body, name, name)),
+            left(children::first_step(&body, name, name)),
             compared(0, ""),
             "under two names `{name}`"
         );
@@ -1443,9 +1439,9 @@ fn a_base_branch_named_as_the_default_branch_passes_the_first_step() {
 }
 
 /// The step's `env` stands in the environment of the body's process, so a child process reads both
-/// names. It reads no variable of the diff step's `env`, which that step alone gets. `printenv` prints
-/// the value of each variable it finds, in the order of its arguments, and exits 1 where it misses
-/// one.
+/// names. It reads no variable of the diff step's `env`: a step's `env` reaches that step alone.
+/// `printenv` prints the value of each variable it finds, in the order of its arguments, and exits 1
+/// where it misses one.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_child_process_of_the_first_steps_body_reads_both_names_and_no_variable_of_the_diff_step() {
@@ -1454,7 +1450,7 @@ fn a_child_process_of_the_first_steps_body_reads_both_names_and_no_variable_of_t
         stdout: "Main\nmain\n".to_owned(),
         ..compared(1, "")
     };
-    assert_eq!(end(children::first_step(body, "Main", "main")), read);
+    assert_eq!(left(children::first_step(body, "Main", "main")), read);
 }
 
 /// The runner starts a step that names no `shell` as `bash -e`, without `pipefail`. A compare that
@@ -1469,7 +1465,7 @@ fn a_failed_compare_left_of_a_pipeline_passes_and_one_on_its_own_ends_the_first_
         stdout: "piped\n".to_owned(),
         ..compared(1, "")
     };
-    assert_eq!(end(children::first_step(&body, "Main", "main")), ended);
+    assert_eq!(left(children::first_step(&body, "Main", "main")), ended);
 }
 
 /// The compare of the base branch's name is the job's first step, so it ends the job ahead of the
