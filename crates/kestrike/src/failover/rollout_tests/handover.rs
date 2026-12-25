@@ -584,6 +584,7 @@ fn a_restored_replaced_restart_spaces_no_copy_of_its_own_retry() {
     let mut fixture = solo();
     let mut earlier = Gate::new(spaced);
     earlier.rebuild([], [], None, 0).unwrap();
+    fixture.later(20_000);
     let parent = tick(&mut earlier, &mut fixture, vec![start(A, release(1, NEW))]).admitted[0];
     fixture.later(1);
     fixture.entry(1).exit = exit(parent.id, resumed());
@@ -1096,7 +1097,7 @@ fn a_successor_delivers_a_row_it_took_beside_a_verified_row_of_its_host() {
     let spaced = Bounds::new(1, 1, 10, 10_000, 5_000, 100, 1_000, u64::MAX).unwrap();
     let mut world = solo();
     let mut earlier = Gate::new(spaced);
-    earlier.rebuild([], [], None, world.now_us).unwrap();
+    earlier.rebuild([], [], None, 0).unwrap();
     let canary = tick(&mut earlier, &mut world, vec![start(A, release(1, NEW))]).admitted[0];
     world.later(20);
     world.complete(&canary);
@@ -1127,9 +1128,17 @@ fn admitted_pairs_of(admitted: &[Action]) -> Vec<(u64, u32)> {
 
 #[test]
 fn a_successor_reads_a_handoff_that_a_reopen_ended_complete_inside_the_row_s_window() {
+    for window_us in [5_000, 1_021, 10] {
+        ended_handoff_reads_complete(window_us);
+    }
+}
+
+fn ended_handoff_reads_complete(window_us: u64) {
+    let bounds = || Bounds::new(1, 1, window_us, 10_000, 5_000, 100, 0, u64::MAX).unwrap();
     let alarmed = (State::Halted, Some(Reason::StoreRegression));
     let mut world = World::new();
-    let mut earlier = gate();
+    let mut earlier = Gate::new(bounds());
+    earlier.rebuild([], [], None, 0).unwrap();
     let command = handoff(&world, 1, 7);
     let action = tick(&mut earlier, &mut world, vec![command]).admitted[0];
     world.later(20);
@@ -1153,18 +1162,20 @@ fn a_successor_reads_a_handoff_that_a_reopen_ended_complete_inside_the_row_s_win
     assert_eq!((rebuilt, gate.unreleased().count()), (Ok(()), 0));
     world.complete(&action);
     world.later(1);
+    assert_eq!(world.now_us, 1_021);
     let first = tick(&mut gate, &mut world, Vec::new());
     assert_eq!(
         (read(&first), marked(&gate)),
         (alarmed, Vec::new()),
-        "one microsecond behind the rebuild the tick records the handoff's target as the owner"
+        "a window of {window_us}: one microsecond behind the rebuild, at a clock of 1,021, the tick \
+         records the handoff's target as the owner"
     );
     world.later(1);
     let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
     assert_eq!(
         (resumed.decisions, gate.halt()),
         (vec![Decision::Accepted], None),
-        "the completed handoff reads as no takeover"
+        "a window of {window_us}: the completed handoff reads as no takeover"
     );
 }
 
@@ -1223,6 +1234,27 @@ fn a_successor_renews_its_lapsed_wave_beside_a_handoff_in_flight() {
         "the renewal changes no wave, so the handoff in flight holds it no more than it held the wave"
     );
     assert_eq!(gate.deliverable(restart.id, &world.observation()), Ok(()));
+    let foreign = Action {
+        kind: ActionKind::Restart {
+            release: 2,
+            digest: NEW,
+        },
+        ..logged(&world, 99, 4)
+    };
+    assert_eq!(earlier.rebuild([foreign], [], None, world.now_us), Ok(()));
+    let mut beside = Gate::new(wide);
+    let rebuilt = beside.rebuild(earlier.logged(), [], earlier.handover(), world.now_us);
+    assert_eq!(rebuilt, Ok(()));
+    let refused = tick(
+        &mut beside,
+        &mut world,
+        vec![renewal(A, release(1, NEW), 2)],
+    );
+    assert_eq!(
+        refused.decisions,
+        [Decision::Refused(Reason::Busy)],
+        "a restart of release 2 in flight holds the renewal as it holds an install"
+    );
 }
 
 #[test]
@@ -1251,11 +1283,85 @@ fn a_gate_that_took_the_record_of_another_zone_installs_no_wave_of_its_own() {
         release,
     };
     let outcome = gate.tick(&observation, vec![command]);
+    let commanded = read(&outcome);
     assert_eq!(
         (outcome.decisions, outcome.admitted.len()),
         (vec![Decision::Refused(Reason::Authorization)], 0),
         "the record's color A read done in its own zone, and it stands for no color of this one"
     );
+    let idle = gate.tick(&observation, Vec::new());
+    let held = (State::Held, Some(Reason::Authorization));
+    assert_eq!(
+        (commanded, read(&idle)),
+        (held, held),
+        "the gate publishes no `Done` for a wave of another zone, with a command and with none"
+    );
+}
+
+#[test]
+fn a_gate_s_first_rebuild_spaces_each_host_s_next_admission_and_no_row_it_took() {
+    let spaced = Bounds::new(2, 2, 10, 10_000, 5_000, 100, 1_000, u64::MAX).unwrap();
+    let mut world = World::new();
+    let mut earlier = Gate::new(spaced);
+    earlier.rebuild([], [], None, 0).unwrap();
+    let command = handoff(&world, 1, 7);
+    let action = tick(&mut earlier, &mut world, vec![command]).admitted[0];
+    world.later(21);
+    world.complete(&action);
+    tick(&mut earlier, &mut world, Vec::new());
+    assert_eq!(earlier.unreleased().count(), 0, "the handoff verified");
+    let (mut by_record, mut by_log) = (Gate::new(spaced), Gate::new(spaced));
+    let taken = by_record.rebuild([], [], earlier.handover(), world.now_us);
+    let alone = by_log.rebuild([], [], None, world.now_us);
+    assert_eq!((taken, alone), (Ok(()), Ok(())));
+    let next = handoff(&world, 5, 8);
+    let spacing = [Decision::Refused(Reason::Spacing)];
+    for (name, gate, wait_us) in [
+        (
+            "the gate that verified the handoff of host 1",
+            &mut earlier,
+            978,
+        ),
+        ("its successor", &mut by_record, 999),
+        ("a gate rebuilt from an empty log", &mut by_log, 999),
+    ] {
+        let mut world = world.clone();
+        world.later(wait_us);
+        let early = tick(gate, &mut world, vec![next.clone()]);
+        assert_eq!(early.decisions, spacing, "{name}, {wait_us} us on");
+        world.later(1);
+        let spaced_out = tick(gate, &mut world, vec![next.clone()]);
+        assert_eq!(
+            spaced_out.admitted.len(),
+            1,
+            "{name}: {:?}",
+            spaced_out.decisions
+        );
+    }
+}
+
+#[test]
+fn a_row_that_a_later_rebuild_restores_waits_out_the_spacing_of_a_live_admission_at_its_clock_reading()
+ {
+    let spaced = Bounds::new(2, 2, 10, 10_000, 5_000, 100, 1_000, u64::MAX).unwrap();
+    for apart_us in [0, 1] {
+        let mut world = World::new();
+        let mut gate = Gate::new(spaced);
+        gate.rebuild([], [], None, 0).unwrap();
+        let command = handoff(&world, 1, 7);
+        let live = tick(&mut gate, &mut world, vec![command]).admitted[0];
+        let abandon = Command::Abandon { id: live.id };
+        let ended = gate.tick(&world.observation(), vec![abandon]);
+        assert_eq!(ended.decisions, [Decision::Accepted]);
+        world.now_us += apart_us;
+        let restored = logged_transfer(&world, 9, 5);
+        assert_eq!(gate.rebuild([restored], [], None, world.now_us), Ok(()));
+        assert_eq!(
+            gate.deliverable(restored.id, &world.observation()),
+            Err(Reason::Spacing),
+            "the rebuild comes {apart_us} us behind the live admission on host 1"
+        );
+    }
 }
 
 fn two_ticks(record: Handover, log: &[Action], row: &Action, now_us: u64) -> (Gate, Gate) {

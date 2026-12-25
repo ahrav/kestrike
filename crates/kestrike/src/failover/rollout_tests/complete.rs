@@ -1061,8 +1061,15 @@ fn the_gate_holds_at_most_max_kept_owners_through_a_rebuild_and_a_tick() {
     }
     let mut ticked = Gate::new(bounds());
     tick(&mut ticked, &mut world, Vec::new());
+    let own: Vec<Kept> = ticked.kept().collect();
+    assert_eq!(own.len(), MAX_SLOTS + 5);
     let past = ticked.rebuild([], [], Handover::owning(rows()), world.now_us);
-    assert_eq!(past, Err(RebuildError::Length));
+    assert_eq!(
+        (past, ticked.kept().collect::<Vec<_>>(), ticked.seeded()),
+        (Err(RebuildError::Length), own, false),
+        "the record's owners and the five the gate read alone pass the bound, and the refusal keeps \
+         the gate's own"
+    );
     let mut gate = Gate::new(bounds());
     assert_eq!(
         gate.rebuild([], [], Handover::owning(rows()), world.now_us),
