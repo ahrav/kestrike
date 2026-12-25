@@ -684,9 +684,10 @@ fn the_owner_lock_removes_a_whole_and_an_empty_staging_file_and_the_next_writes_
     );
 }
 
-fn volume_bytes(volume: &str) -> Vec<u8> {
+fn volume_bytes(volume: &str, boot: u8) -> Vec<u8> {
     let dir = scratch("encoded-volume");
     let mut record = sample(None);
+    record.boot = format!("6f2a9a1c-0000-4000-8000-00000000000{boot}");
     let nvme = record.nvme.as_mut().unwrap();
     nvme.volume = format!("vol-{volume}");
     nvme.serial = format!("vol{volume}");
@@ -701,14 +702,15 @@ fn the_owner_lock_keeps_and_names_a_whole_staged_record_of_another_volume_than_t
  {
     let _live = super::fixture::Live::enter();
     let user = fs::metadata("/proc/thread-self").unwrap().uid();
-    let (own, other) = (
-        volume_bytes("0123456789abcdef0"),
-        volume_bytes("0fedcba9876543210"),
+    let (own, later, other) = (
+        volume_bytes("0123456789abcdef0", 1),
+        volume_bytes("0123456789abcdef0", 2),
+        volume_bytes("0fedcba9876543210", 1),
     );
-    assert_ne!(own, other, "premise: the two records differ");
+    assert_ne!(own, later, "premise: the two records of one volume differ");
     let unread = b"format=4\ninstance=cut".to_vec();
     let rows = [
-        ("the directory's volume", Some(&own), &own, true),
+        ("the directory's volume", Some(&own), &later, true),
         ("another volume", Some(&own), &other, false),
         ("no record beside it", None, &other, true),
         (

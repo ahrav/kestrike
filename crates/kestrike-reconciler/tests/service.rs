@@ -489,26 +489,27 @@ mod init {
 
     #[test]
     fn an_init_over_an_empty_staged_watermark_names_its_removal_on_standard_error() {
-        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
         let scratch = Scratch::new("init-swept");
         let config = scratch.config(|_| {});
-        let first = command("init", &config);
-        assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
         let state = scratch.path().join("state");
+        fs::DirBuilder::new().mode(0o700).create(&state).unwrap();
         let staged = state.join("watermark.tmp");
         let mut options = fs::OpenOptions::new();
         options.write(true).create_new(true).mode(0o600);
         drop(options.open(&staged).unwrap());
-        let second = command("init", &config);
-        assert_eq!(second.status.code(), Some(4), "{}", stderr(&second));
+        let init = command("init", &config);
+        assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
         let removed = format!(
             "kestrike-reconciler: removed the staging entry \"watermark.tmp\" in {}: a file of user {} with one \
              name, empty\n",
             state.display(),
             fs::metadata("/proc/self").unwrap().uid()
         );
-        assert!(stderr(&second).starts_with(&removed), "{}", stderr(&second));
+        assert!(stderr(&init).starts_with(&removed), "{}", stderr(&init));
         assert!(!staged.exists(), "the sweep removed the empty stage");
+        let recorded = fs::metadata(state.join("watermark")).map(|meta| meta.len() > 0);
+        assert_eq!(recorded.ok(), Some(true), "the init recorded its watermark");
     }
 
     #[test]
