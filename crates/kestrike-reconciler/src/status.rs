@@ -65,6 +65,7 @@ pub fn name(state: &ShardState) -> &'static str {
         ShardState::ReplacementHeld => "ReplacementHeld",
         ShardState::ReplacementExhausted => "ReplacementExhausted",
         ShardState::RetirementRequested => "RetirementRequested",
+        ShardState::NamedElsewhere { .. } => "NamedElsewhere",
         ShardState::Unobserved(_) => "Unobserved",
     }
 }
@@ -74,6 +75,8 @@ pub fn name(state: &ShardState) -> &'static str {
 /// store error of source `Store` or the refusal of source `Succession`, and is `null` for source `Directory`. The
 /// store error `Unavailable` reads `Unavailable(<fault>)` where `fault` holds the fault that every failed store
 /// read of the tick returned. [`document`] adds an `Unobserved` row's `ticks` from its context.
+/// A `NamedElsewhere` row carries `volume`, the shard's active volume, and `named`, the number of the shard that
+/// volume's record names.
 fn write_fields(state: &ShardState, fault: Option<&str>, row: &mut Map<String, Value>) {
     match *state {
         ShardState::Enrolling { need, phase, host } => {
@@ -89,6 +92,10 @@ fn write_fields(state: &ShardState, fault: Option<&str>, row: &mut Map<String, V
             };
             row.insert("phase".into(), json!(label));
             row.insert("volume".into(), json!(volume));
+        }
+        ShardState::NamedElsewhere { volume, shard } => {
+            row.insert("volume".into(), json!(volume.as_str()));
+            row.insert("named".into(), json!(shard.get()));
         }
         ShardState::Unobserved(source) => {
             let (label, error) = match source {

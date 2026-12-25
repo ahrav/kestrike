@@ -72,7 +72,7 @@
 use std::collections::BTreeMap;
 
 use crate::failover::loss::Phase;
-use crate::failover::records::Host;
+use crate::failover::records::{Host, VolumeId};
 use crate::failover::report::status::{Class, positions};
 use crate::failover::retire::Target;
 use crate::failover::rollout::{Reason, State};
@@ -146,6 +146,11 @@ pub enum ShardState {
     ReplacementExhausted,
     /// The owner's entry for the active volume at the record's tenure requests a flip.
     RetirementRequested,
+    /// The active `volume`'s record names `shard`, which differs from this row's shard.
+    NamedElsewhere {
+        volume: VolumeId,
+        shard: Shard,
+    },
     /// The survey could not read the shard's records, or the directory, from the source.
     Unobserved(Source),
 }
@@ -172,7 +177,8 @@ impl ShardState {
             | Self::Closed
             | Self::StandbyUnknown
             | Self::StandbySilent
-            | Self::OwnerUnknown => None,
+            | Self::OwnerUnknown
+            | Self::NamedElsewhere { .. } => None,
         }
     }
 }
@@ -228,11 +234,13 @@ pub enum Blocker {
     /// process on that host waits to take a nomination for the shard. The row carries it through the enrollment
     /// of a successor, until the record names another standby.
     StandbySilent,
+    /// The record of the shard's active volume names another shard ([`ShardState::NamedElsewhere`]).
+    VolumeNamedElsewhere,
 }
 
 impl Blocker {
     /// The number of blockers.
-    pub const COUNT: usize = 20;
+    pub const COUNT: usize = 21;
 
     /// Every blocker, at its [`Blocker::position`].
     pub const ALL: [Self; Self::COUNT] = [
@@ -256,6 +264,7 @@ impl Blocker {
         Self::QuorumUnreachable,
         Self::RestartHeld,
         Self::StandbySilent,
+        Self::VolumeNamedElsewhere,
     ];
 
     /// The blocker's position in [`Blocker::ALL`], the closed table the reconciler status counts blockers by. The
@@ -283,6 +292,7 @@ impl Blocker {
             quorum_unreachable,
             restart_held,
             standby_silent,
+            volume_named_elsewhere,
         ] = positions::<{ Self::COUNT }>();
         match self {
             Self::CensusFull => census_full,
@@ -305,6 +315,7 @@ impl Blocker {
             Self::QuorumUnreachable => quorum_unreachable,
             Self::RestartHeld => restart_held,
             Self::StandbySilent => standby_silent,
+            Self::VolumeNamedElsewhere => volume_named_elsewhere,
         }
     }
 }

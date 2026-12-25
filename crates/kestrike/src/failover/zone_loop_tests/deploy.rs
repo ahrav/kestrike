@@ -6240,3 +6240,27 @@ fn a_reopen_under_bounds_that_a_halted_gate_s_state_does_not_fit_is_refused_and_
         "the gate's own bounds are taken, and the reopen keeps the gate in its rebuild wait"
     );
 }
+
+#[test]
+fn the_gate_s_view_reads_an_enrolled_standby_unenrolled_over_a_volume_whose_record_names_another_shard()
+ {
+    use super::actuate::{plant_volume, shard};
+    let rows = [
+        (None, true),
+        (Some(shard(1)), true),
+        (Some(shard(2)), false),
+    ];
+    for (named, enrolled) in rows {
+        let bounds = super::config::config_of(8).validate().unwrap();
+        let mut cell = Actuated::with(6, 2, true, bounds);
+        cell.fixture.waiting = true;
+        cell.run_until(80, Actuated::designated);
+        let standby = cell.shard(1).standby.unwrap();
+        assert!(cell.volume(1).enrolled(standby).is_some());
+        plant_volume(&cell, 1, |held| held.shard = named);
+        let survey = cell.survey();
+        let facts = cell.zone.gate_enrolled(&survey, cell.now_us).unwrap();
+        let expected = [(shard(1), enrolled), (shard(2), true)];
+        assert_eq!(facts, expected, "naming {named:?}");
+    }
+}

@@ -1280,14 +1280,25 @@ fn the_fence_sends_no_detach_over_a_displaced_or_spare_record_that_names_another
         ];
         let before = versions(&cell, &keys);
         let refusal = Verdict::Alarm(Reason::Step(ReconcileError::ForeignVolume));
+        let step = match foreign {
+            Foreign::Displaced => None,
+            Foreign::Spare => Some(refusal),
+        };
         for _ in 0..4 {
             let refused = turn(&mut cell);
-            assert_eq!(verdict(&refused), Some(refusal), "{foreign:?}");
+            assert_eq!(verdict(&refused), step, "{foreign:?}");
             assert!(refused.detaches.is_empty(), "{foreign:?}");
             assert!(!flipped(&cell, &lost), "{foreign:?}");
             assert_eq!(versions(&cell, &keys), before, "{foreign:?}");
         }
         assert_eq!(cell.zone.fence_kept(shard(1)), None, "{foreign:?}");
+        let state = cell.survey().plan().shards[0].state;
+        let named = crate::failover::zone_loop::status::ShardState::NamedElsewhere {
+            volume: lost.active,
+            shard: shard(2),
+        };
+        let displaced = matches!(foreign, Foreign::Displaced);
+        assert_eq!(state == named, displaced, "{foreign:?}: {state:?}");
     }
 }
 

@@ -2289,6 +2289,26 @@
      "path": "crates/kestrike/src/host/duties.rs",
      "symbol": "pub(crate) fn droppable",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/flip.rs",
+     "symbol": "pub fn volume_state",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
+     "symbol": "fn assess",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
+     "symbol": "fn protected",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/reconcile.rs",
+     "symbol": "pub fn create_shard",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -2298,6 +2318,7 @@
     "enumeration-foreign",
     "registrant-foreign",
     "stale-serving",
+    "volume-named-elsewhere",
     "withdrawn-unverified"
    ],
    "status": "DRAFT",

@@ -425,6 +425,11 @@ pub(crate) fn standby_silent() -> Twin<u32> {
     Twin { fault: 1, clean: 0 }
 }
 
+/// `VolumeNamedElsewhere` counts shards whose active volume record names a different shard.
+pub(crate) fn volume_named_elsewhere() -> Twin<u32> {
+    Twin { fault: 1, clean: 0 }
+}
+
 /// One lost active volume, and none.
 pub(crate) fn volume_lost() -> Twin<u32> {
     Twin { fault: 1, clean: 0 }
@@ -804,7 +809,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 78] = [
+    let rows: [(&'static str, Build); 79] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -1237,6 +1242,11 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
                 (z.flags.reports, z.flags.instances) = (true, true);
                 z.blockers[at] = silent
             })
+        }),
+        ("volume_named_elsewhere", |row, f| {
+            let named = volume_named_elsewhere().pick(f);
+            let at = Blocker::VolumeNamedElsewhere.position();
+            zones(span(row), |_, z| z.blockers[at] = named)
         }),
         ("retirement_parked_fresh", |row, f| {
             // Both histories read the label of a request to retire on a parked entry of a fresh acquisition. The

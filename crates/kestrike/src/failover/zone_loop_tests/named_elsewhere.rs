@@ -227,3 +227,13 @@ fn the_loop_s_part_counts_the_shard_under_volume_named_elsewhere_and_the_catalog
         "a tick whose store read failed proves the shards it counts"
     );
 }
+
+#[test]
+#[should_panic(
+    expected = "the row reads the state that names the volume and the shard the volume record names"
+)]
+fn the_checks_of_a_named_row_fail_at_the_state_of_a_shard_whose_volume_record_names_no_shard() {
+    let (mut cell, owned) = protected();
+    let survey = surveyed(&mut cell, &owned);
+    reads_named(&survey, shard(2), true, "a record that names no shard");
+}

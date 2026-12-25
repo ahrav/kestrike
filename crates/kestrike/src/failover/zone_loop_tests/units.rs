@@ -1154,20 +1154,23 @@ fn a_survey_that_counts_a_second_unit_or_steps_a_waiting_slot_breaks_the_propert
     );
 }
 
-/// HOLD-UNDER-NAMED-SHARD in the plan (UNITS). Two shards each need a standby under `enroll_inflight_max = 1` and
-/// one store write a tick, with no census entry. With no name on shard 1's volume record, as a shard's first
-/// volume has it, and with the shard's own, shard 1's start takes the unit and the write, and shard 2 waits. Where
-/// the record names another shard, the plan holds no step for shard 1 and names its `Reserve` among the refused
-/// lines: the tick reports that line `Wait(Moved)` and writes shard 1 no reservation, and the one unit and the one
-/// write reserve shard 2's host. A slot of shard 1 that was reserved before the name landed claims no unit
-/// either: the next survey marks no unit for it, names its step among the refused lines and starts shard 2.
+/// Both shards need a standby under `enroll_inflight_max = 1`.
+/// When shard 1's volume record names no shard or names shard 1, shard 1's start consumes the only enrollment unit
+/// and write, so shard 2 waits.
+/// When shard 1's volume record names shard 3, the planner classifies shard 1 as `NamedElsewhere` and skips its start.
+/// The one unit and the one write then reserve shard 2's host.
+/// When shard 1's volume record names shard 3 after shard 1's slot is reserved, the planner still classifies shard 1
+/// as `NamedElsewhere`.
 #[test]
 fn a_start_over_a_volume_whose_record_names_another_shard_leaves_its_unit_and_its_write_to_the_next_start()
  {
-    use crate::failover::zone_loop::actuate::Reason;
     let reserving = |steps: &[Step]| -> Vec<_> {
         let reserved = steps.iter().filter(|step| reserves(step));
         reserved.map(Step::shard).collect()
+    };
+    let named_elsewhere = ShardState::NamedElsewhere {
+        volume: volume(1),
+        shard: shard(3),
     };
     for (named, started) in [(None, 1), (Some(shard(1)), 1), (Some(shard(3)), 2)] {
         let mut config = config_of(8);
@@ -1175,10 +1178,6 @@ fn a_start_over_a_volume_whose_record_names_another_shard_leaves_its_unit_and_it
         config.writes_per_tick = 1;
         let mut cell = Cell::with(6, 2, true, config.validate().unwrap());
         plant_volume(&cell, 1, |held| held.shard = named);
-        let refused = match started {
-            1 => vec![],
-            _ => vec![shard(1)],
-        };
         let mut starts = None;
         for _ in 0..40 {
             let survey = cell.survey();
@@ -1199,7 +1198,12 @@ fn a_start_over_a_volume_whose_record_names_another_shard_leaves_its_unit_and_it
                 reserving(&plan.refused),
                 plan.inflight
             ),
-            (vec![shard(started)], refused.clone(), 0),
+            (vec![shard(started)], vec![], 0),
+            "naming {named:?}: {plan:?}"
+        );
+        assert_eq!(
+            plan.shards[0].state == named_elsewhere,
+            started == 2,
             "naming {named:?}: {plan:?}"
         );
         let outcomes = cell.actuate(&survey);
@@ -1210,11 +1214,7 @@ fn a_start_over_a_volume_whose_record_names_another_shard_leaves_its_unit_and_it
         };
         assert_eq!(verdict(started), Some(Verdict::Advance), "naming {named:?}");
         if started == 2 {
-            assert_eq!(
-                verdict(1),
-                Some(Verdict::Wait(Reason::Moved)),
-                "naming {named:?}: the refused line reads the conflict"
-            );
+            assert_eq!(verdict(1), None, "naming {named:?}: shard 1 has no line");
         }
         let census = census_of(cell.store()).unwrap();
         assert_eq!(
@@ -1235,7 +1235,7 @@ fn a_start_over_a_volume_whose_record_names_another_shard_leaves_its_unit_and_it
             (Unit::Absent, 0, vec![shard(2)]),
             "a slot behind the name: {plan:?}"
         );
-        let held_back: Vec<_> = plan.refused.iter().map(Step::shard).collect();
-        assert_eq!(held_back, [shard(1)], "{plan:?}");
+        assert_eq!(plan.shards[0].state, named_elsewhere, "{plan:?}");
+        assert_eq!(plan.refused, [], "{plan:?}");
     }
 }

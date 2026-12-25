@@ -472,13 +472,6 @@ pub struct Plan {
     /// END-BINDS: an `End` of each stuck entry whose end has no instance to bind (`Zone::refused`). The plan holds no
     /// step for such an entry, and `ZoneLoop::actuate` reports each of these with `Alarm(Binding)`, the line that
     /// names the entry's host, and runs nothing for it.
-    ///
-    /// HOLD-UNDER-NAMED-SHARD (`failover::flip`): behind those, the step of each shard's enrollment that the plan
-    /// holds back because the survey shows the active volume's record naming another shard: the `Reserve` of its
-    /// start, or the `RecordAttach`, `Attach` or `Designate` of its slot. No reservation, attach or designation
-    /// passes over such a volume, so the plan gives the shard no census place, in-flight unit, headroom or write,
-    /// and `ZoneLoop::actuate` reports the line with the verdict of the conflict the step would meet and runs
-    /// nothing for it.
     pub refused: Vec<Step>,
     /// Each `End` in `Plan::capped` yields an `Alarm(EntryCap)` verdict.
     pub capped: Vec<Step>,
@@ -1245,6 +1238,7 @@ impl<'a> Zone<'a> {
     /// Only the owner reaches the device of an `Instance` or `Attached` record ([`standbys::need`]). A `Shared` record
     /// needs a live named standby attached to the active volume whose reports show its process waiting
     /// (SILENT-STANDBY).
+    /// A `Shared` record whose active volume's record names another shard ([`foreign`]) is unprotected.
     fn protected(&self, records: &ShardRecords) -> bool {
         let record = &records.record;
         record.reach != Reach::Shared
@@ -1253,6 +1247,7 @@ impl<'a> Zone<'a> {
                     && !standbys::standby_ended(record, &records.active, standby)
                     && !unfinished(records, standby)
                     && self.silent(records).is_none()
+                    && !foreign(&records.active, record.shard)
             })
     }
 
@@ -1539,6 +1534,7 @@ impl<'a> Zone<'a> {
                 | ShardState::ReplacementExhausted
                 | ShardState::LossUnconfirmed
                 | ShardState::VolumeImpaired
+                | ShardState::NamedElsewhere { .. }
         );
         let (state, blocker) = match (read, record.attempts) {
             (true, _) => (assessed.state, assessed.blocker),
@@ -1582,6 +1578,15 @@ impl<'a> Zone<'a> {
             };
             (plan, Work::Idle, false)
         };
+        if let Some(named) = records.active.shard
+            && foreign(&records.active, shard)
+        {
+            let state = ShardState::NamedElsewhere {
+                volume: record.active,
+                shard: named,
+            };
+            return done(state, Some(Blocker::VolumeNamedElsewhere));
+        }
         let owner = Self::owner_entry(records);
         if owner.is_some_and(|entry| requests_retirement(entry, record.reach)) {
             return done(
@@ -3305,9 +3310,6 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
     let mut shards = Vec::with_capacity(ordered.len());
     let mut works = Vec::new();
     let mut reclaims = Vec::new();
-    // HOLD-UNDER-NAMED-SHARD: the steps the plan holds back over a volume whose record names another shard, in
-    // shard order, for `Plan::refused`.
-    let mut conflicted = Vec::new();
     let mut exchanges = BTreeSet::new();
     // The places in `shards` of the asking slots whose host's attach the tick ends.
     let mut ending = Vec::new();
@@ -3362,27 +3364,6 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
                 let work = match work {
                     Work::InFlight(_, Step::Attach { host, .. }) if barred(host) => Work::Idle,
                     work => work,
-                };
-                // HOLD-UNDER-NAMED-SHARD: `reserve`, the attach step and `designate` refuse a volume whose record
-                // names another shard. The shard keeps the state `assess` reads and takes no work, so `admit`
-                // gives it no census place, unit, headroom or write, and its step joins the refused lines.
-                let work = match work {
-                    Work::Idle => Work::Idle,
-                    work if !foreign(&records.active, records.record.shard) => work,
-                    Work::InFlight(_, step) => {
-                        conflicted.push(step);
-                        Work::Idle
-                    }
-                    Work::Start(_) => {
-                        if let ShardState::Enrolling { host, .. } = plan.state {
-                            conflicted.push(Step::Reserve {
-                                shard: records.record.shard,
-                                host,
-                                target: Target::of(&records.record),
-                            });
-                        }
-                        Work::Idle
-                    }
                 };
                 match claim {
                     Some((slot, Claim::Kept)) if inflight < budget => {
@@ -3569,11 +3550,7 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
     steps.extend(zone.release_outside(context.tick));
     Plan {
         steps,
-        refused: {
-            let mut refused = std::mem::take(&mut zone.refused);
-            refused.extend(conflicted);
-            refused
-        },
+        refused: std::mem::take(&mut zone.refused),
         capped: std::mem::take(&mut zone.capped),
         relisted: std::mem::take(&mut zone.relisted),
         deferred: std::mem::take(&mut zone.deferred),
@@ -3902,8 +3879,20 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
         }
         let mut shards = Vec::with_capacity(plan.shards.len());
+        // EXPOSURE: the clock treats a `NamedElsewhere` shard as protected when its observed record has
+        // `attempts == 0`.
+        let unstarted = |shard: Shard| {
+            let view = observation.zone.as_ref().ok();
+            let held = view.and_then(|view| super::actuate::records(view, shard));
+            held.is_some_and(|held| held.record.attempts == 0)
+        };
         for shard in &plan.shards {
-            let protected = shard.protected || shard.state == ShardState::Initial;
+            let closed = match shard.state {
+                ShardState::Initial => true,
+                ShardState::NamedElsewhere { .. } => unstarted(shard.shard),
+                _ => false,
+            };
+            let protected = shard.protected || closed;
             let exposure_us = match shard.state {
                 ShardState::Unobserved(_) => memory.exposure.of(shard.shard, now_us),
                 _ => memory.exposure.observe(shard.shard, protected, now_us),

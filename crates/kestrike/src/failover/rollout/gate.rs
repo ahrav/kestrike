@@ -836,7 +836,7 @@ pub struct HostFact<'a> {
 /// may name the owner's hold on every other such shard as well (PASS-SHARE in `zone_loop::deploy`); the gate reads
 /// it on a watched action's shard alone.
 /// `enrolled` holds when the active volume record shows a live attach of the record's named standby with an
-/// enrolled pair.
+/// enrolled pair and names the record's shard or none.
 #[derive(Debug, Clone, Copy)]
 pub struct ShardFact<'a> {
     pub shard: Shard,

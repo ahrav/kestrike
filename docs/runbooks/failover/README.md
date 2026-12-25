@@ -464,7 +464,9 @@ document holds the zone's fields, among them `tick`, `observed_us`,
 `store_alarm`, `census`, `cap`, `cap_below`, `inflight`, `owed`, `holds`, `verdicts`,
 `complete`, `unnamed_volumes`, `gate` and `part`, and one row per shard under `shards`
 (`shard`, `state` and its fields, `blocker`, `closed`, `target`,
-`exposure_us`, `overdue`, `class`). The state and blocker names are those of
+`exposure_us`, `overdue`, `class`). A row of state `NamedElsewhere` carries
+`volume`, the shard's active volume, and `named`, the number of the shard
+that the volume's record names. The state and blocker names are those of
 `ShardState` and `Blocker` in
 `crates/kestrike/src/failover/zone_loop/status.rs`. A row's `class` is the
 serving class its tick counted for the shard: `Served`, `Recovering`,

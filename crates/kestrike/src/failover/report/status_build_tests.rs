@@ -562,6 +562,10 @@ fn each_survey_state_fixes_its_class_or_defers_to_the_entry() {
         host: host(12),
     };
     let unread = ShardState::Unobserved(Source::Store(StoreError::Unavailable));
+    let named = ShardState::NamedElsewhere {
+        volume: record().active,
+        shard: shard(2),
+    };
     for (state, class) in [
         (ShardState::Protected, None),
         (ShardState::Initial, Some(Class::Fresh)),
@@ -582,6 +586,7 @@ fn each_survey_state_fixes_its_class_or_defers_to_the_entry() {
         (ShardState::ReplacementHeld, Some(Class::Cold)),
         (ShardState::ReplacementExhausted, Some(Class::Cold)),
         (ShardState::RetirementRequested, Some(Class::Blocked)),
+        (named, None),
         (unread, Some(Class::Silent)),
     ] {
         assert_eq!(state.class(), class, "{state:?}");
