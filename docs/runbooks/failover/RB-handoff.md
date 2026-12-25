@@ -792,11 +792,11 @@
 
 The owner's volume check of the target and the transfer write are two requests, so a transfer can commit naming
 a target whose attach of the active volume just ended (ENDED-GRANTS-NOTHING in `host/lane.rs`). The named owner's
-restart then refuses `Local::Ended` and parks. Its park publishes nothing behind the `Starting` status its
-process published at its start (an owner's ruling for this feature), unless the park's first role read finds
-another shard's name on the volume, which gives it a parked status with no entry, and no report entry names the refusal. The zone counts `need-fresh` and `owner-attach-ended`
+restart then refuses `Local::Ended` and parks. Its park publishes no entry (an owner's ruling for this feature):
+it leaves the `Starting` status of its process with the agent, or takes a parked status with no entry under
+another shard's name on the volume ([RB-blocker](RB-blocker.md#what-the-code-does)), and no report entry names the refusal. The zone counts `need-fresh` and `owner-attach-ended`
 fire for the shard: a third host, attached fresh to the retained volume, recovers it by takeover. Its cost is the
-whole host's health bit: once the loop names a standby for the shard, the agent reads the parked owner silent
-once its last receipt of that `Starting` status is older than `RESTART_GRACE_US` (60 s), and the bit turns false for every shard that host owns
-whose record names a standby on another host (HOST-HEALTH in `host/agent.rs`). The guides of the recovery and
+whole host's health bit: once the loop names a standby for the shard, and while that `Starting` status stays the last status the agent received for the volume, the agent reads the parked owner silent
+once its last receipt of it is older than `RESTART_GRACE_US` (60 s), and the bit turns false for every shard that host owns
+whose record names a standby on another host (HOST-HEALTH in `host/agent.rs`). A parked status with no entry adds no silence at any age. The guides of the recovery and
 standby-capacity routes read the two rows.
