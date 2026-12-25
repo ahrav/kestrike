@@ -727,7 +727,10 @@ again on the first one that admits the binding. A slot that still needs its
 first record takes its unit only on a survey that reads the volume's
 listing, finds the slot host's instance omitted and admits the record, and
 a slot whose host's instance an attach or ended entry already binds is
-parked the same way. The end of an unbound
+parked the same way. A slot whose host the directory lists in no row skips
+that check of the listing alone (`Zone::records_next`), since no row gives
+that host an instance to look for; the slot's other conditions and the
+in-flight limit decide its unit as for any slot. The end of an unbound
 entry is a separate write under the same rule: where such an entry of a
 host outside the shard's roles grows stuck, its end binds the host's
 directory instance (`Reconciler::end_attach_bound`), and the detach behind
@@ -758,8 +761,15 @@ The end of an unbound entry is refused in two cases (`end_refused`):
    an attach or ended entry that names no instance: a live unbound entry's
    host, or the host of an older ended or format-2 entry. One of the two
    rows is then wrong. The same holds where a gone entry of another host
-   binds the instance and the listing shows it: the listed attachment is
-   then that host's, which the loop detaches again.
+   binds the instance and the listing shows it: the listed attachment can be
+   that host's or the ending host's own. The loop plans a detach of such an
+   instance only for a host outside the owner's and the named standby's
+   roles, and only where no attach or ended entry binds the instance and no
+   row gives it to another host whose newest entry binds none and that
+   holds a live attach entry or a recorded pair in the volume record
+   (`relist_ready`). The row of the entry that ends gives it to such a host
+   here, so the loop detaches nothing, and the end stays refused until that
+   row is corrected or the instance leaves the listing.
 
 The takeover fence's end of a displaced host's unbound entry
 (`Reconciler::end_deposed`) asks case 2 alone, of the instance its caller's
@@ -788,8 +798,21 @@ attachment of an unknown machine, which is an instance that no attach or
 ended entry binds and that no row gives a host whose newest entry is an
 attach or ended entry that names no instance, no end and no first record is
 refused. A gone entry binds no instance for this rule, so the listed
-instance of a gone entry holds both writes until the loop has detached it
-again. Where
+instance of a gone entry holds both writes until it leaves the listing. The
+loop plans its detach again (DETACH-RELISTED) under the conditions of case 2
+above. Where a row gives the instance to a host with a live attach entry
+that binds none, both writes and that detach wait on each other.
+`Alarm(Binding)` on an `End` names the host whose row gives the instance. A
+held first record names the slot's host, or has no step where the slot is
+parked, and names no row: find the row among the hosts whose live entries in
+the volume record bind no instance, the owner and the named standby among
+them, for which the loop plans no `End`. Read that row against a source
+other than the directory and the listing. A wrong row takes a corrected
+directory, as the paragraph on one below states. Under a row that the source
+shows true, the listed attachment is that host's own and the gone entry's
+instance shows no present holder: detach nothing by hand, and escalate with
+the volume record, the rows and the listing; the refusal ends when the
+instance leaves the listing. Where
 exactly one row is wrong, no end and no first record binds an entry by it
 while the listing can show the row wrong: the row names another entry's
 instance, or the listing shows the host's own. A wrong row that names an

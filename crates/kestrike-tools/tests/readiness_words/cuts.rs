@@ -518,7 +518,7 @@ fn item_end(item: &str, mask: &str) -> usize {
             continue;
         }
         fence = markdown::opens(masked).ok().flatten();
-        open = fence.is_none() && !markdown::closed(masked.trim_start_matches([' ', '\t']));
+        open = fence.is_none() && !markdown::settles(masked.trim_start_matches([' ', '\t']));
     }
     item.len()
 }

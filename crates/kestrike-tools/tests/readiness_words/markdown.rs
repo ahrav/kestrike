@@ -363,15 +363,32 @@ pub(super) fn closed(text: &str) -> bool {
     while let Some(inner) = content(rest) {
         rest = inner;
     }
-    let ruled = |mark: u8| {
-        rest.bytes()
-            .all(|byte| byte == mark || matches!(byte, b' ' | b'\t'))
-    };
+    rest.starts_with('#') || ruled(rest)
+}
+
+fn ruled(rest: &str) -> bool {
     match rest.bytes().next() {
-        None | Some(b'#') => true,
-        Some(mark @ (b'=' | b'-' | b'*' | b'_')) => ruled(mark),
+        None => true,
+        Some(mark @ (b'=' | b'-' | b'*' | b'_')) => rest
+            .bytes()
+            .all(|byte| byte == mark || matches!(byte, b' ' | b'\t')),
         Some(_) => false,
     }
+}
+
+/// `settles` returns `true` where `text`, a line behind its indentation, leaves no paragraph open
+/// on a page. Behind its list and quote marks the line is empty, is a heading as [`begins`] reads
+/// one, or starts with `=`, `-`, `*`, or `_` and contains only that mark, spaces, and tabs.
+pub(super) fn settles(text: &str) -> bool {
+    let mut rest = text;
+    loop {
+        rest = match (content(rest), rest.strip_prefix('>')) {
+            (Some(inner), _) => inner,
+            (None, Some(inner)) => inner.trim_start_matches([' ', '\t']),
+            (None, None) => break,
+        };
+    }
+    begins(rest) == Some(Begins::Heading) || ruled(rest)
 }
 
 fn continues(text: &str, marks: (usize, usize), first: (usize, usize)) -> bool {

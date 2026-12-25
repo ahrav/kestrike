@@ -1025,6 +1025,7 @@ fn a_reopened_phase_takes_an_omitted_shard_s_baseline_and_reads_a_removal_at_the
         generation: record.generation,
         attempts: record.attempts,
         marked: true,
+        taken: None,
     };
     assert_eq!(kept, [baseline]);
     zone.open(200);

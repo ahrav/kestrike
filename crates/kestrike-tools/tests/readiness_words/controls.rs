@@ -428,6 +428,9 @@ fn a_field_ends_at_text_left_of_its_item_behind_a_nested_block_that_closed() {
         ("heading", "  #### Order"),
         ("break", "  * * *"),
         ("marker", "  -"),
+        ("quote-end", "  > gate\n  >"),
+        ("quote-heading", "  > # Order"),
+        ("item-quote-end", "  - > gate\n    >"),
     ];
     for (name, block) in blocks {
         for (lead, kept) in [("", false), ("  ", true)] {
@@ -455,6 +458,20 @@ fn a_field_ends_at_text_left_of_its_item_behind_a_nested_block_that_closed() {
         "read the gate > each tick. The order stands here.",
         "text left of the item continues a paragraph that a nested quote left open"
     );
+    for prose in [
+        "#tag of each tick.",
+        "> #tag of each tick.",
+        "####### each tick.",
+    ] {
+        let open = format!(
+            "### Step 3: Watch\n- **Action:** read the gate\n  {prose}\nThe order stands here.\n"
+        );
+        assert_eq!(
+            text(cut_all(&open, &[field("3", "Action")])),
+            format!("read the gate {prose} The order stands here."),
+            "a run of `#` with no blank behind it, or of more than six, is text of an open paragraph"
+        );
+    }
 }
 
 #[test]

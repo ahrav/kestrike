@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 71 |
+| Revision | 72 |
 | Status | DRAFT |
 | Outcome | Every condition of activation that no code enforces is confirmed and recorded before the change that opens the production gate or a production gate of a sealed kind (step 9), that ships or enables an owner process or its supervisor under a gate an earlier change opened, that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened, that ships or enables a production build that seals a host report under a gate an earlier change opened, or that gives an ungated pairing write a caller outside the zone loop's actuation (step 8), ships; or the gate stays closed and no such owner process, supervisor, service, transport, report-sealing build or caller ships, or is wired or enabled. Behind step 13's signature, a change of an input that step 12's retake rule names ships once step 12 is taken again and step 13 is signed again, or no owner process starts, restarts or takes over a shard warm on a host it bears on. On an open gate, whether or not such a change is proposed, step 11's per-release entry passes for a release and its send, its `Resume` or its move of a host outside the gate goes on at the step of RB-wave or RB-rollback that asked for the entry; or the entry records why it failed and RB-wave or RB-rollback withholds the send, the `Resume` or the move at that step. Ahead of the install of a reconciler executable at the path its unit starts, where no record of step 11's status reader entry covers that file for the zone, the entry shows the evaluator's reader for the schema that executable seals, or records the check as waived, and the install goes on; or the entry records why it failed and that executable is kept from that path. The entry holds no start. |
 | Applies to / excludes | A change that gives one of `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process or its supervisor, or lets the reconciler service actuate, alone or with the others; a change that ships or enables an owner process or its supervisor under a gate an earlier change opened; a change that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened; a change that ships or enables a production build that seals a host report under a gate an earlier change opened; a change that opens a production gate of a sealed kind (step 9); and a change that gives an ungated pairing write a caller outside the zone loop's actuation, an operator's retire command among them. Behind step 13's signature it applies also to a change of an input that step 12's retake rule names, on a host that runs an owner process or on which a supervisor can start one; such a change enters at step 12 where no clause ahead of this sentence admits it, and a change that one of them admits runs from step 1. The ungated pairing writes are the four that take no gate and take a volume and a shard from their caller as separate inputs: `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` and `Reconciler::create_shard` (step 8). On an open gate it applies also to a release sent through [RB-wave](RB-wave.md) step 2 or [RB-rollback](RB-rollback.md) step 2, to an installed release ahead of its `Resume` (RB-wave step 6, RB-rollback step 3) and to one ahead of a move of a host outside the gate (RB-wave step 3, RB-rollback step 3), whether or not such a change is proposed: that release takes step 11's per-release entry alone. On a closed gate as on an open one it applies also to the install of a reconciler executable at the path its unit starts, where no record of step 11's status reader entry covers that file for the zone, an install, an upgrade or a rollback of the reconciler service alone and one that a change which enters at step 12 brings among them: that install takes step 11's status reader entry alone, and a start of the file that stands at that path takes none. Excludes the readiness gates of `verification/readiness/failover.json`, which `bash scripts/tool.sh readiness judge --inputs F` judges through `judge` of `crates/kestrike-tools/src/readiness/receipt.rs`. Excludes also a constructor of `HostGate` or `StandbyGate` that compiles only under the lab cfg `kestrike_lab`, which is no production constructor, and a binary whose default build holds its refusal alone, which is no shipped owner process or supervisor. The exclusion of a build made with the lab cfg holds under three conditions. A setter of the cfg built it: on this tree that is the lab step of the `workspace` lane alone, and a lab run of the hardware sweep becomes a setter when a role's lab build names the owner binary's package with a target directory of its own. Every artifact of the build stays on the test host that built it and runs there alone. None is shipped, released or enabled as a production artifact. A build made with the lab cfg that does not meet all three, or is not known to meet them, is moved, released and run nowhere. Step 13 decides the change that would open a default build, and it waives none of the three for a lab build. The change that makes such a constructor, or such a binary's serving path, compile in a default build gives a gate a production constructor or ships an owner process: this procedure applies to it, and step 13 decides it. |
@@ -594,7 +594,7 @@ the deployment runs on AArch64.
   none, a `Refused` decision starts no bound, and a rebuild that restores the action makes it unreleased
   again, so the bound starts at the `Accepted` decision on the last gate that held the action unreleased, once
   the controller's log holds it no longer (`ZoneLoop::deploy`, `Gate::rebuild`; that step's
-  Timeout). The send's tick is read on the loop's clock and the status's publication on the owner's, so the
+  Timeout). A restored action returns to that procedure's step 2 for a new `Abandon`, which on a new gate with no authorization goes out only on the proof that procedure's step 4 states. The send's tick is read on the loop's clock and the status's publication on the owner's, so the
   read that applies the bound orders the two, by a stated bound on their offset that is added to the transit
   bound or by readings of one clock; an absolute expiry names the clock it is minted on and the clock its
   owner checks it against. The read of that send is `TBD - BLOCKS EXECUTION` as well. A take of this step owes both reads
@@ -924,7 +924,7 @@ the deployment runs on AArch64.
   `retired`, and for each host that the deployment's records show retired from the zone, its deployment
   record of the builds that have run there. A running loop admits a later directory only where it still lists
   each retired host (`Directory::succeeds`), and a loop's first directory is held to no earlier one, so the
-  deployment's records complete the list; the change's code that builds
+  deployment's records complete the list: a retired host of this step is one that the directory lists `retired` or that those records show retired from the zone; the change's code that builds
   the identity a report-sealing process passes to its report writer; and for each digest the
   format list names, a host reports or a host can start, the executable whose SHA-256 is that digest, as
   `BuildIdentity::running` computes it from `/proc/self/exe`. For each listed host, its launch
@@ -958,8 +958,8 @@ the deployment runs on AArch64.
   build that seals a host report has run there, the build its deployment starts there to seal its first report.
   A build that a listed host's deployment record names as having run there, and that the host neither reports
   nor can start, may have written items that remain: sealed roots on the host's devices, and items of the
-  families that stand elsewhere, a watermark or a coverage page among them. A host the directory lists
-  `retired` is read the same way, for every build its deployment record names as having run there, whatever
+  families that stand elsewhere, a watermark or a coverage page among them. A retired host, as the Target proof
+  names one, is read the same way, for every build its deployment record names as having run there, whatever
   report of it the loop still holds: a volume it attached or a store item it wrote can remain past the
   retirement. For each such build confirm, on
   the declared set of the executable with its digest, family by family, that the release's target reads every
@@ -967,7 +967,7 @@ the deployment runs on AArch64.
   that fails, record in the deployment evidence the evidence that each retained item of that family the build
   wrote was migrated or removed: evidence of the roots stands for the roots alone and for no family whose items
   stand elsewhere. Where the build's declared set cannot be read, that evidence is owed for every family. This
-  step records a migration or a removal that was made and makes none: it deletes and resets nothing.
+  step records a migration or a removal that was made and makes none: it deletes and resets nothing. **Retired-host evidence:** for each retired host it read, the deployment evidence holds an entry that names the host, by the number and the instance of its directory row (`HostEntry::instance`) or, for a host that no directory version lists, by the number and the instance that the deployment's record of its retirement gives; the directory version, or the deployment's record of the retirement, that names the host retired; the release the read serves, by its id and its target digest; each build the host's deployment record named at the read, or the words that the record was unread; the time of the read; and the person who made it. The evidence of a migration or a removal that this step records for a build of that host names the same host, instance and build, with the time and the person of its own read. An entry serves the host, the instance and the release it names and no other, and of two entries with those three names equal the one read later counts. Each use of the deployment evidence holds each entry to its names. At the signature of step 13 `{approver}` makes the check; at a per-release entry `{approver}` makes it with the entry's check of the evidence; and ahead of each send, each `Resume` and each move of a host outside the gate in RB-wave and RB-rollback, the person who makes the act's last deployment check makes it with that check. The check reads again the set of retired hosts, from each zone's directory version and from the deployment's record of the hosts retired from the zone, and each retired host's deployment record, and compares them with the entries. Each of these is a mismatch: a retired host of that set with no entry; an entry under another instance than the host's; an entry that names another release id or target digest than the decision or the act carries; a build that the host's deployment record names now and the entry does not; an entry that names no time or no person; an entry that names no directory version and no record of a retirement under which the host reads retired; a record that the entry read and that cannot be read again; and a source of the set, a zone's directory version or the deployment's record of the hosts retired from it, that cannot be read, which fails the check for that zone with no one host to take again. A mismatch leaves that host's entry unread: this step's read of the host's deployment record, its comparison of each build with the target and the migration or removal evidence a failed family calls for are taken again for that host. Ahead of step 13's signature that retake of the one host is the whole retake, and `{approver}` does not sign until it passes. On an open gate the per-release entry fails, the send, the `Resume` or the move is withheld as the Deviation states, and the entry is taken again whole, as Retry or reconcile states, with that host's read among it. An artifact comparison whose digest and listed set are unchanged stays reusable. The check is a person's: no code of this repository reads the deployment evidence or the deployment's records of a host's builds and of its retirement, and the tool `activation-records` holds the evidence entries of a step record to their form and resolves no run or decision they cite.
   For each digest a zone host may still report, whatever the host's report shows, fresh, stale or none yet,
   confirm, before the deployment evidence is complete, that the build with that digest and the release's target each read
   every version the other writes, in every family (`rollout::compatible` on their declared sets); on a host whose
@@ -1111,7 +1111,7 @@ the deployment runs on AArch64.
   and step 13 decides on the new records;
   an entry whose digest and set are unchanged keeps
   its comparison with its artifact, and a digest a zone host may still report keeps its comparison with the
-  target only where its entry, the target digest and the target's set are unchanged. At the signature of step 13, `{approver}`
+  target only where its entry, the target digest and the target's set are unchanged. A retired host's entry is held to its names at that signature and at each later use, as the retired-host evidence rule above states. At the signature of step 13, `{approver}`
   confirms from current launch evidence, the read of each listed host's launch record made again then, that each
   recorded binding still holds and that no process that reads or writes a format family runs on a listed host
   beyond those the deployment evidence lists: a changed binding or a process beyond those takes this step again, also
@@ -1141,7 +1141,7 @@ the deployment runs on AArch64.
   its own format comparison record. Reuse an entry's artifact comparison only when both the digest and listed
   set are unchanged.
   When the deployment revision, listed hosts, reported digests, process builds, the build a supervisor would start, the reconciler service's build, a reconciler executable its deployment can start or a build the record lists for a host in mixed builds change, repeat the deployment and compatibility checks, the
-  reconciler's comparison among them, before the send, the `Resume` or the move. Deployment evidence counts for a host in mixed builds only where it holds the
+  reconciler's comparison among them, before the send, the `Resume` or the move. The check of the retired-host evidence rule above is one of those checks, and a mismatch it finds fails the entry, whose retake reads that host again. Deployment evidence counts for a host in mixed builds only where it holds the
   comparison, in both directions, of each build the record lists for that host with the target and with the
   reconciler service's build; evidence that holds no such comparison is taken again before the act.
   Part-way through a wave a host can run the
@@ -1184,14 +1184,14 @@ the deployment runs on AArch64.
   that counts for a send is the last one, made for the command about to be queued, behind the sending step's
   reads of its two history lists and behind any return to its step 1.
   It counts only with the controller's evidence that the deployment revision, listed hosts, reported
-  digests, process builds, the build each supervisor would start, the reconciler service's build and each reconciler executable its deployment can start, as it checked them, hold through the tick that decides the queued command, apart from a process's move to the
+  digests, process builds, the build each supervisor would start, the reconciler service's build, each reconciler executable its deployment can start, the set of retired hosts and each retired host's deployment record, as it checked them, hold through the tick that decides the queued command, apart from a process's move to the
   release's target that the deployment evidence admits: `TBD - BLOCKS EXECUTION`. The `directory_version` and shard list that the step's shard
   record read recorded, and each record it read in a format inside the target's shard record read range, hold
   until the sending step's hold ends, as that step states: `TBD - BLOCKS EXECUTION`.
   Where that evidence cannot be
-  shown, withhold the send. A move of a host outside the gate is no command: its last deployment check is
+  shown, withhold the send. The last deployment check makes the check of the retired-host evidence rule above on the records as read again then, for a send, a `Resume` and a move alike. A move of a host outside the gate is no command: its last deployment check is
   made behind the move's list read and its fresh-report reads, and it counts only with the controller's
-  evidence that the checked deployment, the `directory_version` and shard list that the move's shard
+  evidence that the checked deployment, the set of retired hosts and each retired host's deployment record among it, the `directory_version` and shard list that the move's shard
   record read recorded, and each record it read in a format inside the target's shard record read range, hold
   until the move has ended, apart from the moved host's own move
   to the target: `TBD - BLOCKS EXECUTION`. Where that evidence cannot be shown, the host is not moved. Where the
@@ -1213,7 +1213,7 @@ the deployment runs on AArch64.
   process a launch record binds and with each build the record lists for a host in mixed builds; and each zone's reconciler build reads the format of every retained shard
   record.
   The release's target reads every version written by each build that ran on a listed host and that the host
-  neither reports nor can start, and by each build that ran on a host listed `retired`, or, for each family in which it does not, the deployment evidence shows each
+  neither reports nor can start, and by each build that ran on a retired host, as the Target proof names one, or, for each family in which it does not, the deployment evidence shows each
   retained item of that family such a build wrote migrated or removed. Where such a build's declared set
   cannot be read, or a retired host's deployment record cannot be read, the deployment evidence shows each
   retained item that the build, or any build of that host, wrote migrated or removed in every
@@ -1242,14 +1242,14 @@ the deployment runs on AArch64.
   executable and goes on. A status reader entry that fails holds the install and no start: the unit and the
   file at its path stay as they stand, and the entry escalates to
   `{escalation_owner}` with its record.
-  A build that ran on a listed host, and that the host neither reports nor can start, or a build that ran on a host listed `retired`, writes in some family a
+  A build that ran on a listed host, and that the host neither reports nor can start, or a build that ran on a retired host, as the Target proof names one, writes in some family a
   version the release's target does not read, or its declared set cannot be read, and the deployment evidence
   does not show each retained item it wrote migrated or removed, of that family, or of every family where the
   set cannot be read: the gate stays closed, and on an open gate the per-release entry fails. The stops
   above for an executable that cannot be obtained and for a declaration that cannot be read hold for each
   digest the Target proof names, also where a build of that digest ran on a retired host. For a build of this
   paragraph whose digest the Target proof does not name, an unread set stops the
-  step only where that evidence is missing for a family.
+  step only where that evidence is missing for a family. An entry of a retired host that mismatches under the Action's retired-host evidence rule counts as unread: the gate stays closed, `{approver}` does not sign, and on an open gate the per-release entry fails, until this step's read of that host is taken again and passes.
 - **Retry or reconcile:** none for an activation change. On an open gate, a per-release entry that failed is
   taken again whole before the act that asked for it, and it keeps from the failed entry only an artifact
   comparison whose digest and listed set are unchanged.
@@ -1268,11 +1268,11 @@ the deployment runs on AArch64.
   of the host ran at that acceptance and each comparison the entry made of them, with the reconciler service's
   build among them; and for
   a per-release entry that failed on an open gate, why it failed and the act that was withheld.
-  For each build that ran on a listed host and that the host neither reports nor can start, and for each build that ran on a host listed `retired`, the target's read
+  For each build that ran on a listed host and that the host neither reports nor can start, and for each build that ran on a retired host, as the Target proof names one, the target's read
   of each version it writes, family by family, with its result, and for each family that failed the evidence
   that each retained item of that family it wrote was migrated or removed. For such a build whose declared set
   could not be read, the words that it was unread, how the read was tried, and that evidence for every family;
-  and the same for a retired host whose deployment record could not be read.
+  and the same for a retired host whose deployment record could not be read. For each retired host, the entry that the Action's retired-host evidence rule names: the host's number and instance, the directory version or the deployment's record of the retirement that names it retired, the release id and the target digest, each build its deployment record named or the words that the record was unread, the time of the read and the person who made it; and for each check of that rule, the use it was made at, the person who made it, the time, the records as read again and each mismatch found.
   For the reader check, in an activation change, a per-release entry and a status reader entry alike: the file
   of each reconciler executable read, its SHA-256 and the answer of its `--version`, or the words that its
   schema is unread; the `status_schema=` line of the zone's running invocation with the two replies of its
@@ -1890,27 +1890,27 @@ the deployment runs on AArch64.
   holding by the record of that reading, and for a change that enters at step 12 steps 1 to 11 holding by the
   signed record of their last take. That record carries no result of step 1 on the time namespace past a recorded change, on a host, of a compared time-namespace link or of how a role of step 1 is started: behind such a change the result holds for that host only by the comparison of each role of step 1 with the host's first process that step 12's retake and its reread at the signature make, and behind a change of how a role is started only with the retake's record of the changed launch configuration, which the reread reads again, and of the time namespace that configuration gives the role.
 - **Target proof:** the change's commit; the launch record of each host step 11 lists, read again at the
-  signature as step 11's Target proof reads it; the build each zone's reconciler service runs and each reconciler executable the service's deployment can start, read again then by the read step 11 marks `TBD - BLOCKS EXECUTION`; and the inputs of step 12's reread, as step 12's sentence on that
+  signature as step 11's Target proof reads it; the build each zone's reconciler service runs and each reconciler executable the service's deployment can start, read again then by the read step 11 marks `TBD - BLOCKS EXECUTION`; the set of retired hosts and each retired host's deployment record, read again then for step 11's retired-host evidence rule; and the inputs of step 12's reread, as step 12's sentence on that
   reread names them.
 - **Action:** `{escalation_owner}` decides whether the change ships; `{approver}` makes both halves of step 11's
   recheck from current launch evidence, that each recorded binding still holds and that no process that reads or
-  writes a format family runs on a listed host beyond those step 11's deployment evidence lists, and step 12's reread, and signs the record only where the two halves and the reread hold. The first half takes in the reconciler: the build each zone's reconciler service runs and the set of reconciler executables its deployment can start equal those step 11 recorded with their comparisons and their reads of the shard records; on a difference step 11 is taken again, and where that set cannot be read `{approver}` does not sign. For a change that enters at step 12, `{approver}` makes
+  writes a format family runs on a listed host beyond those step 11's deployment evidence lists, and step 12's reread, and signs the record only where the two halves and the reread hold. The first half takes in the reconciler: the build each zone's reconciler service runs and the set of reconciler executables its deployment can start equal those step 11 recorded with their comparisons and their reads of the shard records; on a difference step 11 is taken again, and where that set cannot be read `{approver}` does not sign. Beside the two halves, for every change, one that enters at step 12 among them, `{approver}` makes the check of step 11's retired-host evidence rule on the records read again then, against the release id and the target digest that the format comparison record of step 11's last take names, and on a mismatch does not sign until step 11's read of that host is taken again and passes; the rest of step 11's last take stands. For a change that enters at step 12, `{approver}` makes
   step 12's reread and the second half of step 11's recheck, against the deployment evidence of step 11's last take, and signs where both hold: this step's clauses on the first half of step 11's recheck apply to every other
   change.
   For a change whose step 12 Precondition reads false, step 12's reread reads against step 12's record of the
   last signature that holds one; where no signature holds one, the reread is not made and the record says so.
 - **Expected invariant:** the record names both persons and the commit, and both halves of step 11's recheck and
   step 12's reread hold; for a change that enters at step 12, the record names both persons and the commit, and
-  step 12's reread and the second half of step 11's recheck hold.
+  step 12's reread and the second half of step 11's recheck hold. For every change the check of step 11's retired-host evidence rule holds as well.
   For a change whose step 12 Precondition reads false, that reread holds against step 12's record of the last
   signature that holds one, or the record says that no signature holds one.
 - **Timeout:** none.
 - **Deviation:** a changed binding, the build of a zone's reconciler service and each reconciler executable its deployment can start among the bindings, or a process beyond
-  those step 11's deployment evidence lists: `{approver}` does not sign, and step 11 is taken again; a binding that cannot be shown: `{approver}` does not sign; a difference in step 12's reread, or
+  those step 11's deployment evidence lists: `{approver}` does not sign, and step 11 is taken again; a binding that cannot be shown: `{approver}` does not sign; a mismatch under step 11's retired-host evidence rule, a record of a retired host that cannot be read again among them: `{approver}` does not sign, and step 11's read of that host is taken again; a difference in step 12's reread, or
   an owner process on a listed host that step 12's record does not list: `{approver}` does not sign, and step 12
   is taken again; a value of that reread that cannot be read: `{approver}` does not sign. For a change that
   enters at step 12 the cases on a binding do not arise, since the first half of step 11's
-  recheck is not made for it; the case on a process beyond that evidence's and the cases on step 12's reread hold as they stand.
+  recheck is not made for it; the case on a process beyond that evidence's, the case on a retired host's entry and the cases on step 12's reread hold as they stand.
   For a change whose step 12 Precondition reads false, a difference in the reread against the last signature's
   record is a change of an input behind that signature: `{approver}` does not sign, and step 12 is taken again
   as for such a change. A binding that moved to the target of the release step 11's format comparison record names, with that release's wave, still holds, as step 11's Action states.
@@ -1922,8 +1922,8 @@ the deployment runs on AArch64.
   stay. A change, behind the signature, of an input that step 12's retake rule names has no rollback of its own:
   a later change that restores the input is a change of that input, which takes step 12 and this step again.
 - **Evidence:** the signed record; the current launch evidence of every host step 11 lists; the build each zone's reconciler service runs and each reconciler executable the service's deployment can start, as read at the signature; `{approver}`'s
-  recheck of each recorded binding against it; `{approver}`'s recorded finding that no process beyond those step 11's
+  recheck of each recorded binding against it; `{approver}`'s check of step 11's retired-host evidence rule, with the records as read again and each mismatch; `{approver}`'s recorded finding that no process beyond those step 11's
   deployment evidence lists reads or writes a format family on a listed host; and step 12's reread; for a change that enters
-  at step 12, the signed record, the current launch evidence that step 12's reread reads, that reread, with its comparison of each role of step 1 with the host's first process and its reading of each launch configuration a retake recorded against that record, and `{approver}`'s recorded finding on a process beyond those step 11's deployment evidence lists.
+  at step 12, the signed record, the current launch evidence that step 12's reread reads, that reread, with its comparison of each role of step 1 with the host's first process and its reading of each launch configuration a retake recorded against that record, `{approver}`'s recorded finding on a process beyond those step 11's deployment evidence lists and `{approver}`'s check of step 11's retired-host evidence rule.
   For a change whose step 12 Precondition reads false, the signature whose record of step 12 the reread read
   against, or the words that no signature holds one.
