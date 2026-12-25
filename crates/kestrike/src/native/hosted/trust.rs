@@ -136,8 +136,19 @@ fn no_entry(entry: &Path) -> Option<String> {
     absent.then(|| format!("{entry:?} names no entry"))
 }
 
+pub(super) fn two_mounts(state: &Path, state_mount: u64, bound: &Path, bound_mount: u64) -> String {
+    format!(
+        "the state directory {state:?} and the mappings' directory {bound:?} are one directory on two mounts, mount {state_mount} and mount {bound_mount}: a start shares one lock between the two paths only where both reach the directory through one mount"
+    )
+}
+
 pub(super) fn elsewhere(path: &Path, other: OtherDirectory) -> String {
     let ((judged_dev, judged_ino), (named_dev, named_ino)) = (other.held, other.named);
+    if let Some((judged, named)) = other.mounts {
+        return format!(
+            "{path:?} came to lead to another directory between this step's walk of the path and its lock: the walk judged inode {judged_ino} of device {judged_dev:#x} on mount {judged}, and the path leads to that inode on mount {named}"
+        );
+    }
     format!(
         "{path:?} came to lead to another directory between this step's walk of the path and its lock: the walk judged inode {judged_ino} of device {judged_dev:#x}, and the path leads to inode {named_ino} of device {named_dev:#x}"
     )

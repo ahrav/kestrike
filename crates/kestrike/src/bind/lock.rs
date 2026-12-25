@@ -168,7 +168,7 @@ use std::time::Duration;
 use kept_threads::{Kept, forget_payload};
 
 use super::behind_open::Opened;
-use super::held_directory::{HeldDirectory, opened_path, reopened_write_only};
+use super::held_directory::{Alias, HeldDirectory, opened_path, reopened_write_only};
 use super::mappings::{
     Family, KeptStaging, MAPPINGS_NAME, Mappings, MappingsError, canonical_bdf, sweep,
 };
@@ -631,11 +631,10 @@ impl OwnerLock {
         let canonical = fs::canonicalize(given)?;
         #[cfg(test)]
         super::replay_control::act_ahead_of("ownerLockNames");
-        let labelled = fs::symlink_metadata(&canonical)?;
-        let held = directory.metadata()?;
-        let reached = fs::metadata(given)?;
-        OtherDirectory::unless_same(&held, &reached)?;
-        if OtherDirectory::unless_same(&held, &labelled).is_err() {
+        let labelled = opened_path(&canonical, libc::O_PATH | libc::O_NOFOLLOW, 0)?;
+        let reached = opened_path(given, libc::O_PATH, 0)?;
+        OtherDirectory::unless_same(directory, &reached)?;
+        if OtherDirectory::unless_same(directory, &labelled).is_err() {
             return Err(io::Error::other(OTHER_DIRECTORY));
         }
         #[cfg(test)]
@@ -681,8 +680,8 @@ impl OwnerLock {
     /// `is_at` returns the lookup error of `path` or of the held directory, and an `Other` error
     /// carrying [`OtherDirectory`] when `path` resolves to another entry.
     pub(crate) fn is_at(&self, path: &Path) -> io::Result<()> {
-        let named = fs::metadata(path)?;
-        OtherDirectory::unless_same(&self.directory.metadata()?, &named)
+        let named = opened_path(path, libc::O_PATH, 0)?;
+        OtherDirectory::unless_same(&self.directory, &named)
     }
 
     /// The kernel releases the file lock when the last descriptor held by the `OwnerLock` or its shares closes.
@@ -741,7 +740,6 @@ pub(crate) struct OwnerLockShare {
     _file: File,
 }
 
-/// `OtherDirectory` reports a device or inode mismatch between a checked entry and the held directory.
 /// [`OwnerLock::acquire`] returns it inside an error of kind `Other`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct OtherDirectory {
@@ -749,6 +747,8 @@ pub(crate) struct OtherDirectory {
     pub(crate) held: (u64, u64),
     /// The device and inode of the checked entry.
     pub(crate) named: (u64, u64),
+    /// The mount IDs of the held directory and of the checked entry, where the two are one inode on two mounts.
+    pub(crate) mounts: Option<(u64, u64)>,
 }
 
 impl OtherDirectory {
@@ -757,14 +757,17 @@ impl OtherDirectory {
         error.get_ref()?.downcast_ref::<Self>().copied()
     }
 
-    fn unless_same(held: &fs::Metadata, named: &fs::Metadata) -> io::Result<()> {
-        let place = |entry: &fs::Metadata| (entry.dev(), entry.ino());
-        if place(held) == place(named) {
-            return Ok(());
-        }
+    fn unless_same(directory: &HeldDirectory, named: &File) -> io::Result<()> {
+        let mounts = match directory.alias(named)? {
+            Alias::Same => return Ok(()),
+            Alias::Other => None,
+            Alias::Mounts(held, named) => Some((held, named)),
+        };
+        let place = |entry: fs::Metadata| (entry.dev(), entry.ino());
         Err(io::Error::other(Self {
-            held: place(held),
-            named: place(named),
+            held: place(directory.metadata()?),
+            named: place(named.metadata()?),
+            mounts,
         }))
     }
 }

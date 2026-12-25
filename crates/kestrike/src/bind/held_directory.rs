@@ -237,6 +237,14 @@ impl HeldDirectory {
         component(name).map(drop)
     }
 
+    pub(crate) fn alias(&self, other: &File) -> io::Result<Alias> {
+        alias(&self.0, other)
+    }
+
+    pub(crate) fn alias_of(&self, other: &Self) -> io::Result<Alias> {
+        alias(&self.0, &other.0)
+    }
+
     pub(crate) fn is(&self, other: &Metadata) -> io::Result<bool> {
         let own = self.metadata()?;
         Ok((own.dev(), own.ino()) == (other.dev(), other.ino()))
@@ -660,18 +668,31 @@ fn reopened_for(name: &OsStr, pinned: &File, access: libc::c_int) -> io::Result<
     }
 }
 
-fn same_place(one: &File, other: &File) -> io::Result<bool> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Alias {
+    Other,
+    Same,
+    Mounts(u64, u64),
+}
+
+pub(crate) fn alias(one: &File, other: &File) -> io::Result<Alias> {
     let (first, second) = (one.metadata()?, other.metadata()?);
     if (first.dev(), first.ino()) != (second.dev(), second.ino()) {
-        return Ok(false);
+        return Ok(Alias::Other);
     }
     match (Place::of(one), Place::of(other)) {
-        (Ok(first), Ok(second)) => Ok(first.mount == second.mount),
+        (Ok(first), Ok(second)) if first.mount != second.mount => {
+            Ok(Alias::Mounts(first.mount, second.mount))
+        }
         (Err(error), _) | (_, Err(error)) if error.kind() != io::ErrorKind::Unsupported => {
             Err(error)
         }
-        _ => Ok(true),
+        _ => Ok(Alias::Same),
     }
+}
+
+fn same_place(one: &File, other: &File) -> io::Result<bool> {
+    Ok(alias(one, other)? == Alias::Same)
 }
 
 pub fn reaches_held(path: &Path, held: BorrowedFd<'_>) -> io::Result<()> {

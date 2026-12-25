@@ -283,7 +283,7 @@ use super::dma::DmaPolicy;
 use super::env::{Environment, Reservation};
 use super::watchdog::Supervisor;
 use crate::bind::{
-    HeldDirectory, Host, LOCK_NAME, MAPPINGS_NAME, Mappings, MappingsError, Misplaced,
+    Alias, HeldDirectory, Host, LOCK_NAME, MAPPINGS_NAME, Mappings, MappingsError, Misplaced,
     OtherDirectory, OwnerLock, Trusted,
 };
 use crate::host::keys::PrincipalKeys;
@@ -324,7 +324,9 @@ pub use runtime::{
 use runtime::{Observer, Rig, Wire};
 #[cfg(test)]
 pub(crate) use trust::{UNFOLLOWED, WALKED};
-use trust::{client_inventory, elsewhere, held_by, outside_proc, owned, pinned, private, trust};
+use trust::{
+    client_inventory, elsewhere, held_by, outside_proc, owned, pinned, private, trust, two_mounts,
+};
 
 /// The usage line of every refused command line.
 pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port> --shard <number> --principal <n> --endpoint <n> --key-file <file> --slots <n> --idle-sleep-us <n> --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       kestrike-client fill|get|miss --state <dir> --seed <n> --limit-ms <n>\n       kestrike-client put --state <dir> --seed <n> --cycle <n> --place <n> --limit-ms <n>\n       kestrike-client concurrent-gets --state <dir> --seed <n> --threads <n> --gets <n> --limit-ms <n>\n       kestrike-client loaded-stop --state <dir> --seed <n> --gets <n> --limit-ms <n>\n       kestrike-client status --state <dir>\n       kestrike-client check requests --state <dir> --seed <n> --cycle <n> --threads <n> --gets <n>\n       kestrike-client --version\n       --state and --mappings take absolute paths that read no entry of a proc file system, and --key-file an absolute path in a directory that reads none; <bind dir> is the directory kestrike-bind wrote; <file> holds the one line <principal>=<64 hexadecimal digits>; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; --slots caps the client's requests in flight and declares no slot of the driver's table, which --shard alone names; --batch takes at most 65535; --threads takes 1 to 8, --gets of concurrent-gets and of check requests no fewer than --threads, --gets of loaded-stop 1 to 7 and, with its put, no more than the session's slot cap, and --place 0 to 154; --version or -V ahead of -- prints the build's revision and formats, and a word behind -- belongs to the stop's command";
@@ -2292,10 +2294,19 @@ pub(crate) fn admitted_on(
     let entry = bound.path.join(MAPPINGS_NAME);
     outside_proc(host, &entry).map_err(|refused| format!("--mappings: {refused}"))?;
     // RECORDS: a `check` holds the state directory's lock and a `stop` holds none, so only the state directory's lock is waited for. A mappings' directory that is another directory has a lock neither of them takes, and a holder of it, a binding or another client's start, refuses this start at once; where the two are one directory its lock is the state directory's.
-    let state = state.held.and_then(|held| Ok((held.metadata()?, held)));
-    let (judged, state) = state.map_err(|error| format!("the state directory: {error}"))?;
-    let bound = bound.held.and_then(|held| Ok((held.is(&judged)?, held)));
-    let (one, bound) = bound.map_err(|error| format!("the mappings' directory: {error}"))?;
+    let state = state.held;
+    let state = state.map_err(|error| format!("the state directory: {error}"))?;
+    let bound = bound
+        .held
+        .and_then(|held| Ok((held.alias_of(&state)?, held)));
+    let (alias, bound) = bound.map_err(|error| format!("the mappings' directory: {error}"))?;
+    let one = match alias {
+        Alias::Other => false,
+        Alias::Same => true,
+        Alias::Mounts(bound, state) => {
+            return Err(two_mounts(&words.state, state, directory, bound));
+        }
+    };
     let patience = if one { wait } else { Duration::ZERO };
     let lock = taken(&bound, directory, "the mappings' directory", patience)?;
     let own = match one {
