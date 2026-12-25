@@ -6,30 +6,31 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use super::super::cell::binding::{Host as CellHost, OwnerLock};
-use super::super::cell::commands::{
-    BUSY, LIFECYCLE, Var, lifecycle, own_euid, pinned, ruled, told, within,
-};
+use super::super::cell::commands::{Var, own_euid, pinned, roomed, ruled, told};
 use super::super::cell::exercise::{
-    ending, identity_serial, last_start, opening, ordinals, record_name, reserved, started,
+    ending, held, identity_serial, last_start, opening, ordinals, record_name, started,
 };
 use super::super::cell::inputs::{Base, Reader, placed};
 use super::super::cell::measure::{Device, device, fits, marked, tagged};
-use super::super::cell::owner::{FORM, Opened};
+use super::super::cell::owner::{FORM, MARKED, Opened, condemned_at_draw};
 use super::super::cell::record::{IDENTITY, identity};
-use super::super::cell::rules::{Composition, Event};
+use super::super::cell::rules::{Composition, Event, Opening};
+use super::super::cell::said::Deferred;
 use super::super::cell::state;
 use super::super::cell::tools::{Printed, window};
 use super::super::cell::units::{Systemd, Units, named, none_above, prefix};
-use super::authority::{held_by, stated_by, unlocked};
+use super::authority::{held_by, stated_by, unlocked, written};
 use super::commands::usage;
-use crate::bind::MappingsError;
+use crate::bind::{AUTHORITY_NAME, MappingsError, REFUSAL_PREFIX};
 use crate::failover::attachments::Unlisted;
 use crate::failover::loss::{CreateError, Health, ListedLayout, Provider, Receipt};
 use crate::failover::reconcile::{
     DisplacedListing, Fence, Flip, Listing, ReconcileError, Reconciler, Settle, StandbyGate,
 };
 use crate::failover::record::LocalRecord;
-use crate::failover::records::{ERA, Host, Layout, ShardRecord, VolumeId, VolumeRecord};
+use crate::failover::records::{
+    ERA, Host, Layout, MAX_ROOT_UNIT, ShardRecord, VolumeId, VolumeRecord,
+};
 use crate::failover::restart::LocalSource;
 use crate::failover::retire::Target;
 use crate::net::ownership::Shard;
@@ -40,7 +41,9 @@ pub(crate) const GENERATION: &str = "generation";
 
 pub(crate) const SETTLE_US: u64 = 1_000_000;
 
-pub(super) const RESERVE: usize = 4;
+pub(super) const RESERVE: usize = 3;
+
+pub(crate) const ROOT_BYTES: usize = 2 * MAX_ROOT_UNIT as usize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Tenure {
@@ -64,6 +67,7 @@ impl Tenure {
         json!({
             "serial": serial,
             "generation": self.generation,
+            "owner": self.owner.get(),
             "attempts": self.attempts,
         })
     }
@@ -75,12 +79,18 @@ pub(crate) struct Listed {
     pub(crate) rows: Vec<String>,
 }
 
-pub(crate) struct Played<P> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Fenced {
+    pub(crate) requested_us: u64,
+    pub(crate) listings: [Listed; 2],
+    pub(crate) settle_us: u64,
+}
+
+pub(crate) struct Played<P, F> {
     pub(crate) report: (VolumeId, Health),
     pub(crate) others: usize,
     pub(crate) provider: P,
-    pub(crate) listings: [Listed; 2],
-    pub(crate) timing: Settle,
+    pub(crate) fence: F,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,12 +116,33 @@ impl Provider for Spare {
         Ok(self.volume)
     }
 
-    fn read_volume(&mut self, _: VolumeId) -> Result<ListedLayout, Unlisted> {
-        Ok(ListedLayout {
-            units: self.units,
-            layout: self.created,
-        })
+    fn read_volume(&mut self, volume: VolumeId) -> Result<ListedLayout, Unlisted> {
+        match volume == self.volume {
+            true => Ok(ListedLayout {
+                units: self.units,
+                layout: self.created,
+            }),
+            false => Err(Unlisted),
+        }
     }
+}
+
+pub(crate) fn timed(clock: &dyn Fn() -> Option<u64>, wait: &dyn Fn(u64)) -> Result<Fenced, String> {
+    let read = || clock().ok_or_else(|| "the boot clock".to_owned());
+    let requested_us = read()?;
+    wait(SETTLE_US);
+    let first = read()?;
+    wait(SETTLE_US);
+    let second = read()?;
+    let listed = |at_us| Listed {
+        at_us,
+        rows: Vec::new(),
+    };
+    Ok(Fenced {
+        requested_us,
+        listings: [listed(first), listed(second)],
+        settle_us: SETTLE_US,
+    })
 }
 
 pub(crate) type Acts = Vec<(&'static str, String)>;
@@ -122,6 +153,7 @@ pub(crate) struct Changed {
     pub(crate) behind: Tenure,
     pub(crate) token: String,
     pub(crate) layout: Layout,
+    pub(crate) fenced: Fenced,
     pub(crate) acts: Acts,
 }
 
@@ -138,13 +170,14 @@ pub(crate) enum Unchanged {
 impl std::fmt::Display for Unchanged {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Unmet(why) => write!(f, "{why}; the store stands as it stood"),
+            Self::Unmet(why) => write!(f, "{why}; no step of the replacement ran"),
             Self::Refused { act, why, acts } => {
-                let returned: Vec<&str> = acts.iter().map(|(act, _)| *act).collect();
+                let accepted: Vec<&str> = acts.iter().map(|(act, _)| *act).collect();
                 write!(
                     f,
-                    "the product's step {act}: {why}; the store keeps what the steps ahead of it wrote ({})",
-                    returned.join(", ")
+                    "the step {act} refused: {why}; the store keeps what that step and the steps ahead of \
+                     it ({}) wrote",
+                    accepted.join(", ")
                 )
             }
         }
@@ -155,19 +188,12 @@ impl std::fmt::Display for Unchanged {
 struct Taken(Acts);
 
 impl Taken {
-    fn took<T>(
-        &mut self,
+    fn held<T>(
+        &self,
         act: &'static str,
         result: Result<T, ReconcileError>,
-        said: impl FnOnce(&T) -> String,
     ) -> Result<T, Unchanged> {
-        match result {
-            Ok(value) => {
-                self.0.push((act, said(&value)));
-                Ok(value)
-            }
-            Err(error) => Err(self.refused(act, format!("{error:?}"))),
-        }
+        result.map_err(|error| self.refused(act, format!("{error:?}")))
     }
 
     fn refused(&self, act: &'static str, why: String) -> Unchanged {
@@ -176,6 +202,10 @@ impl Taken {
             why,
             acts: self.0.clone(),
         }
+    }
+
+    fn done(&mut self, act: &'static str, said: impl Into<String>) {
+        self.0.push((act, said.into()));
     }
 }
 
@@ -211,28 +241,33 @@ fn required<S: Store, L: WatermarkLog>(
     }
 }
 
-pub(crate) fn changed<S: Store, L: WatermarkLog, P: Provider>(
+pub(crate) fn changed<S, L, P, F>(
     reconciler: &mut Reconciler<S, L>,
     (shard, host): (Shard, Host),
     (lost, spare): (VolumeId, VolumeId),
-    played: &mut Played<P>,
-) -> Result<Changed, Unchanged> {
+    played: &mut Played<P, F>,
+) -> Result<Changed, Unchanged>
+where
+    S: Store,
+    L: WatermarkLog,
+    P: Provider,
+    F: FnMut() -> Result<Fenced, String>,
+{
     let (record, layout) = required(reconciler, (shard, host), lost)?;
     let target = Target::of(&record);
     let gate = StandbyGate::qualified();
     let mut taken = Taken::default();
     let started = reconciler.replacement(&gate, shard, played.report, played.others, layout);
-    let receipt = match started {
-        Ok(Some(receipt)) if !receipt.value().held => receipt,
-        Ok(Some(_)) => {
+    let receipt = match taken.held("replacement", started)? {
+        Some(receipt) if !receipt.value().held => receipt,
+        Some(_) => {
             let why = "the product holds the replacement: its receipt stands held";
             return Err(taken.refused("replacement", why.to_owned()));
         }
-        Ok(None) => {
+        None => {
             let why = "the product retains the volume ahead and starts no receipt";
             return Err(taken.refused("replacement", why.to_owned()));
         }
-        Err(error) => return Err(taken.refused("replacement", format!("{error:?}"))),
     };
     let (request, token) = (receipt.value().request, receipt.value().token());
     let stated = format!(
@@ -240,12 +275,9 @@ pub(crate) fn changed<S: Store, L: WatermarkLog, P: Provider>(
         request.generation.get(),
         receipt.value().attempt
     );
-    taken.0.push(("replacement", stated));
+    taken.done("replacement", stated);
     let created = reconciler.create_replacement(&gate, shard, played.others, &mut played.provider);
-    let created = taken.took("create_replacement", created, |record| {
-        format!("volume {}", record.value().volume.as_str())
-    })?;
-    let answered = created.value().volume;
+    let answered = taken.held("create_replacement", created)?.value().volume;
     if answered != spare {
         let why = format!(
             "the provider answered {}, and the cell's spare is {}",
@@ -254,15 +286,19 @@ pub(crate) fn changed<S: Store, L: WatermarkLog, P: Provider>(
         );
         return Err(taken.refused("create_replacement", why));
     }
-    let attached = reconciler.record_attach(spare, host, ERA);
-    let attached = taken.took("record_attach", attached, |_| "recorded".to_owned())?;
-    let spared = reconciler.add_spare(shard, target, &attached);
-    taken.took("add_spare", spared, |_| "named".to_owned())?;
+    taken.done("create_replacement", format!("volume {}", spare.as_str()));
+    let attached = taken.held("record_attach", reconciler.record_attach(spare, host, ERA))?;
+    taken.done("record_attach", "recorded");
+    taken.held("add_spare", reconciler.add_spare(shard, target, &attached))?;
+    taken.done("add_spare", "named");
     let witness = reconciler.displacement(&gate, shard, target, (spare, host), &[]);
-    let witness = taken.took("displacement", witness, |witness| {
-        format!("witnessed at attempt {}", witness.attempt())
-    })?;
-    let listings = played.listings.each_ref().map(|listed| DisplacedListing {
+    let witness = taken.held("displacement", witness)?;
+    taken.done(
+        "displacement",
+        format!("witnessed at attempt {}", witness.attempt()),
+    );
+    let fenced = (played.fence)().map_err(|why| taken.refused("displaced-listing", why))?;
+    let listings = fenced.listings.each_ref().map(|listed| DisplacedListing {
         volume: lost,
         request: witness.request(),
         attempt: witness.attempt(),
@@ -274,28 +310,30 @@ pub(crate) fn changed<S: Store, L: WatermarkLog, P: Provider>(
     let fence = Fence {
         witness: &witness,
         listings: &listings,
-        timing: played.timing,
+        timing: Settle {
+            requested: fenced.requested_us,
+            settle: fenced.settle_us,
+        },
     };
-    let flipped = reconciler.flip_to(&gate, fence);
-    let flipped = taken.took("flip_to", flipped, |flip| match flip {
-        Flip::Flipped(_) => "flipped".to_owned(),
-        Flip::Past => "past".to_owned(),
-    })?;
-    if !matches!(flipped, Flip::Flipped(_)) {
-        let why = "the shard record stands past the tenure ahead".to_owned();
-        return Err(taken.refused("flip_to", why));
+    match taken.held("flip_to", reconciler.flip_to(&gate, fence))? {
+        Flip::Flipped(_) => taken.done("flip_to", "flipped"),
+        Flip::Past => {
+            let why = "the shard record stands past the tenure ahead".to_owned();
+            return Err(taken.refused("flip_to", why));
+        }
     }
-    let retired = reconciler.retire(shard, lost);
-    taken.took("retire", retired, |_| "retired".to_owned())?;
+    taken.held("retire", reconciler.retire(shard, lost))?;
+    taken.done("retire", "retired");
     let behind = match reconciler.read::<ShardRecord>(Key::Shard(shard)) {
         Ok(read) => Tenure::of(read.value()),
-        Err(error) => return Err(taken.refused("retire", format!("the shard record: {error:?}"))),
+        Err(error) => return Err(taken.refused("shard-read", format!("{error:?}"))),
     };
     Ok(Changed {
         ahead: Tenure::of(&record),
         behind,
         token,
         layout,
+        fenced,
         acts: taken.0,
     })
 }
@@ -343,18 +381,9 @@ fn at_rest(lock: &crate::bind::OwnerLock, dir: &Path, boot: &str) -> Result<(), 
     }
 }
 
-fn bound_ahead(lock: &crate::bind::OwnerLock, instance: &str) -> Result<VolumeId, String> {
-    let record = LocalSource::local(lock)
-        .map_err(|refused| format!("the host-local record: {refused:?}"))?;
+fn bound(record: &LocalRecord, instance: &str) -> Option<VolumeId> {
     let binding = record.binding();
-    (VolumeId::new(&binding.volume))
-        .filter(|_| binding.instance == instance)
-        .ok_or_else(|| {
-            format!(
-                "the host-local record binds {} at {}, and this host is {instance}",
-                binding.volume, binding.instance
-            )
-        })
+    VolumeId::new(&binding.volume).filter(|_| binding.instance == instance)
 }
 
 fn presented(
@@ -362,7 +391,7 @@ fn presented(
     base: &Base,
     device: &Device,
     (ahead, spare): (VolumeId, VolumeId),
-) -> Result<(String, String), String> {
+) -> Result<String, String> {
     let held = identity_serial(dir, base)?;
     let serial = |volume: VolumeId| crate::bind::serial_of(volume.as_str());
     if serial(ahead).as_deref() != Some(held.as_str()) {
@@ -388,43 +417,84 @@ fn presented(
     if !fits(base.bytes, device.size) {
         return Err(Reader::name("BYTES"));
     }
-    Ok((held, device.serial.clone()))
+    Ok(held)
+}
+
+fn blank(root: Result<Vec<u8>, String>) -> Result<(), String> {
+    let root = root.map_err(|why| format!("the spare's root area: {why}"))?;
+    if root.len() != ROOT_BYTES {
+        return Err(format!(
+            "the spare's root area read {} of {ROOT_BYTES} bytes",
+            root.len()
+        ));
+    }
+    match root.iter().position(|byte| *byte != 0) {
+        None => Ok(()),
+        Some(at) => Err(format!(
+            "the spare's root area holds a byte other than zero at {at}: the cell presents the spare blank"
+        )),
+    }
+}
+
+fn unstaged(dir: &Path, names: [&str; 3]) -> Result<(), String> {
+    match names.into_iter().find(|name| state::staged(dir, name)) {
+        None => Ok(()),
+        Some(name) => Err(format!(
+            "an entry stands at {name}.tmp, the staging name of a record the change writes, or does not read"
+        )),
+    }
+}
+
+fn unrefused(dir: &Path) -> Result<(), String> {
+    let unread = |error: std::io::Error| format!("the state directory: {:?}", error.kind());
+    for entry in std::fs::read_dir(dir).map_err(unread)? {
+        let name = entry.map_err(unread)?.file_name();
+        if name.to_string_lossy().starts_with(REFUSAL_PREFIX) {
+            return Err(format!(
+                "{} stands: a gated open retained a refusal, which the spare's open reads",
+                name.to_string_lossy()
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn stored(dir: &Path) -> Result<(), String> {
     match std::fs::symlink_metadata(dir.join(crate::soak::STORE_DIR)) {
-        Ok(meta) if meta.is_dir() => Ok(()),
-        Ok(_) => Err("the soak store's name holds no directory".to_owned()),
-        Err(error) => Err(format!("the soak store's directory: {:?}", error.kind())),
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => return Err("the soak store's name holds no directory".to_owned()),
+        Err(error) => return Err(format!("the soak store's directory: {:?}", error.kind())),
+    }
+    match condemned_at_draw(dir) {
+        Ok(false) => Ok(()),
+        Ok(true) => Err(MARKED.to_owned()),
+        Err(cut) => Err(cut.what),
     }
 }
 
 const CUT: &str =
     "the store names the spare active, so the cycle is cut and begins again at a wipe";
 
-fn relaid(lock: &mut crate::bind::OwnerLock, record: &LocalRecord) -> Result<(), String> {
-    (lock.persist_local(record))
-        .map_err(|error| format!("the host-local record: {error:?}; {CUT}"))?;
-    match LocalSource::local(&*lock) {
-        Ok(read) if &read == record => Ok(()),
-        Ok(_) => Err(format!(
-            "the host-local record reads back as another record; {CUT}"
-        )),
-        Err(refused) => Err(format!("the host-local record: {refused:?}; {CUT}")),
-    }
+struct Stated<'s> {
+    ordinal: u64,
+    report: (VolumeId, Health),
+    others: usize,
+    instance: &'s str,
+    serials: (&'s str, &'s str),
+    nodes: (&'s str, &'s str),
+    units: u64,
 }
 
-fn record<P>(
-    (base, ordinal): (&Base, u64),
-    changed: &Changed,
-    played: &Played<P>,
-    ((ahead, behind), units): ((&str, &str), u64),
-) -> Value {
-    let health = match played.report.1 {
+fn record(base: &Base, changed: &Changed, stated: &Stated<'_>) -> Value {
+    let health = match stated.report.1 {
         Health::Available => "available",
         Health::Impaired => "impaired",
         Health::Lost => "lost",
     };
+    let (former, successor) = (
+        changed.ahead.volume.as_str(),
+        changed.behind.volume.as_str(),
+    );
     let layout = changed.layout;
     let (prefix, slots, slot_units, entries) = (
         layout.units,
@@ -435,7 +505,7 @@ fn record<P>(
     let listing = |listed: &Listed| {
         json!({
             "play": "displaced-listing",
-            "volume": changed.ahead.volume.as_str(),
+            "volume": former,
             "at_us": listed.at_us,
             "rows": listed.rows,
         })
@@ -447,30 +517,30 @@ fn record<P>(
         "form": FORM,
         "run": base.run,
         "cycle": base.cycle,
-        "ordinal": ordinal,
-        "former": changed.ahead.json(ahead),
-        "successor": changed.behind.json(behind),
+        "ordinal": stated.ordinal,
+        "former": changed.ahead.json(stated.serials.0),
+        "successor": changed.behind.json(stated.serials.1),
         "report": "harness",
-        "owner": "gated",
+        "observed": false,
+        "open": null,
+        "composition": "cache",
         "reach": "shared",
-        "host": changed.behind.owner.get(),
-        "volumes": {
-            "former": changed.ahead.volume.as_str(),
-            "successor": changed.behind.volume.as_str(),
-        },
-        "former_attached": true,
+        "volumes": {"former": former, "successor": successor},
+        "nodes": {"former": stated.nodes.0, "successor": stated.nodes.1},
+        "spare_root": {"bytes": ROOT_BYTES, "zero": true},
         "played": [
+            {"play": "qualification", "gate": "the test build's"},
             {
                 "play": "loss-report",
-                "volume": played.report.0.as_str(),
+                "volume": stated.report.0.as_str(),
                 "health": health,
-                "others": played.others,
+                "others": stated.others,
             },
             {
                 "play": "provider",
                 "token": changed.token,
-                "volume": changed.behind.volume.as_str(),
-                "units": units,
+                "volume": successor,
+                "units": stated.units,
                 "layout": {
                     "units": prefix,
                     "slots": slots,
@@ -478,15 +548,30 @@ fn record<P>(
                     "entries": entries,
                 },
             },
-            listing(&played.listings[0]),
-            listing(&played.listings[1]),
+            {"play": "spare-health", "volume": successor, "health": "available"},
+            {"play": "spare-attachment", "volume": successor, "rows": [stated.instance]},
+            {"play": "peers", "rows": []},
+            {"play": "era", "era": ERA},
+            listing(&changed.fenced.listings[0]),
+            listing(&changed.fenced.listings[1]),
         ],
         "settle": {
-            "requested_us": played.timing.requested,
-            "settle_us": played.timing.settle,
+            "requested_us": changed.fenced.requested_us,
+            "settle_us": changed.fenced.settle_us,
         },
         "acts": acts,
     })
+}
+
+pub(crate) fn explains(
+    dir: &Path,
+    base: &Base,
+    ordinal: u64,
+    open: &Opening,
+) -> Result<bool, String> {
+    let stated = held(dir, GENERATION, ordinal, base)?;
+    let behind = stated.and_then(|value| value["successor"]["generation"].as_u64());
+    Ok(open.open == Opened::Cold && behind.is_some() && behind == open.generation)
 }
 
 pub(crate) struct Given<'g> {
@@ -494,101 +579,126 @@ pub(crate) struct Given<'g> {
     pub(crate) host: (&'g str, &'g str),
     pub(crate) device: &'g Device,
     pub(crate) local: &'g LocalRecord,
+    pub(crate) node: &'g dyn Fn(&str) -> Result<String, String>,
+    pub(crate) root: &'g dyn Fn() -> Result<Vec<u8>, String>,
 }
 
-pub(crate) fn acted<P: Provider>(
+pub(crate) fn acted<P, F>(
     lock: &mut crate::bind::OwnerLock,
     given: &Given<'_>,
-    play: impl FnOnce((VolumeId, VolumeId), u64) -> Result<Played<P>, String>,
-) -> Result<Value, String> {
-    let (base, dir) = (given.base, given.base.state.as_path());
-    let (instance, boot) = given.host;
+    play: impl FnOnce((VolumeId, VolumeId), u64) -> Played<P, F>,
+) -> Result<Value, String>
+where
+    P: Provider,
+    F: FnMut() -> Result<Fenced, String>,
+{
+    let (base, (instance, boot)) = (given.base, given.host);
+    let anchored = lock.directory().anchored();
+    let dir = anchored.as_path();
     let last = stopped(dir, base)?;
     let ordinal = last
         .checked_add(1)
         .ok_or("the cycle's starts are past u64")?;
     at_rest(lock, dir, boot)?;
-    let ahead = bound_ahead(lock, instance)?;
-    let binding = given.local.binding();
-    let spare = (VolumeId::new(&binding.volume))
-        .filter(|_| binding.instance == instance)
-        .ok_or_else(|| {
-            format!(
-                "{}: this host is {instance}",
-                Reader::name(super::authority::INSTANCE)
-            )
-        })?;
-    let serials = presented(dir, base, given.device, (ahead, spare))?;
+    let standing = LocalSource::local(&*lock)
+        .map_err(|refused| format!("the host-local record: {refused:?}"))?;
+    let ahead = bound(&standing, instance).ok_or_else(|| {
+        let binding = standing.binding();
+        format!(
+            "the host-local record binds {} at {}, and this host is {instance}",
+            binding.volume, binding.instance
+        )
+    })?;
+    let spare = bound(given.local, instance).ok_or_else(|| {
+        let name = Reader::name(super::authority::INSTANCE);
+        format!("{name}: this host is {instance}")
+    })?;
+    let former = presented(dir, base, given.device, (ahead, spare))?;
+    let node = (given.node)(&former).map_err(|why| {
+        format!("the volume ahead, serial {former}, stands at no block node: {why}")
+    })?;
+    blank((given.root)())?;
+    let name = record_name(GENERATION, ordinal);
+    unstaged(dir, [AUTHORITY_NAME, IDENTITY, &name])?;
+    unrefused(dir)?;
     stored(dir)?;
     let units = given.device.size / IO_UNIT as u64;
-    let mut played = play((ahead, spare), units)?;
+    let mut played = play((ahead, spare), units);
     let (client, (shard, host, _)) = crate::soak::gated_client(lock)?;
     let mut reconciler = Reconciler::new(client);
-    let named = ((shard, host), (ahead, spare));
-    let changed = changed(&mut reconciler, named.0, named.1, &mut played);
+    let changed = changed(&mut reconciler, (shard, host), (ahead, spare), &mut played);
     drop(reconciler);
     let mut changed = changed.map_err(|unchanged| unchanged.to_string())?;
-    relaid(lock, given.local)?;
+    written(lock, given.local)
+        .map_err(|unlaid| format!("the host-local record: {unlaid:?}; {CUT}"))?;
     let laid = format!("laid for {}", spare.as_str());
     changed.acts.push(("host-local-record", laid));
-    let line = identity(base, &given.device.serial, &given.device.namespace);
-    state::publish(dir, IDENTITY, line.as_bytes())
-        .map_err(|error| format!("{IDENTITY}: {:?}; {CUT}", error.kind()))?;
-    let published = format!("published for {}", given.device.serial);
-    changed.acts.push(("identity", published));
-    let serials = (serials.0.as_str(), serials.1.as_str());
-    let value = record((base, ordinal), &changed, &played, (serials, units));
-    let name = record_name(GENERATION, ordinal);
+    let stated = Stated {
+        ordinal,
+        report: played.report,
+        others: played.others,
+        instance,
+        serials: (&former, &given.device.serial),
+        nodes: (&node, &given.device.namespace),
+        units,
+    };
+    let value = record(base, &changed, &stated);
     state::lodged_first(dir, &name, format!("{value}\n").as_bytes())
         .map_err(|error| format!("{name}: {:?}; {CUT}", error.kind()))?;
+    let line = identity(base, &given.device.serial, &given.device.namespace);
+    state::publish(dir, IDENTITY, line.as_bytes())
+        .map_err(|error| format!("{IDENTITY}: {:?}; {name} stands; {CUT}", error.kind()))?;
     Ok(value)
 }
 
-impl Played<Spare> {
-    pub(crate) fn timed(
-        (lost, spare): (VolumeId, VolumeId),
-        units: u64,
-        clock: &mut dyn FnMut() -> Option<u64>,
-        wait: &mut dyn FnMut(u64),
-    ) -> Result<Self, String> {
-        let mut read = || clock().ok_or_else(|| "the boot clock".to_owned());
-        let requested = read()?;
-        wait(SETTLE_US);
-        let first = read()?;
-        wait(SETTLE_US);
-        let second = read()?;
-        let listed = |at_us| Listed {
-            at_us,
-            rows: Vec::new(),
-        };
-        Ok(Self {
-            report: (lost, Health::Lost),
-            others: 0,
-            provider: Spare::new(spare, units),
-            listings: [listed(first), listed(second)],
-            timing: Settle {
-                requested,
-                settle: SETTLE_US,
-            },
-        })
-    }
+type Root<'r> = &'r dyn Fn(&Path, u64) -> Result<Vec<u8>, String>;
+
+pub(crate) struct Reads<'r> {
+    pub(crate) identity: Option<(String, String)>,
+    pub(crate) probe: &'r dyn Fn(&Base, &OwnerLock) -> Result<Device, String>,
+    pub(crate) node: &'r dyn Fn(&str) -> Result<String, String>,
+    pub(crate) root: Root<'r>,
+    pub(crate) clock: &'r dyn Fn() -> Option<u64>,
+    pub(crate) wait: &'r dyn Fn(u64),
 }
 
-fn boot_us() -> Option<u64> {
-    crate::storage::os::clock_ticks(libc::CLOCK_BOOTTIME).map(|ticks| ticks / 1_000)
+fn inputs() -> String {
+    let own = [
+        "RUN",
+        "CYCLE",
+        "DEVICE",
+        "BYTES",
+        "STATE",
+        "LIMIT_S",
+        "WC_MANIFEST",
+        "EVENT",
+    ];
+    let spare = [
+        super::authority::INSTANCE,
+        super::authority::VOLUME,
+        super::authority::ATTACHMENT,
+    ];
+    let names: Vec<String> = own.into_iter().chain(spare).map(Reader::name).collect();
+    format!(
+        "replace reads {}: the cell's variables with the spare's block node as the device, the event \
+         replace, and the spare's instance, volume and attachment in the forms prepare takes. Its step and \
+         its exit statuses stand in the gated guide, hardware_tests/gated/guide.md.",
+        names.join(", ")
+    )
 }
 
 fn refused(why: &str) -> i32 {
-    usage(&format!("{why}\n{}", super::authority::inputs()))
+    usage(&format!("{why}\n{}", inputs()))
 }
 
 pub(crate) fn replaced_by<U: Units>(
     var: Var<'_>,
     (owner, caller): (u32, (u32, &CellHost)),
     units: impl FnOnce(&Base) -> U,
-    probe: impl FnOnce(&Base, &OwnerLock) -> Result<Device, String>,
+    reads: &Reads<'_>,
     out: &mut impl Write,
 ) -> i32 {
+    let _said = Deferred::begin();
     let failed = |why: String| {
         told(format_args!("{why}"));
         1
@@ -615,14 +725,11 @@ pub(crate) fn replaced_by<U: Units>(
         state: pinned(&held),
         ..base
     };
-    let cycle = match lifecycle(&within(&held)) {
+    let cycle = match roomed(&base, "replace", RESERVE) {
         Ok(cycle) => cycle,
-        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return usage(BUSY),
-        Err(error) => return failed(format!("{LIFECYCLE}: {:?}", error.kind())),
+        Err((2, why)) => return usage(&why),
+        Err((_, why)) => return failed(why),
     };
-    if let Err(why) = reserved(&base.state, "replace", RESERVE) {
-        return usage(&why);
-    }
     let mut clock = super::super::cell::measure::clock_us;
     let Some(limit) = window(&mut clock, base.limit_s) else {
         return failed("the clock".to_owned());
@@ -632,26 +739,33 @@ pub(crate) fn replaced_by<U: Units>(
         Ok(live) => return usage(&format!("the unit {} is still active", named(&live))),
         Err(why) => return failed(why),
     }
-    let Some((instance, boot)) = caller.1.instance_and_boot() else {
+    let Some((instance, boot)) = &reads.identity else {
         return usage("the host's instance and boot ids are unreadable");
     };
     let mut lock = match OwnerLock::acquire(&base.state) {
         Ok(lock) => lock,
         Err(error) => return failed(unlocked(error.kind())),
     };
-    let device = match probe(&base, &lock) {
+    if let Err(why) = at_rest(&lock.0, &lock.0.directory().anchored(), boot) {
+        return failed(why);
+    }
+    let device = match (reads.probe)(&base, &lock) {
         Ok(device) => device,
         Err(why) => return usage(&format!("{}: {why}", Reader::name("DEVICE"))),
     };
     let given = Given {
         base: &base,
-        host: (&instance, &boot),
+        host: (instance, boot),
         device: &device,
         local: &local,
+        node: reads.node,
+        root: &|| (reads.root)(&base.device, base.limit_s),
     };
-    let acted = acted(&mut lock.0, &given, |volumes, units| {
-        let mut wait = |us| std::thread::sleep(std::time::Duration::from_micros(us));
-        Played::timed(volumes, units, &mut boot_us, &mut wait)
+    let acted = acted(&mut lock.0, &given, |(lost, spare), units| Played {
+        report: (lost, Health::Lost),
+        others: 0,
+        provider: Spare::new(spare, units),
+        fence: || timed(reads.clock, reads.wait),
     });
     drop(lock);
     drop(cycle);
@@ -667,13 +781,53 @@ pub(crate) fn replaced_by<U: Units>(
     }
 }
 
+fn boot_us() -> Option<u64> {
+    crate::storage::os::clock_ticks(libc::CLOCK_BOOTTIME).map(|ticks| ticks / 1_000)
+}
+
+fn root_within(node: &Path, limit_s: u64) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let (sent, read) = std::sync::mpsc::channel();
+    let node = node.to_owned();
+    let reading = move || {
+        let mut bytes = vec![0; ROOT_BYTES];
+        let opened = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&node);
+        let got = opened.and_then(|mut file| file.read_exact(&mut bytes));
+        let got = got.map(|()| bytes);
+        let _ = sent.send(got.map_err(|error| format!("{:?}", error.kind())));
+    };
+    std::thread::Builder::new()
+        .name("spare-root".to_owned())
+        .spawn(reading)
+        .map_err(|error| format!("the reading thread: {:?}", error.kind()))?;
+    match read.recv_timeout(std::time::Duration::from_secs(limit_s)) {
+        Ok(got) => got,
+        Err(_) => Err(format!("no whole read inside {limit_s} s")),
+    }
+}
+
 pub(super) fn replace_command(var: Var<'_>) -> i32 {
     let host = CellHost::system();
+    let reads = Reads {
+        identity: host.instance_and_boot(),
+        probe: &|base, lock| device(base, &host, lock),
+        node: &|serial| {
+            let found = host.resolved(serial)?;
+            Ok(found.namespace().to_owned())
+        },
+        root: &root_within,
+        clock: &boot_us,
+        wait: &|us| std::thread::sleep(std::time::Duration::from_micros(us)),
+    };
     replaced_by(
         var,
         (0, (own_euid(), &host)),
         |base| Systemd::new(base.limit_s),
-        |base, lock| device(base, &host, lock),
+        &reads,
         &mut Printed,
     )
 }

@@ -59,11 +59,11 @@ pub(super) fn get(key: u64, class: usize) -> Request {
     asked(Op::Get, key, 0, class)
 }
 
-pub(super) fn invalidate(key: u64, version: u64) -> Request {
+fn invalidate(key: u64, version: u64) -> Request {
     asked(Op::Invalidate, key, version, 0)
 }
 
-pub(super) fn bytes(key: u64, version: u64, class: usize) -> Vec<u8> {
+fn bytes(key: u64, version: u64, class: usize) -> Vec<u8> {
     content(SEED, key, version, shape().classes[class].staged())
 }
 

@@ -12,20 +12,21 @@ use super::super::cell::ops::{Op, Request};
 use super::super::cell::owner::Opened;
 use super::super::cell::pattern::{Fate, Pattern as Acts};
 use super::super::cell::record::{Binding as Step, IDENTITY, identity};
-use super::super::cell::rules::{Answer, Case, Composition, Event, Opening};
+use super::super::cell::rules::{Answer, Case, Event, Opening};
 use super::super::cell::sim::{CYCLE, RUN, Sim};
 use super::super::cell::state;
 use super::ops::Plant;
-use super::ops_tests::{bytes, fill, get, hit, invalidate, replied, served};
+use super::ops_tests::{fill, get, hit, replied, served};
 use super::owner::Tenured;
 use super::owner_tests::{Doubled, Run, SEED, record, rig, shape, shard_record, tenured_by};
-use super::replace::{GENERATION, Given, Listed, Played, SETTLE_US, Spare, acted};
+use super::replace::{
+    Fenced, GENERATION, Given, Listed, Played, ROOT_BYTES, SETTLE_US, Spare, acted,
+};
 use super::sizing::Pattern;
 use crate::bind::FreshRecords;
 use crate::bind::authority_tests::{Setup, owner_records, owner_setup};
 use crate::failover::attachments::Unlisted;
 use crate::failover::loss::{CreateError, Health, ListedLayout, Provider, Receipt};
-use crate::failover::reconcile::Settle;
 use crate::failover::record::{Binding, LocalRecord};
 use crate::failover::records::{
     CoveragePage, Layout, ShardRecord, VolumeId, VolumeRecord, VolumeState,
@@ -34,12 +35,12 @@ use crate::failover::restart::LocalSource;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::{Key, StoreError};
 
-const SPARE: &str = "vol-0fedcba9876543210";
+pub(super) const SPARE: &str = "vol-0fedcba9876543210";
 const NODES: (&str, &str) = ("nvme1n1", "nvme2n1");
 
-struct Cell {
-    setup: Setup,
-    base: Base,
+pub(super) struct Cell {
+    pub(super) setup: Setup,
+    pub(super) base: Base,
     host: (String, String),
 }
 
@@ -48,7 +49,7 @@ fn serial(volume: &str) -> String {
 }
 
 impl Cell {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let setup = owner_setup();
         let host = setup.host().shown_instance_and_boot().unwrap();
         let base = Base {
@@ -105,11 +106,41 @@ impl Cell {
         (tenured, replied(&replies))
     }
 
+    pub(super) fn called<T: Send>(
+        &self,
+        (rig, doubled): (&mut Sim<'_>, &mut Doubled),
+        run: Run<'_>,
+        client: impl FnOnce(&mut dyn super::super::cell::channel::Call) -> T + Send,
+    ) -> (Tenured, T) {
+        use super::commands_tests::{Raised, remote};
+        let ordinal = run.ordinal;
+        self.started(ordinal);
+        let requested = std::sync::atomic::AtomicBool::new(false);
+        let dir = self.base.state.clone();
+        let (tenured, judged) = std::thread::scope(|threads| {
+            let client = threads.spawn(|| {
+                let _requested = Raised(&requested);
+                remote(&dir).map(|mut remote| client(&mut remote))
+            });
+            let run = Run {
+                requested: Some(&requested),
+                stops_at_open: false,
+                ..run
+            };
+            let tenured = tenured_by(rig, doubled, &self.setup, run);
+            let judged = client.join().unwrap();
+            let judged = judged.unwrap_or_else(|why| panic!("{why}: {tenured:?}"));
+            (tenured, judged)
+        });
+        self.ended(ordinal, &tenured);
+        (tenured, judged)
+    }
+
     fn handed_back(&self) {
         std::fs::remove_file(self.base.state.join("mappings")).unwrap();
     }
 
-    fn presented(&self, volume: &str) {
+    pub(super) fn presented(&self, volume: &str) {
         let mut mappings = crate::bind::mappings_tests::sample(None);
         let nvme = mappings.nvme.as_mut().unwrap();
         (nvme.volume, nvme.serial) = (volume.to_owned(), serial(volume));
@@ -128,12 +159,14 @@ impl Cell {
         LocalRecord::fresh(self.binding(volume), own.key, || Some(own.exhid.bytes())).unwrap()
     }
 
-    fn on(&self, volume: &str, ordinal: u64) -> Run<'_> {
+    pub(super) fn on(&self, volume: &str, ordinal: u64) -> Run<'_> {
         Run {
             local: Some(FreshRecords {
                 binding: self.binding(volume),
                 ..owner_records(&self.setup)
             }),
+            pattern: super::commands::counted(&acts()),
+            keys: shape().keys,
             ..Run::of(ordinal)
         }
     }
@@ -151,41 +184,89 @@ fn spare_device(cell: &Cell) -> Device {
     }
 }
 
-fn stepping() -> impl FnMut() -> Option<u64> {
-    let mut now = 5_000_000;
-    move || {
-        now += SETTLE_US;
-        Some(now)
+type Fencing = Box<dyn FnMut() -> Result<Fenced, String>>;
+
+fn listed(at_us: u64) -> Listed {
+    Listed {
+        at_us,
+        rows: Vec::new(),
     }
 }
 
-fn faithful(volumes: (VolumeId, VolumeId), units: u64) -> Result<Played<Spare>, String> {
-    Played::timed(volumes, units, &mut stepping(), &mut |_| {})
+fn settled() -> Fenced {
+    Fenced {
+        requested_us: 6_000_000,
+        listings: [listed(7_000_000), listed(8_000_000)],
+        settle_us: SETTLE_US,
+    }
 }
 
-fn act_given<P: Provider>(
+fn fenced_as<P: Provider>(
+    provider: P,
+    report: (VolumeId, Health),
+    others: usize,
+    fenced: Fenced,
+) -> Played<P, Fencing> {
+    Played {
+        report,
+        others,
+        provider,
+        fence: Box::new(move || Ok(fenced.clone())),
+    }
+}
+
+fn played<P: Provider>(
+    provider: P,
+    report: (VolumeId, Health),
+    others: usize,
+) -> Played<P, Fencing> {
+    fenced_as(provider, report, others, settled())
+}
+
+fn faithful((lost, spare): (VolumeId, VolumeId), units: u64) -> Played<Spare, Fencing> {
+    played(Spare::new(spare, units), (lost, Health::Lost), 0)
+}
+
+struct Seen {
+    node: Result<String, String>,
+    root: Result<Vec<u8>, String>,
+}
+
+impl Default for Seen {
+    fn default() -> Self {
+        Self {
+            node: Ok(NODES.0.to_owned()),
+            root: Ok(vec![0; ROOT_BYTES]),
+        }
+    }
+}
+
+fn act_seen<P: Provider, F: FnMut() -> Result<Fenced, String>>(
     cell: &mut Cell,
     (device, local): (&Device, &LocalRecord),
-    play: impl FnOnce((VolumeId, VolumeId), u64) -> Result<Played<P>, String>,
+    seen: &Seen,
+    play: impl FnOnce((VolumeId, VolumeId), u64) -> Played<P, F>,
 ) -> Result<Value, String> {
     let given = Given {
         base: &cell.base,
         host: (&cell.host.0, &cell.host.1),
         device,
         local,
+        node: &|_| seen.node.clone(),
+        root: &|| seen.root.clone(),
     };
     acted(&mut cell.setup.lock, &given, play)
 }
 
-fn act_with<P: Provider>(
+fn act_with<P: Provider, F: FnMut() -> Result<Fenced, String>>(
     cell: &mut Cell,
-    play: impl FnOnce((VolumeId, VolumeId), u64) -> Result<Played<P>, String>,
+    play: impl FnOnce((VolumeId, VolumeId), u64) -> Played<P, F>,
 ) -> Result<Value, String> {
     let (device, local) = (spare_device(cell), cell.local(SPARE));
-    act_given(cell, (&device, &local), play)
+    act_seen(cell, (&device, &local), &Seen::default(), play)
 }
 
-fn act(cell: &mut Cell) -> Result<Value, String> {
+pub(super) fn act(cell: &mut Cell) -> Result<Value, String> {
     act_with(cell, faithful)
 }
 
@@ -214,26 +295,14 @@ fn stored<R: crate::storage::store::Tracked>(cell: &Cell, key: Key) -> Result<R,
         .map(crate::storage::store::Read::into_value)
 }
 
-fn acts() -> Acts {
+pub(super) fn acts() -> Acts {
     Acts::new(SEED, shape().keys, shape().classes.clone(), &[3, 1]).unwrap()
 }
 
-fn counted(acts: &Acts) -> Pattern {
-    let count = |op| acts.steps().filter(|act| act.op == op).count() as u64;
-    Pattern {
-        fills: count(Op::Fill),
-        invalidations: count(Op::Invalidate),
-    }
-}
-
 fn requests(acts: &Acts) -> Vec<Request> {
-    let asked = |act: super::super::cell::pattern::Act| Request {
-        op: act.op,
-        key: act.key,
-        version: act.version,
-        class: acts.class(act.key),
-    };
-    acts.steps().map(asked).collect()
+    (acts.steps())
+        .map(|act| super::commands_tests::asked(acts, act))
+        .collect()
 }
 
 fn gets(acts: &Acts) -> Vec<Request> {
@@ -256,14 +325,15 @@ fn ledger(acts: &Acts, session: u64) -> Ledger {
     }
 }
 
+pub(super) fn opening_of(base: &Base, ordinal: u64) -> Opening {
+    use super::super::cell::exercise::{composed, opening};
+    let dir = base.state.as_path();
+    let (read, _) = opening(dir, ordinal, base).unwrap().unwrap();
+    composed(dir, ordinal, read, base, (SEED, shape().keys)).unwrap()
+}
+
 fn opening(cell: &Cell, ordinal: u64) -> Opening {
-    let name = record_name("open", ordinal);
-    let text = state::read(&cell.base.state, &name).unwrap().unwrap();
-    let named = record(&cell.setup, &record_name("gated", ordinal))["checkpoint_named"].as_bool();
-    Opening {
-        composition: Composition::Cache { named },
-        ..Opening::parse(&text).unwrap()
-    }
+    opening_of(&cell.base, ordinal)
 }
 
 fn answered(acts: &Acts, replies: &[Replied]) -> Vec<Answer> {
@@ -300,10 +370,11 @@ fn judged(
     case.verdict()
 }
 
-fn filled_and_stopped(cell: &Cell, on: (&mut Sim<'_>, &mut Doubled)) -> (Acts, Ledger) {
+pub(super) fn filled_and_stopped(cell: &Cell, on: (&mut Sim<'_>, &mut Doubled)) -> (Acts, Ledger) {
     let acts = acts();
     let run = Run {
-        pattern: counted(&acts),
+        pattern: super::commands::counted(&acts),
+        keys: acts.keys,
         ..Run::of(1)
     };
     let (tenured, seen) = cell.served(on, run, &requests(&acts));
@@ -373,26 +444,94 @@ fn a_fill_at_a_version_the_volume_ahead_invalidated_is_refused_on_the_spare_at_t
     let displaced: VolumeRecord = stored(&cell, Key::Volume(former.active)).unwrap();
     assert_eq!(displaced.state, VolumeState::Retired);
     assert_eq!(value, record(&cell.setup, "cell-generation.2"));
-    let tenure = |volume: &str, generation: u64, attempts: u64| serde_json::json!({"serial": serial(volume), "generation": generation, "attempts": attempts});
+    let owner = former.owner.get();
+    let tenure = |volume: &str, generation: u64, attempts: u64| {
+        serde_json::json!({
+            "serial": serial(volume),
+            "generation": generation,
+            "owner": owner,
+            "attempts": attempts,
+        })
+    };
     assert_eq!(value["former"], tenure(&cell.ahead_volume(), 1, 1));
     assert_eq!(value["successor"], tenure(SPARE, 2, 0));
     assert_eq!(
-        (
-            &value["report"],
-            &value["ordinal"],
-            &value["former_attached"]
-        ),
-        (&"harness".into(), &2.into(), &true.into())
+        (&value["report"], &value["observed"], &value["open"]),
+        (&"harness".into(), &false.into(), &Value::Null)
+    );
+    assert_eq!(
+        (&value["ordinal"], &value["composition"], &value["reach"]),
+        (&2.into(), &"cache".into(), &"shared".into())
+    );
+    let json = |text: &str| serde_json::from_str::<Value>(text).unwrap();
+    let ahead_volume = cell.ahead_volume();
+    assert_eq!(
+        value["volumes"],
+        json(&format!(
+            r#"{{"former":"{ahead_volume}","successor":"{SPARE}"}}"#
+        ))
+    );
+    assert_eq!(
+        value["nodes"],
+        json(r#"{"former":"nvme1n1","successor":"nvme2n1"}"#)
+    );
+    assert_eq!(value["spare_root"], json(r#"{"bytes":32768,"zero":true}"#));
+    assert_eq!(
+        value["settle"],
+        json(r#"{"requested_us":6000000,"settle_us":1000000}"#)
     );
     assert_eq!(
         names(&value, "played", "play"),
         [
+            "qualification",
             "loss-report",
             "provider",
+            "spare-health",
+            "spare-attachment",
+            "peers",
+            "era",
             "displaced-listing",
             "displaced-listing"
         ]
     );
+    let played = value["played"].as_array().unwrap();
+    assert_eq!(
+        played[1],
+        json(&format!(
+            r#"{{"play":"loss-report","volume":"{ahead_volume}","health":"lost","others":0}}"#
+        ))
+    );
+    let receipt: Receipt = stored(&cell, Key::Replacement(former.shard)).unwrap();
+    let layout = displaced.layout;
+    let (prefix, slots, slot_units, entries) = (
+        layout.units,
+        layout.slots,
+        layout.slot_units,
+        layout.entries,
+    );
+    let units = (shape().bytes + (1 << 20)) / 4096;
+    assert_eq!(
+        played[2],
+        json(&format!(
+            r#"{{"play":"provider","token":"{}","volume":"{SPARE}","units":{units},"layout":{{"units":{prefix},"slots":{slots},"slot_units":{slot_units},"entries":{entries}}}}}"#,
+            receipt.token()
+        ))
+    );
+    let instance = &cell.host.0;
+    assert_eq!(
+        played[4],
+        json(&format!(
+            r#"{{"play":"spare-attachment","volume":"{SPARE}","rows":["{instance}"]}}"#
+        ))
+    );
+    for (at, reading) in [(7, 7_000_000), (8, 8_000_000)] {
+        assert_eq!(
+            played[at],
+            json(&format!(
+                r#"{{"play":"displaced-listing","volume":"{ahead_volume}","at_us":{reading},"rows":[]}}"#
+            ))
+        );
+    }
     assert_eq!(
         names(&value, "acts", "act"),
         [
@@ -403,8 +542,7 @@ fn a_fill_at_a_version_the_volume_ahead_invalidated_is_refused_on_the_spare_at_t
             "displacement",
             "flip_to",
             "retire",
-            "host-local-record",
-            "identity"
+            "host-local-record"
         ]
     );
     let identified = state::read(&cell.base.state, IDENTITY).unwrap();
@@ -424,10 +562,7 @@ fn a_fill_at_a_version_the_volume_ahead_invalidated_is_refused_on_the_spare_at_t
         fill(gone, covered + 1, class),
         get(gone, class),
     ]);
-    let run = Run {
-        pattern: counted(&acts),
-        ..cell.on(SPARE, 2)
-    };
+    let run = cell.on(SPARE, 2);
     let (tenured, seen) = cell.served((&mut spare, &mut Doubled::new()), run, &asks);
     assert_eq!(
         (tenured.open, tenured.code.as_str(), &tenured.stopped),
@@ -456,23 +591,6 @@ fn a_fill_at_a_version_the_volume_ahead_invalidated_is_refused_on_the_spare_at_t
     );
 }
 
-fn played<P: Provider>(provider: P, report: (VolumeId, Health), others: usize) -> Played<P> {
-    let listed = |at_us| Listed {
-        at_us,
-        rows: Vec::new(),
-    };
-    Played {
-        report,
-        others,
-        provider,
-        listings: [listed(7_000_000), listed(8_000_000)],
-        timing: Settle {
-            requested: 6_000_000,
-            settle: SETTLE_US,
-        },
-    }
-}
-
 fn cell_records(cell: &Cell) -> BTreeMap<String, Vec<u8>> {
     let store = format!("{}/", crate::soak::STORE_DIR);
     let mut held = held(cell);
@@ -493,21 +611,21 @@ fn a_report_of_another_volume_or_beside_an_impaired_volume_is_refused_and_provis
     let spare = VolumeId::new(SPARE).unwrap();
 
     let elsewhere = |(_, spare): (VolumeId, VolumeId), units| {
-        Ok(played(Spare::new(spare, units), (spare, Health::Lost), 0))
+        played(Spare::new(spare, units), (spare, Health::Lost), 0)
     };
     let refused = act_with(&mut cell, elsewhere).unwrap_err();
     assert!(
-        refused.starts_with("the product's step replacement:") && refused.contains("retains"),
+        refused.starts_with("the step replacement refused:") && refused.contains("retains"),
         "{refused}"
     );
     assert_eq!(held(&cell), before, "a retained volume leaves every record");
 
     let beside = |(lost, spare): (VolumeId, VolumeId), units| {
-        Ok(played(Spare::new(spare, units), (lost, Health::Lost), 1))
+        played(Spare::new(spare, units), (lost, Health::Lost), 1)
     };
     let refused = act_with(&mut cell, beside).unwrap_err();
     assert!(
-        refused.starts_with("the product's step replacement:") && refused.contains("holds"),
+        refused.starts_with("the step replacement refused:") && refused.contains("holds"),
         "{refused}"
     );
     let receipt: Receipt = stored(&cell, Key::Replacement(former.shard)).unwrap();
@@ -554,7 +672,7 @@ impl Provider for Planted {
 
 #[test]
 fn a_provider_that_answers_another_volume_than_the_spare_or_lists_another_layout_is_refused() {
-    type Play = fn((VolumeId, VolumeId), u64) -> Played<Planted>;
+    type Play = fn((VolumeId, VolumeId), u64) -> Played<Planted, Fencing>;
     fn planted(volume: VolumeId, units: u64, mistagged: bool) -> Planted {
         Planted {
             stand: Spare::new(volume, units),
@@ -580,60 +698,14 @@ fn a_provider_that_answers_another_volume_than_the_spare_or_lists_another_layout
         let (mut ahead, _) = rig(&arena);
         filled_and_stopped(&cell, (&mut ahead, &mut Doubled::new()));
         let (former, before) = (shard_record(&cell.setup), cell_records(&cell));
-        let refused = act_with(&mut cell, |volumes, units| Ok(play(volumes, units)));
+        let refused = act_with(&mut cell, play);
         let refused = refused.unwrap_err();
         assert!(
-            refused.starts_with("the product's step create_replacement:") && refused.contains(code),
+            refused.starts_with("the step create_replacement refused:") && refused.contains(code),
             "{code}: {refused}"
         );
         assert_eq!(shard_record(&cell.setup), former, "{code}");
         assert_eq!(cell_records(&cell), before, "{code}");
-    }
-}
-
-/// The fenced flip takes two empty listings of the displaced volume a settle apart. A listing that holds this
-/// host's instance, as a read of the control plane would while the volume stays attached, and two listings
-/// inside one settle are each refused `Conflict` by the flip, behind the spare's naming and with the tenure
-/// ahead still in the shard record.
-#[test]
-fn the_flip_refuses_a_listing_that_holds_the_host_and_listings_inside_one_settle() {
-    type Play = fn(&str, (VolumeId, VolumeId), u64) -> Played<Spare>;
-    let attached: Play = |instance, (lost, spare), units| {
-        let mut played = played(Spare::new(spare, units), (lost, Health::Lost), 0);
-        played.listings[1].rows = vec![instance.to_owned()];
-        played
-    };
-    let unsettled: Play = |_, (lost, spare), units| {
-        let mut played = played(Spare::new(spare, units), (lost, Health::Lost), 0);
-        played.listings[1].at_us = played.listings[0].at_us + SETTLE_US - 1;
-        played
-    };
-    for play in [attached, unsettled] {
-        let mut cell = Cell::new();
-        let arena = shape().arena(TestPlatform::heap(4096));
-        let (mut ahead, _) = rig(&arena);
-        filled_and_stopped(&cell, (&mut ahead, &mut Doubled::new()));
-        let (former, before) = (shard_record(&cell.setup), cell_records(&cell));
-        let instance = cell.host.0.clone();
-        let refused = act_with(&mut cell, |volumes, units| {
-            Ok(play(&instance, volumes, units))
-        });
-        let refused = refused.unwrap_err();
-        assert!(
-            refused.starts_with("the product's step flip_to:") && refused.contains("Conflict"),
-            "{refused}"
-        );
-        assert!(refused.contains("add_spare, displacement"), "{refused}");
-        let named = shard_record(&cell.setup);
-        assert_eq!(
-            (named.active, named.generation, named.attempts),
-            (former.active, former.generation, former.attempts)
-        );
-        assert_eq!(cell_records(&cell), before);
-        let stood = held(&cell);
-        let again = act(&mut cell).unwrap_err();
-        assert!(again.contains("with spare Some"), "{again}");
-        assert_eq!(held(&cell), stood, "a second run behind a cut one");
     }
 }
 
@@ -642,10 +714,14 @@ fn the_flip_refuses_a_listing_that_holds_the_host_and_listings_inside_one_settle
 #[test]
 fn the_change_is_refused_with_nothing_written_short_of_a_clean_stop_and_a_handed_back_device() {
     type Short = fn(&mut Cell);
-    let rows: [(Short, &str); 11] = [
+    let rows: [(Short, &str); 12] = [
         (
             |cell| cell.lodge("end", 1, end_record(&cell.base, 1, Ended::Failed)),
             "cell-end.1 states no clean stop",
+        ),
+        (
+            |cell| cell.lodge("end", 2, end_record(&cell.base, 2, Ended::Clean)),
+            "cell-end.2 stands above the last start 1",
         ),
         (
             |cell| std::fs::remove_file(cell.base.state.join("cell-end.1")).unwrap(),
@@ -761,8 +837,10 @@ fn the_change_runs_once_in_a_cycle() {
     assert_eq!(held(&cell), before);
 }
 
-/// A coverage page damaged ahead of the change, which the flip leaves unread, refuses the spare's open at its
-/// sizing: no driver starts, and the check of a replace reads the refused open.
+/// A coverage page damaged ahead of the change, which the flip leaves unread, refuses the spare's open with no
+/// driver started, and the check of a replace reads the refused open. A page past its cap, one of zero bytes
+/// and one of whole entries that is one entry over, is refused at the sizing. A page whose file is gone reads
+/// as a regression below the store's watermark.
 #[test]
 fn a_coverage_page_missing_or_past_its_cap_at_the_change_refuses_the_spare_s_open() {
     type Damage = fn(&Cell);
@@ -777,11 +855,41 @@ fn a_coverage_page_missing_or_past_its_cap_at_the_change_refuses_the_spare_s_ope
         };
         client.replace(&read, long).unwrap();
     };
+    let over: Damage = |cell| {
+        use crate::storage::page_coverage::{ENTRY_LEN, page_len, page_of};
+        let record = shard_record(&cell.setup);
+        let (cap, pages) = (record.page_cap.get() as usize, record.pages);
+        let count = (cap - page_len(0)) / ENTRY_LEN + 1;
+        let entry = |at: usize| {
+            let mut entry = [0_u8; ENTRY_LEN];
+            let key = at as u64 * u64::from(pages.get());
+            entry[..8].copy_from_slice(&key.to_le_bytes());
+            entry[32..40].copy_from_slice(&1_u64.to_le_bytes());
+            entry[40..48].copy_from_slice(&1_u64.to_le_bytes());
+            assert_eq!(page_of(entry[..32].try_into().unwrap(), pages), 0);
+            entry
+        };
+        let (mut client, (shard, ..)) = crate::soak::gated_client(&cell.setup.lock).unwrap();
+        let read = client.read::<CoveragePage>(Key::Page(shard, 0)).unwrap();
+        let over = CoveragePage {
+            saturated: false,
+            entries: (0..count).flat_map(entry).collect(),
+            ..read.value().clone()
+        };
+        assert!(page_len(count - 1) <= cap && over.encoded_len() == page_len(count));
+        assert!(over.encoded_len() > cap, "one entry over the cap");
+        client.replace(&read, over).unwrap();
+    };
     let missing: Damage = |cell| {
         let store = cell.base.state.join(crate::soak::STORE_DIR);
         std::fs::remove_file(store.join("page-1-0")).unwrap();
     };
-    for (damage, code) in [(long, "sizing-pages"), (missing, "StoreError::")] {
+    let damages = [
+        (long, "sizing-pages"),
+        (over, "sizing-pages"),
+        (missing, "StoreError::Regression"),
+    ];
+    for (damage, code) in damages {
         let mut cell = Cell::new();
         let arena = shape().arena(TestPlatform::heap(4096));
         let (mut ahead, _) = rig(&arena);
@@ -791,13 +899,10 @@ fn a_coverage_page_missing_or_past_its_cap_at_the_change_refuses_the_spare_s_ope
         cell.presented(SPARE);
         let (mut spare, drivers) = rig(&arena);
         cell.started(2);
-        let run = Run {
-            pattern: counted(&acts),
-            ..cell.on(SPARE, 2)
-        };
+        let run = cell.on(SPARE, 2);
         let tenured = tenured_by(&mut spare, &mut Doubled::new(), &cell.setup, run);
         assert_eq!(tenured.open, Opened::Refused, "{code}: {tenured:?}");
-        assert!(tenured.code.starts_with(code), "{code}: {tenured:?}");
+        assert_eq!(tenured.code, code, "{tenured:?}");
         assert_eq!(drivers.get(), 0, "{code}");
         let open = opening(&cell, 2);
         assert_eq!(
@@ -837,10 +942,7 @@ fn an_invalidation_lost_across_the_change_admits_the_covered_fill_and_fails_rule
     let (gone, covered, class) = invalidated(&acts);
     let mut asks = vec![fill(gone, covered, class)];
     asks.extend(gets(&acts));
-    let run = Run {
-        pattern: counted(&acts),
-        ..cell.on(SPARE, 2)
-    };
+    let run = cell.on(SPARE, 2);
     let (tenured, seen) = cell.served((&mut spare, &mut Doubled::new()), run, &asks);
     assert_eq!(tenured.open, Opened::Cold, "{tenured:?}");
     assert_eq!(seen[0], Replied::Acked, "the covered fill is admitted");
@@ -865,10 +967,7 @@ fn an_open_at_the_generation_ahead_a_warm_open_and_a_store_that_starts_again_fai
     act(&mut cell).unwrap();
     cell.presented(SPARE);
     let (mut spare, _) = rig(&arena);
-    let run = Run {
-        pattern: counted(&acts),
-        ..cell.on(SPARE, 2)
-    };
+    let run = cell.on(SPARE, 2);
     let (_, seen) = cell.served((&mut spare, &mut Doubled::new()), run, &gets(&acts));
     let (passed, answers) = (opening(&cell, 2), answered(&acts, &seen));
     assert_eq!(judged(&acts, (&ledger, &passed), &answers), Ok(None));
@@ -894,10 +993,7 @@ fn an_open_at_the_generation_ahead_a_warm_open_and_a_store_that_starts_again_fai
     cell.setup.lock.persist_local(&local).unwrap();
     cell.presented(SPARE);
     let (mut spare, _) = rig(&arena);
-    let run = Run {
-        pattern: counted(&acts),
-        ..cell.on(SPARE, 2)
-    };
+    let run = cell.on(SPARE, 2);
     let (tenured, seen) = cell.served((&mut spare, &mut Doubled::new()), run, &gets(&acts));
     assert_eq!(tenured.open, Opened::Cold, "{tenured:?}");
     let again = opening(&cell, 2);
@@ -919,14 +1015,11 @@ fn the_volume_ahead_presented_again_is_refused_with_no_driver_and_no_command() {
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut ahead, drivers) = rig(&arena);
     let mut doubled = Doubled::new();
-    let (acts, _) = filled_and_stopped(&cell, (&mut ahead, &mut doubled));
+    filled_and_stopped(&cell, (&mut ahead, &mut doubled));
     act(&mut cell).unwrap();
     cell.presented(SPARE);
     let (mut spare, _) = rig(&arena);
-    let run = Run {
-        pattern: counted(&acts),
-        ..cell.on(SPARE, 2)
-    };
+    let run = cell.on(SPARE, 2);
     let (tenured, _) = cell.served((&mut spare, &mut Doubled::new()), run, &[]);
     assert_eq!(
         (tenured.open, &tenured.stopped),
@@ -950,10 +1043,7 @@ fn the_volume_ahead_presented_again_is_refused_with_no_driver_and_no_command() {
             cell.setup.lock.persist_local(&local).unwrap();
         }
         cell.started(ordinal);
-        let run = Run {
-            pattern: counted(&acts),
-            ..cell.on(&former, ordinal)
-        };
+        let run = cell.on(&former, ordinal);
         let tenured = tenured_by(&mut ahead, &mut doubled, &cell.setup, run);
         assert_eq!(
             (tenured.open, tenured.code.as_str(), &tenured.stopped),
@@ -1003,10 +1093,7 @@ fn a_registration_of_an_earlier_cycle_on_the_spare_opens_under_the_fixture_pair_
         (doubled.registry.borrow_mut().entries).push(earlier);
         doubled.registry.borrow_mut().rtype = 2;
         cell.started(2);
-        let run = Run {
-            pattern: counted(&acts),
-            ..cell.on(SPARE, 2)
-        };
+        let run = cell.on(SPARE, 2);
         let tenured = tenured_by(&mut spare, &mut doubled, &cell.setup, run);
         let named = shard_record(&cell.setup);
         assert_eq!(
@@ -1040,179 +1127,10 @@ fn a_registration_of_an_earlier_cycle_on_the_spare_opens_under_the_fixture_pair_
                 assert_eq!(held, [(foreign, true), (own, false)]);
                 let open = opening(&cell, 2);
                 assert_eq!(judged(&acts, (&ledger, &open), &[]), Ok(Some("open")));
-                eprintln!(
-                    "the refused open's code under another pair: {}",
-                    tenured.code
-                );
+                assert_eq!(tenured.code, "Exit::Retire fresh::Check::Acquire");
             }
         }
     }
-}
-
-struct Listing(Vec<super::super::cell::units::Live>);
-
-impl super::super::cell::units::Units for Listing {
-    fn active(&mut self, _: &str, _: u64) -> Result<Vec<super::super::cell::units::Live>, String> {
-        Ok(self.0.clone())
-    }
-
-    fn stop(&mut self, _: &str, _: u64) -> Result<super::super::cell::units::Stopped, String> {
-        unreachable!("replace stops no unit")
-    }
-
-    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
-        unreachable!("replace reads no unit's environment")
-    }
-}
-
-/// The command's exits ahead of its act, where the case runs in the host's PID namespace: 2 for an event other
-/// than `replace`, a missing word of the spare, a held lifecycle lock, an active unit of the cycle and a device
-/// the probe refuses; 1 for a held owner lock and for a state directory with no start. Each leaves the state
-/// directory with the entries it had and prints no line.
-#[test]
-fn replace_exits_2_for_its_words_a_busy_cycle_or_an_unread_device_and_1_for_a_held_owner_lock() {
-    use super::super::cell::binding::{Host, OwnerLock};
-    use super::super::cell::commands::{lifecycle, own_euid};
-    use super::super::cell::inputs::Reader;
-    use super::super::cell::units::Live;
-    use super::authority::{ATTACHMENT, INSTANCE, VOLUME};
-    use super::commands_tests::custody::Cycle;
-    let host = Host::system();
-    if host.in_initial_pid_namespace().ok() != Some(true) {
-        eprintln!("skipped: the command's rows need the host's PID namespace");
-        return;
-    }
-    let _live = crate::bind::fixture::Live::enter();
-    let mut cycle = Cycle::new();
-    std::fs::remove_file(cycle.state.join("mappings")).unwrap();
-    let instance = crate::bind::mappings_tests::sample(None).instance;
-    let words = [
-        (INSTANCE, instance.as_str()),
-        (VOLUME, SPARE),
-        (ATTACHMENT, "attach-2"),
-        ("EVENT", "replace"),
-    ];
-    for (name, word) in words {
-        cycle.vars.insert(Reader::name(name), word.to_owned());
-    }
-    let entries = |cycle: &Cycle| {
-        let mut names: Vec<_> = (std::fs::read_dir(&cycle.state).unwrap())
-            .map(|entry| entry.unwrap().file_name())
-            .collect();
-        names.sort();
-        names
-    };
-    let boot = crate::bind::mappings_tests::sample(None).boot;
-    let run = |cycle: &Cycle, live: Vec<Live>, read: bool| {
-        let before = entries(cycle);
-        let mut out = Vec::new();
-        let caller = (own_euid(), (0, &host));
-        let units = |_: &Base| Listing(live);
-        let probe = |_: &Base, _: &OwnerLock| match read {
-            true => Ok(Device {
-                serial: serial(SPARE),
-                namespace: NODES.1.to_owned(),
-                size: 2 << 30,
-                step: Step::Bind,
-                bound: None,
-                resolved: None,
-                boot: boot.clone(),
-            }),
-            false => Err("the serial is unreadable".to_owned()),
-        };
-        let exit = super::replace::replaced_by(&cycle.var(), caller, units, probe, &mut out);
-        let mut after = entries(cycle);
-        after.retain(|name| name != "bind.lock" && name != "cell-lifecycle.lock");
-        let mut before = before;
-        before.retain(|name| name != "bind.lock" && name != "cell-lifecycle.lock");
-        assert_eq!(after, before, "the state directory's entries");
-        assert!(out.is_empty(), "no line");
-        exit
-    };
-
-    assert_eq!(
-        run(&cycle, Vec::new(), false),
-        2,
-        "the probe refuses the device"
-    );
-    assert_eq!(run(&cycle, Vec::new(), true), 1, "no start stands");
-    let active = Live {
-        unit: "made-run-1-4-1.service".to_owned(),
-        state: Some("active".to_owned()),
-        named: true,
-    };
-    assert_eq!(
-        run(&cycle, vec![active], true),
-        2,
-        "a unit of the cycle is active"
-    );
-    let held = lifecycle(&cycle.state).unwrap();
-    assert_eq!(
-        run(&cycle, Vec::new(), true),
-        2,
-        "the lifecycle lock is held"
-    );
-    drop(held);
-    let held = OwnerLock::acquire(&cycle.state).unwrap();
-    assert_eq!(run(&cycle, Vec::new(), true), 1, "the owner lock is held");
-    drop(held);
-    for (name, word) in [("EVENT", Some("return")), ("EVENT", None), (VOLUME, None)] {
-        let kept = cycle.vars.clone();
-        match word {
-            Some(word) => cycle.vars.insert(Reader::name(name), word.to_owned()),
-            None => cycle.vars.remove(&Reader::name(name)),
-        };
-        assert_eq!(run(&cycle, Vec::new(), true), 2, "{name}: {word:?}");
-        cycle.vars = kept;
-    }
-    let room = super::super::cell::exercise::SCAN_ENTRIES - super::replace::RESERVE;
-    let locks = ["bind.lock", "cell-lifecycle.lock"];
-    let counted = (entries(&cycle).iter())
-        .filter(|name| !locks.iter().any(|lock| name.as_os_str() == *lock))
-        .count();
-    for filler in counted..room {
-        std::fs::write(cycle.state.join(format!("filler-{filler}")), b"").unwrap();
-    }
-    assert_eq!(run(&cycle, Vec::new(), true), 1, "the reserve fits");
-    std::fs::write(cycle.state.join("filler-past"), b"").unwrap();
-    assert_eq!(
-        run(&cycle, Vec::new(), true),
-        2,
-        "the reserve passes the scan's bound"
-    );
-}
-
-/// The command's own plays: the loss of the volume ahead alone, the spare from the provider, and two empty
-/// listings whose readings stand one settle apart behind the request's reading.
-#[test]
-fn the_command_s_plays_report_the_volume_ahead_lost_alone_and_list_it_empty_a_settle_apart() {
-    let (lost, spare) = (
-        VolumeId::new("vol-0a").unwrap(),
-        VolumeId::new(SPARE).unwrap(),
-    );
-    let mut waited = Vec::new();
-    let mut readings = [10, 20, 30].into_iter();
-    let played = Played::timed((lost, spare), 77, &mut || readings.next(), &mut |us| {
-        waited.push(us)
-    });
-    let played = played.unwrap();
-    assert_eq!((played.report, played.others), ((lost, Health::Lost), 0));
-    assert_eq!(played.provider, Spare::new(spare, 77));
-    let listed = |at_us| Listed {
-        at_us,
-        rows: Vec::new(),
-    };
-    assert_eq!(played.listings, [listed(20), listed(30)]);
-    let timing = Settle {
-        requested: 10,
-        settle: SETTLE_US,
-    };
-    assert_eq!(
-        (played.timing, waited),
-        (timing, vec![SETTLE_US, SETTLE_US])
-    );
-    let unread = Played::timed((lost, spare), 77, &mut || None, &mut |_| {});
-    assert_eq!(unread.err().as_deref(), Some("the boot clock"));
 }
 
 /// The spare is the device whose serial is the `VOLUME` word's and differs from the identity record's, whatever
@@ -1264,7 +1182,8 @@ fn the_change_takes_the_spare_by_its_device_s_serial_and_this_host_s_instance() 
         let (mut ahead, _) = rig(&arena);
         filled_and_stopped(&cell, (&mut ahead, &mut Doubled::new()));
         let ((device, local), before) = (given(&cell), held(&cell));
-        let refused = act_given(&mut cell, (&device, &local), faithful).unwrap_err();
+        let refused =
+            act_seen(&mut cell, (&device, &local), &Seen::default(), faithful).unwrap_err();
         assert!(refused.contains(why), "{why}: {refused}");
         assert_eq!(held(&cell), before, "{why}");
     }
@@ -1292,4 +1211,656 @@ fn the_store_s_steps_start_for_the_host_the_shard_record_names_owner_alone() {
         matches!(&unchanged, Err(super::replace::Unchanged::Unmet(why)) if why.contains(&stated));
     assert!(unmet, "{unchanged:?}");
     assert_eq!(held(&cell), before);
+}
+
+/// The fenced flip takes two empty listings of the displaced volume a settle apart, the earlier a settle behind
+/// the request. A listing that holds this host's instance, the first or the second, two listings inside one
+/// settle and a first listing inside one settle of the request are each refused `Conflict` by the flip, behind
+/// the spare's naming and with the tenure ahead still in the shard record.
+#[test]
+fn the_flip_refuses_a_listing_that_holds_the_host_and_listings_inside_one_settle() {
+    type Plant = fn(&str, &mut Fenced);
+    let first: Plant = |instance, fenced| fenced.listings[0].rows = vec![instance.to_owned()];
+    let second: Plant = |instance, fenced| fenced.listings[1].rows = vec![instance.to_owned()];
+    let unsettled: Plant =
+        |_, fenced| fenced.listings[1].at_us = fenced.listings[0].at_us + SETTLE_US - 1;
+    let early: Plant = |_, fenced| fenced.requested_us = fenced.listings[0].at_us - SETTLE_US + 1;
+    for plant in [first, second, unsettled, early] {
+        let mut cell = Cell::new();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut ahead, _) = rig(&arena);
+        filled_and_stopped(&cell, (&mut ahead, &mut Doubled::new()));
+        let (former, before) = (shard_record(&cell.setup), cell_records(&cell));
+        let mut fenced = settled();
+        plant(&cell.host.0, &mut fenced);
+        let refused = act_with(&mut cell, |(lost, spare), units| {
+            fenced_as(Spare::new(spare, units), (lost, Health::Lost), 0, fenced)
+        });
+        let refused = refused.unwrap_err();
+        assert!(
+            refused.starts_with("the step flip_to refused:") && refused.contains("Conflict"),
+            "{refused}"
+        );
+        assert!(refused.contains("add_spare, displacement"), "{refused}");
+        let named = shard_record(&cell.setup);
+        assert_eq!(
+            (named.active, named.generation, named.attempts),
+            (former.active, former.generation, former.attempts)
+        );
+        assert_eq!(cell_records(&cell), before);
+        let stood = held(&cell);
+        let again = act(&mut cell).unwrap_err();
+        assert!(again.contains("with spare Some"), "{again}");
+        assert_eq!(held(&cell), stood, "a second run behind a cut one");
+    }
+}
+
+/// The listings are taken once, behind the displacement's witness and ahead of the flip: at the fence's call the
+/// shard record names the spare in its spare slot under the tenure ahead. A step that refuses ahead of the
+/// witness leaves the fence unasked.
+#[test]
+fn the_listings_are_taken_once_behind_the_witness_and_not_behind_an_earlier_refusal() {
+    use crate::failover::reconcile::Reconciler;
+    let cell = Cell::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut ahead, _) = rig(&arena);
+    filled_and_stopped(&cell, (&mut ahead, &mut Doubled::new()));
+    let former = shard_record(&cell.setup);
+    let (lock, spare) = (&cell.setup.lock, VolumeId::new(SPARE).unwrap());
+    let asked = std::cell::Cell::new(0);
+    let fence = || {
+        asked.set(asked.get() + 1);
+        let (mut client, (shard, host, _)) = crate::soak::gated_client(lock).unwrap();
+        let named = *client
+            .read::<ShardRecord>(Key::Shard(shard))
+            .unwrap()
+            .value();
+        assert_eq!(
+            (named.active, named.spare, named.generation),
+            (former.active, Some((spare, host)), former.generation)
+        );
+        Ok(settled())
+    };
+    let third = VolumeId::new("vol-0aaaaaaaaaaaaaaaa").unwrap();
+    let mut refused = Played {
+        report: (former.active, Health::Lost),
+        others: 0,
+        provider: Spare::new(third, 1 << 20),
+        fence,
+    };
+    let (client, (shard, host, _)) = crate::soak::gated_client(lock).unwrap();
+    let mut reconciler = Reconciler::new(client);
+    let volumes = (former.active, spare);
+    let unchanged = super::replace::changed(&mut reconciler, (shard, host), volumes, &mut refused);
+    assert!(unchanged.is_err() && asked.get() == 0, "{unchanged:?}");
+    drop(reconciler);
+
+    let cell = Cell::new();
+    let (mut ahead, _) = rig(&arena);
+    filled_and_stopped(&cell, (&mut ahead, &mut Doubled::new()));
+    let former = shard_record(&cell.setup);
+    let lock = &cell.setup.lock;
+    let asked = std::cell::Cell::new(0);
+    let fence = || {
+        asked.set(asked.get() + 1);
+        let (mut client, (shard, host, _)) = crate::soak::gated_client(lock).unwrap();
+        let named = *client
+            .read::<ShardRecord>(Key::Shard(shard))
+            .unwrap()
+            .value();
+        assert_eq!(
+            (named.active, named.spare, named.generation),
+            (former.active, Some((spare, host)), former.generation)
+        );
+        Ok(settled())
+    };
+    let mut plays = Played {
+        report: (former.active, Health::Lost),
+        others: 0,
+        provider: Spare::new(spare, (shape().bytes + (1 << 20)) / 4096),
+        fence,
+    };
+    let (client, (shard, host, _)) = crate::soak::gated_client(lock).unwrap();
+    let mut reconciler = Reconciler::new(client);
+    let volumes = (former.active, spare);
+    let changed = super::replace::changed(&mut reconciler, (shard, host), volumes, &mut plays);
+    let changed = changed.unwrap();
+    assert_eq!((asked.get(), &changed.fenced), (1, &settled()));
+    assert_eq!(changed.behind.generation, former.generation.get() + 1);
+}
+
+/// The identity record takes the spare last. A write that fails behind the flip, the host-local record's or the
+/// generation record's, leaves the identity of the volume ahead, so the start's admission refuses the spare's
+/// device, and a second run of the change is refused as well.
+#[test]
+fn a_change_cut_behind_the_flip_keeps_the_identity_of_the_volume_ahead_and_a_start_refuses_the_spare()
+ {
+    use super::super::cell::measure::{Unclaimed, admitted_by};
+    for (staging, why) in [
+        ("authority.tmp", "the host-local record"),
+        ("cell-generation.2.tmp", "cell-generation.2"),
+        ("cell-identity.tmp", "cell-identity: "),
+    ] {
+        let mut cell = Cell::new();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut ahead, _) = rig(&arena);
+        filled_and_stopped(&cell, (&mut ahead, &mut Doubled::new()));
+        let former = identity(&cell.base, &serial(&cell.ahead_volume()), NODES.0);
+        let state = cell.base.state.clone();
+        let cut = |volumes, units| {
+            std::fs::write(state.join(staging), b"").unwrap();
+            faithful(volumes, units)
+        };
+        let refused = act_with(&mut cell, cut).unwrap_err();
+        assert!(
+            refused.contains(why) && refused.contains("the cycle is cut"),
+            "{staging}: {refused}"
+        );
+        assert_eq!(
+            shard_record(&cell.setup).active.as_str(),
+            SPARE,
+            "{staging}: the cut stands behind the flip"
+        );
+        let held = state::read(&cell.base.state, IDENTITY).unwrap().unwrap();
+        assert_eq!(held, former, "{staging}");
+        let line = identity(&cell.base, &serial(SPARE), NODES.1);
+        let admitted = admitted_by(&cell.base.state, &line, Step::Bind, || {
+            panic!("a standing identity record takes no claim")
+        });
+        let refused =
+            matches!(&admitted, Err(Unclaimed::Refused(why)) if why.contains("or device"));
+        assert!(refused, "{staging}: {admitted:?}");
+        assert!(act(&mut cell).is_err(), "{staging}: a second run");
+        assert_eq!(
+            state::read(&cell.base.state, IDENTITY).unwrap(),
+            Some(former),
+            "{staging}"
+        );
+    }
+}
+
+/// An entry at the staging name of a record the change writes, and a refusal record that a gated open retained,
+/// each refuse the change ahead of the store's steps, with every record as it stood.
+#[test]
+fn a_staging_entry_of_a_record_the_change_writes_refuses_it_ahead_of_the_store_s_steps() {
+    let refusal = format!("{}{}", crate::bind::REFUSAL_PREFIX, "0".repeat(64));
+    for staging in [
+        "authority.tmp",
+        "cell-identity.tmp",
+        "cell-generation.2.tmp",
+        refusal.as_str(),
+    ] {
+        let mut cell = Cell::new();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut ahead, _) = rig(&arena);
+        filled_and_stopped(&cell, (&mut ahead, &mut Doubled::new()));
+        std::fs::write(cell.base.state.join(staging), b"").unwrap();
+        let before = held(&cell);
+        let refused = act(&mut cell).unwrap_err();
+        assert!(refused.contains(staging), "{staging}: {refused}");
+        assert_eq!(held(&cell), before, "{staging}");
+    }
+}
+
+/// A retirement marker that names the soak store refuses the change ahead of the store's client, and the marker
+/// and every record stand as they stood.
+#[test]
+fn a_soak_store_its_retirement_marker_names_refuses_the_change_with_nothing_written() {
+    use std::os::unix::fs::MetadataExt;
+    let mut cell = Cell::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut ahead, _) = rig(&arena);
+    filled_and_stopped(&cell, (&mut ahead, &mut Doubled::new()));
+    let store = std::fs::metadata(cell.base.state.join(crate::soak::STORE_DIR)).unwrap();
+    let born = store
+        .created()
+        .unwrap()
+        .duration_since(std::time::UNIX_EPOCH);
+    let marker = format!("{} {}\n", store.ino(), born.unwrap().as_nanos());
+    state::publish(&cell.base.state, "soak-store.retiring", marker.as_bytes()).unwrap();
+    let before = held(&cell);
+    let refused = act(&mut cell).unwrap_err();
+    assert_eq!(refused, super::super::cell::owner::MARKED);
+    assert_eq!(held(&cell), before);
+}
+
+/// The change reads the spare's root area and the node of the volume ahead before its first write. A byte other
+/// than zero, a short or failed read and a volume ahead that stands at no node each refuse it with every record
+/// as it stood.
+#[test]
+fn the_change_requires_a_blank_root_area_on_the_spare_and_a_node_of_the_volume_ahead() {
+    let mut used = vec![0; ROOT_BYTES];
+    used[ROOT_BYTES - 1] = 1;
+    let rows = [
+        (
+            Seen {
+                root: Ok(used),
+                ..Seen::default()
+            },
+            "a byte other than zero at 32767",
+        ),
+        (
+            Seen {
+                root: Ok(vec![0; ROOT_BYTES - 1]),
+                ..Seen::default()
+            },
+            "read 32767 of 32768 bytes",
+        ),
+        (
+            Seen {
+                root: Err("TimedOut".to_owned()),
+                ..Seen::default()
+            },
+            "the spare's root area: TimedOut",
+        ),
+        (
+            Seen {
+                node: Err("NotFound".to_owned()),
+                ..Seen::default()
+            },
+            "stands at no block node: NotFound",
+        ),
+    ];
+    for (seen, why) in rows {
+        let mut cell = Cell::new();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut ahead, _) = rig(&arena);
+        filled_and_stopped(&cell, (&mut ahead, &mut Doubled::new()));
+        let (device, local, before) = (spare_device(&cell), cell.local(SPARE), held(&cell));
+        let refused = act_seen(&mut cell, (&device, &local), &seen, faithful).unwrap_err();
+        assert!(refused.contains(why), "{why}: {refused}");
+        assert_eq!(held(&cell), before, "{why}");
+    }
+}
+
+/// The change judges and writes the directory its owner lock holds, whatever path the base's state names: under
+/// a base whose state names an empty directory beside it, the change runs whole, its records stand in the
+/// lock's directory, and the named directory stays empty.
+#[test]
+fn the_change_reads_and_writes_the_directory_of_its_owner_lock_whatever_the_base_names() {
+    let mut cell = Cell::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut ahead, _) = rig(&arena);
+    filled_and_stopped(&cell, (&mut ahead, &mut Doubled::new()));
+    let aside = cell.base.state.with_extension("aside");
+    std::fs::create_dir(&aside).unwrap();
+    let named = Base {
+        state: aside.clone(),
+        ..cell.base.clone()
+    };
+    let (device, local) = (spare_device(&cell), cell.local(SPARE));
+    let given = Given {
+        base: &named,
+        host: (&cell.host.0, &cell.host.1),
+        device: &device,
+        local: &local,
+        node: &|_| Ok(NODES.0.to_owned()),
+        root: &|| Ok(vec![0; ROOT_BYTES]),
+    };
+    let value = acted(&mut cell.setup.lock, &given, faithful).unwrap();
+    assert_eq!(value, record(&cell.setup, "cell-generation.2"));
+    assert_eq!(shard_record(&cell.setup).active.as_str(), SPARE);
+    assert_eq!(std::fs::read_dir(&aside).unwrap().count(), 0);
+    std::fs::remove_dir(&aside).unwrap();
+}
+
+/// The provider's stand-in lists the one volume it answers creates with, under the layout of the create, and no
+/// other volume.
+#[test]
+fn the_provider_s_stand_in_lists_its_own_volume_alone() {
+    let (own, other) = (
+        VolumeId::new(SPARE).unwrap(),
+        VolumeId::new("vol-0a").unwrap(),
+    );
+    let layout = Layout {
+        units: 312,
+        slots: 3,
+        slot_units: 5,
+        entries: 129,
+    };
+    let mut spare = Spare::new(own, 77);
+    assert_eq!(spare.create("token", layout), Ok(own));
+    let listed = ListedLayout {
+        units: 77,
+        layout: Some(layout),
+    };
+    assert_eq!(spare.read_volume(own), Ok(listed));
+    assert_eq!(spare.read_volume(other), Err(Unlisted));
+}
+
+/// The command's listings read the clock behind each settle wait: over a clock that only the wait advances, the
+/// request reading and the two listings stand one settle apart, and an unread clock refuses.
+#[test]
+fn the_command_s_listings_stand_one_settle_apart_behind_the_request_reading() {
+    let now = std::cell::Cell::new(10);
+    let waits = std::cell::Cell::new(0);
+    let wait = |us| {
+        now.set(now.get() + us);
+        waits.set(waits.get() + 1);
+    };
+    let fenced = super::replace::timed(&|| Some(now.get()), &wait).unwrap();
+    let expected = Fenced {
+        requested_us: 10,
+        listings: [listed(10 + SETTLE_US), listed(10 + 2 * SETTLE_US)],
+        settle_us: SETTLE_US,
+    };
+    assert_eq!((fenced, waits.get()), (expected, 2));
+    let unread = super::replace::timed(&|| None, &|_| {});
+    assert_eq!(unread, Err("the boot clock".to_owned()));
+}
+
+struct Listing(Result<Vec<super::super::cell::units::Live>, String>);
+
+impl super::super::cell::units::Units for Listing {
+    fn active(
+        &mut self,
+        prefix: &str,
+        _: u64,
+    ) -> Result<Vec<super::super::cell::units::Live>, String> {
+        assert_eq!(prefix, "made-run-1-4-", "the cycle's own units");
+        self.0.clone()
+    }
+
+    fn stop(&mut self, _: &str, _: u64) -> Result<super::super::cell::units::Stopped, String> {
+        unreachable!("replace stops no unit")
+    }
+
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
+        unreachable!("replace reads no unit's environment")
+    }
+}
+
+/// The command's exits ahead of its act, where the case runs in the host's PID namespace. It exits 2 for an
+/// event other than `replace`, a missing word of the spare, an unread host identity, a held lifecycle lock, an
+/// active unit of the cycle, a full state directory and a device the probe refuses. It exits 1 for a failed
+/// listing of the units, a held owner lock, a custody mark of this boot, a standing mappings record and a state
+/// directory with no start; the owner lock, the mark and the mappings record refuse ahead of the probe. Each row
+/// leaves the state directory's entries as they stood and prints no line.
+#[test]
+fn replace_exits_2_for_its_words_a_busy_cycle_or_an_unread_device_and_1_for_a_cell_not_at_rest() {
+    use super::super::cell::binding::{Host, OwnerLock};
+    use super::super::cell::commands::{lifecycle, own_euid};
+    use super::super::cell::inputs::Reader;
+    use super::super::cell::units::Live;
+    use super::authority::{ATTACHMENT, INSTANCE, VOLUME};
+    use super::commands_tests::custody::Cycle;
+    use super::replace::{Reads, replaced_by};
+    let host = Host::system();
+    if host.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("skipped: the command's rows need the host's PID namespace");
+        return;
+    }
+    let _live = crate::bind::fixture::Live::enter();
+    let mut cycle = Cycle::new();
+    std::fs::remove_file(cycle.state.join("mappings")).unwrap();
+    let sample = crate::bind::mappings_tests::sample(None);
+    let words = [
+        (INSTANCE, sample.instance.as_str()),
+        (VOLUME, SPARE),
+        (ATTACHMENT, "attach-2"),
+        ("EVENT", "replace"),
+    ];
+    for (name, word) in words {
+        cycle.vars.insert(Reader::name(name), word.to_owned());
+    }
+    let locks = ["bind.lock", "cell-lifecycle.lock"];
+    let entries = |cycle: &Cycle| {
+        let mut names: Vec<_> = (std::fs::read_dir(&cycle.state).unwrap())
+            .map(|entry| entry.unwrap().file_name())
+            .filter(|name| !locks.iter().any(|lock| name.as_os_str() == *lock))
+            .collect();
+        names.sort();
+        names
+    };
+    let probed = std::cell::Cell::new(0);
+    let identity = Some((sample.instance.clone(), sample.boot.clone()));
+    let run = |cycle: &Cycle, live: Result<Vec<Live>, String>, read: bool, known: bool| {
+        let (before, asked) = (entries(cycle), probed.get());
+        let probe = |_: &Base, _: &OwnerLock| {
+            probed.set(probed.get() + 1);
+            match read {
+                true => Ok(Device {
+                    serial: serial(SPARE),
+                    namespace: NODES.1.to_owned(),
+                    size: 2 << 30,
+                    step: Step::Bind,
+                    bound: None,
+                    resolved: None,
+                    boot: sample.boot.clone(),
+                }),
+                false => Err("the serial is unreadable".to_owned()),
+            }
+        };
+        let reads = Reads {
+            identity: identity.clone().filter(|_| known),
+            probe: &probe,
+            node: &|_| Ok(NODES.0.to_owned()),
+            root: &|_, _| Ok(vec![0; ROOT_BYTES]),
+            clock: &|| Some(1),
+            wait: &|_| {},
+        };
+        let mut out = Vec::new();
+        let caller = (own_euid(), (0, &host));
+        let exit = replaced_by(&cycle.var(), caller, |_| Listing(live), &reads, &mut out);
+        assert_eq!(entries(cycle), before, "the state directory's entries");
+        assert!(out.is_empty(), "no line");
+        (exit, probed.get() - asked)
+    };
+    let idle = || Ok(Vec::new());
+
+    assert_eq!(
+        run(&cycle, idle(), false, true),
+        (2, 1),
+        "the probe refuses the device"
+    );
+    assert_eq!(run(&cycle, idle(), true, true), (1, 1), "no start stands");
+    assert_eq!(
+        run(&cycle, idle(), true, false),
+        (2, 0),
+        "the host's identity is unread"
+    );
+    let active = Live {
+        unit: "made-run-1-4-1".to_owned(),
+        state: Some("active".to_owned()),
+        named: true,
+    };
+    assert_eq!(
+        run(&cycle, Ok(vec![active]), true, true),
+        (2, 0),
+        "a unit is active"
+    );
+    let unlisted = Err("the listing failed".to_owned());
+    assert_eq!(
+        run(&cycle, unlisted, true, true),
+        (1, 0),
+        "the units do not list"
+    );
+    let held = lifecycle(&cycle.state).unwrap();
+    assert_eq!(
+        run(&cycle, idle(), true, true),
+        (2, 0),
+        "the lifecycle lock is held"
+    );
+    drop(held);
+    let held = OwnerLock::acquire(&cycle.state).unwrap();
+    assert_eq!(
+        run(&cycle, idle(), false, true),
+        (1, 0),
+        "the owner lock is held"
+    );
+    drop(held);
+    let mark = super::super::cell::measure::UNSTOPPED;
+    state::publish(&cycle.state, mark, sample.boot.as_bytes()).unwrap();
+    assert_eq!(
+        run(&cycle, idle(), false, true),
+        (1, 0),
+        "a custody mark of this boot"
+    );
+    std::fs::remove_file(cycle.state.join(mark)).unwrap();
+    sample.write(&cycle.state.join("mappings")).unwrap();
+    assert_eq!(
+        run(&cycle, idle(), false, true),
+        (1, 0),
+        "a mappings record stands"
+    );
+    std::fs::remove_file(cycle.state.join("mappings")).unwrap();
+    for (name, word) in [("EVENT", Some("return")), ("EVENT", None), (VOLUME, None)] {
+        let kept = cycle.vars.clone();
+        match word {
+            Some(word) => cycle.vars.insert(Reader::name(name), word.to_owned()),
+            None => cycle.vars.remove(&Reader::name(name)),
+        };
+        assert_eq!(run(&cycle, idle(), true, true), (2, 0), "{name}: {word:?}");
+        cycle.vars = kept;
+    }
+    let room = super::super::cell::exercise::SCAN_ENTRIES - super::replace::RESERVE;
+    for filler in entries(&cycle).len()..room {
+        std::fs::write(cycle.state.join(format!("filler-{filler}")), b"").unwrap();
+    }
+    assert_eq!(run(&cycle, idle(), true, true), (1, 1), "the reserve fits");
+    std::fs::write(cycle.state.join("filler-past"), b"").unwrap();
+    assert_eq!(
+        run(&cycle, idle(), true, true),
+        (2, 0),
+        "the reserve passes the bound"
+    );
+}
+
+struct Watched<'w> {
+    state: &'w std::path::Path,
+    text: Vec<u8>,
+    free: Vec<bool>,
+    broken: bool,
+}
+
+impl std::io::Write for Watched<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        use super::super::cell::binding::OwnerLock;
+        let cycle = super::super::cell::commands::lifecycle(self.state);
+        let owner = OwnerLock::acquire(self.state);
+        self.free.push(cycle.is_ok() && owner.is_ok());
+        if self.broken {
+            return Err(std::io::ErrorKind::BrokenPipe.into());
+        }
+        self.text.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The whole command over a cell whose first gated start stopped cleanly, where the case runs in the host's PID
+/// namespace. It exits 0 behind one `GENERATION` line that is the lodged record, written with both locks free,
+/// and the host-local record binds the spare under the pair a gated open demands. A writer that fails gives
+/// exit 1 with the record standing.
+#[test]
+fn replace_runs_to_exit_0_with_its_generation_line_and_exit_1_where_the_line_does_not_print() {
+    use super::super::cell::binding::{Host, OwnerLock};
+    use super::super::cell::commands::own_euid;
+    use super::super::cell::inputs::Reader;
+    use super::authority::{ATTACHMENT, INSTANCE, VOLUME};
+    use super::replace::{Reads, replaced_by};
+    let host = Host::system();
+    if host.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("skipped: the command's rows need the host's PID namespace");
+        return;
+    }
+    for broken in [false, true] {
+        let mut cell = Cell::new();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut ahead, _) = rig(&arena);
+        filled_and_stopped(&cell, (&mut ahead, &mut Doubled::new()));
+        let aside = cell.base.state.with_extension("aside");
+        std::fs::create_dir(&aside).unwrap();
+        let elsewhere = crate::bind::OwnerLock::acquire(&aside).unwrap();
+        drop(std::mem::replace(&mut cell.setup.lock, elsewhere));
+        let state = cell.base.state.to_str().unwrap().to_owned();
+        let bytes = shape().bytes.to_string();
+        let words = [
+            ("RUN", RUN),
+            ("CYCLE", "1"),
+            ("DEVICE", "/dev/nvme2n1"),
+            ("BYTES", bytes.as_str()),
+            ("STATE", state.as_str()),
+            ("LIMIT_S", "160"),
+            ("WC_MANIFEST", "/etc/kestrike/wc.json"),
+            ("EVENT", "replace"),
+            (INSTANCE, cell.host.0.as_str()),
+            (VOLUME, SPARE),
+            (ATTACHMENT, "attach-2"),
+        ];
+        let var = |name: &str| {
+            let word = words.iter().find(|(short, _)| Reader::name(short) == name);
+            word.map(|(_, word)| std::ffi::OsString::from(word))
+        };
+        let device = spare_device(&cell);
+        let now = std::cell::Cell::new(10);
+        let reads = Reads {
+            identity: Some(cell.host.clone()),
+            probe: &|_: &Base, _: &OwnerLock| Ok(device.clone()),
+            node: &|_| Ok(NODES.0.to_owned()),
+            root: &|_, _| Ok(vec![0; ROOT_BYTES]),
+            clock: &|| Some(now.get()),
+            wait: &|us| now.set(now.get() + us),
+        };
+        let mut out = Watched {
+            state: &cell.base.state,
+            text: Vec::new(),
+            free: Vec::new(),
+            broken,
+        };
+        let idle = |_: &Base| Sleeping;
+        let exit = replaced_by(&var, (own_euid(), (0, &host)), idle, &reads, &mut out);
+        let lodged = state::read(&cell.base.state, "cell-generation.2").unwrap();
+        let lodged = lodged.expect("the record stands");
+        assert_eq!(out.free, [true], "one write, with both locks free");
+        match broken {
+            true => assert_eq!((exit, out.text.is_empty()), (1, true)),
+            false => {
+                assert_eq!(exit, 0);
+                let text = String::from_utf8(out.text).unwrap();
+                assert_eq!(text, format!("\nGENERATION {lodged}"));
+                let value: Value = serde_json::from_str(lodged.trim_end()).unwrap();
+                assert_eq!(
+                    value["settle"],
+                    serde_json::json!({"requested_us": 10, "settle_us": SETTLE_US})
+                );
+            }
+        }
+        let lock = crate::bind::OwnerLock::acquire(&cell.base.state).unwrap();
+        let laid = LocalSource::local(&lock).unwrap();
+        assert_eq!(laid.pair(), super::commands::demanded());
+        assert_eq!(
+            (
+                laid.binding().volume.as_str(),
+                laid.binding().attachment.as_str()
+            ),
+            (SPARE, "attach-2")
+        );
+        drop(lock);
+        std::fs::remove_dir_all(&aside).unwrap();
+    }
+}
+
+struct Sleeping;
+
+impl super::super::cell::units::Units for Sleeping {
+    fn active(
+        &mut self,
+        prefix: &str,
+        _: u64,
+    ) -> Result<Vec<super::super::cell::units::Live>, String> {
+        assert_eq!(prefix, "simulated-1-", "the cycle's own units");
+        Ok(Vec::new())
+    }
+
+    fn stop(&mut self, _: &str, _: u64) -> Result<super::super::cell::units::Stopped, String> {
+        unreachable!("replace stops no unit")
+    }
+
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
+        unreachable!("replace reads no unit's environment")
+    }
 }

@@ -98,6 +98,14 @@ pub(crate) fn laid(lock: &mut crate::bind::OwnerLock, record: &LocalRecord) -> R
         Ok(_) => return Err(Unlaid::Standing("a record that reads".to_owned())),
         Err(refused) => return Err(Unlaid::Standing(shown(&refused))),
     }
+    written(lock, record)
+}
+
+pub(crate) fn written(
+    lock: &mut crate::bind::OwnerLock,
+    record: &LocalRecord,
+) -> Result<(), Unlaid> {
+    let shown = |error: &dyn std::fmt::Debug| format!("{error:?}");
     (lock.persist_local(record)).map_err(|error| Unlaid::Unwritten(shown(&error)))?;
     match LocalSource::local(&*lock) {
         Ok(read) if &read == record => Ok(()),

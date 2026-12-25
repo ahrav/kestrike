@@ -7,7 +7,8 @@ states what the gated module adds. `prepare` prints its own inputs between its r
 
 ## What the cell must supply
 
-A cell starts the gated cases `prepare`, `start` and `check` with `env`, one `NAME=VALUE` word for each input,
+A cell starts the gated cases `prepare`, `start`, `check` and, in a cycle of the exercise `replacement`,
+`replace` with `env`, one `NAME=VALUE` word for each input,
 the test executable of the `kestrike` library target, `--ignored`, `--exact`, the case's full name and
 `--nocapture`. The
 gated `start` runs the case `owner` as its transient unit. An executable that holds no case of the name runs
@@ -45,7 +46,8 @@ the cache's own owner.
   directory stands on the host's system disk.
 - **`prepare`** runs the case `storage::device::spdk::hardware_tests::gated::commands::prepare` once in a cycle,
   behind `wipe` and ahead of the first `start`. A gated open reads the state directory's host-local record in its
-  preflight and is refused `local` without it; this case is the one command that lays that record on a cell.
+  preflight and is refused `local` without it; this case lays that record for the cycle's first volume, and
+  `replace` lays it again for a spare.
   Both starts of a cycle run with one list of words, so the writer is a step of its own. Its inputs:
 
   | Variable | Value |
@@ -123,7 +125,8 @@ the cache's own owner.
   both starts, behind `!start`. Its lines and codes are stated below.
 - **`replace`** runs the case `storage::device::spdk::hardware_tests::gated::commands::replace` in a cycle of
   the exercise `replacement` on a volume that several hosts can reach, between a `stop` that ended with 0 and
-  the next `start`. [The step replace](#the-step-replace) states its words, its requirements and its record.
+  the next `start`. [The step replace](#the-step-replace) states its words, its requirements and its record,
+  and the step that `check` runs under this event.
 - **`release`**, the cell's act of that name, is the cycle's last step: the cache's own owner leaves a
   reservation on the volume that no gated case releases.
 - The exercise sets `KESTRIKE_CELL_KEYS=32` on each command that reads the pattern: both starts, `fill` and
@@ -1145,59 +1148,121 @@ block node), `KESTRIKE_CELL_BYTES`, `KESTRIKE_CELL_STATE`, `KESTRIKE_CELL_LIMIT_
 `KESTRIKE_CELL_INSTANCE`, `KESTRIKE_CELL_VOLUME` (B's volume ID) and `KESTRIKE_CELL_ATTACHMENT` (B's
 attachment ID).
 
-The cell supplies B attached to the owner host's instance alone, with no registrant and a blank root area. A
-registrant of another pair than the gate fixture's refuses B's open behind the bump, and a root of an earlier
-cycle at or above the new session refuses the cold open as `StaleSession`. The cell's `release` at the
-cycle's end names B. A keeps the reservation that its tenure left: the product's replacement sends A no
-command, so the cell gives it up by a `release` of its own over A's node.
+The cell supplies B attached to the owner host's instance alone, on the kernel's driver, with no registrant
+and a root area of zero bytes. A registrant of another pair than the gate fixture's refuses B's open behind
+the bump with `Exit::Retire fresh::Check::Acquire`. The cell's `release` at the cycle's end names B. A keeps
+the reservation that its tenure left: the product's replacement sends A no command, so the cell gives it up
+by a `release` of its own over A's node. The cell holds the state directory's lifecycle lock and owner lock
+for the whole change. A writer of the store on another host and a detach of either volume outside those
+locks are outside what the cell arranges, and a pass says nothing of them.
 
-Under the directory's lifecycle lock and owner lock the case requires each of these, and exits 1 with every
-record as it stood where one fails:
+Under the two locks the case requires each of these, and exits 1 where one fails, with every record as it
+stood. The store's `watermark` file is the one exception: the store's client can write it when it opens and
+reads the store for the last requirement.
 
-- the last start's open record reads an accepted open of the gated owner, and its end record a clean stop;
+- the last start's open record reads an accepted open of the gated owner, its end record a clean stop, and no
+  `open`, `end`, `tenure`, `took` or `ready` record stands above that start;
 - no custody mark of this boot stands, and no mappings record stands;
 - no `cell-generation.<ordinal>` record stands;
 - the host-local record reads whole and binds this host's instance and a volume, A;
 - the identity record states this run, cycle and byte count and the serial of A, the device at
   `KESTRIKE_CELL_DEVICE` reads another serial, and that serial is the one of `KESTRIKE_CELL_VOLUME`;
-- the shard record names A active under this host with no spare, and no replacement receipt stands. The
-  product's `replacement` refuses a shard record of another reach than shared, ahead of every write.
+- `KESTRIKE_CELL_INSTANCE` names this host's instance, and B's device holds `KESTRIKE_CELL_BYTES` by the
+  cell's rule for a device's size;
+- A's serial resolves to a block node of this host, which the record states;
+- the first 32768 bytes of B's node, the two root blocks, read whole inside `KESTRIKE_CELL_LIMIT_S` seconds
+  and hold zero bytes alone. A volume that an earlier cycle wrote is refused here, since a root it kept below
+  the new session would let B open with that cycle's objects;
+- no entry stands at the staging name of the host-local record, of the identity record or of the generation
+  record, and no `authority-refused-*` record stands, which a gated open that refused retains and B's open
+  would read;
+- the soak store's directory stands and no retirement marker names it;
+- the store opens, its shard record names A active under this host with no spare, no replacement receipt
+  stands, and A's volume record reads. The product's `replacement` refuses a shard record of another reach
+  than shared, ahead of every write.
 
-The case plays three things and names each in its record. The control plane's report reads A lost, with no
-other volume impaired. The provider answers the create with B and lists B at its device's capacity under the
-layout of the create. The two listings of A that the fenced flip asks read empty, at readings of
-`CLOCK_BOOTTIME` one second apart behind a request reading one second earlier. The case sends no detach, and A
-stays attached to the host for the whole cycle: `former_attached` states it. The layout the receipt takes is
-the one A's volume record holds.
+The case plays what the zone loop reads from a control plane and a provider, and names each play in its
+record:
+
+- `qualification`: the standby gate of the test build, which reads qualified;
+- `loss-report`: the control plane's report reads A lost, with no other volume impaired;
+- `provider`: the provider answers the create with B and lists B at its device's capacity under the layout of
+  the create. The layout the receipt takes is the one A's volume record holds;
+- `spare-health` and `spare-attachment`: B reads available and attached to this host's instance alone;
+- `peers` and `era`: no peer host stands beside this one, and the attach entry takes the host report's era;
+- `displaced-listing`, twice: the two listings of A that the fenced flip asks read empty.
 
 The product's steps run in the zone loop's order, each through `Reconciler`: `replacement`,
 `create_replacement`, `record_attach` for B at this host, `add_spare`, `displacement`, `flip_to` with the two
-listings, and `retire` of A. The case writes no store record itself. A step that the product refuses ends the
-case with 1 and names the step; the store keeps what the steps ahead of it wrote, and the cycle begins again
-at `wipe`.
+listings, and `retire` of A. The zone loop runs the create through `create_attempt` and the flip through
+`fenced_flip`, which make the same store writes as the `create_replacement` and `flip_to` that the case
+calls. The case takes the listings behind the witness that `displacement` returns: it reads `CLOCK_BOOTTIME`
+for the request, waits one second, reads the first listing's time, waits one second and reads the second's.
+The settle time is that one second. Where an owner runs, the product asks a settle time above 120 seconds,
+which covers that owner's poll of a listing; here A's owner has stopped, no unit of the cycle is active, and
+the listings are played, so the second measures nothing of a device. The case sends no detach, and A stays
+attached to the host for the whole cycle. The case writes no store record itself. A step that the product refuses ends the case with 1 and names the step; the store keeps what
+that step and the steps ahead of it wrote, and the cycle begins again at `wipe`.
 
-Behind the steps the case lays B's host-local record over A's, under the pair a gated open demands, replaces
-the identity record with B's line, and lodges `cell-generation.<ordinal>` as its last write. The ordinal is
-the one the next `start` draws. It prints the record as the line `GENERATION` and exits 0.
+Behind the steps the case lays B's host-local record over A's, under the pair a gated open demands, and reads
+it back. It then lodges `cell-generation.<ordinal>`, whose ordinal is the one the next `start` draws, and
+replaces the identity record with B's line as its last write. A change that ends between the flip and that
+last write leaves the identity record of A: a `start` on B's device is refused as a state directory of
+another device, a second `replace` is refused, and the cycle begins again at `wipe`. The case prints the
+record as the line `GENERATION` and exits 0.
 
 | Member | Value |
 | --- | --- |
 | `form`, `run`, `cycle`, `ordinal` | the record's form, the cycle's run and number, and the ordinal of the start that opens B |
-| `former`, `successor` | each `serial`, `generation` and `attempts`: A under the tenure the shard record named ahead of the flip, and B under the tenure it names behind it, whose `attempts` is 0 until B's open bumps it |
-| `report` | `harness`: the cell reported the loss |
-| `owner`, `reach`, `host`, `volumes` | `gated`, `shared`, the store's host number, and the volume IDs of `former` and `successor` |
-| `played` | the three plays in their order: `loss-report`, `provider` with the receipt's token, B's capacity in units and the layout, and `displaced-listing` twice, each with its reading and its rows |
-| `settle` | the request reading and the settle time of the listings, in microseconds |
-| `former_attached` | `true`: the listings were played and A stayed attached |
-| `acts` | each step with its result, in order: the seven steps of the product, `host-local-record` and `identity` |
+| `former`, `successor` | each `serial`, `generation`, `owner` and `attempts`: A under the tenure the shard record named ahead of the flip, and B under the tenure it names behind it, whose `attempts` is 0 until B's open bumps it |
+| `report`, `observed`, `open` | `harness`, `false` and `null`: the cell reported the loss, and no open of a device observed it |
+| `composition`, `reach` | `cache` and `shared` |
+| `volumes`, `nodes` | the volume IDs and the block nodes of `former` and `successor`; A's node is the one its serial resolved to under the locks |
+| `spare_root` | `bytes` 32768 and `zero` true: the reading of B's root area ahead of the first write |
+| `played` | the plays above in their order, each an object whose `play` names it |
+| `played`: `qualification` | `gate`: `the test build's` |
+| `played`: `loss-report` | `volume`, A's volume ID; `health`, `lost`; `others`, the count of other impaired volumes, 0 |
+| `played`: `provider` | `token`, the receipt's; `volume`, B's volume ID; `units`, B's capacity in units of 4096 bytes; `layout`, the receipt's, with `units` (the units of the prefix), `slots`, `slot_units` and `entries` |
+| `played`: `spare-health`, `spare-attachment` | `volume`, B's volume ID, with `health`, `available`, and with `rows`, this host's instance alone |
+| `played`: `peers`, `era` | `rows`, empty, and `era`, the host report's |
+| `played`: `displaced-listing` | `volume`, A's volume ID; `at_us`, the listing's reading in microseconds; `rows`, empty |
+| `settle` | `requested_us` and `settle_us`: the request reading and the settle time of the listings, in microseconds |
+| `acts` | each step in order, as `act` and `result`: the seven steps of the product and `host-local-record` |
 
-The case exits 2 with no record changed for a word it cannot take, an event other than `replace`, a held
-lifecycle lock, an active unit of the cycle, a state directory whose entries with the case's reserve of 4 pass
-16384, and a device the probe refuses; each but the last comes ahead of the owner lock. It exits 1 for an
-owner lock it cannot take, a clock or a listing of the units that fails, a requirement that fails, a step the
-product refuses, a write of its own that fails behind the flip, and a line that does not print, behind which
-the record stands.
+The case exits 2 with no record changed for a word it cannot take, an event other than `replace`, a caller
+or a state directory that the cell's rule refuses, a held lifecycle lock, a state directory whose entries do
+not scan or with the case's reserve of 3 pass 16384, an active unit of the cycle, a host whose instance and
+boot IDs do not read, and a device the probe refuses; each but the last comes ahead of the owner lock. It
+exits 1 for a lifecycle lock that fails for another cause than its holder, an owner lock it cannot take, a
+clock or a listing of the units that fails, a requirement that fails, a step the product refuses, a write of
+its own that fails behind the flip, and a line that does not print, behind which the record stands.
+
+### The check of a replace
+
+The cycle's `check` runs with `KESTRIKE_CELL_EVENT=replace` in the event arm. Under that event and arm alone
+the cell's rule 4 asks a cold open at a higher generation than each line of the ledger, and `check` runs one
+step behind a cell's check that ended with 0 and a result that passed. The step judges the start the cell's
+check judged:
+
+- it reads `check:4` where that start's open is not cold, where no `cell-generation.<ordinal>` record stands
+  for it, and where the record's successor generation is not the open's. A record that does not read as one
+  of this run, cycle and start ends the check with exit 2;
+- it requires the ledger's rows ahead of the judged open's session to be the pattern's acts, whole and in
+  order, and ends with exit 1 where they are not. Each row is an act that A's owner acknowledged;
+- it takes each key whose last row is an invalidation of that tenure, and ends with exit 2 where the seed and
+  the key count leave no such key;
+- it sends each such key one fill at the invalidation's version and then one read, under the judged open's
+  session. The owner has to refuse the fill and the read has to miss. A fill that the owner acknowledges, and
+  a hit behind a refused fill, read `check:covered-fill`, name the key on standard error and end the step
+  with no further request. Another answer ends the check with exit 1.
+
+The step appends no row to the ledger and writes no record. A rule that fails replaces the cell's `RESULT`
+line: `ok` reads false under the rule's code. The control arm, and a check under another event, send no such
+fill and print the cell's result as it stands.
 
 A pass of the cycle shows one host and two volumes, neither physically removed. The cell reported the loss
 and answered the provider's create with a volume that stood already. The zone loop ran none of the steps: the
-case called them in its order. A pass says nothing of a provider's detach or of a deployed control plane.
+case called them in its order. The pass shows that B opened cold at the generation behind A's, that each key
+missed ahead of its refill, and that B's owner refused a fill at each version an invalidation acknowledged on
+A covers: the owner read that coverage from the store's pages. A pass says nothing of a provider's detach or
+of a deployed control plane.
