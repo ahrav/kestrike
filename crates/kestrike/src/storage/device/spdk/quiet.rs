@@ -9,21 +9,24 @@
 //! | 3 | the function's device file, opened through its group | a busy group, a refused request |
 //! | 4 | the command register | all zeroes, all ones, memory decoding clear, bus mastering set, a failed read |
 //! | 5 | the low word of the controller's capabilities, which holds its timeout, and its configuration and status | all ones, a failed read, a capabilities' low word with no queue size |
-//! | 6 | where the enable bit reads set: ready awaited where it reads clear, the bit written clear, the status polled until ready reads clear | a wait passes its count of reads, an invalid or failed read, a failed write |
+//! | 6 | where the enable bit reads set: ready awaited where it reads clear, the bit written clear, the status polled until ready reads clear | a timeout that leaves a wait no read, a wait passes its count of reads, an invalid or failed read, a failed write |
 //! | 7 | the certificate: configuration and status by [`disable_proven`], then the command register | a mismatch, an invalid or failed read |
 //! | 8 | every descriptor of the function closed | a close fails |
 //! | 9 | the mark removed by the caller's `lift`, which takes the [`Certificate`] by value | the removal fails |
 //!
 //! - ORDER: no step runs ahead of the one above it, and a refused step runs none below it. A refusal of steps 1 to 8 therefore leaves the mark, since `lift` is the last step and the one place a [`Certificate`] goes. A refusal of step 9 is the removal's own failure, and what stands at the mark's name behind it is the removal's to answer.
 //! - ONE-WRITE: the proof writes one register, once: the controller's configuration with its enable bit clear, at step 6, and only where that bit read set. It writes nothing to the function's configuration space, and nothing behind a refusal.
-//! - READ-BACK: the certificate is a read-back in every branch. Where the controller already reads disabled, step 6 writes nothing and step 7 still reads. The kernel's own acts at the open of the device file, its clear of bus mastering and its try of a reset, are no act of the proof and prove nothing here: step 4 reads the command register behind them and step 7 reads it again.
-//! - BOUNDED-WAITS: each of the two waits of step 6 is at most [`READS`] reads of the status, [`INTERVAL`] apart, and fewer where the controller's own timeout (the field of its capabilities, in units of 500 ms) is shorter. A wait that passes its count is refused, and so is a timeout that leaves a wait no read, ahead of the write. A restart must fit the owner's restart grace, so no wait takes more than [`READS`] reads, also where the controller's own timeout is longer: a controller that needs longer than the count to drop ready is refused where the specification would let a host wait on, which refuses one start more and admits none.
+//! - READ-BACK: the certificate is a read-back in every branch. Where the controller already reads disabled, step 6 writes nothing and step 7 still reads. The kernel's own acts at the open of the device file, its clear of bus mastering and its try of a reset, are no act of the proof and prove nothing here: step 4 reads the command register behind them and step 7 reads it again. The kernel acts on the function again at step 8's closes, behind the certificate, and the proof reads nothing behind them: that bus mastering reads clear there is asserted on a host by the ignored case of `hardware_tests/quiet_route.rs`, which no lane runs.
+//! - BOUNDED-WAITS: each of the two waits of step 6 is at most [`READS`] reads of the status, each behind a pause of [`INTERVAL`], and fewer where the controller's own timeout (the field of its capabilities, in units of 500 ms) is shorter. A wait that passes its count is refused, and so is a timeout that leaves a wait no read, ahead of the write. The count bounds the reads of one wait. It is a floor on the wait's time and no ceiling: the proof reads no clock, so a pause that wakes late and the time each read takes are not counted, and one proof can take both waits. No wait takes more than [`READS`] reads, also where the controller's own timeout is longer: a controller that needs longer than the count to drop ready is refused where the specification would let a host wait on. A controller that reads enable clear and ready set at step 5, a disable still in progress, is waited for by nothing and refused at step 7, at each start until ready reads clear. Each of these refuses a start and admits none.
 //! - CERTIFICATE: a [`Certificate`] is made by step 7 alone. It has no public constructor, is neither `Clone` nor `Copy`, and the mark's removal takes it by value, so no word, option or environment value stands in for the proof.
 //!
 //! What the proof covers and what it leaves:
 //!
 //! - It covers the controller's writes from its certificate on and undoes none made before it. The stretch at the kill, from the release of the dead owner's memory to the close of its device file, is closed by an IOMMU alone.
 //! - That a controller with live queues completes the disable and then sends nothing rests on the NVMe specification's text on the enable bit (NVM Express Base Specification, Controller Configuration, Enable): a controller whose enable bit is cleared stops processing commands and posting completions, and reports the end of that reset by clearing ready.
+//! - That a write the controller sent ahead of the certificate's reads has reached memory when those reads return rests on the bus's ordering of a read's completion behind writes the same function sent earlier. No step reads it, and this tree does not check it.
+//! - Of the controller's status the waits and the certificate read the ready bit alone. The fatal status bit is not read: a controller that reads disabled and not ready is certified whatever that bit reads.
+//! - `Ok` of step 8's closes shows that this process gave up its descriptors of the function. A child process started meanwhile that holds a copy of one keeps the group busy, and the driver's attach then refuses.
 //! - A function whose function-level-reset bit reads set is refused at step 2: nothing here is built for that shape.
 //! - The proof is built for a function with no IOMMU behind it. The device file's module refuses a group in an IOMMU's domain at step 3.
 
@@ -133,7 +136,7 @@ pub(crate) trait Controller {
     fn registers(&self) -> Result<Self::Registers, Unopened>;
 }
 
-/// The function's configuration space, read alone: the proof writes nothing to it.
+/// The function's configuration space, read alone: the proof writes nothing to it. A refusal of steps 2 to 7 drops the handle with no call of `close`.
 pub(crate) trait Config {
     /// Whether the function advertises function-level reset, with `InvalidData` for a capability list that does not read to its end and so shows neither answer.
     fn flr(&self) -> io::Result<bool>;
@@ -143,7 +146,7 @@ pub(crate) trait Config {
     fn close(self) -> io::Result<()>;
 }
 
-/// The controller's registers. The one write is the configuration's.
+/// The controller's registers. The one write is the configuration's. A refusal of steps 4 to 7 drops the handle with no call of `close`.
 pub(crate) trait Registers {
     /// The low word of the controller's capabilities, which holds its timeout.
     fn capabilities(&self) -> io::Result<u32>;
@@ -156,7 +159,7 @@ pub(crate) trait Registers {
 
 /// Walks the proof's nine steps against `controller` in the module's order and returns `Ok` only behind the last: `lift`, the mark's removal, called with the certificate once every descriptor of the function is closed. `pause` waits out one [`INTERVAL`] ahead of each read of a wait.
 ///
-/// The caller holds the volume's owner lock and the lock of the controller's address through the call, and starts its environment only behind `Ok`.
+/// The caller holds the volume's owner lock and the lock of the controller's address through the call, and starts its environment only behind `Ok`. The lock of an address pins no function: the caller has established that the function at the address is the volume's controller. It passes as `lift` the removal of that volume's mark, and the removal is the caller's: this module shows only where a [`Certificate`] is made and that it reaches `lift` once. Between step 8 and step 9 the caller's two locks, and not the group, keep other users of this crate from the function; a program that takes neither lock is outside what the proof excludes.
 ///
 /// # Errors
 ///

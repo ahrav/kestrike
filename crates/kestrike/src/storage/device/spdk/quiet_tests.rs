@@ -2,7 +2,7 @@
 //!
 //! The function is the file-backed function of the PCI cases: a `config` file whose command register the cases read behind the proof. The registers are a script on a scripted clock: the proof's `pause` advances the clock, the status answers by the clock, and every call the proof makes is written to one order log. The device file's open does to the function what the kernel does at that open, by the case's script: it leaves the command register the case names.
 //!
-//! Each refusal case asserts the step and the words of the refusal, that the mark stands with its bytes, each write of the controller's configuration, and the function's command register behind the proof, which the proof must leave as the device file's open left it, or as it stood ahead of the proof where that open did not return. The mark is a file the case's `lift` removes by its bytes, as the caller's removal does. The passing cases hold the order log to the module's table and the certificate to its read-backs.
+//! Each refusal case asserts the step and the words of the refusal, that the mark stands with its bytes, each write of the controller's configuration, and the function's command register behind the proof. The proof writes nothing to the function's configuration space, so behind a case that register reads what the scripted open and the case's own script left of it. On a host what it reads behind a refusal is the kernel's, by its acts at the device file's open and at each close, which the doubles script at an open that returns and nowhere else. The mark is a file the case's `lift` removes by its bytes, as the caller's removal does. The passing cases hold the order log to the module's table and the certificate to its read-backs.
 //!
 //! The control runs a refusal's check over a planted proof that certifies with nothing read: the mark is lifted and the check fails. One case holds the device file's own registers to the controller's offsets, over an ordinary file.
 
@@ -167,7 +167,7 @@ impl Controller for Double {
         })
     }
 
-    /// The open leaves the command register the scene names, as the kernel's acts at that open leave one of their own. A refused open leaves the function as it stood.
+    /// The open leaves the command register the scene names, as the kernel's acts at that open leave one of their own. A refused open is scripted to leave the function as it stood; on a host the kernel can act on the function ahead of a refusal at a later request of the open, and it acts again at each close.
     fn registers(&self) -> Result<Scripted, Unopened> {
         self.seen.note("device file: open");
         if let Some(unopened) = self.scene.unopened {
