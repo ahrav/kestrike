@@ -239,7 +239,8 @@ fn one_misread_of_the_second_issue_of_the_read_that_holds_the_log_s_end_holds_th
 }
 
 #[test]
-fn a_restart_with_no_fault_reads_each_unit_once_and_the_block_of_the_tail_twice() {
+fn a_restart_with_no_fault_reads_each_unit_once_and_each_block_from_the_tail_to_the_recorded_end_twice()
+ {
     let base = base(1);
     let mut reads = base.reads.clone();
     reads.sort_unstable();
@@ -247,8 +248,22 @@ fn a_restart_with_no_fault_reads_each_unit_once_and_the_block_of_the_tail_twice(
         .filter(|pair| pair[0] == pair[1])
         .map(|pair| pair[0])
         .collect();
-    assert_eq!(twice, [base.unwritten], "{reads:?}");
-    assert_eq!(reads.len(), 18, "{reads:?}");
+    assert_eq!(twice, base.tail, "{reads:?}");
+    let suffix = base.certified.len() + base.later.len() + 1 + base.tail.len();
+    let parts = [
+        2,
+        base.slot.len(),
+        suffix,
+        base.world.held.len(),
+        base.tail.len(),
+    ];
+    assert_eq!(
+        parts,
+        [2, 2, 11, 5, 4],
+        "the roots, the slot's units, the suffix's blocks and one payload unit an object, each read once, and the \
+         blocks from the tail to the recorded end, each read once more"
+    );
+    assert_eq!(reads.len(), parts.iter().sum::<usize>(), "{reads:?}");
 }
 
 #[test]

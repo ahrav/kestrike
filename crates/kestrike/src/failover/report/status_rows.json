@@ -123,13 +123,13 @@
     "id": "fence-foreign",
     "earlier_ticks": null,
     "names": "none: the document prints the count and no shard",
-    "first_act": "RB-retirement step F1: find the attachment that stops the fence"
+    "first_act": "RB-retirement step F1: find what stops the fence"
   },
   {
     "id": "fence-overdue",
     "earlier_ticks": null,
     "names": "none: the document prints the count and no shard",
-    "first_act": "RB-retirement step F1: find the attachment that stops the fence"
+    "first_act": "RB-retirement step F1: find what stops the fence"
   },
   {
     "id": "self-suspect-zone",
