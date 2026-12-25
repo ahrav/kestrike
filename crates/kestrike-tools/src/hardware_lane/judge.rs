@@ -11,7 +11,7 @@ use std::fmt;
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::path::{self, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use super::constants::manifest_path;
 use super::error::Error;
@@ -275,13 +275,16 @@ const OPTIONS: [Opt; 5] = [
 /// `--manifest` path or `manifest_path(top)`, through any links, and reads each file whole, so the
 /// caller passes paths whose files it trusts. It resolves each receipt's path once, ahead of the read
 /// of its bytes, to the receipt's file behind every link: the receipt's own directory is the
-/// directory that holds that file, whatever directory a link to it stands in, and a change of a link
-/// or of the working directory behind that read moves no later read. It reads each transcript and
-/// each observer's log whole at the places that file's path, the receipt's `episode` and the
-/// `id`s of its cases name, with no bound on a transcript's size, so the caller trusts the
-/// receipt's directory and the directory `observer` beside it as well: a receipt copied beside
-/// another run's files is held to those files, and a pair of transcripts copied beside a receipt
-/// that stands alone in its directory is credited where it prints what the receipt records.
+/// directory that holds that file, whatever directory a link to it stands in. Where the path
+/// resolves, a link on the receipt's own path or the working directory changed behind that read
+/// moves no later read; where it does not resolve, the judge reads the spelling it was given. A
+/// link at a transcript's or the log's name is followed when that file is opened. It reads each
+/// transcript and each observer's log whole at the places that file's path, the receipt's
+/// `episode` and the `id`s of its cases name, with no bound on a transcript's size, so the caller
+/// trusts the receipt's directory and the directory `observer` beside it as well: a receipt copied
+/// beside another run's files is held to those files, and a pair of transcripts copied beside a
+/// receipt that stands alone in its directory is credited where it prints what the receipt
+/// records.
 ///
 /// # Errors
 ///
@@ -449,10 +452,13 @@ fn judged<E: fmt::Display, R: fmt::Display>(
 /// [`read_checked`] reads the manifest, and decodes its bytes as strict UTF-8 holding one JSON
 /// document. It returns the place beside the document: the pure POSIX spelling of `path`, which
 /// [`read_whole`] opens, made canonical, so that it names the receipt's file behind every link, or
-/// made absolute where that spelling does not resolve, as the path of no file and a pipe under
-/// `/dev/fd` do not. The bytes are read through that place, and the caller reads the run's files
-/// from it, so a change of a link or of the working directory behind this call moves neither. The
-/// sentence of a receipt that cannot be read or decoded names `path` as it was given.
+/// that spelling as it stands where it does not resolve, as the path of no file and a pipe under
+/// `/dev/fd` do not, so that no path this judge read before it resolved one is refused for the
+/// resolution. The bytes are read through that place, and the caller reads the run's files from
+/// it: where the path resolves, a link on the receipt's own path or the working directory changed
+/// behind this call moves neither read. A link at a transcript's or the log's name is followed
+/// when that file is opened. The sentence of a receipt that cannot be read or decoded names `path`
+/// as it was given.
 fn read_receipt(path: &OsString) -> Result<(PathBuf, Value), Text> {
     let named = Text::from_os(path).repr();
     let unread = |error: io::Error| {
@@ -464,8 +470,7 @@ fn read_receipt(path: &OsString) -> Result<(PathBuf, Value), Text> {
         )
     };
     let spelled = PathBuf::from(OsString::from_vec(paths::pure_os(path.as_bytes())));
-    let resolved = fs::canonicalize(&spelled).or_else(|_| path::absolute(&spelled));
-    let place = resolved.unwrap_or(spelled);
+    let place = fs::canonicalize(&spelled).unwrap_or(spelled);
     let bytes = read_whole(&place, close).map_err(unread)?;
     let text = std::str::from_utf8(&bytes).map_err(|error| {
         text!(
