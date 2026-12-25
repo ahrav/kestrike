@@ -453,6 +453,7 @@ impl Handle {
     /// Copies the row of each configured endpoint, in configuration order, into `rows` and returns the count of rows: the rows are the request driver's own, as the last finished turn left them: a turn that could have changed a row writes them with its counters, ahead of the terminals its driver decided, and every other turn keeps them. Until a turn has finished the call returns 0 and writes nothing; from then on the count is the count of configured endpoints.
     ///
     /// A slice that holds fewer rows than the count is written none: the call returns the count, and the caller calls again with a slice that holds it. A longer slice keeps what stood behind the rows. The call waits for the lock of the turn's report alone, which is held for the copy, and allocates nothing. A NOTE WAKES NO THREAD: it leaves no note for the polling thread, so it causes no read of the client's port. The rows stay readable behind a stop, as the last turn left them.
+    #[must_use = "the count says what was written: no row ahead of the first turn, and none into a slice that holds fewer rows than the count"]
     pub fn peers(&self, rows: &mut [PeerRow]) -> usize {
         let turns = (self.shell.turns.lock()).unwrap_or_else(PoisonError::into_inner);
         if let Some(room) = rows.get_mut(..turns.peers.len()) {
