@@ -460,7 +460,7 @@ pub fn intake_judgment(
     directory: &Path,
     fuzz: &[Text],
     lookups: &mut dyn Lookups,
-) -> Result<(Vec<Refusal>, Object), Fault> {
+) -> Result<(Vec<Refusal>, Object, Files), Fault> {
     let mut refusals = Vec::new();
     let mut refuse = |record: Text, reason: Text| {
         refusals.push(Refusal {
@@ -575,5 +575,5 @@ pub fn intake_judgment(
     extra.insert("open_disagreements", Value::Array(disagreements));
     extra.insert("open_exclusions", Value::Array(unapproved));
     drop(refuse);
-    Ok((refusals, extra))
+    Ok((refusals, extra, rows))
 }

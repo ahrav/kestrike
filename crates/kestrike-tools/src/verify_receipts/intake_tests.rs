@@ -103,7 +103,7 @@ fn judged(rows: &[(&str, &str)]) -> Judged {
     }
     let mut lookups = Fixed::default();
     let catalog = json::parse(CATALOG).unwrap();
-    let (refusals, extra) =
+    let (refusals, extra, _) =
         intake_judgment(&scratch.0, &catalog, &register, &[], &mut lookups).unwrap();
     let refused = refusals
         .iter()
@@ -477,13 +477,13 @@ fn a_lookup_is_asked_only_for_a_row_that_reaches_it_and_its_fault_ends_the_judgm
     };
     let catalog = json::parse(CATALOG).unwrap();
     let fault = match intake_judgment(&scratch.0, &catalog, &register, &[], &mut lookups) {
-        Ok((refusals, _)) => panic!("{} refusals", refusals.len()),
+        Ok((refusals, _, _)) => panic!("{} refusals", refusals.len()),
         Err(fault) => fault.to_string(),
     };
     assert_eq!(fault, "Crash: unreadable narrate/rules.rs");
     assert_eq!(lookups.asked, ["rule a write is acknowledged once"]);
     let fault = match intake_judgment(&scratch.0, &Value::Null, &register, &[], &mut lookups) {
-        Ok((refusals, _)) => panic!("{} refusals", refusals.len()),
+        Ok((refusals, _, _)) => panic!("{} refusals", refusals.len()),
         Err(fault) => fault.to_string(),
     };
     assert_eq!(
@@ -512,7 +512,7 @@ fn a_row_whose_parse_finds_no_room_ends_the_judgment_as_a_fault_and_refuses_no_r
     let catalog = json::parse(CATALOG).unwrap();
     let judge = || {
         let judged = intake_judgment(&scratch.0, &catalog, &register, &[], &mut Fixed::default());
-        let said = |(refusals, _): (Vec<_>, _)| -> Vec<String> {
+        let said = |(refusals, _, _): (Vec<_>, _, _)| -> Vec<String> {
             let reason = |refusal: &super::report::Refusal| refusal.reason.to_string();
             refusals.iter().map(reason).collect()
         };

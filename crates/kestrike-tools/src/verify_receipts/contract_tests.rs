@@ -9,9 +9,10 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
 
 use super::contract::{
-    Change, UNCOMPARED, base_contract, contract_command, contract_judgment, names_record,
+    Change, Compared, UNCOMPARED, base_contract, contract_judgment, names_record,
 };
-use super::register::Files;
+use super::fault::Fault;
+use super::register::{Files, register_rows};
 use super::report::Refusal;
 use super::shared::READ_LIMIT;
 use super::test_support::{BUFFER_NO_ROOM, ROOM, no_room, padded, wide};
@@ -53,6 +54,17 @@ fn files(rows: &[(&str, &str)]) -> Files {
     rows.iter()
         .map(|(name, row)| (Text::from(*name), object(row)))
         .collect()
+}
+
+fn contract_command(
+    top: &Path,
+    catalog: &Value,
+    base: Option<&OsStr>,
+    environ: &Environ,
+    fuzz: &[Text],
+) -> Result<Compared, Fault> {
+    let (rows, _) = register_rows(&top.join("verification/intake"), &mut |_, _| {})?;
+    super::contract::contract_command(top, catalog, base, environ, fuzz, &rows)
 }
 
 fn records(refusals: &[Refusal]) -> Vec<String> {
@@ -336,6 +348,52 @@ fn no_base_compares_nothing_and_says_so() {
         r#"{"contract_base": null, "contract_changes": null}"#
     );
     assert_eq!(compared.notice, Some(UNCOMPARED));
+}
+
+#[test]
+fn the_comparison_credits_the_rows_it_is_given_and_reads_no_register_file() {
+    let first = catalog(&[("moved", "two")]);
+    let scratch = repository("contract-one-read", &[(CATALOG, first.as_bytes())]);
+    let top = &scratch.0;
+    commit(top, "base");
+    git(top, &["branch", "--quiet", "side"]);
+    let now = catalog(&[("moved", "TWO")]);
+    let named = r#"{"id": "named", "kind": "contract-change", "changed": "moved"}"#;
+    write(top, CATALOG, &now);
+    write(top, "verification/intake/named.json", named);
+    commit(top, "head");
+    let head = json::parse(&now).unwrap();
+    let compare = |rows: &Files| {
+        let base = Some(OsStr::new("side"));
+        let compared =
+            super::contract::contract_command(top, &head, base, &environ(), &[], rows).unwrap();
+        (
+            records(&compared.refusals),
+            json::line(compared.extra.get("contract_changes").unwrap()),
+        )
+    };
+    assert_eq!(
+        compare(&files(&[])),
+        (
+            vec![r#""moved""#.to_owned()],
+            r#"[{"record": "moved", "rows": []}]"#.to_owned()
+        ),
+        "a comparison handed no row credits none, though the register's directory holds one that names the record"
+    );
+    assert_eq!(
+        compare(&files(&[("given", named)])),
+        (
+            Vec::new(),
+            r#"[{"record": "moved", "rows": ["given"]}]"#.to_owned()
+        ),
+        "a comparison credits the row it is handed, under the name it is handed"
+    );
+    fs::remove_dir_all(top.join("verification/intake")).unwrap();
+    assert_eq!(
+        compare(&files(&[("given", named)])).0,
+        Vec::<String>::new(),
+        "a comparison handed its rows reads no register directory"
+    );
 }
 
 #[test]
