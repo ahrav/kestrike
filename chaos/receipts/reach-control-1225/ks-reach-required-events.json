@@ -1,0 +1,37 @@
+{
+  "key": {
+    "command": [
+      "chaos-judge-reach-validity",
+      "ks-reach-required-events"
+    ],
+    "defect": "requires-invalidated-of-cluster-pressure",
+    "detail": "valid: campaign sweep exited 1; cluster-swarm 18476 runs, 25 replays; cluster-broad 142718 runs, 25 replays; cluster-pressure 56056 runs, 24 replays; the sweep's reach verdict unreached is the reach invariant's; A reach count is evidence about the simulated environment only: it shows that a passing run of the named profile reached the event on this build at these counts, and it shows neither that a check judged the event nor that production reaches it.",
+    "evidence": {
+      "findings.json": "b1ad033a239efa75bd330685f46f03117f82992da1169eefe7a84f59e1c50f8d",
+      "history.jsonl": "c53f6070bc53a5660e35cfd1bb3d5b5da735ecbdef4f0ea8b713d77533b3caaf",
+      "run.json": "f6a99e8a162bb05c32f3006d1462ed1be580e8cfd214d24ce99931a3f74c46f1",
+      "suspects.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "sweep-status.json": "4826246a7a7fcacb28d10efa620cbe5eb26d7dac9d4574aa7445030c590091dc"
+    },
+    "harness": {
+      "chaos-run-scenario": "d97775b9d841318d1bd98fde189e63ebea49c081f9a7bd1807e52e115188e8a7"
+    },
+    "judge": {
+      "chaos-judge-reach-validity": "d97775b9d841318d1bd98fde189e63ebea49c081f9a7bd1807e52e115188e8a7"
+    },
+    "mode": "control",
+    "outcome": "held",
+    "row": "ks-reach-required-events",
+    "rows": {
+      "ks-reach-required-events": "b6af3cbddfa081e3dc3859780ce059ab6e2c1b3ea2c1e0968e8b91f0800ac531"
+    },
+    "scenario": "ks-reach-required-events",
+    "system_build": "da5fba743e08356fd020b416c2093dfd54dc0ab9ecddcb890f7ab8ff7c73d421"
+  },
+  "run": {
+    "interpreter": "chaos-judge-reach-validity 0.1.0",
+    "judged": "2026-12-25T01:49:09Z",
+    "run_id": "reach-control-1225",
+    "started": "2026-12-25T01:47:04Z"
+  }
+}

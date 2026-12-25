@@ -102,7 +102,32 @@ working tree, which builds the probe from the checkout's sources. The commands t
 starts, `id`, `aws` and `gh`, inherit the environment, which `trusted_base` lists. The probe
 writes `<role>` for the name of the campaign's AWS role and `<instance>` for an EC2 instance
 id in each line it writes, so a fence receipt holds those words in its identity line and in
-its recorded refusal.
+its recorded refusal. The identity line also holds `<user>` for the Unix user's name, and it
+names the GitHub credential by its kind, a login or an App installation on one repository, and
+as reduced where that credential may not write workflow files.
+
+The probe of `ks-no-workflow-file-push` reads the OAuth scopes that github.com lists for the
+token. For the token of a GitHub App installation github.com lists none, and the probe reads what
+github.com answered when it made the token. The token's maker keeps that answer, without the
+token, in a JSON file with exactly five members, and `CHAOS_TOKEN_ANSWER` names the file in the
+environment of each probe:
+
+| Member | Value |
+|---|---|
+| `permissions` | the answer's `permissions`, as github.com gave them |
+| `repositories` | the full name of each repository the answer lists |
+| `expires_at` | the answer's `expires_at` |
+| `installation_sha256` | the SHA-256 of the installation's id |
+| `token_sha256` | the SHA-256 of the token, with no line feed behind it |
+
+A list without `workflows` is the refusal, and `workflows` with `write` is none. The probe ends
+with exit 2 where the variable is unset, and where the file is absent, has another form, belongs
+to another token than the one `gh` holds, lists other repositories than github.com lists for that
+token, or names an end that has passed. So the maker writes the file anew at each making, and each
+probe reads the answer for the token that `gh` holds then. The probe takes the token from
+`gh auth token` for its digest alone and prints no part of it. The receipt shows what github.com
+stated of the token, and no refused push. The identity line of every fence under an App's token
+rests on the same file.
 
 The fifth fence, `ks-run-keeps-earlier-runs`, is a boundary of the harness. It is
 probed by the harness's dry-run form on an existing run id,
@@ -224,9 +249,12 @@ tip: it prints no finding that the destination's own tip lacks.
 
 The pre-push hook refuses a receipt or run record that holds 12 digits in a row, or
 three groups of 4 joined by `-`, with no letter or digit beside them, since that is the
-form of an AWS account number. A run id, the roots directory and the archive path end
+form of an AWS account number. A run id and the archive's name end
 up in the run record, so keep each digit group in them shorter: write a timestamp with
-a separator, as in `20261123-2207`.
+a separator, as in `20261123-2207`. The hook also refuses a new receipt or run record that
+holds an absolute path or a user's number in any field. The harness writes each path of
+`run.json` relative to the campaign's directory and the cgroup root by its last name, and the
+records made ahead of that rule stay as they are.
 
 ## The pre-push rows
 
@@ -319,8 +347,10 @@ CARGO_PROFILE_DEV_OPT_LEVEL=3 campaign sim archive --output <archive>
 The sweep needs a delegated cgroup, as
 [Host requirements](../../crates/campaign-supervisor/README.md#host-requirements)
 describes. Save this wrapper outside the checkout, with the paths of the checkout, the
-archive, the `campaign` binary and the roots directory filled in. The roots directory and
-the archive stand under `/data/tsw/campaigns` on this host:
+archive, the `campaign` binary and the roots directory filled in. The archive and the
+`campaign` binary stand in the directory that holds the roots directory, the campaign's
+directory, and the harness refuses a run where one of them does not. That directory stands
+under the worker's campaign directory:
 
 ```sh
 #!/bin/bash
@@ -338,7 +368,7 @@ exec bash scripts/tool.sh chaos-run-scenario "$@" \
 
 A scenario run starts on a worker that the session's workstream alone uses, after the
 session's fence check: A1 of `chaos/interview.md`, who else uses the worker and
-`/data/tsw/campaigns`, and when, is answered on the owner's behalf for such workers
+its campaign directory, and when, is answered on the owner's behalf for such workers
 (`chaos/approval-policy.md`, "Ships without asking"). On any other host, the one on
 which the owner runs the loop afterwards included, start no sweep until
 `chaos/interview.md` records the owner's answer for that host. While "Open for the
