@@ -15,8 +15,8 @@ use crate::net::client::{Client, SessionState};
 use crate::net::fetch::{Outcome, Releases};
 use crate::net::link::{Faults, LinkEnd, Net, NetReport, network};
 use crate::net::owner_tests::{
-    Mux, OWNER, TestOwner, a_retirement_discards_the_waiting_reply, client, client_config, collect,
-    key, payload, pool, start_on,
+    Mux, OWNER, PRINCIPALS, TestOwner, a_retirement_discards_the_waiting_reply, client,
+    client_config, collect, key, payload, pool, start_on,
 };
 use crate::net::owner_view::tenure_of;
 use crate::net::rules::{Chain, Effect, MANIFEST, Rule, Selector};
@@ -248,7 +248,7 @@ fn hellos() -> u64 {
     1 + u64::from(client_config(0).bootstrap_attempts)
 }
 
-/// A client opens toward a recovering owner, which takes the opening's HELLO and each resend of it and sends nothing, so the resends are spent and the opening fails while one CHALLENGE, the answer to the last HELLO, waits at the owner. The owner's first serving poll under the token it recovered under sends that CHALLENGE, and the client is active behind its CONFIRM and the owner's READY under that handshake's epoch, with no further HELLO and no datagram lost, and is served under the session.
+/// A client opens toward a recovering owner, which takes the opening's HELLO and each resend of it and sends nothing, so the resends are spent and the opening fails while one CHALLENGE, the answer to the last HELLO, waits at the owner. The owner's first serving poll under the token it recovered under sends that CHALLENGE and no other frame, a HOLDER queued for the peer among those it retires, and the client is active behind its CONFIRM and the owner's READY under that handshake's epoch, with no further HELLO and no datagram lost, and is served under the session.
 #[test]
 fn the_reply_to_a_hello_taken_while_recovering_leaves_at_the_first_serving_poll() {
     recovering(|mut scene| {
@@ -262,9 +262,16 @@ fn the_reply_to_a_hello_taken_while_recovering_leaves_at_the_first_serving_poll(
             (Kind::Challenge, last, last),
             "the slot holds the CHALLENGE to the opening's last HELLO"
         );
+        // A HOLDER stands queued for the peer at the step, which retires the peer's other work beside the kept CHALLENGE.
+        let holder = Header {
+            principal: PRINCIPALS[0],
+            ..header(Kind::Holder, 0, [0; 32])
+        };
+        scene.owner.queue_ownership(0, (holder, None));
         scene.serve();
         scene.owner_turn();
         let first_serving_poll = scene.toward_client();
+        let staged = (scene.owner.report.sent, scene.owner.report.failed);
         for _ in 0..64 {
             scene.turn();
         }
@@ -272,6 +279,11 @@ fn the_reply_to_a_hello_taken_while_recovering_leaves_at_the_first_serving_poll(
             (first_serving_poll, scene.client.state()),
             (vec![Kind::Challenge], SessionState::Active),
             "the first serving poll sends the kept CHALLENGE, and the opening it answers completes"
+        );
+        assert_eq!(
+            staged,
+            (1, 0),
+            "the step retired the peer's HOLDER: the first serving poll staged the CHALLENGE alone"
         );
         assert_eq!((scene.seen().0, scene.owner.waiting), (State::Serving, 0));
         scene.one_session_of(last);
