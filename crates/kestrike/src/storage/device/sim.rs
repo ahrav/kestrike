@@ -2113,8 +2113,18 @@ unsafe impl Disk for SimDisk {
 }
 
 impl SimDisk {
-    pub(crate) fn control(&self) -> SimControl {
-        SimControl(Rc::clone(&self.0))
+    pub(crate) fn leave_unrung(&mut self, token: CommandToken) {
+        let mut core = self.0.borrow_mut();
+        let at = core
+            .position(token)
+            .expect("the driver marks a command its device holds pending");
+        core.pending[at].unrung = true;
+    }
+
+    pub(crate) fn ring(&mut self) {
+        for command in &mut self.0.borrow_mut().pending {
+            command.unrung = false;
+        }
     }
 }
 
@@ -2398,19 +2408,6 @@ impl SimControl {
         let mut core = self.0.borrow_mut();
         if let Some(at) = core.position(token) {
             core.pending[at].held = false;
-        }
-    }
-
-    pub(crate) fn leave_unrung(&self, token: CommandToken) {
-        let mut core = self.0.borrow_mut();
-        if let Some(at) = core.position(token) {
-            core.pending[at].unrung = true;
-        }
-    }
-
-    pub(crate) fn ring(&self) {
-        for command in &mut self.0.borrow_mut().pending {
-            command.unrung = false;
         }
     }
 

@@ -5741,19 +5741,21 @@ fn charged_root_reads(
                     armed = true;
                 }
                 super::tests::tick(volume, control);
-                let reads = device_reads(control);
-                let rooted = (reads.iter())
-                    .take_while(|(start, _)| *start < root_area())
-                    .count();
+                let rooted = root_reads(control);
                 assert!(
-                    rooted <= charged.len() + 1,
+                    rooted.len() <= charged.len() + 1,
                     "{label:?}: one poll submits at most one root read"
                 );
-                if let Some(&read) = reads[..rooted].get(charged.len()) {
+                if let Some(&read) = rooted.get(charged.len()) {
                     charged.push((read, volume.recovery_report().io_peak_bytes));
                 }
             }
             assert!(armed, "{label:?}: the planted refusal met its read");
+            assert_eq!(
+                control.refused(super::super::super::device::sim::Origin::Script),
+                usize::from(refuse.is_some()),
+                "{label:?}: the device refused the one scripted submission, and none without a script"
+            );
             assert!(
                 !volume.readiness().initializing(),
                 "{label:?}: the attach ended inside its 512 polls: {charged:?}"
@@ -6036,9 +6038,10 @@ fn a_sealed_warm_attach_under_a_label_spaces_its_charged_root_reads_under_a_shar
         gaps[0] < DRAIN && gaps[1] < DRAIN,
         "the gate's second probe and the first charged piece wait for no drain: {reads:?}"
     );
-    assert!(
-        gaps[2] >= DRAIN && gaps[3] >= DRAIN,
-        "each later charged piece waits the {DRAIN} ticks one 4096-byte charge takes to drain from a part of two units per {INTERVAL} ticks: {reads:?}"
+    assert_eq!(
+        (gaps[2], gaps[3]),
+        (DRAIN, DRAIN),
+        "each later charged piece waits the {DRAIN} ticks one 4096-byte charge takes to drain from a part of two units per {INTERVAL} ticks, and no longer, with one poll a tick and a device that completes each read ahead of the next poll: {reads:?}"
     );
     assert_eq!(
         (report.io_peak_bytes, report.io_saturated_windows > 0),

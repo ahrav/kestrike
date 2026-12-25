@@ -174,11 +174,17 @@ fn held_past<D: Disk>(
     let _ = super::gate_fixture::pick_events();
     tick(volume, control);
     let picks = super::gate_fixture::pick_events();
-    assert!(
-        picks.is_empty()
-            || behind_the_reading(&picks).is_some_and(|(_, raw, word)| raw == 0 && word),
-        "over the reserving driver the expiring tick makes one more pick behind its overdue reading, empty and drained: {picks:?}"
-    );
+    if volume.table.reservation_limits().is_some() {
+        assert!(
+            behind_the_reading(&picks).is_some_and(|(_, raw, word)| raw == 0 && word),
+            "over the reserving driver the expiring tick makes one more pick behind its overdue reading, empty and drained: {picks:?}"
+        );
+    } else {
+        assert!(
+            picks.is_empty(),
+            "the simulated disk records no pick: {picks:?}"
+        );
+    }
     let expired = ended(storage, volume);
     assert!(
         volume.metadata.commands.iter().all(Option::is_none) && mapped(volume, token),
@@ -578,7 +584,6 @@ fn stepped<D: Disk>(
             }
         }
         seen = all.len();
-        stamped = false;
         if !held.is_empty() {
             tick(volume, control);
             stamped = volume.pick_drained.get();
@@ -985,7 +990,7 @@ fn a_command_staged_past_the_bound_counts_from_the_first_drained_check_behind_it
     });
     assert_eq!(
         first, LOADING,
-        "the first drained check behind the submit stands more than a bound past the accepting tick's sample {ACCEPTED} and ends nothing: the accepting tick, though drained, filled no stamp"
+        "the first drained check behind the submit stands more than a bound past {ACCEPTED}, the platform clock's reading through the accepting tick, and ends nothing: the accepting tick, though drained, filled no stamp"
     );
     assert_eq!(
         seen,
@@ -1423,6 +1428,13 @@ fn an_owner_stall_under_a_serving_window_that_ends_spends_none_of_the_bound_and_
         (MetadataOutcome::Open, false),
         "the deadline holds nothing for the stall, and the bootstrap goes on to open once the authority admits staging again: {seen:?}"
     );
+    let held = stalled_under(WINDOW, true, false);
+    rang_under("stall past the window's end, no completion", &held, false);
+    assert_eq!(
+        held.end_at_the_bound_and_past_it,
+        [LOADING, HELD],
+        "the ring's tick filled the probe's stamp though its window admitted no staging: the count runs from that check, loads at the bound and ends held one nanosecond past it: {held:?}"
+    );
 }
 
 #[test]
@@ -1443,7 +1455,7 @@ fn a_last_reset_write_taken_behind_a_stall_past_the_windows_end_opens_the_volume
     let session = crate::storage::next_session();
     let machine = crate::failover::serving::Machine::issued(bounds, &session, own());
     let authority = ServingAuthority::new(bounds, machine, Box::new(ZeroClock), session);
-    let (mut volume, control, _registry) = attach_reserving(&storage, &arena, authority);
+    let (mut volume, control, registry) = attach_reserving(&storage, &arena, authority);
     let time = Rc::new(Cell::new(START));
     volume.set_serving_clock(Box::new(Clock(Rc::clone(&time))));
     at(&storage, Some(T0));
@@ -1483,6 +1495,14 @@ fn a_last_reset_write_taken_behind_a_stall_past_the_windows_end_opens_the_volume
         (2, true, true, LOADING),
         "premise: the stall falls between the tick's empty, drained pick and its overdue reading, and the pick behind the reading takes the last RESET write's terminal: {picked:?}"
     );
+    let reports = registry.borrow().reports();
+    let token = volume.serving_token();
+    let asked = || registry.borrow().reports() - reports;
+    let admits = |volume: &Successor<'_, '_>| {
+        use crate::failover::serving::Operation;
+        [Operation::Get, Operation::Read, Operation::Fill]
+            .map(|operation| volume.admit_authority(operation, token).is_ok())
+    };
     tick(&mut volume, &control);
     assert_eq!(
         (
@@ -1494,13 +1514,26 @@ fn a_last_reset_write_taken_behind_a_stall_past_the_windows_end_opens_the_volume
         (MetadataOutcome::Open, false, false, false),
         "the next tick applies the write's terminal and the volume opens, while the window that ended across the stall admits no staging"
     );
+    assert_eq!(
+        (asked(), admits(&volume)),
+        (1, [false; 3]),
+        "WINDOW-IS-AVAILABILITY: the tick that finds the window closed asks its renewal, one Report, and the open volume admits no GET, no read and no fill"
+    );
     let renewed = (0..ROUNDS).any(|_| {
+        let closed = admits(&volume);
         tick(&mut volume, &control);
+        assert_eq!(
+            closed, [false; 3],
+            "WINDOW-IS-AVAILABILITY: nothing is served between the open and the renewal"
+        );
         volume.metadata_staging_admitted()
     });
     assert!(
-        renewed && volume.metadata_outcome() == MetadataOutcome::Open && !storage.is_closed(),
-        "a later tick renews the window and the open volume admits staging again"
+        renewed
+            && asked() == 1
+            && volume.metadata_outcome() == MetadataOutcome::Open
+            && !storage.is_closed(),
+        "the Report asked in the closed window renews it, and the open volume admits staging again"
     );
 }
 
@@ -1848,20 +1881,28 @@ fn a_terminal_the_pick_behind_the_overdue_reading_took_waits_out_a_tick_with_no_
             device.tick(64);
         },
         |storage, volume, control| {
+            use super::gate_fixture::{PickEvent, pick_events};
             let done = volume.report().metadata_done;
             let taken = storage.platform.samples_taken();
+            let _ = pick_events();
             let _ = volume.poll_storage(0, &mut Vec::with_capacity(1));
             let no_room = (
                 volume.report().metadata_done - done,
                 volume.holds_terminals(),
                 storage.platform.samples_taken() - taken,
+                pick_events().len(),
                 end(ended(storage, volume)),
             );
             volume.poll_terminals(0, &Vec::with_capacity(16));
+            let picked = matches!(
+                pick_events()[..],
+                [PickEvent::Pick { raw: 0, .. }, PickEvent::Drained(_)]
+            );
             let terminals_call = (
                 volume.report().metadata_done - done,
                 volume.holds_terminals(),
                 storage.platform.samples_taken() - taken,
+                picked,
                 end(ended(storage, volume)),
             );
             (
@@ -1877,13 +1918,13 @@ fn a_terminal_the_pick_behind_the_overdue_reading_took_waits_out_a_tick_with_no_
     );
     assert_eq!(
         seen.0,
-        (0, true, 0, LOADING),
-        "a tick with no room in its output applies nothing, reads no sample of the platform's clock and leaves the terminal waiting"
+        (0, true, 0, 0, LOADING),
+        "a tick with no room in its output makes no pick, applies nothing, reads no sample of the platform's clock and leaves the terminal waiting"
     );
     assert_eq!(
         seen.1,
-        (1, false, 0, LOADING),
-        "the owner's terminals call, with room in its output, applies the waiting terminal and reads no bound"
+        (1, false, 0, true, LOADING),
+        "the owner's terminals call, with room in its output, makes its own pick, applies the waiting terminal and reads no bound"
     );
     assert_eq!(seen.2, WAITING, "the bootstrap goes on behind it");
 }
@@ -2061,7 +2102,7 @@ impl super::authority::ServingClock for Acting {
 
 #[test]
 fn a_stall_between_the_readiness_checks_sample_and_the_step_is_judged_by_the_pick_behind_it() {
-    use super::gate_fixture::{PickEvent, pick_events};
+    use super::gate_fixture::pick_events;
     const START: u64 = 10;
     for completes in [true, false] {
         let arena = gate_arena();
@@ -2105,13 +2146,7 @@ fn a_stall_between_the_readiness_checks_sample_and_the_step_is_judged_by_the_pic
             stalled.get() && samples == 1,
             "completes {completes}: premise: the tick took one platform sample, in its readiness check, and the serving clock was read behind it, ahead of the step that reused that sample: {samples} samples"
         );
-        let [
-            PickEvent::Pick { raw: 0, .. },
-            PickEvent::Drained(true),
-            PickEvent::Pick { raw, .. },
-            PickEvent::Drained(word),
-        ] = picks[..]
-        else {
+        let Some((_, raw, word)) = behind_the_reading(&picks) else {
             panic!(
                 "completes {completes}: the tick picks once ahead of its sample and once behind the overdue sample: {picks:?}"
             )
@@ -3478,9 +3513,10 @@ fn the_reserving_doubles_unrung_mode_rings_a_command_at_its_own_drivers_next_pic
     use super::super::device::{Completion, CompletionSink, DeviceRange, DmaRange};
     use super::super::volume_fixture::{BUFFER, device_with};
     use super::gate_fixture::{own, registry, reserving_as};
-    let mut pages = [[0u8; 4096]; 3];
-    let mut memory =
-        |n: usize| DmaRange::new(std::ptr::NonNull::from(&mut pages[n]).cast(), 0, 4096);
+    let mut pages = [[0u8; 4096]; 4];
+    let memory: [DmaRange; 4] = std::array::from_fn(|n| {
+        DmaRange::new(std::ptr::NonNull::from(&mut pages[n]).cast(), 0, 4096)
+    });
     let device = DeviceRange::new(0, 4096).unwrap();
     let shared = registry();
     let (disk, control) = device_with(7, BUFFER);
@@ -3488,7 +3524,7 @@ fn the_reserving_doubles_unrung_mode_rings_a_command_at_its_own_drivers_next_pic
     let mut driver = reserving_as(disk, &shared, own(), 10);
     let mut other = reserving_as(other_disk, &shared, c_pair(), 11);
     shared.borrow_mut().unrung = true;
-    let tokens = [1, 2, 3].map(CommandToken::from_raw);
+    let tokens = [1, 2, 3, 4].map(CommandToken::from_raw);
     let posted = |control: &SimControl| {
         control.tick(64);
         control.deliverable()
@@ -3496,15 +3532,17 @@ fn the_reserving_doubles_unrung_mode_rings_a_command_at_its_own_drivers_next_pic
     let picked = |driver: &mut super::gate_fixture::Reserving| {
         let mut out = Vec::with_capacity(4);
         driver.pick_completions(&mut CompletionSink::new(&mut out, 4));
-        out.iter()
+        let mut tokens: Vec<CommandToken> = (out.iter())
             .map(|completion: &Completion| completion.token)
-            .collect::<Vec<_>>()
+            .collect();
+        tokens.sort_by_key(|token| token.raw());
+        tokens
     };
-    // SAFETY: `pages[0]` backs this read alone and outlives `driver`, whose pick below delivers the read's completion.
-    unsafe { driver.submit_read(tokens[0], device, memory(0)) }
+    // SAFETY: `pages[0]` backs this read alone, no reference to `pages` is live, and the page outlives `driver`, whose pick below delivers the read's completion.
+    unsafe { driver.submit_read(tokens[0], device, memory[0]) }
         .expect("premise: the driver accepts a read");
-    // SAFETY: `pages[1]` backs this read alone and outlives `other`, whose pick below delivers the read's completion.
-    unsafe { other.submit_read(tokens[1], device, memory(1)) }
+    // SAFETY: `pages[1]` backs this read alone, no reference to `pages` is live, and the page outlives `other`, whose pick below delivers the read's completion.
+    unsafe { other.submit_read(tokens[1], device, memory[1]) }
         .expect("premise: the other driver accepts a read");
     assert_eq!(
         (
@@ -3530,26 +3568,37 @@ fn the_reserving_doubles_unrung_mode_rings_a_command_at_its_own_drivers_next_pic
     assert_eq!(
         (picked(&mut driver), control.unrung(), posted(&control)),
         (Vec::new(), Vec::new(), 1),
-        "the driver's own pick reaps ahead of its ring, so it returns nothing, and the read it rang posts behind it"
+        "the driver's own pick returns nothing, the read is rung by its return and posts behind it"
     );
     assert_eq!(
         (picked(&mut driver), picked(&mut other)),
         (vec![tokens[0]], vec![tokens[1]]),
         "the next pick of each driver delivers its read"
     );
-    // SAFETY: `pages[2]` backs this read alone and outlives `driver`, whose last pick below delivers the read's completion.
-    unsafe { driver.submit_read(tokens[2], device, memory(2)) }
+    // SAFETY: `pages[2]` backs this read alone, no reference to `pages` is live, and the page outlives `driver`, whose last pick below delivers the read's completion.
+    unsafe { driver.submit_read(tokens[2], device, memory[2]) }
         .expect("premise: the driver accepts a second read");
+    // SAFETY: `pages[3]` backs this read alone, no reference to `pages` is live, and the page outlives `driver`, whose last pick below delivers the read's completion.
+    unsafe { driver.submit_read(tokens[3], device, memory[3]) }
+        .expect("premise: the driver accepts a third read");
     control.hold(tokens[2]);
+    control.release(tokens[2]);
+    control.hold(tokens[3]);
+    assert_eq!(
+        (control.unrung(), posted(&control)),
+        (vec![tokens[2], tokens[3]], 0),
+        "a case's hold and its release of a read ahead of the pick ring nothing: both reads stay unrung and neither posts"
+    );
+    shared.borrow_mut().unrung = false;
     assert_eq!(
         (picked(&mut driver), control.unrung(), posted(&control)),
-        (Vec::new(), Vec::new(), 0),
-        "the pick rings the held read and the case's own hold still keeps it from posting"
+        (Vec::new(), Vec::new(), 1),
+        "with the mode switched off behind their submits, one pick still rings both reads; the released one posts and the case's own hold keeps the other back"
     );
-    control.release(tokens[2]);
+    control.release(tokens[3]);
     assert_eq!(
         (posted(&control), picked(&mut driver)),
-        (1, vec![tokens[2]]),
-        "released by the case, the rung read posts and the next pick delivers it"
+        (2, vec![tokens[2], tokens[3]]),
+        "released by the case, the second rung read posts as well and the next pick delivers both"
     );
 }

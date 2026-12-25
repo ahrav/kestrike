@@ -822,7 +822,7 @@ the deployment runs on AArch64.
   Every change that opens a production gate of a sealed kind, whether or not a place of it calls the cold fallback,
   meets one more condition: a measured figure of the bootstrap deadline stands for each kind it gates, on that
   kind's real devices under load and the recovery share's throttle, from the accepted submit to the terminal the
-  owner observes, poll delay included, a span at or above the deadline's count, which starts at the command's stamp: a healthy warm recovery, a refused load's scan with long slots and its
+  owner observes, poll delay included, a span that on the platform's monotonic clock is at or above the deadline's count, which starts at the command's stamp: a healthy warm recovery, a refused load's scan with long slots and its
   confirming read, and a cold bootstrap with its RESET writes and retries; the bound is adopted against that figure
   with its margin: `TBD - BLOCKS EXECUTION`. A sealed warm attempt over the SPDK driver's native fake through the
   real tick keeps its overdue slot read loading behind a native poll that returns its whole effective budget and

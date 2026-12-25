@@ -151,7 +151,7 @@ pub(super) struct Script {
     /// Results for the next completion polls in place of the completed count, each with whether the poll runs its callbacks first; an empty queue runs them and answers the count.
     pub(super) poll: VecDeque<(i32, bool)>,
     pub(super) poll_limits: Vec<u32>,
-    /// `children` counts split-child completions preceding the oldest queued command's final child. A callback-running poll reaps up to `limit.min(qpair_cap())` of them before processing queued callbacks. Each contributes one to the default return count; a scripted `rc` overrides that count.
+    /// `children` is a scripted count of completion entries that a poll reaps ahead of the queued callbacks. A callback-running poll reaps up to `limit.min(qpair_cap())` of them. Each contributes one to the default return count; a scripted `rc` overrides that count.
     pub(super) children: u32,
     pub(super) poll_returns: Vec<i32>,
     /// The I/O qpair's entry count.

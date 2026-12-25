@@ -726,9 +726,9 @@ impl Registry {
 
 #[cfg(test)]
 impl Reserving {
-    fn hold_unrung(&mut self, token: CommandToken) {
+    fn mark_unrung(&mut self, token: CommandToken) {
         if self.registry.borrow().unrung {
-            self.inner.control().leave_unrung(token);
+            self.inner.leave_unrung(token);
         }
     }
 
@@ -815,7 +815,7 @@ unsafe impl Disk for Reserving {
         // SAFETY: the caller's contract passes through.
         let accepted = unsafe { self.inner.submit_read(token, device, memory) };
         if accepted.is_ok() {
-            self.hold_unrung(token);
+            self.mark_unrung(token);
         }
         accepted
     }
@@ -830,7 +830,7 @@ unsafe impl Disk for Reserving {
         // SAFETY: the caller's contract passes through.
         let accepted = unsafe { self.inner.submit_write(token, device, memory) };
         if accepted.is_ok() {
-            self.hold_unrung(token);
+            self.mark_unrung(token);
         }
         accepted
     }
@@ -956,9 +956,7 @@ unsafe impl Disk for Reserving {
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
         let limit = sink.remaining();
         self.pick_into(sink);
-        if self.registry.borrow().unrung {
-            self.inner.control().ring();
-        }
+        self.inner.ring();
         let pushed = limit - sink.remaining();
         crate::instrument::unmeasured(|| {
             PICK_EVENTS

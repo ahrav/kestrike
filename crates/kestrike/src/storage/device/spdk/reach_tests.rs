@@ -3403,6 +3403,7 @@ struct Ticked {
     word: bool,
     delivered: usize,
     stale: usize,
+    stale_behind: usize,
     flag: bool,
     /// For the pick after an overdue reading, `again` records the native (limit, return) pair, the number of completions pushed, and the driver word read after the pick.
     again: Option<((u32, i32), usize, bool)>,
@@ -3469,6 +3470,7 @@ fn ticked(volume: &mut NativeVolume<'_, '_, '_>) -> Ticked {
         word: *word,
         delivered,
         stale,
+        stale_behind: behind_stale,
         flag,
         again,
     }
@@ -3528,7 +3530,10 @@ fn an_overdue_bootstrap_read_the_second_native_poll_reaps_applies_at_the_next_ti
  {
     use crate::storage::{MetadataOutcome, Readiness};
     overdue_probe("0000:6a:00.6", |storage, volume, probe| {
-        SCRIPT.with_borrow_mut(|script| script.finished.push_back(0));
+        SCRIPT.with_borrow_mut(|script| {
+            script.poll.push_back((0, false));
+            script.children = 2;
+        });
         let reaped = ticked(volume);
         assert_eq!(
             (
@@ -3539,12 +3544,16 @@ fn an_overdue_bootstrap_read_the_second_native_poll_reaps_applies_at_the_next_ti
                 reaped.flag
             ),
             ((u32::from(DEPTH), 0), 0, 0, true, true),
-            "premise: the tick's own native poll returns nothing below its budget, so its pick is empty and drained: {reaped:?}"
+            "premise: the tick's own native poll runs no callback and returns nothing, so its pick is empty and drained: {reaped:?}"
         );
         assert_eq!(
-            reaped.again,
-            Some(((u32::from(DEPTH), 1), 1, true)),
-            "behind the overdue reading the tick makes one more native poll, which reaps the probe read's completion: {reaped:?}"
+            (
+                reaped.again,
+                reaped.stale_behind,
+                SCRIPT.with_borrow(|script| script.children)
+            ),
+            (Some(((u32::from(DEPTH), 3), 1, true)), 0, 0),
+            "behind the overdue reading the tick makes one more native poll, which reaps the fake's two scripted entries and the probe read's completion, returns 3 and pushes the one completion, none of it stale: {reaped:?}"
         );
         assert_eq!(
             (
@@ -3881,7 +3890,7 @@ fn spent_tick(volume: &mut NativeVolume<'_, '_, '_>, overdue: Overdue, qpair: Qp
     assert_eq!(
         (returned, SCRIPT.with_borrow(|script| script.children)),
         (i32::try_from(budget).unwrap(), 0),
-        "{entries} entries: premise: the native poll reaped the {budget} child completion entries the fake held for the outstanding read, its effective budget min({depth}, {cap}), and returned their count"
+        "{entries} entries: premise: the native poll reaped the {budget} scripted completion entries that run no callback, its effective budget min({depth}, {cap}), and returned their count"
     );
     assert_eq!(
         (spent.delivered, spent.stale, spent.word, spent.flag),
@@ -4053,7 +4062,7 @@ fn ends_held_behind_a_proved_empty_poll(
     assert_eq!(
         (proved.native.0, proved.native.1),
         (u32::from(DEPTH), i32::try_from(short).unwrap()),
-        "{case}: premise: the native poll ran with the table's depth as its limit and reaped {short} child completion entries, one below its effective budget: {proved:?}"
+        "{case}: premise: the native poll ran with the table's depth as its limit and reaped {short} scripted completion entries that run no callback, one below its effective budget: {proved:?}"
     );
     assert!(
         matches!(proved.again, Some(((limit, 0), 0, true)) if limit > 0),
