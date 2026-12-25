@@ -207,8 +207,8 @@ pub(crate) fn fence_ahead(
         return false;
     };
     let enrolled = (volume.live(standby)).and_then(|seq| volume.pinned(standby, seq));
-    let live = volume.live(record.owner).is_some();
-    if enrolled.is_none() || !live || volume.state >= VolumeState::Retired {
+    let fenced = volume.fenced_beside(standby).is_ok();
+    if enrolled.is_none() || fenced || volume.state >= VolumeState::Retired {
         return false;
     }
     crate::failover::takeover::tests::fence_of(records, shard);
@@ -2701,6 +2701,9 @@ struct Serving<'w> {
     storage: &'w Storage<TestPlatform>,
     reservation: Rc<RefCell<Reservation>>,
     own: Pair,
+    host: Host,
+    volume: crate::failover::records::VolumeId,
+    detaches: bool,
     shard: crate::net::ownership::Shard,
     turn: u64,
     tenure: Tenure,
@@ -2782,8 +2785,24 @@ impl<'w> Serving<'w> {
 
     /// The device's round ([`device_round`]), fenced once the tenure is `deposed` while `scripts_conflict` holds.
     fn device_round(&mut self, deposed: bool) {
-        let fenced = deposed && self.scripts_conflict;
+        let fenced = self.fenced(deposed);
         device_round(&self.control, &mut self.conflicted, fenced);
+    }
+
+    fn fenced(&self, deposed: bool) -> bool {
+        (deposed && self.scripts_conflict) || (self.detaches && self.detached())
+    }
+
+    fn detached(&self) -> bool {
+        use crate::failover::records::VolumeRecord;
+        let store = self.records.0.borrow();
+        let item = store.current(&crate::storage::store::Key::Volume(self.volume));
+        let held = item.and_then(|item| VolumeRecord::decode(&item.value).ok());
+        held.is_some_and(|held| held.fenced(self.host))
+    }
+
+    fn fence(&mut self, fenced: bool) {
+        (self.scripts_conflict, self.detaches) = (fenced, fenced);
     }
 
     /// The device's part of the owner's turn at the current time: once the tenure is deposed, its Report table
@@ -2961,7 +2980,7 @@ impl<'w> Serving<'w> {
     /// while the owner closed. Returns whether the owner shut down with its parts returned.
     fn tear_down(self, rounds: u64) -> bool {
         let deposed = self.deposed();
-        let fenced = deposed && self.scripts_conflict;
+        let fenced = self.fenced(deposed);
         let Serving {
             owner,
             control,
@@ -3771,6 +3790,7 @@ impl<'w> Serving<'w> {
         (client_end, net): (LinkEnd<'w>, Rc<RefCell<Net<'w>>>),
     ) -> Self {
         let reports_from = registry.borrow().reports();
+        let (host, volume) = (owner.tenure().target().owner, owner.tenure().active());
         let mut scripted = [0; 16];
         boot_nonce(world.served, 1)(&mut scripted).expect("a scripted fill");
         assert_eq!(
@@ -3801,6 +3821,9 @@ impl<'w> Serving<'w> {
             storage: &grounds.storage,
             reservation: Rc::clone(&world.reservation),
             own,
+            host,
+            volume,
+            detaches: true,
             shard: world.shard,
             turn,
             tenure,
@@ -5667,6 +5690,7 @@ fn control_a_client_that_checks_no_route_accepts_a_deposed_tenures_reply_and_fai
 /// the media changed, and C's authority report and readiness after the fill.
 fn deposed_fill(
     scripts_conflict: bool,
+    detaches: bool,
 ) -> (World, bool, crate::storage::AuthorityReport, Readiness) {
     let mut world = World::new(4, false);
     let (changed, authority, readiness) = serve_taken(&mut world, c_host(), |world, c, _| {
@@ -5677,7 +5701,7 @@ fn deposed_fill(
         assert!(taken.is_ok() && c.deposed());
         let media = world.a.media.borrow().clone();
         let writes = c.control.accepted(Operation::Write);
-        c.scripts_conflict = scripts_conflict;
+        (c.scripts_conflict, c.detaches) = (scripts_conflict, detaches);
         assert!(!c.fill(world, 9), "the deposed fill publishes nothing");
         assert!(
             c.control.accepted(Operation::Write) > writes,
@@ -5712,7 +5736,7 @@ fn deposed_fill(
 fn a_deposed_tenures_fill_after_the_successors_fence_writes_nothing_and_withdraws_it() {
     use crate::failover::serving::State;
     use crate::storage::AuthorityRefusal;
-    let (world, changed, authority, readiness) = deposed_fill(true);
+    let (world, changed, authority, readiness) = deposed_fill(true, true);
     assert!(!changed, "no deposed write landed");
     assert!(world.guarded.checked > 0, "the guard checked C's write");
     assert_eq!(
@@ -5777,10 +5801,75 @@ fn a_deposed_tenures_fill_after_the_successors_fence_writes_nothing_and_withdraw
 /// completes C's write with Reservation Conflict.
 #[test]
 fn control_a_deposed_fill_with_no_fence_lands_and_fails_one_owner_at_a_time() {
-    let (world, changed, _, _) = deposed_fill(false);
+    let (world, changed, _, _) = deposed_fill(false, false);
     assert!(changed, "the deposed write landed");
     let rule = "a deposed tenure's medium command, accepted after its successor's fence, succeeded";
     assert_eq!(violated(world.judged()), (Obligation::Restart, rule));
+}
+
+#[test]
+fn a_deposed_tenure_s_fill_fails_behind_its_host_s_mark_with_the_reservation_script_off() {
+    let (world, changed, _, _) = deposed_fill(false, true);
+    assert!(!changed, "a write of the marked host landed");
+    let accounts = world
+        .judged()
+        .unwrap_or_else(|verdict| panic!("{verdict:?}"));
+    let served: Vec<_> = accounts.iter().map(|a| (a.tenure.a, a.served)).collect();
+    assert_eq!(served, [(10, 4), (12, 4)]);
+}
+
+#[test]
+fn a_registered_holder_s_fill_lands_beside_another_host_s_mark_and_fails_behind_its_own() {
+    use crate::failover::records::VolumeRecord;
+    use crate::storage::AuthorityRefusal;
+    for own_mark in [false, true] {
+        let mut world = World::new(4, false);
+        serve_taken(&mut world, c_host(), |world, c, _| {
+            assert_eq!(c.read_all(world).len(), 4);
+            assert!(c.open_suffix(&world.records));
+            world.designate_fresh();
+            c.idle_device();
+            if own_mark {
+                crate::failover::takeover::tests::fence_of(&world.records, world.shard);
+            }
+            let key = crate::storage::store::Key::Volume(c.volume);
+            let held = world
+                .records
+                .0
+                .borrow()
+                .current(&key)
+                .map(|item| item.value.clone());
+            let held = VolumeRecord::decode(&held.expect("the volume's record")).unwrap();
+            let marked = [restart_tests::host(), c_host()].map(|host| held.fenced(host));
+            assert_eq!(marked, [true, own_mark], "the displaced hosts' marks");
+            assert!(!c.deposed(), "C holds the reservation");
+            let media = world.a.media.borrow().clone();
+            let writes = c.control.accepted(Operation::Write);
+            (c.scripts_conflict, c.detaches) = (false, true);
+            assert_eq!(c.fill(world, 9), !own_mark, "own mark {own_mark}");
+            assert!(
+                c.control.accepted(Operation::Write) > writes,
+                "own mark {own_mark}: the fill reached the device"
+            );
+            assert!(!c.deposed());
+            let changed = world.a.media.borrow()[..] != media[..];
+            assert_eq!(changed, !own_mark, "own mark {own_mark}");
+            let refusal = c.owner.authority_report().refusal;
+            let conflict = own_mark.then_some(AuthorityRefusal::Conflict);
+            assert_eq!(refusal, conflict, "own mark {own_mark}");
+        });
+    }
+}
+
+#[test]
+fn a_deposed_tenure_s_fill_fails_at_the_reservation_with_the_mark_s_refusal_off() {
+    let (world, changed, _, _) = deposed_fill(true, false);
+    assert!(!changed, "a write of the preempted host landed");
+    let accounts = world
+        .judged()
+        .unwrap_or_else(|verdict| panic!("{verdict:?}"));
+    let served: Vec<_> = accounts.iter().map(|a| (a.tenure.a, a.served)).collect();
+    assert_eq!(served, [(10, 4), (12, 4)]);
 }
 
 /// The client's high-water spans every key of the shard. When the client's read of the first object of the second

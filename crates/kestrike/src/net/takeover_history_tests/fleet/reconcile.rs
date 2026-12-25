@@ -1914,7 +1914,11 @@ impl Fleet<'_> {
         let config = zone_config(zone, self.zone_cells(zone).len(), self.reconcilers[r].cap);
         let bounds = config.validate_under_settle_floor(SETTLE_FLOOR_US);
         let bounds = bounds.expect("the bounds the fleet opened the loop under");
-        let periods = (bounds.config().tick_us, bounds.fence_us());
+        let periods = (
+            bounds.config().tick_us,
+            bounds.fence_us(),
+            bounds.silent_us(),
+        );
         let rows = &self.recon.outcomes[rows..planned];
         let deadlines = &mut self.reconcilers[r].deadlines;
         logged.overdue(&deadlines.overdue(&survey, rows, loop_now(self.round), periods));
@@ -2384,7 +2388,16 @@ impl Fleet<'_> {
         let volume = self.cells[super::hosts::ATTACH_CELL].placement.volume;
         let instance = self.topology.members[member].instance;
         let at = self.double_at(zone);
-        let reply = self.zones[at].detached(volume, instance);
+        let stored = self.store.0.borrow().current(&Key::Volume(volume)).cloned();
+        let held = stored.and_then(|item| VolumeRecord::decode(&item.value).ok());
+        let pinned = h1.zip(held).is_some_and(|(h1, held)| {
+            let entry = held.latest_entry(h1);
+            entry.is_some_and(|(seq, _)| held.pinned(h1, seq).is_some())
+        });
+        let reply = match pinned {
+            true => self.zones[at].detached_fenced(volume, instance),
+            false => self.zones[at].detached(volume, instance),
+        };
         assert_eq!(reply, DetachReply::Accepted, "the plant's own detach");
         self.planted = true;
     }
@@ -2399,7 +2412,7 @@ impl Fleet<'_> {
             return;
         }
         let mut ends = (survey.plan().steps.iter()).filter_map(|step| match *step {
-            Step::End { shard, host } => Some((shard, host)),
+            Step::End { shard, host, .. } => Some((shard, host)),
             _ => None,
         });
         let aimed = if self.config.scenario == Scenario::ZonePaused {
