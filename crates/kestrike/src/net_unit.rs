@@ -7,9 +7,9 @@
 //! The dropped tests' fixtures compile here without the tests that use
 //! them, so the target allows the dead code and the unused imports and
 //! macros they leave. Under `cfg(clippy)` this target compiles nothing: the
-//! library's target keeps every test there, so Clippy lints the tree and
-//! each fixture once, beside its users, and a second pass over the same
-//! tree here would report nothing new. The root macros keep their
+//! library's target keeps every test there, so Clippy lints each fixture
+//! beside its users in that target, and a pass over the same tree here
+//! would report nothing that one does not. The root macros keep their
 //! `cfg(clippy)` forms, which state which root keeps each test under Clippy.
 
 #![cfg(not(clippy))]
