@@ -2,12 +2,19 @@
 //!
 //! A controller or a port whose stop is not proven, and a function the environment probed and no stop
 //! followed, may still write the memory it was given. So nothing it could reach is released and the process
-//! does not end: [`hold`] parks the calling thread for good, with what it was handed still allocated, with
-//! the arena mapped where it stands and with the owner lock held. That holds on every host, with an IOMMU
-//! or without one. On a host its configuration lists as one that may run without an IOMMU the mark of the
-//! boot stands beside it, laid ahead of the start's first hugepage and never lifted on this path: where the
-//! held process is ended from outside, the boot's next start reads the mark and is refused. A held process
-//! ends by no stop request; containing the host is its operator's.
+//! does not end: [`hold`] parks the calling thread for good, with what it was handed still allocated and with
+//! the owner lock held. The arena stands mapped where the release left it mapped: behind a held release it
+//! stands, and behind a start that was refused at the environment's stage or behind it, whose release ran to
+//! its end, it is unmapped, and what a probed function could reach is the environment's own pages, which
+//! stay while the process lives. That holds on every host, with an IOMMU or without one. On a host its
+//! configuration lists as one that may run without an IOMMU the mark of the boot stands beside it, laid
+//! ahead of the start's first hugepage and never lifted on this path: where the held process is ended from
+//! outside, the boot's next start reads the mark and is refused. A held process ends by no stop request;
+//! containing the host is its operator's.
+//!
+//! A teardown that passes its deadline keeps the process as well, whatever its stops had proven: the
+//! watchdog asks [`Parked`] to contain on its own thread, which is held there, and the watchdog's drop joins
+//! that thread, so the run's thread waits inside the release for good and no end is returned.
 
 use std::io::Write;
 
