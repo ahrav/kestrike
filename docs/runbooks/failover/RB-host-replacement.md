@@ -52,7 +52,9 @@
 ### Step 1: Drain the host
 
 - **Effect:** REVERSIBLE
-- **Precondition:** the entry conditions, and the precondition of [RB-handoff](RB-handoff.md) step 5. No census
+- **Precondition:** the entry conditions, and the precondition of [RB-handoff](RB-handoff.md) step 5. `holds.operator`
+  reads false in the zone's document: a host drained under the operator's zone hold keeps its shards until the hold
+  clears (step 2). No census
   entry of the host and no live attach of it stands beside a shard record of single reach, by the read of
   [step 4's precondition](#step-4-retire-the-old-host), which lists the shard records by the scan of
   [RB-orphan-cleanup step 2](RB-orphan-cleanup.md#step-2-prove-the-target-by-the-stores-records): where one does, stop here, ahead of the drain and of any

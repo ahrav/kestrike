@@ -110,9 +110,11 @@
 - **Effect:** REVERSIBLE until the transfer write
 - **Precondition:** step 1 on a fresh read. `{directory_lock}` is held from step 1's read of `{directory_file}`
   until this step's decision and its admitted target are recorded, so no drain edit lands between the target's
-  proof and its admission. `holds.operator` reads false in the zone's document: under the operator's zone hold
-  the gate refuses the request `operator-hold`, since the hold withholds the attach of the moved shard's next
-  standby, so wait for the clear by [RB-zone-hold](RB-zone-hold.md) and prove the target again (step 1).
+  proof and its admission. `holds.operator` reads false in the zone's document. Where it reads true, send no
+  request: under the operator's zone hold the gate refuses it `operator-hold`, since the hold withholds the
+  attach of the moved shard's next standby. Release `{directory_lock}` with no decision to record, since the
+  clear of the hold takes that lock ([RB-zone-hold](RB-zone-hold.md) step 1), wait for the clear and start again
+  at step 1.
   A submission of this run is unaccounted for until a read shows its decision or a confirmed non-enqueue
   (Action): while it is queued, or its enqueue result is unknown, a later tick can still admit it. The lock stays
   held while one is unaccounted for, and each release of `{directory_lock}` that this step names applies only
@@ -637,8 +639,8 @@
   further `Handoff` of the same host `busy`, and past `{wave_progress_us}` it halts `progress-unverified`
   ([RB-wave](RB-wave.md) step 5). On this tree the enrollment is behind `StandbyGate`. An operator's zone hold
   set behind the request takes nothing back: under `holds.operator` a moved shard whose next standby needs a new
-  attach, as it does behind a `draining` former owner, reads `Enrolling` with need `Standby` and keeps its action
-  unreleased until [RB-zone-hold](RB-zone-hold.md) clears the hold.
+  attach, as it does behind a `draining` former owner, waits for that standby as
+  [RB-zone-hold](RB-zone-hold.md) step 2 reads its row, and its action stays unreleased until the hold clears.
 - **Timeout:** `{wave_progress_us}` from the admission of the handoff's action, or of its retry, for the target's
   service and the new standby together: past it the gate halts `progress-unverified` (`Gate::action_halt` in
   `failover/rollout/gate.rs`). The request's deadline `{handoff_deadline}` bounds the drain alone: it ended at the

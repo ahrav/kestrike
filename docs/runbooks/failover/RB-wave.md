@@ -608,7 +608,7 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   reach on the stored shard records as well ([reading a store record](README.md#reading-a-store-record)), and
   escalate the same way a host that owns a shard of `Instance` or `Attached` reach of which `status.json` lists
   no row, and send no `Start` for that host's color until `{escalation_owner}` answers.
-  `holds.operator` holds the gate `operator-hold` (step 4), and `complete.reports` is no input of it; a host with no report at all holds it
+  `holds.operator` is an input of the gate, which holds on it (`operator-hold`, step 4), and `complete.reports` is none; a host with no report at all holds it
   `rebuilding` through another input. Where the gate does not stop a start, this step is the only stop.
   A retained format-4 shard record of single reach at attempt zero that carries a pending or committed label: do
   not start, and escalate to `{escalation_owner}` with the record. No read of that record succeeds under a build
@@ -1137,7 +1137,7 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   self-suspecting host) and `enrolling`, `rebuilding` from warm-up or a host with no report, `resumed` (an action
   resumed in place waits `{wave_retry_us}` for its one retry), `standby-in-flight` and `owner-in-flight` (the
   candidate's partner host is in flight), and a candidate's refusal (`no-standby`, `stale`, `headroom`,
-  `placement`, `owner-not-serving`, `roll`), clear by themselves once their input clears. `operator-hold` is the operator's zone hold (`holds.operator`), which the gate reads ahead of `hosts`, so clearing one of the two holds shows the other on the next tick: the gate admits no restart, handoff or host move and sends no copy of an admitted request until [RB-zone-hold](RB-zone-hold.md) step 1 clears the hold, and a `Rollback` installs and restarts nothing under it. It stops no progress bound: an action of which no copy left halts the gate `progress-unverified` past `{wave_progress_us}` (step 5), the cleared hold leaves that halt latched, and an `Abandon` of that action (step 7), then a `Resume` (step 6), end it. `store` has a second cause, which the store's reads do not
+  `placement`, `owner-not-serving`, `roll`), clear by themselves once their input clears. `operator-hold` is the operator's zone hold (`holds.operator`), which the gate reads ahead of `hosts`, so the tick that reads one of the two holds clear answers with the other, and the next document publishes it. Under it the gate admits no restart, handoff or host move and sends no copy of an admitted request until [RB-zone-hold](RB-zone-hold.md) step 1 clears the hold. The hold changes no decision of a `Start` or a `Rollback`: the gate installs one that it accepts under the hold, a `Rollback` of another release reads `busy` beside an unreleased action as with no hold, and the tick that reads the hold clear goes on to the installed release's first restart with no further command, where its authorization still stands. The hold stops no progress bound: an action of which no copy left halts the gate `progress-unverified` past `{wave_progress_us}` (step 5), the cleared hold leaves that halt latched, and an `Abandon` of that action, then a `Resume`, end it. Step 7 holds no proof for such an action while its owner's host runs, since the readback of the copies the deploy phase sent is `TBD - BLOCKS EXECUTION`: escalate to `{escalation_owner}` ahead of any `Abandon`. `store` has a second cause, which the store's reads do not
   clear: the gate holds a move outside the gate (`Gate::host_moves` lists one) and its view holds no verified
   inventory of the zone's shard records, as the zone loop's view never does, so the gate refuses `store` each
   restart, retry and delivery that every other check admits (`Gate::check`). That hold ends at the
@@ -1375,7 +1375,7 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
 - **Expected invariant:** the gate rechecks the input each tick and resumes admissions by itself when a zone input
   clears.
 - **Timeout:** `{wave_hold_alarm_us}`.
-- **Deviation:** the hold outlasts the bound: escalate. For `roll`, name in the escalation the owner whose entry
+- **Deviation:** the hold outlasts the bound: escalate. For `operator-hold`, name in the escalation the run that set the hold and its reason, as [RB-zone-hold](RB-zone-hold.md) step 1 records them. For `roll`, name in the escalation the owner whose entry
   reads the flag, with what the `handoff-due` row read on it. For `busy`, name the host and each
   unreleased action that holds it or stands on the retry's shard (the gate's action list and each action's admission time:
   `TBD - BLOCKS EXECUTION`, the readback the code section names), with what `entries.exit.status` reads for each
