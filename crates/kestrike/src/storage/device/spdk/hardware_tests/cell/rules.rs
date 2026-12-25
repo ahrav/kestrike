@@ -81,8 +81,8 @@ pub(crate) const CLOCK_MARK: &str = "cell-clock";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Clock {
     Scripted,
-    /// The shipped provider, with its verdict on its last reading before the open.
-    Segment(Said),
+    /// `Segment` records the shipped provider's verdict on its last pre-open reading. Warm opens also carry a load report.
+    Segment(Said, Option<Load>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,6 +91,14 @@ pub(crate) enum Said {
     Trusted,
     /// The provider's own cause.
     Untrusted(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Load {
+    pub(crate) installed: u64,
+    pub(crate) omitted: u64,
+    pub(crate) cause: Option<String>,
+    pub(crate) reason: Option<String>,
 }
 
 impl Clock {
@@ -103,7 +111,29 @@ impl Clock {
         )
     }
 
-    fn parse(value: &serde_json::Value) -> Option<Self> {
+    pub(crate) fn members(&self) -> Option<(serde_json::Value, serde_json::Value)> {
+        let Self::Segment(said, load) = self else {
+            return None;
+        };
+        let (reading, reason) = match said {
+            Said::Unread => ("unread", None),
+            Said::Trusted => ("trusted", None),
+            Said::Untrusted(reason) => ("untrusted", Some(reason.as_str())),
+        };
+        let clock =
+            serde_json::json!({"provider": Self::SEGMENT, "reading": reading, "reason": reason});
+        let load = load.as_ref().map_or(serde_json::Value::Null, |load| {
+            serde_json::json!({
+                "installed": load.installed,
+                "omitted": load.omitted,
+                "cause": load.cause,
+                "reason": load.reason,
+            })
+        });
+        Some((clock, load))
+    }
+
+    fn parse(value: &serde_json::Value, load: Option<Load>) -> Option<Self> {
         let object = value.as_object().filter(|object| object.len() == 3)?;
         if object.get("provider")?.as_str()? != Self::SEGMENT {
             return None;
@@ -111,26 +141,29 @@ impl Clock {
         let said = match (object.get("reading")?.as_str()?, object.get("reason")?) {
             ("unread", serde_json::Value::Null) => Said::Unread,
             ("trusted", serde_json::Value::Null) => Said::Trusted,
-            ("untrusted", reason) => {
-                Said::Untrusted(reason.as_str().filter(|why| !why.is_empty())?.to_owned())
-            }
+            ("untrusted", reason) => Said::Untrusted(reason.as_str()?.to_owned()),
             _ => return None,
         };
-        Some(Self::Segment(said))
+        Some(Self::Segment(said, load))
     }
 }
 
-fn loaded(value: &serde_json::Value, warm: bool) -> bool {
+fn loaded(value: &serde_json::Value) -> Option<Option<Load>> {
     let Some(object) = value.as_object() else {
-        return value.is_null() && !warm;
+        return value.is_null().then_some(None);
     };
-    let text = |key: &str| (object.get(key)).is_some_and(|text| text.is_null() || text.is_string());
-    let count = |key: &str| object.get(key).is_some_and(serde_json::Value::is_u64);
-    warm && object.len() == 4
-        && count("installed")
-        && count("omitted")
-        && text("cause")
-        && text("reason")
+    let text = |key: &str| match object.get(key)? {
+        serde_json::Value::Null => Some(None),
+        text => text.as_str().map(|text| Some(text.to_owned())),
+    };
+    let count = |key: &str| object.get(key)?.as_u64();
+    let load = Load {
+        installed: count("installed")?,
+        omitted: count("omitted")?,
+        cause: text("cause")?,
+        reason: text("reason")?,
+    };
+    (object.len() == 4).then_some(Some(load))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -176,8 +209,8 @@ impl Opening {
         };
         let clock = match (object.get("clock"), object.get("load")) {
             (None, None) => Some((Clock::Scripted, 0)),
-            (Some(clock), Some(load)) if loaded(load, warm) => {
-                Clock::parse(clock).map(|clock| (clock, 2))
+            (Some(clock), Some(load)) => {
+                loaded(load).and_then(|load| Clock::parse(clock, load).map(|clock| (clock, 2)))
             }
             _ => None,
         };
@@ -240,7 +273,7 @@ impl Opening {
     }
 
     pub(crate) fn emptied(&self) -> bool {
-        self.open == Opened::Warm && matches!(self.clock, Clock::Segment(Said::Untrusted(_)))
+        self.open == Opened::Warm && matches!(self.clock, Clock::Segment(Said::Untrusted(_), _))
     }
 
     /// Parsed and caller-built open records must satisfy the same cross-field invariants.
@@ -271,9 +304,12 @@ impl Opening {
         let formed = self.format_version == crate::storage::recovery::BLOCK_VERSION;
         let clocked = match &self.clock {
             Clock::Scripted => true,
-            Clock::Segment(said) => {
+            Clock::Segment(said, load) => {
+                let warm = self.open == Opened::Warm;
                 matches!(self.composition, Composition::Cache { .. })
-                    && !(self.open == Opened::Warm && *said == Said::Unread)
+                    && warm == load.is_some()
+                    && !(warm && *said == Said::Unread)
+                    && (self.open != Opened::Refused || *said == Said::Unread)
                     && !matches!(said, Said::Untrusted(reason) if reason.is_empty())
             }
         };
@@ -981,16 +1017,30 @@ impl Judged<'_> {
     fn refilled(&self, own: &[Vec<&Line>], skipped: Option<u64>) -> bool {
         let case = self.case;
         let session = case.open.session;
+        let Clock::Segment(_, Some(load)) = &case.open.clock else {
+            return false;
+        };
+        // A clean open requires `load.omitted` to cover every key whose last pre-open line is a fill from `session - 2`.
+        let ended = session.and_then(|session| session.checked_sub(2));
+        let saved = |lines: &&Vec<&Line>| {
+            let earlier = (lines.iter().rev()).find(|line| Some(line.session) < session);
+            earlier.is_some_and(|line| line.op == Op::Fill && Some(line.session) == ended)
+        };
+        let saved = own.iter().filter(saved).count() as u64;
+        if load.installed != 0 || load.cause.is_some() || (case.clean && load.omitted < saved) {
+            return false;
+        }
         let pattern = case.ledger.lines[..self.written].last();
         let cut_here = pattern.is_some_and(|line| Some(line.session) == session);
         (0..case.pattern.keys).all(|key| {
             let hit = matches!(case.answers[key as usize], Answer::Hit(_));
-            let filled = own[key as usize].last().filter(|line| line.op == Op::Fill);
-            (Some(key) == skipped && cut_here)
-                || match filled {
-                    Some(line) => hit && Some(line.session) == session,
-                    None => !hit,
-                }
+            if Some(key) == skipped {
+                return cut_here || !hit;
+            }
+            match own[key as usize].last().filter(|line| line.op == Op::Fill) {
+                Some(line) => hit && Some(line.session) == session,
+                None => !hit,
+            }
         })
     }
 

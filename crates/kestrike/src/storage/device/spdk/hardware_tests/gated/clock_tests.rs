@@ -13,7 +13,7 @@ use super::super::cell::ops::{Op, Request};
 use super::super::cell::owner::Opened;
 use super::super::cell::pattern::{Act, Fate, Pattern as Acts};
 use super::super::cell::rules::{
-    Arm, CLOCK_MARK, Clock, Composition, Event, OPENED_WARM, Opening, Said,
+    Arm, CLOCK_MARK, Clock, Composition, Event, Load, OPENED_WARM, Opening, Said,
 };
 use super::super::cell::sim::{CYCLE, RUN};
 use super::super::cell::state;
@@ -152,6 +152,15 @@ fn said(reading: &str, reason: Option<&str>) -> Value {
     json!({"provider": "segment", "reading": reading, "reason": reason})
 }
 
+fn load(installed: u64, omitted: u64) -> Option<Load> {
+    Some(Load {
+        installed,
+        omitted,
+        cause: None,
+        reason: None,
+    })
+}
+
 fn counted(installed: u64, omitted: u64) -> Value {
     json!({"installed": installed, "omitted": omitted, "cause": null, "reason": null})
 }
@@ -165,15 +174,18 @@ fn the_parse_takes_the_clock_and_the_load_together_in_their_forms_and_reads_neit
     let emptied = warm(untrusted.clone(), counted(0, 7));
     assert_eq!(
         read(&emptied),
-        Some(Clock::Segment(Said::Untrusted(reason)))
+        Some(Clock::Segment(Said::Untrusted(reason), load(0, 7)))
     );
     let trusted = warm(said("trusted", None), counted(7, 0));
-    assert_eq!(read(&trusted), Some(Clock::Segment(Said::Trusted)));
+    assert_eq!(
+        read(&trusted),
+        Some(Clock::Segment(Said::Trusted, load(7, 0)))
+    );
     let cold = segment_line("cold", "opened fresh", said("unread", None), Value::Null);
-    assert_eq!(read(&cold), Some(Clock::Segment(Said::Unread)));
+    assert_eq!(read(&cold), Some(Clock::Segment(Said::Unread, None)));
     let held = "LoadRefusal::Unrestorable cause=Clock";
     let refused = segment_line("refused", held, said("unread", None), Value::Null);
-    assert_eq!(read(&refused), Some(Clock::Segment(Said::Unread)));
+    assert_eq!(read(&refused), Some(Clock::Segment(Said::Unread, None)));
     let today: Value = serde_json::from_str(emptied.trim_end()).unwrap();
     let without = |members: &[&str]| {
         let mut value = today.clone();
@@ -188,7 +200,20 @@ fn the_parse_takes_the_clock_and_the_load_together_in_their_forms_and_reads_neit
         read(&warm(untrusted.clone(), failed)).is_some(),
         "a load that states its class"
     );
-    let refused: [(&str, String); 16] = [
+    let refused: [(&str, String); 18] = [
+        (
+            "a refused open that states a trusted reading",
+            segment_line("refused", held, said("trusted", None), Value::Null),
+        ),
+        (
+            "a refused open that states an untrusted reading",
+            segment_line(
+                "refused",
+                held,
+                said("untrusted", Some("Stale")),
+                Value::Null,
+            ),
+        ),
         ("a clock and no load", without(&["load"])),
         ("a load and no clock", without(&["clock"])),
         (
@@ -340,7 +365,15 @@ impl Call for Restarted {
 }
 
 fn restarted(reading: &str, reason: Option<&str>) -> Opening {
-    let line = segment_line("warm", OPENED_WARM, said(reading, reason), counted(0, 0));
+    let counts = match reading {
+        "trusted" => counted(fills(), 0),
+        _ => counted(0, fills()),
+    };
+    restarted_with(reading, reason, counts)
+}
+
+fn restarted_with(reading: &str, reason: Option<&str>, counts: Value) -> Opening {
+    let line = segment_line("warm", OPENED_WARM, said(reading, reason), counts);
     let mut open = Opening::parse(&line).expect("the record parses");
     open.composition = Composition::Cache { named: Some(true) };
     open
@@ -393,6 +426,11 @@ fn the_cut_act_of_an_earlier_session_is_owed_a_miss_behind_an_untrusted_reading(
     assert_eq!(
         code(judged_at(&emptied(), &mut missing, false, invalidation_cut)),
         warm
+    );
+    assert_eq!(
+        missing.filled,
+        fills(),
+        "the key of the cut invalidation takes no refill"
     );
     let at_once = |acts: &Acts, key: u64| (key == last.key).then(|| acts.issued(key));
     let mut served = Restarted::holding(at_once);
@@ -775,11 +813,8 @@ fn under(
     }
 }
 
-const HELD: &str =
-    "LoadRefusal::Unrestorable cause=Clock reason=WriterOrder sub_reason=UnorderedWriter";
-
 #[test]
-fn a_restart_under_an_untrusted_shipped_reader_is_held_or_opens_emptied_and_takes_a_fill_again() {
+fn a_restart_under_an_untrusted_shipped_reader_opens_emptied_and_takes_a_fill_again() {
     let setup = owner_setup();
     let base = based(&setup.state);
     let arena = shape().arena(TestPlatform::heap(4096));
@@ -803,71 +838,38 @@ fn a_restart_under_an_untrusted_shipped_reader_is_held_or_opens_emptied_and_take
         (&fresh["clock"], &fresh["load"]),
         (&said("unread", None), &Value::Null)
     );
-    assert_eq!(opening(&setup.state, 1).clock, Clock::Segment(Said::Unread));
+    assert_eq!(
+        opening(&setup.state, 1).clock,
+        Clock::Segment(Said::Unread, None)
+    );
 
-    let second = tenured_by(&mut rig, &mut doubled, &setup, under(&unordered, 2));
+    let requests = [get(1, 0), get(2, 0), fill(1, 1, 0), get(1, 0), get(2, 0)];
+    let cell = (&mut rig, &mut doubled, &setup);
+    let (second, replies) = served(cell, under(&unordered, 2), Plant::default(), &requests);
+    assert_eq!(
+        (second.open, second.installed, &second.stopped),
+        (Opened::Warm, 0, &Stopped::Clean),
+        "{second:?}"
+    );
     let restart = record(&setup, "cell-open.2");
-    match second.open {
-        Opened::Refused => {
-            eprintln!("this tree's arm: the restart is held");
-            assert_eq!(
-                (second.code.as_str(), second.reason.as_deref()),
-                (HELD, Some("Exit::Held"))
-            );
-            let stated = (
-                &restart["open"],
-                &restart["fallback"],
-                &restart["reason_code"],
-            );
-            assert_eq!(stated, (&json!("refused"), &json!("held"), &json!(HELD)));
-            assert_eq!(
-                (&restart["clock"], &restart["load"]),
-                (&said("unread", None), &Value::Null)
-            );
-            assert!(!opening(&setup.state, 2).emptied());
-            let third = tenured_by(&mut rig, &mut doubled, &setup, under(&unordered, 3));
-            assert_eq!(
-                (third.open, third.code.as_str()),
-                (Opened::Refused, HELD),
-                "each next start"
-            );
-        }
-        Opened::Warm => {
-            eprintln!("this tree's arm: the restart opens emptied");
-            assert_eq!(
-                (second.installed, &second.stopped),
-                (0, &Stopped::Clean),
-                "{second:?}"
-            );
-            let untrusted = said("untrusted", Some("UnorderedWriter"));
-            assert_eq!(
-                (&restart["clock"], &restart["load"]),
-                (&untrusted, &counted(0, 2))
-            );
-            assert!(opening(&setup.state, 2).emptied());
-            let requests = [get(1, 0), get(2, 0), fill(1, 1, 0), get(1, 0), get(2, 0)];
-            let cell = (&mut rig, &mut doubled, &setup);
-            let (third, replies) = served(cell, under(&unordered, 3), Plant::default(), &requests);
-            assert_eq!(
-                (third.open, third.installed),
-                (Opened::Warm, 0),
-                "{third:?}"
-            );
-            let seen = replied(&replies);
-            assert_eq!(
-                seen[..3],
-                [Replied::Miss, Replied::Miss, Replied::Acked],
-                "{seen:?}"
-            );
-            assert_eq!(
-                hit(&seen[3]),
-                Some(&bytes(1, 1, 0)[..]),
-                "the fill behind the open"
-            );
-            assert_eq!(seen[4], Replied::Miss, "{seen:?}");
-        }
-        Opened::Cold => panic!("a restart behind a clean stop formats no volume: {second:?}"),
-    }
+    let untrusted = said("untrusted", Some("UnorderedWriter"));
+    assert_eq!(
+        (&restart["clock"], &restart["load"]),
+        (&untrusted, &counted(0, 2))
+    );
+    assert!(opening(&setup.state, 2).emptied());
+    let seen = replied(&replies);
+    assert_eq!(
+        seen[..3],
+        [Replied::Miss, Replied::Miss, Replied::Acked],
+        "{seen:?}"
+    );
+    assert_eq!(
+        hit(&seen[3]),
+        Some(&bytes(1, 1, 0)[..]),
+        "the fill behind the open"
+    );
+    assert_eq!(seen[4], Replied::Miss, "{seen:?}");
 }
 
 #[test]
@@ -926,7 +928,7 @@ fn under_the_shipped_provider_the_volume_takes_the_soak_s_contract_and_a_trusted
     let read = opening(&setup.state, 2);
     assert_eq!(
         (&read.clock, read.emptied()),
-        (&Clock::Segment(Said::Trusted), false)
+        (&Clock::Segment(Said::Trusted, load(2, 0)), false)
     );
 }
 
@@ -957,7 +959,7 @@ fn an_open_record_of_another_clock_than_its_state_directory_s_is_refused_by_its_
     assert_eq!(entered(Provider::Segment, &shipped.state, &base, 1), Ok(()));
     let tenured = tenured_by(&mut rig, &mut Doubled::new(), &shipped, under(&wide, 1));
     assert_eq!(tenured.open, Opened::Cold, "{tenured:?}");
-    assert_eq!(read(&shipped), Ok(Clock::Segment(Said::Unread)));
+    assert_eq!(read(&shipped), Ok(Clock::Segment(Said::Unread, None)));
     std::fs::remove_file(shipped.state.join(CLOCK_MARK)).unwrap();
     let refused = read(&shipped).unwrap_err();
     assert!(
@@ -1066,6 +1068,13 @@ fn the_owner_command_exits_2_ahead_of_its_custody_for_an_unknown_word_and_for_an
                 Ok(true),
                 "the mark stands ahead of the tenure"
             );
+            let refused = state::read(&cycle.state, "cell-open.1").unwrap().unwrap();
+            let refused = Opening::parse(&refused).expect("the refused line parses");
+            assert_eq!(
+                (refused.open, &refused.clock),
+                (Opened::Refused, &Clock::Segment(Said::Unread, None)),
+                "{refused:?}"
+            );
             cycle.started(2);
             clocked(&mut cycle, None);
             let ahead = listed(&cycle.state);
@@ -1154,5 +1163,171 @@ fn a_start_exits_2_ahead_of_its_launch_for_an_unknown_word_and_for_another_clock
         started(&cycle),
         (7, 1),
         "the segment start of its own directory"
+    );
+}
+
+fn checked(dir: &Path, open: &Opening, owner: &mut Restarted, clean: bool) -> (Value, u64) {
+    let acts = acts();
+    let (ledger, mut book) = Book::open(dir, &header()).unwrap().unwrap();
+    let scene = super::super::cell::exercise::Scene {
+        pattern: &acts,
+        open,
+        clean,
+        event: Event::Plain,
+        peer: None,
+        start_us: None,
+    };
+    let clock = &mut super::super::cell::measure::clock_us;
+    let held = (ledger, &mut book);
+    super::super::cell::exercise::judged_under(&scene, held, Some(owner), clock, Arm::Event)
+        .unwrap()
+}
+
+#[test]
+fn a_fill_that_the_open_itself_acknowledged_and_lost_reads_check_3_and_takes_no_refill() {
+    let steps = acts().steps().count();
+    let once = (0..KEYS)
+        .find(|&key| acts().fate(key) == Fate::Once)
+        .unwrap();
+    let lost = |acts: &Acts, key: u64| last_fill(acts, key).filter(|_| key != once);
+    let mut behind_fill = Restarted::holding(lost);
+    let failed = judged_at(&emptied(), &mut behind_fill, false, (steps, RESTARTED));
+    assert_eq!(
+        failed.map(|(code, _)| code),
+        Ok("check:3".to_owned()),
+        "a loss behind fill"
+    );
+    assert_eq!(
+        behind_fill.filled, 0,
+        "the open's own fill is written by no refill"
+    );
+
+    let setup = owner_setup();
+    let mut book = Book::create(&setup.state, &header()).unwrap();
+    for act in acts().steps() {
+        book.append(act.op, act.key, act.version, FORMER).unwrap();
+    }
+    drop(book);
+    let mut owner = Restarted::holding(|_, _| None);
+    let (first, _) = checked(&setup.state, &emptied(), &mut owner, true);
+    assert_eq!(
+        (&first["ok"], owner.filled),
+        (&json!(true), fills()),
+        "{first}"
+    );
+    owner.held[once as usize] = None;
+    let (second, _) = checked(&setup.state, &emptied(), &mut owner, true);
+    assert_eq!(
+        second["reason_code"],
+        json!("check:3"),
+        "a loss between two checks: {second}"
+    );
+    assert_eq!(owner.filled, fills(), "the second check sends no refill");
+}
+
+#[test]
+fn the_load_s_counts_are_held_behind_an_untrusted_reading_and_printed_under_segment_alone() {
+    let untrusted = |counts: Value| restarted_with("untrusted", Some("UnorderedWriter"), counts);
+    let code = |open: &Opening, clean: bool| {
+        let mut owner = Restarted::holding(|_, _| None);
+        judged(open, &mut owner, clean).map(|(code, _)| code)
+    };
+    let (warm, failed) = (Ok(OPENED_WARM.to_owned()), Ok("check:3".to_owned()));
+    assert_eq!(code(&untrusted(counted(0, fills())), true), warm);
+    assert_eq!(
+        code(&untrusted(counted(1, fills())), true),
+        failed,
+        "an installed entry"
+    );
+    let refused = json!({"installed": 0, "omitted": fills(), "cause": "Clock", "reason": null});
+    assert_eq!(code(&untrusted(refused), true), failed, "a refusal class");
+    assert_eq!(
+        code(&untrusted(counted(0, fills() - 1)), true),
+        failed,
+        "one omission short"
+    );
+    assert_eq!(
+        code(&untrusted(counted(0, 0)), false),
+        warm,
+        "a crash bounds no count"
+    );
+
+    let setup = owner_setup();
+    let mut book = Book::create(&setup.state, &header()).unwrap();
+    for act in acts().steps() {
+        book.append(act.op, act.key, act.version, FORMER).unwrap();
+    }
+    drop(book);
+    let open = untrusted(counted(0, fills()));
+    let mut owner = Restarted::holding(|_, _| None);
+    let (result, _) = checked(&setup.state, &open, &mut owner, true);
+    let stated = said("untrusted", Some("UnorderedWriter"));
+    assert_eq!(
+        (&result["clock"], &result["load"]),
+        (&stated, &counted(0, fills())),
+        "{result}"
+    );
+    let scripted = Opening {
+        clock: Clock::Scripted,
+        ..open
+    };
+    let mut owner = Restarted::holding(last_fill);
+    let plain = (true, (Event::Plain, Arm::Event));
+    let (result, _) = judge_behind(&setup.state, Some(&mut owner), &scripted, plain).unwrap();
+    let members = result.as_object().unwrap();
+    assert!(
+        !members.contains_key("clock") && !members.contains_key("load"),
+        "{result}"
+    );
+}
+
+#[test]
+fn a_trusted_reading_whose_load_omitted_entries_ends_the_check_with_no_verdict() {
+    let open = restarted_with("trusted", None, counted(fills() - 1, 1));
+    let mut owner = Restarted::holding(last_fill);
+    let ended = judged(&open, &mut owner, true).unwrap_err();
+    assert!(ended.contains("saved without a deadline"), "{ended}");
+    assert!(
+        ended.starts_with("the warm load omitted 1 entries under a trusted reading"),
+        "{ended}"
+    );
+    assert_eq!(owner.filled, 0);
+    let whole = restarted_with("trusted", None, counted(fills(), 0));
+    let mut owner = Restarted::holding(last_fill);
+    assert_eq!(
+        judged(&whole, &mut owner, true),
+        Ok((OPENED_WARM.to_owned(), 0))
+    );
+}
+
+#[test]
+fn a_refusal_of_the_owner_s_command_layer_names_the_segment_clock_with_an_unread_reading() {
+    use super::super::cell::exercise::{clocking, composing, open_record};
+    let setup = owner_setup();
+    let base = based(&setup.state);
+    let refusal = super::super::cell::commands::refusal("arena");
+    let _composed = composing(Composition::Cache { named: None });
+    let plain = Opening::parse(&open_record(&base, 2, &refusal)).expect("a scripted refusal");
+    assert_eq!(plain.clock, Clock::Scripted);
+    let clocked = clocking(true);
+    let named = Opening::parse(&open_record(&base, 2, &refusal)).expect("a segment refusal");
+    assert_eq!(named.clock, Clock::Segment(Said::Unread, None));
+    assert_eq!(
+        (named.open, named.reason_code.as_str()),
+        (Opened::Refused, "arena")
+    );
+    drop(clocked);
+    let restored = Opening::parse(&open_record(&base, 2, &refusal)).unwrap();
+    assert_eq!(
+        restored.clock,
+        Clock::Scripted,
+        "the guard restores the thread's setting"
+    );
+    let served = include_str!("commands.rs");
+    let (_, served) = served.split_once("pub(crate) fn served(").unwrap();
+    let (served, _) = served.split_once("\n}\n").unwrap();
+    assert!(
+        served.contains("let _clocked = clocking(clock == Provider::Segment);"),
+        "{served}"
     );
 }

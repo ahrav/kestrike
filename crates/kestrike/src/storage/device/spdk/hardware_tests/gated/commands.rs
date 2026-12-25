@@ -17,7 +17,7 @@ use super::super::cell::device::{
     Spdk, Teardown, arena, finish, no_iommu_allowed, reported, unbound,
 };
 use super::super::cell::exercise::{
-    Exercise, USAGE, composing, entered, in_host_time, last_start, started,
+    Exercise, USAGE, clocking, composing, entered, in_host_time, last_start, started,
 };
 use super::super::cell::inputs::{Base, Reader, Workload};
 use super::super::cell::measure::{
@@ -829,6 +829,7 @@ pub(crate) fn served(
         return usage(&why);
     }
     let _composed = composing(Composition::Cache { named: None });
+    let _clocked = clocking(clock == Provider::Segment);
     let watching = instants::watching(watch);
     let exit = commands::owner_held(&exercise.base, ordinal, |lock| {
         tenure(

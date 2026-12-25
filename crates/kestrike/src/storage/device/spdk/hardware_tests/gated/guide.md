@@ -203,13 +203,29 @@ Under `segment` the open record holds two members more, and under `scripted` it 
 `fill` and `check` exit 2 for an open record that names `segment` over a state directory with no
 `cell-clock`, and for one that names no provider over a state directory that holds it.
 
-The `check` takes from the record what the reader said. Behind a warm open whose reading is `untrusted`, the
-cache holds no entry of an earlier process. The `check` reads each key, writes again each key that missed
-and whose last ledger line is a fill, and reads those keys again. Rule 3 then asks of each such key that its
-last ledger line stands under the open's session and that it answers a hit. A hit of an earlier session's
-entry, a refill that misses and an open that serves nothing all read `check:3`; a hit of a version that an
-acknowledged invalidation covers reads `check:2`, as under every open. Behind a warm open whose reading is
-`trusted`, rule 3 stands as the cell's usage text states it.
+The `check` takes from the record what the reader said, and under `segment` its `RESULT` and its report carry
+the record's `clock` and `load` members whole.
+
+- Behind a warm open whose reading is `untrusted`, the cache holds no entry of an earlier process. The `check`
+  reads each key, writes again each key that missed and whose last ledger line is a fill of another session
+  than the open's, and reads those keys again. The key of the pattern's first unwritten act takes no refill:
+  where that act is an invalidation, the owner rightly refuses the covered version. Rule 3 then asks that
+  `load` states `installed` 0 and a null `cause`; behind a clean stop, that `omitted` is at least the count
+  of keys whose last line below the open's session is a fill of the session 2 below it, the tenure the clean
+  stop ended; that each key whose last ledger line is a fill has that line under the open's session and
+  answers a hit; and that every other key answers no hit. Behind a crash `omitted` is printed and not bounded.
+  A hit of an earlier session's entry, a refill that misses, and a miss of a fill that the open itself
+  acknowledged all read `check:3`; a hit of a version that an acknowledged invalidation covers reads
+  `check:2`, as under every open. A refill that the owner does not acknowledge ends the check with exit 1 and
+  no `RESULT`.
+- Behind a warm open whose reading is `trusted` and whose `omitted` is above 0, the `check` exits 1 with no
+  `RESULT`, ahead of its first request, and says that entries were saved without a deadline: a trusted
+  reading at the restart does not make an earlier entry's deadline portable. Where `omitted` is 0, rule 3
+  stands as the cell's usage text states it.
+
+A check that ends with no `RESULT` ends the cycle's evidence: a refill can stand whose ledger line does not.
+A run counts as one through the shipped reader with the daemon at work only where the record's reason is
+`UnorderedWriter` or its reading is `trusted`.
 
 ## The writes record
 

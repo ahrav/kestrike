@@ -13,13 +13,13 @@
 
 use std::path::Path;
 
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::super::cell::commands::Var;
 use super::super::cell::exercise::clock_marked;
 use super::super::cell::inputs::{Base, Reader};
 use super::super::cell::owner::Opened;
-use super::super::cell::rules::{CLOCK_MARK, Clock, Said};
+use super::super::cell::rules::{CLOCK_MARK, Clock, Load, Said};
 use super::super::cell::state;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::portable::scripted::ScriptedClock;
@@ -60,7 +60,7 @@ of the reason code clock-provider, ahead of every store and device write.
 Under segment the open record holds two members more. clock is an object of provider (segment), reading
 (trusted, untrusted or unread) and reason (the reader's cause beside untrusted, else null): the volume's
 report of the provider's last reading at the turn that submits the record, which behind a warm load is that
-load's sample; a refused open states unread. load is null beside a cold or refused open and, beside a warm
+load's sample; a refused open states unread, also one that the owner's command layer writes. load is null beside a cold or refused open and, beside a warm
 open, an object of installed and omitted, the counts of the warm load's report, and cause and reason, that
 report's refusal class and clock reason, each null where the report holds none. fill and check exit 2 for an
 open record that names segment over a state directory with no cell-clock, and for one that names no
@@ -113,22 +113,11 @@ impl Provider {
         if self == Self::Scripted {
             return None;
         }
-        let (reading, reason) = match stated.map(|stated| &stated.said) {
-            None | Some(Said::Unread) => ("unread", None),
-            Some(Said::Trusted) => ("trusted", None),
-            Some(Said::Untrusted(reason)) => ("untrusted", Some(reason.as_str())),
-        };
-        let clock = json!({"provider": Clock::SEGMENT, "reading": reading, "reason": reason});
-        let load = match (open, stated) {
-            (Opened::Warm, Some(stated)) => json!({
-                "installed": stated.installed,
-                "omitted": stated.omitted,
-                "cause": stated.cause,
-                "reason": stated.reason,
-            }),
-            _ => Value::Null,
-        };
-        Some((clock, load))
+        let said = stated.map_or(Said::Unread, |stated| stated.said.clone());
+        let load = stated
+            .filter(|_| open == Opened::Warm)
+            .map(|stated| stated.load.clone());
+        Clock::Segment(said, load).members()
     }
 }
 
@@ -148,10 +137,7 @@ pub(crate) fn opened_at(segment: &Path, marker: &Path) -> Result<Box<dyn Physica
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Stated {
     said: Said,
-    installed: u64,
-    omitted: u64,
-    cause: Option<String>,
-    reason: Option<String>,
+    load: Load,
 }
 
 impl Stated {
@@ -162,13 +148,13 @@ impl Stated {
             Some(Trust::Untrusted(cause)) => Said::Untrusted(format!("{cause:?}")),
         };
         let warm = &recovery.warm;
-        Self {
-            said,
+        let load = Load {
             installed: warm.installed,
             omitted: warm.omitted,
             cause: warm.cause.map(|cause| format!("{cause:?}")),
             reason: warm.reason.map(|reason| format!("{reason:?}")),
-        }
+        };
+        Self { said, load }
     }
 }
 
