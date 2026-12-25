@@ -17,9 +17,7 @@ use crate::failover::fresh::Refusals;
 use crate::failover::fresh::tests as fresh_tests;
 use crate::failover::fresh::tests::volume_record;
 use crate::failover::reconcile::StandbyGate;
-use crate::failover::records::{
-    Host, MAX_ROOT_UNIT, Record, ShardRecord, VolumeRecord, delta_blocks,
-};
+use crate::failover::records::{Host, MAX_ROOT_UNIT, ShardRecord, VolumeRecord, delta_blocks};
 use crate::failover::report::RecoveryStatus;
 use crate::host::config::{Client as Peer, Config, RESERVATION_COMMANDS};
 use crate::host::duties::{Duties, Periods, Records};
@@ -46,9 +44,9 @@ use crate::storage::device::sim::{
 use crate::storage::gate_fixture::{Control, OwnerClock, Strategy, reserving_as};
 use crate::storage::owner_fixture::{set_clock, storage_watched};
 use crate::storage::portable::scripted::ScriptedClock;
+use crate::storage::store::Client as StoreClient;
 use crate::storage::store::sim::{MemLog, Shared};
-use crate::storage::store::{Client as StoreClient, Key};
-use crate::storage::store_tests::{client, shard};
+use crate::storage::store_tests::client;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::volume_fixture::{MEDIA, arena_with, attached, facts_for};
 use crate::storage::warm_sim::object_key;
@@ -598,10 +596,7 @@ impl Volume {
 
     /// The shard record the store holds.
     fn shard(&self) -> ShardRecord {
-        let store = self.store.0.borrow();
-        let item = store.current(&Key::Shard(shard()));
-        ShardRecord::decode(&item.expect("the store holds the shard record").value)
-            .expect("the shard record decodes")
+        fresh_tests::shard_now(&self.store)
     }
 }
 
