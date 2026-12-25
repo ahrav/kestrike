@@ -1837,8 +1837,6 @@ impl<D: Disk> HoldAt<D> {
     /// for each piece of them. It returns once the driver refused the read or its completion is picked, so no
     /// command of the hold is outstanding behind it; `turn` runs between two looks for that completion. A
     /// completion of another command that a look picks is queued for the caller's next pick, in its order.
-    /// It waits on the driver alone and under no bound: a read whose completion never comes keeps the
-    /// owner inside this call, with no line of a hold, until the cell ends the owner's unit.
     ///
     /// With `kept` unset the hold is a landed one, and `stood` also returns [`Trip::prefixes`] of the
     /// bytes read. `stood` derives both lists from the buffer before `held` restores the write's bytes.
@@ -1871,6 +1869,9 @@ impl<D: Disk> HoldAt<D> {
             match self.fresh.pop() {
                 Some(read) if read.token == token => break read.status,
                 Some(other) => self.picked.push_back(other),
+                None if self.disk.lost() => {
+                    panic!("the driver lost its device with the read at the hold outstanding")
+                }
                 None => turn(),
             }
         };

@@ -52,7 +52,7 @@ fn read_at(instant: Option<u64>) -> [Option<u64>; 7] {
     read
 }
 
-/// The snapshot of a runtime over the simulated link which was given no request, behind nine turns under `quiet`, with the receives the driver's transport failed in them. The start awaits no session, so the case waits until the owner's READY came in; it then holds the polling thread at the gate, lets `quiet` change the gate, steps the thread nine turns and takes the snapshot with the gate shut, so the nine turns are the only ones under `quiet`. Neither the start nor the wait submits a request, so the engine's two reports hold what a session's opening leaves.
+/// The snapshot of a runtime over the simulated link which was given no request, behind nine turns under `quiet`, with the receives the driver's transport failed in them. The start awaits no session, so the case waits until the owner's READY came in; it then holds the polling thread at the gate, lets `quiet` change the gate, steps the thread nine turns and takes the snapshot with the gate shut, so the nine turns are the only ones under `quiet`. Neither the start nor the wait submits a request, so the engine's fetch report and the driver's counts of refused gets hold what a session's opening leaves.
 fn quiet_link(quiet: impl FnOnce(&Gate)) -> (Counters, usize) {
     let gate: Arc<Gate> = Arc::default();
     let (runtime, _) = link_heard(link_config(), &gate);
@@ -556,13 +556,16 @@ fn the_port_s_two_stand_behind_the_stop_as_the_last_look_wrote_them() {
         begun: 3,
         left_up: 2,
     };
-    let started = spawn(Shell::new(Table::new(1, WORD_ONLY)), move |shell, tell| {
-        shell.port(None, written);
-        tell.send(Ok(Vec::new()));
-        Ok(ReleaseReport {
-            stages: vec![ReleaseStage::PortStop],
-        })
-    });
+    let started = spawn(
+        Shell::new(Table::new(1, WORD_ONLY), 1),
+        move |shell, tell| {
+            shell.port(None, written);
+            tell.send(Ok(Vec::new()));
+            Ok(ReleaseReport {
+                stages: vec![ReleaseStage::PortStop],
+            })
+        },
+    );
     let runtime = started.expect("a polling thread that tells its starter starts");
     let handle = runtime.handle();
     let two = || {
