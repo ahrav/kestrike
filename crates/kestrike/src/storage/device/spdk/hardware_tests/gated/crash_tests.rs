@@ -810,11 +810,11 @@ fn a_streaming_fill_relays_its_record_and_streams_until_the_kill_and_a_whole_str
 
 /// A connection whose answers a case changes: a miss for each read of `miss`, and other bytes in each hit of
 /// `other`. It notes the act and the key of each request it hands on in `sent`.
-pub(super) struct Changing<'s, C> {
-    pub(super) call: C,
-    pub(super) miss: Option<u64>,
-    pub(super) other: Option<u64>,
-    pub(super) sent: Option<&'s RefCell<Vec<(Op, u64)>>>,
+struct Changing<'s, C> {
+    call: C,
+    miss: Option<u64>,
+    other: Option<u64>,
+    sent: Option<&'s RefCell<Vec<(Op, u64)>>>,
 }
 
 impl<C: Call> Call for Changing<'_, C> {

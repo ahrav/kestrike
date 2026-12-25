@@ -1,4 +1,3 @@
-use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::io::Write;
 use std::os::unix::fs::FileExt;
@@ -9,14 +8,13 @@ use std::sync::atomic::AtomicBool;
 use serde_json::{Value, json};
 
 use super::super::cell::binding::Host;
-use super::super::cell::channel::Call;
+use super::super::cell::channel::{Call, Replied, Reply};
 use super::super::cell::commands::{self, Seen, last_open, own_euid};
 use super::super::cell::exercise::{Exercise, record_name};
 use super::super::cell::ledger::Book;
 use super::super::cell::measure::{Stopped, clock_us};
-use super::super::cell::ops::{Class, Op, key_bytes};
+use super::super::cell::ops::{Class, Op, Request, key_bytes};
 use super::super::cell::owner::{Opened, Shape};
-
 use super::super::cell::pattern::Pattern as Acts;
 use super::super::cell::rules::Opening;
 use super::super::cell::sim::Sim;
@@ -24,7 +22,7 @@ use super::super::cell::state;
 use super::super::cell::units::{Live, Units};
 use super::commands_tests::Lingering;
 use super::crash::{checking, filled};
-use super::crash_tests::{Changing, Cycle, check, fill, tagged, tenure};
+use super::crash_tests::{Cycle, check, fill, tagged, tenure};
 use super::damage::{Account, Damage, Kind, UNACCOUNTED, Volume, damage_command, damaging};
 use super::hold_tests::Scratch;
 use super::instants::{Given, line, recorded};
@@ -135,6 +133,8 @@ impl Laid {
             let identity = super::super::cell::exercise::identity_serial;
             let own = identity(self.cycle.dir(), self.cycle.base()).unwrap();
             assert_eq!((namespace, serial), ("nvme1n1", own.as_str()));
+            let start = OwnerLock::acquire(self.cycle.dir());
+            assert!(start.is_err(), "the command holds a start off the volume");
             let mut options = std::fs::OpenOptions::new();
             let file = options.read(true).write(true).open(path);
             Ok(Volume::over(file.unwrap()))
@@ -144,6 +144,14 @@ impl Laid {
         let exit = damaging(&self.cycle.exercise, own_euid(), of, over, open, &mut out);
         self.cycle.setup.relock();
         (exit, String::from_utf8(out).unwrap())
+    }
+
+    /// `damaged` runs `damage` with `kind` over the medium's bytes and puts the volume's bytes back on it.
+    fn damaged(&mut self, kind: Kind) {
+        let path = self.volume(&marker(MARKER));
+        let (exit, _) = self.damage(&path, (kind, MARKER), &mut idle());
+        assert_eq!(exit, 0, "{kind:?}");
+        self.land(&path);
     }
 
     /// `land` puts the bytes of the volume file at `path` back on the medium.
@@ -196,16 +204,38 @@ fn idle() -> Lingering {
     }
 }
 
-/// `check` with other bytes in the hit of `other`.
-fn check_changed(exercise: &Exercise, other: u64) -> (i32, String) {
+/// A connection that answers each read of `key` with other bytes: a hit's with its first byte flipped, and in the
+/// place of a miss a hit of one byte.
+struct Changed<C> {
+    call: C,
+    key: u64,
+}
+
+impl<C: Call> Call for Changed<C> {
+    fn call(&mut self, request: Request) -> Result<Reply, String> {
+        let mut reply = self.call.call(request)?;
+        if (request.op, request.key) == (Op::Get, self.key) {
+            match &mut reply.replied {
+                Replied::Hit { bytes, .. } => bytes[0] ^= 0xff,
+                replied => {
+                    *replied = Replied::Hit {
+                        version: 1,
+                        bytes: vec![0],
+                        at_us: None,
+                        judged_error: false,
+                    };
+                }
+            }
+        }
+        Ok(reply)
+    }
+}
+
+/// `check` over a connection that answers the reads of `key` with other bytes.
+fn check_changed(exercise: &Exercise, key: u64) -> (i32, String) {
     let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
         let call = commands::remote(exercise, acts, opening)?;
-        Ok(Changing {
-            call,
-            miss: None,
-            other: Some(other),
-            sent: None,
-        })
+        Ok(Changed { call, key })
     };
     let seen = Seen {
         boot: None,
@@ -345,9 +375,7 @@ fn damage_leaves_the_volume_and_the_records_as_they_stood_at_each_refusal() {
     }
     assert_eq!(laid.record(1), None, "no refusal leaves a record");
     // A unit that already fails its reader: the run ahead damaged it, and its record is gone.
-    let path = laid.volume(&good);
-    assert_eq!(laid.damage(&path, (block, MARKER), &mut idle()).0, 0);
-    laid.land(&path);
+    laid.damaged(block);
     refused(
         &mut laid,
         &good,
@@ -379,9 +407,13 @@ fn a_damaged_data_unit_gives_a_warm_open_whose_misses_pass_named_and_fail_unname
     let mut laid = Laid::wide();
     let given = given(Kind::UnitHeader);
     let exercise = laid.cycle.exercise.clone();
-    // The word arms no hold: the fill ends as one with no instant does. Ahead of the damage a check is no result.
-    let (_, (filled, unmade)) =
-        laid.start((1, &given), |_| (fill(&exercise, &given), check(&exercise)));
+    // The word arms no hold: the fill ends as one with no instant does. Ahead of the damage a check is no result,
+    // but for a changed byte.
+    let (_, (filled, unmade)) = laid.start((1, &given), |_| {
+        let filled = fill(&exercise, &given);
+        ruled(check_changed(&exercise, 0), (false, "cold"), "check:1");
+        (filled, check(&exercise))
+    });
     assert_eq!(filled, (0, String::new()));
     assert_eq!(unmade, (1, String::new()), "a kind and no damage record");
     let why = laid.cycle.report(1)["no_result"].clone();
@@ -393,13 +425,7 @@ fn a_damaged_data_unit_gives_a_warm_open_whose_misses_pass_named_and_fail_unname
         (counts.installed, counts.failed_units, &kept.first),
         (44, 0, &None)
     );
-    let path = laid.volume(&marker(MARKER));
-    assert_eq!(
-        laid.damage(&path, (Kind::UnitHeader, MARKER), &mut idle())
-            .0,
-        0
-    );
-    laid.land(&path);
+    laid.damaged(Kind::UnitHeader);
     let record = laid.record(2).unwrap();
     let name = laid.cycle.dir().join(record_name("damage", 2));
     let served = *(laid.filled().iter())
@@ -437,16 +463,12 @@ fn a_damaged_data_unit_gives_a_warm_open_whose_misses_pass_named_and_fail_unname
     assert_eq!((lost.refusal, lost.cause), (None, None));
     // A fill of a named key that a later session acknowledged is no loss of the damage.
     let refilled = laid.start((4, &given), |_| {
-        let session = last_open(&exercise, &exercise.snapshot().unwrap())
-            .unwrap()
-            .1
-            .session;
-        let (ledger, mut book) = Book::open(&exercise.base.state, &exercise.header())
-            .unwrap()
-            .unwrap();
+        let (_, opening) = last_open(&exercise, &exercise.snapshot().unwrap()).unwrap();
+        let book = Book::open(&exercise.base.state, &exercise.header());
+        let (ledger, mut book) = book.unwrap().unwrap();
         let row = *ledger.last(record.keys[0]).unwrap();
-        book.append(Op::Fill, row.key, row.version, session.unwrap())
-            .unwrap();
+        let refill = book.append(Op::Fill, row.key, row.version, opening.session.unwrap());
+        refill.unwrap();
         drop(book);
         ruled(check(&exercise), (false, "warm"), UNACCOUNTED);
     });
@@ -460,13 +482,7 @@ fn a_damaged_journal_block_gives_a_refused_open_and_a_cold_one_that_its_account_
     let exercise = laid.cycle.exercise.clone();
     let (_, filled) = laid.start((1, &given), |_| fill(&exercise, &given));
     assert_eq!(filled.0, 0);
-    let path = laid.volume(&marker(MARKER));
-    assert_eq!(
-        laid.damage(&path, (Kind::BlockChunk, MARKER), &mut idle())
-            .0,
-        0
-    );
-    laid.land(&path);
+    laid.damaged(Kind::BlockChunk);
     let (second, ()) = laid.start((2, &given), |_| ());
     assert_eq!(second.open, Opened::Refused, "{second:?}");
     let account = laid.account(2);
@@ -483,6 +499,7 @@ fn a_damaged_journal_block_gives_a_refused_open_and_a_cold_one_that_its_account_
         let refused = laid.damage(&path, (kind, MARKER), &mut idle());
         assert_eq!(refused, (1, String::new()), "{kind:?}");
     }
+    let lost = *laid.filled().first().unwrap();
     let name = laid.cycle.dir().join(record_name("account", 2));
     let mut uncounted = account.clone();
     uncounted.counts = None;
@@ -492,6 +509,7 @@ fn a_damaged_journal_block_gives_a_refused_open_and_a_cold_one_that_its_account_
         ruled(check(&exercise), (false, "cold"), UNACCOUNTED);
         std::fs::write(&name, line(&account)).unwrap();
         ruled(check(&exercise), (true, "cold"), "opened cold");
+        ruled(check_changed(&exercise, lost), (false, "cold"), "check:1");
     });
     assert_eq!(third.open, Opened::Cold);
 }

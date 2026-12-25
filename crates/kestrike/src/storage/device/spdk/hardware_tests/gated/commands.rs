@@ -794,8 +794,8 @@ pub(super) fn earlier(
 /// instant, and the state directory's open records state whether an earlier start of the cycle stands. It lodges
 /// the start's armed record ahead of the tenure and exits 2 where that record is not confirmed, so no accepted
 /// open of a start with an instant stands without its armed record. A start that was given a kind of damage arms
-/// nothing and leaves none: its tenure writes the account of its load ([`super::damage::owing`]). `armed` is what the owner's words arm of
-/// the writes record, as [`admitted`] read it.
+/// nothing and leaves none: its tenure writes the account of its load ([`super::damage::owing`]). `armed` is what
+/// the owner's words arm of the writes record, as [`admitted`] read it.
 pub(crate) fn served(
     exercise: &Exercise,
     (ordinal, loaded, shape): (u64, (&str, &str), &Shape),
