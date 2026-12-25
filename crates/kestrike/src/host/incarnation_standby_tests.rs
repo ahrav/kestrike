@@ -703,11 +703,12 @@ fn one_view_period(requests: &[(bool, Key)]) -> Result<(), &'static str> {
 /// refused open with the transport returned and no stop. The wait did nothing of its own ahead of that end.
 ///
 /// Over D, a named standby whose live attach holds no enrolled pair, which a wait that ran its period would
-/// enroll: the store took no write, the step that persists the local record was not asked, the connect was
-/// not called, and the volume record holds no pair of D. Over C, the enrolled standby: the link's cell holds
-/// the incarnation's `Starting` status and no status of the wait, the witness clock was never read, the
-/// nomination of the record's target that stood in the inbox from ahead of the incarnation stands there
-/// unread, so no takeover began, and the connect was never called.
+/// enroll: the store took the role read of `begin` and no other request, so no write, the step that
+/// persists the local record was not asked, the connect was not called, and the volume record holds no
+/// pair of D. Over C, the enrolled standby: the link's cell holds the incarnation's `Starting` status and
+/// no status of the wait, the witness clock was never read, the nomination of the record's target that
+/// stood in the inbox from ahead of the incarnation stands there unread, so no takeover began, and the
+/// connect was never called.
 #[test]
 fn a_park_that_ends_at_once_and_stores_the_stop_ends_a_standby_s_wait_at_its_first_view_period() {
     let world = World {
@@ -736,10 +737,9 @@ fn a_park_that_ends_at_once_and_stores_the_stop_ends_a_standby_s_wait_at_its_fir
         ..Drive::plain()
     };
     let ran = incarnation(&world, &Link::default(), drive);
-    let writes = keyed(&ran.recorder)
-        .iter()
-        .filter(|(write, _)| *write)
-        .count();
+    let requests = keyed(&ran.recorder);
+    assert_eq!(one_view_period(&requests), Ok(()), "{requests:?}");
+    let writes = requests.iter().filter(|(write, _)| *write).count();
     let did = (writes, asked.get(), connected.get());
     assert_eq!(did, (0, 0, false), "no enrollment and no connect");
     assert_eq!(volume_now(&world.store).enrolled(d_host()), None);
