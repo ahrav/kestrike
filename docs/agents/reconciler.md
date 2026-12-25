@@ -1784,7 +1784,9 @@ that shows neither holds the takeover. Disable and stop the owning service
 (`sudo systemctl disable <unit>`, then `sudo systemctl stop <unit>`; for a
 `uunit`, as the row's user, both with `systemctl --user`), make for it the
 reads of the other start paths that step R1 makes for the reconciler's
-unit, and read it back:
+unit, and read it back under the manager that owns it, with `--user` as
+the row's user for a `uunit`, since the system manager answers
+`LoadState=not-found` for a unit of a user's manager whatever its state:
 `systemctl show -p LoadState -p ActiveState -p UnitFileState <unit>` prints
 `ActiveState=inactive` or `ActiveState=failed` beside
 `UnitFileState=disabled`, or beside `LoadState=not-found` and an empty
@@ -1793,9 +1795,12 @@ reply holds the takeover. A service that waits out a restart delay has no
 process to list, so read those too:
 `systemctl list-units --type=service --state=auto-restart` under the system
 manager and, with `--user`, as each user whose manager the listing shows
-(`user@<uid>.service`). Disable and stop in the same way each service it
-prints that can start the program, and take nothing over where one cannot
-be read. For a run of the zone that no service owns, immediately ahead of
+(`user@<uid>.service`). For each service it prints that can start the
+program, read its zone as a listed run's is read, from the configuration
+file its `ExecStart=` names (`systemctl show -p ExecStart <unit>`): disable
+and stop in the same way a service of the zone, leave a service of another
+zone as it is, and take nothing over where a service's zone is not shown or
+one cannot be read. For a run of the zone that no service owns, immediately ahead of
 the signal read that row again
 (`ps -ww -o pid,user,lstart,unit,uunit,args -p <pid>`), and only where its
 start time, its units and its arguments equal the listed ones send
