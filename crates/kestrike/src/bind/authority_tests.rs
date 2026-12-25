@@ -2541,21 +2541,8 @@ fn single_reach_restart_refused(
     store: &crate::storage::store::sim::Shared,
     local: &impl HoldSource,
 ) -> crate::failover::single_reach::Refused {
-    use crate::failover::single_reach::tests::{Script, instance, restart_for};
     quiet(row, setup, store, || {
-        let mut device = Script::new(record().pair());
-        let refused = restart_for(
-            crate::failover::restart::tests::restart().holder,
-            instance(),
-        )
-        .run(
-            &mut crate::storage::store_tests::client(store),
-            local,
-            &mut device,
-        )
-        .map(drop)
-        .unwrap_err();
-        (refused, device.calls())
+        crate::failover::single_reach::tests::restart_refuses(store, local)
     })
 }
 
