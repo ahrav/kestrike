@@ -11,15 +11,15 @@ use super::cell::commands::{Var, own_euid};
 use super::cell::device::{Bound, Spdk};
 use super::cell::inputs::Inputs;
 use super::cell::measure::{
-    Admitted, Claim, Concluded, Kind, MARK_PAUSE, Standing, Tenures, Untenured, admitted_alone,
-    approved, begun, bind, clock_us, collides, concluded, device, ebs, finished_held, generator,
-    guarded, hugepaged, inside, kind_gate, load_of, mark_written, parted, published_pinned, queued,
-    regular, release, runnable, sealing_inputs, settled, shed, shown_attribute, stopped_in,
-    tenures, timely, unwound,
+    Admitted, Claim, Concluded, Device, Kind, MARK_PAUSE, Standing, Tenures, Untenured,
+    admitted_alone, approved, begun, bind, clock_us, collides, concluded, device, ebs,
+    finished_held, generator, guarded, hugepaged, inside, kind_gate, load_of, mark_written, parted,
+    published_pinned, queued, regular, release, runnable, sealing_inputs, settled, shed,
+    shown_attribute, stopped_in, tenures, timely, unwound,
 };
 use super::cell::owner::{Cpus, Cut, cpus, startable};
 use super::cell::phases::{self, Plan, Stretch};
-use super::cell::record::{LOAD_SOURCE, Provenance, busy_relayed, cell_ended};
+use super::cell::record::{Binding, LOAD_SOURCE, Provenance, busy_relayed, cell_ended};
 use super::cell::said::{entered, said};
 use super::cell::shape::{Arena, Record, VARIABLE};
 use super::cell::state;
@@ -258,13 +258,34 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
 }
 
 pub(super) fn retired(state: &Path) -> Result<(), String> {
-    match fs::symlink_metadata(state.join(COMPOSED)) {
-        Ok(meta) if meta.is_file() => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Ok(_) => return Err(format!("{COMPOSED}: no regular file")),
-        Err(error) => return Err(format!("{COMPOSED}: {:?}", error.kind())),
+    let failed = |error: std::io::Error| format!("{COMPOSED}: {:?}", error.kind());
+    let Some(file) = state::unfollowed(state, COMPOSED).map_err(failed)? else {
+        return state::sync_directory(state).map_err(failed);
+    };
+    if !file.metadata().map_err(failed)?.is_file() {
+        return Err(format!("{COMPOSED}: no regular file"));
     }
-    state::remove(state, COMPOSED).map_err(|error| format!("{COMPOSED}: {:?}", error.kind()))
+    (state::unlinked(state, COMPOSED, &file).map(drop)).map_err(failed)
+}
+
+pub(super) fn begun_composed(
+    held: &Path,
+    device: &Device,
+    left: Option<String>,
+) -> Result<(), (String, Standing)> {
+    let began = begun(held, device, left);
+    let standing = match device.step {
+        Binding::Reuse => Standing::Unrestored,
+        Binding::Bind => Standing::None,
+        Binding::RemoveThenBind | Binding::Refuse => Standing::Stale,
+    };
+    let own = retired(held).map_err(|why| (format!("KESTRIKE_CELL_STATE: {why}"), standing));
+    began.and(own)
+}
+
+pub(super) fn tenured(composed: &Composed, plan: &Plan, tape: &Taped) -> Result<Plan, String> {
+    let plan = composed.sized(plan, tape)?;
+    composed.held(&plan).map(|()| plan)
 }
 
 pub(super) fn of_run(tape: &Taped, composed: &Composed, seed: u64) -> Result<(), String> {
@@ -300,10 +321,9 @@ fn taped(
     if code != 0 {
         return Err(format!("measure-composed tape exited {code}"));
     }
-    let tape = Taped::read(&text, Some(composed.workload.tape_rows()))?;
-    if !inside(clock(), limit_us) {
-        return Err(format!("{TAPE}: its parse reached the limit"));
-    }
+    let rows = Some(composed.workload.tape_rows());
+    let tape = Taped::timed(&text, rows, Some((&mut *clock, limit_us)))?;
+    drop(text);
     of_run(&tape, composed, inputs.seed).map(|()| tape)
 }
 
@@ -311,13 +331,14 @@ pub(super) fn published(held: &Path, text: &str) -> Result<Pinned, String> {
     let unpublished =
         |error: std::io::Error| format!("{COMPOSED} was not published: {:?}", error.kind());
     let copy = Pinned::of(text.as_bytes()).map_err(unpublished)?;
-    let written = state::publish(held, COMPOSED, text.as_bytes());
-    if let Err(error) = &written
-        && !state::replaced(error)
-    {
-        let _ = state::remove(held, COMPOSED);
+    match state::lodged_held(held, COMPOSED, text.as_bytes()) {
+        Ok(true) => Ok(copy),
+        Ok(false) => Err(unpublished(state::another(held, COMPOSED))),
+        Err(error) => {
+            let _ = state::remove_own(held, COMPOSED);
+            Err(unpublished(error))
+        }
     }
-    written.map(|()| copy).map_err(unpublished)
 }
 
 fn judged(
@@ -384,10 +405,7 @@ fn measured(var: Var<'_>, kind: Kind<'_>) -> i32 {
         Ok(admitted) => admitted,
         Err(reason) => return usage(&reason),
     };
-    if let Err(reason) = retired(&binding::held_state(&lock)) {
-        return usage(&format!("KESTRIKE_CELL_STATE: {reason}"));
-    }
-    let began = begun(&binding::held_state(&lock), &device, left);
+    let began = begun_composed(&binding::held_state(&lock), &device, left);
     let claim = match Claim::of(&lock) {
         Ok(claim) => claim,
         Err(error) => {
@@ -456,7 +474,7 @@ fn measured(var: Var<'_>, kind: Kind<'_>) -> i32 {
                     let late = "the limit passed ahead of the first tenure".to_owned();
                     return Err(Untenured::refused(late));
                 }
-                let plan = (composed.sized(&plan, &tape)).map_err(Untenured::refused)?;
+                let plan = tenured(&composed, &plan, &tape).map_err(Untenured::refused)?;
                 let of = Tenures {
                     state: &inputs.state,
                     admitted: claim.dir(),
@@ -500,8 +518,8 @@ fn measured(var: Var<'_>, kind: Kind<'_>) -> i32 {
     let text = ran.as_ref().ok().map(|ran| ran.samples.text());
     let (sealing, copy) = published_pinned(&inputs.state, &claim, &mut custody, text);
     provenance.samples_sha256 = copy.as_ref().ok().map(|copy| copy.sha256().to_owned());
-    let lines = match (sealing.as_ref(), third.as_deref(), &copy) {
-        (Some(lock), Some(text), Ok(_)) => published(&binding::held_state(lock), text),
+    let lines = match (sealing.as_ref(), third.take(), &copy) {
+        (Some(lock), Some(text), Ok(_)) => published(&binding::held_state(lock), &text),
         _ => Err(format!("{COMPOSED} was not published")),
     };
     let ran: Result<phases::Ran, String> = ran.map(shed);
