@@ -1095,9 +1095,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         witness.map_err(|error| self.failed(error))
     }
 
-    /// `fencing` returns `Alarm(Reason::Fence)` when an owner survey reaches or exceeds the fence deadline; otherwise
-    /// it returns `Wait(reason)`. For a new `(volume, seq)` entry, `fencing` sets `returned_us` to the later of
-    /// `tick.surveyed_us` and `tick.started_us.saturating_add(tick_us)`.
+    /// `fencing` returns `Alarm(Reason::Fence)` only when `fenced` is true and `self.fence_due(tick, entry)` returns
+    /// true; otherwise `fencing` returns `Wait(reason)`. When `fenced` is true, each new `Waiting` key gets a
+    /// `returned_us` timestamp equal to the later of `tick.surveyed_us` and
+    /// `tick.started_us.saturating_add(self.bounds.config().tick_us)`; existing keys retain their timestamps.
     fn fencing(
         &mut self,
         tick: &Tick<'_>,
