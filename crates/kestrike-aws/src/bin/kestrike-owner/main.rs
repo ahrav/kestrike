@@ -21,11 +21,14 @@
 //! Under the lab cfg the binary also answers the two words of its lab module (`lab`), `init` and `reset`, behind
 //! its lab line. The two construct no gate, serve no volume and open no device; each loads the configuration its
 //! command line names and works on the files and the store records that the lab module's documentation lists.
-//! The third word, `run` of the module `run`, judges the command line of one incarnation of an owner, the
-//! configuration that line names, that configuration's key file and the values its start is planned from.
-//! Behind them it reads the mark of the boot under the state directory's owner lock, brings the dataplane up
-//! with the owner's stage and releases it. It constructs no gate, opens no store and runs no incarnation, so
-//! no build of this binary starts an owner.
+//! The third word, `run` of the module `run`, runs one incarnation of an owner. It judges its command line,
+//! the configuration that line names, that configuration's key file and the values its start is planned from,
+//! reads the mark of the boot under the state directory's owner lock, constructs both gates from the
+//! qualification of the state directory's verified assignment, and serves the volume of its mappings through
+//! the incarnation function, behind the bound claim of the mapped device entry. The mappings file's format
+//! holds no mark of the instance a bind bound, so that claim is refused for an entry read from the file: no
+//! `run` passes it on any host, and one that reaches it ends behind its gates and ahead of the dataplane's
+//! first acquisition.
 
 use std::io::Write;
 use std::process::ExitCode;

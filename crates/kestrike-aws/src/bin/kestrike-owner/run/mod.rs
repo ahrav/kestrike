@@ -1,6 +1,6 @@
-//! The lab build's word `run`: the command line of one incarnation of an owner, the values of its start, each
-//! judged ahead of every access, and the dataplane's start and release under the owner's stage and the rule
-//! of the boot's mark.
+//! The lab build's word `run`: one incarnation of an owner on one owner host, from its configuration and keys
+//! to a serving tenure or to the incarnation's one exit, with each open's line on standard output and a
+//! status that names the end.
 //!
 //! `run --config FILE --incarnation N --ended LABEL`, in this order:
 //!
@@ -9,42 +9,63 @@
 //! 2. The configuration at `FILE` is loaded, then the key file its `keys` line names, for that
 //!    configuration's own clients and PUT grant, and then every value of the start that has a constructor of
 //!    its own is built from the configuration (`Plan::of`: the wire's ports and client addresses, the
-//!    storage's sizing, the arena's pools). A refusal of any ends the run with status 2 and the refusal,
-//!    ahead of the owner lock and of the first device or port.
-//! 3. The start binds its thread to the owner's CPU, which it sampled once beside the recovery CPUs, installs
-//!    the stop guard and takes the state directory's owner lock. An end here is status 1.
+//!    storage's sizing, the arena's pools, the capture policy), with the storage and the endpoint's caps the
+//!    plan gives over it. A refusal of any ends the run with status 2 and the refusal, ahead of the owner
+//!    lock and of the first device, store or port.
+//! 3. The two handoffs in front of the process's streams are made. The start then binds its thread to the
+//!    owner's CPU, which it sampled once beside the recovery CPUs, installs the stop guard and takes the
+//!    state directory's owner lock. An end here is status 1.
 //! 4. Under the lock it reads the mark of the boot. A mark of the running boot, or one it cannot tell stale,
 //!    ends the run with status 10, with no hugepage taken and no device touched; a mark of another boot is
 //!    removed. On a host its configuration lists as one that may run without an IOMMU the start then lays
 //!    the mark.
-//! 5. The dataplane comes up with the owner role's stage. The stage takes the bound claim of the mapped device
+//! 5. The mappings, the verified assignment, the qualification and both lab gates and the file store's client
+//!    follow. An end here is status 1.
+//! 6. The dataplane comes up with the owner role's stage. The stage takes the bound claim of the mapped device
 //!    entry ahead of every acquisition, and the claim of an entry read from the mappings file is refused, since
-//!    the file's format holds no mark of the instance a bind bound: a run ends there on every host, with status
-//!    1 and nothing of the dataplane acquired. Behind a claim that held the stage attaches the volume's
-//!    controller with the medium withheld, the start's body hands the transport back at once, and the release
-//!    stops and detaches the controller and the port.
-//! 6. Behind a release that left no device in reach of memory the mark the start laid is lifted, and the word
-//!    ends: one line says so, and the status is 1. This build runs no incarnation.
+//!    the file's format holds no mark of the instance a bind bound: a run that reaches the claim ends there on
+//!    every host, with status 1 and nothing of the dataplane acquired. Behind a claim that held the stage
+//!    attaches the volume's controller with the medium withheld, and the start's body calls the incarnation
+//!    function over the Linux platform, the disk, the dataplane's transport, the file store, the configured
+//!    listing, the lab clock and the boot clock, with the incarnation `N` and the label `LABEL` of the
+//!    volume's last end.
+//! 7. A SIGTERM sets the stop flag: a bring-up, a tenure and a park end on it, stopped, through the teardown.
+//! 8. Behind an end that left no device in reach of memory the mark the start laid is lifted, both handoffs
+//!    are drained, and the status names the end.
 //!
 //! What a run keeps:
 //!
-//! - It constructs no gate, opens no store and runs no recovery.
-//! - The dataplane's values come from the judged plan by one call, and nothing of them is read from the
-//!   configuration a second time.
+//! - The gates come from the lab constructors alone, over the qualification of the assignment that verified
+//!   under the locked state directory's host key; a default build compiles none of this module.
+//! - The dataplane's values and the endpoint's caps come from the judged plan, each by one call, and the
+//!   serving values from the plan as well. Nothing of them is read from the configuration a second time.
+//! - The library writes each open's line, once, to the handoff in front of standard output; the binary formats
+//!   no open. A refused open's line stands ahead of the stop, and the run's end drains the handoff, so the
+//!   journal of the process's standard output holds one line for each open.
+//! - This build runs no standby's wait. A host the records name standby ends its run at the wait's first view
+//!   period, ahead of its first role read, with the status of a waiting role and one line on standard error
+//!   that says so; a host in no role the incarnation function runs ends with the same status.
 //! - A mark of the running boot is lifted by a proven stop of this process alone, and a mark of another boot
 //!   by the admission that reads it stale. The run reads no option, no environment word and no operator's
 //!   word for a mark.
-//! - Behind a start or a stop that leaves a device in reach of memory, on a host with an IOMMU and on one
-//!   without, the process does not end: it prints the cause once, keeps its custody, its arena and the owner
-//!   lock, and waits to be contained. So no status of the table names such an end. On a listed host the mark
-//!   stands beside the held process, and where that process is ended from outside the boot's next start is
-//!   refused with status 10.
+//! - Behind a start or a stop that leaves a device in reach of memory, of the controller or of the port, on a
+//!   host with an IOMMU and on one without, the process does not end: it prints the cause once, keeps its
+//!   custody, its arena and the owner lock, releases nothing and starts nothing again, and waits to be
+//!   contained. So no status of the table names such an end. On a listed host the mark stands beside the held
+//!   process, and where that process is ended from outside the boot's next start is refused with status 10.
+//! - A store request that ends unknown or fails as unavailable ends the cycle: the tenure ends on the turn
+//!   that reads it, the run ends with the cycle's status, and the next start follows a reset.
 //! - The statuses stand in one table (`exits`), which the usage text prints.
+//!
+//! What this build leaves out: the status link and the two record files, the standby's wait, and the
+//! retirement intake. No peer of a restart is bound, since the lookup of a standby's instance answers none.
 
 mod exits;
 mod hold;
+mod lines;
 mod stage;
 mod start;
+mod tenure;
 
 pub(crate) use start::invoked;
 
