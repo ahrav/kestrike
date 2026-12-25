@@ -2,7 +2,7 @@
 
 use std::sync::mpsc;
 
-use super::super::pci_tests::command_at;
+use super::super::pci_tests::{command_at, function_files};
 use super::*;
 use crate::net::ena_hardware_tests::{Unexpected, stopped_or_held};
 
@@ -363,5 +363,77 @@ fn the_runner_refuses_a_function_it_cannot_claim_ahead_of_every_stage() {
             libc::SIG_IGN,
             "the runner set SIGXFSZ ignored ahead of its claim"
         );
+    });
+}
+
+const OWNER: &str = concat!(
+    "native::bringup_tests::runner::",
+    "the_runner_claims_the_network_function_alone_over_an_owner_s_inventory",
+);
+
+/// What a start of the runner over an owner's inventory left: how the call ended; its asks for the network function's stop, with that function's command register; the controller's command register; and the caller's hold that the release handed a stop of the allowed functions, `None` where the release called no such stop.
+type Owned = (Result<u8, String>, Remains, Option<u16>, Option<bool>);
+
+/// One start of the runner on a thread of its own, over a fresh scripted process whose inventory is an owner's: it records the volume's controller beside the port, and the scripted host shows that controller on `vfio-pci` with its bus mastering on. The thread tells what the start left where the runner's call leaves its frame, and the park's notice where the runner parks.
+fn owned(ending: Ending) -> mpsc::Receiver<Result<Owned, String>> {
+    let (told, seen) = mpsc::channel();
+    let start = std::thread::spawn(move || {
+        let mut process = Process::new();
+        let inventory = mappings(true);
+        let recorded = inventory.nvme.as_ref();
+        let bdf = &recorded
+            .expect("an owner's inventory records the volume")
+            .bdf;
+        let controller = process.stages.host.0.pci(bdf);
+        bound(&process.stages.host.0, bdf, VFIO);
+        function_files(&controller, LIVE, None);
+        process.script.volume.set(true);
+        process.inventory = inventory;
+        let parks = told.clone();
+        crate::storage::device::connect::HELD.set(Some(Box::new(move |why: &str| {
+            let _ = parks.send(Err(why.to_owned()));
+        })));
+        let supervisor = process.supervisor.clone();
+        let ended = started(&mut process, supervisor, ending);
+        let handed = process.script.handed.get();
+        let _ = told.send(Ok((ended, left(&process), command_at(&controller), handed)));
+    });
+    // A parked thread stands for the life of its process.
+    std::mem::forget(start);
+    seen
+}
+
+/// The runner over an owner's inventory, which records the volume's controller beside the port. The runner's claim is the network function's alone: it claims over the inventory with no controller recorded, which the stages' claim takes, and it starts over the inventory whole, so the environment's stage is given both functions. A served start returns its body's value behind its port's stop. A start refused at its registration ends with that refusal, behind the runner's one ask for the network function's stop, which reads back. Under the runner's claim the release makes no stop of the functions the environment was allowed and names no such stage: the refused start's release reads the environment's finish and the arena's release alone, and the script's stop of the allowed functions is called for neither start. The controller's command register reads as it stood, bus mastering on: neither the runner nor the release writes it, and it is left to its caller's stage.
+///
+/// The case rejects a runner that claims over its start's whole inventory: the stages' claim refuses an inventory that records a storage controller, and each start then ends at the refused claim, ahead of every stage. It rejects a runner that starts over the inventory it claimed with: the environment's stage is then given a list without the controller, which the script refuses. And it rejects a release that runs its stop of the allowed functions under a claim: that stop is then handed a hold, and the refused start's release names the port's stop.
+#[cfg_attr(
+    miri,
+    ignore = "reads the overflow user ID for its scratch base, which Miri's isolation refuses"
+)]
+#[test]
+fn the_runner_claims_the_network_function_alone_over_an_owner_s_inventory() {
+    run_in_scratch(OWNER, CHILD, || {
+        let released = "Ok(ReleaseReport { stages: [EnvironmentFinish, ArenaRelease] })";
+        let refusal = planted(Stage::Registration);
+        let refused = format!("the start failed at {refusal:?}: {released}");
+        let rows: [(&str, Ending, Result<u8, String>, Remains); 2] = [
+            (
+                "a served start",
+                (None, None, false),
+                Ok(SERVED),
+                (0, Some(QUIET)),
+            ),
+            (
+                "refused at the registration",
+                (Some(Stage::Registration), None, false),
+                Err(refused),
+                (1, Some(QUIET)),
+            ),
+        ];
+        for (row, ending, ended, network) in rows {
+            let told = owned(ending).recv_timeout(PROMPT);
+            let left: Owned = (ended, network, Some(LIVE), None);
+            assert_eq!(told, Ok(Ok(left)), "{row}");
+        }
     });
 }

@@ -209,11 +209,11 @@ struct Scene<'s, 'm> {
     lost: bool,
     /// Datagrams the link delivers toward the driver ahead of each of its turns, each as it stands: traffic a case keeps arriving in every round.
     strays: Vec<Vec<u8>>,
-    /// Each distinct request field a PUT BEGIN toward the owner carried.
+    /// Each distinct request field of a PUT BEGIN that stood in the link's queue toward the owner behind a turn of the driver. A BEGIN that a link rule or a link fault dropped at its send was taken by the link and never queued, and is not held here.
     begins: BTreeSet<u64>,
-    /// Each PUT BEGIN and each PUT CANCEL frame the driver's client sent toward the owner: its kind, its request field, and its session epoch and send sequence. A session gives each frame it stages a sequence of its own, a resend included, so a resend counts beside the frame it repeats, and a frame that waits on the link at a silent owner's address counts once.
+    /// Each PUT BEGIN and each PUT CANCEL frame that stood in the link's queue toward the owner behind a turn of the driver, and none that a link rule or a link fault dropped at its send: its kind, its request field, and its session epoch and send sequence. A session gives each frame it stages a sequence of its own, a resend included, so a resend counts beside the frame it repeats, and a frame that waits on the link at a silent owner's address counts once.
     put_frames: BTreeSet<(u8, u64, u64, u64)>,
-    /// The time of each round whose driver turn sent a HELLO toward the owner, and the bootstrap sequence of the last one, by which a HELLO that waits at a silent owner's address counts once.
+    /// The time of each round whose driver turn left in the link's queue toward the owner a HELLO whose bootstrap sequence stands above that of the last one listed, and that last sequence, by which a HELLO that waits at a silent owner's address counts once. Two HELLOs are not listed: one that a link rule or a link fault dropped at its send, which the link took and never queued, and one sent again under a sequence already listed. The list is no count of sends, which a tap on the link's chain alone sees.
     hellos: Vec<u64>,
     last_hello: u64,
     /// Heap allocations on this thread inside the driver's calls; the link keeps its own out of the count.
@@ -240,7 +240,7 @@ fn scene_with(
     scene_sized(seed, key_function, published, SIZES, body);
 }
 
-/// What a scene is built with beside the fixtures' own values: the client's batch, which is the receive pool's reserve too, the client's request slots, which are its one peer's share of its request table and admit no more requests at once than the owner's session slot cap, and which a scene that names none takes from that cap, the entries of the driver's table, the client's bootstrap resends for each opening or accepted CHALLENGE, whether an [`Uploader`] stands beside the driver, the driver's two byte limits, the most body bytes the owner's store takes, and the owner's configuration, whose widths the scene's two ends are built for.
+/// What a scene is built with beside the fixtures' own values: the client's batch, which is the receive pool's reserve too, the client's request slots, which are its one peer's share of its request table and admit no more requests at once than the owner's session slot cap, and which a scene that names none takes from that cap, the entries of the driver's table, the client's bootstrap resends for each opening or accepted CHALLENGE, whether an [`Uploader`] stands beside the driver, the driver's two byte limits, the driver's session policy, the most body bytes the owner's store takes, and the owner's configuration, whose widths the scene's two ends are built for.
 #[derive(Debug, Clone, Copy)]
 struct Sizes {
     batch: u32,
@@ -249,6 +249,7 @@ struct Sizes {
     bootstrap_attempts: u32,
     uploader: bool,
     limits: Limits,
+    policy: SessionPolicy,
     store_body: usize,
     owner: super::OwnerConfig,
     /// A scene can override the default storage dimensions: 512 units and the greater of 8 and `puts as usize + 4` slots.
@@ -257,7 +258,7 @@ struct Sizes {
     retired: (u64, u64),
 }
 
-/// The sizes of every scene that names none: a batch of eight, no request slots of the scene's own, so the client takes the owner's session slot cap, four under [`OWNER`], [`ENTRIES`] entries, the four bootstrap resends [`OPEN_US`] counts on, no uploader, [`LIMITS`] for the driver and for the store's body, and an owner under [`OWNER`], the fixtures' one PUT a peer.
+/// The sizes of every scene that names none: a batch of eight, no request slots of the scene's own, so the client takes the owner's session slot cap, four under [`OWNER`], [`ENTRIES`] entries, the four bootstrap resends [`OPEN_US`] counts on, no uploader, [`LIMITS`] for the driver and for the store's body, [`POLICY`] for the driver's session policy, and an owner under [`OWNER`], the fixtures' one PUT a peer.
 const SIZES: Sizes = Sizes {
     batch: SHAPE.batch,
     request_slots: None,
@@ -265,6 +266,7 @@ const SIZES: Sizes = Sizes {
     bootstrap_attempts: 4,
     uploader: false,
     limits: LIMITS,
+    policy: POLICY,
     store_body: LIMITS.body_cap as usize,
     owner: OWNER,
     shape: None,
@@ -407,7 +409,7 @@ fn scene_of(
         limits: sizes.limits,
         slots: &ONE_SLOT[..],
         key_function,
-        ..config()
+        policy: sizes.policy,
     };
     let keys = &entries()[..1];
     let driver = Driver::new(config, memory, end, keys, 1, &mut budget, fixed(0xC0))
@@ -738,7 +740,7 @@ impl<'m> Scene<'_, 'm> {
             *allocated += crate::instrument::allocations() - before;
             let lent = driver.client().sources().iter();
             *in_flight = (*in_flight).max(lent.filter(|slot| slot.device_held()).count());
-            // Every datagram toward the owner is in flight here at least once, since the owner receives after the driver's turn.
+            // Every datagram the link queued toward the owner is in flight here at least once, since the owner receives after the driver's turn. One that a link rule or a link fault dropped at its send was taken, never queued, and is recorded nowhere below.
             net.borrow_mut().retain(1, |bytes| {
                 let header = Message::decode(0, 1, 0, bytes).header;
                 let kind = header.map(|header| header.kind);
@@ -847,7 +849,7 @@ impl<'m> Scene<'_, 'm> {
         self.counted(|driver| driver.take(id))
     }
 
-    /// How many frames of `kind`, PUT BEGIN or PUT CANCEL, the driver's client sent toward the owner under the request field `request`.
+    /// How many frames of `kind`, PUT BEGIN or PUT CANCEL, the scene listed under the request field `request`: those of its field `put_frames`, which holds none that was dropped at its send.
     fn put_frames_of(&self, kind: Kind, request: u64) -> usize {
         let named = |frame: &&(u8, u64, u64, u64)| (frame.0, frame.1) == (kind as u8, request);
         self.put_frames.iter().filter(named).count()
