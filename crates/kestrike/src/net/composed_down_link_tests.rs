@@ -21,14 +21,17 @@
 //! owner behind the turn that closed the port: `Rerun::PortClosed`, and
 //! `Rerun::ControllerEvent` for a volume whose device was lost before the
 //! port closed. A tenure whose authority withdrew before its port closed
-//! ends `Rerun::PortClosed` too, where the withdrawal alone names its own
-//! exit. A receive that reports a failure of its own sets no flag
+//! ends `Rerun::PortClosed` too, ahead of each row of a withdrawn
+//! authority, and so does a tenure whose planned transfer was submitted on
+//! the turn whose poll read the port closed. A receive that reports a
+//! failure of its own sets no flag
 //! and names no exit: that case turns an owner over one simulated link
 //! whose every call toward the owner fails.
 //!
 //! Each test records what it saw in plain values, ends the fixture, and
 //! asserts last, so a failed check ends in the test's own result line.
 
+use crate::failover::records::Host;
 use crate::failover::serving::{Cause, Event};
 use crate::host::serve::ended;
 use crate::host::{Exit, Rerun};
@@ -43,6 +46,7 @@ use super::frame::Status;
 use super::geometry::FRAGMENT_LEN;
 use super::link::{Faults, network};
 use super::oracle_endpoint_tests::turn_both;
+use super::owner::Handoff;
 use super::owner_tests::{key, payload, pool, start};
 use super::upload::{PrepareRefused, UploadOutcome};
 
@@ -345,37 +349,115 @@ fn a_lost_device_outranks_a_closed_port() {
     );
 }
 
-/// A closed port ends a withdrawn tenure too: its row stands ahead of the
-/// rows of a withdrawn authority. The planned withdrawal alone names
-/// `Rerun::Planned`, and behind the turn that closed the port the tenure
+/// A closed port ends a withdrawn tenure too: its row stands ahead of every
+/// row of a withdrawn authority. The schedule runs once for each of those
+/// rows, by the withdrawal that takes it alone: one that requests the flip
+/// parks on its request, one that names a later tenure ends deposed, an
+/// unheld one keeps the tenure polling with no exit, and a planned one
+/// names `Rerun::Planned`. Behind the turn that closed the port each tenure
 /// ends `Rerun::PortClosed`.
 #[test]
 fn a_closed_port_outranks_a_withdrawn_authority() {
+    let causes = [
+        Cause::ForceDetach,
+        Cause::LaterTenure,
+        Cause::Unheld,
+        Cause::Planned,
+    ];
+    let [flip, successor, wait, planned] = causes.map(|cause| {
+        let storage = storage(8);
+        let mut c = composed(&storage, &[], |port| port.restart_error = Some(libc::EIO));
+        c.owner
+            .authority_event(Event::Withdraw(cause), c.turn * 100);
+        let alone = ended(&c.owner);
+        c.port().reset = true;
+        c.turn();
+        let closed = c.owner.transport_closed();
+        let exit = ended(&c.owner);
+        drop(c);
+        drop(storage);
+        (alone, closed, exit)
+    });
+
+    assert!(
+        matches!(flip.0, Some(Exit::Retire(_))),
+        "premise: a withdrawal that requests the flip alone parks on its request: {:?}",
+        flip.0
+    );
+    assert_eq!(
+        successor.0,
+        Some(Exit::Deposed),
+        "premise: a withdrawal that names a later tenure alone ends deposed"
+    );
+    assert_eq!(
+        wait.0, None,
+        "premise: an unheld withdrawal alone keeps the tenure polling"
+    );
+    assert_eq!(
+        planned.0,
+        Some(Exit::Rerun(Rerun::Planned)),
+        "premise: the planned withdrawal alone names its own rerun"
+    );
+    let rows = [
+        ("a flip request", flip),
+        ("a later tenure", successor),
+        ("a wait", wait),
+        ("a planned exit", planned),
+    ];
+    for (row, (_, closed, exit)) in rows {
+        assert!(
+            closed,
+            "premise: the owner's receive returned its transport closed beside {row}"
+        );
+        assert_eq!(
+            exit,
+            Some(Exit::Rerun(Rerun::PortClosed)),
+            "a closed port ends a withdrawn tenure ahead of {row}"
+        );
+    }
+}
+
+/// A closed port ends a tenure whose planned transfer is outstanding, where
+/// the receive closed in the poll of the turn whose duties submitted the
+/// transfer: a serving turn polls the owner ahead of its duties, which
+/// withdraw for the planned exit, close the owner and record the handoff.
+/// The closed port's row stands ahead of the handoff's rows, which keep a
+/// withdrawn tenure polling while its transfer is outstanding.
+#[test]
+fn a_closed_port_outranks_an_outstanding_transfer() {
     let storage = storage(8);
     let mut c = composed(&storage, &[], |port| port.restart_error = Some(libc::EIO));
-    c.owner
-        .authority_event(Event::Withdraw(Cause::Planned), c.turn * 100);
-    let withdrawn = ended(&c.owner);
     c.port().reset = true;
     c.turn();
     let closed = c.owner.transport_closed();
+    let now = c.turn * 100;
+    c.owner
+        .authority_event(Event::Withdraw(Cause::Planned), now);
+    c.owner.close(now);
+    let target = Host::new(2).expect("a host number above zero");
+    let recorded = c.owner.transfer_submitted(target);
+    let handoff = c.owner.transfer();
     let exit = ended(&c.owner);
     drop(c);
     drop(storage);
 
-    assert_eq!(
-        withdrawn,
-        Some(Exit::Rerun(Rerun::Planned)),
-        "premise: the planned withdrawal alone names its own rerun"
-    );
     assert!(
         closed,
         "premise: the owner's receive returned its transport closed"
     );
+    assert!(
+        recorded,
+        "premise: the closed owner recorded the transfer its duties submitted"
+    );
+    assert_eq!(
+        handoff,
+        Some(Handoff::Outstanding { target }),
+        "premise: the transfer is outstanding"
+    );
     assert_eq!(
         exit,
         Some(Exit::Rerun(Rerun::PortClosed)),
-        "a closed port ends a withdrawn tenure ahead of its withdrawal's exit"
+        "a closed port ends the tenure ahead of its outstanding transfer"
     );
 }
 
