@@ -366,6 +366,17 @@ fn an_aarch64_table_reads_as_one_thread_a_column_with_its_empty_cells_left_out()
     let one_line = once(&one_line, "{\nuint16_t", "{ uint16_t");
     let one_line = once(&one_line, "1:X2=y;\n}", "1:X2=y; }");
     assert_eq!(read_table(&one_line), base);
+    for (entry, held) in [
+        ("x = -1;", "x= -1;"),
+        ("x=-1;", "x=-1;"),
+        ("0:X4 = -1;", "0:X4= -1;"),
+    ] {
+        let (from, state) = match entry.strip_prefix("0:") {
+            Some(_) => ("0:X4=1;", base.state.replacen("0:X4=1;", held, 1)),
+            None => ("x=0;", base.state.replacen("x=0;", held, 1)),
+        };
+        assert_eq!(read_table(&once(&table(K0), from, entry)).state, state);
+    }
 }
 
 #[test]

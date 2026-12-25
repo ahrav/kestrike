@@ -67,8 +67,8 @@ static STATEMENT: LazyLock<Regex> = LazyLock::new(|| compiled(r"[^;{}]*;"));
 static TABLE_NAME_LINE: LazyLock<Regex> = LazyLock::new(|| compiled(r"AArch64 [A-Za-z0-9_.+-]+"));
 static TABLE_STATE: LazyLock<Regex> = LazyLock::new(|| {
     let name = "[A-Za-z_][A-Za-z0-9_]*";
-    let location = format!("(?:{name} )?{name}=-?[0-9]+");
-    let register = format!("[0-9]+:[XW][0-9]+=(?:{name}|-?[0-9]+)");
+    let location = format!("(?:{name} )?{name}=(?: ?-)?[0-9]+");
+    let register = format!("[0-9]+:[XW][0-9]+=(?:{name}|(?: ?-)?[0-9]+)");
     compiled(&format!(r"\{{(?:(?:{location}|{register});)*\}}"))
 });
 static TABLE_THREADS: LazyLock<Regex> =
