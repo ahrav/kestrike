@@ -75,7 +75,8 @@ fn words(words: &[&str]) -> Vec<OsString> {
 
 /// The one form reads into its three values, for each label's word, with the label the written pairs give
 /// it; every other command line reads as none: a word missing or added, the words in another order, an
-/// incarnation of zero, beyond its type or no number, and a label outside the closed set.
+/// incarnation of zero, beyond its type or no number, a label outside the closed set, and the one form with
+/// one of its three flag words in another spelling and every other word as it reads.
 #[test]
 fn the_one_command_line_reads_into_its_words_and_every_other_reads_as_none() {
     for (named, label) in PAIRS {
@@ -155,6 +156,20 @@ fn the_one_command_line_reads_into_its_words_and_every_other_reads_as_none() {
     ];
     for line in refused {
         assert_eq!(Words::read(&words(line)), None, "{line:?}");
+    }
+    let form = [
+        "--config",
+        "/etc/owner.conf",
+        "--incarnation",
+        "7",
+        "--ended",
+        "none",
+    ];
+    assert!(Words::read(&words(&form)).is_some(), "the one form");
+    for (at, other) in [(0, "--conf"), (2, "--incarnations"), (4, "--end")] {
+        let mut line = form;
+        line[at] = other;
+        assert_eq!(Words::read(&words(&line)), None, "{line:?}");
     }
 }
 
