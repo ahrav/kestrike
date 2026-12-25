@@ -394,11 +394,8 @@ fn a_stopped_scan_has_written_the_lines_it_found() {
         "premise: the file size limit of the test's process admits a file of a tebibyte: {}",
         limit.rlim_cur
     );
-    fs::OpenOptions::new()
-        .write(true)
-        .open(&image)
-        .unwrap()
-        .set_len(len)
+    let hole = fs::OpenOptions::new().write(true).open(&image).unwrap();
+    hole.set_len(len)
         .expect("premise: the scratch file system holds a sparse file of a tebibyte");
     let report = dir.join("report");
     let mut child = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
@@ -409,15 +406,13 @@ fn a_stopped_scan_has_written_the_lines_it_found() {
         .spawn()
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
-    let found = || {
-        fs::read_to_string(&report)
-            .unwrap()
-            .contains("\nrecord at 0 ")
-    };
-    let hole = fs::File::open(&image).unwrap();
-    while !found() && child.try_wait().unwrap().is_none() && Instant::now() < deadline {
+    // From the scan's start to its stop no look panics, so no failed look leaves the scan reading the hole
+    // behind the case: a look that cannot read the file finds no line, and the read behind the stop reports
+    // it.
+    let found = || fs::read_to_string(&report).is_ok_and(|held| held.contains("\nrecord at 0 "));
+    while !found() && matches!(child.try_wait(), Ok(None)) && Instant::now() < deadline {
         // The scan's reads of the hole fill the page cache with zeroed pages, gibibytes a second on a file
-        // system that keeps them; each look drops them.
+        // system that keeps them; each look asks the kernel to drop them.
         // SAFETY: `hole` is an open descriptor for the call's duration, and the advice takes no pointer.
         unsafe { libc::posix_fadvise(hole.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
         std::thread::sleep(Duration::from_millis(20));
