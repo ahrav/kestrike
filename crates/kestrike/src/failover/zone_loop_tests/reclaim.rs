@@ -189,7 +189,7 @@ fn a_later_detach_of_the_released_instance_restarts_the_release_settle() {
         returned_us: None,
     };
     cell.zone.detached.insert(pair, sent);
-    cell.zone.clean.retain(|(held, _), _| *held != volume(1));
+    cell.zone.clean.retain(|(_, held, _), _| *held != volume(1));
     let seen = run(&mut cell, 200, |cell| gone(cell, 1, lost));
     let reclaims = reclaims_of(&seen, lost);
     let released = reclaims.last().map(|(at, _)| *at);
@@ -803,7 +803,9 @@ fn a_release_needs_two_settled_clean_listings_and_a_new_loop_starts_the_clock_ag
         requested: 0,
         settle,
     };
-    let early = planted.release_attach(&gate, &cell.shard(1), &witness, &one, timing, &[]);
+    let early = planted.release_attach(&gate, &cell.shard(1), &witness, &one, timing, &[], || {
+        Err(crate::failover::attachments::Unlisted)
+    });
     assert_eq!(
         early,
         Err(crate::failover::reconcile::ReconcileError::Conflict)
@@ -817,7 +819,9 @@ fn a_release_needs_two_settled_clean_listings_and_a_new_loop_starts_the_clock_ag
         },
     ];
     planted
-        .release_attach(&gate, &cell.shard(1), &witness, &two, timing, &[])
+        .release_attach(&gate, &cell.shard(1), &witness, &two, timing, &[], || {
+            Err(crate::failover::attachments::Unlisted)
+        })
         .unwrap();
     assert!(gone(&cell, 1, lost));
 }
@@ -4303,7 +4307,9 @@ fn release_through_others(cell: &mut Cell, host: Host) {
         settle,
     };
     other
-        .release_attach(&gate, &cell.shard(1), &witness, &two, timing, &[])
+        .release_attach(&gate, &cell.shard(1), &witness, &two, timing, &[], || {
+            Err(crate::failover::attachments::Unlisted)
+        })
         .unwrap();
     assert!(gone(cell, 1, host));
 }
@@ -4431,13 +4437,19 @@ fn a_fresh_listing_that_shows_an_ended_instance_restarts_its_release_pair() {
                 false => matches!(step, Step::Attach { .. }),
             });
             if fresh {
-                assert!(cell.zone.clean.contains_key(&(volume(1), seq)), "{detach}");
+                assert!(
+                    cell.zone.clean.contains_key(&(shard(1), volume(1), seq)),
+                    "{detach}"
+                );
                 cell.fixture.world.attach(volume(1), shown);
             }
             cell.actuate(&survey);
             if fresh {
                 cell.fixture.world.detach(volume(1), shown);
-                assert!(!cell.zone.clean.contains_key(&(volume(1), seq)), "{detach}");
+                assert!(
+                    !cell.zone.clean.contains_key(&(shard(1), volume(1), seq)),
+                    "{detach}"
+                );
                 cleared = Some(cell.now_us);
             }
             cell.enroll_listed();
@@ -5195,7 +5207,15 @@ pub(super) fn release_named(cell: &mut Cell, number: u32, standby: Host) {
         settle,
     };
     other
-        .release_attach(&gate, &cell.shard(number), &witness, &two, timing, &[])
+        .release_attach(
+            &gate,
+            &cell.shard(number),
+            &witness,
+            &two,
+            timing,
+            &[],
+            || Err(crate::failover::attachments::Unlisted),
+        )
         .unwrap();
     assert!(gone(cell, number, standby));
 }
@@ -5918,7 +5938,9 @@ fn a_named_standby_without_a_census_entry_is_reserved_after_a_refusal_that_outla
         settle,
     };
     other
-        .release_attach(&gate, &cell.shard(1), &witness, &two, timing, &[])
+        .release_attach(&gate, &cell.shard(1), &witness, &two, timing, &[], || {
+            Err(crate::failover::attachments::Unlisted)
+        })
         .unwrap();
     assert!(gone(&cell, 1, standby));
 
@@ -6461,7 +6483,9 @@ fn a_named_standby_whose_last_attach_request_aged_takes_its_entry_back_after_an_
         settle,
     };
     other
-        .release_attach(&gate, &cell.shard(1), &witness, &two, timing, &[])
+        .release_attach(&gate, &cell.shard(1), &witness, &two, timing, &[], || {
+            Err(crate::failover::attachments::Unlisted)
+        })
         .unwrap();
     assert!(gone(&cell, 1, standby));
 
@@ -6655,7 +6679,15 @@ fn write_run(seed: u64, draws: u64, caps: Caps, seen: &mut Writes) {
                     };
                     let two = [clean(settle), clean(2 * settle)];
                     releaser
-                        .release_attach(&gate, &cell.shard(1), &witness, &two, timing, &peers)
+                        .release_attach(
+                            &gate,
+                            &cell.shard(1),
+                            &witness,
+                            &two,
+                            timing,
+                            &peers,
+                            || Err(crate::failover::attachments::Unlisted),
+                        )
                         .unwrap();
                     seen.gone += 1;
                 }
