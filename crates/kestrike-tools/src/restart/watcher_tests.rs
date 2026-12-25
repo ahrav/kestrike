@@ -1304,7 +1304,10 @@ fn the_watcher_starts_in_a_descriptor_table_with_two_free_slots() {
         let mut copies = filled(io::stdin());
         copies.truncate(copies.len() - 2);
         let begun = Instant::now();
-        let started = super::watched(own);
+        // At startup `watched` runs ahead of the fork handlers' registration. The call runs exempt
+        // from them, so its intermediate closes no spare descriptor and hands nothing to this
+        // process's own watcher.
+        let started = exempt(|| super::watched(own));
         let took = begun.elapsed();
         drop(copies);
         let ([report, spare], answer) = started.unwrap_or_else(|| {
