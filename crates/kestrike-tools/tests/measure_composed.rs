@@ -164,3 +164,28 @@ fn a_missing_or_unknown_word_exits_2_with_its_reason_and_the_usage() {
         );
     }
 }
+
+#[test]
+fn both_words_read_a_workload_file_named_by_a_descriptor_of_the_process_that_starts_them() {
+    use std::os::fd::AsRawFd;
+    let (workload, samples) = (golden("workload.json"), golden("samples.jsonl"));
+    let composed = golden("composed.jsonl");
+    let held = fs::File::open(&workload).expect("the fixture opens");
+    let by_descriptor = format!("/proc/{}/fd/{}", std::process::id(), held.as_raw_fd());
+    let tape = ran(
+        "measure-composed",
+        &["tape", "--workload", &by_descriptor, "--seed", "34"],
+    );
+    assert_eq!(tape, (Some(0), text(&golden("tape.jsonl")), String::new()));
+    let judge = |workload: &str| {
+        let files = ["--samples", named(&samples), "--composed", named(&composed)];
+        let words: Vec<&str> = (["judge", "--workload", workload].into_iter())
+            .chain(files)
+            .collect();
+        ran("measure-composed", &words)
+    };
+    let by_path = judge(named(&workload));
+    assert_eq!(by_path.0, Some(0), "{}", by_path.2);
+    assert_eq!(judge(&by_descriptor), by_path);
+    drop(held);
+}

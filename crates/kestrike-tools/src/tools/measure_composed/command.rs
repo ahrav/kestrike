@@ -41,7 +41,8 @@ the composed file hold them, and an invalidate or replace row that stands outsid
 samples file, names a key outside the population or a size that is none of sizes.object_bytes. It
 then prints the MEASURE lines of measure-judge samples for the samples file. Where the restart phase holds an
 acknowledged replace that ends inside the restart's span, it prints no first-recovered-hit line and says so
-on standard error.
+on standard error. Where a phase counts failed payload write commands beside fills or replaces that count as
+revoked, it names both counts on standard error.
 A workload or targets file is read up to 1 MiB, a samples file up to 8 GiB and a composed file up to 2 GiB,
 of which each line holds at most 65536 bytes. tape writes its lines as it draws them, and judge writes its
 lines once it has read its files.
@@ -200,6 +201,16 @@ pub fn judged(
         None => verdict,
     };
     let mut notes = verdict.notes().to_vec();
+    for phase in &third.phases {
+        if phase.writes_failed > 0 && phase.revoked > 0 {
+            notes.push(format!(
+                "phase {}: {} payload write commands failed and {} fills or replaces count as revoked; a failed write of a fill behind an accepted invalidation of its key reads as revoked",
+                phase.name.word(),
+                phase.writes_failed,
+                phase.revoked
+            ));
+        }
+    }
     let restart = (third.phases.iter()).find(|phase| phase.name == PhaseName::Restart);
     let command = sampled
         .phase(PhaseName::Restart)

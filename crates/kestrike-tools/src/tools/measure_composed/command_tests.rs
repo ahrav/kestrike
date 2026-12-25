@@ -355,3 +355,31 @@ fn the_judge_restates_the_digest_in_the_samples_it_is_given_and_copies_no_row() 
         "a header with a space behind a colon"
     );
 }
+
+#[test]
+fn a_phase_that_counts_failed_writes_beside_revoked_fills_gets_a_note_and_either_alone_gets_none() {
+    let files = files();
+    let whole = files.judged(None).unwrap();
+    let steady = "\"phase\":\"steady\",\"refused\":{},";
+    let revoked = "\"phase\":\"steady\",\"refused\":{\"revoked\":2},";
+    let failed = "\"rows\":7,\"writes_failed\":0}";
+    let with = |causes: &str, writes: &str| Files {
+        composed: changed(&changed(&files.composed, steady, causes), failed, writes),
+        ..self::files()
+    };
+    let noted = with(revoked, "\"rows\":7,\"writes_failed\":3}")
+        .judged(None)
+        .unwrap();
+    assert_eq!(noted.lines, whole.lines);
+    let note = "phase steady: 3 payload write commands failed and 2 fills or replaces count as revoked; a failed write of a fill behind an accepted invalidation of its key reads as revoked";
+    let added: Vec<&String> = (noted.notes.iter())
+        .filter(|note| !whole.notes.contains(note))
+        .collect();
+    assert_eq!(added, [note]);
+    let alone = with(steady, "\"rows\":7,\"writes_failed\":3}")
+        .judged(None)
+        .unwrap();
+    assert_eq!(alone, whole);
+    let alone = with(revoked, failed).judged(None).unwrap();
+    assert_eq!(alone, whole);
+}

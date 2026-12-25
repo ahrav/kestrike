@@ -43,6 +43,8 @@ pub struct Phase {
     pub history: u64,
     pub absent: u64,
     pub evicted: u64,
+    pub writes_failed: u64,
+    pub revoked: u64,
     pub maintain_us: u64,
     pub elapsed_us: Option<u64>,
 }
@@ -153,6 +155,7 @@ fn phase(value: &Value, rows: Vec<Row>) -> Option<Phase> {
         "absent",
         "restarted",
         "evicted",
+        "writes_failed",
         "maintained",
         "elapsed_us",
     ];
@@ -167,6 +170,7 @@ fn phase(value: &Value, rows: Vec<Row>) -> Option<Phase> {
         absent,
         restarted,
         evicted,
+        writes_failed,
         maintained,
         elapsed,
     ] = exactly(value, keys)?;
@@ -181,7 +185,13 @@ fn phase(value: &Value, rows: Vec<Row>) -> Option<Phase> {
     let Value::Object(causes) = refused else {
         return None;
     };
-    (causes.iter()).try_for_each(|(_, times)| number(times).map(drop))?;
+    let mut revoked = 0;
+    for (cause, times) in causes {
+        let times = number(times)?;
+        if cause == "revoked" {
+            revoked = times;
+        }
+    }
     let Value::Object(results) = maintained else {
         return None;
     };
@@ -204,6 +214,8 @@ fn phase(value: &Value, rows: Vec<Row>) -> Option<Phase> {
         history: number(history)?,
         absent: number(absent)?,
         evicted: number(evicted)?,
+        writes_failed: number(writes_failed)?,
+        revoked,
         maintain_us,
         elapsed_us,
     })
