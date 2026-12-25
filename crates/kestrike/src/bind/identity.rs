@@ -179,6 +179,17 @@ const BACKSTORE_PASSES: u32 = 8;
 /// passes complete is refused.
 const UEVENT_PASSES: u32 = 8;
 
+/// `UNUSED_TRIES` limits the total attempts per unused-device check.
+pub(super) const UNUSED_TRIES: u32 = 4;
+
+pub(super) enum Try {
+    /// The exclusive claim and the path of the node it was opened at.
+    Granted(File, Box<Path>),
+    /// No reading found a use, and the two loop readings read different
+    /// uevent counts.
+    Moved,
+}
+
 /// Passes over the USB gadget LUNs one reading makes before it refuses: one,
 /// and one more for each pass a gadget changed under. A host whose gadgets
 /// are rewritten faster than the passes complete is refused.
@@ -655,6 +666,12 @@ impl Host {
     /// one `sys/class/block/<namespace>/dev` names, whatever file the node
     /// path names after the check resolved it.
     ///
+    /// The check makes at most [`UNUSED_TRIES`] tries and retries only
+    /// after [`unused_try`](Self::unused_try) returns [`Try::Moved`]. Each
+    /// try starts at the mount table and owns every reading and watch it
+    /// uses. A grant requires matching uevent counts from both loop
+    /// readings in the same try.
+    ///
     /// # Errors
     ///
     /// `Unverifiable("mounts")` when the mount table, read first, is
@@ -762,8 +779,9 @@ impl Host {
     /// path ends with ` (deleted)` or
     /// resolves to no node or to one that cannot back a loop device, or the
     /// host's uevent counter is unreadable, moves across every pass over
-    /// the loop devices or differs between the two readings of them and no
-    /// device is in use, or a mount covers (`Host::shown`) the
+    /// the loop devices or differs between the two readings of them in each
+    /// of [`UNUSED_TRIES`] tries that found no device in use, or a mount
+    /// covers (`Host::shown`) the
     /// backing file entry of a loop device that reports an absent backing
     /// file (`"loops"`), or when a file
     /// backstore's path or an enabled NVMe target namespace's device path
@@ -788,7 +806,7 @@ impl Host {
     /// With the panic of a thread that read the ring tables, the listed
     /// processes' start ticks or the kernel's symbol table for the check.
     pub fn check_unused(&self, namespace: &str) -> Result<File, IdentityError> {
-        self.check_unused_through(namespace, true)
+        self.check_unused_through(namespace, true, &Cell::new(0))
             .map(|(claim, _)| claim)
     }
 
@@ -814,7 +832,40 @@ impl Host {
         &self,
         namespace: &str,
         closing: bool,
+        asked: &Cell<u32>,
     ) -> Result<(File, Box<Path>), IdentityError> {
+        let mut tries = 1;
+        loop {
+            match self.unused_try(namespace, closing)? {
+                Try::Granted(claim, node) => return Ok((claim, node)),
+                Try::Moved if tries == UNUSED_TRIES => {
+                    return Err(IdentityError::Unverifiable("loops"));
+                }
+                Try::Moved => {
+                    tries += 1;
+                    asked.set(asked.get().saturating_add(1));
+                    #[cfg(test)]
+                    super::replay_control::act_ahead_of("unusedAgain");
+                }
+            }
+        }
+    }
+
+    /// `unused_try` checks for namespace use in one pass, from the mount
+    /// table to the claim.
+    ///
+    /// It returns [`Try::Moved`] when no reading found a use and the two
+    /// loop readings read different uevent counts. If a reading detects
+    /// use, `unused_try` returns `InUse` regardless of the counter values.
+    ///
+    /// # Errors
+    ///
+    /// As [`check_unused`](Self::check_unused).
+    ///
+    /// # Panics
+    ///
+    /// As [`check_unused`](Self::check_unused).
+    pub(super) fn unused_try(&self, namespace: &str, closing: bool) -> Result<Try, IdentityError> {
         let block = self.sys.join("block").join(namespace);
         let unreadable = |_| IdentityError::Unverifiable("mounts");
         let text = self.mount_table().map_err(unreadable)?;
@@ -863,7 +914,7 @@ impl Host {
             uncovered()?;
             image.begin();
         }
-        let checked = (|| -> Result<(File, Box<Path>), IdentityError> {
+        let checked = (|| -> Result<Try, IdentityError> {
             // A gadget LUN, an RNBD export, a heartbeat region, a Xen backend
             // and an NVMe target namespace or passthrough each hold the device
             // inside the kernel with no descriptor and no exclusive claim. A use
@@ -1009,6 +1060,8 @@ impl Host {
             // reading, so the uevent counter spans them all: a module that
             // registered a configfs listing and was unloaded again between
             // a use's two readings sent its uevents inside the span.
+            #[cfg(test)]
+            super::replay_control::act_ahead_of("secondLoops");
             let (later, resettled) = self.loop_backing_files(&mounts)?;
             backing.extend(later);
             let held_after = holders()?;
@@ -1063,9 +1116,6 @@ impl Host {
             if luns.iter().any(|node| !nodes.contains(node)) {
                 return Err(IdentityError::Unverifiable("gadgets"));
             }
-            if resettled != settled {
-                return Err(IdentityError::Unverifiable("loops"));
-            }
             if passed_through {
                 return Err(IdentityError::InUse(namespace.to_owned()));
             }
@@ -1077,6 +1127,12 @@ impl Host {
             });
             if ringed || characters.iter().any(|node| open.contains(node)) {
                 return Err(IdentityError::InUse(namespace.to_owned()));
+            }
+            // A uevent between the two loop readings can report a loop
+            // device configured after the first and detached before the
+            // second.
+            if resettled != settled {
+                return Ok(Try::Moved);
             }
             // A change a first reading's watch reports was made after that
             // reading and before the second one of the same use returned,
@@ -1137,7 +1193,7 @@ impl Host {
             if !claimed {
                 return Err(IdentityError::Substituted(namespace.to_owned()));
             }
-            Ok((claim, node.into_boxed_path()))
+            Ok(Try::Granted(claim, node.into_boxed_path()))
         })();
         // A step between the two layout readings that refused did so after
         // the first reading, so the first reading's refusal comes first.
