@@ -873,6 +873,10 @@ fn a_wrong_figure_of_a_loads_report_over_a_right_set_fails_by_the_leg_that_names
 /// Where both certified blocks are flipped, the report counts two damaged suffixes and the history holds one row for
 /// each block.
 ///
+/// A row names the cut that its load activated. In the history of the same shard that names another checkpoint first,
+/// the seeded capture's rows and its cut record stand under the second cut: the row of the load that refused on the
+/// flipped removal block names that cut, and the history passes with the three members excused.
+///
 /// The note holds the blocks the load read below their suffix's certified end. Over an uncertified suffix, whose
 /// block the load read, it holds the earlier suffix's certified block alone. A certified block that the device
 /// delivered to no read is none of them, and neither is one below the record's cut, though the device delivered a
@@ -916,6 +920,29 @@ fn a_refused_load_names_a_block_only_where_its_report_its_reads_and_a_recorded_f
     expected.sort_unstable_by_key(|(.., unit)| *unit);
     assert_eq!(rows, expected);
     let whole = account(both.judged());
+    let counts = (whole.members, whole.served, whole.excused.len());
+    assert_eq!(counts, (3, 0, 3));
+
+    let (mut moved, _) = suffixed(1, Suffix::Certified, Chain::Short);
+    let seeded = moved.checkpoint_named().expect("the seeded checkpoint");
+    let other = NamedCheckpoint {
+        capture: seeded.capture + 1,
+        ..seeded
+    };
+    let second = CutId(CUT.0 + 1);
+    *moved.named.borrow_mut() = vec![(other, CUT), (seeded, second)];
+    moved.cuts = vec![(seeded, second)];
+    for event in &mut moved.events {
+        if let Event::Captured { cut, .. } | Event::Cut { cut } = event {
+            *cut = second;
+        }
+    }
+    moved.corrupt(removal);
+    let ended = |_: &mut World, serving: &mut Serving<'_>, outcome| (serving.tenure, outcome);
+    let (tenure, outcome) = serve_taken(&mut moved, c_host(), ended);
+    assert_eq!(outcome, stale);
+    assert_eq!(refusal_rows(&moved), [(tenure, second, removal)]);
+    let whole = account(moved.judged());
     let counts = (whole.members, whole.served, whole.excused.len());
     assert_eq!(counts, (3, 0, 3));
 
