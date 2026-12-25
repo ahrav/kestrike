@@ -997,6 +997,7 @@ struct Admitted {
     resumed_us: Option<u64>,
     /// What the ticks have read of a transfer beside its grade; a restart's row holds neither fact.
     latched: Latched,
+    rebooted: bool,
 }
 
 /// - Handled: a fresh report of the transfer's outgoing owner showed an exit under the action's operation id as
@@ -1059,6 +1060,7 @@ impl Admitted {
             let (grade, _) = graded(&self.action, observation, bounds);
             (self.latched).against(&self.action, observation, grade);
         }
+        self.rebooted |= rebooted(&self.action, observation);
         if resumed(&self.action, observation) {
             self.resumed_us.get_or_insert(observation.now_us);
         }
@@ -1090,6 +1092,7 @@ impl Admitted {
         if settled {
             return row;
         }
+        row.rebooted |= rebooted(&row.action, observation);
         let graded = match restart {
             true => grade(&row.action, observation, bounds),
             false => (row.latched).read(&row.action, observation, bounds),
@@ -1789,6 +1792,7 @@ impl Gate {
                 progress: Progress::Unverified,
                 resumed_us: None,
                 latched: Latched::Neither,
+                rebooted: false,
             });
         }
         if actions.iter().any(|admitted| admitted.action.retry > 0) {
@@ -3523,6 +3527,7 @@ impl Gate {
     ///   An abandoned restart exempts its host no longer.
     /// - The exemption ends at a report of another boot than [`Action::seen`] that names a build.
     ///   Once the exemption ends, a stale report from the restarted process holds the wave `Stale`.
+    ///   Once set, `Admitted::rebooted` keeps the exemption ended even if a later report omits the build.
     ///
     /// An unreleased transfer exempts neither its outgoing owner nor its target.
     fn unknown_build(
@@ -3536,24 +3541,19 @@ impl Gate {
             return None;
         }
         let unknown = (observation.hosts.iter()).any(|fact| {
-            let built = observation
-                .report(fact.host)
-                .and_then(|report| report.host.build.digest);
-            let named = fact
-                .report
-                .filter(|report| report.host.build.digest.is_some());
-            let reported = named.map(|report| report.writer.boot);
-            let restarting = (self.unreleased()).any(|action| {
-                let returned = action
-                    .seen
-                    .zip(reported)
-                    .is_some_and(|((read, _), boot)| read != boot);
-                Some(action.id) != except
+            let fresh = fact.report.filter(|_| fact.fresh);
+            if fresh.is_some_and(|report| report.host.build.digest.is_some()) {
+                return false;
+            }
+            let exempt = (self.actions.iter()).any(|admitted| {
+                let action = &admitted.action;
+                admitted.progress == Progress::Unverified
+                    && Some(action.id) != except
                     && action.host == fact.host
                     && target(action).is_none()
-                    && !returned
+                    && !(admitted.rebooted || rebooted(action, observation))
             });
-            !restarting && built.is_none()
+            !exempt
         });
         unknown.then_some(Reason::Stale)
     }
@@ -3768,6 +3768,7 @@ impl Gate {
             progress: Progress::Unverified,
             resumed_us: None,
             latched: Latched::Neither,
+            rebooted: false,
         });
         out.push(action);
     }
@@ -4545,6 +4546,15 @@ impl Passed {
         self.0 = [Some(*digest), self.0[0]];
         Ok(())
     }
+}
+
+/// `rebooted` tests whether the supplied observation ends the restart exemption.
+fn rebooted(action: &Action, observation: &Observation<'_>) -> bool {
+    let report = observation.host(action.host).and_then(|fact| fact.report);
+    let named = report.filter(|report| report.host.build.digest.is_some());
+    let restart = target(action).is_none();
+    restart
+        && (action.seen.zip(named)).is_some_and(|((read, _), report)| read != report.writer.boot)
 }
 
 fn seen(observation: &Observation<'_>, host: Host) -> Option<([u8; 16], u64)> {

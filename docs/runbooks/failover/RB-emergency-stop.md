@@ -187,7 +187,7 @@ abandoned action is accounted for.
   whose `ZoneLoop::actuate` call the loop accepts and whose survey read the zone takes the whole queue
   (`ZoneLoop::deploy`), so a queued command has its decision one such tick behind its submission, and a tick
   with no deploy phase decides none. A submission still unresolved when that first wait ends has passed its
-  bound and goes to the Deviation. The first wait has a largest value: the remaining life of an authorization is at most `{wave_authorization_us}` ([RB-wave](RB-wave.md), wave values), the longest life in the bounds of the deploy phase that accepted it, since the gate refuses `authorization` an end further above its clock than that (`Gate::start_head` in `failover/rollout/gate.rs`).
+  bound and goes to the Deviation. The first wait has a largest value: the remaining life of an authorization is at most `{wave_authorization_us}` ([RB-wave](RB-wave.md), wave values), the longest life in the bounds of the deploy phase that accepted it, since the gate refuses `authorization` an end further above its clock than that (`Gate::start_head` in `failover/rollout/gate.rs`). On a gate that took its wave at a rebuild and on which no command has installed an authorization since, the held authorization is lapsed: its `until_us` stands on the earlier gate's clock and is compared with no `observed_us`, the gate admits and delivers no restart of that wave, and this wait is zero once the decision of every command sent before the stop is read. The controller's record of that rebuild and of each command decided since shows the lapse, the published `gate` does not, and where the record cannot show it, keep dispatch stopped and escalate.
 - **Deviation:** an action is admitted after the authorization's end: escalate, whatever the action. One rule
   covers a restart of the release, the transfer of a `Handoff` command and the gate's one retry of a handoff that
   resumed in place. The retry is no failure of the stop: past the end the gate admits a handoff again, never a
@@ -296,7 +296,7 @@ abandoned action is accounted for.
   the release's format comparison record, of the current deployment and of the list of the builds
   that ran against `{store_table}` and the list of the builds that attached a device of the zone, with the format of each shard record, and withholds
   the send where a check fails or a stop holds. A `Resume` of an installed wave goes behind RB-wave step 6's
-  two checks and its read of the same two lists and of the shard records.
+  two checks and its read of the same two lists and of the shard records. A `Start` that renews a held rollback release on a gate that took its wave at a rebuild goes through RB-rollback step 2 as well, whose precondition takes it by the held release and not by the command.
 - **Expected invariant:** every in-flight action ends by its evidence or an `Abandon`, and no deploy command is
   sent in the zone while an abandoned action's request can still withdraw its owner or an abandoned transfer's
   write can still commit. The gate itself would accept
