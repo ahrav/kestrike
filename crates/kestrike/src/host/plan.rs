@@ -147,10 +147,10 @@
 //! and a low-unit mark at the structural floor the storage states for them. The caps' maintenance work is the
 //! storage's minimum, the least allowance a maintenance call accepts: with it a call that takes the root gate
 //! completes one decision in the stage its cursor stands in, and a serving owner makes at most one call a poll.
-//! With these a fill's record is serviced behind its fill and a volume whose slots pass the floor evicts. The
-//! module's cases hold both over a simulated device: an owner started from the plan's values publishes a PUT
-//! past its four fill records, and an owner started warm over ten residents under a plan of eight keys evicts
-//! four.
+//! With these a fill's record is serviced behind its fill, and maintenance evicts from a volume whose slots
+//! pass the floor while the tenure can record the removal. The module's cases hold both over a simulated
+//! device: an owner started from the plan's values publishes a PUT past its four fill records, and an owner
+//! started warm over ten residents under a plan of eight keys evicts four.
 //!
 //! What the terms cost, and what stands open:
 //!
@@ -161,10 +161,10 @@
 //!   maintenance evicts while the free slots and the slots of evictions in flight are fewer than the slots
 //!   the keys do not take and two more. The placeable ceiling is the storage's count for the empty payload,
 //!   the floor is the low-unit mark, and `c` is the units of the largest object's first extent, which is that
-//!   object where it holds one extent and the largest object the storage places where `object_bytes` spans
-//!   more: each resident of `c` units lowers the most placeable units by `c`, and maintenance looks for a
-//!   victim while the placeable units and the units of evictions in flight lie under the mark. That term is a
-//!   most: the free units reach it where they lie in one run, and free runs apart each lose a remainder of
+//!   object where it holds one extent with its metadata and the largest object the storage places where it
+//!   spans more: each resident of `c` units lowers the most placeable units by `c`, and maintenance looks for
+//!   a victim while the placeable units and the units of evictions in flight lie under the mark. That term is
+//!   a most: the free units reach it where they lie in one run, and free runs apart each lose a remainder of
 //!   their own, so fewer can rest behind a history of fills and evictions than on a fresh volume. The lab
 //!   configuration keeps 1,022 of its 1,024 keys, and a volume whose units bind first keeps fewer than its
 //!   keys: `object_bytes` is one object's cap and `keys_max` the configured key count, which sizes the layout's
@@ -179,8 +179,9 @@
 //!   that one object of the largest size the storage places can rest, where the free units beside it lie in
 //!   one run, as on a fresh volume, and no more: it does not show that the object rests behind every history
 //!   of fills. A payload between the structural floor and that point, on which a smaller object would stay, is
-//!   refused with it. A sizing of one key or of two does not pass the cap and is refused by the storage's own
-//!   validation of the free-slot floor, and one of no key by its validation of the slot count.
+//!   refused with it. A sizing of one key or of two does not pass the cap and, where it reaches that check, is
+//!   refused by the storage's own validation of the free-slot floor, and one of no key by its validation of
+//!   the slot count.
 //! - The retired allowance stands at the cap's count of largest charges for the window between a victim's
 //!   retirement and the return of its units: at one charge, one retired victim of the largest size stops every
 //!   claim until its units return. A case holds the admitted side of that window: a PUT whose claim arrives
@@ -555,13 +556,15 @@ fn owner(endpoint: u32) -> OwnerConfig {
 /// places. With one such object resident the placeable units are at most the storage's count for it
 /// ([`ValidatedConfig::placeable_beside_largest`]), which one free run attains. Where that count lies under the
 /// mark, every placement of such an object reads short of units while no eviction is in flight, and maintenance
-/// takes the object for a victim once its lease ends, so the volume keeps nothing of that size at rest.
+/// takes the object for a victim once its lease ends, so the volume keeps nothing of that size at rest while
+/// maintenance can evict.
 ///
 /// # Errors
 ///
 /// The storage configuration's refusal in its constructor's words, a floor above the placeable ceiling and a
-/// free-slot floor that leaves no slot among them, and the plan's words for a term that passes its type and
-/// for a sizing that keeps no object of that size at rest.
+/// free-slot floor that leaves no slot among them, and the plan's words for a term that passes its type, which
+/// the plan's own call does not reach, since its slots are twice its keys or more, and for a sizing that keeps
+/// no object of that size at rest.
 fn watermarked(
     mut config: StorageConfig,
     keys: usize,
@@ -651,8 +654,10 @@ impl Plan {
     /// - The `no_iommu` key for a configuration that sets it, in the plan's words.
     /// - The largest object's key for an object whose bytes pass their type, in the plan's words.
     /// - The entry cap's two keys for an entry cap, a slot or a prefix that passes its type and for an entry cap
-    ///   with no prefix floor, in the plan's words; then the key count's key and the volume's key for a value
-    ///   that passes its type, which no value does on the 64-bit targets the storage builds for.
+    ///   with no prefix floor, in the plan's words: a configuration reaches the entry cap's refusal alone, since
+    ///   an entry cap inside its type leaves the others inside theirs. Then the key count's key and the
+    ///   volume's key for a value that passes its type, which no value does on the 64-bit targets the storage
+    ///   builds for.
     /// - The sizing keys for a layout of four checkpoint slots that the records' rule for a created volume
     ///   refuses on the configuration's volume; for a warm load's guard above the plan's limit, in the plan's
     ///   words; for a storage configuration with its maintenance watermarks that its constructor refuses, a
@@ -949,14 +954,14 @@ impl Plan {
     /// load's refusal is one the cold fallback may drop a checkpoint for, the fallback can then drop an intact
     /// checkpoint, which loses the warm cache and serves no wrong byte.
     ///
-    /// Two plans of an equal layout differ in their keys where their body caps span different extents, and
-    /// with the body cap in every mark sized from it. The plan of fewer keys holds a higher free-slot floor, and
-    /// its maintenance evicts toward its own count; a case of this module starts one warm over the volume the
-    /// other filled and holds its four evictions. Each eviction of such a start is a change of the starting
-    /// tenure and is recorded in its suffix, beside its PUTs and expiries, so a surplus that the delta region
-    /// does not hold leaves the tenure at its journal's bound above its count. The module's text on the delta
-    /// region says what a tenure at its bound refuses and what ends it; each tenure behind it evicts further,
-    /// within its own region.
+    /// Two plans of an equal layout differ in their keys where their largest objects, each with its metadata,
+    /// span different extents, and with the body cap in every mark sized from it. The plan of fewer keys holds
+    /// a higher free-slot floor, and its maintenance evicts toward its own count; a case of this module starts
+    /// one warm over the volume the other filled and holds its four evictions. Each eviction of such a start is
+    /// a change of the starting tenure and is recorded in its suffix, beside its PUTs and expiries, so a surplus
+    /// that the delta region does not hold leaves the tenure at its journal's bound above its count. The
+    /// module's text on the delta region says what a tenure at its bound refuses and what ends it; each tenure
+    /// behind it evicts further, within its own region.
     ///
     /// # Errors
     ///

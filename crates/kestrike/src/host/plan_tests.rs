@@ -543,7 +543,7 @@ fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
     // The warm load's guard holds a bit for each object slot and each payload unit, in words of 64, and the
     // plan's limit of 64 MiB holds 2^23 words. The lab's 2,048 slots take 32 of them, so the payload's limit is
     // 2^29 less 2,048 units, and behind the prefix of 1,240 units the widest volume holds 2^29 less 808. That
-    // volume plans, and one unit more is refused in the plan's words, which name the key that lowers the guard.
+    // volume plans, and one unit more is refused in the plan's words, which name what lowers each count.
     let widest = ((1_u64 << 29) - 808) * IO_UNIT as u64;
     let fits = Config {
         volume_bytes: widest,
@@ -726,7 +726,7 @@ fn a_sizing_that_keeps_no_object_of_the_largest_size_at_rest_is_refused() {
         assert_eq!(refused, (sizing.clone(), words(beside, floor)));
     }
     for (object_bytes, payload) in [(16 << 10, 30), (1 << 10, 6), (8_128, 18), (300_000, 378)] {
-        let plan = planned(&sized(object_bytes, payload)).expect("one object rests");
+        let plan = planned(&sized(object_bytes, payload)).expect("the sizing is planned");
         let units = plan.layout().units;
         assert_eq!(units, 276);
     }
@@ -1814,6 +1814,12 @@ fn a_full_journal_at_the_ceiling_fits_the_starts_budget_beside_the_warm_attachs_
         end: blocks,
     };
     let manifest = (named, 0, &[full][..]);
+    // The estimate reads in windows of the plan's maintenance buffer, which the plan's arena holds at 16 KiB.
+    let arena = plan.dataplane().arena.validate();
+    let window = arena
+        .expect("the arena validates")
+        .pool(PoolKind::Maintenance);
+    assert_eq!(window.buffer_len, 16_384);
     let read = SlotReader::estimate(&layout, manifest, (&limits, 1), 16_384);
     let read = read.expect("an estimate inside its type");
     // The warm attach's own estimate at 136 bytes an entry, and two guards more of the plan's limit.
