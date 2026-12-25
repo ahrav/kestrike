@@ -144,9 +144,10 @@
 //! and a low-unit mark at the structural floor the storage states for them. The caps' maintenance work is the
 //! storage's minimum, the least allowance a maintenance call accepts: with it a call that takes the root gate
 //! completes one decision in the stage its cursor stands in, and a serving owner makes at most one call a poll.
-//! With these a fill's record is serviced behind its fill and a volume whose keys are resident evicts: an owner
-//! started from the plan's values publishes a PUT past its four fill records and a key past its key count in
-//! one tenure, which the module's cases hold over a simulated device.
+//! With these a fill's record is serviced behind its fill and a volume whose slots pass the floor evicts. The
+//! module's cases hold both over a simulated device: an owner started from the plan's values publishes a PUT
+//! past its four fill records, and an owner started warm over ten residents under a plan of eight keys evicts
+//! four.
 //!
 //! What the terms cost, and what stands open:
 //!
@@ -163,10 +164,11 @@
 //!   run, and free runs apart each lose a remainder of their own, so fewer can rest behind a history of fills
 //!   and evictions than on a fresh volume. The lab configuration keeps 1,022 of its 1,024 keys, and a volume
 //!   whose units bind first keeps fewer than its keys: `object_bytes` is one object's cap and `keys_max` the
-//!   index's keys, and the plan holds no volume to the product of the two. Fewer rest while a PUT holds a
-//!   slot. More than the count stay resident for as long as maintenance cannot evict them: an object under a
-//!   lease is not evicted, and a tenure whose journal stands at its bound refuses each removal that needs a
-//!   record, as the text on the delta region says, until the tenure ends. A fresh tenure ahead of its first
+//!   configured key count, which sizes the layout's entries and the free-slot floor, and the plan holds no
+//!   volume to the product of the two. Fewer rest while a PUT holds a slot. More than the count stay resident
+//!   for as long as maintenance cannot evict them: an object under a lease is not evicted, and a tenure whose
+//!   journal stands at its bound refuses each removal that needs a record, as the text on the delta region
+//!   says, until the tenure ends. A fresh tenure ahead of its first
 //!   publication records no removal and evicts.
 //! - The plan refuses a sizing whose count by that rule is zero: beside one resident of `c` units the most
 //!   placeable units lie under the mark, so every placement of such an object reads short of units, and
@@ -226,7 +228,7 @@ use crate::storage::{
 const SIZING: [&str; 3] = ["volume_bytes", "keys_max", "object_bytes"];
 /// The key the volume's units are counted from.
 const VOLUME: [&str; 1] = ["volume_bytes"];
-/// The key the index's keys are counted from.
+/// The key the configured key count comes from, which sizes the layout's entries and the free-slot floor.
 const KEYS: [&str; 1] = ["keys_max"];
 /// The key the largest object's extents are counted from.
 const OBJECT: [&str; 1] = ["object_bytes"];
