@@ -108,7 +108,9 @@ pub fn ready<N: Native>(
 /// the unmapped registration the driver leases. The caller reads `record` through the `lock` the restart's
 /// `LocalSource` reads, and it must be the record the restart checks at its step 2: the same binding and pair. The
 /// fencer's host-ID step compares the host ID alone, and the attach checks the record's instance and volume against
-/// the mappings file, which must be current for the host's instance and boot.
+/// the mappings file, which must be current for the host's instance and boot. The attach then refuses a device entry
+/// whose recorded identity, recorded namespace ID or recorded geometry the driver's rules refuse, each ahead of the
+/// device lock and the native connect.
 ///
 /// Between the attach and [`ready`], [`SpdkDisk::ready`] must report the controller enabled and ready.
 ///
