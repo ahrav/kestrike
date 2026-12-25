@@ -1089,8 +1089,8 @@ fn an_unnamed_role_s_takeover_through_the_driver_opens_warm_and_its_park_waits_a
     assert_eq!(lines, [line]);
     assert_eq!(ran.opened, Some(ending.open.clone()));
     assert_eq!(
-        (ending.exit, ending.left),
-        (retire, Some(Exit::Stopped)),
+        (ending.exit, ending.role, ending.left),
+        (retire, Some(Role::Unnamed), Some(Exit::Stopped)),
         "the park kept two reads of the owner role and ended at its stop"
     );
     assert_eq!(

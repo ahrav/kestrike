@@ -1034,6 +1034,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
     });
     let ending = Some(Ending {
         exit: incarnated.exit,
+        role: incarnated.role,
         left: incarnated.left,
         open: incarnated.open,
         refusal: incarnated.refusal,
@@ -1237,8 +1238,8 @@ fn suffix_bounds_refused_from_the_inputs_alone_start_no_incarnation_of_a_fresh_a
             );
             assert_eq!(lines, [line], "{case}");
             assert_eq!(
-                (ending.exit, ending.stopped, ending.left),
-                (fault, Stopped::Nothing(()), None),
+                (ending.exit, ending.role, ending.stopped, ending.left),
+                (fault, None, Stopped::Nothing(()), None),
                 "{case}"
             );
             assert_eq!(ran.events, ["told"], "{case}: no stop, no lane, no turn");
@@ -5501,7 +5502,10 @@ fn an_unnamed_role_publishes_starting_reads_its_role_and_waits_in_the_caller_s_p
     let ran = incarnation(&world, &link, drive);
     let lines: Vec<String> = open_lines(&ran).into_iter().map(str::to_owned).collect();
     let ending = ran.ending.expect("an unnamed role's wait ends");
-    assert_eq!((ending.exit.clone(), ending.left), (Exit::Stopped, None));
+    assert_eq!(
+        (ending.exit.clone(), ending.role, ending.left),
+        (Exit::Stopped, Some(Role::Unnamed), None)
+    );
     assert_eq!(ending.open, Opening::Refused(Cause::Exit(Exit::Stopped)));
     assert_eq!(ran.opened, Some(ending.open));
     assert_eq!(

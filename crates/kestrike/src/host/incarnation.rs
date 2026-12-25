@@ -1295,6 +1295,8 @@ fn written(opens: &mut dyn std::io::Write, line: OpenLine<'_>) {
 pub struct Ending<S, L, Z, T> {
     /// The incarnation's one exit (ONE-EXIT).
     pub exit: Exit,
+    /// The role [`begin`] read for the host. `None` for an end ahead of that read ([`Unbegun::role`]).
+    pub role: Option<Role>,
     /// How the park behind an exit that parks ended: [`Rerun::RoleChanged`], [`Rerun::Records`], [`Exit::Stopped`],
     /// or [`Rerun::Unwound`] where a role read of the park unwound. `None` where the incarnation did not park:
     /// its exit does not park, its stop was not proven, or its exit parks and the lane's end lost the store
@@ -1540,6 +1542,7 @@ where
     let mut vet = Some(vet);
     let starting = Status::idle(shard, holder.volume, run, Phase::Starting);
     let mut refusal = None;
+    let mut read = None;
     // The client stands here for the lane's start, which takes it once its lane stands: a start that fails or
     // unwinds ahead of that leaves the client here, for the result. A client that a start left here beside the
     // lane it returned drops as the incarnation returns.
@@ -1631,7 +1634,8 @@ where
             // A standby's takeover acquired this tenure with its step uncalled. Where the step's drop unwound,
             // the tenure is not brought up: the incarnation ends on that unwind's exit as a refused open, and
             // the tenure's driver goes to the caller's stop.
-            (Begun::Tenure { tenure, .. }, Some(exit)) => {
+            (Begun::Tenure { tenure, role }, Some(exit)) => {
+                read = Some(role);
                 let Tenure {
                     authority,
                     fencing,
@@ -1664,6 +1668,7 @@ where
                 // unwind's exit replaces the end's, and the refused open keeps its cause.
                 let exit = burst.unwrap_or(exit);
                 refusal = refused;
+                read = role;
                 let transport = endpoint.transport;
                 let held = match device {
                     Release::Driver(disk) => Ok(Held::Driver { disk, transport }),
@@ -1686,6 +1691,7 @@ where
                 };
             }
         };
+        read = Some(role);
         let accepted = Opening::accepted(&tenure, role);
         // The checkpoint the tenure's load is given, for the fallback of a bring-up that ends short: the warm
         // source's own value, read ahead of the bring-up that consumes the tenure, and no reading of the
@@ -1968,6 +1974,7 @@ where
     };
     Ending {
         exit,
+        role: read,
         left,
         open,
         refusal,

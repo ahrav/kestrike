@@ -5095,6 +5095,52 @@ fn a_named_standby_whose_storage_the_sizing_refuses_ends_on_the_sizing_and_not_a
 }
 
 #[test]
+fn a_waiting_role_that_changes_between_the_tenure_s_two_role_reads_is_coded_by_the_incarnation_s_read()
+ {
+    type Change = fn(&mut ShardRecord);
+    let named: Change = |record| {
+        record.standby = Some(record.owner);
+        record.owner = Host::new(2).unwrap();
+    };
+    let unnamed: Change = |record| record.owner = Host::new(2).unwrap();
+    let shard_file = |setup: &Setup| setup.state.join(crate::soak::STORE_DIR).join("shard-1");
+    for (first, second, code) in [
+        (unnamed, named, "Exit::Stopped"),
+        (named, unnamed, "Recovery::Waits"),
+    ] {
+        let twin = owner_setup();
+        seeded_for(&twin, second, true);
+        let later = std::fs::read(shard_file(&twin)).unwrap();
+        let setup = owner_setup();
+        seeded_for(&setup, first, true);
+        let ours = shard_file(&setup);
+        let rewrites = Rc::new(Cell::new(0_u32));
+        let rewritten = Rc::clone(&rewrites);
+        super::owner::PREPARED.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                std::fs::write(&ours, &later).unwrap();
+                rewritten.set(rewritten.get() + 1);
+            }));
+        });
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, drivers) = rig(&arena);
+        let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, Run::of(1));
+        super::owner::PREPARED.with(|hook| drop(hook.borrow_mut().take()));
+        assert_eq!(rewrites.get(), 1, "premise: one rewrite between the reads");
+        assert_eq!(
+            (tenured.open, tenured.code.as_str(), &tenured.stopped),
+            (Opened::Refused, code, &Stopped::Clean),
+            "{tenured:?}"
+        );
+        assert_eq!(
+            record(&setup, "cell-open.1")["reason_code"],
+            serde_json::json!(code)
+        );
+        assert_eq!((drivers.get(), rig.stops, rig.contained), (0, 0, 0));
+    }
+}
+
+#[test]
 fn a_clock_that_fails_at_the_reading_the_duties_are_built_at_starts_no_lane_and_runs_no_turn() {
     let arena = shape().arena(TestPlatform::heap(4096));
     let reads = Rc::new(Cell::new(0_u32));

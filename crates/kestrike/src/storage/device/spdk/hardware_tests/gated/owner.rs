@@ -1831,6 +1831,7 @@ where
     });
     let incarnation::Ending {
         exit,
+        role: read,
         left,
         open: outcome,
         fallback,
@@ -1838,10 +1839,12 @@ where
         stopped: released,
         client,
         refusal: class,
-        ..
     } = incarnated;
-    let waited = matches!(&outcome, Opening::Refused(Cause::Exit(Exit::Stopped)));
-    if role == Role::Unnamed && waited {
+    let waited = matches!(
+        (&exit, &outcome),
+        (Exit::Stopped, Opening::Refused(Cause::Exit(Exit::Stopped)))
+    );
+    if read == Some(Role::Unnamed) && waited {
         return Err(clocked(Ending::clean(WAITS)));
     }
     PARKED.set(Some((left, link.status.take())));
