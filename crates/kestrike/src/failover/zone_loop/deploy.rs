@@ -463,8 +463,17 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         for action in &waiting {
             deploy.send(action, deploy.deadline_us, view, sink, now_us);
         }
-        let cancels: Vec<Action> = (deploy.gate.abandoned())
-            .map(cancel)
+        let mut heads: BTreeMap<(Host, Shard, u64, u32), Action> = BTreeMap::new();
+        for request in (deploy.gate.abandoned()).map(cancel) {
+            let (shard, generation, attempts) = request.shard;
+            let tenure = (request.host, shard, generation.get(), attempts);
+            let sent = |request: &Action| deploy.sent.contains_key(&request.id.bytes());
+            let head = heads.entry(tenure).or_insert(request);
+            if sent(&request) && !sent(head) {
+                *head = request;
+            }
+        }
+        let cancels: Vec<Action> = (heads.into_values())
             .filter(|request| deploy.resend(request, view, now_us))
             .collect();
         for request in &cancels {

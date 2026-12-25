@@ -6767,3 +6767,47 @@ fn a_survey_plans_no_designation_beside_an_abandoned_action_whose_end_the_gate_h
         assert!(designated(&alone), "{taking}: {:?}", alone.plan().steps);
     }
 }
+
+#[test]
+fn the_phase_sends_one_cancel_request_a_tenure_until_the_gate_reads_its_end() {
+    let mut zone = Zone::new();
+    zone.open(100);
+    let record = zone.record();
+    let row = |id: u8| crate::failover::rollout::Action {
+        id: ExitOperation::new([id; 16]).unwrap(),
+        host: host(OWNER),
+        shard: (record.shard, record.generation, record.attempts),
+        volume: record.active,
+        kind: crate::failover::rollout::ActionKind::Transfer {
+            target: host(TARGET),
+        },
+        seen: Some(([1; 16], 1)),
+        admitted_us: zone.now_us,
+        retry: 0,
+    };
+    let (first, second) = (row(7), row(8));
+    zone.rebuild(vec![first, second]);
+    for action in [first, second] {
+        let abandon = Command::Abandon { id: action.id };
+        zone.fixture.zone.command(abandon).unwrap();
+    }
+    let sent = |zone: &Zone| {
+        let first = cancels_of(zone, first.id).len();
+        (first, cancels_of(zone, second.id).len())
+    };
+    zone.step();
+    assert_eq!(held_slots(&zone), [(OWNER, first.id), (OWNER, second.id)]);
+    assert_eq!(sent(&zone), (1, 0));
+    for _ in 0..4 {
+        zone.step();
+    }
+    assert_eq!(sent(&zone), (3, 0));
+    zone.resume_in_place(cancel_identity(first.id));
+    zone.step();
+    assert_eq!(held_slots(&zone), [(OWNER, second.id)]);
+    assert_eq!(sent(&zone), (3, 1));
+    zone.resume_in_place(cancel_identity(second.id));
+    zone.step();
+    assert_eq!(held_slots(&zone), []);
+    assert_eq!(sent(&zone), (3, 1));
+}
