@@ -4073,6 +4073,18 @@ fn first_choice(items: &[u32], size: usize, holds: impl Fn(&[u32]) -> bool) -> O
     None
 }
 
+/// `rows_spare` counts events in place to test a sufficient condition for [`marks_fit`]. It returns true when
+/// `held` has a free row and a free sequence number for `entries` new entries and for one mark of each attach
+/// or ended entry.
+pub(crate) fn rows_spare(held: &VolumeRecord, entries: usize) -> bool {
+    let marked =
+        |event: &&AttachmentEvent| matches!(event.kind, EventKind::Attach | EventKind::Ended);
+    let pushes = entries + held.events.iter().filter(marked).count();
+    let rows_free = MAX_EVENTS.saturating_sub(held.events.len());
+    let numbered = u32::try_from(pushes).is_ok_and(|pushes| held.next < u32::MAX - pushes);
+    pushes <= rows_free && numbered
+}
+
 pub(crate) fn shed_of(
     filled: &VolumeRecord,
     entry: (Host, InstanceId),
@@ -4083,13 +4095,7 @@ pub(crate) fn shed_of(
     if listing.is_some_and(|shown| !omits(shown, Some(entry.1))) {
         return Err(CONFLICT);
     }
-    let marked =
-        |event: &&AttachmentEvent| matches!(event.kind, EventKind::Attach | EventKind::Ended);
-    let marks_at_most = filled.events.iter().filter(marked).count();
-    let rows_free = MAX_EVENTS.saturating_sub(filled.events.len());
-    let pushes = u32::try_from(1 + marks_at_most).ok();
-    let numbered = pushes.is_some_and(|pushes| filled.next < u32::MAX - pushes);
-    if 1 + marks_at_most <= rows_free && numbered {
+    if rows_spare(filled, 1) {
         let gone = Vec::new();
         return Ok(Shed { gone, roomy: true });
     }
