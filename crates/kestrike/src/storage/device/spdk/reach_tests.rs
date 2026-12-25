@@ -3446,9 +3446,13 @@ fn ticked(volume: &mut NativeVolume<'_, '_, '_>) -> Ticked {
     );
     let native = native(0);
     let stale = usize::try_from(volume.report().stale - stale).unwrap();
-    let delivered = (pick.tokens.len())
-        .checked_sub(stale)
-        .expect("a stale completion is one the pick pushed");
+    let behind_stale = stale.saturating_sub(pick.tokens.len());
+    assert!(
+        behind_stale <= again.map_or(0, |(_, pushed, _)| pushed),
+        "each stale completion of the tick is one that a pick of the tick pushed: {recorded:?}"
+    );
+    let stale = stale - behind_stale;
+    let delivered = pick.tokens.len() - stale;
     let flag = crate::storage::gate_fixture::pick_drained(volume);
     assert_eq!(
         flag,
@@ -3516,6 +3520,74 @@ fn an_overdue_bootstrap_read_behind_a_native_poll_that_spends_its_budget_stays_o
             "behind the applied probe of slot A the bootstrap reads slot B's root block and ends its two probes unformatted"
         );
         assert!(!storage.is_closed(), "the open is not held");
+    });
+}
+
+#[test]
+fn an_overdue_bootstrap_read_the_second_native_poll_reaps_applies_at_the_next_tick_and_the_bootstrap_goes_on()
+ {
+    use crate::storage::{MetadataOutcome, Readiness};
+    overdue_probe("0000:6a:00.6", |storage, volume, probe| {
+        SCRIPT.with_borrow_mut(|script| script.finished.push_back(0));
+        let reaped = ticked(volume);
+        assert_eq!(
+            (
+                reaped.native,
+                reaped.delivered,
+                reaped.stale,
+                reaped.word,
+                reaped.flag
+            ),
+            ((u32::from(DEPTH), 0), 0, 0, true, true),
+            "premise: the tick's own native poll returns nothing below its budget, so its pick is empty and drained: {reaped:?}"
+        );
+        assert_eq!(
+            reaped.again,
+            Some(((u32::from(DEPTH), 1), 1, true)),
+            "behind the overdue reading the tick makes one more native poll, which reaps the probe read's completion: {reaped:?}"
+        );
+        assert_eq!(
+            (
+                volume.metadata_outcome(),
+                volume.readiness(),
+                storage.is_closed(),
+                volume.holds_terminals(),
+                volume.report().metadata_done
+            ),
+            (
+                MetadataOutcome::Bootstrapping,
+                Readiness::Loading,
+                false,
+                true,
+                probe.metadata_done
+            ),
+            "the completion that pick took defers the hold and waits for the next tick, and the tick applies nothing"
+        );
+        let mut out = Vec::with_capacity(16);
+        let _ = volume.poll_storage(0, &mut out);
+        out.clear();
+        assert_eq!(
+            (volume.report().metadata_done, volume.holds_terminals()),
+            (probe.metadata_done + 1, false),
+            "the next tick applies the probe read's terminal"
+        );
+        for _ in 0..8 {
+            let _ = volume.poll_storage(0, &mut out);
+            out.clear();
+        }
+        assert_eq!(
+            (
+                READS.with_borrow(|reads| reads.iter().map(|read| read.1).collect::<Vec<_>>()),
+                volume.metadata_outcome(),
+                storage.is_closed()
+            ),
+            (
+                vec![0, crate::storage::IO_UNIT as u64],
+                MetadataOutcome::Unformatted,
+                false
+            ),
+            "behind the applied probe of slot A the bootstrap reads slot B's root block and ends its two probes unformatted"
+        );
     });
 }
 
