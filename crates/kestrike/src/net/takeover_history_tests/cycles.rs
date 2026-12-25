@@ -2786,6 +2786,11 @@ fn sampled(
 /// tenure's own events. The oracle admits at most `MAX_KEYS` keys and a bounded number of rows a history, so a run
 /// is judged one tenure and one group at a time: an earlier tenure's activation, restores and reads are left out,
 /// and its effects stay as effects below the judged tenure, which is how the retained set reads them.
+///
+/// # Panics
+///
+/// When a drop row or a refusal row stands ahead of the window's end: the window leaves out the activation that
+/// qualifies it and the uses of the cut by other groups' objects.
 fn windowed(
     world: &World,
     group: &[u8],
@@ -2796,27 +2801,29 @@ fn windowed(
         if event.object().is_some_and(|n| !group.contains(&n)) {
             continue;
         }
-        assert!(!matches!(event, Event::Dropped { .. }), "{UNWINDOWED_DROP}");
+        let left = matches!(event, Event::Dropped { .. } | Event::LoadRefused { .. });
+        assert!(!left, "{UNWINDOWED}");
         if at >= window.start {
-            event.record(&mut script, true);
+            event.record(&mut script);
             continue;
         }
         match *event {
             Event::Read { .. } | Event::Activate { .. } | Event::Restore { .. } => {}
             Event::Publish { n, label, .. } => {
                 let tenure = None;
-                Event::Publish { n, label, tenure }.record(&mut script, true);
+                Event::Publish { n, label, tenure }.record(&mut script);
             }
             Event::Invalidate { n, .. } => {
-                Event::Invalidate { n, tenure: None }.record(&mut script, true)
+                Event::Invalidate { n, tenure: None }.record(&mut script)
             }
-            _ => event.record(&mut script, true),
+            _ => event.record(&mut script),
         }
     }
     script.finish()
 }
 
-const UNWINDOWED_DROP: &str = "a seeded cycle's world records no checkpoint drop";
+const UNWINDOWED: &str =
+    "a seeded cycle's world records no checkpoint drop and no load refused on a journal block";
 
 /// The oracle's judgment of a run.
 struct Judgment {

@@ -3327,8 +3327,11 @@ writes its payloads and its checkpoint through the volume, the takeover
 sequence runs over the store double, the reconciler's steps designate a fresh
 host, the successor attaches the same simulated media warm, and a client reads
 through an owner over that volume. The oracle then requires every member of
-the retained set to be served with its exact bytes or to lie on a unit the
-test damaged. Every host's card and every tenure's medium commands share one
+the retained set to be served with its exact bytes, to lie on a unit the
+test damaged, or to belong to a cut that a load refused whole on a damaged
+journal history, with a recorded fault on a journal block that the load read
+and no use of the cut by its tenure.
+Every host's card and every tenure's medium commands share one
 reservation table: a read or write a deposed tenure has not yet executed
 completes with Reservation Conflict, the NEW-EXCLUSION premise for a command
 issued after the preempt. The no-fence control clears that scripted status
@@ -3497,25 +3500,38 @@ for a command queued before the fence, and neither witnesses
 `run-deposedWrites`.
 
 The suffix model's `run-removeLostInsertRetained`, `run-sameLevelDamage` and
-`run-crossLevelDamage` have their outcomes unreached, and the gap is a
-qualification failure. The model's `Retained` loses to a damaged certified
-block only the entries that depend on it. The Rust warm load refuses the whole
-slot on any damaged suffix history, so it ends before the INSERT behind a
-damaged REMOVE or the successor's reuse of its unit that those runs need. The
-test damages one lone removal block, or the replacement block, and the
-successor restores nothing; the oracle fails the objects no damaged unit
-holds. The test
-`a_damaged_certified_suffix_block_refuses_the_whole_load_and_fails_fault_local_retention`
-asserts that refusal and the failing rule, and the record
-`takeover-history-suffix-damage-qualification-failure` carries the handoff:
-warm takeover stays closed until the load installs what a damaged suffix
-leaves, or the specification accepts whole-load refusal as the damage bound.
-The decision belongs with the END decision in the U0 handoff tracker below.
-The oracle's damage excusal knows an entry's row unit and payload unit only.
-Before fault-local suffix outcomes can be credited, it must also count an
-entry's suffix dependencies: the blocks of its suffix before its INSERT and
-the second block of a record split across two blocks. A load that loses an
-entry to a damaged dependency block would otherwise be judged a loss.
+`run-crossLevelDamage` have their outcomes unreached, and no conformance to the
+model is claimed for them. The model's `Retained` loses to a damaged certified
+block only the entries that depend on it, which is more than the ruled bound
+keeps: by the entry of 2026-12-16 of `docs/DECISIONS.md` that opens "A recovery
+that meets damage keeps the behavior that the code had on 2026-12-15", a
+damaged journal history refuses the load. The Rust warm load refuses the whole
+slot on any damaged suffix history. Its replay reads past the damaged block,
+and the load then installs nothing of what the replay found. The first two runs
+recover the entry that the damaged REMOVE removed, and the third the successor's
+entry on the reused unit; the refused load installs neither. The test
+`a_damaged_certified_suffix_block_refuses_the_whole_load_and_excuses_every_member_of_the_cut`
+builds none of the three schedules. It damages one lone removal block, or the
+replacement block: the successor
+restores nothing, and the history passes with every member of the refused cut
+excused. Its control flips the same block and records no fault, and the oracle
+fails the lost entries. The record
+`takeover-history-suffix-damage-qualification-failure` carries both.
+
+The oracle's damage excusal knows an entry's row unit and payload unit, and for
+a refused load the journal blocks it read. Where a load refused the whole cut
+on a damaged journal history that its report counts, with no unit or block
+unread or disputed, a recorded fault on a block it read below its suffix's
+certified end excuses every member of the cut for that load, while its tenure
+made no use of the cut. The fault is a lie to the load's own reads, or damage
+recorded since the cut's record and since the last restore from the cut. For
+either kind the harness asks that the cut has a record, that the load read its
+checkpoint under the fixture's layout, and that its check of the device's
+capture finds the capture whole. The report names no failed block, so the fault accounts for the refusal
+and proves no cause. A later load of the cut owes its restores. The excusal
+counts no suffix dependency of an entry, so a load that installed around a
+damaged block would have each entry judged a loss that depended on that block
+and has its row and its payload on other units.
 
 These preservation runs have no witness:
 
@@ -3606,8 +3622,8 @@ medium still holds under the earlier sessions, and it stays unnamed until the
 tenure's first publish. A cold tenure that is lost before that publish opens
 cold again.
 The model keeps `recover` on a damaged history beside the fallback, so both
-the fault-local load the accepted contract states and the refusal the Rust
-load takes today are in its scheduler. The fallback empties the durable
+the fault-local load that `Retained` states and the whole-load refusal that
+the ruled bound accepts are in its scheduler. The fallback empties the durable
 evidence `Retained` reads, so a cold open is held to `DroppedNeverReturns`
 and loses the whole set by design. The refusal's other causes, the drop's
 conditions and the record's version are outside this model; the Rust tests
