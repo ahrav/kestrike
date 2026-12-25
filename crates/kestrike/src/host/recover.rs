@@ -1578,7 +1578,7 @@ fn split(refused: &restart::Refused) -> Exit {
 }
 
 /// The one [`Exit`] of a refused fresh first acquisition. A refusal with a retirement request parks as `Retire`.
-/// Otherwise a refusal whose retention release failed takes the exit of the refusal it wraps, through every wrapper,
+/// Otherwise a refusal whose retention failed takes the exit of the refusal it wraps, through every wrapper,
 /// and `Refused` keeps the whole outer check:
 ///
 /// - a deposing or superseding record, and a coverage page a later tenure fenced, end `Deposed`;
@@ -1624,13 +1624,11 @@ fn fresh_class(check: &fresh::Check, outer: &fresh::Check) -> Exit {
         | F::Acquire(_)
         | F::Report(_)
         | F::NotSole(_)
-        | F::Hold(_)
         | F::Write(_)
         | F::Read(_)
         | F::Activation(_)
         | F::Confirm(_)
-        | F::Named
-        | F::Release(_) => Exit::Rerun(Rerun::Unactivated),
+        | F::Named => Exit::Rerun(Rerun::Unactivated),
     }
 }
 
