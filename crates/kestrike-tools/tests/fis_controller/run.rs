@@ -659,8 +659,10 @@ fn a_record_that_turns_local_ahead_of_the_launch_is_refused_behind_readiness() {
 /// under another volume, to an empty file, or to no file. The launch holds the volume of the facts
 /// it reads for the launch identity to the contract's volume: each run is INVALID with the target
 /// check's sentence in the section and its status at NOT_STARTED, no start is asked of the plane,
-/// and the episode holds no case, no launch identity and no case log. In the control the file's own
-/// bytes are written again at that moment, and the case starts.
+/// and the episode holds no case, no launch identity and no case log. The observer log of the last
+/// refused scene holds a line that is no event, which a read of the frontier would return as the
+/// run's error. In the control the file's own bytes are written again at that moment, and the case
+/// starts.
 #[test]
 fn a_mapping_that_changes_ahead_of_the_launch_s_read_is_invalid_and_starts_no_case() {
     let slow = || {
@@ -670,19 +672,27 @@ fn a_mapping_that_changes_ahead_of_the_launch_s_read_is_invalid_and_starts_no_ca
         )
     };
     type Change = fn(String) -> Post;
-    let changes: [(&str, Change); 3] = [
-        ("another volume", |own| {
-            Post::Replace(
-                own.replace(crate::fis_support::VOLUME, "vol-0fedcba9876543210")
-                    .into_bytes(),
-            )
-        }),
-        ("an empty file", |_| Post::Replace(Vec::new())),
-        ("no file", |_| Post::Remove),
+    let changes: [(&str, Change, Option<&[u8]>); 3] = [
+        (
+            "another volume",
+            |own| {
+                Post::Replace(
+                    own.replace(crate::fis_support::VOLUME, "vol-0fedcba9876543210")
+                        .into_bytes(),
+                )
+            },
+            None,
+        ),
+        ("an empty file", |_| Post::Replace(Vec::new()), None),
+        ("no file", |_| Post::Remove, Some(b"[1]\n")),
     ];
-    for (change, post) in changes {
+    for (change, post, observed) in changes {
         let mut scene = Scene::new("mapping-changed-ahead-of-launch", "fis-read-latency");
         let own = fs::read_to_string(scene.path("mappings")).expect("the mappings file reads");
+        if let Some(line) = observed {
+            crate::fis_support::clock::append(&scene.log(), line)
+                .expect("the observer log takes a line that is no event");
+        }
         scene.replies(vec![slow()]);
         scene
             .plane
@@ -690,7 +700,10 @@ fn a_mapping_that_changes_ahead_of_the_launch_s_read_is_invalid_and_starts_no_ca
             .post_at(T0 + 0.5, scene.path("mappings"), post(own));
         scene.ready_at(T0 + 1.5, 1);
         let ran = scene.run();
-        assert_eq!(ran.stopped, None, "{change}");
+        assert_eq!(
+            ran.stopped, None,
+            "{change}: no error, which a read of a seeded observer log would return"
+        );
         assert_eq!(
             ran.verdict(),
             (
