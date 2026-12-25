@@ -1194,36 +1194,96 @@ fn a_wave_or_planned_handoff_shape_of_two_reconcilers_is_refused_before_any_draw
     assert_eq!(unserved.scenario.admits(&unserved.shape), Ok(()));
 }
 
-/// A served zone holds one loop for the whole run. The controller's turn at a loop's start opens the zone's phase
-/// on the first loop, and a successor behind a dropped loop stops the run by name ahead of its first survey: the
-/// fleet's controller keeps no action log to rebuild it from. A zone no controller serves starts its successor.
+fn lost_at(config: &Config, lost: &[u64]) -> Report {
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.waves.lost = lost.to_vec();
+    let _guards = guards(config);
+    let played = fleet.play_script_with(draws, |fleet, live, slots| fleet.run_hosts(live, slots));
+    played.expect("a run inside the limits")
+}
+
+fn gate_of_zone_1(report: &Report) -> Vec<(u64, State, Option<&str>)> {
+    (report.waves.states.iter())
+        .filter(|(_, zone, ..)| *zone == 1)
+        .map(|(round, _, state, reason)| (*round, *state, reason.as_deref()))
+        .collect()
+}
+
+fn admitted_in_zone_1(report: &Report) -> Vec<(u64, u32)> {
+    (report.waves.admitted.iter())
+        .filter(|(_, zone, ..)| *zone == 1)
+        .map(|&(_, _, host, shard)| (host, shard))
+        .collect()
+}
+
 #[test]
-fn a_successor_loop_of_a_served_zone_stops_the_run_by_name_at_its_start() {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
-    let successor = |config: &Config| {
-        let mut draws = Draws::record(config.root);
-        let mut fleet = Fleet::seeded(config, &mut draws, WAIT_ROUNDS).expect("a seeded fleet");
-        fleet.start_hosts();
-        fleet.survey_turn(0);
-        let first = fleet.reconcilers[0].zone_loop.as_ref();
-        let opened = first.is_some_and(|zone_loop| zone_loop.gate().is_some());
-        fleet.drop_loop(0);
-        fleet.round += 1;
-        let started = catch_unwind(AssertUnwindSafe(|| {
-            fleet.survey_turn(0);
-        }));
-        let later = fleet.reconcilers[0].zone_loop.as_ref();
-        let surveyed = later.is_some_and(|zone_loop| zone_loop.deadline().is_some());
-        let stopped = started.err().map(|panic| {
-            let text = panic.downcast::<String>().expect("a formatted panic");
-            *text
-        });
-        (opened, stopped, surveyed)
-    };
-    let named = "a later loop of served zone 1: the fleet's controller keeps no action log to rebuild it from";
-    for config in [Config::wave(1), Config::planned_handoff(1)] {
-        let stopped = (true, Some(named.to_string()), false);
-        assert_eq!(successor(&config), stopped);
+fn a_successor_loop_of_a_served_zone_releases_the_handoff_whose_exit_its_predecessor_read() {
+    for root in 1..=3 {
+        for lost in (44..=84).step_by(2) {
+            let report = lost_at(&Config::planned_handoff(root), &[lost]);
+            let states = gate_of_zone_1(&report);
+            let halts = states
+                .iter()
+                .filter(|(_, state, _)| *state == State::Halted);
+            let last = states.last().map(|&(_, state, reason)| (state, reason));
+            assert_eq!(
+                (halts.count(), last, report.recon.restarts, report.credit()),
+                (0, Some((State::Idle, Some("NoWave"))), 1, Verdict::Pass),
+                "root {root}, the loop lost at round {lost}: {states:?}"
+            );
+        }
     }
-    assert_eq!(successor(&Config::settle(1)), (false, None, true));
+}
+
+#[test]
+fn a_successor_loop_of_a_served_zone_restarts_no_shard_of_its_wave_again() {
+    let whole = lost_at(&Config::wave(1), &[]);
+    let restarted = admitted_in_zone_1(&whole);
+    assert_eq!(restarted.len(), 5, "{restarted:?}");
+    for lost in [12, 30, 80, 234, 252, 310, 364, 380] {
+        let report = lost_at(&Config::wave(1), &[lost]);
+        let states = gate_of_zone_1(&report);
+        let halts = states
+            .iter()
+            .filter(|(_, state, _)| *state == State::Halted);
+        let last = states.last().map(|&(_, state, _)| state);
+        assert_eq!(
+            (admitted_in_zone_1(&report), halts.count(), last),
+            (restarted.clone(), 0, Some(State::Done)),
+            "the loop lost at round {lost}: {states:?}"
+        );
+        assert_eq!((report.recon.restarts, report.credit()), (1, Verdict::Pass));
+    }
+}
+
+#[test]
+fn a_handoff_that_never_verifies_halts_one_progress_bound_behind_its_first_copy_under_each_loss_of_its_loop()
+ {
+    use super::handoff_faults::HandoffFault;
+    let every = |rounds: u64| (1..=4).map(|at| at * rounds).collect::<Vec<u64>>();
+    let cases = [
+        (Vec::new(), 0, 624),
+        (vec![100], 1, 632),
+        (every(300), 2, 640),
+        (every(500), 1, 632),
+        (every(700), 0, 624),
+    ];
+    for (lost, losses, halted) in cases {
+        let config = Config::handoff_fault(1, HandoffFault::TransferLost);
+        let report = lost_at(&config, &lost);
+        let states = gate_of_zone_1(&report);
+        let halt = states.iter().find(|(_, state, _)| *state == State::Halted);
+        assert_eq!(
+            (halt, report.recon.restarts),
+            (
+                Some(&(halted, State::Halted, Some("ProgressUnverified"))),
+                losses
+            ),
+            "the loop lost at rounds {lost:?}: the first copy leaves at round 22, the first tick more than 600 \
+             rounds behind it is round 624, and each loss ahead of the halt adds the 8 rounds from the lost \
+             loop's last tick to its successor's start: {states:?}"
+        );
+    }
 }

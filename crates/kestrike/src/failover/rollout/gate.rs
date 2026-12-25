@@ -973,7 +973,7 @@ struct Admitted {
     logged_us: u64,
     progress: Progress,
     resumed_us: Option<u64>,
-    /// `begun_us` holds the `now_us` of the first view on which [`Gate::deliverable`] returned `Ok` for the row.
+    /// When `begun_us` is `Some`, `stood` adds the time since that value to `stood_us` for the progress bound.
     begun_us: Option<u64>,
     stood_us: u64,
     /// What the ticks have read of a transfer beside its grade; a restart's row holds neither fact.
@@ -2051,6 +2051,15 @@ impl Gate {
         }
         self.follow(observation);
         let (state, reason) = self.advance(observation, &mut admitted);
+        if self.rebuilt && self.halt.is_none() && self.hold(observation).is_none() {
+            let earlier = |row: &&mut Admitted| {
+                row.progress == Progress::Unverified
+                    && admitted.iter().all(|action| action.id != row.action.id)
+            };
+            for row in self.actions.iter_mut().filter(earlier) {
+                row.begun_us.get_or_insert(observation.now_us);
+            }
+        }
         self.read_starts(observation);
         if let Some(shard) = raised {
             self.consume(shard);
@@ -3558,9 +3567,8 @@ impl Gate {
         if let Some(reason) = self.graded(observation).standing_halt(observation) {
             return Err(reason);
         }
-        self.delivers(&action, observation)?;
         self.actions[at].begun_us.get_or_insert(observation.now_us);
-        Ok(())
+        self.delivers(&action, observation)
     }
 
     fn graded(&self, observation: &Observation<'_>) -> Cow<'_, Self> {

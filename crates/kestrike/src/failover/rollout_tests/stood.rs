@@ -151,3 +151,52 @@ fn a_length_past_the_bound_counts_as_the_bound_s_end_behind_the_halt_it_caused_a
     let past = tick(&mut gate, &mut world, Vec::new());
     assert_eq!(read(&past), UNVERIFIED, "10,001 us behind the rebuild");
 }
+
+#[test]
+fn a_copy_that_the_action_s_own_checks_withhold_spends_its_progress_bound() {
+    for (wave, asked) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut world = solo();
+        let mut gate = gate();
+        let command = match wave {
+            true => start(A, release(1, NEW)),
+            false => handoff(&world, 1, 7),
+        };
+        let first = gate.tick(&world.observation(), vec![command]);
+        let id = first.admitted[0].id;
+        world.hosts.get_mut(&host(3)).unwrap().fresh = false;
+        world.later(500);
+        let waiting = match wave {
+            true => (State::Held, Some(Reason::Stale)),
+            false => (State::Verifying, None),
+        };
+        let answered = match asked {
+            true => gate.deliverable(id, &world.observation()),
+            false => read_answer(&gate.tick(&world.observation(), Vec::new()), waiting),
+        };
+        assert_eq!(
+            answered,
+            Err(Reason::Stale),
+            "wave {wave}, asked {asked}: 500 us behind the admission, with host 3's report stale"
+        );
+        world.later(10_000);
+        let within = gate.tick(&world.observation(), Vec::new());
+        assert_eq!(
+            (read(&within), gate.halt()),
+            (waiting, None),
+            "wave {wave}, asked {asked}: 10,000 us behind the first refusal of the copy"
+        );
+        world.later(1);
+        let past = gate.tick(&world.observation(), Vec::new());
+        assert_eq!(
+            read(&past),
+            UNVERIFIED,
+            "wave {wave}, asked {asked}: 10,001 us behind that refusal; a clock that starts at the first \
+             `Ok` alone never halts for this action"
+        );
+    }
+}
+
+fn read_answer(outcome: &TickOutcome, waiting: Read) -> Result<(), Reason> {
+    assert_eq!(read(outcome), waiting);
+    Err(Reason::Stale)
+}

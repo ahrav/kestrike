@@ -1795,6 +1795,7 @@ impl Fleet<'_> {
         if !round.is_multiple_of(TICK_ROUNDS) {
             return;
         }
+        self.lose_loop();
         for actor in &mut self.reconcilers {
             let served = std::mem::take(&mut actor.effects.borrow_mut().stale_served);
             self.recon.stale_reads += u32::from(served);
@@ -2169,6 +2170,7 @@ impl Fleet<'_> {
         };
         self.raced_back();
         self.log_wave(r, &survey);
+        self.control_record(r);
         let detaches = self.detaches_since(at, log_from);
         self.logged(r, &survey, &outcomes, &detaches);
         self.crossed_back(r, &outcomes, (at, log_from));

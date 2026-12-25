@@ -11,7 +11,9 @@
 //!   then delivers the same operation under a new sequence. Transport acceptance still permits `Deploy::resend`
 //!   to repeat that operation. When [`Gate::resumed`] returns `true` for `action.id`, `Deploy::resend`
 //!   suppresses further copies of the operation. The gate's
-//!   progress bound runs from the first view on which [`Gate::deliverable`] returns `Ok` for the action.
+//!   tick sets an unset `begun_us` of an unverified action admitted on an earlier tick to `observation.now_us`
+//!   when the gate is rebuilt and both `halt` and `hold(observation)` are `None`.
+//!   After its preliminary checks pass, [`Gate::deliverable`] sets an unset `begun_us` before it calls `delivers`.
 //!   `open_deploy` requires a bound that allows a resend tick when the first copy leaves on the tick after admission.
 //!   Past the bound the gate halts `ProgressUnverified` with the action and its slot kept.
 //!   `Resume` proceeds once the owner's report verifies the action.
@@ -284,7 +286,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// [`OpenRefusal::RetryWindow`] when one tick plus the resend interval (the larger of `deadline_us` and one report
     /// period plus one tick), rounded up to the loop's tick, reaches the gate's progress bound.
     /// If a first copy returns `Unknown`, an accepted open allows one resend tick before the progress bound.
-    /// Each copy waits for [`Gate::deliverable`], whose first `Ok` for the action sets the `begun_us` the bound counts from.
+    /// Each copy waits for [`Gate::deliverable`].
     /// [`OpenRefusal::Unfit`] when the open phase's gate
     /// holds a latched halt and the state that the reopen keeps ([`Gate::succeeding`]) does not fit `bounds`
     /// ([`Gate::fits`]). A refused open leaves the phase as it stood: a
