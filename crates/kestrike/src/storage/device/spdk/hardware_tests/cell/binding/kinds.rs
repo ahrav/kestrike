@@ -30,7 +30,7 @@ use super::super::subcommands::Kinds;
 use super::super::tools::{children_awaited, limits_as_errors};
 use super::{
     Binder, Host, KERNEL_DRIVER, Manifest, OwnerLock, Recorded, Resolved, Unbound, Unshown,
-    discarded, handed, handoff_cleared, held_state, past, shown_by, state_held,
+    discard_vacant, discarded, handed, handoff_cleared, held_state, past, shown_by, state_held,
 };
 #[cfg(test)]
 use super::{Handing, handing};
@@ -205,25 +205,29 @@ pub(crate) struct Local {
 impl Local {
     /// `recorded` performs an unlocked read of the state directory's record. A missing record yields `Ok(None)`; an instance ID mismatch yields `Err`. For a returned record, the boolean is `true` exactly when the stored boot ID matches the host's boot ID.
     fn recorded(&self) -> Result<Option<(Recorded, bool)>, String> {
-        match Mappings::read_regular(&bind::mappings_path(self.state_dir())) {
-            Err(MappingsError::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(format!("the mappings record: {error:?}")),
-            Ok(mappings) if !super::boot_id(&mappings.boot) => {
-                Err(format!("the mappings record: {}", super::UNFORMED_BOOT))
-            }
-            Ok(mappings) => {
-                let shown = self.host().instance_and_boot();
-                let (instance, boot) = shown.ok_or("the host's identity")?;
-                if mappings.instance != instance {
-                    return Err(format!(
-                        "the mappings record: {:?}",
-                        MappingsError::Instance
-                    ));
+        super::unlocked(self.state_dir(), |path| {
+            match Mappings::read_regular(path) {
+                Err(MappingsError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+                    Ok(None)
                 }
-                let check = mappings.check_current(&instance, &boot);
-                self.stated.standing(&mappings, check).map(Some)
+                Err(error) => Err(format!("the mappings record: {error:?}")),
+                Ok(mappings) if !super::boot_id(&mappings.boot) => {
+                    Err(format!("the mappings record: {}", super::UNFORMED_BOOT))
+                }
+                Ok(mappings) => {
+                    let shown = self.host().instance_and_boot();
+                    let (instance, boot) = shown.ok_or("the host's identity")?;
+                    if mappings.instance != instance {
+                        return Err(format!(
+                            "the mappings record: {:?}",
+                            MappingsError::Instance
+                        ));
+                    }
+                    let check = mappings.check_current(&instance, &boot);
+                    self.stated.standing(&mappings, check).map(Some)
+                }
             }
-        }
+        })
     }
 
     pub(crate) fn of(var: Var<'_>, binder: Binder) -> Result<Self, String> {
@@ -473,7 +477,8 @@ impl Reads for Local {
         let mappings = match lock.0.mappings() {
             Ok(mappings) => mappings,
             Err(MappingsError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
-                return Ok(None);
+                let parked = |refused| format!("the mappings file: no file, and {refused}");
+                return discard_vacant(lock).map(|()| None).map_err(parked);
             }
             Err(error) => return Err(format!("the mappings file: {error:?}")),
         };
@@ -663,6 +668,8 @@ impl Local {
             let why = "release: the stated serial resolves at another address or namespace";
             return Err(why.to_owned());
         }
+        discard_vacant(&lock)
+            .map_err(|refused| format!("release: the mappings file: {refused}"))?;
         let handoff = handed(&lock, &record)
             .map_err(|refused| format!("release: the handoff directory: {refused}"))?;
         let dir = handoff.anchored();

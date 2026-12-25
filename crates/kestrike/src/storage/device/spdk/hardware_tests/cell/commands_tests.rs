@@ -18697,7 +18697,7 @@ fn the_ebs_stop_takes_its_refusal_and_its_serial_from_one_call_of_the_reader() {
     assert_eq!(reread.matches("binder.").count(), 2, "{reread}");
     let stop = concat!(
         "(state: &Path) -> Result<Option<String>, String> {\n",
-        "    let Some(mappings) = read_whole(&bind::mappings_path(state))? else {\n",
+        "    let Some(mappings) = unlocked(state, read_whole)? else {\n",
         "        return Ok(None);\n",
         "    };\n",
         "    let (recorded, _) = standing(&mappings, Ok(()))?;\n",
@@ -18742,7 +18742,7 @@ fn the_ebs_stop_takes_its_refusal_and_its_serial_from_one_call_of_the_reader() {
         assert_eq!(body("\nfn read_whole"), Some(whole));
         assert_eq!(body("\nfn parsed"), Some(parsed));
         assert_eq!(whole.matches("Mappings::read").count(), 1, "{whole}");
-        assert_eq!(form.matches("read_whole(").count(), 2, "one call");
+        assert_eq!(form.matches("read_whole").count(), 2, "one use");
         let restated = body("\nfn restated").unwrap();
         assert_eq!(restated.matches("Mappings::").count(), 0, "{restated}");
         assert_eq!(restated.matches("path").count(), 0, "{restated}");

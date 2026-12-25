@@ -1228,7 +1228,8 @@ pub(crate) fn bind(
         }
         Binding::RemoveThenBind | Binding::Bind => {}
     }
-    cleared(device.step, &lock).map_err(|why| (why, stood_under(&lock, binder)))?;
+    cleared(device.step, &lock, device.bound.as_ref())
+        .map_err(|why| (why, stood_under(&lock, binder)))?;
     binding::state_held(Some(&lock), &inputs.state)
         .map_err(|why| (why, stood_under(&lock, binder)))?;
     drop(lock);
@@ -2559,6 +2560,7 @@ pub(crate) fn owned(state: &Path, entry: &Path) -> bool {
         "mappings",
         "bind.lock",
         binding::HANDOFF,
+        binding::DISCARD,
     ];
     let below = entry.strip_prefix(state).ok();
     let first = below.and_then(|below| below.components().next());
