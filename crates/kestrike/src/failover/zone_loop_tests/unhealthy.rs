@@ -264,6 +264,41 @@ fn the_successor_of_a_standby_that_yields_as_unhealthy_is_designated_once_its_ow
 }
 
 #[test]
+fn a_successor_whose_process_is_stopped_takes_no_designation_once_the_standby_reads_healthy_again()
+{
+    let mut cell = Cell::new(6, 1);
+    cell.fixture.waiting = true;
+    cell.run_until(80, Cell::designated);
+    let named = cell.shard(1).standby.unwrap();
+    let others = (1..=6).filter(|&number| number != named.get());
+    cell.fixture
+        .stopped
+        .extend(others.map(|number| (number, 1)));
+    declare(&mut cell, &[named.get()], Health::Unhealthy);
+    let slot = |cell: &Cell| slot_host(cell, 1);
+    let enrolled = |cell: &Cell| {
+        slot(cell).is_some_and(|host| host != named && cell.volume(1).enrolled(host).is_some())
+    };
+    cell.run_until(20, enrolled);
+    let successor = slot(&cell).unwrap();
+    declare(&mut cell, &[named.get()], Health::Healthy);
+    for at in 0..8 {
+        let (survey, _) = cell.tick();
+        let (state, blocker) = state_of(survey.plan(), 1);
+        assert!(
+            matches!(state, ShardState::Enrolling { host, .. } if host == successor),
+            "tick {at}: {state:?}"
+        );
+        assert_eq!(blocker, Some(Blocker::NoEligibleHost), "tick {at}");
+        assert_eq!(steps(&survey), [0u32; 0], "tick {at}");
+        let held = (cell.shard(1).standby, slot(&cell));
+        assert_eq!(held, (Some(named), Some(successor)), "tick {at}");
+    }
+    cell.fixture.stopped.clear();
+    cell.run_until(4, |cell| cell.shard(1).standby == Some(successor));
+}
+
+#[test]
 fn a_successor_whose_report_reads_unhealthy_takes_no_designation_until_a_report_reads_healthy() {
     let mut cell = Cell::new(8, 1);
     cell.fixture.waiting = true;

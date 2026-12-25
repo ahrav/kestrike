@@ -2743,6 +2743,7 @@
             "failover::zone_loop::tests::unhealthy::a_census_entry_s_host_at_the_unhealthy_count_yields_its_slot_to_a_host_that_can_take_it",
             "failover::zone_loop::tests::unhealthy::a_shard_whose_standby_is_one_of_the_two_gets_another_standby_that_takes_it_over_when_its_owner_ends",
             "failover::zone_loop::tests::unhealthy::a_standby_at_the_count_whose_host_stops_reporting_reads_unknown_and_yields_nothing",
+            "failover::zone_loop::tests::unhealthy::a_successor_whose_process_is_stopped_takes_no_designation_once_the_standby_reads_healthy_again",
             "failover::zone_loop::tests::unhealthy::a_successor_whose_report_reads_unhealthy_takes_no_designation_until_a_report_reads_healthy",
             "failover::zone_loop::tests::unhealthy::a_zone_whose_every_host_reads_unhealthy_names_the_reason_and_moves_no_role",
             "failover::zone_loop::tests::unhealthy::an_owner_lost_beside_a_standby_that_reads_unhealthy_yields_nothing",

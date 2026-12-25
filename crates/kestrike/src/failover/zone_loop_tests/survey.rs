@@ -6666,18 +6666,15 @@ fn a_slot_host_that_displaces_a_draining_named_standby_is_designated_once_its_wa
         host: host(12),
         target: Target::of(&shard_record(1, OWNER, Some(13))),
     };
-    assert_eq!(displaced(true, None).steps, [designate]);
-    assert_eq!(
-        displaced(false, Some(true)).steps,
-        [designate],
-        "beside a named standby that waits, the census entry selects the slot host"
-    );
+    for named in [None, Some(true)] {
+        assert_eq!(displaced(true, named).steps, [designate], "{named:?}");
+    }
     let enrolled = ShardState::Enrolling {
         need: Need::Standby,
         phase: EnrollPhase::Enrolled,
         host: host(12),
     };
-    for named in [None, Some(false)] {
+    for named in [None, Some(false), Some(true)] {
         let held = displaced(false, named);
         let row = (enrolled, Some(Blocker::NoEligibleHost));
         assert_eq!(state_of(&held, 1), row, "{named:?}");

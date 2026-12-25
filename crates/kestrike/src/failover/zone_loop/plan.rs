@@ -1293,15 +1293,8 @@ impl<'a> Zone<'a> {
         if records.active.enrolled(host).is_none() {
             return true;
         }
-        let waiting = |named: Host| {
-            let entry = self.wait_entry(records, named);
-            entry.is_some_and(|entry| entry.named == Some(true))
-        };
-        let displaces = (record.standby).is_some_and(|named| {
-            let silenced = self.silenced.contains(&record.shard);
-            let unproven = !waiting(named) || silenced || self.unhealthy(named);
-            named != host && self.verdict(named) == HostEvidence::Live && unproven
-        });
+        let displaces = (record.standby)
+            .is_some_and(|named| named != host && self.verdict(named) == HostEvidence::Live);
         !displaces || self.wait_entry(records, host).is_some()
     }
 

@@ -404,7 +404,10 @@ fn an_entry_that_returns_beside_a_successor_whose_process_is_stopped_keeps_the_s
     let (mut cell, silent, successor) = succeeding(6);
     cell.fixture.stopped.clear();
     cell.fixture.stopped.insert((successor.get(), 1));
-    for at in 0..20 {
+    for at in 0..40 {
+        if at == 20 {
+            cell.restart();
+        }
         let (survey, named, slot) = tick(&mut cell);
         let steps = kinds(&survey);
         assert!(steps.iter().all(|step| step.0 != "designate"), "{steps:?}");
