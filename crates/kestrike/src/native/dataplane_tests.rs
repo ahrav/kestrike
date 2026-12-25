@@ -169,7 +169,8 @@ fn cover(host: &Host, bdf: &str, entry: &str) {
 ///
 /// - On `vfio-pci`, and on no driver with its `config` standing: the stop opens it, and its bus mastering, enabled as a probe leaves it, reads clear.
 /// - On the kernel's own driver: no write, and the stop is proven.
-/// - On no driver with no function at the address: nothing to write, and the stop is proven.
+/// - On each of the two UIO drivers: no open and no write, and the stop is unproven.
+/// - On no driver with no function at the address: nothing to write, and the stop is proven. On no driver with its entry standing and no `config`: the open fails, and the stop is unproven.
 /// - Under a mount table that cannot be read, on `vfio-pci` and on the kernel's driver alike: no write, and the stop is unproven.
 /// - On `vfio-pci` and on no driver alike, through the judged open, which refuses the scratch host's ordinary files: no write, and the stop is unproven. Those two rows' opener fails the case where the judged open succeeds.
 /// - On no driver with a command register that reads all zeroes, which the clear refuses ahead of its write: the stop is unproven.
@@ -180,7 +181,7 @@ fn cover(host: &Host, bdf: &str, entry: &str) {
 ///
 /// Over an owner's inventory, whose controller stands on the kernel's driver ahead of its ENI on `vfio-pci`, the controller takes no write and the ENI is cleared; under a mount at the controller's driver link the stop is unproven, and the ENI behind that controller is cleared all the same. With the controller on `vfio-pci` too, the stop over a client's inventory clears the ENI and leaves the controller, which that inventory does not record, and the stop over the owner's clears both. A record whose address parses to the ENI's and names the controller's directory, and one whose address parses to the ENI's and names no directory, are no canonical addresses: the stop reads no link through either, writes nothing and is unproven. An inventory that records no device has nothing to stop, is proven and writes no function, though one stands enabled on `vfio-pci`.
 ///
-/// The case rejects a stop that clears nothing and reports the opens alone; one that goes by the recorded address alone, which writes a function on the kernel's driver; one that leaves a function with no driver enabled; one that counts a function with no driver that did not open, or whose `config` it cannot judge, as gone from the bus; one that reads a link without the mount table's judgment or ahead of the judgment of its address, which passes over a function whose link reads as another's; and one whose walk ends at the first function it passes over.
+/// The case rejects a stop that clears nothing and reports the opens alone; one that goes by the recorded address alone, which writes a function on the kernel's driver; one that leaves a function with no driver enabled; one that counts a function with no driver that did not open, or whose `config` it cannot judge or does not find, as gone from the bus; one that counts a function on a UIO driver as stopped, or opens it; one that reads a link without the mount table's judgment or ahead of the judgment of its address, which passes over a function whose link reads as another's; and one whose walk ends at the first function it passes over.
 #[test]
 fn the_stop_of_the_allowed_functions_clears_one_on_vfio_pci_or_on_no_driver_and_writes_no_other() {
     /// The driver link; the command register ahead of the stop, `None` where no function stands; whether the mount table reads; the opener; then the stop's result and the command register behind it.
@@ -193,10 +194,26 @@ fn the_stop_of_the_allowed_functions_clears_one_on_vfio_pci_or_on_no_driver_and_
         Option<u16>,
     );
     let live = Some(LIVE);
-    let rows: [Row; 9] = [
+    let rows: [Row; 11] = [
         (Some(VFIO), live, true, file_backed, Ok(()), Some(QUIET)),
         (None, live, true, file_backed, Ok(()), Some(QUIET)),
         (Some("ena"), live, true, file_backed, Ok(()), live),
+        (
+            Some("igb_uio"),
+            live,
+            true,
+            file_backed,
+            Err(Unproven),
+            live,
+        ),
+        (
+            Some("uio_pci_generic"),
+            live,
+            true,
+            file_backed,
+            Err(Unproven),
+            live,
+        ),
         (None, None, true, file_backed, Ok(()), None),
         (Some(VFIO), live, false, file_backed, Err(Unproven), live),
         (Some("ena"), live, false, file_backed, Err(Unproven), live),
@@ -222,6 +239,12 @@ fn the_stop_of_the_allowed_functions_clears_one_on_vfio_pci_or_on_no_driver_and_
         let seen = (stop_allowed(host, &recorded, open), register(host, BDF));
         assert_eq!(seen, (stopped, ends), "row {row}: on {driver:?}");
     }
+
+    let scratch = Scratch::new("");
+    let host = scratch.host();
+    std::fs::remove_file(host.pci(BDF).join("config")).unwrap();
+    let unopened = stop_allowed(host, &recorded, file_backed);
+    assert_eq!(unopened, Err(Unproven), "an entry with no `config`");
 
     for covered in [false, true] {
         let scratch = Scratch::new("");
@@ -564,9 +587,9 @@ fn file_backed(host: &Host, bdf: &str) -> std::io::Result<Command> {
     Command::file_backed(&host.pci(bdf))
 }
 
-/// A claim takes the function at the inventory's own address and no other. It reads the inventory's freshness first, then the function's driver link and its PCI id, and opens the command register last, so each refusal ahead of the open opens nothing: a stale inventory, a boot ID that a mount covers, one that records no interface, a function on the kernel's driver, an address where no function stands, and an address that shows another device than an ENA on `vfio-pci`, by its device ID or by its vendor's; the ENA's second ID is claimed as its first is. The process's own opener is the judged one, which refuses the scratch host's ordinary file by its read of the descriptor.
+/// A claim takes the function at the inventory's own address and no other. It reads the inventory's freshness first, then the function's driver link and its PCI id, and opens the command register last, so each refusal ahead of the open opens nothing: a stale inventory, a boot ID that a mount covers, one that records no interface, one that records a storage controller beside its interface, though that interface stands on `vfio-pci`, a function on the kernel's driver, an address where no function stands, and an address that shows another device than an ENA on `vfio-pci`, by its device ID or by its vendor's; the ENA's second ID is claimed as its first is. The process's own opener is the judged one, which refuses the scratch host's ordinary file by its read of the descriptor.
 ///
-/// The case rejects a claim fixed to an address, one that takes the host's IDs from files a mount covers, one that skips the driver link and so takes a function another driver serves, one that opens ahead of its checks, one that goes to another function where the recorded one is absent, one that takes whatever device stands on `vfio-pci` at the recorded address, one that reads the device's ID without its vendor's, and one that turns the ENA's second ID away.
+/// The case rejects a claim fixed to an address, one that takes the host's IDs from files a mount covers, one that skips the driver link and so takes a function another driver serves, one that opens ahead of its checks, one that goes to another function where the recorded one is absent, one that takes whatever device stands on `vfio-pci` at the recorded address, one that reads the device's ID without its vendor's, one that takes an owner's inventory, whose controller the start's environment would be allowed with no claim over it, and one that turns the ENA's second ID away.
 #[test]
 fn a_claim_takes_the_recorded_function_on_vfio_pci_and_refuses_every_other_record() {
     let (host, root) = two_functions(LIVE);
@@ -589,6 +612,7 @@ fn a_claim_takes_the_recorded_function_on_vfio_pci_and_refuses_every_other_recor
     no_interface.eni = None;
     let mut elsewhere = mappings(false);
     elsewhere.eni.as_mut().unwrap().eni.bdf = "0000:00:08.0".into();
+    let owner = mappings(true);
     let refusals = [
         (
             "a stale inventory",
@@ -596,6 +620,11 @@ fn a_claim_takes_the_recorded_function_on_vfio_pci_and_refuses_every_other_recor
             DataplaneError::Inventory("boot"),
         ),
         ("no interface", &no_interface, DataplaneError::NoEni),
+        (
+            "a controller beside the interface",
+            &owner,
+            DataplaneError::Inventory("role"),
+        ),
         (
             "no function at the address",
             &elsewhere,

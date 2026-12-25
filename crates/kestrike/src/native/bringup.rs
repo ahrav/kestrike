@@ -662,12 +662,18 @@ pub(crate) trait Stages<P: Platform> {
     /// The stop of a start that claimed no function and attached no port:
     /// clears the bus mastering of each function the environment was
     /// allowed from `mappings` that stands on `vfio-pci` or on no driver,
-    /// each clear with its read-back. `None` where the stages hold a claim
-    /// of the network function ([`claim`](Self::claim)): that start's
-    /// release makes no stop here, and the start shows the claimed
-    /// function stopped where it ends
+    /// each clear with its read-back. The release calls it for no start
+    /// whose stages hold a claim ([`claims`](Self::claims)): a claiming
+    /// start is allowed its network function alone, and that function's
+    /// stop is its claim's.
+    fn stop_allowed(&mut self, mappings: &Mappings) -> Result<(), Unproven>;
+    /// Whether the stages hold a claim of the network function
+    /// ([`claim`](Self::claim)). The start is then a hosted start: its
+    /// release makes no stop of the
+    /// functions the environment was allowed, and the start shows the
+    /// claimed function stopped where it ends
     /// ([`stop_function`](Self::stop_function)).
-    fn stop_allowed(&mut self, mappings: &Mappings) -> Option<Result<(), Unproven>>;
+    fn claims(&self) -> bool;
     fn release_pool<'a>(
         &mut self,
         pool: PacketMempool<'a>,
@@ -695,11 +701,11 @@ pub(crate) trait Stages<P: Platform> {
         reason = "a refused release hands the arena back by value, as the arena's own release does"
     )]
     fn release_arena(&mut self, arena: BufferArena<P>) -> Result<Released, ReleaseBlocked<P>>;
-    /// Claims the network function `mappings` record for a hosted start, ahead of the start's bring-up and so of its environment's native initialization: the inventory is this host's, from this boot, the function stands on `vfio-pci` and shows an ENA's PCI id, and its command register opens by the judged open of its `config`. The stages keep what they claimed for [`stop_function`](Self::stop_function). The bring-up calls this nowhere, so a start that is no hosted start claims nothing.
+    /// Claims the network function `mappings` record for a hosted start, ahead of the start's bring-up and so of its environment's native initialization: the inventory is this host's, from this boot, the function stands on `vfio-pci` and shows an ENA's PCI id, and its command register opens by the judged open of its `config`. The stages keep what they claimed for [`stop_function`](Self::stop_function). A claiming start is allowed its network function alone: the claim refuses an inventory that records a storage controller beside it. The bring-up calls this nowhere, so a start that is no hosted start claims nothing.
     ///
     /// # Errors
     ///
-    /// The refusal of the dataplane's `claim`: a stale inventory, one that records no network interface, a function that does not stand on `vfio-pci` or shows another device than an ENA, or a `config` that refuses its open.
+    /// The refusal of the dataplane's `claim`: a stale inventory, one that records no network interface or records a storage controller beside it, a function that does not stand on `vfio-pci` or shows another device than an ENA, or a `config` that refuses its open.
     fn claim(&mut self, mappings: &Mappings) -> Result<(), DataplaneError>;
     /// Reads the port at the claimed address for a hosted start's claim, and keeps what the reading shows of the start's control of the function, as [`Custody::record`] judges it. The bring-up calls this where the environment's stage completed and again ahead of the port's attach; stages that claimed nothing read no port.
     fn shown(&mut self, env: &Environment);
@@ -971,11 +977,12 @@ impl<P: Platform> Stages<P> for Native {
         stop_port(port)
     }
 
-    fn stop_allowed(&mut self, mappings: &Mappings) -> Option<Result<(), Unproven>> {
-        if self.custody.claims() {
-            return None;
-        }
-        Some(stop_allowed(&Host::system(), mappings, Command::open))
+    fn stop_allowed(&mut self, mappings: &Mappings) -> Result<(), Unproven> {
+        stop_allowed(&Host::system(), mappings, Command::open)
+    }
+
+    fn claims(&self) -> bool {
+        self.custody.claims()
     }
 
     fn release_pool<'a>(
@@ -1633,18 +1640,20 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
     /// release here as unproven, with nothing asked of the supervisor. The
     /// stage stands ahead of the teardown watchdog's arming, as a port's
     /// stop does: each clear is one write of a command register between two
-    /// reads of it, and waits on no thread. Under a claim the stage is not
-    /// run and not named: the release goes on as with no such stage.
+    /// reads of it, and waits on no thread. Which start the stage is for is
+    /// decided here, once, for every set of stages: under a claim the stage
+    /// is not run and not named, and the release goes on as with no such
+    /// stage.
     fn stop_allowed<E>(&mut self) -> Result<(), Refused<E>> {
-        let stage = ReleaseStage::PortStop;
-        match self.stages.stop_allowed(self.mappings) {
-            None => Ok(()),
-            Some(Ok(())) => {
-                self.ran.push(stage);
-                Ok(())
-            }
-            Some(Err(Unproven)) => Err((stage, Cause::Unproven)),
+        if self.stages.claims() {
+            return Ok(());
         }
+        let stage = ReleaseStage::PortStop;
+        self.stages
+            .stop_allowed(self.mappings)
+            .map_err(|Unproven| (stage, Cause::Unproven))?;
+        self.ran.push(stage);
+        Ok(())
     }
 
     /// The environment's finish under the teardown watchdog, armed here

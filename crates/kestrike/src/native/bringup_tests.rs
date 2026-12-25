@@ -848,20 +848,17 @@ impl Stages<TestPlatform> for Scripted {
         stop_port(port)
     }
 
-    fn stop_allowed(&mut self, mappings: &Mappings) -> Option<Result<(), Unproven>> {
-        // The production rule of which start the stop is for: one that claimed its function is given none.
-        if self.custody.claims() {
-            return None;
-        }
+    fn stop_allowed(&mut self, mappings: &Mappings) -> Result<(), Unproven> {
+        // The call is recorded first, so a case reads from the script's log whether the release called the stop at all.
+        let refused = self.script.down(ReleaseStage::PortStop);
         let inventory = self::mappings(self.script.volume.get());
         assert_eq!(
             allowed_devices(mappings),
             allowed_devices(&inventory),
             "the functions to stop are the ones the environment was allowed"
         );
-        let refused = self.script.down(ReleaseStage::PortStop);
         if self.script.plants(Plant::UnclearedStop) {
-            return Some(Ok(()));
+            return Ok(());
         }
         let function = Command::file_backed(&self.pci.0).unwrap();
         if refused {
@@ -873,7 +870,11 @@ impl Stages<TestPlatform> for Scripted {
                 config.write_all_at(&PROBED.to_le_bytes(), 4).unwrap();
             });
         }
-        Some(stop_functions([Ok(function)]))
+        stop_functions([Ok(function)])
+    }
+
+    fn claims(&self) -> bool {
+        self.custody.claims()
     }
 
     fn release_pool<'a>(

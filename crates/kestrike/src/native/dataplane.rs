@@ -154,7 +154,7 @@ pub const PATCHES: (Option<&str>, &str) = (spdk_sys::INSTALL_PATCHES, spdk_sys::
 /// Why the dataplane did not attach or start.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DataplaneError {
-    /// The inventory is from another instance or boot, the host's identity is unreadable, it names another port, or, for a hosted start's claim, its ENI does not stand on `vfio-pci` (`binding`) or its function shows another device than an ENA (`device`).
+    /// The inventory is from another instance or boot, the host's identity is unreadable, it names another port, or, for a hosted start's claim, it records a storage controller beside its ENI (`role`), its ENI does not stand on `vfio-pci` (`binding`) or its function shows another device than an ENA (`device`).
     Inventory(&'static str),
     /// The inventory records no ENI.
     NoEni,
@@ -269,17 +269,20 @@ pub(crate) struct Claimed {
     command: Command,
 }
 
-/// Claims the inventory's network function for a hosted start, with `open` as the opener of the function's command register: [`Command::open`] for the process's own stages. The inventory's freshness is read first, by [`current_eni`], then the function's driver link and its PCI id, by the bind module's own readings of them, and the register is opened last, so a stale inventory opens no function, and neither does an address that now shows another device than an ENA: the bring-up puts the recorded address on the native environment's probe list, and a refusal behind that probe cannot undo it.
+/// Claims the inventory's network function for a hosted start, with `open` as the opener of the function's command register: [`Command::open`] for the process's own stages. The inventory's freshness is read first, by [`current_eni`], then the function's driver link and its PCI id, by the bind module's own readings of them, and the register is opened last, so a stale inventory opens no function, and neither does an address that now shows another device than an ENA: the bring-up puts the recorded address on the native environment's probe list, and a refusal behind that probe cannot undo it. A claiming start is allowed its network function alone: an inventory that records a storage controller beside it is refused behind the check for a recorded interface and opens nothing, so the claim covers every function the start's environment is allowed, and the release's stop of the allowed functions, which a claiming start is not given ([`stop_allowed`]), leaves none of them with no stop.
 ///
 /// # Errors
 ///
-/// `Inventory` naming the host, instance or boot check, or `NoEni`; `Inventory("binding")` where the function's driver link does not read `vfio-pci`, the link a completed bind ends on, or cannot be read; `Inventory("device")` where the function's vendor and device IDs are not an ENA's, by the IDs the bind module binds, or cannot be read; and `Port` with the kind of the open's refusal, as the port's attach names a refused open of its function.
+/// `Inventory` naming the host, instance or boot check, or `NoEni`; `Inventory("role")` where the inventory records a storage controller; `Inventory("binding")` where the function's driver link does not read `vfio-pci`, the link a completed bind ends on, or cannot be read; `Inventory("device")` where the function's vendor and device IDs are not an ENA's, by the IDs the bind module binds, or cannot be read; and `Port` with the kind of the open's refusal, as the port's attach names a refused open of its function.
 pub(crate) fn claim(
     host: &Host,
     mappings: &Mappings,
     open: impl FnOnce(&Host, &str) -> io::Result<Command>,
 ) -> Result<Claimed, DataplaneError> {
     let eni = &current_eni(host, mappings)?.eni;
+    if mappings.nvme.is_some() {
+        return Err(DataplaneError::Inventory("role"));
+    }
     if host.driver_link(&eni.bdf).flatten().as_deref() != Some(VFIO) {
         return Err(DataplaneError::Inventory("binding"));
     }
@@ -396,12 +399,18 @@ pub fn stop_port(port: &mut EnaPort<'_>) -> Result<DeviceStopped, Unproven> {
     port.stop_proof().ok_or(Unproven)
 }
 
+/// The kernel drivers beside `vfio-pci` through which the pinned DPDK maps a function, so that the
+/// environment's probe can have enabled a function that stands on one. The names follow that pin:
+/// its PCI bus (`drivers/bus/pci/linux/pci.c`) knows a function's kernel driver by these two names
+/// and `vfio-pci`.
+const UIO: [&str; 2] = ["igb_uio", "uio_pci_generic"];
+
 /// The stop of a start that claimed no function and attached no port, on `host`: clears the bus
 /// mastering of each function [`allowed_devices`] gave the environment that stands on `vfio-pci` or on
 /// no driver, with `open` as the opener of a function's command register, [`Command::open`] for the
 /// process's own stages. It needs no port and no lease, so it stops a function behind a refused
-/// registration or a refused attach. A start that claimed its network function ([`claim`]) has that
-/// function shown stopped by its claim's own rule ([`Claimed::stop`]) and is given no stop here.
+/// registration or a refused attach. The release calls it for no start that claimed its network
+/// function ([`claim`]): that function is shown stopped by its claim's own rule ([`Claimed::stop`]).
 ///
 /// Which recorded function takes the write turns on the bind module's judgment of its address and of
 /// its `config` path, and then on its driver link, each read here, at the stop:
@@ -410,21 +419,27 @@ pub fn stop_port(port: &mut EnaPort<'_>) -> Result<DeviceStopped, Unproven> {
 ///   stop is unproven. The judgment comes first: an address that is not canonical can name another
 ///   function's directory, whose link would be read as this one's.
 /// - On `vfio-pci`, the driver a bind leaves it on and the probe opens it through: opened and cleared.
-/// - On no driver, with its `config` standing: opened and cleared. No live driver stands behind the
-///   write. A function that is unbound while a process still holds it open can read so, with its bus
-///   mastering as the probe left it; that order is the kernel's, and no file of this tree shows it.
-/// - On no driver, with no `config`: no write, and it counts as stopped. It has left the bus, and the
-///   probe opened no such function.
-/// - On another driver: no write, and it counts as stopped. A clear would stop the writes of a device
-///   under its own live driver. A UIO driver reads so as well, though the probe can enable a function
-///   on one: no bind leaves a function there.
+/// - On a UIO driver ([`UIO`]), through which the probe can open and enable a function as well: no
+///   open and no write, and the stop is unproven. No bind of this tree leaves a function there, so one
+///   that stands there was moved from outside behind its record, and nothing here shows who drives
+///   it: a clear could stop another holder's device, and a skip would report a function stopped that
+///   the probe may have enabled.
+/// - On no driver, with its entry standing on the bus: opened and cleared. No live driver stands
+///   behind the write. A function that is unbound while a process still holds it open can read so,
+///   with its bus mastering as the probe left it; that order is the kernel's, and no file of this tree
+///   shows it. An entry that stands with no `config` does not open, and the stop is unproven.
+/// - On no driver, with no entry on the bus: no write, and it counts as stopped. It has left the bus,
+///   and the probe opened no such function.
+/// - On any other driver: no write, and it counts as stopped. A clear would stop the writes of a
+///   device under its own live driver, and the probe opens no function through one.
 ///
 /// The stop asks no port and no holder of the function, and nothing of the function's `reset`.
 ///
 /// # Errors
 ///
-/// [`Unproven`] where a recorded function's address or `config` path is refused or its driver link
-/// cannot be read, and as [`stop_functions`] over `open` of each function it clears.
+/// [`Unproven`] where a recorded function's address or `config` path is refused, its driver link
+/// cannot be read or names a UIO driver, and as [`stop_functions`] over `open` of each function it
+/// clears.
 pub(crate) fn stop_allowed(
     host: &Host,
     mappings: &Mappings,
@@ -437,6 +452,7 @@ pub(crate) fn stop_allowed(
         };
         match host.driver_link(bdf) {
             None => unjudged(),
+            Some(Some(driver)) if UIO.contains(&driver.as_str()) => unjudged(),
             Some(Some(driver)) if driver != VFIO => None,
             Some(None) if absent(&config) => None,
             Some(_) => Some(open(host, bdf)),
@@ -445,11 +461,13 @@ pub(crate) fn stop_allowed(
     stop_functions(probed)
 }
 
-/// Whether `config`, a function's attribute at a path the bind module judged, is absent by the
-/// kernel's own answer, so that the function has left the bus. Another failure to read it is no
+/// Whether the function whose `config` stands at `config`, a path the bind module judged, has left
+/// the bus: its own entry, the directory that holds that attribute, is absent by the kernel's own
+/// answer. An entry that stands with no `config`, and another failure to read the entry, are no
 /// absence.
 fn absent(config: &Path) -> bool {
-    matches!(config.symlink_metadata(), Err(gone) if gone.kind() == io::ErrorKind::NotFound)
+    let entry = config.parent().map(Path::symlink_metadata);
+    matches!(entry, Some(Err(gone)) if gone.kind() == io::ErrorKind::NotFound)
 }
 
 /// Clears the bus mastering of each function of `functions` through [`Command::set_bus_master`], which
