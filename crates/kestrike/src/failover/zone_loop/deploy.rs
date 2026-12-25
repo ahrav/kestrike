@@ -89,6 +89,10 @@
 //!   Roles granted by a loop under [`Controller::Absent`] before the refused open remain valid.
 //!   A successor in a new process under that configuration reads the known empty set until `open_deploy` reaches it.
 //!   A zone therefore leaves [`Controller::Serves`] only while the controller's record holds no standing move.
+//! - PREDECESSOR: `Predecessor::Read` means the caller read the preceding gate after its last deploy phase, or
+//!   the opened phase is the zone's first. With `Predecessor::Unread`, `open_deploy` halts the opened gate
+//!   ([`Gate::presume`]). After rebuild, `ZoneLoop::moving` reports the hosts holding moves even while the gate
+//!   is halted.
 //! - DESIGNATING: `designating` counts every `Replace` step that can attach, name or flip
 //!   its replacement on the step's host this tick, and the gate holds `Enrolling` on a tick with a designation.
 //!   A hostless step counts as none: its attach request, naming and flip act on the plan's host alone
@@ -166,6 +170,15 @@ pub enum OpenRefusal {
     /// The open phase's gate holds a latched halt, and [`Gate::fits`] rejects the new bounds for the state retained
     /// across a reopen.
     Unfit(Reason),
+}
+
+/// The caller's reading of the preceding gate (PREDECESSOR).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Predecessor {
+    /// The caller read the preceding gate after its last deploy phase, or the opened phase is the zone's first.
+    Read,
+    /// With `Unread`, the opened gate preserves an existing halt reason and otherwise latches `Reason::Halted`.
+    Unread,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -290,6 +303,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         bounds: Bounds,
         deadline_us: NonZeroU32,
         started_s: u32,
+        predecessor: Predecessor,
     ) -> Result<(), OpenRefusal> {
         if self.bounds.config().controller == Controller::Absent {
             self.unserved = true;
@@ -310,13 +324,16 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if let Some(Err(reason)) = (self.deploy.as_ref()).map(|deploy| deploy.gate.fits(&bounds)) {
             return Err(OpenRefusal::Unfit(reason));
         }
-        let (gate, commands) = match self.deploy.take() {
+        let (mut gate, commands) = match self.deploy.take() {
             Some(reopened) => {
                 self.survey.revoke();
                 (Gate::succeeding(bounds, &reopened.gate), reopened.commands)
             }
             None => (Gate::new(bounds), Vec::new()),
         };
+        if predecessor == Predecessor::Unread {
+            gate.presume();
+        }
         self.deploy = Some(Deploy {
             gate,
             started_s,

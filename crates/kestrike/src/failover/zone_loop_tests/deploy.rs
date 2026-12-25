@@ -55,7 +55,7 @@ use crate::failover::rollout::{Bounds, Command, Decision, Detail, MoveId, Reason
 use crate::failover::serving::State as Serving;
 use crate::failover::sim::host;
 use crate::failover::zone_loop::ZoneLoop;
-use crate::failover::zone_loop::deploy::{CommandRefusal, OpenRefusal};
+use crate::failover::zone_loop::deploy::{CommandRefusal, OpenRefusal, Predecessor};
 use crate::failover::zone_loop::directory::{Color, DirectoryState, Listing};
 use crate::failover::zone_loop::evidence::InstanceState;
 use crate::failover::zone_loop::plan::{Moves, Step, Survey};
@@ -105,7 +105,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         started_s: u32,
     ) -> Result<(), OpenRefusal> {
         self.bounds = self.bounds.clone().served();
-        self.open_deploy(gate, bounds, deadline_us, started_s)
+        self.open_deploy(gate, bounds, deadline_us, started_s, Predecessor::Read)
     }
 }
 
@@ -2282,7 +2282,9 @@ fn a_survey_gives_no_new_role_before_the_rebuild_and_a_rebuild_supersedes_the_su
     let rebuilt = cell.survey();
     let other = reserved(&rebuilt);
     assert!(other.is_some_and(|other| other != chosen), "{other:?}");
-    let reopened = cell.zone.open_deploy(&gate, gate_bounds(), deadline(), 200);
+    let reopened = cell
+        .zone
+        .open_deploy(&gate, gate_bounds(), deadline(), 200, Predecessor::Read);
     assert_eq!(reopened, Ok(()));
     let world = &mut cell.fixture.world;
     let earlier = cell.zone.actuate(&gate, &rebuilt, cell.now_us, world);
@@ -2366,7 +2368,9 @@ fn a_served_loop_gives_no_host_a_role_until_its_controller_s_open_phase_has_rebu
         .zone
         .rebuild_deploy(Vec::new(), Vec::new(), None, cell.now_us);
     assert_eq!(unopened, None);
-    let opened = cell.zone.open_deploy(&gate, gate_bounds(), deadline(), 100);
+    let opened = cell
+        .zone
+        .open_deploy(&gate, gate_bounds(), deadline(), 100, Predecessor::Read);
     assert_eq!(opened, Ok(()));
     cell.actuate(&closed);
     cell.now_us += 10 * S;
@@ -2387,7 +2391,9 @@ fn a_served_loop_gives_no_host_a_role_until_its_controller_s_open_phase_has_rebu
     cell.restart();
     held_ticks(&mut cell, &from_start(warm, unplaced));
     assert!(cell.zone.gate().is_none());
-    let opened = cell.zone.open_deploy(&gate, gate_bounds(), deadline(), 200);
+    let opened = cell
+        .zone
+        .open_deploy(&gate, gate_bounds(), deadline(), 200, Predecessor::Read);
     assert_eq!(opened, Ok(()));
     held_ticks(&mut cell, &[unplaced; 2]);
     let restored = cell
@@ -2425,7 +2431,9 @@ fn a_loop_no_controller_serves_refuses_the_open_and_gives_no_host_a_role_from_th
         assert_eq!(enrolling.status().gate, None);
         let warm = ((cell.now_us - start_us) / (10 * S)) as usize + 2;
         let gate = StandbyGate::qualified();
-        let opened = cell.zone.open_deploy(&gate, bounds, deadline(), 100);
+        let opened = cell
+            .zone
+            .open_deploy(&gate, bounds, deadline(), 100, Predecessor::Read);
         assert_eq!(opened, Err(OpenRefusal::Unserved));
         assert!(cell.zone.gate().is_none());
         assert_eq!(cell.zone.command(ended()), Err(CommandRefusal::Closed));
@@ -2458,7 +2466,9 @@ fn actuate_refuses_a_survey_that_an_earlier_loop_took_under_another_reading_of_t
     let kept = cell.planned(|step| matches!(step, Step::Reserve { .. }));
     cell.restart();
     let gate = StandbyGate::qualified();
-    let opened = cell.zone.open_deploy(&gate, gate_bounds(), deadline(), 100);
+    let opened = cell
+        .zone
+        .open_deploy(&gate, gate_bounds(), deadline(), 100, Predecessor::Read);
     assert_eq!(opened, Err(OpenRefusal::Unserved));
     let mut latest = cell.survey();
     while latest.status().tick < kept.status().tick {
@@ -2527,16 +2537,22 @@ fn actuate_refuses_a_survey_taken_before_a_reopen_of_the_deploy_phase() {
     let served = super::config::bounds().served();
     let mut cell = Actuated::with(6, 1, true, served);
     let gate = StandbyGate::qualified();
-    let opened = cell.zone.open_deploy(&gate, gate_bounds(), deadline(), 100);
+    let opened = cell
+        .zone
+        .open_deploy(&gate, gate_bounds(), deadline(), 100, Predecessor::Read);
     assert_eq!(opened, Ok(()));
     let unplaced = (ShardState::NoCandidate, Some(Blocker::NoEligibleHost));
     held_ticks(&mut cell, &from_start(2, unplaced));
 
     let standing = cell.survey();
-    let stale = cell.zone.open_deploy(&gate, gate_bounds(), deadline(), 100);
+    let stale = cell
+        .zone
+        .open_deploy(&gate, gate_bounds(), deadline(), 100, Predecessor::Read);
     assert_eq!(stale, Err(OpenRefusal::Stale));
     let short = Bounds::new(1, 1, 10 * S, 30 * S, 300 * S, 30 * S, 0).unwrap();
-    let unfit = cell.zone.open_deploy(&gate, short, deadline(), 200);
+    let unfit = cell
+        .zone
+        .open_deploy(&gate, short, deadline(), 200, Predecessor::Read);
     assert_eq!(unfit, Err(OpenRefusal::RetryWindow));
     let twice = vec![
         (host(1), MoveId::new([7; 16])),
@@ -2554,7 +2570,9 @@ fn actuate_refuses_a_survey_taken_before_a_reopen_of_the_deploy_phase() {
 
     let earlier = cell.survey();
     assert_eq!(earlier.plan().steps, []);
-    let reopened = cell.zone.open_deploy(&gate, gate_bounds(), deadline(), 200);
+    let reopened = cell
+        .zone
+        .open_deploy(&gate, gate_bounds(), deadline(), 200, Predecessor::Read);
     assert_eq!(reopened, Ok(()));
     assert_eq!(same_tick_and_moves(&cell, &earlier), Some(Moves::Unknown));
     let world = &mut cell.fixture.world;
@@ -2624,7 +2642,9 @@ fn actuate_refuses_a_survey_taken_before_a_successful_rebuild_of_the_gate() {
     );
     cell.lose(target.get());
     let bounds = Bounds::new(2, 2, 10 * S, 600 * S, 300 * S, 30 * S, 0).unwrap();
-    let reopened = cell.zone.open_deploy(&gate, bounds, deadline(), 200);
+    let reopened = cell
+        .zone
+        .open_deploy(&gate, bounds, deadline(), 200, Predecessor::Read);
     assert_eq!(reopened, Ok(()));
     let short = cell
         .zone
@@ -6595,5 +6615,188 @@ fn a_shard_that_needs_a_host_gets_it_on_a_tick_with_an_actuation_and_on_no_surve
         }
         cell.actuate(&planned);
         assert_ne!(stored(&cell), before, "{need:?}");
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Halt {
+    Reopened,
+    Presumed,
+}
+
+fn deployed_state(cell: &Actuated) -> (State, Option<Reason>) {
+    let outcome = cell.zone.deployed().unwrap();
+    (outcome.state, outcome.reason)
+}
+
+fn halted_past_the_progress_bound(cell: &mut Actuated) -> (State, Option<Reason>) {
+    cell.zone.command(handoff_of(cell, 2)).unwrap();
+    let halted = (State::Halted, Some(Reason::ProgressUnverified));
+    for _ in 0..70 {
+        turn_over(cell, None);
+        if deployed_state(cell) == halted {
+            break;
+        }
+    }
+    assert_eq!(deployed_state(cell), halted);
+    halted
+}
+
+fn successor_of(cell: &mut Actuated, predecessor: Predecessor) {
+    cell.bounds = cell.bounds.clone().served();
+    cell.restart();
+    let gate = StandbyGate::qualified();
+    let bounds = Bounds::new(2, 2, 10 * S, 600 * S, 300 * S, 30 * S, 0).unwrap();
+    let opened = (cell.zone).open_deploy(&gate, bounds, deadline(), 200, predecessor);
+    assert_eq!(opened, Ok(()));
+}
+
+fn reserved_behind_a_halt(halt: Halt, fresh: bool) -> Option<crate::failover::standbys::Need> {
+    let mut cell = shared_candidate();
+    let halted = match halt {
+        Halt::Reopened => halted_past_the_progress_bound(&mut cell),
+        Halt::Presumed => (State::Halted, Some(Reason::Halted)),
+    };
+    let handed = cell.zone.handover();
+    let record = cell.shard(2);
+    cell.lose(record.standby.unwrap().get());
+    if fresh {
+        cell.lose(record.owner.get());
+    }
+    let sent = cell.fixture.world.requests.len();
+    let handed = match halt {
+        Halt::Reopened => {
+            let gate = StandbyGate::qualified();
+            let bounds = Bounds::new(2, 2, 10 * S, 600 * S, 300 * S, 30 * S, 0).unwrap();
+            let reopened =
+                (cell.zone).open_deploy(&gate, bounds, deadline(), 200, Predecessor::Read);
+            assert_eq!(reopened, Ok(()));
+            None
+        }
+        Halt::Presumed => {
+            successor_of(&mut cell, Predecessor::Unread);
+            assert!(handed.is_some());
+            handed
+        }
+    };
+    let carried = cell.zone.gate().unwrap();
+    assert_eq!((carried.halt(), carried.rebuilt()), (halted.1, false));
+    let rebuilt = (cell.zone).rebuild_deploy(Vec::new(), Vec::new(), handed, cell.now_us);
+    assert_eq!(rebuilt, Some(Ok(())));
+    let mut second = handoff_of(&cell, 1);
+    if let Command::Handoff { id, .. } = &mut second {
+        *id = ExitOperation::new([8; 16]).unwrap();
+    }
+    cell.zone.command(second).unwrap();
+    let reserves = |survey: &Survey| {
+        let second = |step: &Step| matches!(step, Step::Reserve { shard, .. } if shard.get() == 2);
+        survey.plan().steps.iter().any(second)
+    };
+    let mut decisions = Vec::new();
+    let mut planned = turn_over(&mut cell, None);
+    for _ in 0..120 {
+        assert_eq!(deployed_state(&cell), halted);
+        decisions.extend(cell.zone.deployed().unwrap().decisions.iter().copied());
+        if reserves(&planned) {
+            break;
+        }
+        planned = turn_over(&mut cell, None);
+    }
+    assert!(
+        reserves(&planned),
+        "fresh {fresh}: {:?}",
+        state_of(planned.plan(), 2)
+    );
+    let next = surveyed_over(&mut cell, None);
+    assert_eq!(next.status().gate, Some(halted));
+    assert_eq!(decisions, [Decision::Refused(Reason::Halted)]);
+    assert_eq!(cell.zone.unreleased().unwrap().count(), 0);
+    assert_eq!(cell.fixture.world.requests.len(), sent);
+    cell.zone.command(Command::Resume).unwrap();
+    acted(&mut cell, next);
+    let resumed = cell.zone.deployed().unwrap();
+    assert_eq!(resumed.decisions, [Decision::Accepted]);
+    assert_ne!(resumed.state, State::Halted);
+    assert_eq!(cell.zone.gate().unwrap().halt(), None);
+    match state_of(planned.plan(), 2).0 {
+        ShardState::Enrolling { need, .. } => Some(need),
+        _ => None,
+    }
+}
+
+#[test]
+fn a_halted_gate_of_a_reopen_behind_its_rebuild_admits_and_sends_nothing_and_the_loop_reserves_a_standby()
+ {
+    use crate::failover::standbys::Need;
+    let need = reserved_behind_a_halt(Halt::Reopened, false);
+    assert_eq!(need, Some(Need::Standby));
+}
+
+#[test]
+fn a_halted_gate_of_a_reopen_behind_its_rebuild_leaves_the_loop_to_reserve_a_fresh_host() {
+    use crate::failover::standbys::Need;
+    let need = reserved_behind_a_halt(Halt::Reopened, true);
+    assert_eq!(need, Some(Need::Fresh));
+}
+
+#[test]
+fn a_first_open_behind_an_unread_predecessor_halts_the_gate_over_a_record_with_no_halt_and_the_loop_reserves_a_standby()
+ {
+    use crate::failover::standbys::Need;
+    let need = reserved_behind_a_halt(Halt::Presumed, false);
+    assert_eq!(need, Some(Need::Standby));
+}
+
+#[test]
+fn a_first_open_behind_an_unread_predecessor_halts_the_gate_and_leaves_the_loop_to_reserve_a_fresh_host()
+ {
+    use crate::failover::standbys::Need;
+    let need = reserved_behind_a_halt(Halt::Presumed, true);
+    assert_eq!(need, Some(Need::Fresh));
+}
+
+#[test]
+fn a_loop_ended_in_order_hands_its_successor_the_gate_s_last_state_with_its_halt_or_with_none() {
+    for halted in [false, true] {
+        let mut cell = shared_candidate();
+        let last = match halted {
+            true => halted_past_the_progress_bound(&mut cell),
+            false => deployed_state(&cell),
+        };
+        let log: Vec<_> = cell.zone.unreleased().unwrap().copied().collect();
+        let handed = cell.zone.handover();
+        assert_eq!((log.len(), handed.is_some()), (usize::from(halted), true));
+        let sent = cell.fixture.world.requests.len();
+        successor_of(&mut cell, Predecessor::Read);
+        let rebuilt = (cell.zone).rebuild_deploy(log, Vec::new(), handed, cell.now_us);
+        assert_eq!(rebuilt, Some(Ok(())));
+        let taken = cell.zone.gate().unwrap();
+        assert_eq!(taken.halt(), last.1.filter(|_| halted), "halted {halted}");
+        if halted {
+            turn_over(&mut cell, None);
+            assert_eq!(deployed_state(&cell), last);
+            assert_eq!(cell.fixture.world.requests.len(), sent);
+            continue;
+        }
+        let idle = (State::Idle, Some(Reason::NoWave));
+        for _ in 0..60 {
+            turn_over(&mut cell, None);
+            assert_ne!(deployed_state(&cell).0, State::Halted);
+            if deployed_state(&cell) == idle {
+                break;
+            }
+        }
+        assert_eq!(deployed_state(&cell), idle);
+        cell.zone.command(handoff_of(&cell, 2)).unwrap();
+        turn_over(&mut cell, None);
+        let decided = cell.zone.deployed().unwrap().decisions.clone();
+        assert!(
+            matches!(decided[..], [Decision::Admitted(_)]),
+            "{decided:?}"
+        );
+        for _ in 0..3 {
+            turn_over(&mut cell, None);
+        }
+        assert!(cell.fixture.world.requests.len() > sent);
     }
 }

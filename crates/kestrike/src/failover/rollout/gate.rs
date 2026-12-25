@@ -534,6 +534,7 @@ pub enum Reason {
     /// An action resumed in place on its retry.
     ResumedTwice,
     /// The gate is halted.
+    /// [`Gate::presume`] preserves an existing halt reason and otherwise latches `Reason::Halted`.
     Halted,
     /// The gate holds [`MAX_HOSTS`] handoff receipts, its bound; a handoff under a new id waits for a new gate.
     /// The gate of a reopen over a latched halt holds the receipts of the gate it replaces ([`Gate::succeeding`]).
@@ -1470,6 +1471,11 @@ impl Gate {
         gate
     }
 
+    /// `Command::Resume` clears the halt, and so does a `Command::Rollback` that installs.
+    pub fn presume(&mut self) {
+        self.halt.get_or_insert(Reason::Halted);
+    }
+
     /// Whether the state that a reopen over this gate's latched halt keeps fits `bounds`. A gate with no halt
     /// fits any bounds, since a reopen over it gives a new gate.
     pub fn fits(&self, bounds: &Bounds) -> Result<(), Reason> {
@@ -1569,6 +1575,7 @@ impl Gate {
             unkept: self.unkept,
             moves: self.moves.clone(),
             ended: self.ended.clone(),
+            halt: earlier.halt.or(self.halt),
             ..earlier.parted(now_us)
         }
     }

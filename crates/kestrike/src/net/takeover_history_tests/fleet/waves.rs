@@ -30,6 +30,7 @@ use crate::failover::records::{Host, ShardRecord};
 use crate::failover::rollout::{
     Action, Authorization, Bounds, Command, FormatSet, Release, State, Wave,
 };
+use crate::failover::zone_loop::deploy::Predecessor;
 use crate::failover::zone_loop::directory::{Color, DirectoryState};
 use crate::failover::zone_loop::sources::Delivery;
 use crate::failover::zone_loop::sources::RequestSink;
@@ -146,7 +147,8 @@ pub(crate) fn handoff_id() -> crate::failover::report::ExitOperation {
 fn open(zone_loop: &mut super::reconcile::Loop, hosts: u8, now: u64, deadline_us: u32) {
     let gate = crate::failover::reconcile::StandbyGate::qualified();
     let deadline = NonZeroU32::new(deadline_us).expect("a nonzero deadline");
-    let opened = zone_loop.open_deploy(&gate, bounds(hosts), deadline, STARTED_S);
+    let opened =
+        zone_loop.open_deploy(&gate, bounds(hosts), deadline, STARTED_S, Predecessor::Read);
     opened.expect("the deploy phase opens");
     let rebuilt = zone_loop.rebuild_deploy(Vec::new(), Vec::new(), None, now);
     assert_eq!(rebuilt, Some(Ok(())), "the empty action log rebuilds");
