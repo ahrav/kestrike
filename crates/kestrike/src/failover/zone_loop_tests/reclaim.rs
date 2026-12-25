@@ -2046,6 +2046,49 @@ fn a_survey_that_cannot_read_the_named_shard_keeps_the_census_slot_of_an_exit_un
     assert_eq!(detach_requests(&cell, 1, candidate), 1);
 }
 
+/// END-CONFIRMED where two shards act on entries of one volume: the loop's kept confirmation of an ended entry
+/// serves the shard whose record was written back and no other. The scene is the exit's with the other shard's
+/// record naming the volume active as well, so the loop keeps that shard's confirmations of the volume's
+/// entries. Behind the exit's end of the candidate's entry the kept confirmation of that entry is put under the
+/// other shard, as it stands once that shard's own step ended the entry or wrote its record back for it. The
+/// assignment plants it: with its record planted on the volume, each step of the other shard waits behind its
+/// refused designation, so no step of the fixture reaches it. The shard's detach of the entry then writes the
+/// shard's own record back, one commit of its key in the tick of the one detach request, and the confirmation
+/// stands under the shard again. A loop that asks only whether any shard confirmed the entry sends the request
+/// with no write-back.
+#[test]
+fn a_shard_s_detach_under_another_shard_s_name_writes_its_own_record_back_behind_the_other_shard_s_confirmation()
+ {
+    let both = |cell: &Cell, _: Host| plant_shard(cell, 2, |record| record.active = volume(1));
+    let (mut cell, candidate, _) = candidate_under_another_shard_s_name(both);
+    let kind = |cell: &Cell| (cell.volume(1).latest(candidate)).map(|(_, event)| event.kind);
+    run(&mut cell, 20, |cell| kind(cell) == Some(EventKind::Ended));
+    assert_eq!(kind(&cell), Some(EventKind::Ended));
+    assert_eq!(detach_requests(&cell, 1, candidate), 0);
+    let entry = (volume(1), cell.volume(1).latest(candidate).unwrap().0);
+    assert_eq!(cell.zone.confirmed.get(&entry), Some(&shard(1)));
+    cell.zone.confirmed.insert(entry, shard(2));
+    let commits = |cell: &Cell| {
+        let store = cell.store().0.borrow();
+        store.commit_count(&Key::Shard(shard(1)))
+    };
+    let mut written = None;
+    for _ in 0..20 {
+        let before = commits(&cell);
+        cell.tick();
+        if detach_requests(&cell, 1, candidate) == 1 {
+            written = Some(commits(&cell) - before);
+            break;
+        }
+    }
+    assert_eq!(
+        written,
+        Some(1),
+        "the shard's own write-back in the tick of its detach request"
+    );
+    assert_eq!(cell.zone.confirmed.get(&entry), Some(&shard(1)));
+}
+
 /// What keeps an entry from the exit under HOLD-UNDER-NAMED-SHARD, each in a row of the scene above with one
 /// thing changed before the name lands: the other shard's record names the candidate standby, or owner; the
 /// other shard's census slot stands on the candidate too; the candidate's entry holds an enrolled pair, as an

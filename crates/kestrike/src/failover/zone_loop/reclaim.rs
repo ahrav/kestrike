@@ -762,6 +762,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
     }
 
+    /// The shard record's write-back ahead of a detach of an ended entry, once for the ended entries the survey
+    /// shows. A kept confirmation serves the shard whose record was written back and no other: where two shards'
+    /// steps act on entries of one volume, as under the exit of HOLD-UNDER-NAMED-SHARD, each writes its own record
+    /// back ahead of its own detach.
     fn confirm_ends(
         &mut self,
         gate: &StandbyGate,
@@ -771,7 +775,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         budget: &mut Budget,
     ) -> Result<(), Verdict> {
         let volume = held.volume;
-        if self.confirmed.contains_key(&(volume, seq)) {
+        if self.confirmed.get(&(volume, seq)) == Some(&shard) {
             return Ok(());
         }
         if !budget.spend_write() {
