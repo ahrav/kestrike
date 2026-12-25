@@ -621,7 +621,7 @@
   action stands unreleased (`took_over` and `unhealthy` in `failover/rollout/grade.rs`, `Gate::action_halt` in
   `failover/rollout/gate.rs`): `entries.recovery.kind` `takeover`, while the record names the target owner at the
   admitted generation and the entry stands at the record's tenure, halts `takeover` at any attempt counter above
-  `E` (the Deviation below); `entries.hold` `held`, or `entries.recovery.outcome` `refused` but under the
+  `E` (the Deviation below); `entries.hold` `held`, or `entries.recovery.outcome` `refused`, except under the
   `entries.recovery.kind` `fresh` on an entry that names no `entries.tenure` and reads `entries.phase` `starting`,
   halts `restart-refused` (a refusal of kind `fresh` on an entry with no tenure in phase `starting` is a fresh first
   acquisition's, of the volume the record names now, and grades nothing of the admitted action; the same refusal
