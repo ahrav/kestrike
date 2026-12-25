@@ -858,6 +858,8 @@ pub(crate) fn served(
     exit
 }
 
+/// A `Road` gives the gated tenure its adapter and judges the tenure's end. The tenure calls `adapter` once
+/// behind the rig's build and `served` once behind the parting.
 pub(super) trait Road {
     type Adapter<'a, 'l>: Inside<'a, Spdk<'a, 'l>>;
 
@@ -868,7 +870,8 @@ pub(super) trait Road {
         local: &crate::bind::FreshRecords<'_>,
     ) -> Self::Adapter<'a, 'l>;
 
-    /// `ended` states whether the environment's teardown was clean and whether the device was handed back.
+    /// `ended` states whether the driver's stop is proven with the environment's teardown finished, and whether
+    /// the device was handed back.
     fn served(
         &mut self,
         tenured: &Tenured,
@@ -877,6 +880,7 @@ pub(super) trait Road {
     ) -> bool;
 }
 
+/// `Owned` is the gated owner's road: the driver's own adapter and [`tenure_served`].
 pub(super) struct Owned;
 
 impl Road for Owned {
@@ -1392,9 +1396,7 @@ pub(crate) fn tenure_served(
     ended_clean(tenured) && stopped_clean && matches!(readied, Some(Ok(_)))
 }
 
-/// The gated start's command: [`start_under`] over the host's service manager and the cell's launch. The
-/// command observes the count of the device's bytes once, here, so that the cell's launch, which reads the
-/// owner unit's settings from the command's words, hands that unit the count [`start_under`] admitted.
+/// The gated start's command: [`start_under`] over [`hosted`]'s caller and launch and the host's service manager.
 fn start_command(var: Var<'_>) -> i32 {
     hosted(var, |var, caller, launch| {
         start_under(var, caller, |base| Systemd::new(base.limit_s), launch)
@@ -1404,6 +1406,9 @@ fn start_command(var: Var<'_>) -> i32 {
 pub(super) type Launch<'l> =
     &'l dyn Fn(&Exercise, &std::fs::File, &Manifest, &mut Systemd, &dyn Owner, &str) -> i32;
 
+/// `hosted` runs `start` as the host's root over the cell's launch. It observes the count of the device's
+/// bytes once, so that the cell's launch, which reads the owner unit's settings from the command's words, hands
+/// that unit the count `start` admitted.
 pub(super) fn hosted(
     var: Var<'_>,
     start: impl FnOnce(Var<'_>, (u32, (u32, &Host)), Launch<'_>) -> i32,

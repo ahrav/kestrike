@@ -8,7 +8,13 @@
 //! - BAR-AHEAD-OF-DRIVER: [`Barred`] stands in front of the driver from the connect to the stop. It passes a
 //!   Report and the one armed write. It counts and rejects every other reservation command, read and write
 //!   before the command reaches the inner driver.
-//! - ONE-WRITE: A case sends at most one write of one block.
+//! - ONE-WRITE: A case sends at most one write of one block, the device's last.
+//! - GATE-BEHIND-REPORT: [`Seen::gate`] opens the medium gate behind a restart that refused as `NotHolding`,
+//!   where its one Report names the successor's pair alone and this host's saved pair is the former pair.
+//! - STORE-NAMES-OWN-PAIR: [`stood`] passes where the shard record names this host the owner and the volume
+//!   record enrolls this host's pair alone.
+//! - EXIT-3-FOR-A-SERVED-WRITE: A write that ended in success or whose end is unknown exits 3 from the owner,
+//!   the start and the reader.
 
 use std::cell::RefCell;
 use std::io::Write;
@@ -23,9 +29,7 @@ use super::super::cell::commands::{self, Owner, Put, Var, own_euid, told};
 use super::super::cell::device::Spdk;
 use super::super::cell::exercise::{Exercise, composing, last_start, opening, record_name};
 use super::super::cell::inputs::{Base, Reader};
-use super::super::cell::measure::{
-    self, Ahead, Left, Reads, Steps, Unlocated, Untenured, clock_us, tagged,
-};
+use super::super::cell::measure::{self, Ahead, Left, Reads, Steps, Unlocated, Untenured, tagged};
 use super::super::cell::owner::{CellRig, Cpus, FORM, Opened, Refused, Shape};
 use super::super::cell::rules::{Composition, Opening};
 use super::super::cell::state;
@@ -35,10 +39,10 @@ use super::super::fence_premise::reserve::{Table, named};
 use super::commands::{
     Cased, Records, Road, carried, hosted, launched_start, recorded_by, tenure_on, usage,
 };
-use super::hold::{self, Arming};
+use super::hold;
 use super::instant;
 use super::instants::Given;
-use super::owner::{Direct, Gated, Inside, Tenured};
+use super::owner::{Direct, Inside, Tenured};
 use super::relay::Relayed;
 use crate::bind::FreshRecords;
 use crate::failover::evidence::{Pair, RESERVATION_CONFLICT, Registrant};
@@ -67,7 +71,8 @@ pub(crate) const SERVED: i32 = 3;
 pub(crate) const NOTE: &str = "this host reads its own old copy of the store, and in the product its restart \
                                would refuse at the records ahead of any device command; no former owner stayed \
                                attached through the takeover; nothing is claimed for a stop and start of the \
-                               instance, a reboot of this host, or a loss of the volume's servers; the attach \
+                               instance, a loss of the volume's servers, or the reservation of an owner across \
+                               its own reboot; the attach \
                                gives a driver only where the identifier that Get Features returned is the saved \
                                record's, so a started driver is the proof of attach.host_id";
 pub(crate) const GATE: &str = "the driver's medium gate, passed by the test build's assumed gate for this host's \
@@ -149,6 +154,7 @@ pub(crate) struct Wrote {
     pub(crate) sent: Sent,
 }
 
+/// `Seen` holds what the bar and the adapter observed in one tenure.
 #[derive(Debug, Default)]
 pub(crate) struct Seen {
     pub(crate) starts: u32,
@@ -182,6 +188,7 @@ fn capped<D: Disk>(disk: D, bytes: u64) -> Capped<D> {
     Capped::new(disk, bytes).unwrap_or_else(|_| panic!("the cap of a capped disk"))
 }
 
+/// `Barred` stands in front of one tenure's driver and holds BAR-AHEAD-OF-DRIVER.
 pub(crate) struct Barred<D> {
     disk: D,
     seen: Rc<RefCell<Seen>>,
@@ -220,7 +227,11 @@ impl<D: Disk> Barred<D> {
             return;
         };
         let (_, index, memory) = self.reports.swap_remove(at);
-        let len = memory.byte_len() as usize;
+        let whole = completion.status.classify(memory.byte_len()) == Classification::Success;
+        let len = match whole {
+            true => memory.byte_len() as usize,
+            false => 0,
+        };
         // SAFETY: `memory` is the prefix of one arena buffer that the submit handed the driver, so `len` mapped,
         // initialized bytes stand at its address. The driver reported the command's end, so the device has
         // finished writing the buffer, and the submit's caller takes the buffer back when this completion
@@ -247,7 +258,9 @@ impl<D: Disk> Barred<D> {
 }
 
 // SAFETY: `Barred<D>` passes each submission it admits to `D` with the caller's arguments unchanged, so the
-// caller's `Disk` obligations cover the inner call.
+// caller's `Disk` obligations cover the inner call. A refused submission reaches no driver and reads no memory.
+// `kept` reads a Report's memory at that Report's completion, ahead of the completion's push to the sink. A
+// proven stop clears `reports` and `fresh`.
 unsafe impl<D: Disk> Disk for Barred<D> {
     fn geometry(&self) -> DeviceGeometry {
         self.disk.geometry()
@@ -489,6 +502,8 @@ pub(crate) fn block_of(line: &str) -> Vec<u8> {
     line.bytes().cycle().take(BLOCK as usize).collect()
 }
 
+/// `Deposed` is the returned owner's adapter. It wraps the inner adapter's driver in [`Barred`] and sends the
+/// one write at [`Inside::returned`].
 pub(crate) struct Deposed<'a, W> {
     inner: W,
     arena: &'a BufferArena<TestPlatform>,
@@ -792,6 +807,8 @@ pub(crate) fn store_admitted(lock: &crate::bind::OwnerLock) -> Result<(), Refuse
     })
 }
 
+/// `Launched` is the owner object of the returned start's launch: [`Cased`] with the store check at its
+/// admission, the write's byte and the path of the successor's record.
 pub(crate) struct Launched(pub(crate) Cased, pub(crate) u64, pub(crate) String);
 
 impl Reads for Launched {
@@ -1019,7 +1036,7 @@ pub(crate) fn recorded(stated: &Stated<'_>, seen: &Seen) -> Value {
         Some(Asked {
             command: "report",
             ended: Outcome::Ended { at, bytes, .. },
-        }) => report_json(bytes, &at.json(), stated.own, stated.limits),
+        }) if !bytes.is_empty() => report_json(bytes, &at.json(), stated.own, stated.limits),
         _ => Value::Null,
     };
     let (opened, why) = match &seen.opened {
@@ -1497,6 +1514,7 @@ fn printed(verdict: &Verdict, out: &mut impl Write) -> i32 {
     }
 }
 
+/// `Return` is the returned owner's road. It builds [`Deposed`] and publishes `cell-returned.<ordinal>`.
 pub(crate) struct Return {
     named: (String, u64, u64),
     probe: Probe,
@@ -1539,17 +1557,10 @@ impl Return {
         put: commands::Publish<'_>,
     ) -> Option<i32> {
         let seen = self.seen.as_ref()?.borrow();
-        let unsettled = unsettled(&seen).then_some(SERVED);
-        let Some(ended) = self.ended.as_ref() else {
-            return unsettled;
-        };
-        let limits = match limits() {
-            Ok(limits) => limits,
-            Err(why) => {
-                told(format_args!("{why}"));
-                return unsettled;
-            }
-        };
+        let ended = self.ended.as_ref()?;
+        let limits = limits()
+            .inspect_err(|why| told(format_args!("{why}")))
+            .ok()?;
         let (run, cycle, ordinal) = &self.named;
         let stated = Stated {
             named: (run, *cycle, *ordinal),
@@ -1561,14 +1572,6 @@ impl Return {
             limits,
         };
         Some(published(base, &stated, &seen, put))
-    }
-}
-
-fn unsettled(seen: &Seen) -> bool {
-    match seen.write.as_ref().map(|wrote| &wrote.sent) {
-        Some(Sent::Outstanding) => true,
-        Some(Sent::Ended { status, .. }) => Served::of(*status) != Served::No,
-        Some(Sent::Refused(_)) | None => false,
     }
 }
 
@@ -1591,10 +1594,6 @@ pub(crate) fn published(
             told(format_args!("{name}: {why}"));
             1
         }
-    };
-    let exit = match unsettled(seen) {
-        true => SERVED,
-        false => exit,
     };
     match put(&base.state, &name, line.as_bytes(), Put::First) {
         Ok(()) => exit,
@@ -1633,22 +1632,20 @@ pub(crate) fn served_by(
     base: &Base,
     (ordinal, instance): (u64, Option<&str>),
     probe: Probe,
-    tenure: impl FnOnce(&mut Return, OwnerLock) -> bool,
+    tenure: impl FnOnce(&mut Return, OwnerLock) -> (bool, Option<Named>),
     put: commands::Publish<'_>,
 ) -> i32 {
     let mut road = Return::new((base.run.clone(), base.cycle, ordinal), probe);
-    let mut judged = None;
+    let (mut judged, mut passed) = (None, false);
     let exit = commands::owner_held(base, ordinal, |lock| {
-        let handed = tenure(&mut road, lock);
-        let again = OwnerLock::acquire(&base.state).map_err(|error| format!("{:?}", error.kind()));
-        let after = again.and_then(|lock| tenure_named(&lock.0));
-        let after =
-            after.inspect_err(|why| told(format_args!("the store behind the restart: {why}")));
-        judged = road.published(base, (instance, after.ok()), put);
-        handed && judged == Some(0)
+        let (handed, after) = tenure(&mut road, lock);
+        judged = road.published(base, (instance, after), put);
+        passed = handed && judged == Some(0);
+        false
     });
     match judged {
         Some(SERVED) => SERVED,
+        _ if passed => 0,
         _ => exit,
     }
 }
@@ -1665,14 +1662,20 @@ fn served(
         Err(why) => return usage(&why),
     };
     let _composed = composing(Composition::Cache { named: None });
+    let base = &exercise.base;
     let instance = (binder.host().instance_and_boot()).map(|(instance, _)| instance);
     let tenure = |road: &mut Return, lock| {
         let (tenure, start) = ((shape, pattern), (ordinal, lock));
         let road_of = (hold::Armed::Nothing, road);
-        tenure_on(exercise, start, loaded, tenure, binder, records, road_of)
+        let handed = tenure_on(exercise, start, loaded, tenure, binder, records, road_of);
+        let again = OwnerLock::acquire(&base.state).map_err(|error| format!("{:?}", error.kind()));
+        let after = again.and_then(|lock| tenure_named(&lock.0));
+        let after =
+            after.inspect_err(|why| told(format_args!("the store behind the restart: {why}")));
+        (handed, after.ok())
     };
     let named = (ordinal, instance.as_deref());
-    served_by(&exercise.base, named, probe, tenure, &mut commands::put)
+    served_by(base, named, probe, tenure, &mut commands::put)
 }
 
 pub(crate) fn owner_under(
@@ -1904,6 +1907,9 @@ pub(crate) fn read_under(var: Var<'_>, out: &mut impl Write) -> i32 {
     let judged = (|| {
         let record = stated(&named(RECORD)?).map_err(|why| of(RECORD, why))?;
         let mut verdict = judged(&record, limits()?).map_err(|why| of(RECORD, why))?;
+        if verdict.exit() == SERVED {
+            return Ok(verdict);
+        }
         let scope = (verdict.run.as_str(), verdict.cycle);
         let open = named("PEER_OPEN")?;
         let peer = Opening::parse(&open);

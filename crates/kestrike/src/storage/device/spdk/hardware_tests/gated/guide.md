@@ -1169,12 +1169,12 @@ attached under, which its attach compared with the Get Features reading; `tenure
 `commands`, each reservation command asked with its `command`, `outcome` (`ended`, `barred`, `refused`,
 `pending`), raw `status`, `at` and `why`; `barred`, with `reservation` and `medium`, the counts of refused
 reservation commands and of refused reads and writes; `report`, where the first command is a Report that
-ended, with its bytes in hex as `raw`, its instant `at`, its reservation `type`, each registrant's `cntlid`,
-`key`, `host` and `holder` as `registrants`, and `parse`, the parse's refusal; `gate`, with `by`, which names
-the gate, `opened` and `why`; `capacity`, the device's byte count by the driver's geometry; `write`, with
-`byte`, `len`, `line`, `sha256`, `at`, `outcome` (`ended`, `refused`, `outstanding`), raw `status`, `ended`
-and `why`; `driver_stopped`; `handed_back`; and `note`. A status holds `nvme`, the raw word, with its `type`
-and `code`, or `kernel`. An instant holds `boot_us` and `wall_us`.
+ended in success, with its bytes in hex as `raw`, its instant `at`, its reservation `type`, each registrant's
+`cntlid`, `key`, `host` and `holder` as `registrants`, and `parse`, the parse's refusal; `gate`, with `by`,
+which names the gate, `opened` and `why`; `capacity`, the device's byte count by the driver's geometry;
+`write`, with `byte`, `len`, `line`, `sha256`, `at`, `outcome` (`ended`, `refused`, `outstanding`), raw
+`status`, `ended` and `why`; `driver_stopped`; `handed_back`; and `note`. A status holds `nvme`, the raw word,
+with its `type` and `code`, or `kernel`. An instant holds `boot_us` and `wall_us`.
 
 A record passes where the open reads `refused` with `Exit::Retire restart::Check::NotHolding`; the tenure
 before equals the tenure after; the commands are one Report that ended in success; both counts of `barred` are
@@ -1185,13 +1185,13 @@ reads ahead of the write's, and the write ended with the generic status 0x83; an
 checks of the line, the digest and the instants show that a record agrees with itself. `driver_stopped` is
 true where the tenure's stop reads clean and the environment's teardown succeeded.
 
-`handed_back` states whether the owner's own parting handed the device back. It reads false on a sound cycle
-for two reasons. A gated start stops its unit behind a refused open, and the owner's parting then has no time
-left. And the parting's read of the block node is a read under the successor's reservation, which the device
+`handed_back` states whether the owner's own parting handed the device back. It reads false on a sound
+cycle: the parting's read of the block node is a read under the successor's reservation, which the device
 refuses. The start's release, or the cell's `stop`, hands the device back, as behind any refused gated open.
 So a record passes with `handed_back` false, and the owner's own exit is 1 there. An exit of 0 of
 `returned_start` judges the record alone: the caller confirms the hand-back by a `stop` that exits 0 before
-it detaches the volume or wipes the state directory.
+it detaches the volume or wipes the state directory. The owner's end record reads failed, as behind any
+refused open, whatever the owner's exit.
 
 | Case | Exit 0 | Exit 1 | Exit 2 | Exit 3 |
 | --- | --- | --- | --- | --- |
@@ -1210,15 +1210,18 @@ launch, and exits 1 where another start stands last behind the launch.
 `KESTRIKE_CELL_PEER_OPEN`, the path of the peer's open record of its takeover start; and
 `KESTRIKE_CELL_PEER_SUCCESSOR`, the path of the peer's record `cell-successor.<ordinal>`. It exits 2 for a
 record that is not canonical, that lacks or adds a member, or whose stated rows differ from its Report's
-bytes; for a peer's open record that is refused or names another run or cycle; and for a successor's record
-that is absent, names another run or cycle, states no takeover, states no pair as `successor.pair` and
-`former.pair`, or names another ordinal or session than the peer's open record. It fails a record whose one
-registrant is another pair than `successor.pair`, whose `own` is another pair than `former.pair`, or whose
-`instance` is another than `former.instance`.
+bytes. A record that states a served or an unsettled write exits 3 ahead of the read of the peer's two
+records. It exits 2 for a peer's open record that is refused or names another run or cycle; and for a
+successor's record that is absent, names another run or cycle, states no takeover, states no pair as
+`successor.pair` and `former.pair`, or names another ordinal or session than the peer's open record. It fails
+a record whose one registrant is another pair than `successor.pair`, whose `own` is another pair than
+`former.pair`, or whose `instance` is another than `former.instance`.
 
 This host reads its own old copy of the store. In the product its restart would refuse at the records, ahead
-of any device command. No former owner stayed attached through the takeover. The cases claim nothing for a
-stop and start of the instance, a reboot of this host, or a loss of the volume's servers. The record shows the
+of any device command. No former owner stayed attached through the takeover. The caller resets this host from
+inside right behind the probe in every cycle, so this host's restart always stands behind a boot. The cases
+claim nothing for a stop and start of the instance, for a loss of the volume's servers, or for the reservation
+of an owner across its own reboot, which this host no longer holds here. The record shows the
 holder at Report #1 and a reservation conflict at the write; it shows no holder at the write itself. The
 record and its staging name lie inside the 64 entries a start reserves.
 

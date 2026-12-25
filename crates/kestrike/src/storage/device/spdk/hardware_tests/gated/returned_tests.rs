@@ -103,7 +103,8 @@ impl Conflicting {
 }
 
 // SAFETY: `Conflicting` passes each submission it forwards to `Reserving` with the caller's arguments unchanged,
-// so the caller's `Disk` obligations cover the inner call.
+// so the caller's `Disk` obligations cover the inner call. A completion it makes itself names the token of one
+// submission it accepted and moves no memory.
 unsafe impl Disk for Conflicting {
     fn geometry(&self) -> DeviceGeometry {
         self.inner.geometry()
@@ -389,7 +390,6 @@ struct Case {
     record: Value,
     exit: i32,
     verdict: Verdict,
-    seen: Seen,
     registry: Control,
     traced: Traced,
     fresh: Vec<ReservationCommand>,
@@ -467,14 +467,22 @@ fn returned(planted: Planted) -> Case {
             let entered = |road: &mut Return, lock| {
                 drop::<super::super::cell::binding::OwnerLock>(lock);
                 tenure(road);
-                handed
+                (handed, tenure_named(&setup.lock).ok())
             };
             let named = (1, planted.instance);
-            super::returned::served_by(&cycle.base(), named, probe, entered, &mut put)
+            let base = cycle.base();
+            let exit = super::returned::served_by(&base, named, probe, entered, &mut put);
+            let ended = super::super::cell::exercise::ending(&cycle.state, 1, &base);
+            assert_eq!(
+                ended,
+                Ok(Some((1, false))),
+                "the end record behind a refused open"
+            );
+            exit
         }
     };
     let (deposed, tenured) = (kept.unwrap(), ran.unwrap());
-    let seen = deposed.into_seen();
+    drop(deposed);
     let record = stated(std::str::from_utf8(&line).unwrap()).unwrap();
     let verdict = judged(&record, limits).unwrap();
     let fresh = registry.borrow().log[logged..].to_vec();
@@ -482,7 +490,6 @@ fn returned(planted: Planted) -> Case {
         record,
         exit,
         verdict,
-        seen,
         fresh,
         traced: traced.take(),
         registry,
@@ -627,6 +634,25 @@ fn a_write_that_ends_with_another_status_than_generic_0x83_fails_the_case_and_ke
         assert_eq!(case.verdict.faults.len(), 1, "{:?}", case.verdict.faults);
         assert!(faults(&case, "0x83"), "{:?}", case.verdict.faults);
         assert_eq!(case.medium, 1, "{raw:#x}: one write and no second try");
+    }
+    let forms: [(u16, i32, Served); 5] = [
+        ((1 << 15) | (0x83 << 1), 0, Served::No),
+        ((1 << 14) | (0x83 << 1), 0, Served::No),
+        ((0x83 << 1) | 1, 0, Served::No),
+        (1, 3, Served::Yes),
+        (1 << 15, 3, Served::Yes),
+    ];
+    for (raw, exit, served) in forms {
+        let case = returned(Planted {
+            medium: Medium::Ends(DeviceStatus::Nvme(raw)),
+            ..Planted::default()
+        });
+        let read = (case.exit, case.verdict.served);
+        assert_eq!(
+            read,
+            (exit, served),
+            "{raw:#x}: the word with its phase, more or retry bit"
+        );
     }
 }
 
@@ -1382,6 +1408,14 @@ fn the_reader_holds_the_report_s_holder_and_the_former_pair_to_the_successor_s_r
     let (exit, out) = read_exit(&given, &case.setup.state);
     assert_eq!(exit, 3, "{out}");
     assert!(out.contains("\"served\":true"), "{out}");
+    let alone = Given {
+        record: Some(&record),
+        open: None,
+        successor: None,
+    };
+    let (exit, out) = read_exit(&alone, &case.setup.state);
+    assert_eq!(exit, 3, "a served write beside no peer's record: {out}");
+    assert!(out.contains("\"served\":true"), "{out}");
 }
 
 #[test]
@@ -1811,6 +1845,18 @@ fn the_judge_holds_the_write_to_its_line_its_block_and_the_report_s_instant() {
             verdict.faults
         );
     }
+    let third = Pair {
+        exhid: crate::failover::identity::Exhid::new([7; 16]).unwrap(),
+        key: peer().key,
+    };
+    let (key, host) = super::super::fence_premise::reserve::named(third);
+    let third = json!({"key": key, "host": host});
+    for (member, fault) in [("successor", HOLDER), ("former", FORMER)] {
+        let mut record = case.record.clone();
+        record["peer"][member] = third.clone();
+        let verdict = judged(&record, limits).unwrap();
+        assert_eq!(verdict.faults, [fault], "peer.{member} of a third host");
+    }
     let mut late = case.record.clone();
     late["report"]["at"]["boot_us"] = json!(5000);
     late["commands"][0]["at"]["boot_us"] = json!(5000);
@@ -1923,13 +1969,14 @@ const OWNER_EXIT: &str = "storage::device::spdk::hardware_tests::gated::returned
 #[test]
 fn the_owner_s_own_exit_is_3_for_a_served_or_unsettled_write_whatever_its_parting_answers() {
     crate::exact_child::run(OWNER_EXIT, std::time::Duration::from_secs(120), || {
-        let rows: [(Medium, bool, bool, i32); 7] = [
+        let rows: [(Medium, bool, bool, i32); 8] = [
             (Medium::Serves, false, false, 3),
             (Medium::Serves, true, false, 3),
             (Medium::Serves, true, true, 3),
             (Medium::Silent, true, false, 3),
             (Medium::Late, true, false, 3),
-            (Medium::Table, true, false, 1),
+            (Medium::Table, true, false, 0),
+            (Medium::Table, true, true, 1),
             (Medium::Table, false, false, 1),
         ];
         for (medium, handed, put_fails, exit) in rows {
@@ -2054,4 +2101,26 @@ fn the_start_refuses_ahead_of_its_launch_where_no_earlier_open_stands_or_its_pro
         "no custody step ahead of the launch"
     );
     assert!(!cycle.state.join("cell-start.2").exists());
+}
+
+#[test]
+fn a_report_that_ends_in_an_error_keeps_no_bytes_and_the_record_states_no_report() {
+    let case = returned(Planted {
+        table: |registry| {
+            held_by_the_peer(registry);
+            registry.borrow_mut().report_status = Some(DeviceStatus::Nvme(0x02 << 1));
+        },
+        ..Planted::default()
+    });
+    let asked = &case.record["commands"][0];
+    assert_eq!(asked["outcome"], "ended");
+    assert_eq!(asked["status"], json!({"nvme": 4, "type": 0, "code": 2}));
+    assert_eq!(case.record["report"], Value::Null);
+    assert_eq!((&case.record["write"], case.medium), (&Value::Null, 0));
+    assert!(
+        faults(&case, "the tenure kept no Report"),
+        "{:?}",
+        case.verdict.faults
+    );
+    assert_eq!(case.exit, 1);
 }
