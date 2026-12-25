@@ -5,9 +5,9 @@
 //! | Step | Read or write | Refused where |
 //! |---|---|---|
 //! | 1 | the function opened by its `config` alone | the open fails |
-//! | 2 | the function's shape: no function-level reset | the bit reads set |
+//! | 2 | the function's shape: no function-level reset | the bit reads set, a failed read |
 //! | 3 | the function's device file, opened through its group | a busy group, a refused request |
-//! | 4 | the command register | all zeroes, all ones, memory decoding clear, bus mastering set |
+//! | 4 | the command register | all zeroes, all ones, memory decoding clear, bus mastering set, a failed read |
 //! | 5 | the low word of the controller's capabilities, which holds its timeout, and its configuration and status | all ones, a failed read |
 //! | 6 | where the enable bit reads set: ready awaited where it reads clear, the bit written clear, the status polled until ready reads clear | a wait passes its count of reads, an invalid or failed read, a failed write |
 //! | 7 | the certificate: configuration and status by [`disable_proven`], then the command register | a mismatch, an invalid or failed read |

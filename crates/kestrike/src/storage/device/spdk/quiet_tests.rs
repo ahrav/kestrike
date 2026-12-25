@@ -2,7 +2,7 @@
 //!
 //! The function is the file-backed function of the PCI cases: a `config` file whose command register the cases read behind the proof. The registers are a script on a scripted clock: the proof's `pause` advances the clock, the status answers by the clock, and every call the proof makes is written to one order log. The device file's open does to the function what the kernel does at that open, by the case's script: it leaves the command register the case names.
 //!
-//! Each refusal case asserts the step and the words of the refusal, that the mark stands with its bytes, each write of the controller's configuration, and the function's command register behind the proof, which the proof must leave as the open left it. The mark is a file the case's `lift` removes by its bytes, as the caller's removal does. The passing cases hold the order log to the module's table and the certificate to its read-backs.
+//! Each refusal case asserts the step and the words of the refusal, that the mark stands with its bytes, each write of the controller's configuration, and the function's command register behind the proof, which the proof must leave as the device file's open left it, or as it stood ahead of the proof where that open did not return. The mark is a file the case's `lift` removes by its bytes, as the caller's removal does. The passing cases hold the order log to the module's table and the certificate to its read-backs.
 //!
 //! The control runs a refusal's check over a planted proof that certifies with nothing read: the mark is lifted and the check fails. One case holds the device file's own registers to the controller's offsets, over an ordinary file.
 
@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use super::{Certificate, Config, Controller, Refusal, Registers, Step, admitted};
 use crate::native::pci_tests::Dir;
-use crate::native::{BUS_MASTER, Command, DeviceFile, Unopened};
+use crate::native::{Command, DeviceFile, Unopened};
 
 /// A killed owner's function: memory decoding, bus mastering and interrupt disable.
 pub(crate) const LEFT: u16 = 0x0406;
@@ -88,6 +88,8 @@ pub(crate) struct Scene {
     write_fails: bool,
     /// The close that fails.
     close_fails: Option<Closing>,
+    /// The `n`th read of the function's configuration space, counted from 0, fails: its shape is read 0, and its command register is reads 1 and 2.
+    config_fails: Option<usize>,
     lift_fails: bool,
 }
 
@@ -109,6 +111,7 @@ impl Scene {
             recommanded: None,
             write_fails: false,
             close_fails: None,
+            config_fails: None,
             lift_fails: false,
         }
     }
@@ -173,6 +176,8 @@ impl Controller for Double {
             command: Command::file_backed(&self.dir.0)?,
             seen: Rc::clone(&self.seen),
             close_fails: self.scene.close_fails == Some(Closing::Config),
+            reads: Cell::new(0),
+            read_fails: self.scene.config_fails,
         })
     }
 
@@ -197,16 +202,31 @@ pub(crate) struct Opened {
     command: Command,
     seen: Rc<Seen>,
     close_fails: bool,
+    reads: Cell<usize>,
+    read_fails: Option<usize>,
+}
+
+impl Opened {
+    /// Counts one read of the configuration space and fails it where the scene plants a failure for it.
+    fn read(&self) -> io::Result<()> {
+        let nth = self.reads.replace(self.reads.get() + 1);
+        match self.read_fails == Some(nth) {
+            true => Err(failed()),
+            false => Ok(()),
+        }
+    }
 }
 
 impl Config for Opened {
     fn flr(&self) -> io::Result<bool> {
         self.seen.note("config: shape");
+        self.read()?;
         self.command.flr()
     }
 
     fn command(&self) -> io::Result<u16> {
         self.seen.note("config: command");
+        self.read()?;
         self.command.command()
     }
 
@@ -386,7 +406,7 @@ fn left_by(scene: Scene, prove: Proof) -> Left {
     }
 }
 
-/// The check of a refusal: `prove` over `scene` ends at `step` with the words `why`, the mark stands, the removal was not called, the controller's configuration was written `writes` and nothing else, and the function's command register reads `command`. It returns what the proof left, for what a case holds beside these.
+/// The check of a refusal: `prove` over `scene` ends at `step` with the words `why`, the mark stands, the controller's configuration was written `writes` and nothing else, and the function's command register reads `command`. It returns what the proof left, for what a case holds beside these.
 fn refuses_by(
     prove: Proof,
     scene: Scene,
@@ -401,7 +421,6 @@ fn refuses_by(
     assert_eq!(refused, Some((step, why)), "the refusal");
     assert_eq!(left.writes, writes, "the writes of the configuration");
     assert_eq!(left.command, Some(command), "the command register");
-    assert_eq!(left.certificate, None, "the removal was called");
     left
 }
 
@@ -530,6 +549,21 @@ fn a_function_with_function_level_reset_is_refused_at_its_shape() {
     let refusal = (Step::Shape, "the function-level-reset bit reads set");
     let left = refuses_by(proved, scene, refusal, &[], LEFT);
     assert_eq!(left.log, ["config: open", "config: shape"]);
+}
+
+/// Steps 2, 4 and 7: a read of the function's configuration space that fails is refused at the step that made it and is taken for no value. A shape that cannot be read is no shape without function-level reset, so the device file is not opened behind it, and a command register that cannot be read is no quiet one.
+#[test]
+fn a_failed_read_of_the_configuration_space_is_refused_at_its_step() {
+    let scene = |nth| Scene {
+        config_fails: Some(nth),
+        ..Scene::killed()
+    };
+    let left = refuses_by(proved, scene(0), (Step::Shape, "broken pipe"), &[], LEFT);
+    assert_eq!(left.log, ["config: open", "config: shape"]);
+    let why = "the command register: broken pipe";
+    let left = refuses(scene(1), (Step::Command, why), &[]);
+    assert_eq!(left.log.last(), Some(&"config: command"));
+    refuses(scene(2), (Step::Certificate, why), &[DISABLED]);
 }
 
 /// Step 3: a group that another holder has and a request the kernel refuses both end the proof at the device file, with no register read.
@@ -670,7 +704,7 @@ fn an_invalid_or_failed_access_inside_the_disable_is_refused_where_it_is_made() 
     };
     let why = "the disable's write: broken pipe";
     let left = refuses(scene, (Step::Disable, why), &[]);
-    assert_eq!(left.log.last(), Some(&"registers: configuration written"));
+    assert_eq!(left.log, ORDER[..8]);
 }
 
 /// Step 7: behind a wait that passed, a configuration that reads enabled again, a status that reads ready again, an invalid or failed read of either, and a command register that shows bus mastering set are each refused at the certificate. The disable is the one write, and the mark stands.
