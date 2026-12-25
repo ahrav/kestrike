@@ -482,15 +482,15 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
   So read the other start paths. `systemctl list-dependencies --reverse --full kestrike-reconciler` prints the
   unit alone where no loaded unit pulls it in, and shows no timer, path or socket.
   `systemctl show -p TriggeredBy -p OnFailureOf -p OnSuccessOf kestrike-reconciler` prints three empty values
-  where no loaded unit triggers it. Over the directories the service manager reads,
-  `units=$(systemctl show -p UnitPath --value)`, which prints the directories on one line (where it prints
-  none, the start paths are not read),
-  `find $units \( -name '*kestrike-reconciler*' -o -lname '*kestrike-reconciler*' \)` prints the unit's own
-  file and its drop-in directory alone where no other unit has its name and no link names it, and
-  `grep -rls kestrike-reconciler $units` prints the unit's own file and its drop-ins alone where no unit
-  file names it, loaded or not. A directory of that list for which the `find` prints
-  `No such file or directory` is absent and counts as read; one for which it prints another error was not
-  read, and the start paths then count as not read. These reads cover no cron job, no script, no person
+  where no loaded unit triggers it. Over the directories the service manager reads, one at a time,
+  `for d in $(systemctl show -p UnitPath --value); do echo "element $d"; find -H "$d" \( -name '*kestrike-reconciler*' -o -lname '*kestrike-reconciler*' \); echo "find=$?"; grep -Rl -- kestrike-reconciler "$d"; echo "grep=$?"; done`
+  prints each directory behind the word `element` and, under it, the unit's own file, its drop-in
+  directory and its drop-ins alone where no other unit has its name, no link names it and no unit file
+  names it, loaded or not. The `grep` follows each link, so it reads a unit file that is linked into a
+  directory. An element is read where `find=0` stands under it with `grep=0` or `grep=1`. An element
+  whose own path the `find` printed with `No such file or directory` is absent and counts as read. Every
+  other element was not read, and neither was a reply with no `element` line: the start paths then count
+  as not read. These reads cover no cron job, no script, no person
   who runs `systemctl start` and no unit installed behind them. Behind that, on every unit of
   the target, whatever `is-enabled` read, `sudo systemctl stop kestrike-reconciler`. The stop alone holds a
   unit until the next boot of its host, which starts an enabled unit (`WantedBy=multi-user.target` in the
@@ -523,10 +523,10 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
   line on the last unit of its list, read the holds of each unit of the target once more, under its lock,
   and take each host that a line names in a `<run>` word that opens with `to:<host>:`, an ended hold's line
   among them, by one command:
-  `c=$(mktemp) && cat /dev/fd/8 >"$c" && [ "$(head -n 1 "$c")" = 'holds kestrike-reconciler v1' ] && [ "$(tail -c 1 "$c" | wc -l)" -eq 1 ] && awk '$2 ~ /^to:[^:]+:/ { split($2, w, ":"); if (!(w[2] in seen)) { seen[w[2]] = 1; print w[2] } }' "$c" && echo named; rm -f -- "$c"`.
+  `c=$(mktemp) && { cat /dev/fd/8 >"$c" && [ "$(head -n 1 "$c")" = 'holds kestrike-reconciler v1' ] && [ "$(tail -c 1 "$c" | wc -l)" -eq 1 ] && awk '$2 ~ /^to:[^:]+:/ { split($2, w, ":"); if (!(w[2] in seen)) { seen[w[2]] = 1; print w[2] } }' "$c" && echo named; x=$?; rm -f -- "$c"; [ "$x" -eq 0 ]; }`.
   It takes one copy of the locked file, goes on only where the copy's first line is the file's first
   line and its last byte ends a line, prints each named host once from that copy and `named` behind
-  them, and removes the copy. The hosts count only behind `named`: where the copy, a check of it or the
+  them, removes the copy, and exits above 0 where a part of it failed. The hosts count only behind `named`: where the copy, a check of it or the
   `awk` fails, the command prints no `named` and the pass is not made (the Deviation). The unit `kestrike-reconciler` of a named host whose configuration names `{store_table}` is
   of the target: make this Action on it, on its own `{hold_file}`, and read that file's lines in the same
   way, until a pass names no host that the target lacks. Make the pass once more beside the later read
@@ -636,7 +636,7 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
   lock ahead of the run's `hold` line, with their read time; the lines that each read of a torn tail
   printed, with the time of their copy to `{escalation_store}`. A copy of each
   host's `{hold_file}` behind each line this run wrote, with each `Removed` line, the exit of each `sync`,
-  the four reads of the start paths and the listing of the host's processes, and each escalation. The file
+  the reads of the start paths and the listing of the host's processes, and each escalation. The file
   on the host is the record that gates: a reader with no shell
   on that host reads the copy and takes a hold as standing until the copy carries its `end` line.
 

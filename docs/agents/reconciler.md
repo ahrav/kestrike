@@ -1828,13 +1828,11 @@ waits and names the row in its record.
    neither `inactive` nor `failed`: a service that runs, one that waits out
    a restart delay and one whose start is in progress.
 4. The unit files, under each manager, one element of its `UnitPath` at a
-   time:
+   time, by the search of step R1's start paths:
    `for d in $(systemctl show -p UnitPath --value); do echo "element $d"; find -H "$d" \( -name '*kestrike-reconciler*' -o -lname '*kestrike-reconciler*' \); echo "find=$?"; grep -Rl -- kestrike-reconciler "$d"; echo "grep=$?"; done`.
-   It makes the two searches of step R1's start paths in each directory
-   the manager reads, and follows each link. An element is read where
-   `find=0` stands under it with `grep=0` or `grep=1`, and an element for
-   which the `find` printed `No such file or directory` is absent, which
-   counts as read. Every other element is unread and holds the takeover,
+   Each element is read as that step reads it: `find=0` with `grep=0` or
+   `grep=1` under it, or the element's own path printed with
+   `No such file or directory`, which is an absent element. Every other element is unread and holds the takeover,
    and so does a reply with no `element` line. Each path it prints is a
    unit's file, a drop-in of one or a link to one, whose unit is the
    file's or the link's own name, or for a drop-in the name of its
