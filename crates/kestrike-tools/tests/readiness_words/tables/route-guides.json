@@ -3514,5 +3514,15 @@
    "document": "docs/runbooks/failover/RB-retirement.md",
    "region": [{"step": "F1", "field": "Deviation"}],
    "order": ["an ended entry there whose pair is recorded turns gone only behind the owner's drop of that pair, and one of a host that never enrolled has no pair to drop",
-             "A spent sequence number: no removal frees it; escalate to `{escalation_owner}` with the volume record"]}
+             "A spent sequence number: no removal frees it; escalate to `{escalation_owner}` with the volume record"]},
+  {"case": "the_committed_standby_capacity_guide_reads_a_named_standby_the_listing_omits_as_enrolling",
+   "document": "docs/runbooks/failover/RB-route-standby-capacity.md",
+   "region": [{"cells": "enrolling-past-stuck-bound", "cell": 2}],
+   "in": ["Four enrollments reach the bound.",
+          "For a named standby with an enrolled pair whose instance a whole listing of the active volume omits, the loop ends no attach, keeps that standby named and keeps sending its attach request, at least `attach_settle_us` apart, for the entry the volume record holds (`Zone::omitted`); the row reads `Enrolling` in phase `Recorded` under that standby",
+          "Past the bound the attachment is still absent from the listing, and the ticket does not show that a request was sent"]},
+  {"case": "the_committed_standby_capacity_guide_reads_a_named_standby_the_listing_omits_as_enrolling",
+   "document": "crates/kestrike/src/failover/zone_loop/plan.rs",
+   "region": [{"after": "fn omitted("}, {"before": "\n    }\n"}],
+   "count": {"(attached(standby) && self.listed(records, standby) == Some(false)).then_some(standby)": 1}}
 ]}
