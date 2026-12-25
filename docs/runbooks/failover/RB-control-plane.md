@@ -916,7 +916,10 @@
     line, which the journal stamps on the host's wall clock, in seconds since the Unix epoch;
     `observed_at_us` of `status.json` is the time the reconciler wrote on that wall clock at the start of its
     last published tick, in microseconds since that epoch; and `date -u +%s` reads the clock now. `tick_us`
-    is the tick period, read from `{config}` (10 s where the file names none). Both ages are readings of one
+    is the tick period the run loaded at its start. Read it from `{config}` (10 s where the file names none)
+    only where step 2's comparison shows `{config}` unchanged since the unit's start; where it does not, the
+    running period is unread and no interval of this branch counts: leave the unit running and escalate to
+    `{escalation_owner}` with both ages and that comparison's readings. Both ages are readings of one
     wall clock, so a step of it moves both alike. The ages give the length of the silence and no cause. Read
     progress by publications across an interval taken from `tick_us`: two tick periods or, where the journal
     holds an overrun line behind the unit's last `Started` line, the `<d>` of the last such line and one tick
@@ -1008,12 +1011,15 @@
   - 4 with `another process holds the directory's lock` (`StateError::Busy` in
     `crates/kestrike-reconciler/src/state.rs`): a live process holds the directory's `flock`, and no repair of
     the directory ends that. Leave the directory and its files unedited. Find the holder: `sudo lsof {state_dir}`
-    lists the processes with the directory open, and `ps -o pid,lstart,args -p <pid>` shows each one's start and
-    command. A reconciler process of this host started outside the unit: stop it (`sudo kill -TERM <pid>`; it
-    reads only, as this step's effect states), wait until `sudo lsof {state_dir}` lists no process, then start the
+    lists the processes with the directory open, and `ps -o pid,lstart,unit,uunit,args -p <pid>` shows each one's
+    start, unit and command. A reconciler process of this host that no service owns, by the reading of the two
+    unit columns that the takeover paragraph of [Deployment](../../agents/reconciler.md#deployment) states: stop it
+    (`sudo kill -TERM <pid>`; it reads only, as this step's effect states), wait until `sudo lsof {state_dir}`
+    lists no process, then start the
     unit. The unit's own main process (`systemctl show -p MainPID kestrike-reconciler`): the service runs; start
-    nothing and return to step 1. A holder you cannot name, or one on another unit or host: keep the unit stopped
-    and escalate to `{escalation_owner}` with the listing.
+    nothing and return to step 1. A holder you cannot name, one that a service other than the unit owns, since a
+    signal to its PID leaves that service's restart policy in force and the service starts it again, or one on
+    another host: keep the unit stopped and escalate to `{escalation_owner}` with the listing.
   - 4 with any other cause: read the cause in the journal's line `state directory <path>: ...`, which names
     the directory the run opened, the `state` of `{config}`. A cause that opens with
     ``the file `watermark`: `` and then holds an error of the operating system, as
