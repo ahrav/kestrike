@@ -566,17 +566,19 @@ fn a_probe_of_the_output_s_kind_that_stalls_ends_the_line_at_its_bound_and_no_by
     a_line_over_a_stalled_probe(|stream| said(stream, &"kestrike-soak: line", BOUND));
 }
 
-/// The sink's descriptor has its kind probed where it is built: the descriptor's first attempt, which probes the
-/// kind and writes nothing, runs on the calling thread, ahead of the output thread and of the line's deadline. The
-/// stand-in holds that thread for [`SLACK`], so the upper bound of [`at_the_bound`] fails.
+/// The sink's descriptor has its kind probed where it is built: the descriptor's first attempt, which probes the kind
+/// and writes nothing, runs on the calling thread, ahead of the output thread and of the line's deadline. It is given
+/// the line's bytes, as the writer's own first attempt is. The stand-in holds that thread for [`SLACK`], so the upper
+/// bound of [`at_the_bound`] fails.
 #[test]
 #[should_panic(expected = "the caller waited")]
 fn negative_control_a_probe_of_the_kind_on_the_calling_thread_holds_the_caller_past_the_line_s_bound()
  {
     a_line_over_a_stalled_probe(|stream| {
+        let line = "kestrike-soak: line\n";
         let mut probed = Descriptor::new(std::fs::File::from(stream.try_clone_to_owned()?));
-        let _ = probed.attempt(&[]);
-        Threaded::new(probed, BOUND)?.print("kestrike-soak: line\n".to_owned())
+        let _ = probed.attempt(line.as_bytes());
+        Threaded::new(probed, BOUND)?.print(line.to_owned())
     });
 }
 
