@@ -10,7 +10,13 @@ The cited places were read at commit `5750d35ba9d156ae23346943d66796b238e972e6`,
 One change adds this record, `docs/storage-assumptions.md` and the section of decisions that names them, so a
 citation of one of the three resolves in the tree that holds the citing text. Four names of
 `crates/kestrike/src/failover/reconcile.rs` are later than the commit above and resolve in that tree as well:
-`Reconciler::barred_stands`, HOLD-BARRIER, `ReconcileError::HoldLost` and `reconcile::flip_pends`. Every other place
+`Reconciler::barred_stands`, HOLD-BARRIER, `ReconcileError::HoldLost` and `reconcile::flip_pends`. Three places of
+the point on the pass at the open of a cold tenure, which this record names and does not quote, are later than
+the commit above and resolve in that tree as well: the sentence and the arm of `Duties::settle` in
+`crates/kestrike/src/host/duties.rs`, the paragraph of `Duties::capturing` on what makes a pass due in
+`crates/kestrike/src/host/duties_capture.rs`, and the case
+`a_cold_tenure_under_fills_starts_its_first_pass_when_its_open_settles` of
+`crates/kestrike/src/host/duties_capture_tests.rs`. Every other place
 resolves at the commit above. `bash scripts/tool.sh record-places pinned` holds each quotation of this record and of
 `docs/storage-assumptions.md` to that rule, and `bash scripts/tool.sh record-places moved` reports each
 quotation that stands on no line of its path in the working tree.
@@ -1313,18 +1319,17 @@ object's absence is accounted to it.
   "a suffix-bound roll publishes and a roll for no free slot or a placement refusal skips the Publish"). The
   prefix model's section states the same limit for its slots (`quint/README.md`, the prefix model: "With no"
   "in-tenure barrier, a tenure of `SLOTS` slots publishes at most `SLOTS` captures.").
-- **The pass at the open of a cold tenure.** A tenure that opens cold, over a record that names no checkpoint,
+- **The pass at the open of a cold tenure.** This point states the behavior of the tree that holds this
+  record, and not that of the commit above or of 2026-12-15. A tenure that opens cold, over a record that
+  names no checkpoint,
   owes its first publication from that open: the duties' settle of the written open sets the capture's
   publication due, and a due publication makes a pass's start due whatever the policy's time ceiling
-  (`crates/kestrike/src/host/duties.rs`, `Duties::settle`:
-  "A written open whose record names no checkpoint sets the capture's first publication due."; in its body:
-  "A cold tenure owes its first publication from its open: its record names no checkpoint, so its log"
-  "stays closed until a Publish commits, and a pass that starts now captures what little the tenure"
-  "stored. A record that names one, a warm tenure's or one behind a committed Publish, owes nothing.";
-  `crates/kestrike/src/host/duties_capture.rs`, `Duties::capturing`:
-  "Under such a policy a pass becomes due on the time ceiling or on a due publication. The duties feed the byte"
-  "trigger no bytes a FILL changed; a start that serves a due publication feeds it the most a count holds, so"
-  "that start is due whatever the ceiling."). What that buys is the size of the pass: it starts when the open
+  (`crates/kestrike/src/host/duties.rs`, `Duties::settle`, the sentence of its documentation on a written open
+  whose record names no checkpoint and the arm of its body that sets the flag;
+  `crates/kestrike/src/host/duties_capture.rs`, `Duties::capturing`, the paragraph of its documentation on what
+  makes a pass due; `Duties::start`, in its body:
+  "Most turns end here: no start is due until the policy's triggers, a due publication or the roll say so." and
+  "A due publication counts as the byte trigger for this start, which clears it."). What that buys is the size of the pass: it starts when the open
   settles, over what the tenure stored by then, and not at the policy's time ceiling, over what the tenure
   stored until then. Where it publishes, the pass at the open is one of the tenure's K
   captures, in the words of `QuarantineUntilBarrier` that the point on the limit quotes. The rule holds no
@@ -1385,7 +1390,5 @@ object's absence is accounted to it.
   open settles and that the retry starts one view period or more behind the released pass's end, and it counts
   the fills refused `History` behind the retry's start and the span they fall in, on a scripted clock and a
   simulated device
-  (`crates/kestrike/src/host/duties_capture_tests.rs`,
-  `a_cold_tenure_under_fills_starts_its_first_pass_when_its_open_settles`:
-  "turn ahead of it: its first capture pass starts on the turn the open settles. The tenure FILLs from that turn";
-  in its body: "retried >= ended + VIEW_US && refused[0] >= retried," and "(9, Some((&3_300, &4_900))),").
+  (`crates/kestrike/src/host/duties_capture_tests.rs`, the case
+  `a_cold_tenure_under_fills_starts_its_first_pass_when_its_open_settles`).
