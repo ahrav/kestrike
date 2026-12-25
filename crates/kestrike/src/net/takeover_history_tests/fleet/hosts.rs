@@ -2439,7 +2439,6 @@ pub(crate) fn checkpoint_outcome(report: &super::Report) -> Option<super::Verdic
         let mixed = (versions.windows(2)).any(|pair| pair[0].shard != pair[1].shard);
         let row = report.shards.get(shard.get() as usize - 1);
         let activated = row.map_or(&[][..], |row| &row.activated[..]);
-        let validated = paired(report, shard.get()).map(|(_, stored)| stored);
         let capturing = !report.duties.plain.contains(&shard.get());
         let own = |record: &ShardRecord| {
             (record.generation.get() << 32) | (u64::from(record.attempts) * 2)
@@ -2465,22 +2464,14 @@ pub(crate) fn checkpoint_outcome(report: &super::Report) -> Option<super::Verdic
         let runs: Vec<&[ShardRecord]> = versions
             .chunk_by(|a, b| a.generation == b.generation)
             .collect();
-        let drops = &report.evidence.drops;
-        let stored_at = |version: usize| validated.and_then(|stored| stored.get(version).copied());
         let starts = runs.iter().scan(0, |next, run| {
             let start = *next;
             *next += run.len();
             Some(start)
         });
-        let admitted: Vec<Vec<usize>> = (runs.iter().zip(starts))
-            .map(|(run, start)| {
-                let clears = (1..run.len()).filter(|&version| {
-                    let ahead = &versions[..start + version - 1];
-                    let pair = (ahead, &run[version - 1], &run[version]);
-                    drop_of((row, drops), pair, stored_at(start + version)).is_some()
-                });
-                clears.collect()
-            })
+        let starts: Vec<usize> = starts.collect();
+        let clears: Vec<usize> = (admitted_drops(report, *shard, versions))
+            .map(|(clear, _)| clear)
             .collect();
         let changed = runs.iter().enumerate().any(|(at, run)| {
             let seed = &run[0];
@@ -2502,17 +2493,14 @@ pub(crate) fn checkpoint_outcome(report: &super::Report) -> Option<super::Verdic
                     !retained && !(published(seed) && tenured && later)
                 });
             let cleared_by = |version: usize| {
-                let here = (admitted[at].iter().rev()).find(|&&clear| clear <= version);
-                let mut before = (0..at)
-                    .rev()
-                    .filter(|&of| runs[of][0].generation == seed.generation);
-                let here = here.map(|&clear| &run[clear - 1]);
-                here.or_else(|| {
-                    before.find_map(|of| admitted[of].last().map(|&clear| &runs[of][clear - 1]))
-                })
+                let of_generation = |&&clear: &&usize| {
+                    clear <= starts[at] + version && versions[clear].generation == seed.generation
+                };
+                let clear = clears.iter().rev().find(of_generation);
+                clear.map(|&clear| &versions[clear - 1])
             };
             let earlier = (run.windows(2).enumerate()).any(|(before, pair)| {
-                !admitted[at].contains(&(before + 1))
+                !clears.contains(&(starts[at] + before + 1))
                     && pair[1].checkpoint != pair[0].checkpoint
                     && order(&pair[1]) <= order(&pair[0])
             });
@@ -2528,9 +2516,9 @@ pub(crate) fn checkpoint_outcome(report: &super::Report) -> Option<super::Verdic
             });
             kept || rejoined || unpublished || earlier || foreign
         });
-        let receipts = drops.iter().filter(|drop| drop.shard == *shard).count();
-        let clears: usize = admitted.iter().map(Vec::len).sum();
-        if split || mixed || fell || changed || receipts != clears {
+        let receipts = report.evidence.drops.iter();
+        let receipts = receipts.filter(|drop| drop.shard == *shard).count();
+        if split || mixed || fell || changed || receipts != clears.len() {
             let at = format!("shard {}", shard.get());
             return Some(super::Verdict::Fail(CHECKPOINT, at));
         }
@@ -3667,13 +3655,9 @@ pub(super) fn fallback_witnesses(
     let Some(id) = (report.shards.get(FAULTED)).map(|shard| shard.placement.shard) else {
         return unreached;
     };
-    let mut histories = (report.evidence.histories.iter()).filter(|(of, _)| *of == id);
-    let (Some((_, versions)), None) = (histories.next(), histories.next()) else {
+    let Some((versions, _)) = paired(report, id.get()) else {
         return unreached;
     };
-    if versions.iter().any(|record| record.shard != id) {
-        return unreached;
-    }
     let mut rows = (report.evidence.retention.iter()).filter(|row| row.shard == id);
     let (Some(retention), None) = (rows.next(), rows.next()) else {
         return unreached;
@@ -3684,29 +3668,14 @@ pub(super) fn fallback_witnesses(
         record.checkpoint.is_some() && suffixes.into_iter().any(|s| s.certified > s.start)
     };
     let shard = &report.shards[FAULTED];
-    let Some(stored) = stored_versions(report, id, versions.len()) else {
-        return unreached;
-    };
-    let drops = &report.evidence.drops;
     let seeded = versions.first().map(|seed| seed.generation);
-    let admitted = |at: usize| {
-        let pair = &versions[at..at + 2];
-        let version = stored.get(at + 1).copied();
-        let of_seed = pair.iter().all(|record| Some(record.generation) == seeded);
-        drop_of(
-            (Some(shard), drops),
-            (&versions[..at], &pair[0], &pair[1]),
-            version,
-        )
-        .filter(|_| of_seed)
-        .map(|drop| (at, drop))
-    };
-    let first = (0..versions.len().saturating_sub(1)).find_map(admitted);
+    let first = admitted_drops(report, id, versions)
+        .find(|&(clear, _)| Some(versions[clear].generation) == seeded);
     let drop = first
-        .filter(|(at, drop)| {
-            certified(&versions[*at]) && drop.cause == crate::oracle::LoadCause::Saved
+        .filter(|&(clear, drop)| {
+            certified(&versions[clear - 1]) && drop.cause == crate::oracle::LoadCause::Saved
         })
-        .map(|(at, _)| at);
+        .map(|(clear, _)| clear);
     let last = shard
         .recoveries
         .last()
@@ -3717,12 +3686,12 @@ pub(super) fn fallback_witnesses(
         let serving = matches!((settled.next(), settled.next()), (Some(row), None) if row.serving);
         // A later version with an empty checkpoint corroborates the owner's final recovery at tenure (g, a + 2),
         // where (g, a) is the post-drop tenure.
-        let reopened = drop.zip(last).is_some_and(|(at, last)| {
-            let cleared = &versions[at + 1];
+        let reopened = drop.zip(last).is_some_and(|(clear, last)| {
+            let cleared = &versions[clear];
             let (g, a) = tenure(cleared);
             // A cold restart must reopen `cleared` with only the attempt incremented by one.
             let reopening = crate::failover::flip::bumped(cleared).ok();
-            let bumped = versions.get(at + 2).is_some_and(|record| {
+            let bumped = versions.get(clear + 1).is_some_and(|record| {
                 let whole = Some(*record) == reopening;
                 whole && record.owner == last.host
             });
@@ -3752,6 +3721,25 @@ pub(super) fn fallback_witnesses(
     let cleared = (versions.windows(2))
         .any(|pair| pair[0].checkpoint.is_some() && pair[1].checkpoint.is_none());
     vec![(!cleared && restored, SUFFIX_RESTORED)]
+}
+
+fn admitted_drops<'r>(
+    report: &'r super::Report,
+    shard: crate::net::ownership::Shard,
+    versions: &'r [ShardRecord],
+) -> impl Iterator<Item = (usize, &'r super::Dropped)> {
+    let row = row_of(report, shard.get());
+    let stored = paired(report, shard.get()).map(|(_, stored)| stored);
+    (1..versions.len()).filter_map(move |clear| {
+        let pair = (
+            &versions[..clear - 1],
+            &versions[clear - 1],
+            &versions[clear],
+        );
+        let version = stored.and_then(|stored| stored.get(clear).copied());
+        let drop = drop_of((row, &report.evidence.drops), pair, version)?;
+        Some((clear, drop))
+    })
 }
 
 /// `drop_of` requires the checkpoint's session value to encode an earlier activated epoch in `cleared`'s generation.
