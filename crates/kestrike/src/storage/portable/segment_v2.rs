@@ -10,18 +10,17 @@
 //!
 //! On 64-bit Linux, x86-64 and AArch64 construct a reader, and every other architecture refuses. The consistency check rests on one fact per target: the executing CPU observes the kernel's loads inside the three `pread` calls in system-call order. x86-64 orders loads with loads. On AArch64 `Reader::attempt` calls `order_loads`, a `dmb ishld`, after the first header read and after the body read, and `dmb ishld` orders the executing CPU's loads inside one `pread` before its loads inside the next. The system-call entry and the exception return are context-synchronization events; the barrier alone supplies the memory order between the calls.
 //!
-//! On x86-64 the reader assumes every CPU observes the daemon's stores in order: odd generation, body, even generation. A violation can let an attempt accept parts of two updates between equal even generations. `LinuxHost::writer_stores_ordered` returns `true` on x86-64. On AArch64 it returns `true` only while [`Writer::ordered`](super::clock_writer::Writer::ordered) admits the segment's writer: a root-owned record names a living process, and the SHA-256 of that process's executable matches an entry of `AUDITED_WRITERS`. An audited writer executes a barrier between its odd generation store and its body stores and stores the even generation with release ordering. A reader that loads a store of a new body and then loads the generation after `order_loads` observes the odd generation or a later one. A reader that loads an even generation and then loads the body after `order_loads` observes every body store of that generation. Two equal even generations around a body therefore bracket one whole publication. `Reader::attempt` calls `writer_stores_ordered` before the first header read and, after a third `order_loads`, after the last. When either call returns `false`, the attempt marks its body unordered and drops a snapshot from an ordered attempt; a reading over an unordered snapshot reports `UnorderedWriter` when every other check passes. On both targets the reader assumes, as the Linux scheduler's program-order notes state, that a task's release and acquire chain across a CPU migration, through the runqueue locks for a runnable task and through the `on_cpu` store and load for a woken one, keeps the program order of two reads the migration separates, since each attempt runs on one OS thread. It assumes the counter read behind `clock_gettime` is ordered with the reader's loads: on AArch64, after earlier loads by the read barrier that opens the vDSO's seqcount read and the control dependency from the vDSO's later clock-mode load into the instruction barrier before the counter read, or into the counter read itself on hardware whose counter read is self-synchronizing, and before later loads by the address dependency after it together with the read barrier of the seqcount retry; on x86-64, by the vDSO's ordered `rdtsc` read; and on either target by the kernel's own counter read when `clock_gettime` falls back to the system call. It assumes `pread` on the segment's tmpfs file copies with explicit loads from the shared page on the executing CPU. On x86-64 it assumes that each header read takes the 16-bit generation from one daemon store. On AArch64 a kernel may copy the header byte by byte, so a header read may take the generation's two bytes from two stores; an attempt lasts at most one second, in which a daemon that updates fewer than 128 times cannot return the generation's low byte to an earlier value, so equal low bytes in the two header reads come from one store. On x86-64 it assumes the daemon's update rate times the longest stall between one attempt's two header reads stays below 32,767 updates, the number of nonzero even generations, so a 16-bit generation cannot return to its first value inside one attempt. On AArch64 `Reader::attempt` samples `CLOCK_MONOTONIC` before its first call of `writer_stores_ordered` and after its second, and fails an attempt that took longer than one second. On both targets it assumes that every suspend lasts longer than twice the bracket limit, the shortest a bracket pair detects. The segment names no time scale, so the caller names the scale the host's realtime clock follows, which the host's time source fixes.
+//! On x86-64 the reader assumes every CPU observes the daemon's stores in order: odd generation, body, even generation. A violation can let an attempt accept parts of two updates between equal even generations. `LinuxHost::writer_stores_ordered` returns `true` on x86-64. On AArch64 it returns `true` only while [`Writer::ordered`](super::clock_writer::Writer::ordered) admits the segment's writer: a root-owned record names a living process, and the SHA-256 of that process's executable matches an entry of `AUDITED_WRITERS`. An audited writer executes a barrier between its odd generation store and its body stores and stores the even generation with release ordering. A reader that loads a store of a new body and then loads the generation after `order_loads` observes the odd generation or a later one. A reader that loads an even generation and then loads the body after `order_loads` observes every body store of that generation. Two equal even generations around a body therefore bracket one whole publication. `Reader::attempt` calls `writer_stores_ordered` before the first header read and, after a third `order_loads`, after the last. When either call returns `false`, the attempt marks its body unordered and drops a snapshot from an ordered attempt; a reading over an unordered snapshot reports `UnorderedWriter` when every other check passes. On both targets the reader assumes, as the Linux scheduler's program-order notes state, that a task's release and acquire chain across a CPU migration, through the runqueue locks for a runnable task and through the `on_cpu` store and load for a woken one, keeps the program order of two reads the migration separates, since each attempt runs on one OS thread. It assumes the counter read behind `clock_gettime` is ordered with the reader's loads: on AArch64, after earlier loads by the read barrier that opens the vDSO's seqcount read and the control dependency from the vDSO's later clock-mode load into the instruction barrier before the counter read, or into the counter read itself on hardware whose counter read is self-synchronizing, and before later loads by the address dependency after it together with the read barrier of the seqcount retry; on x86-64, by the vDSO's ordered `rdtsc` read; and on either target by the kernel's own counter read when `clock_gettime` falls back to the system call. It assumes `pread` on the segment's tmpfs file copies with explicit loads from the shared page on the executing CPU. On x86-64 it assumes that each header read takes the 16-bit generation from one daemon store. On AArch64 a kernel may copy the header byte by byte, so a header read may take the generation's two bytes from two stores. The generation steps from 65,535 to 2 and skips 0, so its low byte repeats after 127 updates at the earliest. An attempt lasts at most one second, and the reader assumes that the daemon, which updates about ten times a second, updates fewer than 127 times in that second; equal low bytes in the two header reads then come from one store. For a reader that loads one generation byte, herd7's `aarch64.cat` with mixed-size accesses reads `Never` for a mixed body across one update of the audited writer; two or more updates inside one attempt rest on this argument. On x86-64 it assumes the daemon's update rate times the longest stall between one attempt's two header reads stays below 32,767 updates, the number of nonzero even generations, so a 16-bit generation cannot return to its first value inside one attempt. On AArch64 `Reader::attempt` samples `CLOCK_MONOTONIC` before its first call of `writer_stores_ordered` and after its second, and fails an attempt that took longer than one second. On both targets it assumes that every suspend lasts longer than twice the bracket limit, the shortest a bracket pair detects. The segment names no time scale, so the caller names the scale the host's realtime clock follows, which the host's time source fixes.
 //!
-//! On AArch64, after a trusted reading, `Reader::read` reevaluates the held snapshot with fresh clock samples and a fresh marker read if less than 100 ms has elapsed since the monotonic sample following the snapshot attempt. At 100 ms or later, or after an untrusted reading, `Reader::read` takes a new attempt. The reader's first ordered attempt and the first ordered attempt after an unordered one set the trust floor to the following bracket's m2: a trusted snapshot must have `as_of` at or after that floor. The opening call of `writer_stores_ordered` has no barrier between it and the first header read, so the first header read can observe a store that an earlier writer made; the floor rejects that writer's body.
+//! On AArch64, after a trusted reading, `Reader::read` reevaluates the held snapshot with fresh clock samples and a fresh marker read if less than 100 ms has elapsed since the monotonic sample that the snapshot's attempt took before its opening call of `writer_stores_ordered`. At 100 ms or later, or after an untrusted reading, `Reader::read` takes a new attempt. The reader's first ordered attempt and the first ordered attempt after an unordered one set the trust floor to the following bracket's m2: a trusted snapshot must have `as_of` at or after that floor. The opening call of `writer_stores_ordered` has no barrier between it and the first header read, so the first header read can observe a store that an earlier writer made; the floor rejects that writer's body.
 
-use std::fs::{File, OpenOptions};
-use std::os::unix::fs::OpenOptionsExt;
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::super::os::order_loads;
 use super::clock::{ClockScale, PhysicalClock, Reading, Trust, Untrusted};
-use super::clock_writer::{ClockWriter, LinuxFacts, Writer};
+use super::clock_writer::{ClockWriter, LinuxFacts, Writer, open_input};
 use super::expiry::NANOS_PER_SECOND;
 
 /// The segment's default path.
@@ -31,9 +30,12 @@ pub const DEFAULT_SEGMENT: &str = "/var/run/clockbound/shm0";
 pub const DEFAULT_SEGMENT: &str = "/run/kestrike-clock/shm0";
 /// The hypervisor clock device's default path, whose disruption marker the reader compares with the segment's.
 pub const DEFAULT_MARKER: &str = "/dev/vmclock0";
+/// The AArch64 reader uses this record to identify the running clock daemon for writer admission.
 pub const DEFAULT_WRITER_RECORD: &str = "/run/kestrike-clock-writer";
 pub const START_WAIT: Duration = Duration::from_secs(30);
 const START_PAUSE: Duration = Duration::from_millis(10);
+/// [`opened_waiting`] ends when either idle timer reaches `START_IDLE_NS`. A new snapshot generation resets one timer; observing `ClockWriter::Target` or `ClockWriter::Admitted` resets the other.
+const START_IDLE_NS: u64 = NANOS_PER_SECOND;
 const SAMPLE_SPACING_NS: u64 = 100_000_000;
 const SAMPLE_LIMIT_NS: u64 = NANOS_PER_SECOND;
 
@@ -65,6 +67,7 @@ pub(crate) trait Host {
     /// Reads the marker device's first bytes into `bytes`; the byte count, or `None` when the device is absent or the read fails.
     fn marker(&mut self, bytes: &mut [u8]) -> Option<usize>;
     fn clock(&mut self, clock: ClockId) -> Option<u64>;
+    /// A trusted snapshot requires every CPU to observe the writer's odd generation store before its body stores. `writer_stores_ordered` returns `true` on x86-64. On AArch64 it returns `true` only while the host's [`Writer`] admits the recorded process.
     fn writer_stores_ordered(&mut self) -> bool;
     fn writer(&self) -> ClockWriter;
     fn admits_none(&self) -> bool;
@@ -225,6 +228,8 @@ pub(crate) struct Reader<H> {
     chain: Option<Chain>,
     admitting: bool,
     sampled_at: Option<u64>,
+    /// The monotonic sample that precedes the opening `writer_stores_ordered` call of the latest attempt.
+    began: Option<u64>,
 }
 
 impl<H: Host> Reader<H> {
@@ -254,6 +259,7 @@ impl<H: Host> Reader<H> {
             chain: None,
             admitting,
             sampled_at: None,
+            began: None,
         };
         let _ = reader.clocks();
         Ok(reader)
@@ -303,7 +309,7 @@ impl<H: Host> Reader<H> {
                 Attempt::Fresh(generation, body) => {
                     self.snapshot = Some((generation, body, true));
                     if let Some(read) = self.clocks() {
-                        fresh_at = Some(read.mono);
+                        fresh_at = self.began;
                         clocks = Some(read);
                     }
                 }
@@ -376,6 +382,7 @@ impl<H: Host> Reader<H> {
         let mut payload = [0; BODY_LEN];
         let mut last = [0; HEADER_LEN];
         let began = self.sample_clock();
+        self.began = began;
         let opened_ordered = self.host.writer_stores_ordered();
         let first_whole = self.host.segment(0, &mut first) == Some(HEADER_LEN);
         order_loads();
@@ -522,19 +529,41 @@ pub(crate) fn opened_waiting<H: Host>(
     mut reader: Reader<H>,
     bound: Duration,
     mut pause: impl FnMut(Duration),
+    mut stopped: impl FnMut() -> bool,
+    width_ns: u64,
 ) -> Reader<H> {
     let bound_ns = u64::try_from(bound.as_nanos()).unwrap_or(u64::MAX);
     let began = reader.host.clock(ClockId::Monotonic);
     let rounds = bound_ns / START_PAUSE.as_nanos() as u64 + 1;
+    let (mut written, mut admitted) = (began, began);
+    let mut generation = None;
     for _ in 0..rounds {
         let reading = reader.read();
-        if reading.trust == Trust::Trusted || reader.settled(&reading) {
+        let inside = reading
+            .latest
+            .checked_sub(reading.earliest)
+            .is_some_and(|width| width <= width_ns);
+        if (reading.trust == Trust::Trusted && inside) || reader.settled(&reading) {
             break;
         }
-        let waited = began
-            .zip(reader.host.clock(ClockId::Monotonic))
-            .and_then(|(began, now)| now.checked_sub(began));
-        if !waited.is_some_and(|waited| waited < bound_ns) {
+        let now = reader.host.clock(ClockId::Monotonic);
+        let seen = reader.snapshot.map(|(generation, ..)| generation);
+        if seen.is_some() && seen != generation {
+            generation = seen;
+            written = now;
+        }
+        if matches!(
+            reader.host.writer(),
+            ClockWriter::Target | ClockWriter::Admitted
+        ) {
+            admitted = now;
+        }
+        let since = |from: Option<u64>| from.zip(now).and_then(|(from, now)| now.checked_sub(from));
+        let lives = [written, admitted]
+            .into_iter()
+            .all(|shown| since(shown).is_some_and(|idle| idle < START_IDLE_NS));
+        let waiting = since(began).is_some_and(|waited| waited < bound_ns);
+        if !lives || !waiting || stopped() {
             break;
         }
         pause(START_PAUSE);
@@ -543,11 +572,8 @@ pub(crate) fn opened_waiting<H: Host>(
 }
 
 fn open_segment(segment: &Path) -> Option<File> {
-    OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOATIME)
-        .open(segment)
-        .or_else(|_| File::open(segment))
+    open_input(segment, libc::O_NOATIME, false)
+        .or_else(|_| open_input(segment, 0, false))
         .ok()
 }
 
@@ -600,7 +626,7 @@ impl Host for LinuxHost {
     #[inline(always)]
     fn writer_stores_ordered(&mut self) -> bool {
         let Some(recorded) = &mut self.recorded else {
-            return true;
+            return cfg!(target_arch = "x86_64");
         };
         recorded.writer.ordered(&mut LinuxFacts {
             segment: &mut self.segment,
@@ -653,7 +679,7 @@ impl SegmentV2 {
     ) -> Result<Self, SegmentV2Error> {
         let mut reader = Self::from_files(
             open_segment(segment),
-            File::open(marker).ok(),
+            open_input(marker, 0, true).ok(),
             scale,
             read_attempts,
             bracket_limit_ns,
@@ -662,7 +688,7 @@ impl SegmentV2 {
         Ok(reader)
     }
 
-    /// Constructs the reader over a segment and a marker device that its caller opened for reading, and takes the first suspend bracket. A file the caller gives as `None` stays absent for the reader's life. The reader reads each file by positioned reads through the descriptor it is given and opens no path.
+    /// Constructs the reader over a segment and a marker device that its caller opened for reading, and takes the first suspend bracket. A file the caller gives as `None` stays absent for the reader's life. The reader reads each file by positioned reads through the descriptor it is given.
     ///
     /// `scale`, `read_attempts` and `bracket_limit_ns` are [`Self::open`]'s.
     pub fn from_files(
@@ -676,6 +702,11 @@ impl SegmentV2 {
         Reader::new(host, scale, read_attempts, bracket_limit_ns).map(Self)
     }
 
+    /// The reader opens via [`Self::open`] and takes at most `bound_ns / 10_000_000 + 1` readings, where `bound_ns` is `bound` in nanoseconds capped at `u64::MAX`. A trusted reading at most `width_ns` wide or a reading satisfying [`Self::settled`] ends the wait. Otherwise, the wait sleeps 10 ms if monotonic elapsed time since the initial clock read is available and below `bound_ns` and `stopped()` returns `false`; it ends otherwise. The final round can also sleep.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the wait takes the reader's five inputs with its bound, its stop and its width"
+    )]
     pub fn open_waiting(
         segment: &Path,
         marker: &Path,
@@ -683,9 +714,13 @@ impl SegmentV2 {
         read_attempts: u32,
         bracket_limit_ns: u64,
         bound: Duration,
+        stopped: impl FnMut() -> bool,
+        width_ns: u64,
     ) -> Result<Self, SegmentV2Error> {
         let reader = Self::open(segment, marker, scale, read_attempts, bracket_limit_ns)?;
-        Ok(Self(opened_waiting(reader.0, bound, pause)))
+        Ok(Self(opened_waiting(
+            reader.0, bound, pause, stopped, width_ns,
+        )))
     }
 
     pub fn writer(&self) -> ClockWriter {
@@ -704,6 +739,12 @@ impl SegmentV2 {
     #[cfg(test)]
     pub(super) fn host_mut(&mut self) -> &mut LinuxHost {
         self.0.host_mut()
+    }
+
+    #[cfg(test)]
+    pub(super) fn unrecorded(mut self) -> Self {
+        self.0.host.recorded = None;
+        self
     }
 
     #[cfg(test)]

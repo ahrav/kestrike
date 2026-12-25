@@ -13,16 +13,17 @@
 //!
 //! The kernel prints the start time of a `stat` line in the time namespace of the reading process. The start-time clause therefore requires the inspector that writes a record and the reader that checks it to run in the daemon's time namespace. A process that replaces its executable keeps its process id and its start time, so an import of a call that replaces the executable disqualifies it in the audit.
 //!
-//! [`Writer`] requires the admitted process to be the segment's only writer.
+//! [`Writer`] requires the admitted process to be the segment's only writer. If two writers start from the same even generation, one can publish the next even generation while the other still updates the body. A reader can then observe equal even generations around a body containing parts of both updates.
 
 use std::fmt;
 use std::fs::{File, OpenOptions};
+use std::io;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use super::super::os::{clock_ticks, read_at};
 
-/// The audit verifies the writer's machine instructions in order: odd generation store, barrier ordering that store before every body store, body stores, then a release store of the even generation. A call or non-temporal store between the generation stores disqualifies the executable, as does an import that starts a thread or process or replaces the executable. The audit also verifies single-threaded writing, initialization of a fresh segment, restart with an existing segment, generation rollover that skips zero, and segment layout.
+/// The audit verifies the writer's machine instructions in order: odd generation store, barrier ordering that store before every body store, body stores, then a release store of the even generation. A call or non-temporal store between the generation stores disqualifies the executable, as does an import that starts a thread or process or replaces the executable. The audit also verifies single-threaded writing, initialization of a fresh segment, restart with an existing segment, generation rollover that skips zero, and segment layout. An entry also requires that the writer takes an exclusive `flock` on the segment file before its first read or write of the segment and holds it until the process ends, and that the executable is statically linked with no interpreter and no dynamic section.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AuditedWriter {
     /// 64 lowercase hexadecimal digits; a constant assertion rejects an entry in another form.
@@ -434,6 +435,24 @@ fn file_id(file: &File) -> Option<FileId> {
     })
 }
 
+/// `O_NONBLOCK` lets `open_input` open a FIFO for reading even when no writer is present. After `open` and `metadata` succeed, `open_input` accepts regular files and, when `device` is true, character devices. It returns `InvalidInput` for other file types.
+pub(crate) fn open_input(path: &Path, flags: i32, device: bool) -> io::Result<File> {
+    use std::os::unix::fs::FileTypeExt;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(flags | libc::O_NONBLOCK)
+        .open(path)?;
+    let kind = file.metadata()?.file_type();
+    if kind.is_file() || (device && kind.is_char_device()) {
+        Ok(file)
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the file is of another type than its reader takes",
+        ))
+    }
+}
+
 impl Facts for LinuxFacts<'_> {
     fn monotonic(&mut self) -> Option<u64> {
         clock_ticks(libc::CLOCK_MONOTONIC)
@@ -443,23 +462,16 @@ impl Facts for LinuxFacts<'_> {
         let Some((segment, marker)) = self.paths else {
             return;
         };
-        // `O_NONBLOCK` lets a read-only FIFO open complete without waiting for a writer.
-        let open = |path: &Path, flags: i32| {
-            OpenOptions::new()
-                .read(true)
-                .custom_flags(flags | libc::O_NONBLOCK)
-                .open(path)
-                .ok()
-        };
         // `reopen` retains the held segment descriptor if both opens fail or `file_id(&opened)` returns `None`.
-        if let Some(opened) = open(segment, libc::O_NOATIME).or_else(|| open(segment, 0))
+        if let Ok(opened) =
+            open_input(segment, libc::O_NOATIME, false).or_else(|_| open_input(segment, 0, false))
             && let Some(named) = file_id(&opened)
             && self.segment.as_ref().and_then(file_id) != Some(named)
         {
             *self.segment = Some(opened);
         }
         if self.marker.is_none() {
-            *self.marker = open(marker, 0);
+            *self.marker = open_input(marker, 0, true).ok();
         }
     }
 

@@ -925,6 +925,61 @@ fn clock_writer_prints_no_record_for_a_refused_command_line_or_a_process_that_en
 }
 
 #[test]
+fn clock_writer_prints_the_record_of_a_process_that_maps_and_locks_its_segment() {
+    use std::os::fd::AsRawFd;
+
+    use sha2::{Digest, Sha256};
+
+    let dir = scratch("clock-writer-record");
+    let segment = dir.join("shm0");
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&segment)
+        .unwrap();
+    file.set_len(80).unwrap();
+    let fd = file.as_raw_fd();
+    // SAFETY: `file` owns `fd` for the call's duration.
+    assert_eq!(unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) }, 0);
+    let access = libc::PROT_READ | libc::PROT_WRITE;
+    // SAFETY: the call maps the 80 bytes of `file` at an address the kernel chooses, and no reference is made
+    // into the mapping.
+    let mapped = unsafe { libc::mmap(std::ptr::null_mut(), 80, access, libc::MAP_SHARED, fd, 0) };
+    assert_ne!(mapped, libc::MAP_FAILED);
+    let pid = std::process::id().to_string();
+    let words = ["clock-writer", "--pid", &pid, "--segment"].map(OsStr::new);
+    let output = inspect(&[&words[..], &[segment.as_os_str()]].concat());
+    // SAFETY: `mapped` is the 80-byte mapping made above, which nothing else holds.
+    assert_eq!(unsafe { libc::munmap(mapped, 80) }, 0);
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(status(&output), Some(0), "{said}");
+    assert_eq!(said, "");
+
+    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap();
+    let stat = fs::read_to_string("/proc/self/stat").unwrap();
+    let (_, fields) = stat.rsplit_once(')').unwrap();
+    let start = fields.split(' ').nth(20).unwrap();
+    // SAFETY: `geteuid` has no caller-side safety preconditions.
+    let euid = unsafe { libc::geteuid() };
+    let meta = file.metadata().unwrap();
+    let digest: String = Sha256::digest(fs::read(std::env::current_exe().unwrap()).unwrap())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        format!(
+            "clock-writer boot={} pid={pid} euid={euid} start={start} dev={} ino={} sha256={digest}\n",
+            boot.trim_end(),
+            meta.dev(),
+            meta.ino()
+        )
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn bind_starts_prints_its_four_lines_and_refuses_an_argument_outside_its_form() {
     let run = |words: &[&str]| {
         let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
@@ -1289,6 +1344,40 @@ mod clock_probe {
         format!(
             "read=3 trust=untrusted cause={cause} earliest=0 latest=0 width=unjudged readings=1"
         )
+    }
+
+    #[test]
+    fn a_segment_no_wait_changes_ends_a_wait_at_its_first_reading_and_reads_unblocked() {
+        let fixture = Fixture::new("settled");
+        fs::write(fixture.marker(), device(MARKER)).unwrap();
+        let waiting = settings_but("--wait-ms", "60000");
+        let mut unbounded = settings();
+        let at = unbounded
+            .iter()
+            .position(|word| *word == "--wait-ms")
+            .unwrap();
+        unbounded.splice(at..at + 2, [OsStr::new("--no-wait-bound")]);
+        for (at, byte, read_1, read_2, cause) in [
+            (72, 0, "readable", "equal", "DisruptionSupportOff"),
+            (12, 3, "unreadable", "unjudged", "Unsupported"),
+        ] {
+            let mut changed = segment();
+            changed[at] = byte;
+            fs::write(fixture.segment(), changed).unwrap();
+            let expected = [
+                format!("read=1 {read_1}"),
+                format!("read=2 {read_2}"),
+                untrusted(cause),
+            ];
+            let output = probe(&fixture, &waiting);
+            assert_eq!(reads_waiting(&fixture, &output, 1, "60000"), expected);
+            let paths = (fixture.segment(), fixture.marker());
+            let output = probe(&fixture, &unbounded);
+            assert_eq!(
+                reads_at((&paths.0, &paths.1), &output, 1, "no-wait-bound"),
+                expected
+            );
+        }
     }
 
     /// With neither file the reader's two inputs are absent for its life: read 1 and read 2 read unreadable, read

@@ -118,8 +118,8 @@ fn member<'a>(
 }
 
 /// `judge_site` returns a verdict entry for `site`: `refused` when `extent` contains a `refused`
-/// member, else `pass` where one of its words is sufficient for the site's order and `fail` where none
-/// is.
+/// member, else `pass` where at least `site.least()` of its words are sufficient for the site's order
+/// and `fail` where fewer are.
 ///
 /// `judge_site` checks these conditions in order and stops at the first failure: an `extent` that
 /// is no object (`TypeError`); a missing `size`, then a missing `address` (`KeyError`); the shape

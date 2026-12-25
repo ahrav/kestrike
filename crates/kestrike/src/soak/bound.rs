@@ -1596,6 +1596,8 @@ fn run<'l, N: Native, P: Platform, W: Write>(
         CLOCK_READ_ATTEMPTS,
         CLOCK_BRACKET_NS,
         clock_wait,
+        Serving::requested,
+        CLOCK.max_uncertainty_ns,
     ) {
         Ok(clock) => clock,
         Err(error) => return (Err(format!("clock: {error:?}")), disk),

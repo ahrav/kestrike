@@ -316,6 +316,53 @@ fn admission_names_the_first_clause_that_fails() {
         let expected = breaks[first].0;
         assert_eq!(standing_over(&mut facts), (false, expected), "row {first}");
     }
+    for (row, (expected, broken)) in breaks.iter().enumerate() {
+        let mut facts = Scripted::passing();
+        broken(&mut facts);
+        assert_eq!(
+            standing_over(&mut facts),
+            (false, *expected),
+            "row {row} with no other break"
+        );
+    }
+}
+
+#[test]
+fn the_production_judge_admits_a_record_of_root_alone_and_each_digest_of_the_table() {
+    use super::clock_writer::AUDITED_WRITERS;
+
+    let standing = |facts: &mut Scripted| {
+        let mut writer = Writer::production();
+        let ordered = writer.ordered(facts);
+        (ordered, writer.standing())
+    };
+    assert_eq!(
+        Writer::production().admits_none(),
+        AUDITED_WRITERS.is_empty()
+    );
+    assert_eq!(
+        standing(&mut Scripted::passing()),
+        (false, ClockWriter::Unaudited),
+        "a record of root whose digest, the SHA-256 of `abc`, stands outside the table"
+    );
+    let mut facts = Scripted::passing();
+    facts.record.as_mut().unwrap().0.uid = DAEMON;
+    assert_eq!(
+        standing(&mut facts),
+        (false, ClockWriter::RecordRefused(RecordRefusal::Owner)),
+        "a record of another owner than root"
+    );
+    for entry in AUDITED_WRITERS {
+        let mut facts = Scripted::passing();
+        let line = LINE.replace(DIGEST, entry.sha256);
+        facts.record.as_mut().unwrap().1 = Some(line.into_bytes());
+        assert_eq!(
+            standing(&mut facts),
+            (true, ClockWriter::Admitted),
+            "{}",
+            entry.sha256
+        );
+    }
 }
 
 #[test]
@@ -501,6 +548,7 @@ fn a_record_that_is_withdrawn_or_replaced_ends_the_admission_of_a_living_process
 fn a_held_stat_descriptor_reads_its_own_process_and_fails_once_that_process_is_reaped() {
     use super::clock_writer::LinuxFacts;
 
+    crate::bind::fixture::assert_exited_children_wait();
     let mut child = std::process::Command::new("sleep")
         .arg("120")
         .spawn()
@@ -685,8 +733,8 @@ fn a_fifo_at_either_path_does_not_hold_a_reopen() {
     let opened = waited.recv_timeout(std::time::Duration::from_secs(10));
     assert_eq!(
         opened,
-        Ok((Some(false), true)),
-        "each open returns with no writer at the FIFO, and the segment's descriptor reads as no regular file"
+        Ok((None, false)),
+        "each open returns with no writer at the FIFO, and the host keeps neither descriptor"
     );
     std::fs::remove_dir_all(&dir).unwrap();
 }

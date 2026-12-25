@@ -6,6 +6,7 @@
 //!
 //! `inspect_writer` waits up to [`MAPPING_WAIT`] for the mapping and the lock. After reading the effective user and executable digest, it rejects the record if the start time differs from the initial reading or the mapping is missing.
 
+use std::fmt::Write;
 use std::fs::File;
 use std::io::{self, Read};
 use std::os::fd::AsRawFd;
@@ -15,7 +16,7 @@ use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
-use super::clock_writer::{WriterRecord, living_start};
+use super::clock_writer::{WriterRecord, living_start, open_input};
 
 pub const MAPPING_WAIT: Duration = Duration::from_secs(10);
 const PAUSE: Duration = Duration::from_millis(100);
@@ -158,7 +159,7 @@ fn look(proc: &Path, process: &File, pid: u32, segment: &Path) -> Result<WriterR
     let mapped = |process: &File| -> Result<(u64, u64), Unmet> {
         let maps = std::fs::read(within(process, "maps"))
             .map_err(|error| retry(format!("the process's mappings are not read: {error}")))?;
-        match File::open(segment).and_then(|file| file.metadata()) {
+        match open_input(segment, 0, false).and_then(|file| file.metadata()) {
             Ok(meta) if maps_writable(&maps, meta.dev(), meta.ino()) => {
                 Ok((meta.dev(), meta.ino()))
             }
@@ -205,8 +206,8 @@ fn look(proc: &Path, process: &File, pid: u32, segment: &Path) -> Result<WriterR
         ino,
         sha256,
     };
-    let line = format!("{record}\n");
-    if WriterRecord::parse(line.as_bytes()) != Some(record) {
+    let mut line = String::new();
+    if writeln!(line, "{record}").is_err() || WriterRecord::parse(line.as_bytes()) != Some(record) {
         return Err(retry("the record does not read back as written".to_owned()));
     }
     Ok(record)

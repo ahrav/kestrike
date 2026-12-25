@@ -288,7 +288,7 @@ fn the_mapping_and_the_lock_are_awaited_to_their_bound() {
         &tree.proc,
         DAEMON,
         &tree.segment,
-        || Duration::ZERO,
+        || PAUSE * pauses.borrow().len() as u32,
         appears,
     );
     assert_eq!(
@@ -339,7 +339,7 @@ fn a_segment_that_is_absent_at_the_first_look_is_awaited_with_its_mapping() {
         &tree.proc,
         DAEMON,
         &tree.segment,
-        || Duration::ZERO,
+        || PAUSE * pauses.borrow().len() as u32,
         appears,
     );
     assert_eq!(pauses.take(), vec![PAUSE; 2]);
@@ -437,9 +437,111 @@ fn a_descriptor_that_closed_is_passed_over_and_descriptors_that_are_not_read_ref
 }
 
 #[test]
+fn a_fifo_at_the_segment_s_path_is_refused_and_holds_no_look() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let tree = Tree::new();
+    tree.daemon();
+    assert_eq!(tree.record(), Ok(tree.expected()), "premise: a record");
+    std::fs::remove_file(&tree.segment).unwrap();
+    let name = std::ffi::CString::new(tree.segment.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `name` is a NUL-terminated path that outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    let (proc, segment) = (tree.proc.clone(), tree.segment.clone());
+    let (done, waited) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let clock = Cell::new(Duration::ZERO);
+        let waits = |_| clock.set(clock.get() + MAPPING_WAIT / 2);
+        let _ = done.send(inspect_writer(
+            &proc,
+            DAEMON,
+            &segment,
+            || clock.get(),
+            waits,
+        ));
+    });
+    let sentence = waited
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the look returns with no writer at the FIFO")
+        .expect_err("a FIFO is no segment");
+    assert!(sentence.contains("is not read"), "{sentence}");
+}
+
+#[test]
+fn a_process_or_a_segment_that_changes_while_the_executable_is_read_gets_no_record() {
+    use std::io::Write;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::time::Instant;
+
+    type Change = fn(&Tree, &Path);
+    let rows: [(&str, bool, Change); 3] = [
+        ("control: no change", false, |_, _| {}),
+        ("another start time", true, |_, dir| {
+            let stat = std::fs::read_to_string(dir.join("stat")).unwrap();
+            let moved = stat.replace(" 401869 ", " 401870 ");
+            assert_ne!(moved, stat, "premise: the start time is replaced");
+            std::fs::write(dir.join("stat"), moved).unwrap();
+        }),
+        ("another segment, mapped and locked", true, |tree, dir| {
+            let next = tree.root.join("shm0.next");
+            std::fs::write(&next, [1; 80]).unwrap();
+            let meta = std::fs::metadata(&next).unwrap();
+            std::fs::rename(&next, &tree.segment).unwrap();
+            let maps = mapping_line(meta.dev(), meta.ino(), "rw-s");
+            std::fs::write(dir.join("maps"), maps).unwrap();
+            tree.locks(meta.dev(), meta.ino());
+        }),
+    ];
+    for (name, changed, change) in rows {
+        let tree = Tree::new();
+        let dir = tree.daemon();
+        let exe = dir.join("exe");
+        std::fs::remove_file(&exe).unwrap();
+        let fifo = std::ffi::CString::new(exe.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `fifo` is a NUL-terminated path that outlives the call.
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        let (proc, segment) = (tree.proc.clone(), tree.segment.clone());
+        let (done, waited) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let record = inspect_writer(&proc, DAEMON, &segment, || MAPPING_WAIT, |_| {});
+            let _ = done.send(record);
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut feed = loop {
+            let opened = std::fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&exe);
+            match opened {
+                Ok(feed) => break feed,
+                Err(error) => assert!(
+                    error.raw_os_error() == Some(libc::ENXIO) && Instant::now() < deadline,
+                    "{name}: the look opens no executable: {error}"
+                ),
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        change(&tree, &dir);
+        feed.write_all(b"abc").unwrap();
+        drop(feed);
+        let record = waited.recv_timeout(Duration::from_secs(10)).expect(name);
+        if changed {
+            let sentence = record.expect_err(name);
+            assert!(
+                sentence.contains("changed while the executable was read"),
+                "{name}: {sentence}"
+            );
+        } else {
+            assert_eq!(record, Ok(tree.expected()), "{name}");
+        }
+    }
+}
+
+#[test]
 fn a_process_that_ended_or_states_no_user_gets_no_record() {
     type Break = fn(&Tree, &Path);
-    let rows: [(&str, &str, Break); 5] = [
+    let rows: [(&str, &str, Break); 6] = [
         ("state Z", "has ended", |_, dir| {
             let stat = std::fs::read_to_string(dir.join("stat")).unwrap();
             std::fs::write(dir.join("stat"), stat.replace("(y) S ", "(y) Z ")).unwrap();
@@ -456,6 +558,15 @@ fn a_process_that_ended_or_states_no_user_gets_no_record() {
         ("a boot id in another form", "boot id", |tree, _| {
             std::fs::write(tree.proc.join("sys/kernel/random/boot_id"), BOOT).unwrap();
         }),
+        (
+            "a boot id that is no UTF-8",
+            "does not read back as written",
+            |tree, _| {
+                let mut boot = format!("{BOOT}\n").into_bytes();
+                boot[0] = 0xFF;
+                std::fs::write(tree.proc.join("sys/kernel/random/boot_id"), boot).unwrap();
+            },
+        ),
     ];
     for (name, said, broken) in rows {
         let tree = Tree::new();

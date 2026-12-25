@@ -452,7 +452,8 @@ mod clock_probe {
         } else {
             taken.waited.as_millis()
         };
-        let blocked = wait.bound.is_none() && wait.ordered && wait.opened && !settled;
+        let settled_failure = *settled && matches!(reading.trust, Trust::Untrusted(_));
+        let blocked = wait.bound.is_none() && wait.ordered && wait.opened && !settled_failure;
         let verdict = if blocked { "blocked " } else { "" };
         let recorded = match writer {
             ClockWriter::Target => String::new(),
@@ -1273,10 +1274,11 @@ mod clock_probe_tests {
             bound: None,
             ..wait
         };
-        let line = |settled: bool| {
+        let unbound = |reading: Reading, settled: bool| {
             let observed = Observed {
                 settled,
-                ..passing(trusted(WIDTH))
+                writer: ClockWriter::Unaudited,
+                ..passing(reading)
             };
             let taken = Taken {
                 observed,
@@ -1284,10 +1286,29 @@ mod clock_probe_tests {
                 waited: Duration::ZERO,
                 late: false,
             };
-            report(&taken, &unbounded).0
+            report(&taken, &unbounded)
         };
-        assert!(line(false).contains("\nread=3 blocked trust=trusted "));
-        assert!(line(true).contains("\nread=3 trust=trusted "));
+        let unordered = Reading::untrusted(Untrusted::UnorderedWriter);
+        let (lines, status) = unbound(unordered, false);
+        assert!(
+            lines.contains("\nread=3 blocked trust=untrusted cause=UnorderedWriter "),
+            "{lines}"
+        );
+        assert_eq!(status, 1);
+        let (lines, status) = unbound(unordered, true);
+        assert!(
+            lines.contains("\nread=3 trust=untrusted cause=UnorderedWriter "),
+            "{lines}"
+        );
+        assert_eq!(status, 1);
+        for settled in [false, true] {
+            let (lines, status) = unbound(trusted(WIDTH), settled);
+            assert!(
+                lines.contains("\nread=3 blocked trust=trusted "),
+                "settled {settled}: {lines}"
+            );
+            assert_eq!(status, 1, "settled {settled}");
+        }
     }
 
     /// Reads 1 and 2 are judged by themselves: a trusted reading inside the width ends 1 where the segment gave no
