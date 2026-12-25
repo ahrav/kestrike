@@ -278,10 +278,7 @@ impl Start<'_> {
                 ));
             }
         }
-        let dataplane = match plan.dataplane() {
-            Ok(dataplane) => dataplane,
-            Err(error) => return failed(error),
-        };
+        let dataplane = plan.dataplane();
         // The guard stands ahead of the first custody of a device and until the last release has ended.
         let _stop = match LabStop::install() {
             Ok(stop) => stop,

@@ -17,10 +17,9 @@ use kestrike::failover::report::Ended as Label;
 pub(crate) enum End {
     /// The start ended short behind an accepted command line, configuration and key file, with no device left
     /// in reach of memory: ahead of its plan where the thread's permitted CPUs or its own CPU do not read or
-    /// it is permitted no second CPU; at its thread's bind, the dataplane's values, its stop guard or the
-    /// owner lock; at the mark's lay, a listed host whose boot id does not read among them; at the mappings;
-    /// at a bring-up that was refused with nothing in reach; or behind a dataplane that came up and was
-    /// released.
+    /// it is permitted no second CPU; at its thread's bind, its stop guard or the owner lock; at the mark's
+    /// lay, a listed host whose boot id does not read among them; at the mappings; at a bring-up that was
+    /// refused with nothing in reach; or behind a dataplane that came up and was released.
     Failed = 1,
     /// The command line, the configuration, the key file or a value the start is planned from is refused.
     Refused = 2,
