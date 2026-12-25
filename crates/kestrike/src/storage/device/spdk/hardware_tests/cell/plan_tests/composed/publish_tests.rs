@@ -3,7 +3,7 @@ use std::path::Path;
 
 use super::cell::binding::BOOT;
 use super::cell::inputs_tests::fifo;
-use super::cell::measure::{Device, Standing};
+use super::cell::measure::{Device, Standing, begun};
 use super::cell::owner_tests::Scratch;
 use super::cell::phases::Plan;
 use super::cell::record::Binding;
@@ -159,7 +159,24 @@ fn a_retirement_that_fails_ends_the_beginning_with_the_admitted_step_s_standing(
         unsynced.starts_with("identity-unsynced: its sync"),
         "{unsynced}"
     );
+    assert!(
+        unsynced.ends_with("; KESTRIKE_CELL_STATE: cell-composed: no regular file"),
+        "the retirement's cause stands behind the beginning's: {unsynced}"
+    );
     assert_eq!(standing, Standing::Unrestored);
+
+    let vacant = Scratch::new();
+    for step in [
+        Binding::Reuse,
+        Binding::Bind,
+        Binding::RemoveThenBind,
+        Binding::Refuse,
+    ] {
+        let left = Some("its sync".to_owned());
+        let of_the_cell = begun(vacant.path(), &device(step), left).unwrap_err().1;
+        let of_the_module = begun_composed(dir, &device(step), None).unwrap_err().1;
+        assert_eq!(of_the_module, of_the_cell, "{step:?}");
+    }
 }
 
 #[test]

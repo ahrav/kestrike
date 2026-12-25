@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::cell::binding::{self, HeldLog, Host, Manifest, OwnerLock};
-use super::cell::commands::{Var, own_euid, within};
+use super::cell::commands::{Var, crosses, own_euid, within};
 use super::cell::device::{Bound, Spdk};
 use super::cell::inputs::Inputs;
 use super::cell::measure::{
@@ -109,8 +109,9 @@ run in is busy, and none of an idle turn. cell-composed holds at most 1073741824
 digest line of 171 bytes among them: a row or a phase line that would leave that line no room cuts the run, and the file of such a run can end in rows with no line for their
 phase. The last line of a published cell-composed states the SHA-256 of the bytes ahead of it and of the
 published cell-samples, as composed_sha256 and samples_sha256, and measure-composed judge holds both files to
-it. The input check refuses an entry at cell-samples.tmp or cell-record.tmp in the state directory, which
-the run's publication of those two files would meet, and leaves it as it is. An admitted run removes
+it. The input check refuses an entry at cell-samples.tmp, cell-record.tmp, cell-owner-scope.tmp or
+cell-owner.tmp in the state directory, which the run's writes of those four files would meet, and leaves it as
+it is. An admitted run removes
 cell-composed of an earlier run ahead of the bind. The judge is measure-composed judge over the workload file,
 the samples and cell-composed.
 Exit 0, 1 and 2 are the cell's measure command's; a cell-composed that is not published ends the run with exit 1.";
@@ -148,39 +149,10 @@ fn located(path: &Path) -> std::io::Result<PathBuf> {
     Ok(fs::canonicalize(standing)?.join(below))
 }
 
-fn reserved(state: &Path, entry: &Path) -> bool {
-    let first = (entry.strip_prefix(state).ok()).and_then(|below| below.components().next());
-    (first.and_then(|first| first.as_os_str().to_str()))
-        .is_some_and(|name| name.strip_suffix(".tmp").unwrap_or(name) == COMPOSED)
-}
-
-fn crosses(state: &Path, path: &Path, links: usize) -> std::io::Result<bool> {
-    let levels: Vec<&Path> = path.ancestors().collect();
-    for level in levels.into_iter().rev() {
-        let (Some(parent), Some(name)) = (level.parent(), level.file_name()) else {
-            continue;
-        };
-        let holder = fs::canonicalize(parent)?;
-        let entry = holder.join(name);
-        if reserved(state, &entry) {
-            return Ok(true);
-        }
-        if fs::symlink_metadata(&entry)?.file_type().is_symlink() {
-            let fewer = links.checked_sub(1);
-            let fewer = fewer.ok_or_else(|| std::io::Error::from_raw_os_error(libc::ELOOP))?;
-            if crosses(state, &holder.join(fs::read_link(&entry)?), fewer)? {
-                return Ok(true);
-            }
-        }
-    }
-    Ok(false)
-}
-
 fn composed_at(state: &Path, path: &Path) -> bool {
-    let Ok(at) = located(path) else {
-        return true;
-    };
-    reserved(state, &at) || crosses(state, standing(path), 40).unwrap_or(true)
+    [COMPOSED.to_owned(), format!("{COMPOSED}.tmp")]
+        .iter()
+        .any(|name| crosses(&state.join(name), path).unwrap_or(true))
 }
 
 fn free_pages(count: &Path) -> Option<u64> {
@@ -217,7 +189,7 @@ pub(super) fn checked(var: Var<'_>) -> Result<Checked, String> {
             return Err(format!("KESTRIKE_CELL_{name}"));
         }
     }
-    if let Some(name) = [SAMPLES, RECORD]
+    if let Some(name) = [SAMPLES, RECORD, state::SCOPE, state::OWNER]
         .into_iter()
         .find(|name| state::staged(&state, name))
     {
@@ -362,7 +334,12 @@ pub(super) fn begun_composed(
         Binding::RemoveThenBind | Binding::Refuse => Standing::Stale,
     };
     let own = retired(held).map_err(|why| (format!("KESTRIKE_CELL_STATE: {why}"), standing));
-    began.and(own)
+    match (began, own) {
+        (Err((why, standing)), Err((retirement, _))) => {
+            Err((format!("{why}; {retirement}"), standing))
+        }
+        (began, own) => began.and(own),
+    }
 }
 
 pub(super) fn tenured(composed: &Composed, plan: &Plan, tape: &Taped) -> Result<Plan, String> {

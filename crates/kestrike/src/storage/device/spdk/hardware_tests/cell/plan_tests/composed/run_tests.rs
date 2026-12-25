@@ -707,6 +707,44 @@ fn lines_head(tape: &Taped) -> String {
 }
 
 #[test]
+fn a_run_whose_clock_fails_at_a_reading_of_steady_is_cut_clock_and_ends_its_text_with_an_open_steady_line()
+ {
+    use super::input_tests::{TAPE, WORKLOAD};
+    let composed = Composed::parse(WORKLOAD.as_bytes()).unwrap();
+    let tape = Taped::read(TAPE, Some(composed.workload.tape_rows())).unwrap();
+    let plan = (composed.workload).plan("made-run-1", FULL_BYTES, 3_600_000_000);
+    let plan = composed.sized(&plan, &tape).unwrap();
+    let given = Given {
+        plan: &plan,
+        tape: &tape,
+        member: Some(composed.member),
+    };
+    for later in 0..48u64 {
+        let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
+        let mut rig = Sim::shaped(&arena, &plan.shape);
+        let mut now = FIRST_US;
+        let fails_at = FIRST_US + 500_000 + later * STEP_US;
+        let ran = five_phases(&mut rig, Scratch::new().path(), &given, || {
+            now += STEP_US;
+            (now < fails_at).then_some(now)
+        });
+        assert_eq!(
+            ran.cell.cut.as_ref().map(|cut| cut.what.as_str()),
+            Some("clock"),
+            "the reading at {fails_at} fails"
+        );
+        let lines = lines(&ran);
+        let phases: Vec<(&str, bool)> = (lines.iter())
+            .filter_map(|line| Some((line["phase"].as_str()?, line["elapsed_us"].is_null())))
+            .collect();
+        assert_eq!(phases, [("load", false), ("steady", true)], "{fails_at}");
+        let steady = lines.last().unwrap();
+        let rows = lines.iter().filter(|line| line.is_array()).count() as u64;
+        assert_eq!(count(&steady["rows"]), rows, "{steady}");
+    }
+}
+
+#[test]
 fn a_run_with_a_member_that_its_limit_cuts_in_steady_ends_its_text_with_an_open_steady_line() {
     use super::input_tests::{TAPE, WORKLOAD};
     let composed = Composed::parse(WORKLOAD.as_bytes()).unwrap();

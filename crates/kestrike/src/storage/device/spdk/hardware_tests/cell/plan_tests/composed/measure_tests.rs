@@ -172,18 +172,29 @@ fn the_input_check_refuses_an_entry_at_the_samples_or_the_record_s_staging_name_
     );
     let kept = std::fs::read_to_string(&samples).unwrap();
     assert_eq!(kept, "another writer's staging\n");
+    for name in [record, samples] {
+        std::fs::remove_file(name).unwrap();
+    }
+    assert_eq!(
+        check(),
+        Ok(()),
+        "the control: both staging names are vacant again"
+    );
+    for owned in ["cell-owner-scope.tmp", "cell-owner.tmp"] {
+        let staging = state.join(owned);
+        std::fs::write(&staging, "another writer's staging\n").unwrap();
+        let staged = identity_of(&staging);
+        let refused =
+            format!("KESTRIKE_CELL_STATE: {owned}: the staging name is occupied or unread");
+        assert_eq!(check(), Err(refused));
+        assert_eq!(identity_of(&staging), staged);
+        std::fs::remove_file(&staging).unwrap();
+    }
     for name in earlier {
         let kept = std::fs::read_to_string(state.join(name)).unwrap();
         assert_eq!(kept, "an earlier run's\n", "{name}");
     }
-    let names = [
-        earlier[0],
-        earlier[1],
-        "cell-record.tmp",
-        earlier[2],
-        "cell-samples.tmp",
-    ];
-    assert_eq!(listed(&state), names);
+    assert_eq!(listed(&state), earlier);
 }
 
 #[test]

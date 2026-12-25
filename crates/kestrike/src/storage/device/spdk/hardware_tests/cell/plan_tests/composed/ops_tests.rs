@@ -375,6 +375,74 @@ fn a_replace_is_a_fill_of_version_two_or_more_and_each_refusal_is_counted_by_its
 }
 
 #[test]
+fn an_invalidation_of_an_absent_key_counts_as_absent_where_it_is_acknowledged_alone() {
+    let rows = [
+        row(Op::Invalidate, 0, 1),
+        row(Op::Invalidate, 1, 1),
+        row(Op::Invalidate, 2, 1),
+        row(Op::Invalidate, 3, 1),
+    ];
+    let answers: [(u64, &[Answer]); 4] = [
+        (0, &[Answer::Later(1, Outcome::Acked)]),
+        (1, &[Answer::Later(1, Outcome::Refused)]),
+        (2, &[Answer::Now(Outcome::Refused)]),
+        (3, &[Answer::Later(1, Outcome::Error)]),
+    ];
+    let ran = looped(&rows, &answers, false);
+    assert_eq!(ran.ran.as_ref().err(), None);
+    let outcomes: Vec<(u64, Outcome)> = (ran.samples.iter())
+        .map(|(word, sample)| {
+            assert_eq!(*word, Word::Invalidate);
+            (sample.key, sample.outcome)
+        })
+        .collect();
+    let mut by_key = outcomes.clone();
+    by_key.sort_by_key(|&(key, _)| key);
+    assert_eq!(
+        by_key,
+        [
+            (0, Outcome::Acked),
+            (1, Outcome::Refused),
+            (2, Outcome::Refused),
+            (3, Outcome::Error)
+        ]
+    );
+    assert_eq!(ran.tally.issued, [0, 0, 4, 0]);
+    assert_eq!(
+        ran.tally.absent, 1,
+        "the storage holds none of the four keys, and one invalidation is acknowledged"
+    );
+}
+
+#[test]
+fn two_pending_writes_of_one_key_that_settle_in_reverse_order_each_keep_their_word() {
+    let rows = [fill(0, 1), fill(0, 7)];
+    let answers: [(u64, &[Answer]); 1] = [(
+        0,
+        &[
+            Answer::Later(2, Outcome::Acked),
+            Answer::Later(1, Outcome::Refused),
+        ],
+    )];
+    let ran = looped(&rows, &answers, false);
+    assert_eq!(ran.ran.as_ref().err(), None);
+    let handed: Vec<(Word, Outcome)> = (ran.samples.iter())
+        .map(|(word, sample)| (*word, sample.outcome))
+        .collect();
+    assert_eq!(
+        handed,
+        [
+            (Word::Replace, Outcome::Refused),
+            (Word::Fill, Outcome::Acked)
+        ],
+        "the replace, started second, settles first"
+    );
+    let (first, second) = (&ran.samples[0].1, &ran.samples[1].1);
+    assert!(first.start_us > second.start_us && first.end_us < second.end_us);
+    assert_eq!(ran.tally.issued, [0, 1, 0, 1]);
+}
+
+#[test]
 fn a_restarted_fill_that_ends_at_once_and_a_mutation_of_its_key_that_ends_in_the_same_turn_each_keep_their_word()
  {
     let mutations = [
