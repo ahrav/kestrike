@@ -830,7 +830,8 @@ fn diff_body(workflow: &Workflow) -> String {
 /// less the block's own depth, the [`workflow::content_depth`] of those lines. A line of fewer
 /// spaces than that depth is an empty line of the block. The text leaves off the line feed that ends
 /// the block's last line and keeps the empty lines behind that line, where YAML hands the shell the
-/// line feed and drops those lines (YAML 1.2.2, section 8.1.1.2).
+/// line feed and drops those lines (YAML 1.2.2, section 8.1.1.2). A block of blank lines alone gives
+/// the empty text.
 ///
 /// # Panics
 ///
@@ -839,6 +840,9 @@ fn diff_body(workflow: &Workflow) -> String {
 fn shell_text(step: &str) -> String {
     let body = after_run(step);
     let depth = workflow::content_depth(&workflow::lines(&body));
+    if depth == 0 {
+        return String::new();
+    }
     let margin = " ".repeat(depth);
     let cut: Vec<&str> = body
         .split('\n')
@@ -879,6 +883,8 @@ fn a_body_that_stands_deeper_than_ten_spaces_is_cut_by_its_own_depth() {
 fn a_blank_line_of_fewer_spaces_than_the_bodys_depth_is_an_empty_line() {
     let step = "      - name: Blank\n        run: |\n    \n          one\n\n  \n            \n          two";
     assert_eq!(shell_text(step), "\none\n\n\n  \ntwo");
+    let blank = "      - name: Blank\n        run: |\n    \n            ";
+    assert_eq!(shell_text(blank), "", "a block of blank lines alone");
 }
 
 /// YAML counts spaces alone as indentation. A tab inside the block's depth is therefore another
