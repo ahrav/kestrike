@@ -57,8 +57,10 @@ fn the_input_check_takes_a_composed_file_and_refuses_a_plain_file_a_step_gate_an
         "KESTRIKE_CELL_STEP: the composed measure takes no step gate"
     );
     let state = scratch.path().join("state");
+    std::fs::create_dir(&state).unwrap();
     for name in [COMPOSED.to_owned(), format!("{COMPOSED}.tmp")] {
         let kept = state.join(name);
+        std::fs::write(&kept, WORKLOAD).unwrap();
         let kept = kept.to_str().unwrap();
         assert_eq!(refusal(&whole, &[("TOP", kept)]), "KESTRIKE_CELL_TOP");
         assert_eq!(
@@ -166,9 +168,14 @@ fn a_tape_of_another_file_kind_or_seed_is_refused() {
     assert!(of_run(&tape, &composed, 35).unwrap_err().starts_with(other));
     let spaced = Composed::parse(format!("{WORKLOAD} ").as_bytes()).unwrap();
     assert!(of_run(&tape, &spaced, 34).unwrap_err().starts_with(other));
-    let renamed = WORKLOAD.replace("made-composed", "made-other");
-    let renamed = Composed::parse(renamed.as_bytes()).unwrap();
-    assert!(of_run(&tape, &renamed, 34).unwrap_err().starts_with(other));
+    let renamed = TAPE.replacen("\"kind\":\"made-composed\"", "\"kind\":\"made-other\"", 1);
+    assert_ne!(renamed, TAPE);
+    let renamed = Taped::read(&renamed, None).unwrap();
+    assert!(
+        of_run(&renamed, &composed, 34)
+            .unwrap_err()
+            .starts_with(other)
+    );
 }
 
 #[test]
