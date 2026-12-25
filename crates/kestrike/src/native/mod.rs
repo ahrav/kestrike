@@ -136,7 +136,12 @@
 //!   ([`hosted`]). A caller of [`bring_up`] claims nothing: behind a refused
 //!   registration, caller's attach or port's attach its release stops the
 //!   allowed functions itself, or is held there, and behind a failed
-//!   environment it gets no clear.
+//!   environment it gets no clear. On a refused port's attach that stop
+//!   stands behind the caller's stop, so a release held at the caller's
+//!   stop cleared no function. A claim here is a hosted start's claim of
+//!   its network function; a device claim of the caller's stage
+//!   ([`CallerStage::claim`]) is none, and a start that holds one is given
+//!   the stop, which then reads its controller as well as its ENI.
 
 #[cfg(test)]
 mod arena_pool_charge_tests;

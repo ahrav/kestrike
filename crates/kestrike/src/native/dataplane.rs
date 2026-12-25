@@ -424,16 +424,23 @@ const UIO: [&str; 2] = ["igb_uio", "uio_pci_generic"];
 ///   that stands there was moved from outside behind its record, and nothing here shows who drives
 ///   it: a clear could stop another holder's device, and a skip would report a function stopped that
 ///   the probe may have enabled.
-/// - On no driver, with its entry standing on the bus: opened and cleared. No live driver stands
-///   behind the write. A function that is unbound while a process still holds it open can read so,
-///   with its bus mastering as the probe left it; that order is the kernel's, and no file of this tree
-///   shows it. An entry that stands with no `config` does not open, and the stop is unproven.
+/// - On no driver, with its entry standing on the bus: opened and cleared. What holds of such a
+///   function is that its link read absent at the stop's read, and no more. The kernel takes a
+///   driver's link away ahead of that driver's remove, so a driver can still be live behind the
+///   write; and a function that is unbound while a process still holds it open can read so, with its
+///   bus mastering as the probe left it. An entry that stands with no `config` does not open, and
+///   the stop is unproven.
 /// - On no driver, with no entry on the bus: no write, and it counts as stopped. It has left the bus,
-///   and the probe opened no such function.
+///   and the probe opened no such function. That it left the bus is taken as its stop: nothing here
+///   shows it for a function that kept its bus mastering behind a detach from a UIO driver and was
+///   then removed in software.
 /// - On any other driver: no write, and it counts as stopped. A clear would stop the writes of a
 ///   device under its own live driver, and the probe opens no function through one.
 ///
-/// The stop asks no port and no holder of the function, and nothing of the function's `reset`.
+/// Two limits stand with that rule. The stop asks no port and no holder of the function, so it does
+/// not show that this start controls a function it writes. And nothing holds a function's binding
+/// between the read of its link and the write: a function that is bound to another driver in between
+/// takes the clear all the same. The stop asks nothing of the function's `reset`.
 ///
 /// # Errors
 ///
@@ -474,10 +481,14 @@ fn absent(config: &Path) -> bool {
 /// refuses unless the clear reads back: the read-back is the proof that the function issues no further
 /// memory request. That rests on the premise of [`pci`](super::pci), that a cleared enable stops a
 /// function's memory requests: that module asks host evidence for it on receive buffers, and nothing
-/// here shows it for what a function with no port can still write. Each clear is one write of the
-/// function's command register between two reads of it, each a configuration access, and waits on no
-/// thread. Every function is tried, also behind one that gave no proof, so one function's refusal
-/// leaves no other function enabled.
+/// here shows it for what a function with no port can still write. The proof covers this release
+/// alone: a function whose bus mastering reads off can still hold the queue addresses the
+/// environment's probe programmed, so it shows nothing of what the function's next user finds
+/// programmed. Each clear is one write of the function's command register between two reads of it,
+/// each a configuration access, and waits on no thread of this process. It has no deadline: a
+/// configuration access can wait while the kernel holds the function's configuration access locked,
+/// as during a reset, and the clear then waits with it. Every function is tried, also behind one that
+/// gave no proof, so one function's refusal leaves no other function enabled.
 ///
 /// # Errors
 ///

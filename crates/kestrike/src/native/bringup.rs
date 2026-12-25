@@ -73,7 +73,14 @@
 //!   finished or unmapped behind a function that may still reach memory,
 //!   and asks nothing of the supervisor: the caller reads the hold. An
 //!   exit is no such proof, so a refused start does not leave the stop to
-//!   its process's end. A start that claimed its network function, which
+//!   its process's end. On a refused port's attach the stop stands behind
+//!   the caller's stop: a release held at [`ReleaseStage::CallerStop`]
+//!   made no stop of the functions, and is held, so nothing is given
+//!   back. A claim here is a hosted start's claim of its network
+//!   function. A device claim of the caller's stage
+//!   ([`CallerStage::claim`]) is none: a start that holds one is given the
+//!   stop, which then reads its controller as well as its ENI. A start
+//!   that claimed its network function, which
 //!   is a hosted start, is given no such stop: its release is the same
 //!   with this stage out, and the start shows the claimed function stopped
 //!   where it ends ([`Custody`]).
@@ -278,7 +285,12 @@ pub enum StartError<E> {
     CallerAttach(E),
     /// The port's attach refused, behind the environment's probe and with
     /// no port stopped. The release stops the allowed functions as behind a
-    /// refused registration ([`Registration`](Self::Registration)).
+    /// refused registration ([`Registration`](Self::Registration)). That
+    /// stop stands behind the caller's stop: a release held at
+    /// [`ReleaseStage::CallerStop`], by a caller's stop that refused, a
+    /// proof the registration turned away or a lease left counted, made no
+    /// stop of the functions, and what [`Environment`](Self::Environment)
+    /// says of a direct caller's exit holds behind that hold as well.
     PortAttach(DataplaneError),
     Map(RegistrationError),
     Verify(RegistrationError),
@@ -1639,8 +1651,11 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
     /// and no port's stop clears one. A stop that gives no proof holds the
     /// release here as unproven, with nothing asked of the supervisor. The
     /// stage stands ahead of the teardown watchdog's arming, as a port's
-    /// stop does: each clear is one write of a command register between two
-    /// reads of it, and waits on no thread. Which start the stage is for is
+    /// stop does, and has no deadline: each clear is one write of a command
+    /// register between two reads of it and waits on no thread of this
+    /// process, and a configuration access can wait while the kernel holds
+    /// the function's configuration access locked, as during a reset. The
+    /// stage then waits with it, with nothing given back. Which start the stage is for is
     /// decided here, once, for every set of stages: under a claim the stage
     /// is not run and not named, and the release goes on as with no such
     /// stage.

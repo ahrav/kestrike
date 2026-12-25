@@ -2977,7 +2977,10 @@ fn a_caller_s_attach_that_fails_with_its_lease_kept_holds_the_release_ahead_of_t
 /// the caller's stop is the last stage called, the teardown watchdog stays
 /// unarmed and the arena stays mapped. A stage that gives a proof of one
 /// lease of its own while it holds a second holds the same way, with the
-/// second lease counted. The client's `()` stage completes
+/// second lease counted. On the row of a refused `PortAttach` the stop of
+/// the allowed functions stands behind that hold, so no function is
+/// cleared: the scripted function still reads bus mastering enabled. The
+/// client's `()` stage completes
 /// its release behind a failed `PortAttach`.
 #[cfg_attr(
     miri,
@@ -3013,6 +3016,10 @@ fn a_caller_s_lease_without_a_stop_proof_holds_the_release_at_the_caller_s_stop(
         assert_eq!(process.unmaps(), 0, "{fail:?}");
         assert_eq!(process.mapped(), 1, "{fail:?}: the arena stays mapped");
         assert_eq!(process.supervisor.requests(), 0, "{fail:?}");
+        if fail == Some(Stage::PortAttach) {
+            let enabled = process.stages.pci.command() & BUS_MASTER;
+            assert_ne!(enabled, 0, "{plant:?}: no function is cleared");
+        }
     }
 
     let mut process = Process::new();
