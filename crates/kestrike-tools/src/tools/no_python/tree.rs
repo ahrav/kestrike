@@ -878,9 +878,11 @@ pub fn started(
 /// `limit`, where the files read are those at `paths` alone, the error of [`output_of`] where
 /// the listing takes more than `most` bytes or the memory for it is refused and where the
 /// second read of a file fails, and [`full`] where `spare` does not hold the lines or the
-/// allocator refuses the copy of one. Where [`forms`] does not hold the pieces of a source it
-/// returns the sentence of a read on such a source, which stands in this function a second
-/// time beside the one in the reader of the batch's replies.
+/// allocator refuses the copy of one, or of an entry at an asked path: the read is handed a
+/// copy of those entries, made behind reservations that can fail, and the listing's own stay
+/// here for their ids. Where [`forms`] does not hold the pieces of a source it returns the
+/// sentence of a read on such a source, which stands in this function a second time beside
+/// the one in the reader of the batch's replies.
 pub fn started_of(
     start: Start<'_>,
     tree: Tree<'_>,
@@ -893,10 +895,19 @@ pub fn started_of(
     let listed = entries(&records, tree);
     let mut listed = listed.map_err(|sentence| format!("{}: {sentence}", command(&args)))?;
     listed.retain(|(path, _)| paths.binary_search(&path.as_slice()).is_ok());
-    // The entries at the asked paths stay here with their ids, by which a file is read again.
-    let asked = listed.clone();
-    let mut found = batched(start, listed, STALL, true)?.found;
     let spent = || full(Spent::Listed);
+    let copy = |bytes: &[u8]| copied(bytes).map_err(|_| spent());
+    // The entries at the asked paths stay here with their ids, by which a file is read again,
+    // and the read is handed a copy of them: its list and each of its buffers stand behind a
+    // reservation that can fail.
+    let mut handed = Vec::new();
+    handed
+        .try_reserve_exact(listed.len())
+        .map_err(|_| spent())?;
+    for (path, id) in &listed {
+        handed.push((copy(path)?, id.as_deref().map(copy).transpose()?));
+    }
+    let mut found = batched(start, handed, STALL, true)?.found;
     let mut lines = Vec::new();
     let mut keep = |path: Vec<u8>, line: Vec<u8>, spare: &mut usize| {
         let buffers = path.len() + line.len() + 2 * RECORD;
@@ -919,8 +930,8 @@ pub fn started_of(
         // second time, by its id and under the bound on one file, and its starting lines are
         // those of `forms`, in the place of the ones the read gave: each line counts once.
         let path = placed(&entry[0]);
-        let listed = asked.binary_search_by(|(known, _)| known.as_slice().cmp(path));
-        let id = listed.ok().and_then(|index| asked[index].1.as_deref());
+        let at = listed.binary_search_by(|(known, _)| known.as_slice().cmp(path));
+        let id = at.ok().and_then(|index| listed[index].1.as_deref());
         let Some(id) = id.and_then(|id| std::str::from_utf8(id).ok()) else {
             return Err(format!(
                 "{}: the read gave a line of the file and the listing holds no blob at its path",
@@ -936,7 +947,6 @@ pub fn started_of(
             )
         })?;
         for line in answer {
-            let copy = |bytes: &[u8]| copied(bytes).map_err(|_| spent());
             keep(copy(path)?, copy(line)?, spare)?;
         }
     }
