@@ -1708,13 +1708,15 @@ impl World {
             armed.is_empty(),
             "a history is judged with a lie armed and unchecked, by unit and read ordinal: {armed:?}"
         );
+        let mut used = self.used_drops().into_iter();
         let mut script = Script::new();
         for event in &self.events {
+            let used = matches!(event, Event::Dropped { .. }) && used.next() == Some(true);
             if event
                 .object()
                 .is_none_or(|n| group.is_none_or(|group| group.contains(&n)))
             {
-                event.record(&mut script, self.unused(event));
+                event.record(&mut script, !used);
             }
         }
         script.finish()
@@ -1724,43 +1726,18 @@ impl World {
     /// publication or invalidation counts as use in the most recently activated tenure, or in `Tenure::INITIAL`
     /// before the first activation.
     /// A durable eviction counts as use in the active tenure.
-    fn unused(&self, event: &Event) -> bool {
-        let Event::Dropped { tenure, cut, .. } = event else {
-            return true;
-        };
-        let mut active = Tenure::INITIAL;
-        for used in &self.events {
-            let by = match used {
-                Event::Activate { tenure, .. } => {
-                    active = *tenure;
-                    continue;
-                }
-                Event::Restore {
-                    tenure: by,
-                    cut: from,
-                    ..
-                } if from == cut => *by,
-                Event::Read {
-                    tenure: by, answer, ..
-                } => match answer {
-                    Answer::Hit(..)
-                    | Answer::Unreadable(_)
-                    | Answer::Cut(..)
-                    | Answer::Failed(..)
-                    | Answer::Missing => *by,
-                    Answer::Refused | Answer::Unanswered(_) | Answer::Receipt => continue,
-                },
-                Event::Publish { tenure: by, .. } | Event::Invalidate { tenure: by, .. } => {
-                    by.unwrap_or(active)
-                }
-                Event::Evict { durable: true, .. } => active,
-                _ => continue,
-            };
-            if by == *tenure {
-                return false;
-            }
+    /// `used_drops` reads the whole history because a qualifying event in any key group counts as use when its tenure
+    /// matches the drop's tenure.
+    fn used_drops(&self) -> Vec<bool> {
+        let dropped = |event: &Event| matches!(event, Event::Dropped { .. });
+        if !self.events.iter().any(dropped) {
+            return Vec::new();
         }
-        true
+        let mut script = Script::new();
+        for event in &self.events {
+            event.record(&mut script, true);
+        }
+        crate::oracle::used_drops(&script.finish())
     }
 
     fn damage_outside_reads(&self) {
@@ -1810,7 +1787,7 @@ impl World {
     /// and a read of it that found a label, which the history records as a hit whether the read was served bytes
     /// or none. A read of it that missed or was refused passes. No group's history holds that read's row, and two
     /// readers outside the groups still read it: the client judgment over the whole history, and
-    /// [`World::unused`], which takes a miss as a use by its tenure in every group.
+    /// [`World::used_drops`], which takes a miss as a use by its tenure in every group.
     fn only_missed_or_refused_reads_name_unlisted_objects(&self) {
         let listed = |n: u8| self.objects.iter().any(|object| object.n == n);
         let mut unlisted: Vec<String> = Vec::new();
@@ -2237,14 +2214,14 @@ fn a_get_that_ended_with_no_byte_behind_an_admitted_frame_keeps_that_its_owner_f
             }
             get.end(&mut world.events, Some(tenure), cancelled);
         }
-        let dropped = Event::Dropped {
+        world.events.push(Event::Dropped {
             tenure,
             cut: CUT,
             cause: LoadCause::Saved,
-        };
+        });
         assert_eq!(
-            world.unused(&dropped),
-            !admitted,
+            world.used_drops(),
+            [admitted],
             "admitted {admitted}: the tenure used its cut where an owner of it found an object"
         );
         match admitted {

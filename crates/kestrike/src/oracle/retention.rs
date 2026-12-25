@@ -194,6 +194,7 @@ use super::candidates::{
     ConstraintsOf, Derived, Start, constraints, key_ops, landings, placements,
 };
 use super::coverage::Cover;
+use super::history::History;
 use super::ids::{ClockSample, CutId, KeyId, OpId, Ordinal, Tenure};
 use super::key_model::expired;
 use super::ledger::EXCLUSION_REVIVED;
@@ -773,7 +774,11 @@ fn dropped_by(rows: &[&Row], log: &ActivationLog, activation: &Activation) -> Op
         .filter_map(|row| row.responded)
         .filter(|&at| at > activation.at && next.is_none_or(|next| at < next))
         .min()?;
-    let used = rows.iter().any(|row| {
+    (!uses(rows, log, tenure, cut)).then_some(dropped)
+}
+
+fn uses(rows: &[&Row], log: &ActivationLog, tenure: Tenure, cut: CutId) -> bool {
+    rows.iter().any(|row| {
         let restored = row.kind == ActionKind::Restore && row.cut == Some(cut);
         let live = !row.evidence.is_recovery();
         let answered = live && row.kind == ActionKind::Lookup;
@@ -792,8 +797,22 @@ fn dropped_by(rows: &[&Row], log: &ActivationLog, activation: &Activation) -> Op
         (restored || answered || removed || wrote || filled)
             && row.records_event()
             && log.tag(row) == tenure
+    })
+}
+
+/// `used_drops` returns one flag per drop in `history`, in row order. The flag is `true` if the drop's tenure used
+/// the index it loaded from the dropped cut ([`uses`]).
+pub(crate) fn used_drops(history: &History) -> Vec<bool> {
+    let rows: Vec<&Row> = history.rows().iter().collect();
+    let log = ActivationLog::of(&rows);
+    let drops = rows.iter().filter(|row| row.kind == ActionKind::Dropped);
+    let used = drops.map(|drop| {
+        let (Ok(log), Some(tenure), Some(cut)) = (&log, drop.tenure, drop.cut) else {
+            return false;
+        };
+        uses(&rows, log, tenure, cut)
     });
-    (!used).then_some(dropped)
+    used.collect()
 }
 
 /// `behind_drop` returns the latest activation before `activation` that
