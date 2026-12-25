@@ -532,8 +532,12 @@ fn control_a_shell_that_exits_ahead_of_its_child_s_end_fails_a_stop_leaves_no_ch
     );
 }
 
-/// An exit code names the label the caller's table gives it, the next start carries that label, and behind
-/// the exit the table reads as the volume's last end the shell starts no child and says which exit ended it.
+/// An exit code names the label the caller's table gives it, the next start carries that label, an exit
+/// code the table reads under the carried label keeps it, and behind the exit the table reads as the
+/// volume's last end the shell starts no child, says which exit ended it, and ends by itself: the script
+/// asks for no stop until the lock of the state directory is free, which it is only behind the
+/// supervision's return. A shell that dropped the label a start carried would write the second end with no
+/// label, and one that waited for a stop behind the last end would hold the lock until the script gave up.
 #[test]
 fn an_exit_code_names_its_label_and_the_volume_s_last_end_starts_no_child() {
     exact_child::run(
@@ -541,30 +545,30 @@ fn an_exit_code_names_its_label_and_the_volume_s_last_end_starts_no_child() {
         CHILD_DEADLINE,
         || {
             let stage = Stage::new("supervise-last");
-            let (ended, said) = supervised(&stage, &["exit-4", "exit-9"], |stage| {
-                // The record stands once a child has started: the shell opens it ahead of its first start.
+            let volume = VolumeId::new("vol-0a").unwrap();
+            let acts = ["exit-4", "exit-1", "exit-9"];
+            let (ended, said) = supervised(&stage, &acts, |stage| {
+                // The supervisor holds its lock once a child has started.
                 until("the first start", || stage.starts().first().cloned());
-                // The supervision ends by itself; the script waits for the record's last line.
-                until("the last end", || {
-                    (stage.record().iter())
-                        .find(|line| line.ends_with(" exit=9 label=fault"))
-                        .cloned()
+                until("the supervision's own return", || {
+                    let free = Record::open(&stage.state, volume);
+                    free.ok().flatten().map(drop)
                 });
-                std::thread::sleep(Duration::from_millis(20 * BACKOFF_US / 1000));
             });
             assert!(matches!(ended, Ok(Stopped::Last(9))), "{ended:?}");
             assert_eq!(said, "");
             let starts = stage.starts();
             let labels: Vec<&str> = starts.iter().map(|began| began.label.as_str()).collect();
-            assert_eq!(labels, ["none", "held"], "{starts:?}");
+            assert_eq!(labels, ["none", "held", "held"], "{starts:?}");
             let record = stage.record();
             let ends: Vec<&String> = (record.iter())
                 .filter(|line| line.starts_with("end "))
                 .collect();
-            let [held, last] = &ends[..] else {
-                panic!("two ends: {record:#?}");
+            let [held, kept, last] = &ends[..] else {
+                panic!("three ends: {record:#?}");
             };
             assert!(held.ends_with(" exit=4 label=held"), "{held}");
+            assert!(kept.ends_with(" exit=1 label=held"), "{kept}");
             assert!(last.ends_with(" exit=9 label=fault"), "{last}");
             assert_eq!(no_child_stands(&stage), Ok(()));
         },
