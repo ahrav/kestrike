@@ -328,8 +328,10 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
     start at `E = 0` reads the marker ahead of its local record and refuses `persist` with `next` `flip`, and a
     restart at `E > 0` reads its local record first and, where that record stands, refuses `local` with `next`
     `flip` (`Local::Retained`). A start whose role read is refused, and a restart that finds no local record,
-    read no marker. A takeover by that host reads `local` with `next` `stop` and carries no retirement
-    request, and the standby goes on waiting ([RB-blocker](RB-blocker.md#a-stopped-takeover)). No run removes a marker, and the code reads every
+    read no marker. A takeover by that host refuses at its local-record step (`Local::Retained`, `next = stop`)
+    and carries no retirement request, and the standby goes on waiting. The status that wait publishes holds no
+    recovery part, so no report entry shows the refusal ([RB-blocker](RB-blocker.md#a-stopped-takeover)). No run
+    removes a marker, and the code reads every
     marker the same way, whichever run wrote it: a marker that an earlier build left at the fencing boundary,
     behind a process that ended with no refusal, reads as a retained refusal too. A `persist` entry is
     therefore a retained refusal, a failed write, or another refusal of
@@ -603,7 +605,11 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
     nothing of the volume. In each of these cases the request stands while the entry reads it, at `E = 0` for
     a `retention` that wraps `bump` and at `E = 1` for one that wraps a later refusal; escalate to
     `{escalation_owner}`. A `retention` that wraps `write`, `confirm` or `named` stands at `E = 1` while its
-    process stays parked, and a restart follows only a new start of that process. A `retention` request that
+    process stays parked, and a restart follows only a new start of that process. One such park ends by itself:
+    where the wrapped `confirm` reads store class `regression`, `namespace` or `withdrawn`, the host's store
+    client withdrew, the park's first role read is refused there and ends the incarnation (`Rerun::Records` in
+    `host/exit.rs`, `wait_with` in `host/serve.rs`), and the request ends with it, at most one view period after
+    it appeared. A `retention` request that
     wraps `bump` does not stand once its bump has committed: the restart's entry replaces it. Where that entry reads `local` with no flip request
     (`Local::Absent`), no request is left to serve or to escalate; record the two entries and take the
     host-local refusal through [RB-blocker](RB-blocker.md#a-record-read-failed-or-a-host-local-refusal). Where
