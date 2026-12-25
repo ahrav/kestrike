@@ -362,10 +362,7 @@ fn fetches(directory: &Path) -> Vec<Fetch> {
 /// `tlc_install` makes `root` in `lane`'s scratch directory with a copy of the lane script and of
 /// the committed declaration, and sets each `sha256` there to the digest of [`CURL`]'s output for
 /// that tool; [`JavaDigest::Cut`] truncates `java.sha256` to 63 digits. It runs
-/// `bash scripts/rust-lane.sh tlctools` in `root` with `HOME` set to [`HOME`]. `root` links the
-/// checkout's launcher, through which the lane reads the declaration with the tool `lane-read`,
-/// and the lane's `RUSTUP_HOME` and `CARGO_HOME` are those of [`homes`], so the launcher finds
-/// the test process's toolchains under the scratch `HOME`.
+/// `bash scripts/rust-lane.sh tlctools` in `root` with `HOME` set to [`HOME`].
 ///
 /// # Panics
 ///
