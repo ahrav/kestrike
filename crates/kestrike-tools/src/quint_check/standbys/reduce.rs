@@ -85,14 +85,8 @@ pub(in crate::quint_check) fn entries(case: &Case, own_init: Option<&str>) -> BT
 }
 
 /// `bare` blanks strings and comments while preserving byte offsets and line breaks. It refuses an
-/// unterminated span or a nonblank continuation line that starts with fewer than three spaces, and
-/// adds to `broken` each span that holds a line break: the line it opens on and its count of breaks.
-fn bare(
-    text: &str,
-    lines: &[&str],
-    case: &str,
-    broken: &mut Vec<(usize, usize)>,
-) -> Result<String, Refusal> {
+/// unterminated span or a nonblank continuation line that starts with fewer than three spaces.
+fn bare(text: &str, lines: &[&str], case: &str) -> Result<String, Refusal> {
     let mut out = String::with_capacity(text.len());
     let (mut end, mut counted, mut at) = (0, 0, 0);
     for m in QUOTED.find_iter(text) {
@@ -112,7 +106,6 @@ fn bare(
                 let reason = "a string or a block comment that continues onto a line not indented past two spaces";
                 return Err(refused(case, reason, line));
             }
-            broken.push((at, span.matches('\n').count()));
         }
         out.push_str(&text[end..m.start()]);
         out.extend(
@@ -251,14 +244,11 @@ struct Split<'t> {
     found: Vec<Item<'t>>,
     /// The open parentheses and brackets behind the last line of each item of `found`.
     left: Vec<(usize, usize)>,
-    /// Each string or comment that holds a line break: the line it opens on and its count of breaks.
-    broken: Vec<(usize, usize)>,
 }
 
 fn split<'t>(text: &'t str, case: &str) -> Result<Split<'t>, Refusal> {
     let lines: Vec<&str> = text.split('\n').collect();
-    let mut broken = Vec::new();
-    let bared = bare(text, &lines, case, &mut broken)?;
+    let bared = bare(text, &lines, case)?;
     let missing = |what: &str| Refusal(format!("{case}: the model holds no line that {what}"));
     let last = lines
         .iter()
@@ -293,7 +283,6 @@ fn split<'t>(text: &'t str, case: &str) -> Result<Split<'t>, Refusal> {
         last,
         found: walk.found,
         left: walk.left,
-        broken,
     })
 }
 
@@ -353,9 +342,6 @@ struct Block {
     /// The open parentheses and brackets ahead of the item's first line and behind its last.
     entered: (usize, usize),
     left: (usize, usize),
-    /// No string or comment holds the line break ahead of the item's first line or the one behind
-    /// its last.
-    apart: bool,
 }
 
 /// A model text as [`prune`] reads it whatever names a case keeps: the text's items in its order,
@@ -394,7 +380,6 @@ impl Sliced {
             last,
             found,
             left,
-            broken,
         } = split(text, case)?;
         let spaces: &[fn(&Item<'_>) -> bool] = match names {
             Names::Shared => &[|_| true],
@@ -424,11 +409,6 @@ impl Sliced {
             .filter(|(_, item)| prunable(item))
             .map(|(at, item)| (item.name.to_owned(), at))
             .collect();
-        // `held[line]` reads true where a string or a comment holds the break ahead of `line`.
-        let mut held = vec![false; lines.len() + 1];
-        for &(at, breaks) in &broken {
-            held[at + 1..=at + breaks].fill(true);
-        }
         let mut blocks = Vec::with_capacity(found.len());
         let (mut from, mut entered) = (first, (0, 0));
         for (item, &left) in found.iter().zip(&left) {
@@ -441,7 +421,6 @@ impl Sliced {
                 reaches: reaches(&item.lines, &named),
                 entered,
                 left,
-                apart: !held[from] && !held[to],
             });
             (from, entered) = (to, left);
         }
@@ -486,8 +465,8 @@ impl Sliced {
     /// and the names its code holds:
     ///
     /// - the bytes lie outside every item, in two items or on the break between two;
-    /// - a string or a comment holds a break at an end of the item, or the edited item leaves one
-    ///   open, so the text bare of strings and comments may differ outside the item;
+    /// - the edited item leaves a string or a comment open, so the text bare of strings and
+    ///   comments may differ behind the item;
     /// - the edited lines split as no one item of the same kind and name, or as one that a line
     ///   ahead of its doc comments and its opening line now belongs to another item's lines;
     /// - the edited item ends with another count of open parentheses or brackets, which the items
@@ -495,6 +474,11 @@ impl Sliced {
     ///
     /// Under none of these the lines outside the item split as they did, so [`Sliced::of`] gives
     /// the edited text the same items with the same names and, but for the one, the same lines.
+    /// No string or comment of a text that [`split`] splits holds the line break ahead of an item's
+    /// first line or behind its last: [`bare`] refuses one that continues onto a nonblank line not
+    /// indented past two spaces, which a doc comment, an opening line and the module's closing line
+    /// are, and the walk refuses the indented line that would end one ahead of the first item. So
+    /// the item's lines read bare by themselves as they do in the whole text.
     fn edited(&self, at: usize, len: usize, new: &str, case: &str) -> Option<Self> {
         let mut start = self.head.len() + 1;
         let mut place = None;
@@ -508,7 +492,7 @@ impl Sliced {
         }
         let (index, within) = place?;
         let block = &self.blocks[index];
-        if !block.apart || len == 0 {
+        if len == 0 {
             return None;
         }
         let mut text = String::with_capacity(block.text.len() - len + new.len());
@@ -516,7 +500,7 @@ impl Sliced {
         text.push_str(new);
         text.push_str(&block.text[within + len..]);
         let lines: Vec<&str> = text.split('\n').collect();
-        let bared = bare(&text, &lines, case, &mut Vec::new()).ok()?;
+        let bared = bare(&text, &lines, case).ok()?;
         let mut walk = Walk::entered(block.entered);
         for (nth, (&line, plain)) in lines.iter().zip(bared.split('\n')).enumerate() {
             let ends = walk.line(line, plain, case).ok()?;

@@ -132,6 +132,14 @@ fn an_edit_that_changes_the_text_outside_its_item_is_read_from_the_whole_text() 
     let opened = instanced(MODEL, "used(1) > 0", "used(1) > 0\n  val more = unused(1)");
     let same = "stray: mutation 1 changes no item of the case's instance";
     assert_eq!(opened, Err(same.to_owned()));
+    // The second line opens another item of the first's kind and name.
+    let twice = instanced(
+        MODEL,
+        "used(1) > 0",
+        "used(1) > 0\n  val safety = used(2) > 1",
+    );
+    let defined = "stray: the model defines ['safety'] more than once";
+    assert_eq!(twice, Err(defined.to_owned()));
     // A string or a comment that the edit opens runs into the items behind it.
     let quoted = instanced(MODEL, "x + 1", "x + 1 \"");
     let open = "stray: the model holds a string or a block comment that has no end: '  pure def used(x: int): int = x + 1 \"'";
