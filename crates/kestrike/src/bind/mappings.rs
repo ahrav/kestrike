@@ -14,6 +14,10 @@
 //!
 //! The file's `format` field names its format, and a reader refuses a file
 //! with no `format` line naming [`FORMAT`] before it reads any other key.
+//!
+//! Every read that returns a record decodes the record's bytes in one call that also takes their SHA-256
+//! (`Mappings::decoded`), so the digest a read returns is that of the bytes its record came from. THE
+//! RELEASE'S RECORD, which [`Released`](super::Released) states, rests on this pairing.
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
@@ -34,7 +38,7 @@ use super::host::{STATUS_BYTES, serial_of};
 use super::identity::{format_pci, parse_pci};
 use super::kind::{DeviceKind, is_serial};
 use super::record_step::{RecordStep, StepWriter, step};
-use super::wc::{WcManifest, WcModule};
+use super::wc::{WcManifest, WcModule, sha256};
 use crate::net::MAX_PEERS;
 
 pub(crate) const MAPPINGS_NAME: &str = "mappings";
@@ -1443,6 +1447,17 @@ impl Mappings {
     }
 
     pub(crate) fn read_regular(path: &Path) -> Result<Self, MappingsError> {
+        Self::read_digested(path).map(|(record, _)| record)
+    }
+
+    /// [`read`](Self::read) with the SHA-256 of the bytes that read decoded, as [`decoded`](Self::decoded)
+    /// returns it: a caller that takes a device from the record holds the digest of the bytes it took the
+    /// device from.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`read`](Self::read).
+    pub(crate) fn read_digested(path: &Path) -> Result<(Self, String), MappingsError> {
         let bytes = Self::read_bytes(path, MAPPINGS_BYTES, |_| true).map_err(MappingsError::Io)?;
         Self::decoded(bytes)
     }
@@ -1474,6 +1489,21 @@ impl Mappings {
         name: &OsStr,
         accept: impl FnOnce(&fs::Metadata) -> bool,
     ) -> Result<Self, MappingsError> {
+        Self::read_digested_in(directory, name, accept).map(|(record, _)| record)
+    }
+
+    /// [`read_in_where`](Self::read_in_where) with the SHA-256 of the bytes that read decoded, as
+    /// [`decoded`](Self::decoded) returns it. A release reads its record through this call under the owner
+    /// lock, so the digest it reports is of the bytes it decoded there (THE RELEASE'S RECORD).
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`read_in_where`](Self::read_in_where).
+    pub(crate) fn read_digested_in(
+        directory: &HeldDirectory,
+        name: &OsStr,
+        accept: impl FnOnce(&fs::Metadata) -> bool,
+    ) -> Result<(Self, String), MappingsError> {
         let bytes = Self::read_bytes_in(directory, name, MAPPINGS_BYTES, accept)
             .map_err(MappingsError::Io)?;
         Self::decoded(bytes)
@@ -1492,10 +1522,16 @@ impl Mappings {
         Self::read_through(Opened::Named(name), &file, bound, accept)
     }
 
-    fn decoded(bytes: Vec<u8>) -> Result<Self, MappingsError> {
+    /// Decodes the bytes of one read of a record and returns, beside the record, their SHA-256 as 64 lowercase
+    /// hexadecimal digits. Every read that returns a record decodes here. The digest is taken in this call
+    /// from the bytes it decodes, every byte of them as the file held them, and no second read of the file
+    /// serves it, so a record and its digest always come from one read. THE RELEASE'S RECORD rests on this
+    /// pairing. A caller that wants no digest drops it.
+    fn decoded(bytes: Vec<u8>) -> Result<(Self, String), MappingsError> {
         let text = String::from_utf8(bytes)
             .map_err(|_| MappingsError::Io(io::ErrorKind::InvalidData.into()))?;
-        Self::parse(&text)
+        let record = Self::parse(&text)?;
+        Ok((record, sha256(text.as_bytes())))
     }
 
     fn parse(text: &str) -> Result<Self, MappingsError> {
