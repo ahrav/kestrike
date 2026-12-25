@@ -38,6 +38,7 @@ mod send;
 mod succession;
 mod unknown_build;
 mod wait;
+mod ways_on;
 mod wide;
 
 pub(crate) use self::gate::{admitted_pairs, solo, tick};
