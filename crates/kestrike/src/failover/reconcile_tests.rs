@@ -15311,8 +15311,9 @@ fn stand_beside(store: &Shared, row: Beside) {
 /// slot on the host as well, with the other shard's record naming the host standby, owner or holder of its
 /// spare, with no record of the other shard, with a pair pinned to the entry, with a pair pinned to an earlier
 /// entry of the host, which the detach of the later entry's instance would leave recorded, and over an entry
-/// that binds no instance, whose end would take its instance from the directory's row for the host: the end step
-/// is handed that row and a listing under which it binds such an entry of a volume the shard's own record names.
+/// that binds no instance, whose end would take its instance from the directory's row for the host. The end step
+/// is handed that row: on a volume whose record names the shard, the end binds the row's instance to such an
+/// entry at its one write (`end_attach_bound_binds_a_free_instance_to_an_unbound_entry_and_ends_it`).
 /// The two rows with a pair hold no gone entry, since a gone mark follows the drop of the host's pair, so
 /// `relisted` and the retry of the gone mark over a gone entry are judged in the other rows. `end_attach`, which
 /// takes no zone, refuses the live entry in the row of the exit too.
