@@ -1161,11 +1161,12 @@ fn a_new_attach_is_admitted_exactly_where_each_owed_mark_keeps_a_row_behind_it()
     use super::actuate::reconciler_client;
     use crate::failover::reconcile::{Binding, ReconcileError, Reconciler, StandbyGate};
     use crate::failover::records::VolumeRecord;
-    use crate::failover::standbys::Attach;
+    use crate::failover::standbys::{Attach, Population, Refusal};
     #[derive(Clone, Copy)]
     enum Row {
         StandbyHasItsOwn,
         GoneOn(fn(Host, Host) -> Host),
+        MarkedBefore,
     }
     let rows = [
         (
@@ -1186,6 +1187,12 @@ fn a_new_attach_is_admitted_exactly_where_each_owed_mark_keeps_a_row_behind_it()
             15,
             false,
         ),
+        (
+            "the attaching host's own gone entry behind its mark",
+            Row::MarkedBefore,
+            15,
+            false,
+        ),
     ];
     for (name, row, len, admitted) in rows {
         let (mut cell, owner) = fenced_cell();
@@ -1198,7 +1205,7 @@ fn a_new_attach_is_admitted_exactly_where_each_owed_mark_keeps_a_row_behind_it()
             held.events.last_mut().unwrap().instance = bound;
             seq
         };
-        if matches!(row, Row::GoneOn(_)) {
+        if !matches!(row, Row::StandbyHasItsOwn) {
             attach(&mut cell, third);
             end(&cell, third);
         }
@@ -1215,12 +1222,21 @@ fn a_new_attach_is_admitted_exactly_where_each_owed_mark_keeps_a_row_behind_it()
                     let pair = held.pairs.iter_mut().find(|pair| pair.host == standby);
                     pair.unwrap().attach = seq;
                 }
-                Row::GoneOn(host) => {
+                Row::GoneOn(_) | Row::MarkedBefore => {
                     held.events.retain(|entry| entry.host != standby);
                     held.pairs.retain(|pair| pair.host != standby);
                     entry(held, EventKind::Detach, owner, None);
+                }
+            }
+            match row {
+                Row::StandbyHasItsOwn => {}
+                Row::GoneOn(host) => {
                     let gone = crate::failover::sim::host(78);
                     entry(held, EventKind::Gone, gone, Some(host(owner, fresh)));
+                }
+                Row::MarkedBefore => {
+                    entry(held, EventKind::Gone, fresh, Some(fresh));
+                    entry(held, EventKind::Detach, fresh, None);
                 }
             }
         });
@@ -1239,6 +1255,21 @@ fn a_new_attach_is_admitted_exactly_where_each_owed_mark_keeps_a_row_behind_it()
         let gate = StandbyGate::qualified();
         let mut steps = Reconciler::new(reconciler_client(cell.store()));
         let active = cell.shard(1).active;
+        if matches!(row, Row::MarkedBefore) {
+            let reserved = steps.reserve(
+                &gate,
+                &Population { cap: 8 },
+                &bounds,
+                super::observe::ZONE,
+                shard(1),
+                Target::of(&cell.shard(1)),
+                &crate::failover::standbys::tests::roomy(fresh),
+                |_| None,
+                |_| true,
+            );
+            let closed = Err(ReconcileError::Population(Refusal::Closed));
+            assert_eq!(reserved, closed, "{name}: the reservation");
+        }
         let recorded = steps.record_standby(&gate, shard(1), active, fresh, ERA, &bounds, &binding);
         let refused = (!admitted).then_some(ReconcileError::Conflict);
         assert_eq!(recorded.err(), refused, "{name}");

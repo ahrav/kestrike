@@ -2363,8 +2363,12 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             return Err(ReconcileError::Conflict);
         }
         let host = candidate.writer.host;
-        let own = held_volume.events.iter().rfind(|event| event.host == host);
-        let entry = (host, own.and_then(|event| event.instance));
+        let mut own = held_volume
+            .events
+            .iter()
+            .rev()
+            .filter(|event| event.host == host);
+        let entry = (host, own.find_map(|event| event.instance));
         let attach = Attach::reserving(held_volume, record.value(), entry, bounds);
         let empty = Census::empty(zone);
         let census = held.as_ref().map_or(&empty, |r| r.value());
