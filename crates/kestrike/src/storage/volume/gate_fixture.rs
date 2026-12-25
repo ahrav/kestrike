@@ -452,9 +452,7 @@ pub(crate) struct Registry {
     pub(crate) lost_queries: usize,
     pub(crate) lost_unwinds_at: Option<usize>,
     pub(crate) held: usize,
-    /// When `unrung` is set, `Reserving` holds each medium command it accepts in the simulated device and releases it
-    /// after its next pick's reap, which models a completion poll that rings the submission doorbell.
-    pub(crate) unrung: Option<(super::super::device::sim::SimControl, Vec<CommandToken>)>,
+    pub(crate) unrung: bool,
 }
 
 /// The test's handle on a [`Reserving`] driver's registry.
@@ -556,7 +554,7 @@ impl Default for Registry {
             lost_queries: 0,
             lost_unwinds_at: None,
             held: 0,
-            unrung: None,
+            unrung: false,
         }
     }
 }
@@ -729,9 +727,8 @@ impl Registry {
 #[cfg(test)]
 impl Reserving {
     fn hold_unrung(&mut self, token: CommandToken) {
-        if let Some((control, unrung)) = self.registry.borrow_mut().unrung.as_mut() {
-            control.hold(token);
-            unrung.push(token);
+        if self.registry.borrow().unrung {
+            self.inner.control().leave_unrung(token);
         }
     }
 
@@ -959,10 +956,8 @@ unsafe impl Disk for Reserving {
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
         let limit = sink.remaining();
         self.pick_into(sink);
-        if let Some((control, unrung)) = self.registry.borrow_mut().unrung.as_mut() {
-            for token in unrung.drain(..) {
-                control.release(token);
-            }
+        if self.registry.borrow().unrung {
+            self.inner.control().ring();
         }
         let pushed = limit - sink.remaining();
         crate::instrument::unmeasured(|| {
