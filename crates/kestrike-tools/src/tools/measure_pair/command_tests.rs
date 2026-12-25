@@ -3293,6 +3293,27 @@ fn a_padded_header_of_form_2_is_read_by_the_form_s_reader() {
     assert!(ended.err[0].ends_with(refusal), "{:?}", ended.err);
 }
 
+/// The 4,096-byte row limit counts all bytes before the line feed, including blanks between
+/// members.
+#[test]
+fn a_driver_s_row_at_its_bound_is_read_and_a_byte_past_it_is_refused() {
+    let desk = Desk::new();
+    let driver = driver();
+    let compact = desk.lines(&driver, &[]);
+    assert_eq!(compact.code, 0, "{:?}", compact.err);
+    let row = rows(&driver, "load").start;
+    let padded = |bytes: usize| {
+        let mut lines = driver.clone();
+        let blanks = " ".repeat(bytes - driver[row].len());
+        lines[row] = driver[row].replacen(',', &format!(",{blanks}"), 1);
+        assert_eq!(lines[row].len(), bytes);
+        lines
+    };
+    assert_eq!(desk.lines(&padded(4_096), &[]), compact);
+    let refusal = format!("line {}: is longer than 4096 bytes", row + 1);
+    refused(&desk, &padded(4_097), &refusal);
+}
+
 /// A load phase that spans no time gives the note of `fill-throughput` and the six other lines,
 /// and its rate, its mean in flight and its held share in the record are `null`: every load row of the fixture intended, started and
 /// ended at the phase's begin, where requests of no length at one stamp count as one in flight,
