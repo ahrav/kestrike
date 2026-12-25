@@ -1488,6 +1488,33 @@ fn the_record_rounds_a_closed_loop_rate_down_to_whole_rows_a_second() {
     assert_eq!(held(&record, &["rates"]), rates);
 }
 
+/// The test requires each closed-loop phase rate to include every request row, regardless of
+/// outcome.
+#[test]
+fn the_record_s_rates_count_a_refused_fill_and_a_get_that_ended_in_an_error() {
+    let desk = Desk::new();
+    let driver = driver();
+    let (load, saturation) = (rows(&driver, "load"), rows(&driver, "saturation"));
+    assert_eq!((load.len(), saturation.len()), (64, 392));
+    let span = |phase: &std::ops::Range<usize>| {
+        stamp(&driver[phase.end]) - stamp(&driver[phase.start - 1])
+    };
+    assert_eq!((span(&load), span(&saturation)), (670, 1_000_000));
+    let mut lines = errored(&driver, saturation.start + 5);
+    let fill = load.start + 3;
+    lines[fill] = lines[fill].replace("\"acked\"", "\"refused\"");
+    let last = lines.len() - 1;
+    lines[last] = counted(&lines[last], "fills", |fills| fills - 1);
+    let (_, record) = recorded(&desk, &lines, "record.json");
+    let others = ["refused", "error"].map(|outcome| held(&record, &["outcomes", outcome]));
+    assert_eq!(others, ["1", "1"]);
+    // Phase rates use whole rows per second, rounded down.
+    let (filled, read) = (64 * 1_000_000 / 670, 392 * 1_000_000 / 1_000_000);
+    assert_eq!((filled, read), (95_522, 392));
+    let rates = format!(r#"{{"load": {filled}, "saturation": {read}}}"#);
+    assert_eq!(held(&record, &["rates"]), rates);
+}
+
 /// The hit gate's record gives its header's `started_unix_ms` times 1,000 exactly, also where
 /// the product passes 2^64 - 1: a start of 18,446,744,073,709,552 milliseconds reads
 /// 18,446,744,073,709,552,000 microseconds.
