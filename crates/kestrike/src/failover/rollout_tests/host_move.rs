@@ -528,7 +528,7 @@ fn a_retry_waits_busy_while_its_host_or_its_transfer_s_target_stands_under_a_mov
 #[test]
 fn a_host_move_waits_out_the_rebuild_the_zone_holds_a_standing_halt_input_and_a_latched_halt() {
     type Spoil = fn(&mut World);
-    let cases: [(&str, Spoil, Reason); 7] = [
+    let cases: [(&str, Spoil, Reason); 8] = [
         (
             "warm-up",
             |world| world.inputs.warming = true,
@@ -544,6 +544,11 @@ fn a_host_move_waits_out_the_rebuild_the_zone_holds_a_standing_halt_input_and_a_
             "listings",
             |world| world.inputs.control_plane = false,
             Reason::ControlPlane,
+        ),
+        (
+            "the operator's hold",
+            |world| world.inputs.operator = true,
+            Reason::OperatorHold,
         ),
         ("hosts", |world| world.inputs.hosts = true, Reason::Hosts),
         (

@@ -1051,7 +1051,7 @@ fn each_non_canonical_byte_refuses_with_its_rule() {
     let reasons = crate::failover::rollout::Reason::COUNT as u8;
     let ended = alarms - 8;
     let enrolling = alarms - 4;
-    let cases: [Edit<'_>; 30] = [
+    let cases: [Edit<'_>; 31] = [
         ("a flag byte of 2", &[(stale, 2)], 0, ReportError::Flag),
         (
             "one more shard enrolling past the stuck bound than shards that read enrolling",
@@ -1079,18 +1079,24 @@ fn each_non_canonical_byte_refuses_with_its_rule() {
         ),
         (
             "the gate reason host-move, a command's decision",
-            &[(gate + 1, reasons - 2)],
+            &[(gate + 1, reasons - 3)],
             0,
             ReportError::Field,
         ),
         (
             "the gate reason owns, a command's decision",
-            &[(gate + 1, reasons - 1)],
+            &[(gate + 1, reasons - 2)],
             0,
             ReportError::Field,
         ),
         (
             "the gate reason inventory beside halted",
+            &[(gate + 1, reasons - 1)],
+            0,
+            ReportError::Field,
+        ),
+        (
+            "the gate reason operator-hold beside halted",
             &[(gate + 1, reasons)],
             0,
             ReportError::Field,

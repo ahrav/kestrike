@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 8 |
+| Revision | 9 |
 | Status | DRAFT |
 | Outcome | The zone's reconciler starts no new attach and runs no replacement step past the correlated hold's write while the hold is set, and resumes them when it is cleared. A run that cannot read back its claim on an inherited hold at step 1 leaves the hold set, releases the lock and stops. |
 | Applies to / excludes | The directory's `zone_hold` flag of one zone. Excludes the zone host hold, which the loop computes from host verdicts. |
@@ -42,6 +42,14 @@ new one, and its designation once that entry's pair is enrolled. `fresh-held-ope
 while the hold is set: the count holds every shard the tick read whose need is fresh, whether or not the hold is
 what stops that shard (step 2). On a failed or refused directory read the loop keeps the last admitted directory's
 hold.
+
+The deploy gate reads the hold of the directory its tick admitted. While it is set the gate admits no restart,
+handoff or host move, sends no copy of a request it admitted and reads `Held` with `OperatorHold`
+([RB-wave](RB-wave.md) step 4). A `Rollback` installs and restarts nothing under the hold, so a rollback waits
+for the clear, which follows step 1's rules: a hold whose reason is unresolved, or on which another run relies,
+stays set. The hold takes back no request that left before it: a shard that such a handoff leaves with an owner
+and no standby, where its next standby needs a new attach, reads `Enrolling` with need `Standby` until the hold
+clears, as an enrollment that the hold stops in phase `Recorded` does (step 2).
 
 ### Step 1: Set or clear the flag
 

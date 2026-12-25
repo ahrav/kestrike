@@ -42,6 +42,7 @@ enum Step {
     Stale(u64),
     List,
     Alarm(bool),
+    Hold(bool),
     Crowd(bool),
     Removed(u32),
     Wait,
@@ -106,6 +107,7 @@ fn step(draw: &mut Draw, crowded: bool) -> Step {
         84..=87 => Step::Alarm(draw.below(2) == 0),
         88..=93 if crowded => Step::Crowd(draw.below(3) != 0),
         94..=95 => Step::Removed(at),
+        96..=97 => Step::Hold(draw.below(2) == 0),
         _ => Step::Wait,
     }
 }
@@ -365,6 +367,7 @@ impl Run {
             Step::Stale(number) => world.hosts.get_mut(&host(number)).unwrap().fresh = false,
             Step::List => world.omitted.clear(),
             Step::Alarm(raised) => world.inputs.store_alarm = raised,
+            Step::Hold(raised) => world.inputs.operator = raised,
             Step::Crowd(omitted) => match omitted {
                 true => world.omitted.clone_from(&self.extra),
                 false => world.omitted.clear(),
