@@ -9,22 +9,24 @@
  * lines that arrive during the hold.
  *
  * The queue holds at most QUEUE_LINES lines and QUEUE_BYTES bytes, beside the batch that the writer
- * thread has taken. Until the writer thread takes the batch, enqueued drops and counts each line it
+ * thread has taken. The writer thread writes each line separately, so QUEUE_LINES limits the lines that
+ * one batch writes. Until the writer thread takes the batch, enqueued drops and counts each line it
  * receives, starting with the first that exceeds either limit. The writer thread prints the count
  * after the batch's lines.
  *
- * DPDK's lines keep their order. An SPDK line can reach standard error ahead of an earlier DPDK line.
+ * Queued lines keep their order among themselves. Other output can reach standard error ahead of an
+ * earlier queued line: SPDK's lines, and the held lines that a caller writes after a hold. A queued
+ * line goes to the file that descriptor 2 names when the writer thread writes it.
  *
- * The atexit handler drained flushes DPDK's stream, then waits until the queue is written or
- * DRAIN_SECONDS pass. It runs on exit and on a return from main. After _exit, abort or a fatal signal,
- * queued lines stay unwritten.
+ * The destructor drained runs on exit and on a return from main, after the atexit handlers. It flushes
+ * DPDK's stream, then waits until the queue is written or DRAIN_SECONDS pass. Lines logged after
+ * drained can stay unwritten, as can queued lines after _exit, abort or a fatal signal.
  */
 
 #define _GNU_SOURCE
 #include <errno.h>
 #include <inttypes.h>
 #include <limits.h>
-#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -63,13 +65,13 @@ struct queue {
 	uint64_t dropped;
 };
 
-/* held_lock protects filling, its queue and writing. The writer thread reads its batch after releasing held_lock. */
+/* held_lock protects filling, its queue and running. The writer thread reads its batch after releasing held_lock. */
 static struct queue queues[2];
 static struct queue *filling = &queues[0];
-static bool writing;
+static bool running;
 static pthread_cond_t queued = PTHREAD_COND_INITIALIZER;
-static pthread_cond_t written;
-/* print_lock keeps the parts of one line together on standard error. */
+static pthread_cond_t written = PTHREAD_COND_INITIALIZER;
+/* SPDK's callback and the writer thread hold print_lock across the parts of one line. */
 static pthread_mutex_t print_lock = PTHREAD_MUTEX_INITIALIZER;
 
 _Static_assert(SPDK_LOG_ERROR == 0 && SPDK_LOG_WARN == 1 && SPDK_LOG_NOTICE == 2 &&
@@ -147,16 +149,18 @@ static bool closed(bool *hold)
 	return refused;
 }
 
+/* The caller must hold print_lock. Writing to STDERR_FILENO keeps printed independent of the stderr stream lock. */
 static void printed(const char *text, size_t len)
 {
 	while (len > 0) {
-		size_t part = len < PIPE_BUF ? len : PIPE_BUF;
+		ssize_t wrote = write(STDERR_FILENO, text, len < PIPE_BUF ? len : PIPE_BUF);
 
-		if (fwrite(text, 1, part, stderr) != part) {
+		if (wrote > 0) {
+			text += wrote;
+			len -= (size_t)wrote;
+		} else if (wrote == 0 || errno != EINTR) {
 			return;
 		}
-		text += part;
-		len -= part;
 	}
 }
 
@@ -226,12 +230,10 @@ static void logged(int level, const char *file, const int line, const char *func
 			text[kept - 1] = '\n';
 		}
 		pthread_mutex_lock(&print_lock);
-		flockfile(stderr);
 		printed(text, kept);
 		if (whole != NULL) {
 			printed(whole + (kept - prefix), size - (kept - prefix));
 		}
-		funlockfile(stderr);
 		pthread_mutex_unlock(&print_lock);
 	}
 	free(whole);
@@ -247,7 +249,6 @@ static size_t line_len(const char *text, size_t len)
 /* The caller must hold held_lock and call enqueued outside a hold. */
 static void enqueued(const char *text, size_t len)
 {
-	pthread_cond_signal(&queued);
 	if (filling->dropped != 0 || filling->lines == QUEUE_LINES ||
 	    len > QUEUE_BYTES - filling->len) {
 		filling->dropped++;
@@ -258,44 +259,10 @@ static void enqueued(const char *text, size_t len)
 	filling->lines++;
 }
 
-static ssize_t wrote_dpdk(void *cookie, const char *text, size_t size)
-{
-	size_t at = 0;
-
-	(void)cookie;
-	pthread_mutex_lock(&held_lock);
-	while (at < size) {
-		size_t len = line_len(text + at, size - at);
-
-		if (holding) {
-			appended(text + at, len);
-		} else {
-			enqueued(text + at, len);
-		}
-		at += len;
-	}
-	pthread_mutex_unlock(&held_lock);
-	return (ssize_t)size;
-}
-
-/* Writing to STDERR_FILENO keeps sent independent of the stderr stream lock. */
 static void sent(const char *text, size_t len)
 {
 	pthread_mutex_lock(&print_lock);
-	while (len > 0) {
-		ssize_t wrote = write(STDERR_FILENO, text, len < PIPE_BUF ? len : PIPE_BUF);
-
-		if (wrote > 0) {
-			text += wrote;
-			len -= (size_t)wrote;
-		} else if (wrote < 0 && errno == EAGAIN) {
-			struct pollfd room = {.fd = STDERR_FILENO, .events = POLLOUT};
-
-			poll(&room, 1, -1);
-		} else if (wrote == 0 || errno != EINTR) {
-			break;
-		}
-	}
+	printed(text, len);
 	pthread_mutex_unlock(&print_lock);
 }
 
@@ -322,9 +289,9 @@ static bool forwarded(const struct queue *batch, bool ended)
 	return ended;
 }
 
-static bool pending(void)
+static bool pending(const struct queue *queue)
 {
-	return filling->len != 0 || filling->dropped != 0;
+	return queue->len != 0 || queue->dropped != 0;
 }
 
 static void *writer(void *unused)
@@ -336,14 +303,12 @@ static void *writer(void *unused)
 	for (;;) {
 		struct queue *batch = filling;
 
-		if (!pending()) {
-			writing = false;
+		if (!pending(batch)) {
 			pthread_cond_broadcast(&written);
 			pthread_cond_wait(&queued, &held_lock);
 			continue;
 		}
 		filling = batch == &queues[0] ? &queues[1] : &queues[0];
-		writing = true;
 		pthread_mutex_unlock(&held_lock);
 		ended = forwarded(batch, ended);
 		pthread_mutex_lock(&held_lock);
@@ -354,7 +319,50 @@ static void *writer(void *unused)
 	return NULL;
 }
 
-static void drained(void)
+/*
+ * The caller must hold held_lock. If pthread_create fails, the next queued line tries again.
+ * The writer thread blocks signals because a handler that logs through SPDK could wait for the
+ * print_lock that the interrupted thread holds.
+ */
+static void started(void)
+{
+	pthread_t thread;
+	sigset_t all, entered;
+
+	if (running) {
+		return;
+	}
+	sigfillset(&all);
+	pthread_sigmask(SIG_SETMASK, &all, &entered);
+	running = pthread_create(&thread, NULL, writer, NULL) == 0;
+	pthread_sigmask(SIG_SETMASK, &entered, NULL);
+}
+
+static ssize_t wrote_dpdk(void *cookie, const char *text, size_t size)
+{
+	size_t at = 0;
+
+	(void)cookie;
+	pthread_mutex_lock(&held_lock);
+	if (!holding) {
+		started();
+		pthread_cond_signal(&queued);
+	}
+	while (at < size) {
+		size_t len = line_len(text + at, size - at);
+
+		if (holding) {
+			appended(text + at, len);
+		} else {
+			enqueued(text + at, len);
+		}
+		at += len;
+	}
+	pthread_mutex_unlock(&held_lock);
+	return (ssize_t)size;
+}
+
+__attribute__((destructor(101))) static void drained(void)
 {
 	FILE *stream = spdk_sys_log_stream();
 	struct timespec limit;
@@ -366,37 +374,10 @@ static void drained(void)
 	clock_gettime(CLOCK_MONOTONIC, &limit);
 	limit.tv_sec += DRAIN_SECONDS;
 	pthread_mutex_lock(&held_lock);
-	while ((pending() || writing) &&
-	       pthread_cond_timedwait(&written, &held_lock, &limit) == 0) {
+	while (running && (pending(&queues[0]) || pending(&queues[1])) &&
+	       pthread_cond_clockwait(&written, &held_lock, CLOCK_MONOTONIC, &limit) == 0) {
 	}
 	pthread_mutex_unlock(&held_lock);
-}
-
-static bool started(void)
-{
-	pthread_condattr_t monotonic;
-	pthread_t thread;
-	sigset_t all, entered;
-	int failed;
-
-	if (pthread_condattr_init(&monotonic) != 0) {
-		return false;
-	}
-	failed = pthread_condattr_setclock(&monotonic, CLOCK_MONOTONIC);
-	failed = failed != 0 ? failed : pthread_cond_init(&written, &monotonic);
-	pthread_condattr_destroy(&monotonic);
-	if (failed != 0 || atexit(drained) != 0) {
-		return false;
-	}
-	sigfillset(&all);
-	pthread_sigmask(SIG_SETMASK, &all, &entered);
-	failed = pthread_create(&thread, NULL, writer, NULL);
-	pthread_sigmask(SIG_SETMASK, &entered, NULL);
-	if (failed != 0) {
-		return false;
-	}
-	pthread_detach(thread);
-	return true;
 }
 
 static void install(void)
@@ -406,20 +387,17 @@ static void install(void)
 
 	spdk_log_open(logged);
 	stream = fopencookie(NULL, "w", writes);
-	if (stream == NULL) {
-		return;
+	if (stream != NULL) {
+		setvbuf(stream, dpdk_text, _IOLBF, sizeof(dpdk_text));
+		pthread_mutex_lock(&held_lock);
+		started();
+		dpdk_stream = stream;
+		pthread_mutex_unlock(&held_lock);
+		rte_openlog_stream(stream);
 	}
-	if (!started()) {
-		fclose(stream);
-		return;
-	}
-	setvbuf(stream, dpdk_text, _IOLBF, sizeof(dpdk_text));
-	pthread_mutex_lock(&held_lock);
-	dpdk_stream = stream;
-	pthread_mutex_unlock(&held_lock);
-	rte_openlog_stream(stream);
 }
 
+/* The stream stays open until the process ends, so callers must leave it open. It is NULL before the first hold. */
 FILE *spdk_sys_log_stream(void)
 {
 	FILE *stream;
