@@ -14,7 +14,7 @@ use kestrike_tools::text::Text;
 
 use super::cuts::cut_all;
 use super::held::{document_in, held_in};
-use super::read::{Form, read_file, read_text};
+use super::read::{Form, bounded, read_file, read_text};
 use super::walking::{Kind, tbd_holds, walk, word_rows_hold};
 use super::{Cut, Region, Row, Step, cut, document, hand, held, table, top, written};
 use crate::scratch_support::{Held, scratch_root};
@@ -2028,19 +2028,35 @@ fn a_word_row_refuses_a_document_one_byte_over_eight_mib() {
 
 #[test]
 fn the_walk_refuses_a_table_one_byte_over_eight_mib_and_reads_one_at_the_limit() {
+    let (open, close) = HAND_ROW.split_at(HAND_ROW.len() - 1);
+    let padded = |length: usize| {
+        let mut table = open.as_bytes().to_vec();
+        table.resize(length - close.len(), b' ');
+        table.extend_from_slice(close.as_bytes());
+        table
+    };
     let tree = Tree::new();
-    let mut long = HAND_ROW.as_bytes().to_vec();
-    long.resize((8 << 20) + 1, b' ');
-    tree.write("tables/long.json", &long);
+    tree.write("tables/long.json", &padded((8 << 20) + 1));
     alone(
         &tree,
         Kind::Forms,
         "tables/long.json: the file exceeds 8388608 bytes",
     );
-    long.pop();
     let at_limit = Tree::new();
-    at_limit.write("tables/long.json", &long);
+    at_limit.write("tables/long.json", &padded(8 << 20));
     assert_eq!(at_limit.walk(Kind::Forms), NONE);
+}
+
+#[test]
+fn the_bounded_read_takes_one_byte_past_its_limit_from_a_longer_source() {
+    let mut longer = io::Cursor::new(vec![b'x'; 64]);
+    assert_eq!(
+        bounded(&mut longer, 16),
+        Err("the file exceeds 16 bytes".to_owned())
+    );
+    assert_eq!(longer.position(), 17);
+    let mut whole = io::Cursor::new(vec![b'x'; 16]);
+    assert_eq!(bounded(&mut whole, 16), Ok("x".repeat(16)));
 }
 
 /// A row reads a runbook as the readiness check reads one. A reader that opens the joined path with
