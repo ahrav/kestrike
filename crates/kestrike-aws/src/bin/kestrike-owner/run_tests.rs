@@ -296,10 +296,10 @@ fn file_at_its_limit() -> (PathBuf, std::fs::File, u64) {
 
 /// A lab build's answer, as `main` gives it, in a child that starts with the default action for a write at the
 /// file size limit and with that signal open on its thread, whatever action and mask it inherited, and whose
-/// standard error is a regular file at its soft size limit. The answer writes the lab line and then, for
-/// `reset` over a command line of another form, its usage with the status of a refused command line, and each
-/// write meets the limit: behind the answer's first act, which sets the write signals ignored, each fails as a
-/// write, the file keeps its size, and the word's status stands.
+/// standard error is a regular file at its soft size limit. The answer writes the lab line and then, for `run`
+/// with no further word, its usage with the status of a refused command line, and each write meets the limit:
+/// behind the answer's first act, which sets the write signals ignored, each fails as a write, the file keeps
+/// its size, and the word's status stands.
 fn unprotected() {
     // An ignored signal stays ignored across the start of a process, and a blocked one stays blocked on the
     // thread that runs the case, so the child sets the default action and opens the signal on its thread.
@@ -318,7 +318,7 @@ fn unprotected() {
     let (path, file, size) = file_at_its_limit();
     let status = {
         let _filed = swapped(file.as_fd(), io::stderr().as_fd());
-        crate::answered(&words(&["reset"]))
+        crate::answered(&words(&["run"]))
     };
     assert_eq!(file.metadata().expect("the file's size").len(), size);
     child::report(&format!("answered {status:?}"));
@@ -350,8 +350,10 @@ fn supervised(id: &str) -> Vec<String> {
 /// A lab word answered in a process that set no signal's action, with its standard error a regular file at
 /// its soft size limit, ends with the word's own status and on no signal: the binary sets the write signals
 /// ignored ahead of its lab line and of all three lab words, so the write of the lab line and the write of
-/// `reset`'s usage each fail as a write ([`unprotected`]). A child the signal ended reports nothing and fails
-/// the case, and so ends a child whose answer writes the lab line ahead of the signals' setting.
+/// `run`'s usage each fail as a write ([`unprotected`]). A child the signal ended reports nothing and fails
+/// the case, and so ends a child whose answer writes the lab line ahead of the signals' setting. The child
+/// answers `run` through the binary's entry: an entry that hands the word to no module answers nothing, and
+/// the case fails on the status it reports.
 #[test]
 fn a_lab_word_answered_under_a_file_size_limit_ends_with_its_status_and_not_on_a_signal() {
     if child::is_child(UNPROTECTED_CASE) {
