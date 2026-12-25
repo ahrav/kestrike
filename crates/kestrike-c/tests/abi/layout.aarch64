@@ -1,0 +1,145 @@
+struct kestrike_pool size 12 alignment 4
+field kestrike_pool kind offset 0 width 4 type uint32_t
+field kestrike_pool count offset 4 width 4 type uint32_t
+field kestrike_pool buffer_len offset 8 width 4 type uint32_t
+struct kestrike_peer size 6 alignment 2
+field kestrike_peer address offset 0 width 4 type uint8_t[4]
+field kestrike_peer port offset 4 width 2 type uint16_t
+struct kestrike_client size 64 alignment 8
+field kestrike_client fetch_retry_us offset 0 width 8 type uint64_t
+field kestrike_client upload_retry_us offset 8 width 8 type uint64_t
+field kestrike_client bootstrap_retry_us offset 16 width 8 type uint64_t
+field kestrike_client endpoint offset 24 width 4 type uint32_t
+field kestrike_client principal offset 28 width 4 type uint32_t
+field kestrike_client slots offset 32 width 4 type uint32_t
+field kestrike_client window offset 36 width 4 type uint32_t
+field kestrike_client fetch_attempts offset 40 width 4 type uint32_t
+field kestrike_client fetch_window offset 44 width 4 type uint32_t
+field kestrike_client fetch_boxes offset 48 width 4 type uint32_t
+field kestrike_client upload_attempts offset 52 width 4 type uint32_t
+field kestrike_client bootstrap_attempts offset 56 width 4 type uint32_t
+field kestrike_client batch offset 60 width 4 type uint32_t
+struct kestrike_slot size 16 alignment 8
+field kestrike_slot endpoints offset 0 width 8 type const uint32_t *
+field kestrike_slot endpoints_count offset 8 width 4 type uint32_t
+field kestrike_slot shard offset 12 width 4 type uint32_t
+struct kestrike_config size 200 alignment 8
+field kestrike_config size offset 0 width 4 type uint32_t
+field kestrike_config version offset 4 width 4 type uint32_t
+field kestrike_config pools offset 8 width 8 type const kestrike_pool *
+field kestrike_config nodes offset 16 width 8 type const uint32_t *
+field kestrike_config peers offset 24 width 8 type const kestrike_peer *
+field kestrike_config hugepage_dir offset 32 width 8 type const uint8_t *
+field kestrike_config mappings offset 40 width 8 type const uint8_t *
+field kestrike_config key offset 48 width 8 type const uint8_t *
+field kestrike_config clients offset 56 width 8 type const kestrike_client *
+field kestrike_config slots offset 64 width 8 type const kestrike_slot *
+field kestrike_config batch offset 72 width 8 type uint64_t
+field kestrike_config recovery_us offset 80 width 8 type uint64_t
+field kestrike_config teardown_us offset 88 width 8 type uint64_t
+field kestrike_config engine_bytes offset 96 width 8 type uint64_t
+field kestrike_config idle_sleep_us offset 104 width 8 type uint64_t
+field kestrike_config backoff_ceiling_us offset 112 width 8 type uint64_t
+field kestrike_config silence_floor_us offset 120 width 8 type uint64_t
+field kestrike_config pools_count offset 128 width 4 type uint32_t
+field kestrike_config nodes_count offset 132 width 4 type uint32_t
+field kestrike_config peers_count offset 136 width 4 type uint32_t
+field kestrike_config hugepage_dir_len offset 140 width 4 type uint32_t
+field kestrike_config mappings_len offset 144 width 4 type uint32_t
+field kestrike_config clients_count offset 148 width 4 type uint32_t
+field kestrike_config slots_count offset 152 width 4 type uint32_t
+field kestrike_config page offset 156 width 4 type uint32_t
+field kestrike_config reserve offset 160 width 4 type uint32_t
+field kestrike_config descriptors offset 164 width 4 type uint32_t
+field kestrike_config no_iommu offset 168 width 4 type uint32_t
+field kestrike_config principal offset 172 width 4 type uint32_t
+field kestrike_config key_epoch offset 176 width 4 type uint32_t
+field kestrike_config entries offset 180 width 4 type uint32_t
+field kestrike_config metadata_cap offset 184 width 4 type uint32_t
+field kestrike_config body_cap offset 188 width 4 type uint32_t
+field kestrike_config port offset 192 width 2 type uint16_t
+struct kestrike_runtime_token size 16 alignment 8
+field kestrike_runtime_token slot offset 0 width 4 type uint32_t
+field kestrike_runtime_token generation offset 8 width 8 type uint64_t
+struct kestrike_handle_token size 16 alignment 8
+field kestrike_handle_token slot offset 0 width 4 type uint32_t
+field kestrike_handle_token generation offset 8 width 8 type uint64_t
+struct kestrike_start_result size 16 alignment 8
+field kestrike_start_result runtime offset 0 width 16 type kestrike_runtime_token
+struct kestrike_stop_report size 16 alignment 4
+field kestrike_stop_report outcome_present offset 0 width 4 type uint32_t
+field kestrike_stop_report held_present offset 4 width 4 type uint32_t
+field kestrike_stop_report held offset 8 width 4 type uint32_t
+field kestrike_stop_report outcome offset 12 width 1 type uint8_t
+struct kestrike_counters_record size 448 alignment 8
+field kestrike_counters_record entries_in_use offset 0 width 8 type uint64_t
+field kestrike_counters_record busy offset 8 width 8 type uint64_t
+field kestrike_counters_record late_results offset 16 width 8 type uint64_t
+field kestrike_counters_record fetch_get_retries offset 24 width 8 type uint64_t
+field kestrike_counters_record fetch_ack_retries offset 32 width 8 type uint64_t
+field kestrike_counters_record fetch_gap_acks offset 40 width 8 type uint64_t
+field kestrike_counters_record fetch_parked_answers offset 48 width 8 type uint64_t
+field kestrike_counters_record fetch_reordered offset 56 width 8 type uint64_t
+field kestrike_counters_record fetch_dropped offset 64 width 8 type uint64_t
+field kestrike_counters_record fetch_data_pressure offset 72 width 8 type uint64_t
+field kestrike_counters_record fetch_complete offset 80 width 8 type uint64_t
+field kestrike_counters_record fetch_missing offset 88 width 8 type uint64_t
+field kestrike_counters_record fetch_pressure offset 96 width 8 type uint64_t
+field kestrike_counters_record fetch_failed offset 104 width 8 type uint64_t
+field kestrike_counters_record fetch_incomplete offset 112 width 8 type uint64_t
+field kestrike_counters_record fetch_timed_out offset 120 width 8 type uint64_t
+field kestrike_counters_record fetch_cancelled offset 128 width 8 type uint64_t
+field kestrike_counters_record fetch_session_ended offset 136 width 8 type uint64_t
+field kestrike_counters_record fetch_gets_per_datagram offset 144 width 64 type uint64_t[8]
+field kestrike_counters_record fetch_first_send_us offset 208 width 8 type uint64_t
+field kestrike_counters_record fetch_first_sends offset 216 width 192 type uint64_t[24]
+field kestrike_counters_record refusals_no_session offset 408 width 8 type uint64_t
+field kestrike_counters_record refusals_receive_pressure offset 416 width 8 type uint64_t
+field kestrike_counters_record refusals_request_pressure offset 424 width 8 type uint64_t
+field kestrike_counters_record refusals_unrouted offset 432 width 8 type uint64_t
+field kestrike_counters_record fetch_present offset 440 width 4 type uint32_t
+field kestrike_counters_record refusals_present offset 444 width 4 type uint32_t
+struct kestrike_ticket size 16 alignment 8
+field kestrike_ticket entry offset 0 width 4 type uint32_t
+field kestrike_ticket generation offset 8 width 8 type uint64_t
+struct kestrike_loan_token size 16 alignment 8
+field kestrike_loan_token slot offset 0 width 4 type uint32_t
+field kestrike_loan_token generation offset 8 width 8 type uint64_t
+struct kestrike_submit_result size 32 alignment 8
+field kestrike_submit_result ticket offset 0 width 16 type kestrike_ticket
+field kestrike_submit_result attempted_us offset 16 width 8 type uint64_t
+field kestrike_submit_result ticket_present offset 24 width 4 type uint32_t
+field kestrike_submit_result cause offset 28 width 1 type uint8_t
+struct kestrike_lend_result size 32 alignment 8
+field kestrike_lend_result loan offset 0 width 16 type kestrike_loan_token
+field kestrike_lend_result attempted_us offset 16 width 8 type uint64_t
+field kestrike_lend_result loan_present offset 24 width 4 type uint32_t
+field kestrike_lend_result cause offset 28 width 1 type uint8_t
+struct kestrike_put size 48 alignment 8
+field kestrike_put key offset 0 width 8 type const uint8_t *
+field kestrike_put version offset 8 width 8 type uint64_t
+field kestrike_put intended_us offset 16 width 8 type uint64_t
+field kestrike_put deadline_us offset 24 width 8 type uint64_t
+field kestrike_put metadata_len offset 32 width 4 type uint32_t
+field kestrike_put body_len offset 36 width 4 type uint32_t
+field kestrike_put ttl_ms offset 40 width 4 type uint32_t
+struct kestrike_completion size 88 alignment 8
+field kestrike_completion bytes offset 0 width 8 type const uint8_t *
+field kestrike_completion allocation offset 8 width 8 type uint64_t
+field kestrike_completion intended_us offset 16 width 8 type uint64_t
+field kestrike_completion attempted_us offset 24 width 8 type uint64_t
+field kestrike_completion admitted_us offset 32 width 8 type uint64_t
+field kestrike_completion decided_us offset 40 width 8 type uint64_t
+field kestrike_completion end_us offset 48 width 8 type uint64_t
+field kestrike_completion metadata_len offset 56 width 4 type uint32_t
+field kestrike_completion body_len offset 60 width 4 type uint32_t
+field kestrike_completion endpoint offset 64 width 4 type uint32_t
+field kestrike_completion status_present offset 68 width 4 type uint32_t
+field kestrike_completion endpoint_present offset 72 width 4 type uint32_t
+field kestrike_completion allocation_present offset 76 width 4 type uint32_t
+field kestrike_completion admitted_present offset 80 width 4 type uint32_t
+field kestrike_completion status offset 84 width 2 type uint16_t
+field kestrike_completion outcome offset 86 width 1 type uint8_t
+struct kestrike_taken size 96 alignment 8
+field kestrike_taken completion offset 0 width 88 type kestrike_completion
+field kestrike_taken state offset 88 width 4 type uint32_t
