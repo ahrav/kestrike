@@ -623,12 +623,19 @@ fn judged_table(row: &Value) -> Result<HashMap<Text, (&Value, &[Value])>, Error>
 }
 
 /// `situation_names` reads the situations that a group or an entry, `owner`, names: a list of strings.
+/// A value that is no list faults as `situations` of `owner`, and a list's first item that is no
+/// string as a situation name of `owner`, each with the type that stands there.
 fn situation_names(situations: &Value, owner: impl fmt::Display) -> Result<&[Value], Error> {
-    match situations {
-        Value::Array(names) if names.iter().all(|name| matches!(name, Value::String(_))) => {
-            Ok(names)
-        }
-        other => Err(unreadable(&format!("`situations` of {owner}"), Some(other))),
+    let Value::Array(names) = situations else {
+        let what = format!("`situations` of {owner}");
+        return Err(unreadable(&what, Some(situations)));
+    };
+    match names.iter().find(|name| !matches!(name, Value::String(_))) {
+        None => Ok(names),
+        Some(other) => Err(unreadable(
+            &format!("a situation name of {owner}"),
+            Some(other),
+        )),
     }
 }
 

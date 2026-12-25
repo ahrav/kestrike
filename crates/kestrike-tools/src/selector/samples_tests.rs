@@ -359,7 +359,7 @@ fn members_and_situations_the_judge_cannot_read_are_faults_that_name_them() {
     });
     assert_eq!(
         entry,
-        "the judge cannot read `situations` of the hostile entry foreign: it is of type list"
+        "the judge cannot read a situation name of the hostile entry foreign: it is of type int"
     );
     let group = fault(|row| {
         let Some(Value::Array(judged)) = row.get_mut("judged") else {
@@ -373,7 +373,7 @@ fn members_and_situations_the_judge_cannot_read_are_faults_that_name_them() {
     });
     assert_eq!(
         group,
-        "the judge cannot read `situations` of a group of `judged`: it is of type list"
+        "the judge cannot read a situation name of a group of `judged`: it is of type int"
     );
 }
 
