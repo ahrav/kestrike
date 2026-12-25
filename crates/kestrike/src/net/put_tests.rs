@@ -11259,11 +11259,12 @@ fn keep_answers(scene: &mut Scene<'_, '_>, count: u16) -> (Covered, Vec<(u8, Hea
     ((store, client), asked)
 }
 
-/// At a reply ring of one, one page write ends two INVALIDATEs of one peer: the ring takes the first INVALIDATED and the owner keeps the second, so both are sent, the kept one behind the first, each whole under its own request, key and interval, and no reply is counted dropped. A resend of an acknowledged entry is a new pair, acknowledged by its own page write under its own request and interval.
+/// At a reply ring of one, one page write ends two INVALIDATEs of one peer: the ring takes the first INVALIDATED and the owner keeps the second, so both are sent, the kept one behind the first, each whole under its own request, key and interval, and no reply is counted dropped. A resend of an acknowledged entry is a new pair: it is held and draws no answer until its own page write, which acknowledges it under its own request and interval.
 #[test]
 fn an_invalidated_a_full_reply_ring_refuses_is_sent_behind_it_and_a_resend_is_acknowledged() {
     use crate::storage::page_coverage::page_of;
-    use crate::storage::store_tests::record;
+    use crate::storage::store::Key;
+    use crate::storage::store_tests::{record, shard};
     scene_with(ONE_REPLY_RING, &PRINCIPALS, |mut scene| {
         let store = crate::storage::store_tests::seeded_under(scene.owner.tenure());
         let (fencing, mut client) = fenced_coverage(&store, scene.owner.tenure());
@@ -11313,12 +11314,25 @@ fn an_invalidated_a_full_reply_ring_refuses_is_sent_behind_it_and_a_resend_is_ac
         );
         scene.inject(1, &resend);
         scene.turns(4);
+        // The ring has room and sends pass, so an answer ahead of the resend's own page write would stand on the link.
+        assert_eq!(scene.owner.held_invalidations(), 1, "the resend is held");
+        assert_eq!(
+            whole(scene.sent_of(1, Kind::Invalidated)),
+            [],
+            "no INVALIDATED ahead of the resend's own page write"
+        );
+        let commits = || store.0.borrow().commit_count(&Key::Page(shard(), 0));
+        let before = commits();
         let mut acknowledged = Vec::new();
         scene
             .owner
             .cover_pending(&mut client, &mut acknowledged, 0)
             .unwrap();
-        assert_eq!(acknowledged, [(key(again), versions(low, high))]);
+        assert_eq!(
+            (acknowledged, commits()),
+            (vec![(key(again), versions(low, high))], before + 1),
+            "the resend's own page write"
+        );
         scene.turns(4);
         assert_eq!(
             whole(scene.sent_of(1, Kind::Invalidated)),
