@@ -368,6 +368,25 @@ fn a_linked_evidence_file_and_a_report_that_is_no_object_are_faults() {
         let fault = planted.receipt("campaigns").unwrap_err();
         assert!(fault.contains(name), "{name}: {fault}");
     }
+    // The saved report is read once and through no link, as each other evidence file is: a
+    // read that followed the link for the report's members would end at what the link leads
+    // to, which holds no object.
+    let planted = Planted::new(&[("elsewhere", "0")]);
+    let evidence = planted.evidence();
+    symlink(evidence.join("elsewhere"), evidence.join("report.json")).unwrap();
+    let fault = planted.receipt("campaigns").unwrap_err();
+    assert!(
+        fault.contains("'report.json' is a symbolic link"),
+        "{fault}"
+    );
+    // A directory at the report's name is the evidence reader's fault, as at each other name.
+    let planted = Planted::new(&[]);
+    fs::create_dir(planted.evidence().join("report.json")).unwrap();
+    let fault = planted.receipt("campaigns").unwrap_err();
+    assert!(
+        fault.starts_with("OSError: ") && fault.contains("report.json: [Errno 21]"),
+        "{fault}"
+    );
     for report in ["[]", "3", r#""credited""#] {
         let planted = Planted::new(&[("report.json", report)]);
         let fault = planted.receipt("campaigns").unwrap_err();
@@ -608,6 +627,24 @@ fn once(receipt: &Value, evidence: &Path, opens: &BTreeMap<String, usize>, names
 }
 
 const JUDGED: [&str; 4] = ["list.txt", "ignored.txt", "run.txt", "exit.txt"];
+
+/// The saved report is read once: the lane's receipt takes the report's verdict and its module
+/// from the bytes whose digest it binds, so a report replaced between two reads cannot give
+/// the receipt the module of one version beside the digest of another. The lane has no
+/// selection judge, so the receipt's selection is the saved report's own. A derivation that
+/// read the report for its members and again for its digest opens it twice.
+#[test]
+fn a_saved_report_is_opened_once_for_its_verdict_its_module_and_its_digest() {
+    let report = r#"{"credited": true, "code": 0, "reason": null, "cfg": "ordinary", "module": "a_model", "targets": {}}"#;
+    let planted = Planted::new(&[("report.json", report), ("exit.txt", "0\n")]);
+    let evidence = planted.evidence();
+    let mut opens = Opens::own(&evidence);
+    let receipt = planted.receipt("campaigns").unwrap();
+    let opens = opens.counted();
+    once(&receipt, &evidence, &opens, &["report.json", "exit.txt"]);
+    assert_eq!(line(&receipt, &["selection", "module"]), r#""a_model""#);
+    assert_eq!(line(&receipt, &["selection", "credited"]), "true");
+}
 
 #[test]
 fn a_lane_without_a_selection_judge_opens_its_run_and_its_texts_once_each() {

@@ -77,8 +77,15 @@ cargo build --locked --release -p kestrike-aws --bins  # target/release/kestrike
 Build the C library with its own command, the first above, as
 `crates/kestrike-c/src/lib.rs` says: a build of the whole workspace can give
 another artifact. `kestrike-measure` is built only with the feature `measure`,
-so none of the commands above builds it. Run with no subcommand, it names its
-subcommands.
+so none of the commands above builds it; the command below does. Run with no
+subcommand, it names its subcommands.
+
+```sh
+cargo build --locked --release -p kestrike --features measure --bin kestrike-measure  # target/release/kestrike-measure
+```
+
+This command leaves the five programs of the second command as that command
+built them.
 
 ## A first result without a device
 
@@ -122,7 +129,10 @@ target/release/kestrike-client check --state DIR
 `check:record` says that `check` found no whole `end` record it accepts in the
 directory, the record that `kestrike-client serve` publishes there as it ends.
 The head comment of `kestrike-client` lists the other reason codes in the
-order `check` tries them. `check` takes the directory's lock, as a start and a
+order `check` tries them. The `RESULT` line is the standard output. `check`
+also writes one line on the error stream that states what it read, here
+`kestrike-client: check:record: no end record and no ready record stand`;
+[docs/client-host.md](docs/client-host.md) lists those lines. `check` takes the directory's lock, as a start and a
 bind do, and each taking removes whole or empty staging files of the
 directory's records: ahead of a first `check` of a directory that an earlier
 build wrote, read the entry conditions of

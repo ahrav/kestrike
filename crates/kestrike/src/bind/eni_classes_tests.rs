@@ -146,7 +146,7 @@ fn a_configured_second_interface_refuses_with_management_and_lists_its_three_cla
         ]),
         rules: listed(&["32765: from 10.0.1.5 lookup 10001"]),
     };
-    let (bound, _, classes) = binder.bind_listed(&request);
+    let (bound, _, classes, _) = binder.bind_listed(&request);
     assert!(
         matches!(bound, Err(BindError::Eni(EniError::Unverifiable("routes")))),
         "premise: with no default route in the kernel's route table the capture's refusal stands: {bound:?}"
@@ -156,14 +156,14 @@ fn a_configured_second_interface_refuses_with_management_and_lists_its_three_cla
         "proc/thread-self/net/route",
         &format!("{ROUTE_TABLE}{ENS6_DEFAULT}"),
     );
-    let (bound, _, classes) = binder.bind_listed(&request);
+    let (bound, _, classes, _) = binder.bind_listed(&request);
     assert!(
         matches!(bound, Err(BindError::Eni(EniError::Management))),
         "{bound:?}"
     );
     assert_eq!(classes, every);
     set(&binder.kernel, ROUTES, None);
-    let (bound, _, classes) = binder.bind_listed(&request);
+    let (bound, _, classes, _) = binder.bind_listed(&request);
     assert!(
         matches!(bound, Err(BindError::Eni(EniError::Management))),
         "{bound:?}"
@@ -351,7 +351,7 @@ fn the_classes_of_a_bind_are_those_of_the_capture_whose_refusal_stands() {
         wc: &manifest,
         others: &[],
     };
-    let (bound, _, classes) = binder.bind_listed(&request);
+    let (bound, _, classes, _) = binder.bind_listed(&request);
     assert!(
         matches!(bound, Err(BindError::Eni(EniError::Unverifiable("rules")))),
         "{bound:?}"
@@ -400,7 +400,7 @@ fn a_device_event_at_the_classes_reading_leaves_the_bind_s_result() {
     let ahead = super::replay_control::ahead_of("classesRead", move || {
         std::fs::write(&moved, "7066\n").unwrap();
     });
-    let (bound, _, classes) = binder.bind_listed(&eni_bind(&metadata, &manifest));
+    let (bound, _, classes, _) = binder.bind_listed(&eni_bind(&metadata, &manifest));
     drop(ahead);
     assert_eq!(
         std::fs::read_to_string(&counter).unwrap(),
@@ -816,7 +816,7 @@ fn management_over_a_route_to_0_0_0_0_that_is_no_default_route_lists_no_default(
     set(&binder.kernel, ROUTES, Some(own));
     let metadata = FakeMetadata::new();
     let manifest = Fixture::manifest_of(&binder.host);
-    let (bound, _, classes) = binder.bind_listed(&eni_bind(&metadata, &manifest));
+    let (bound, _, classes, _) = binder.bind_listed(&eni_bind(&metadata, &manifest));
     assert!(
         matches!(bound, Err(BindError::Eni(EniError::Management))),
         "{bound:?}"

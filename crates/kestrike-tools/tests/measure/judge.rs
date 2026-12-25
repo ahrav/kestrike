@@ -7362,6 +7362,7 @@ fn a_regular_stage_that_takes_no_seek_reaches_its_write_and_another_unread_offse
 #[test]
 fn each_arm_of_the_publication_states_both_names_as_it_leaves_them() {
     use kestrike_tools::tools::measure_judge::published;
+    use std::io::Read;
     use std::os::unix::fs::PermissionsExt;
     let scratch = Bench::new();
     let bytes = WROTE;
@@ -7514,6 +7515,9 @@ fn each_arm_of_the_publication_states_both_names_as_it_leaves_them() {
     );
     assert_eq!(refusal, Err(noted));
     assert_eq!(lookup_error(&part), gone, "the unlink removed the name");
+    let at = fs::symlink_metadata(&path).expect("the symbolic link stands behind the lost unlink");
+    assert!(at.file_type().is_symlink(), "{at:?}");
+    assert_eq!(fs::read_link(&path).expect("the link reads"), part);
     let unlinks: [UnlinkRow; 4] = [
         (
             "lost",
@@ -7665,6 +7669,11 @@ fn each_arm_of_the_publication_states_both_names_as_it_leaves_them() {
     );
     assert_eq!(refusal, Err(crowded));
     assert_eq!(read(&path), FOREIGN, "the foreign receipt entry stays");
+    assert_eq!(
+        read(&part),
+        FOREIGN,
+        "the foreign staging entry stays beside the foreign receipt entry"
+    );
     let badf = "Bad file descriptor (os error 9)";
     let (_, path, part, staged) = room("unwritten");
     drop(staged);
@@ -7711,7 +7720,8 @@ fn each_arm_of_the_publication_states_both_names_as_it_leaves_them() {
     assert_eq!(read(&path), bytes, "the staged file stands written whole");
     assert_eq!(lookup_error(&part), gone, "the staging name is removed");
     let (_, path, part, _) = room("unsyncable");
-    let (_reader, writer) = std::io::pipe().expect("a pipe is made");
+    let (mut reader, writer) = std::io::pipe().expect("a pipe is made");
+    crate::restart::nonblocking(&reader).expect("the reader takes the flag");
     let pipe = fs::File::from(std::os::fd::OwnedFd::from(writer));
     let system = Publication {
         staged_sync: Publication::SYSTEM.staged_sync,
@@ -7727,6 +7737,30 @@ fn each_arm_of_the_publication_states_both_names_as_it_leaves_them() {
         Err(invalid),
         "fio-run's own staged sync syncs the staged handle, here the writer of a pipe, which \
          takes the bytes and refuses the sync, and its refusal stands ahead of the link"
+    );
+    let mut arrived = Vec::new();
+    let patience = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let ended = loop {
+        match reader.read_to_end(&mut arrived) {
+            Err(error)
+                if error.kind() == std::io::ErrorKind::WouldBlock
+                    && std::time::Instant::now() < patience =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            ended => break ended.map(drop).map_err(|error| error.kind()),
+        }
+    };
+    assert_eq!(
+        (arrived.as_slice(), ended),
+        (bytes, Ok(())),
+        "the pipe holds the receipt's bytes once, and every copy of its writer closes behind the \
+         refusal: a child that another case forks holds one until it starts its program"
+    );
+    assert_eq!(
+        read(&part),
+        b"",
+        "the staging entry of another file stays, with no byte written"
     );
     assert_eq!(lookup_error(&path), gone, "no receipt is linked");
     let (dir, path, part, staged) = room("unsearched");

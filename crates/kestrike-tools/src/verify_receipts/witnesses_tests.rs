@@ -271,7 +271,9 @@ fn a_library_the_manifest_roots_at_another_file_is_refused_ahead_of_any_read() {
 /// A target is listed from the one root its manifest declares: a binary's table at
 /// `src/main.rs` reads that root alone, a table at another file directly in `src` reads that
 /// file and not the library beside it, and a table at `src/lib.rs` and the library read the
-/// library's root. The bytes, the module directory and the header are one root's.
+/// library's root. The bytes, the module directory and the header are one root's. The table
+/// `other` stands at `src/held.rs`, so a root made from the target's name, `src/other.rs`,
+/// reads no file where the manifest's `path` gives one.
 #[test]
 fn a_libtest_target_at_the_binary_root_reads_that_root_alone() {
     let scratch = Scratch::new("witness-binary");
@@ -283,6 +285,7 @@ fn a_libtest_target_at_the_binary_root_reads_that_root_alone() {
                 "crates/duo/Cargo.toml",
                 b"[package]\nname = \"duo\"\n\n[[bin]]\nname = \"tool\"\npath = \"src/main.rs\"\n\n\
                   [[test]]\nname = \"unit\"\npath = \"src/unit.rs\"\n\n\
+                  [[test]]\nname = \"other\"\npath = \"src/held.rs\"\n\n\
                   [[test]]\nname = \"whole\"\npath = \"src/lib.rs\"\n",
             ),
             ("crates/duo/src/lib.rs", b"#[test]\nfn library() {}\n"),
@@ -291,14 +294,17 @@ fn a_libtest_target_at_the_binary_root_reads_that_root_alone() {
                 b"#[test]\nfn binary() {}\n\nfn main() {}\n",
             ),
             ("crates/duo/src/unit.rs", b"#[test]\nfn unit() {}\n"),
+            ("crates/duo/src/held.rs", b"#[test]\nfn held() {}\n"),
         ],
     );
     let library = "#[test]\nfn library() {}\n";
     let binary = "#[test]\nfn binary() {}\n\nfn main() {}\n";
     let unit = "#[test]\nfn unit() {}\n";
+    let held = "#[test]\nfn held() {}\n";
     for (target, text, listed) in [
         ("tool", binary, "src/main.rs"),
         ("unit", unit, "src/unit.rs"),
+        ("other", held, "src/held.rs"),
         ("whole", library, "src/lib.rs"),
         ("duo", library, "unittests src/lib.rs"),
     ] {

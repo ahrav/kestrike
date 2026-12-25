@@ -1122,7 +1122,9 @@ fn patch_set(krate: &Path, patches: &[(&str, String)]) {
 fn host_git(lane: &Lane, git: &Path, tree: &Path, words: &[&OsStr]) -> Run {
     let mut command = lane.command(git);
     let identity = ["user.name=case", "user.email=case@example.invalid"];
-    command.arg("-C").arg(tree);
+    crate::git_support::unmaintained(&mut command)
+        .arg("-C")
+        .arg(tree);
     for setting in identity.into_iter().chain(["advice.addEmbeddedRepo=false"]) {
         command.arg("-c").arg(setting);
     }

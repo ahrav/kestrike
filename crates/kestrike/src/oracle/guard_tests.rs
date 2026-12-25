@@ -563,7 +563,10 @@ pub(crate) fn use_tree_violations(
     }
 }
 
-const SOURCE_MAX: u64 = 4 << 20;
+/// The bound of one source's length in bytes. The walk below holds each
+/// file under a source root to it, and the rule scan's reader holds each
+/// file it reads outside that root to the same bound.
+pub(crate) const SOURCE_MAX: u64 = 4 << 20;
 
 /// Appends every `.rs` file under `dir`, recursively, to `found` as its
 /// path relative to `root` and its text.
@@ -673,6 +676,8 @@ pub(crate) fn workspace() -> &'static [(String, String)] {
 /// # Panics
 ///
 /// - If an entry of `crates`, or an entry named `src` in a directory of `crates`, is a symbolic link.
+/// - The scan requires a `src` directory in every `crates/*` directory containing a `Cargo.toml` entry and panics
+///   if that requirement fails.
 /// - If a listing or the read of an entry's type fails.
 /// - If [`sources`] panics under a `src` directory.
 pub(crate) fn workspace_within(root: &Path) -> Vec<(String, String)> {
@@ -689,12 +694,21 @@ pub(crate) fn workspace_within(root: &Path) -> Vec<(String, String)> {
         if !unlinked(&member) {
             continue;
         }
+        let (mut manifest, mut scanned) = (false, false);
         for entry in fs::read_dir(member.path()).unwrap() {
             let entry = entry.unwrap();
+            manifest |= entry.file_name() == "Cargo.toml";
             if entry.file_name() == "src" && unlinked(&entry) {
                 sources(root, &entry.path(), &mut found);
+                scanned = true;
             }
         }
+        let path = member.path();
+        let name = path.strip_prefix(root).unwrap().to_string_lossy();
+        assert!(
+            scanned || !manifest,
+            "{name}: a manifest and no src directory"
+        );
     }
     found.sort();
     found
@@ -877,6 +891,34 @@ fn literal_spans(text: &str) -> Vec<(usize, usize)> {
         at = end;
     }
     found
+}
+
+#[test]
+fn a_string_value_joins_a_continued_line_and_has_no_value_behind_a_backslash_and_a_lone_carriage_return()
+ {
+    let value = |literal: &str| {
+        let source = format!("feature = {literal}");
+        string_value(&source, &source[.."feature".len()])
+    };
+    for continued in [
+        "\"meas\\\nure\"",
+        "\"meas\\\n    ure\"",
+        "\"meas\\\r\n\t ure\"",
+        "\"meas\\\n\n \r\n\rure\"",
+        "\"measure\\\n  \"",
+        "\"\\\n measure\"",
+    ] {
+        assert_eq!(
+            value(continued).as_deref(),
+            Some("measure"),
+            "{continued:?}"
+        );
+    }
+    assert_eq!(value("\"a \\\n b\\\n  \\n c\"").as_deref(), Some("a b\n c"));
+    for lone in ["\"meas\\\rure\"", "\"measure\\\r\"", "\"meas\\\r ure\""] {
+        assert_eq!(value(lone), None, "{lone:?}");
+    }
+    assert_eq!(value("\"meas\\ ure\""), None);
 }
 
 #[test]

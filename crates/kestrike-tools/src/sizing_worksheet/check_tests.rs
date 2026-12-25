@@ -585,10 +585,11 @@ fn each_lookup_of_an_array_or_an_object_in_a_set_or_a_table_is_a_fault() {
     }
 }
 
-const STATED: [&str; 18] = [
+const STATED: [&str; 19] = [
     "T844 row 32",
     "T844 row 33",
     "T844 row 34",
+    "T844 row 42",
     "a comment outside ASCII in an expression",
     "a frame record without its version",
     "a list after an unknown assumption of a row",

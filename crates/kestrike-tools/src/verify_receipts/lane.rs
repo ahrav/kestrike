@@ -116,8 +116,9 @@ pub(super) fn weighed(predicate: &str) -> Result<Formula, Fault> {
     })
 }
 
-/// The features that the lane's build leaves off, each with the directory of the package that
-/// declares it.
+/// The workspace lane's test build disables these features, each named with the directory of the
+/// package that declares it. [`cfg_holds`] reads `feature = "<name>"` as false in a predicate of
+/// that package.
 pub(super) const LANE_FEATURES_OFF: [(&str, &str); 1] = [("kestrike", "measure")];
 
 /// Returns whether `predicate`, the text between the parentheses of a `cfg` attribute of the
