@@ -1117,7 +1117,8 @@ pub(super) fn claimed(
     }
 }
 
-/// `receipted` reads the mappings under the lock once. When [`admitted`](super::policy::admitted) refuses the
+/// `receipted` takes the recorded instance, boot and NVMe binding from one read of the mappings under the lock.
+/// When [`admitted`](super::policy::admitted) refuses the
 /// recorded volume, `receipted` returns the refusal before calling `receipt`, for any recorded instance and boot.
 /// After `receipt` returns `Ok`, `receipted` propagates any mappings read error or [`current`] error.
 pub(super) fn receipted<W>(
@@ -1330,16 +1331,17 @@ fn unread_record(lock: &OwnerLock, error: &MappingsError) -> String {
         MappingsError::Version => match lock.other_format() {
             Some(format) => format!(
                 "{first}\nkestrike-soak: remedy: the first line of the record {state}/mappings \
-                 states format {format}, and this build reads format {}; the build that wrote \
-                 it is the kestrike-bind whose --version prints family=Mappings with \
-                 writes={format}-{format}; leave the record in place: a binding that another \
+                 states format {format}, and this build reads format {}; a kestrike-bind \
+                 that writes format {format} and answers --version prints family=Mappings with \
+                 writes={format}-{format}, and a build from before that answer refuses --version \
+                 with a usage line and exit status 2; leave the record in place: a binding that another \
                  kestrike-bind build made is released with that build, once its dataplane has \
                  stopped and where no hosted client ran on this boot, as the entry conditions \
                  of RB-bind-volume state, and this build's bind and soak follow that release; \
                  where what wrote the record or its dataplane's stop cannot be confirmed, \
                  release nothing and escalate with this output to the owner of the host's \
                  bindings",
-                Mappings::FORMAT
+                crate::bind::MAPPINGS_VERSION
             ),
             None => first,
         },

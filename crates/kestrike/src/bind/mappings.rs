@@ -688,7 +688,7 @@ impl std::error::Error for Precondition {
 /// The format version of the file this reader and writer understand.
 const FORMAT: &str = "4";
 
-pub(crate) const FORMAT_VERSION: u32 = {
+pub const FORMAT_VERSION: u32 = {
     let digits = FORMAT.as_bytes();
     let mut version = 0;
     let mut at = 0;
@@ -858,8 +858,6 @@ impl Mappings {
             None => false,
         })
     }
-
-    pub const FORMAT: u32 = FORMAT_VERSION;
 
     /// `stated_format` returns `n` when the first line of `bytes` is `format=<n>` and ends with a line feed.
     /// It accepts `n` as `0` or as ASCII digits without a leading zero that fit `u32`.

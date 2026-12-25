@@ -4111,7 +4111,7 @@ fn a_second_attach_whose_queue_grants_fewer_than_24_commands_ends_the_run_with_t
     let outcome = outcome.expect("the controller stopped, so the run hands its outcome back");
     assert_eq!(
         receipt, "",
-        "a refusal between the attaches writes no run line and no other line"
+        "a refusal behind the second attach writes no run line and no other line"
     );
     let shape = selected(131_072);
     assert_eq!(
@@ -4240,8 +4240,12 @@ fn a_failed_stop_between_the_attaches_ends_the_run_with_its_error_and_no_second_
     let grant = (QUEUE_ENTRIES, 131_072);
     let (storage, mut steps) = first_steps(ADDRESS, &[grant, grant]);
     steps.lease_first = true;
-    let error = attached_over(&mut steps, storage)
-        .expect_err("the first registration keeps a device that proved no stop");
+    let (ended, receipt) = receipted_from(&mut steps, (storage, serving_arena()));
+    let error = ended.expect_err("the first registration keeps a device that proved no stop");
+    assert_eq!(
+        receipt, "",
+        "a stop refused between the attaches writes no run line and no other line"
+    );
     assert!(error.starts_with("unregister: "), "{error}");
     assert_eq!(steps.requests, [16], "no second attach");
     assert!(steps.builds.is_empty(), "no rebuild");
@@ -4267,8 +4271,12 @@ fn cleanup_refused_between_the_attaches(
     .expect("the soak's arena");
     let grant = (QUEUE_ENTRIES, 131_072);
     let mut steps = Steps::new(address, &[grant, grant], &log);
-    let error = attached_from(&mut steps, (storage, arena))
-        .expect_err("a cleanup that failed between the attaches ends the run");
+    let (ended, receipt) = receipted_from(&mut steps, (storage, arena));
+    let error = ended.expect_err("a cleanup that failed between the attaches ends the run");
+    assert_eq!(
+        receipt, "",
+        "a cleanup refused between the attaches writes no run line and no other line"
+    );
     assert_eq!(steps.requests, [16], "no second attach");
     assert!(steps.builds.is_empty(), "no rebuild");
     assert!(!scripted_attached(address));

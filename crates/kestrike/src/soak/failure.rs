@@ -205,14 +205,9 @@ const RECEIPT: &str = rerun!(
     "this run is no verdict on the volume: a line of its receipt did not reach the file, and the run ended at that line. Give the receipt's file system room, or make it writable, and run again"
 );
 
-const SLOT_UNREADABLE: &str = concat!(
-    rerun!(
-        "this run proves nothing about the volume past the read of a root slot that failed: run the soak again"
-    ),
-    ". Where a second run ends SlotUnreadable as well, take the volume out of use: keep both receipts and the volume as they stand, start no further run, release, bind or zeroing on this volume, and escalate with both runs' lines and receipts"
-);
+const SLOT_UNREADABLE: &str = "this run proves nothing about the volume past the read of a root slot that failed, and it compared no root of the volume with the session it took from the soak store. Where the soak-store of this state directory is the one that last attached the volume, neither restored, copied in nor made anew since, run the soak again once this process has exited, and with a receipt path of its own, since a run at the same receipt path replaces this receipt at its first write. Where that is not established, start no run and take the act of a stale session: restore the soak-store of the state directory that last attached the volume, or bind a replacement volume into a new state directory. A pass of the second run does not explain this run's failed read, so keep both receipts. Where a second run ends SlotUnreadable as well, take the volume out of use: keep both receipts and the volume as they stand, start no further run, release, bind or zeroing on this volume, and escalate with both runs' lines and receipts";
 
-const BLANK_DEVICE: &str = "the volume's root slots are blank while the soak store in the state directory's soak-store directory holds a committed label of this volume, as a zeroing behind that label leaves it and as one misread of both root slots does. Run the soak once more, once this process has exited and with a receipt path of its own, since a run at the same receipt path replaces this receipt at its first write. Where that run ends BlankDevice as well, the label stays with the store: restore the volume the store last attached, or replace the volume, and its replacement takes a new state directory; zeroing the root slots leaves its payload records under sessions a new store would issue again";
+const BLANK_DEVICE: &str = "the volume's root slots decode invalid while the soak store in the state directory's soak-store directory holds a committed label of this volume, as a zeroing behind that label leaves them and as one misread of both root slots does. Where that soak-store is the one that last attached the volume, neither restored, copied in nor made anew since, run the soak once more, once this process has exited and with a receipt path of its own, since a run at the same receipt path replaces this receipt at its first write. Where that is not established, or where that run ends BlankDevice as well, the label stays with the store: restore the volume the store last attached, or replace the volume, and its replacement takes a new state directory; zeroing the root slots leaves its payload records under sessions a new store would issue again";
 
 const STALE_SESSION: &str = "a valid root slot of the volume holds a session at or above the one this run took from the soak store in the state directory's soak-store directory, so that store is not the one that last attached the volume. Do not repeat the run under this store: each run raises its session, so a repeat passes once the count is above the volume's, and the volume then holds the sessions of two stores. Restore the soak-store of the state directory that last attached the volume, or bind a replacement volume into a new state directory; zeroing the root slots leaves its payload records under sessions a new store would issue again";
 
@@ -311,16 +306,16 @@ fn metadata_cause(outcome: &MetadataOutcome) -> &'static str {
             "the root slots hold roots of two formats, or a slot records another layout than this build's"
         }
         MetadataOutcome::TiedRoots => {
-            "both root slots hold roots of one generation whose other fields differ"
+            "both root slots hold roots of one generation and root sequence whose other fields differ"
         }
         MetadataOutcome::StaleSession => {
             "a valid root slot holds a session at or above the one this run took from its soak store"
         }
         MetadataOutcome::Unfenced(GateRefusal::ForeignHolder) => {
-            "the attach was refused at its reservation gate, ahead of any command to the medium: another registrant holds the volume's reservation"
+            "the attach was refused at its gate, ahead of any command to the medium: another registrant holds the volume's reservation"
         }
         MetadataOutcome::Unfenced(_) => {
-            "the attach was refused at its reservation gate for the reason shown, ahead of any command to the medium"
+            "the attach was refused at its gate for the reason shown, ahead of any command to the medium"
         }
         MetadataOutcome::EntropyUnavailable => "the format drew no entropy",
         MetadataOutcome::MetadataFailed => "a metadata write or the warm load failed for good",

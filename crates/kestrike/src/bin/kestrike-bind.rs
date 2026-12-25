@@ -967,15 +967,24 @@ fn earlier_boot_slip(kept: &EarlierBoot, arguments: &Arguments) -> Option<Slip> 
     Slip::of(cause, left_in_place(&record))
 }
 
-fn stated_formats(records: impl IntoIterator<Item = PathBuf>) -> Option<(String, String)> {
-    let stated: Vec<(String, u32)> = (records.into_iter())
-        .filter_map(|record| {
-            Some((
-                record.display().to_string(),
-                Mappings::other_format(&record)?,
-            ))
-        })
-        .collect();
+/// `read_formats` returns each of `records` whose first line states another format, with that format, in
+/// input order. `read_formats` reads each distinct path once.
+fn read_formats(records: impl IntoIterator<Item = PathBuf>) -> Vec<(String, u32)> {
+    let mut seen: Vec<PathBuf> = Vec::new();
+    let mut stated = Vec::new();
+    for record in records {
+        if seen.contains(&record) {
+            continue;
+        }
+        if let Some(format) = Mappings::other_format(&record) {
+            stated.push((record.display().to_string(), format));
+        }
+        seen.push(record);
+    }
+    stated
+}
+
+fn stated_formats(stated: &[(String, u32)]) -> Option<(String, String)> {
     let mut formats: Vec<u32> = stated.iter().map(|(_, format)| *format).collect();
     formats.sort_unstable();
     formats.dedup();
@@ -985,8 +994,8 @@ fn stated_formats(records: impl IntoIterator<Item = PathBuf>) -> Option<(String,
     let builds: Vec<String> = (formats.iter())
         .map(|format| {
             format!(
-                "the build that writes format {format} is the kestrike-bind whose --version \
-                 prints family=Mappings with writes={format}-{format}"
+                "a kestrike-bind that writes format {format} and answers --version prints \
+                 family=Mappings with writes={format}-{format}"
             )
         })
         .collect();
@@ -995,9 +1004,13 @@ fn stated_formats(records: impl IntoIterator<Item = PathBuf>) -> Option<(String,
             format!(
                 ": {}, and this build writes format {}",
                 lines.join(", "),
-                Mappings::FORMAT
+                kestrike::bind::MAPPINGS_VERSION
             ),
-            format!("; {}", builds.join("; ")),
+            format!(
+                "; {}; a build from before that answer refuses --version with a usage line and \
+                 exit status 2, and the binding's owner names the build that wrote a record",
+                builds.join("; ")
+            ),
         )
     })
 }
@@ -1017,7 +1030,7 @@ fn record_slip(error: &MappingsError, arguments: &Arguments) -> Option<Slip> {
     let own = release.then(|| mappings_path(&arguments.state_dir));
     let named = (own.into_iter()).chain(arguments.others.iter().map(|other| mappings_path(other)));
     let stated = |slip: Option<Slip>| {
-        let (holds, build) = stated_formats(named).unwrap_or_default();
+        let (holds, build) = stated_formats(&read_formats(named)).unwrap_or_default();
         slip.map(|slip| Slip {
             cause: format!("{}{holds}", slip.cause),
             remedy: format!("{}{build}", slip.remedy),
@@ -1715,6 +1728,22 @@ fn located<'a>(
     kept.iter()
         .map(move |kept| kept.located(state_dir, KEPT_ACT))
 }
+
+#[cfg(test)]
+#[path = "../scratch.rs"]
+#[allow(
+    dead_code,
+    reason = "the cases of this binary take one scratch directory through `own_dir` and leave the base walks unused"
+)]
+mod scratch;
+
+#[cfg(test)]
+#[path = "../bind/local_fs.rs"]
+#[allow(
+    dead_code,
+    reason = "`scratch` reads the file system type only in the base walks, which this target leaves unused"
+)]
+mod local_fs;
 
 #[cfg(test)]
 mod tests {
@@ -3174,49 +3203,80 @@ mod tests {
     }
 
     #[test]
-    fn a_record_of_another_format_names_its_format_this_build_s_and_the_build_that_writes_it() {
-        let base = std::env::var_os("TMPDIR").map_or_else(std::env::temp_dir, PathBuf::from);
-        let dir = base.join(format!("kestrike-bind-other-format-{}", std::process::id()));
+    fn a_record_of_another_format_names_its_format_this_build_s_and_the_answer_of_a_build_that_writes_it()
+     {
+        let owner = std::fs::metadata("/proc/self").unwrap().uid();
+        let dir = scratch::own_dir(&scratch::temp_base(owner), "bind-other-format", 0o700);
         let made = |path: &Path| {
             std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
                 .create(path)
                 .expect("premise: a fresh directory of this case");
         };
-        made(&dir);
-        let recorded = |name: &str, first: &str| {
+        let recorded = |name: &str, bytes: &str| {
             let state = dir.join(name);
             made(&state);
-            std::fs::write(state.join("mappings"), format!("{first}instance=i-0\n")).unwrap();
+            std::fs::write(state.join("mappings"), bytes).unwrap();
             state.to_str().unwrap().to_owned()
         };
         let version = BindError::Mappings(MappingsError::Version);
-        let release = |state: &str| {
-            let lines = bind_lines(
-                &version,
-                &request(&["--release", "--state-dir", state]),
-                None,
-            );
+        let lines = |arguments: &Arguments| {
+            let lines = bind_lines(&version, arguments, None);
             assert_eq!(lines.len(), 3, "{lines:#?}");
             (lines[1].clone(), lines[2].clone())
         };
+        let release = |state: &str| lines(&request(&["--release", "--state-dir", state]));
         let mut seen = Vec::new();
-        for (name, first, stated) in [
-            ("below", "format=3\n", Some(3)),
-            ("above", "format=5\n", Some(5)),
-            ("unstated", "", None),
-            ("zero", "format=0\n", None),
+        for (name, bytes, stated) in [
+            ("below", "format=3\ninstance=i-0\n", Some(3)),
+            ("above", "format=5\ninstance=i-0\n", Some(5)),
+            ("unstated", "instance=i-0\n", None),
+            ("zero", "format=0\ninstance=i-0\n", None),
             ("second-line", "boot=b\nformat=3\n", None),
-            ("leading-zero", "format=03\n", None),
-            ("past-u32", "format=4294967296\n", None),
+            ("leading-zero", "format=03\ninstance=i-0\n", None),
+            ("past-u32", "format=4294967296\ninstance=i-0\n", None),
             ("no-line-feed", "format=3", None),
         ] {
-            let state = recorded(name, first);
+            let state = recorded(name, bytes);
             seen.push((name, stated, state.clone(), release(&state)));
         }
-        let below = recorded("other-below", "format=3\n");
-        let others = ["--other-state-dir", &*below];
-        let bound = bind_lines(&version, &bind_request(&others), None);
+        let own = recorded("own", "format=4\ninstance=i-0\n");
+        let (fifth, third, again) = (
+            recorded("fifth", "format=5\n"),
+            recorded("third", "format=3\n"),
+            recorded("again", "format=3\n"),
+        );
+        let several = lines(&request(&[
+            "--release",
+            "--state-dir",
+            &own,
+            "--other-state-dir",
+            &fifth,
+            "--other-state-dir",
+            &third,
+            "--other-state-dir",
+            &again,
+            "--other-state-dir",
+            &third,
+        ]));
+        let bound = bind_lines(
+            &version,
+            &bind_request(&["--other-state-dir", &third]),
+            None,
+        );
         std::fs::remove_dir_all(&dir).unwrap();
+        let answer = |formats: &[u32]| {
+            let builds: Vec<String> = (formats.iter())
+                .map(|format| {
+                    format!(
+                        "a kestrike-bind that writes format {format} and answers --version prints family=Mappings with writes={format}-{format}"
+                    )
+                })
+                .collect();
+            format!(
+                "; {}; a build from before that answer refuses --version with a usage line and exit status 2, and the binding's owner names the build that wrote a record",
+                builds.join("; ")
+            )
+        };
         for (name, stated, state, (cause, remedy)) in seen {
             let record = format!("{state}/mappings");
             let present = format!(
@@ -3231,10 +3291,7 @@ mod tests {
                         ),
                         "{name}"
                     );
-                    let build = format!(
-                        "the build that writes format {format} is the kestrike-bind whose --version prints family=Mappings with writes={format}-{format}"
-                    );
-                    assert!(remedy.ends_with(&build), "{name}: {remedy}");
+                    assert!(remedy.ends_with(&answer(&[format])), "{name}: {remedy}");
                 }
                 None => {
                     assert_eq!(cause, present, "{name}");
@@ -3243,12 +3300,22 @@ mod tests {
             }
         }
         assert!(
+            several.0.ends_with(&format!(
+                ": the first line of {fifth}/mappings states format 5, the first line of {third}/mappings states format 3, the first line of {again}/mappings states format 3, and this build writes format 4"
+            )),
+            "each other record once, in the command's order, and no clause for the own record of this build's format: {several:#?}"
+        );
+        assert!(
+            several.1.ends_with(&answer(&[3, 5])),
+            "each format once, in ascending order: {several:#?}"
+        );
+        assert!(
             bound[1].ends_with(&format!(
-                ": the first line of {below}/mappings states format 3, and this build writes format 4"
+                ": the first line of {third}/mappings states format 3, and this build writes format 4"
             )),
             "{bound:#?}"
         );
-        assert!(bound[2].ends_with("with writes=3-3"), "{bound:#?}");
+        assert!(bound[2].ends_with(&answer(&[3])), "{bound:#?}");
         let own = version::text("kestrike-bind", None, &FORMATS);
         assert!(
             own.lines()

@@ -165,7 +165,7 @@ pub fn record_reads(
             let line = match stated {
                 Some(format) => format!(
                     "record: unread: Version: the record's first line states format {format}, this build reads format {}",
-                    Mappings::FORMAT
+                    crate::bind::MAPPINGS_VERSION
                 ),
                 None => "record: unread: Version".to_owned(),
             };

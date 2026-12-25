@@ -2073,9 +2073,9 @@ fn a_stalled_read_s_cause_states_no_verdict_by_its_own_deadline() {
 
 const KEEP: &str = "keep the receipt and the volume as they stand until someone has read them: start no run, release, bind or zeroing on this volume, and escalate with this failure's lines and the receipt. A next run at the same receipt path replaces the receipt at its first write";
 
-const SLOT_UNREADABLE: &str = "this run proves nothing about the volume past the read of a root slot that failed: run the soak again once this process has exited, and with a receipt path of its own, since a run at the same receipt path replaces this receipt at its first write. Where a second run ends SlotUnreadable as well, take the volume out of use: keep both receipts and the volume as they stand, start no further run, release, bind or zeroing on this volume, and escalate with both runs' lines and receipts";
+const SLOT_UNREADABLE: &str = "this run proves nothing about the volume past the read of a root slot that failed, and it compared no root of the volume with the session it took from the soak store. Where the soak-store of this state directory is the one that last attached the volume, neither restored, copied in nor made anew since, run the soak again once this process has exited, and with a receipt path of its own, since a run at the same receipt path replaces this receipt at its first write. Where that is not established, start no run and take the act of a stale session: restore the soak-store of the state directory that last attached the volume, or bind a replacement volume into a new state directory. A pass of the second run does not explain this run's failed read, so keep both receipts. Where a second run ends SlotUnreadable as well, take the volume out of use: keep both receipts and the volume as they stand, start no further run, release, bind or zeroing on this volume, and escalate with both runs' lines and receipts";
 
-const BLANK_DEVICE: &str = "the volume's root slots are blank while the soak store in the state directory's soak-store directory holds a committed label of this volume, as a zeroing behind that label leaves it and as one misread of both root slots does. Run the soak once more, once this process has exited and with a receipt path of its own, since a run at the same receipt path replaces this receipt at its first write. Where that run ends BlankDevice as well, the label stays with the store: restore the volume the store last attached, or replace the volume, and its replacement takes a new state directory; zeroing the root slots leaves its payload records under sessions a new store would issue again";
+const BLANK_DEVICE: &str = "the volume's root slots decode invalid while the soak store in the state directory's soak-store directory holds a committed label of this volume, as a zeroing behind that label leaves them and as one misread of both root slots does. Where that soak-store is the one that last attached the volume, neither restored, copied in nor made anew since, run the soak once more, once this process has exited and with a receipt path of its own, since a run at the same receipt path replaces this receipt at its first write. Where that is not established, or where that run ends BlankDevice as well, the label stays with the store: restore the volume the store last attached, or replace the volume, and its replacement takes a new state directory; zeroing the root slots leaves its payload records under sessions a new store would issue again";
 
 #[test]
 fn the_shared_kind_s_remedy_is_the_same_text_for_every_outcome_and_single_reach_adds_its_own() {
@@ -2391,31 +2391,83 @@ fn each_metadata_outcome_words_its_own_cause_apart_from_its_value() {
     use crate::failover::records::Reach;
     use crate::storage::{GateRefusal, LoadRefusal, MetadataOutcome, Slot};
     let outcomes = [
-        MetadataOutcome::Bootstrapping,
-        MetadataOutcome::Unformatted,
-        MetadataOutcome::Open,
-        MetadataOutcome::SlotUnreadable { slot: Slot::A },
-        MetadataOutcome::Unsupported {
-            slot: Slot::B,
-            version: 0x8004,
-        },
-        MetadataOutcome::FormatMismatch,
-        MetadataOutcome::TiedRoots,
-        MetadataOutcome::StaleSession,
-        MetadataOutcome::Unfenced(GateRefusal::ForeignHolder),
-        MetadataOutcome::EntropyUnavailable,
-        MetadataOutcome::MetadataFailed,
-        MetadataOutcome::Collided,
-        MetadataOutcome::ForeignFormat {
-            slot: Slot::A,
-            version: 0x8004,
-        },
-        MetadataOutcome::Unloadable(LoadRefusal::Unreadable),
-        MetadataOutcome::OtherDevice,
-        MetadataOutcome::BlankDevice,
+        (
+            MetadataOutcome::Bootstrapping,
+            "the bootstrap had not ended, waiting for serving authority, probing the root slots, writing its first roots or loading, or a stop or the volume's loss ended it with no evidence of whether a root write landed",
+        ),
+        (
+            MetadataOutcome::Unformatted,
+            "both root slots decode invalid, and the volume was not formatted",
+        ),
+        (
+            MetadataOutcome::Open,
+            "the volume stood open: both first roots are persisted, or a warm load committed its readiness",
+        ),
+        (
+            MetadataOutcome::SlotUnreadable { slot: Slot::A },
+            "the read of that root slot ended in a failure or a stop, or the command table refused its submit for good",
+        ),
+        (
+            MetadataOutcome::Unsupported {
+                slot: Slot::B,
+                version: 0x8004,
+            },
+            "that root slot holds a block of the encoding version shown, which this build reads as foreign or damaged",
+        ),
+        (
+            MetadataOutcome::FormatMismatch,
+            "the root slots hold roots of two formats, or a slot records another layout than this build's",
+        ),
+        (
+            MetadataOutcome::TiedRoots,
+            "both root slots hold roots of one generation and root sequence whose other fields differ",
+        ),
+        (
+            MetadataOutcome::StaleSession,
+            "a valid root slot holds a session at or above the one this run took from its soak store",
+        ),
+        (
+            MetadataOutcome::Unfenced(GateRefusal::ForeignHolder),
+            "the attach was refused at its gate, ahead of any command to the medium: another registrant holds the volume's reservation",
+        ),
+        (
+            MetadataOutcome::Unfenced(GateRefusal::AuthorityLost),
+            "the attach was refused at its gate for the reason shown, ahead of any command to the medium",
+        ),
+        (
+            MetadataOutcome::EntropyUnavailable,
+            "the format drew no entropy",
+        ),
+        (
+            MetadataOutcome::MetadataFailed,
+            "a metadata write or the warm load failed for good",
+        ),
+        (
+            MetadataOutcome::Collided,
+            "two restored keys share one fingerprint",
+        ),
+        (
+            MetadataOutcome::ForeignFormat {
+                slot: Slot::A,
+                version: 0x8004,
+            },
+            "that root slot holds a whole root of the encoding version shown, which this build refuses, and neither slot holds a root of this build's version: another build formatted the volume",
+        ),
+        (
+            MetadataOutcome::Unloadable(LoadRefusal::Unreadable),
+            "the warm load refused for the reason shown, ahead of any device or record write",
+        ),
+        (
+            MetadataOutcome::OtherDevice,
+            "a valid root carries another format ID than the soak store's label, or stands under a soak store that holds no label",
+        ),
+        (
+            MetadataOutcome::BlankDevice,
+            "both root slots decode invalid under a committed label of the soak store",
+        ),
     ];
     let mut sentences = std::collections::BTreeSet::new();
-    for outcome in outcomes {
+    for (outcome, clause) in outcomes {
         let failure = SoakFailure::Metadata { outcome };
         let receipt = std::path::Path::new("receipts/soak");
         let (status, printed) =
@@ -2429,9 +2481,10 @@ fn each_metadata_outcome_words_its_own_cause_apart_from_its_value() {
             .to_owned();
         let value = format!("{outcome:?}");
         assert_eq!(status, 1, "{printed}");
-        assert!(
-            cause.contains(&value),
-            "the cause line names the outcome: {cause}"
+        assert_eq!(
+            cause,
+            format!("the volume's metadata ended {value}: {clause}"),
+            "the cause line names the outcome and states its clause"
         );
         sentences.insert(cause.replace(&value, "<outcome>"));
     }

@@ -1173,6 +1173,41 @@ fn a_state_directory_with_no_record_names_the_directory_and_the_bind_s_state_dir
 }
 
 #[test]
+fn a_refusal_of_another_kind_than_a_missing_entry_keeps_its_one_line() {
+    let dir = scratch("other-kind");
+    fs::write(dir.join("notes"), b"").unwrap();
+    let through = dir.join("notes/state/mappings");
+    let through_a_file = "kestrike-soak: owner lock: Not a directory (os error 20)\n";
+    for output in [
+        soak(&through, &dir.join("receipt"), "1"),
+        acceptance("1", Some(&through)),
+    ] {
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stderr), through_a_file);
+    }
+    let state = scratch("other-kind-record");
+    let mappings = state.join("mappings");
+    fs::create_dir(&mappings).unwrap();
+    let run = soak(&mappings, &dir.join("receipt"), "1");
+    let accepted = acceptance("1", Some(&mappings));
+    for (output, stderr) in [
+        (
+            &run,
+            after_inputs(&String::from_utf8_lossy(&run.stderr)).to_owned(),
+        ),
+        (
+            &accepted,
+            String::from_utf8_lossy(&accepted.stderr).into_owned(),
+        ),
+    ] {
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert_eq!(stderr.lines().count(), 1, "{stderr}");
+        assert!(stderr.starts_with("kestrike-soak: mappings: "), "{stderr}");
+        assert!(!stderr.contains("NotFound"), "{stderr}");
+    }
+}
+
+#[test]
 fn a_record_of_another_format_names_its_format_this_build_s_and_the_build_that_wrote_it() {
     for (name, first, stated) in [
         ("below", "format=3\n", Some(3)),
@@ -1189,7 +1224,7 @@ fn a_record_of_another_format_names_its_format_this_build_s_and_the_build_that_w
         let expected = match stated {
             Some(format) => format!(
                 "kestrike-soak: mappings: Version\n\
-                 kestrike-soak: remedy: the first line of the record {}/mappings states format {format}, and this build reads format 4; the build that wrote it is the kestrike-bind whose --version prints family=Mappings with writes={format}-{format}; leave the record in place: a binding that another kestrike-bind build made is released with that build, once its dataplane has stopped and where no hosted client ran on this boot, as the entry conditions of RB-bind-volume state, and this build's bind and soak follow that release; where what wrote the record or its dataplane's stop cannot be confirmed, release nothing and escalate with this output to the owner of the host's bindings\n",
+                 kestrike-soak: remedy: the first line of the record {}/mappings states format {format}, and this build reads format 4; a kestrike-bind that writes format {format} and answers --version prints family=Mappings with writes={format}-{format}, and a build from before that answer refuses --version with a usage line and exit status 2; leave the record in place: a binding that another kestrike-bind build made is released with that build, once its dataplane has stopped and where no hosted client ran on this boot, as the entry conditions of RB-bind-volume state, and this build's bind and soak follow that release; where what wrote the record or its dataplane's stop cannot be confirmed, release nothing and escalate with this output to the owner of the host's bindings\n",
                 state.display()
             ),
             None => "kestrike-soak: mappings: Version\n".to_owned(),
