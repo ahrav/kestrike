@@ -615,8 +615,8 @@ so is a `null` in place of any field's value.
 | `status_key` | The absolute path of the status key file. |
 | `zone`, `name` | The zone's number and its EC2 availability-zone name, such as `us-east-1a`. |
 | `directory` | The absolute path of the fleet directory file. |
-| `report_period_us` | The host report producers' sealing period. |
-| `owner` | The owners' serving bounds: `registrant_max`, `retry_max`, `window`, `report_deadline`, `report_period`, `clock_error`. |
+| `report_period_us` | The host report producers' sealing period. An owner's configuration file holds another period under this same name, the period of the device's Reports: that one is `report_period` of `owner` here. |
+| `owner` | The owners' serving bounds, the arguments of `Bounds::new` in `crates/kestrike/src/failover/bounds.rs`: `registrant_max`, `retry_max`, `window`, `report_deadline`, `report_period`, `clock_error`. Write the running owners' values: the service reads no owner's file and holds the six to no owner's. [The owners' bounds in three programs](#the-owners-bounds-in-three-programs) gives each one's name in an owner's configuration file and in `kestrike-soak`. |
 | `replacement` | The replacement volume layout: `units`, `slots`, `slot_units`, `entries`. |
 
 Every other field of `ZoneConfig` in
@@ -661,7 +661,8 @@ that cap, and the status's `cap_below` reports a shard count above it.
 A field whose name ends in `_us` is a time in microseconds:
 `"tick_us": 10000000` is 10 s. The four times of `owner` (`window`,
 `report_deadline`, `report_period`, `clock_error`) share the owners'
-serving-clock unit, and the service checks them among themselves. The
+serving-clock unit, which an owner's configuration file and `kestrike-soak`
+take in microseconds, and the service checks them among themselves. The
 checks hold the times to each other and hold two of them to a fixed bound:
 `detach_settle_us` above 120 s, and `tick_us` at 1000, one millisecond, or
 more. A `tick_us` of 10, ten seconds written as a count of seconds, is
@@ -685,6 +686,26 @@ milliseconds reads there as a thousandth of the time meant,
 `tick_us=10000 (0.01 s)`. A refused `init` prints no such line, and
 neither does a run that ends at its state directory, its watermark or its
 store table.
+
+### The owners' bounds in three programs
+
+Three programs take the owners' six serving bounds, each under names of its
+own. The reader of an owner's configuration file is
+`crates/kestrike/src/host/config.rs`, and `kestrike-soak --help` lists the
+soak's inputs.
+
+| Bound of `Bounds::new` | `owner` of this file | An owner's configuration file | `kestrike-soak` |
+| --- | --- | --- | --- |
+| `N_reg`, the most registrants | `registrant_max` | `registrant_max` | `KESTRIKE_N_REG` |
+| `N_retry` | `retry_max` | `retry_max` | `KESTRIKE_N_RETRY` |
+| The serving window | `window` | `window_us` | `KESTRIKE_SERVING_WINDOW_US` |
+| `T_report`, the deadline of a device Report | `report_deadline` | `report_deadline_us` | `KESTRIKE_T_REPORT` |
+| `P_report`, the period of the device's Reports | `report_period` | `report_period_us` | `KESTRIKE_REPORT_PERIOD_US` |
+| The clock error | `clock_error` | `clock_error_us` | `KESTRIKE_CLOCK_ERROR_US` |
+
+The owner file's `report_period_us` is `report_period` of `owner`. This
+file's own `report_period_us` is another quantity, the host report
+producers' sealing period.
 
 ## Directory file
 
