@@ -52,7 +52,7 @@
 //! exit status, one that a signal ended or that stopped under the tool's trace, is no refusal
 //! and no identity: it ends the tool with exit 2 and no receipt, the identity command and the
 //! probe alike, and its line holds the signal's number where the capture gave the command's
-//! status in time.  Every other ending behind the removal leaves the fence with no receipt,
+//! status in time. Every other ending behind the removal leaves the fence with no receipt,
 //! a failed write apart, so a receipt the tool wrote records its row's two strings as the tool
 //! started them and a refusal. An ending ahead of the removal starts no command and leaves
 //! an earlier receipt as it stands: words, an id, a ledger or a row the tool cannot read,
@@ -117,20 +117,20 @@
 //! or write, a removal it cannot sync, a command that does not start, that it does not see end
 //! within 120 seconds or whose end gives no exit status, and an identity command that fails
 //! or prints nothing, which ends the tool ahead of the probe. It exits 128 plus the signal's
-//! number for a SIGINT, SIGTERM or SIGHUP it recorded. Each of those exits writes one line
-//! on standard error, which a recorded signal drops where the line's stream has no room. The
-//! line of exit 1 holds the probe's output, and the line of an identity command that fails or
-//! prints nothing the identity's, each cut as a receipt keeps it and written as `Text::repr`
-//! of the crate's module `text` writes a text, with each line end as its escape, so that the
-//! line stays one line. Each line the tool builds then passes through `escaped` of that module
-//! ahead of its line feed, which writes each code point that ends a line or that does not print
-//! as its escape: an id that ends in a line feed, which the ledger's form of an id admits, a
-//! path and an error's words so leave the line one line. The id stands as it is in the lookup
-//! of the row, in the receipt's name and in the receipt. A write that fails can leave its new
-//! file, `.<fence-id>.json.new`, in the receipts' directory; where it fails behind the rename,
-//! at the directory's sync, the receipt stands whole behind exit 2. An ending whose own line
-//! fails to be written exits 120, behind a receipt where the tool wrote one; the run on another
-//! system than Linux exits 2 whatever becomes of its line.
+//! number for a SIGINT, SIGTERM or SIGHUP that a read of its record found. Each of those exits
+//! writes one line on standard error, which a recorded signal drops where the line's stream has
+//! no room. The line of exit 1 holds the probe's output, and the line of an identity command
+//! that fails or prints nothing the identity's, each cut as a receipt keeps it and written as
+//! `Text::repr` of the crate's module `text` writes a text, with each line end as its escape,
+//! so that the line stays one line. Each line the tool builds then passes through `escaped`
+//! of that module ahead of its line feed, which writes each code point that ends a line or
+//! that does not print as its escape: an id that ends in a line feed, which the ledger's form
+//! of an id admits, a path and an error's words so leave the line one line. The id stands as
+//! it is in the lookup of the row, in the receipt's name and in the receipt. A write that
+//! fails can leave its new file, `.<fence-id>.json.new`, in the receipts' directory; where
+//! it fails behind the rename, at the directory's sync, the receipt stands whole behind
+//! exit 2. An ending whose own line fails to be written exits 120, behind a receipt where the
+//! tool wrote one; the run on another system than Linux exits 2 whatever becomes of its line.
 
 pub const NAME: &str = "probe-fence";
 
