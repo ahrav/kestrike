@@ -557,15 +557,17 @@ fn the_mark_stands_from_ahead_of_a_listed_bring_up_until_a_release_and_refuses_t
 
 /// KEPT-IN-REACH, by the stage a start was refused at and by what its release shows, each row with the
 /// release the bring-up returns for it. A start refused at its claim, as a second start, for an unreadable
-/// core or for its arena's configuration reached no device. A start refused at the environment's stage, at
+/// core or for its arena's configuration reached no device, and neither did one whose environment refused
+/// its own configuration, which starts nothing. A start refused at the environment's stage behind that, at
 /// the registration, at its caller's attach or at the port's attach, each behind the environment's probe
 /// with a release that stopped no port, left one in reach, though the release ran to its end. A start whose
 /// release ran through the port's stop left none, whether its body ran or a stage behind the port's attach
 /// refused. A held release leaves a device in reach where it is held at the caller's stop, at the port's
 /// stop or at the registration's undo, and where its undo ran with no port's stop ahead of it; it leaves
 /// none where it is held behind the undo with the port's stop in it. A rule that moves the boundary off the
-/// environment's stage, that reads a release that ran to its end as proof, that reads the undo alone as
-/// proof, or that reads a held release as none fails it.
+/// environment's stage, that keeps the process behind an environment that started nothing, that reads a
+/// release that ran to its end as proof, that reads the undo alone as proof, or that reads a held release as
+/// none fails it.
 #[test]
 fn a_start_leaves_a_device_in_reach_unless_it_ended_ahead_of_the_environment_or_its_stops_are_proven()
  {
@@ -636,7 +638,7 @@ fn a_start_leaves_a_device_in_reach_unless_it_ended_ahead_of_the_environment_or_
         retained: false,
     };
     let unpooled = StartError::Config(BufferConfigError::NoPools);
-    let rows: [(&str, Start, bool); 16] = [
+    let rows: [(&str, Start, bool); 17] = [
         (
             "the claim",
             refused(StartError::CallerClaim(words()), whole(&[])),
@@ -651,6 +653,14 @@ fn a_start_leaves_a_device_in_reach_unless_it_ended_ahead_of_the_environment_or_
         (
             "the arena's configuration",
             refused(unpooled, whole(&[])),
+            false,
+        ),
+        (
+            "the environment's configuration",
+            refused(
+                StartError::Environment(EnvError::Config),
+                whole(&[ArenaRelease]),
+            ),
             false,
         ),
         (

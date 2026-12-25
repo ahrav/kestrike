@@ -11,15 +11,19 @@
 
 use std::io::Write;
 
-use kestrike::native::{Ended, ReleaseStage, Stage, Supervisor};
+use kestrike::native::{Ended, EnvError, ReleaseStage, Stage, StartError, Supervisor};
 
 /// Whether a start that ended `ended` left a device that may still write memory: its bring-up reached the
 /// environment's stage, whose probe turns a function's bus mastering on, and its release shows no proven
-/// stop behind it. A start that was refused ahead of the environment's stage reached no device. A release
-/// that ran to its end through the port's stop shows each stop proven, the caller's ahead of the port's, and
-/// so does a held release whose stages hold the port's stop and the registration's undo.
+/// stop behind it. A start that was refused ahead of the environment's stage reached no device, and neither
+/// did one whose environment refused its configuration, a hugepage directory it cannot name or a core at or
+/// above its limit: that refusal stands ahead of the environment's first native step and started nothing
+/// (`EnvError::Config`). A release that ran to its end through the port's stop shows each stop proven, the
+/// caller's ahead of the port's, and so does a held release whose stages hold the port's stop and the
+/// registration's undo.
 pub(crate) fn in_reach<R, E>(ended: &Ended<R, E>) -> bool {
     let ahead = match &ended.body {
+        Err(StartError::Environment(EnvError::Config)) => true,
         Err(refused) => matches!(refused.stage(), None | Some(Stage::Arena)),
         Ok(_) => false,
     };
