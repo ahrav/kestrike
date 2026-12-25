@@ -776,17 +776,12 @@ fn a_slot_whose_named_standby_reads_unknown_holds_no_in_flight_unit() {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Beside {
     WaitingStandby,
-    UnhealthyOwner,
     FailingListing,
 }
 
 fn yields_at_the_bound(beside: Beside) {
     let (mut cell, silent, successor) = succeeding(6);
-    let owner = cell.shard(1).owner;
-    match beside {
-        Beside::UnhealthyOwner => drop(cell.fixture.health.insert(owner.get(), UNHEALTHY)),
-        _ => cell.fixture.stopped.clear(),
-    }
+    cell.fixture.stopped.clear();
     cell.fixture.stopped.insert((successor.get(), 1));
     let mut returned = None;
     for at in 0..20 {
@@ -845,8 +840,24 @@ fn a_second_successor_replaces_a_first_that_never_waits_beside_a_silent_standby(
 }
 
 #[test]
-fn an_enrolled_successor_beside_an_unhealthy_owner_yields_its_slot_behind_the_bound() {
-    yields_at_the_bound(Beside::UnhealthyOwner);
+fn an_enrolled_successor_beside_an_unhealthy_owner_keeps_its_slot_and_is_designated_once_it_waits()
+{
+    let (mut cell, silent, successor) = succeeding(6);
+    let owner = cell.shard(1).owner;
+    cell.fixture.stopped.insert((successor.get(), 1));
+    cell.fixture.health.insert(owner.get(), UNHEALTHY);
+    for at in 0..20 {
+        let (survey, named, slot) = tick(&mut cell);
+        let steps = kinds(&survey);
+        let moves = |step: &(&str, Host)| step.0 == "designate" || step.0 == "reserve";
+        assert!(!steps.iter().any(moves), "tick {at}: {steps:?}");
+        assert_eq!((named, slot), (Some(silent), Some(successor)), "tick {at}");
+    }
+    cell.fixture.stopped.remove(&(successor.get(), 1));
+    let (survey, named, _) = tick(&mut cell);
+    assert_eq!(kinds(&survey), [("designate", successor)]);
+    assert_eq!(named, Some(successor));
+    assert_eq!(take_over(&cell, 1), successor);
 }
 
 #[test]

@@ -4573,12 +4573,16 @@ fn a_slot_s_failure_leaves_with_the_shard_s_active_volume() {
     scene.shards[0].active.volume = volume(1);
     scene.census = census_of(&[(shard_record(1, OWNER, None), 12)]);
     let mut cell = super::actuate::Cell::new(6, 1);
-    let wait_us = cell.bounds.standby_silent_us();
+    let (wait_us, stuck_us) = (
+        cell.bounds.standby_silent_us(),
+        cell.bounds.config().attach_stuck_us,
+    );
     let mut failed =
         |scene: &Scene, at_us| cell.zone.slots(&scene.observation(), START + at_us).len();
-    assert_eq!([0, wait_us + 1].map(|at_us| failed(&scene, at_us)), [0, 1]);
+    let read = [0, wait_us + 1, stuck_us + 1].map(|at_us| failed(&scene, at_us));
+    assert_eq!(read, [0, 0, 1], "the loop recorded no report of host 12");
     (scene.shards[0].record.active, scene.shards[0].active.volume) = (volume(2), volume(2));
-    assert_eq!(failed(&scene, wait_us + 2), 0);
+    assert_eq!(failed(&scene, stuck_us + 2), 0);
 }
 
 #[test]

@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::failover::records::{Host, Reach, VolumeId};
+use crate::failover::report::Health;
 use crate::failover::retire::Target;
 use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::actuate::{Reason, Verdict};
@@ -90,6 +91,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             None => 0,
         };
         let requests = &self.requests;
+        let reports = &self.reports;
         let Slots { clocks, failed } = &mut self.survey.slots;
         let stand = |clock: &mut Clock| {
             clock.since_us = clock.since_us.saturating_add(gap_us).min(now_us);
@@ -186,15 +188,24 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             if reached == Reached::Waits {
                 clock.since_us = now_us;
             }
-            let owed = clock.reached != Reached::Enrolled && !stood.contains(&held.shard);
-            if owed && volume.live(owner).is_some() && unjudged(owner) {
+            let short = clock.reached == Reached::Enrolled && record.standby.is_some();
+            let sick =
+                report(owner).and_then(|report| report.host.health) == Some(Health::Unhealthy);
+            let named = record.standby.and_then(report);
+            let stands = match short {
+                true => sick && !waits_on(named, record.shard, record.active),
+                false => {
+                    clock.reached != Reached::Enrolled
+                        && volume.live(owner).is_some()
+                        && unjudged(owner)
+                }
+            };
+            if stands && !stood.contains(&held.shard) {
                 stand(&mut clock);
             }
-            let bound_us = match clock.reached {
-                Reached::Enrolled if record.standby.is_some() => wait_us,
-                _ => stuck_us,
-            };
-            if now_us.saturating_sub(clock.since_us) > bound_us {
+            let spoke_us = reports.taken_us(host).unwrap_or(0);
+            let silent = short && spoke_us.saturating_sub(clock.since_us) > wait_us;
+            if silent || now_us.saturating_sub(clock.since_us) > stuck_us {
                 clocks.remove(&held.shard);
                 failed.insert((held.shard, host), (now_us, clock.reached, record.active));
             } else {
