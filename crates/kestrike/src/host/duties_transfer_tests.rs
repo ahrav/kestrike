@@ -180,10 +180,19 @@ pub(crate) fn sealed(record: &ShardRecord, kind: Kind, n: u8) -> Vec<u8> {
 
 /// [`sealed`] with the request's own deadline `deadline_us`.
 fn sealed_by(record: &ShardRecord, kind: Kind, n: u8, deadline_us: NonZeroU32) -> Vec<u8> {
+    copied(record, kind, (n, u32::from(n)), deadline_us)
+}
+
+fn copied(
+    record: &ShardRecord,
+    kind: Kind,
+    (n, sequence): (u8, u32),
+    deadline_us: NonZeroU32,
+) -> Vec<u8> {
     let request = PlannedRequest {
         kind,
         operation: ExitOperation::new([n; 16]).unwrap(),
-        sequence: Sequence::of(1, u32::from(n)),
+        sequence: Sequence::of(1, sequence),
         shard: record.shard,
         generation: record.generation,
         attempts: record.attempts,
@@ -2391,6 +2400,33 @@ fn a_request_with_no_capture_policy_resumes_cut_before_any_drain() {
         assert_eq!(left.record.attempts, before.attempts + 1);
         assert_eq!(left.exit, Exit::Stopped);
     }
+}
+
+#[test]
+fn a_second_copy_of_an_accepted_restart_under_a_new_sequence_binds_repeat_and_one_exit_runs() {
+    let before = record_of(&warm().0);
+    let mut copies = 0;
+    let left = requested_with(
+        (warm(), restart_request, at_open),
+        Answer::Commit,
+        Built::BOTH,
+        super::roll_tests::deadline(),
+        |_| {},
+        |slot| {
+            let duties = slot.as_mut().unwrap();
+            if copies == 0 && duties.planned_state().is_some() {
+                let record = *duties.read.as_ref().unwrap().value();
+                let deadline = NonZeroU32::new(u32::MAX).unwrap();
+                duties.deliver(&copied(&record, Kind::Restart, (1, 2), deadline));
+                copies += 1;
+            }
+        },
+    );
+    assert_eq!(copies, 1);
+    assert_eq!(bindings(), [Binding::Accept, Binding::Repeat]);
+    assert_eq!(super::roll_tests::starts(), 1);
+    assert_eq!(left.exit, Exit::Rerun(crate::host::Rerun::Planned));
+    assert_eq!(left.record.attempts, before.attempts + 1);
 }
 
 /// The accepted request delivered again while its own drain runs binds `Repeat`: one machine starts, one transfer
