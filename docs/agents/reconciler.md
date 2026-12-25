@@ -1753,15 +1753,27 @@ unit, and until then the takeover waits. The stop of the unit ends the
 unit's process alone, and a `run` that a person or another unit started
 there over a configuration of the zone surveys the zone as well. Behind
 the stop, list that host's processes with their start times and command
-lines (`ps -ww -eo pid,user,lstart,args`). A listed
-`kestrike-reconciler run` is the zone's where the file its `--config`
-argument names states the zone's number in `zone`. Immediately ahead of the
+lines (`ps -ww -eo pid,user,lstart,args`). A `run` loads its configuration
+once, at its start, and surveys that zone until it ends. The file that a
+listed `kestrike-reconciler run` names in `--config`, read from the
+process's working directory where the path is relative
+(`readlink /proc/<pid>/cwd`), shows the run's zone only where it is shown
+unchanged since the process's listed start, by the comparison of
+[step 2 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)
+with that start in the place of the unit's. Where such a file states the
+zone's number in `zone`, the run is the zone's; where it states another
+number, the run is another zone's and stays. Every other listed run, one
+whose file changed, was replaced, is reached through a link or cannot be
+read among them, has no zone shown: send it no signal and take nothing over
+while it runs. For a run of the zone, immediately ahead of the
 signal read that row again (`ps -ww -o pid,user,lstart,args -p <pid>`),
 and only where its start time and its arguments equal the listed ones send
 it `SIGTERM` (`kill -TERM <pid>`), which `run` takes as a stop behind its
-tick in progress. Then list the processes again: take nothing over while
-such a process remains or while the listing cannot be read. Then bring
-that host's `watermark`, as its
+tick in progress. Then list the processes again and sort each listed run by
+the same rule: take nothing over while a run of the zone or a run with no
+zone shown remains, or while the listing cannot be read. The copy of the
+watermark waits for a listing that passes. Then bring that host's
+`watermark`, as its
 last run left it, into the new host's state directory, owned by the
 service's user with mode 0600 in a directory of mode 0700, and run no
 `init`: `init` records an empty watermark, and a run over an empty watermark

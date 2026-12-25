@@ -916,7 +916,10 @@
     line, which the journal stamps on the host's wall clock, in seconds since the Unix epoch;
     `observed_at_us` of `status.json` is the time the reconciler wrote on that wall clock at the start of its
     last published tick, in microseconds since that epoch; and `date -u +%s` reads the clock now. `tick_us`
-    is the tick period, read from `{config}` (10 s where the file names none). Both ages are readings of one
+    is the tick period the run loaded at its start. Read it from `{config}` (10 s where the file names none)
+    only where step 2's comparison shows `{config}` unchanged since the unit's start; where it does not, the
+    running period is unread and no interval of this branch counts: leave the unit running and escalate to
+    `{escalation_owner}` with both ages and that comparison's readings. Both ages are readings of one
     wall clock, so a step of it moves both alike. The ages give the length of the silence and no cause. Read
     progress by publications across an interval taken from `tick_us`: two tick periods or, where the journal
     holds an overrun line behind the unit's last `Started` line, the `<d>` of the last such line and one tick
