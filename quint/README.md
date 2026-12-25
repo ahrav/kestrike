@@ -6400,9 +6400,12 @@ replay is evidence for exactly the schedules these traces record.
 allocator, the reservation and the return of `storage/extent/allocator.rs`
 over the capped run index of `storage/extent/index.rs` and the first fit of
 `storage/extent/bitmap.rs`. It restates four clauses of the invariant of
-the obligation record `index-names-maximal-free-runs-placement-follows-fit`
-and, for the property the table below marks, two clauses of the record
-`owned-extents-disjoint-ledger-matches-census`. It claims nothing stronger.
+the obligation record `index-names-maximal-free-runs-placement-follows-fit`,
+the clause on a full-index offer as the bound on the index's size alone,
+and, for the property the table below marks, one clause of the record
+`owned-extents-disjoint-ledger-matches-census`, read over distinct ranges, with
+the free units held to the complement of the held extents. It claims nothing
+stronger.
 
 The finite instance has eight units and an index of at most two runs, and
 reserves one to three units. A run is a length and a start, ordered by
@@ -6442,9 +6445,9 @@ Abstractions:
 |---|---|---|
 | `IndexNamesMaximalRuns` | Every indexed run is a maximal free run. | `index-names-maximal-free-runs-placement-follows-fit`: "index keys name maximal free runs" |
 | `NoDropsMeansWholeFreeSet` | While the drop count is zero, the index holds every maximal free run. | the same record: "zero drops means the index holds the whole free set" |
-| `IndexWithinCapacity` | The index holds at most its capacity. | the same record: "a full-index offer drops its smallest key" |
+| `IndexWithinCapacity` | The index holds at most its capacity. | the same record: "a full-index offer drops its smallest key", read as the bound on the index's size alone: the property cannot see which key a full offer drops. The directed run `extent-run-fullIndexDrop` holds the dropped key for its one recipe, by comparing the exact index and the drop count at its end state. |
 | `PlacementFollowsFit` | No reservation passed over a smaller indexed run that held it, or, without one, over a lower free run that held it. | the same record: "a reservation takes the best indexed fit by length then start, else first fit, else NoFit" |
-| `HeldDisjoint` | Held extents lie inside the volume and share no unit, and the free units are exactly the units no held extent covers. | `owned-extents-disjoint-ledger-matches-census`: "owned slots hold disjoint in-volume locators" and "a return frees only its own record's extent" |
+| `HeldDisjoint` | Held extents lie inside the volume and share no unit, and the free units are exactly the units no held extent covers. | `owned-extents-disjoint-ledger-matches-census`: "owned slots hold disjoint in-volume locators", read over distinct ranges. The model's held extents are a set of ranges and name no owner, so the model cannot tell two slots that name one range from one slot and cannot check whose extent a return frees. It leaves both to that record's tests, the second as that record's clause "a return frees only its own record's extent". |
 
 [The extent family](../crates/kestrike-tools/src/quint_check/extent.rs) checks `safety`, the conjunction of the
 five, with the free scheduler at `BOUND = 15` steps. Fourteen reachability
