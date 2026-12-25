@@ -175,6 +175,7 @@ impl std::error::Error for BootMarkRefusal {}
 /// The mark a process laid, which holds the file the lay wrote open until its lift (REMOVES-ITS-FILE). A
 /// laid mark that is dropped with no lift stands.
 #[derive(Debug)]
+#[must_use = "a mark that is dropped with no lift stands, and only this value lifts it"]
 pub struct BootMark(File);
 
 fn name() -> &'static OsStr {
