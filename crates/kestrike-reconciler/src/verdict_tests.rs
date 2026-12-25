@@ -343,21 +343,24 @@ fn a_volume_named_in_two_forms_reads_incomplete() {
 /// loop reads tick after tick on one memory. The earlier listing shows the volume in state `error` and starts
 /// its run. A listing that names the volume in two forms, and a failed one, each leave the memory no row of the
 /// volume and no health for the observation, and a whole listing behind either under the same observation number
-/// starts the run anew, so the volume reads `Impaired` there. The two forms differ in the capacity, which the
-/// memory does not read, so a read that fed the rows and then refused them would show the volume listed. The
-/// control feeds the same listing with the pair in one form: it continues the run, and the volume reads `Lost`
-/// behind the same whole listing.
+/// starts the run anew, so the volume reads `Impaired` there and `Lost` behind one more whole listing a tick
+/// period later, the run's second: a run that the refused listing left at none would read `Impaired` twice. The
+/// two forms differ in the capacity, which the memory does not read, so a read that fed the rows and then
+/// refused them would show the volume listed. The control feeds the same listing with the pair in one form: it
+/// continues the run, and the volume reads `Lost` behind the same whole listing.
 #[test]
 fn a_refused_listing_behind_a_whole_one_feeds_the_memory_no_listing_and_ends_the_error_run() {
     let scratch = Scratch::new("verdict-refused-fed");
     let service = load(&scratch.config(|_| {})).unwrap();
     let bounds = &service.bounds;
-    let later_us = NOW_US + bounds.config().tick_us;
+    let tick_us = bounds.config().tick_us;
+    let later_us = NOW_US + tick_us;
     let id = VolumeId::new("vol-0a").unwrap();
     let errored = || volume("vol-0a", ListedVolumeState::Error, VolumeStatus::Ok);
     let other = || volume("vol-0b", ListedVolumeState::InUse, VolumeStatus::Ok);
     // What a memory reads for the volume behind `middle`, fed as the second observation one tick period
-    // behind a whole listing, and then behind a whole listing under that same observation number.
+    // behind a whole listing, then behind a whole listing under that same observation number, and then behind
+    // one more whole listing a tick period later.
     let behind = |middle: Result<Vec<ListedVolume>, Unlisted>| {
         let mut memory = VolumeMemory::new(bounds);
         let whole = vec![errored(), other()];
@@ -368,7 +371,10 @@ fn a_refused_listing_behind_a_whole_one_feeds_the_memory_no_listing_and_ends_the
         let held = (memory.listed(id, 2), memory.health(id, 2));
         let again = volume_read(&mut memory, Ok(vec![errored()]), 2, later_us);
         assert_eq!(again, Ok(vec![errored()]));
-        (taken, held, memory.health(id, 2))
+        let at_second = memory.health(id, 2);
+        let third = volume_read(&mut memory, Ok(vec![errored()]), 3, later_us + tick_us);
+        assert_eq!(third, Ok(vec![errored()]));
+        (taken, held, [at_second, memory.health(id, 3)])
     };
     let resized = ListedVolume {
         units: 65,
@@ -382,13 +388,14 @@ fn a_refused_listing_behind_a_whole_one_feeds_the_memory_no_listing_and_ends_the
         let (taken, held, restarted) = behind(middle);
         assert_eq!(taken, Err(Unlisted), "{case}");
         assert_eq!(held, (false, None), "{case}");
-        assert_eq!(restarted, Some(Health::Impaired), "{case}");
+        let anew = [Some(Health::Impaired), Some(Health::Lost)];
+        assert_eq!(restarted, anew, "{case}");
     }
     let one_form = vec![errored(), other(), errored()];
     let (taken, held, continued) = behind(Ok(one_form.clone()));
     assert_eq!(taken, Ok(one_form));
     assert_eq!(held, (true, Some(Health::Lost)));
-    assert_eq!(continued, Some(Health::Lost));
+    assert_eq!(continued, [Some(Health::Lost), Some(Health::Lost)]);
 }
 
 /// The command's verdicts are the loop's. The loop's own volume read (`volume_read`, which feeds a listing to the
