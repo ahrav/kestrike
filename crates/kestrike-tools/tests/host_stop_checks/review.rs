@@ -334,6 +334,20 @@ const REFUSED: &[Refused] = &[
         Place::Outside,
         "injection/abort.json is dated before the stop it would close",
     ),
+    (
+        "other steps and an abort dated before the stop",
+        |a| set(a, &["time"], value("104.5")),
+        |r| set(r, &["steps"], value(r#""restart it""#)),
+        Place::Outside,
+        OTHERS,
+    ),
+    (
+        "an abort dated before the stop and a review dated before that abort",
+        |a| set(a, &["time"], value("104.5")),
+        |r| set(r, &["time"], value("104")),
+        Place::Outside,
+        "injection/abort.json is dated before the stop it would close",
+    ),
 ];
 
 const NEEDS: &str = "an abort stands: restore needs --reviewed, the operator's record that GD-2's restoration steps were done";
@@ -421,7 +435,7 @@ fn under_other_steps_in_the_catalog_the_form_asks_for_the_text_the_run_printed()
 
 #[test]
 fn without_a_record_a_mark_no_record_can_review_ends_the_sentence_with_its_refusal() {
-    let rows: [Unreviewable; 6] = [
+    let rows: [Unreviewable; 8] = [
         (
             "an abort off the layout",
             |a| set(a, &["note"], value(r#""x""#)),
@@ -448,6 +462,22 @@ fn without_a_record_a_mark_no_record_can_review_ends_the_sentence_with_its_refus
             "an abort dated before the stop",
             |a| set(a, &["time"], value("104.5")),
             "injection/abort.json is dated before the stop it would close",
+        ),
+        (
+            "a digest cut short in an abort dated before the stop",
+            |a| {
+                detail(a, |d| d[..d.len() - 1].to_owned());
+                set(a, &["time"], value("104.5"));
+            },
+            UNPINNED,
+        ),
+        (
+            "a guardrail with another cause in an abort dated before the stop",
+            |a| {
+                set(a, &["guardrail"], value(r#""any generation change""#));
+                set(a, &["time"], value("104.5"));
+            },
+            GUARDRAIL,
         ),
     ];
     let none = "; restore prints no form of that record, since ";

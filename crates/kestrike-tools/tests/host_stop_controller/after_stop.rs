@@ -691,6 +691,31 @@ fn the_wait_is_the_seconds_left_to_the_bound_rounded_up_and_none_at_or_past_it()
     }
 }
 
+#[test]
+fn a_wall_step_inside_the_last_marks_write_moves_the_wait_the_run_prints() {
+    let mut case = Case::new("wait-step-in-write");
+    case.plant(Box::new(|state, step| {
+        if links(step, "stopped.json") {
+            state.step = 409.8 - state.t;
+        }
+        None
+    }));
+    assert_eq!(case.run(), 0, "{}", case.output());
+    let marks = case.marks();
+    assert!(time(&marks["stopped"]) < 400.0, "{:?}", marks["stopped"]);
+    assert_eq!(case.plane.borrow().wall(), 409.8);
+    assert!(
+        case.stdout().ends_with(
+            "no longer watched: wait 2 s, then start the instance and run restore. A start before \
+             411 may end the judge's observation before the run window's end. The wait counts \
+             from this line on this host's wall clock, and the bound is a POSIX second on that \
+             clock\n"
+        ),
+        "{}",
+        case.stdout()
+    );
+}
+
 /// An abort mark whose directory sync fails after its link is removed, and the removal's own sync
 /// fails: the abort mark counts as unwritten, so no stopped mark follows, and the run says the
 /// removal is unsynced.
