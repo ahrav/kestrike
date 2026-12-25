@@ -5,7 +5,8 @@
 //!   well-formed id of the running one, and leaves a mark it refuses as it stood.
 //! - CREATE-ONLY: a lay takes a name that links nothing and leaves every entry that stands at it.
 //! - REMOVES-ITS-FILE: a lift and an admission's removal take the mark's name only while it links their file,
-//!   and put back an entry of another writer that reached the name behind their look.
+//!   put back an entry of another writer that reached the name behind their look, and leave that entry at the
+//!   process's name where the mark's name is taken again ahead of the return.
 //!
 //! The ids are written out here and the expected standings are worked by hand from the kernel's form of a boot
 //! id: five groups of 8, 4, 4, 4 and 12 lowercase hexadecimal digits, joined by hyphens.
@@ -620,4 +621,95 @@ fn a_lay_under_a_mask_that_takes_the_owner_s_bits_leaves_a_mark_its_owner_reads(
             assert_eq!(state.entries(), []);
         },
     );
+}
+
+/// REMOVES-ITS-FILE where a step of a removal fails or the mark's name is taken again ahead of the return,
+/// for a lift and for an admission's removal of a stale mark alike:
+///
+/// - Another writer's mark reaches the name behind the removal's look and a third writer's entry takes the
+///   name ahead of the return. The return replaces nothing and refuses as `return: AlreadyExists`: the third
+///   writer's entry stands at the mark's name, and the other writer's file at the process's name by its inode.
+/// - The look at the process's name fails over another writer's mark. The mark is renamed back, the directory
+///   is synced and the look's error is the refusal.
+/// - The unlink fails. The removal's own file stays at the process's name, and the unlink's error is the
+///   refusal.
+/// - The directory sync behind the unlink fails. The file is gone and the sync's error is the refusal.
+///
+/// A return by a rename that replaces, an unlink behind a failed look, and an `ok` over a failed unlink or a
+/// failed sync each fail it.
+#[test]
+fn a_removal_whose_step_fails_or_whose_return_meets_an_entry_replaces_and_drops_nothing() {
+    type Run<'a> = Box<dyn FnOnce() -> Result<(), BootMarkRefusal> + 'a>;
+    /// A removal over `state` with the inode and the bytes of the file it is to remove: a lift of a mark laid
+    /// there, or an admission over a stale mark.
+    fn removal(state: &State, lift: bool) -> (u64, &'static str, Run<'_>) {
+        if lift {
+            let laid = state.lock.lay_boot_mark(BOOT).unwrap();
+            let run = Box::new(move || state.lock.lift_boot_mark(laid));
+            (inode(&state.mark()), BOOT, run)
+        } else {
+            fs::write(state.mark(), EARLIER).unwrap();
+            let run = Box::new(|| state.lock.admit_boot(Some(BOOT)));
+            (inode(&state.mark()), EARLIER, run)
+        }
+    }
+    let set_aside = format!("{MARK}.{}.aside", std::process::id());
+    let pass = (RecordStep::Probe, Scripted::Pass);
+    for lift in [true, false] {
+        let state = State::new();
+        let (_, _, run) = removal(&state, lift);
+        let other = Another::new(&state);
+        let mut arriving = other.arriving(RecordStep::Rename, 1, state.mark());
+        let mark = state.mark();
+        let mut third = at_step(RecordStep::Rename, 2, move || {
+            fs::write(&mark, "a third writer's").unwrap()
+        });
+        let hook = move |step| {
+            arriving(step);
+            third(step);
+        };
+        let (answer, reached) = scripted_run(&[], hook, run);
+        assert_eq!(told(answer), "return: AlreadyExists", "lift: {lift}");
+        assert_eq!(steps(&reached), RETURN[..4], "lift: {lift}");
+        let stands = [
+            (
+                MARK.to_owned(),
+                inode(&state.mark()),
+                Some(b"a third writer's".to_vec()),
+            ),
+            (
+                set_aside.clone(),
+                other.inode,
+                Some(BOOT.as_bytes().to_vec()),
+            ),
+        ];
+        assert_eq!(state.entries(), stands, "lift: {lift}");
+
+        let state = State::new();
+        let (_, _, run) = removal(&state, lift);
+        let other = Another::new(&state);
+        let arriving = other.arriving(RecordStep::Rename, 1, state.mark());
+        let script = [pass, (RecordStep::Probe, Scripted::Errno(libc::EACCES))];
+        let (answer, reached) = scripted_run(&script, arriving, run);
+        assert_eq!(told(answer), "look: PermissionDenied", "lift: {lift}");
+        assert_eq!(steps(&reached), RETURN, "lift: {lift}");
+        assert_eq!(state.entries(), other.alone(), "lift: {lift}");
+
+        let state = State::new();
+        let (own, bytes, run) = removal(&state, lift);
+        let script = [(RecordStep::Unlink, Scripted::Errno(libc::EACCES))];
+        let (answer, reached) = scripted_run(&script, |_| {}, run);
+        assert_eq!(told(answer), "removal: PermissionDenied", "lift: {lift}");
+        assert_eq!(steps(&reached), REMOVAL[..4], "lift: {lift}");
+        let stands = [(set_aside.clone(), own, Some(bytes.as_bytes().to_vec()))];
+        assert_eq!(state.entries(), stands, "lift: {lift}");
+
+        let state = State::new();
+        let (_, _, run) = removal(&state, lift);
+        let script = [(RecordStep::DirectorySync, Scripted::Errno(libc::ENOSPC))];
+        let (answer, reached) = scripted_run(&script, |_| {}, run);
+        assert_eq!(told(answer), "removal: StorageFull", "lift: {lift}");
+        assert_eq!(steps(&reached), REMOVAL, "lift: {lift}");
+        assert_eq!(state.entries(), [], "lift: {lift}");
+    }
 }
