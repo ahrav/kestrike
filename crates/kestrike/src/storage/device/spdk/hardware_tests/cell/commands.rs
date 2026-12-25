@@ -3228,15 +3228,9 @@ pub(crate) fn check_as<C: Call>(
         };
         let held = (owner, &seen);
         match super::holds::checked_ahead(var, &exercise) {
-            Ok(None) => {
-                let (listening, connect) = seams;
-                let connect = |exercise: &Exercise, pattern: &Pattern, opening: &Opening| {
-                    super::holds::plainly(var, exercise, opening)?;
-                    connect(exercise, pattern, opening)
-                };
-                let seams = (listening, connect);
+            Ok(None) => super::holds::plain_check(var, seams, |seams| {
                 checked_held(exercise, owner, &seen, seams, clock, out)
-            }
+            }),
             Ok(Some(instant)) => {
                 super::holds::held_check(var, exercise, held, seams, clock, out, instant)
             }
