@@ -157,24 +157,24 @@ fn a_signal_recorded_as_the_wait_reads_the_leader_s_end_stops_the_group() {
     assert_eq!(*lines.borrow(), [] as [String; 0]);
 }
 
-/// The leader ignores TERM ahead of its fork, so its member ignores the drain's TERM and the grace
-/// holds a running member. The first pass over the group behind the TERM records a stop: the
-/// grace's wait makes that pass ahead of its first reading of the stop, whatever its clock reads.
-/// Each later pass and each pause ahead of the KILL counts as a further step of the grace and
-/// returns at once, the pass with the answer that no member runs: a supervisor that goes on with
-/// the grace behind the stop, in one pause or in many or in passes with no pause, reaches its
-/// KILL and fails the count with no wait for the grace's end. The count holds the supervisor's
-/// calls of the kernel's `live` and `pause` and no wait made past them, and the probe, the launch
-/// and the command's wait ahead of the drain keep their own clocks. The first pass behind the KILL
-/// answers that a member runs, whatever the group holds, and the case requires a later pass that
-/// finds the group empty with the leader unreaped: a supervisor that reaps its leader behind a
-/// stopped drain with no pass behind the KILL, or with one whose answer it drops, fails there.
-/// The shell's job control is
-/// off, so that a shell which would give a background start a group of its own keeps the member
-/// in the leader's group. The member writes to the null device, so one that a failed run leaves
-/// holds no stream of the test executable.
-#[test]
-fn a_stop_recorded_inside_a_drain_s_grace_kills_the_group_with_no_further_pause() {
+/// `stopped_in_the_grace` runs a drain whose grace meets the stop `stop` and asserts what the
+/// supervisor does with it. The leader ignores TERM ahead of its fork, so its member ignores the
+/// drain's TERM and the grace holds a running member. The first pass over the group behind the
+/// TERM records `stop`: the grace's wait makes that pass ahead of its first reading of the stop,
+/// whatever its clock reads. Each later pass and each pause ahead of the KILL counts as a further
+/// step of the grace and returns at once, the pass with the answer that no member runs: a
+/// supervisor that goes on with the grace behind the stop, in one pause or in many or in passes
+/// with no pause, reaches its KILL and fails the count with no wait for the grace's end. The
+/// count holds the supervisor's calls of the kernel's `live` and `pause` and no wait made past
+/// them, and the probe, the launch and the command's wait ahead of the drain keep their own
+/// clocks. The first pass behind the KILL answers that a member runs, whatever the group holds,
+/// and the case requires a later pass that finds the group empty with the leader unreaped: a
+/// supervisor that reaps its leader behind a stopped drain with no pass behind the KILL, or with
+/// one whose answer it drops, fails there. The shell's job control is off, so that a shell which
+/// would give a background start a group of its own keeps the member in the leader's group. The
+/// member writes to the null device, so one that a failed run leaves holds no stream of the test
+/// executable.
+fn stopped_in_the_grace(stop: libc::c_int) {
     let interrupt = Interrupt::new();
     let (sends, lines) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
     let (group, further, at_kill) = (Cell::new(0), Cell::new(0), Cell::new(None));
@@ -193,7 +193,7 @@ fn a_stop_recorded_inside_a_drain_s_grace_kills_the_group_with_no_further_pause(
                 further.set(further.get() + 1);
                 return Ok(false);
             }
-            interrupt.record(libc::SIGTERM);
+            interrupt.record(stop);
         }
         let killed = sends.borrow().contains(&libc::SIGKILL);
         if killed && behind.replace(behind.get() + 1) == 0 {
@@ -233,33 +233,51 @@ fn a_stop_recorded_inside_a_drain_s_grace_kills_the_group_with_no_further_pause(
     };
     let code = supervised(&request, &kernel, &interrupt);
     let leader = group.get().unsigned_abs();
-    assert_eq!((code, lines.into_inner()), (6, Vec::<String>::new()));
-    assert_eq!(*sends.borrow(), [libc::SIGTERM, libc::SIGKILL]);
+    assert_eq!(
+        (code, lines.into_inner()),
+        (6, Vec::<String>::new()),
+        "the stop {stop}"
+    );
+    assert_eq!(
+        *sends.borrow(),
+        [libc::SIGTERM, libc::SIGKILL],
+        "the stop {stop}"
+    );
     assert_eq!(
         interrupt.recorded(),
-        Some(libc::SIGTERM),
-        "no pass of the grace recorded the stop"
+        Some(stop),
+        "no pass of the grace recorded the stop {stop}"
     );
     assert_eq!(
         further.get(),
         0,
-        "passes and pauses of the grace between the recorded stop and the KILL"
+        "passes and pauses of the grace between the recorded stop {stop} and the KILL"
     );
     assert_eq!(
         at_kill.get(),
         Some((Some(Held::Ended(6)), Some(true))),
-        "the leader is unreaped and the member runs at the KILL"
+        "the stop {stop}: the leader is unreaped and the member runs at the KILL"
     );
     assert_eq!(
         emptied.get(),
         Some(Held::Ended(6)),
-        "no pass behind the KILL's first found the group empty with the leader unreaped"
+        "the stop {stop}: no pass behind the KILL's first found the group empty with the leader \
+         unreaped"
     );
     assert_eq!(
         (left(leader), (Kernel::REAL.live)(leader).ok()),
         (Some(Held::Gone), Some(false)),
-        "the leader is reaped and no member of its group runs behind the return"
+        "the stop {stop}: the leader is reaped and no member of its group runs behind the return"
     );
+}
+
+/// A drain's grace ends at each signal that the tool records. The case records the signal itself,
+/// so it holds nothing of the handlers that record one.
+#[test]
+fn a_stop_recorded_inside_a_drain_s_grace_kills_the_group_with_no_further_pause() {
+    for stop in process::SIGNALS {
+        stopped_in_the_grace(stop);
+    }
 }
 
 /// The drain and deadline cases inject `EPERM` when `supervised` sends `SIGKILL`. The SIGTERM case
