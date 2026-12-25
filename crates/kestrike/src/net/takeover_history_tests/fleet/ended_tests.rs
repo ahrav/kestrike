@@ -555,17 +555,9 @@ fn a_handoff_target_parked_behind_the_outgoing_host_s_removed_registration_pages
 }
 
 #[test]
-fn past_the_restart_grace_a_parked_target_brings_no_takeover_and_a_silent_one_brings_six() {
+fn past_the_restart_grace_a_parked_target_brings_no_takeover_and_a_silent_one_brings_one() {
     let refused = |host| (3, host, Some("Holder"), ONE_REPORT);
-    let done = |shard, host| (shard, host, None, DONE);
-    let taken = [
-        refused(H0),
-        refused(1003),
-        done(1, H3),
-        done(2, H3),
-        refused(1002),
-        done(5, 1005),
-    ];
+    let taken = [refused(1003)];
     let halted = [
         ("owner-stalled", TICKET),
         ("shard-silent", TICKET),
@@ -589,10 +581,12 @@ fn past_the_restart_grace_a_parked_target_brings_no_takeover_and_a_silent_one_br
         let rows = with_row(&halted, ("producer-missing", TICKET));
         let rows = with_row(&rows, ("owner-attach-ended", TICKET));
         let rows = with_row(&rows, ("standby-silent", TICKET));
+        let rows = with_row(&rows, ("moved-unserved", TICKET));
+        let rows = with_row(&rows, ("no-standby-past-target", TICKET));
         assert_eq!(read.rows(), rows, "{:?}", silent.case.trace);
         assert!(read.parked.iter().all(Held::is_empty), "{:?}", read.parked);
         assert_eq!(takeovers(&silent.report), taken, "{:?}", silent.case.trace);
-        assert_eq!(moves(&silent.case), [1, 1, 3, 0, 1, 0]);
+        assert_eq!(moves(&silent.case), [0, 0, 1, 0, 0, 0]);
         assert_eq!(silent.case.not_live[HANDED_AT], 600);
     }
 }

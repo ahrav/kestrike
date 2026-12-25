@@ -2,7 +2,8 @@
 //! replaced whole by a rename so a reader sees one tick's complete file.
 //!
 //! - `status.json` (format [`FORMAT`]) renders the tick's `ZoneStatus`: per shard its state, blocker, closed
-//!   cause, census target, exposure, overdue flag and class, and per zone the census length and cap, the cap below the
+//!   cause, census target, exposure, overdue flag, `moved` (`null` or an object with `count` and `last_us`) and
+//!   class, and per zone the census length and cap, the cap below the
 //!   shard count, in-flight count, holds, verdict counts, source completeness, count of unnamed volumes, deploy gate
 //!   state and reason, tick and start time. The census length, the cap below the shard count, the in-flight count,
 //!   the verdict counts, the count of unnamed volumes and the gate are `null` on a tick whose `ZoneStatus` holds
@@ -32,7 +33,7 @@ use serde_json::{Map, Value, json};
 use crate::part;
 use crate::state::within;
 
-pub const FORMAT: u32 = 6;
+pub const FORMAT: u32 = 7;
 pub const JSON: &str = "status.json";
 pub const SEALED: &str = "status.sealed";
 
@@ -141,6 +142,9 @@ fn shard(status: &ShardStatus, fault: Option<&str>) -> Value {
     row.insert("target".into(), json!(target));
     row.insert("exposure_us".into(), json!(status.exposure_us));
     row.insert("overdue".into(), json!(status.overdue));
+    let moved =
+        (status.moved).map(|moved| json!({ "count": moved.count, "last_us": moved.last_us }));
+    row.insert("moved".into(), json!(moved));
     Value::Object(row)
 }
 
