@@ -576,11 +576,15 @@ typedef struct kestrike_stop_report {
  * table. `late_results` counts the results that came too late for their
  * ticket, behind a terminal or a cancel, where a reply of the owner decided
  * them: the table's at the call and the driver's as the last finished
- * turn left it. The members
- * `fetch_*` are the engine's fetch counters and the members `refusals_*`
- * its refusals of a get at admission, both as the last finished turn left
- * them; each group is absent until a turn has finished, and an absent
- * group's members read zero and say nothing. `strangers` counts the
+ * turn left it. The members `fetch_*` are the engine's fetch counters. The
+ * members `refusals_*` are the request driver's counts of the gets the
+ * engine refused at admission: each counts a get once, at its first
+ * admission offer that the engine refuses for that member's cause, so a
+ * later refusal of that get for that cause adds nothing and one get can
+ * count in more than one member. No member tells how many gets waited. Both
+ * groups stand as the last finished turn left them; each group is absent
+ * until a turn has finished, and an absent group's members read zero and
+ * say nothing. `strangers` counts the
  * datagrams of no configured endpoint, which the runtime dropped at its
  * receive and no client saw, as the last finished turn left the count; it
  * reads zero until a turn has finished. Over the native port the count
