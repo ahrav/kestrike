@@ -339,6 +339,110 @@ fn an_rc11_run_ends_at_a_linked_set_directory_with_the_records_behind_the_link_k
 }
 
 #[test]
+fn an_rc11_run_unlinks_its_record_names_ahead_of_its_runs_and_writes_through_no_link_left_there() {
+    let lane = Lane::new();
+    built(&lane);
+    let library = herd_library(&lane);
+    executable(
+        &lane.bin().join("herd7"),
+        concat!(
+            "#!/usr/bin/env bash\n",
+            "case \"$1\" in -version) echo \"7.58, Rev: stub\"; exit 0 ;; -libdir) echo \"$HERD_LIBDIR\"; exit 0 ;; esac\n",
+            "echo stub\n",
+        ),
+    );
+    let (evidence, kept) = (lane.path("evidence"), lane.path("kept"));
+    let set = evidence.join("aarch64");
+    made(&set);
+    made(&kept.join("graphs"));
+    let linked = [
+        (
+            evidence.join("herd-L1-both-fences.txt"),
+            "root-linked",
+            false,
+        ),
+        (evidence.join("herd-L1-both-fences.argv"), "root-hard", true),
+        (evidence.join("identity-aarch64.txt"), "log-linked", false),
+        (
+            set.join("herd-K0-clock-writer-fenced.txt"),
+            "set-linked",
+            false,
+        ),
+        (
+            set.join("herd-K0-clock-writer-fenced.exit"),
+            "set-hard",
+            true,
+        ),
+        (set.join("exit.txt"), "set-exit", true),
+    ];
+    for (name, target, hard) in &linked {
+        let target = kept.join(target);
+        written(&target, "kept\n");
+        if *hard {
+            std::fs::hard_link(&target, name).expect("the hard link is made");
+        } else {
+            symlink(&target, name).expect("the link is made");
+        }
+    }
+    symlink(kept.join("graphs"), set.join("graphs")).expect("the link is made");
+    let fifo = set.join("herd-K1-clock-writer-fence-dropped.txt");
+    let status = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .expect("mkfifo starts");
+    assert!(status.success(), "mkfifo: {status}");
+    let retired = [
+        evidence.join("herd-Z9-retired.txt"),
+        set.join("herd-K9-retired.txt"),
+        set.join("herd-K9-retired.exit"),
+    ];
+    for stale in &retired {
+        written(stale, "an earlier run\n");
+    }
+    let step = lane_run(
+        &lane,
+        top(),
+        &["rc11"],
+        &[("HERD_LIBDIR", library.as_os_str())],
+        Duration::from_secs(120),
+    );
+    assert_eq!(step.code, Some(1), "{step:?}");
+    for (name, target, _) in &linked {
+        assert_eq!(
+            read_file(&kept.join(target)),
+            "kept\n",
+            "the run wrote through {}",
+            name.display()
+        );
+    }
+    let graphs = std::fs::symlink_metadata(set.join("graphs")).expect("the graph directory stands");
+    assert!(graphs.is_dir(), "the link at the graph directory stayed");
+    assert_eq!(
+        std::fs::read_dir(kept.join("graphs"))
+            .expect("lists")
+            .count(),
+        0
+    );
+    let replaced = std::fs::symlink_metadata(&fifo).expect("the transcript stands");
+    assert!(
+        replaced.is_file(),
+        "the FIFO stayed at the transcript's name"
+    );
+    assert_eq!(read_file(&fifo), "stub\n");
+    assert_eq!(
+        lane.read("evidence/aarch64/herd-K0-clock-writer-fenced.txt"),
+        "stub\n"
+    );
+    for stale in &retired {
+        assert!(
+            !exists(stale),
+            "{} of an earlier run stayed",
+            stale.display()
+        );
+    }
+}
+
+#[test]
 fn an_rc11_or_a_verus_run_ends_at_a_linked_or_stepped_evidence_path_with_its_records_kept() {
     for name in ["rc11", "verus"] {
         let lane = Lane::new();

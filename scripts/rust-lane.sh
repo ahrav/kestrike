@@ -2028,7 +2028,7 @@ herdtools() {
 # library directory, so every herd7 call runs from an empty directory with
 # HERDLIB unset and absolute paths.
 rc11() {
-  local herd set held log test name code options argv work root=$PWD
+  local herd set held log test name code options argv work cleared root=$PWD
   local -a chosen
   herdtools
   herd=$(command -v herd7) || fail "herd7 is not installed"
@@ -2038,6 +2038,13 @@ rc11() {
   for set in "${RC11_SETS[@]}"; do
     held=$EVIDENCE log=identity chosen=()
     [ "$set" = "${RC11_SETS[0]}" ] || held=$EVIDENCE/$set log=identity-$set chosen=(--set "$set")
+    cleared=$(set +h; command -p rm -f -- "$held"/herd-*.argv "$held"/herd-*.txt "$held"/herd-*.exit \
+      "$held/exit.txt" "$EVIDENCE/$log.txt" 2>&1) \
+      || fail "the lane could not unlink an earlier run's records of the set $set: ${cleared//$'\n'/; }"
+    if [ -L "$held/graphs" ]; then
+      cleared=$(set +h; command -p rm -f -- "$held/graphs" 2>&1) \
+        || fail "the lane could not unlink the link at the graph directory of the set $set: ${cleared//$'\n'/; }"
+    fi
     step "$log" bash "$root/scripts/tool.sh" judge-rc11 "${chosen[@]}" identity --herd7 "$herd" \
       --libdir "$(herd7 -libdir)" --evidence "$held"
     mapfile -t options < <(bash "$root/scripts/tool.sh" judge-rc11 "${chosen[@]}" options)
