@@ -942,9 +942,12 @@ impl Plan {
     /// `keys_max`, `volume_bytes` or `object_bytes`. A start over a changed volume or a changed body cap can
     /// refuse the warm load for a limit of its own, and the fallback can then drop an intact checkpoint, which
     /// loses the warm cache and serves no wrong byte. Two plans of an equal layout differ in their keys where
-    /// their body caps span different extents: the plan of fewer keys holds a higher free-slot floor, its
-    /// maintenance evicts down to its own count, and a case of this module starts one warm over the volume the
-    /// other filled.
+    /// their body caps span different extents: the plan of fewer keys holds a higher free-slot floor, and its
+    /// maintenance evicts toward its own count; a case of this module starts one warm over the volume the
+    /// other filled and holds its four evictions. Each eviction of such a start is a change of the starting
+    /// tenure and is recorded in its suffix, beside its PUTs and expiries, so a surplus that the delta region
+    /// does not hold leaves the tenure at its journal's bound above its count. The module's text on the delta
+    /// region says what a tenure at its bound refuses and what ends it; the tenures behind it evict the rest.
     ///
     /// # Errors
     ///
