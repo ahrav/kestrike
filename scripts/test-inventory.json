@@ -4229,6 +4229,7 @@
             "net::put_tests::a_loss_read_by_the_flush_behind_put_progress_answers_the_upload_in_that_poll",
             "net::put_tests::a_lost_authority_or_ready_replays_the_same_attempt",
             "net::put_tests::a_multi_extent_prepare_places_over_turns_within_the_reservation_work",
+            "net::put_tests::a_peer_s_other_reply_is_dropped_and_counted_while_its_kept_answers_refill_the_ring",
             "net::put_tests::a_placement_completed_before_a_withdrawal_is_refused_closed_by_its_shard_hold",
             "net::put_tests::a_placement_completed_before_the_owner_closes_is_refused_closed_by_its_shard_hold",
             "net::put_tests::a_placement_promised_before_the_owner_closes_is_refused_closed_by_place",

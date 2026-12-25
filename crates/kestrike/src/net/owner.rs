@@ -268,7 +268,7 @@ pub enum OwnerError {
     Budget(EngineBudgetExceeded),
 }
 
-/// The bytes [`Owner::start`] charges, by part, in charge order: the key ring and PUT grants, the request table and the turn's scratch (receive slots, send headers, reply slots, bound reads, parked GETs, events, the receive window and the INVALIDATE queue), the session table, the namespace's wire slots, the GET scheduler's timers, pacing, reply rings and window checksums, and the PUT core's lanes.
+/// The bytes [`Owner::start`] charges, by part, in charge order: the key ring and PUT grants, the request table and the turn's scratch (receive slots, send headers, reply slots, bound reads, parked GETs, events, the receive window, the INVALIDATE queue and the INVALIDATED answers kept for a full reply ring), the session table, the namespace's wire slots, the GET scheduler's timers, pacing, reply rings and window checksums, and the PUT core's lanes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OwnerCharges {
     pub(crate) keys: usize,
@@ -2355,7 +2355,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// refusal, the recovery times, unavailable for an attach whose first observation preceded its first tick, and
     /// the retention account of the attach's recovery report, the recovery I/O share's peak window, the live
     /// attaches of the last own-volume read, the coverage page census, the suffix backlog on the platform clock,
-    /// the held INVALIDATEs, and the attach's read counts: its complete reads, and its reads that failed their
+    /// the held INVALIDATEs with the INVALIDATED answers kept for a full reply ring, and the attach's read counts: its complete reads, and its reads that failed their
     /// identity or checksum check. A first extent's key mismatch, which the read answers `Missing`, counts among
     /// the failed reads, and a fingerprint's collision counts as one. The retention account is present once the
     /// warm load commits, or ends `Unloadable`, `Collided` or `MetadataFailed` after its stage recorded the
@@ -4551,7 +4551,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     ///
     /// # Errors
     ///
-    /// `invalidate_interval` returns `Closed` when `mutation_open` fails after unwind observation, `Withdrawn` for absent or withdrawn fencing and for a serving authority in `Withdrawn` or `Closed`, and `Contended` when the pairs queued and the INVALIDATED answers kept for a full reply ring together number `INVALIDATIONS` and the pair is new, or while readiness reads `Detached` or `Loading` and the attach restores bindings through a warm bootstrap, which can still install and publish a restored binding of the key after the removal. It returns `History` after [`Owner::refuse_mutations`], and it propagates removal errors. Errors preserve coverage and queued pairs. If the entry already has a queued pair, the method returns `Ok(None)` and preserves the earlier removal.
+    /// `invalidate_interval` returns `Closed` when `mutation_open` fails after unwind observation, `Withdrawn` for absent or withdrawn fencing and for a serving authority in `Withdrawn` or `Closed`, and `Contended` when the pairs queued and the INVALIDATED answers kept for a full reply ring together number `INVALIDATIONS` and the pair is new, or while readiness reads `Detached` or `Loading` and the attach restores bindings through a warm bootstrap, which can still install and publish a restored binding of the key after the removal. It returns `History` after [`Owner::refuse_mutations`], whatever the two lists hold, and it propagates removal errors. Errors preserve coverage and queued pairs. If the entry already has a queued pair, the method returns `Ok(None)` and preserves the earlier removal.
     pub fn invalidate_interval(
         &mut self,
         key: &[u8; 32],

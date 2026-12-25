@@ -70,7 +70,7 @@ pub struct ServeConfig {
     /// Capacity of each peer's reply ring, which queues refusals, cached-terminal replays, PUT replies, PARKED answers and the
     /// INVALIDATED acknowledgments the owner queues between polls and behind a poll's send, which occupy the ring when a
     /// receive step starts. A full ring drops the reply and counts it, an INVALIDATED excepted: a full ring refuses it
-    /// uncounted, and the owner keeps it while its asker's session is active and offers it again behind each poll's send. One receive step of the owner, the part of a poll that handles one receive
+    /// uncounted, and the owner keeps it while its asker's session is active and offers it again behind each poll's send. The kept answers take the slots a send frees ahead of the next receive step's replies: a ring's room for a peer's other replies in a step is `replies` less the answers kept for that peer, and where none is left the ring drops and counts them, the peer's PUT replies among them. One receive step of the owner, the part of a poll that handles one receive
     /// call's datagrams, handles up to `OwnerConfig::batch * MAX_PACKED_GETS` GET frames. A peer's ring drops none of
     /// that step's replies when the step starts with the ring empty and `replies` is at least the replies that peer's
     /// frames in the step can draw: refusals, replays, PUT replies and one queued PARKED answer for each parked
@@ -462,7 +462,7 @@ pub struct ServeReport {
     pub hole_resends: u64,
     /// The egress shaper's rate at the report, in bytes per second.
     pub shaped_bytes_per_s: u64,
-    /// Replies dropped because the reply queue was full.
+    /// Replies dropped because the reply queue was full. An INVALIDATED that a full ring refuses is not among them, whether the owner keeps it or drops it with its asker's ended session.
     pub dropped_replies: u64,
     /// The most replies one peer's ring held at once over the core's life, out of `reply_capacity`.
     pub reply_high_water: u32,

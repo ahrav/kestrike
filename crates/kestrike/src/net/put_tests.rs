@@ -11550,7 +11550,54 @@ fn one_poll_moves_a_kept_invalidated_into_each_slot_its_send_freed() {
     });
 }
 
-/// An INVALIDATE of an entry and session whose INVALIDATED the owner still keeps is a new pair. Sends toward peer 1 are blocked, so the ring stays full and the second INVALIDATE's answer stays kept while its entry is asked again. The owner holds the later INVALIDATE as a pair of its own and runs its removal, one step of the key's shard between two probing removals; the kept answer still names the earlier frame's session, request and sequence; and the new pair takes its own page write. Once sends resume, each answer leaves under its own request, in the order the owner offered them.
+/// What the kept answers cost their peer's other replies, at reply rings of one. One page write leaves one INVALIDATED of peer 1 in the ring and two kept. One poll sends the ring's INVALIDATED, and the slot its send freed takes a kept answer. Peer 1 then sends a PUT CANCEL of no upload, which draws a PUT ERROR: the poll that takes the frame finds the ring full of the kept answer, so the ring drops the PUT ERROR and counts it, and the slot that poll's send frees goes to the last kept answer. Each INVALIDATED still leaves, in the order offered. Once no answer is kept, the same CANCEL under a new request draws its PUT ERROR and no further reply is counted dropped.
+#[test]
+fn a_peer_s_other_reply_is_dropped_and_counted_while_its_kept_answers_refill_the_ring() {
+    scene_with(ONE_REPLY_RING, &PRINCIPALS, |mut scene| {
+        let (_, asked) = keep_answers(&mut scene, 3);
+        let read = |scene: &Scene<'_, '_>| {
+            let dropped = scene.owner.serve_report().dropped_replies;
+            (dropped, scene.owner.kept_invalidated().len())
+        };
+        let errors = |sent: &[Header], at: u64| {
+            let of = sent.iter().filter(|frame| frame.request == at);
+            of.filter(|frame| frame.kind == Kind::PutError).count()
+        };
+        let (before, _) = read(&scene);
+        scene.turns(1);
+        assert_eq!(
+            read(&scene),
+            (before, 1),
+            "the slot the first send freed took a kept answer"
+        );
+        let refused = scene.frame(1, Kind::PutCancel, request(4, 1), 200, cancel(7));
+        scene.inject(1, &refused);
+        scene.turns(1);
+        assert_eq!(
+            read(&scene),
+            (before + 1, 0),
+            "the refilled ring dropped the PUT ERROR, and the slot this send freed took the last kept answer"
+        );
+        scene.turns(4);
+        let sent = scene.sent(1);
+        assert_eq!(errors(&sent, request(4, 1)), 0, "{sent:?}");
+        let answered = sent.iter().filter(|frame| frame.kind == Kind::Invalidated);
+        let answered: Vec<u64> = answered.map(|frame| frame.request).collect();
+        let asked: Vec<u64> = asked.iter().map(|(_, frame)| frame.request).collect();
+        assert_eq!(answered, asked, "each INVALIDATED leaves in order");
+        let answered = scene.frame(1, Kind::PutCancel, request(5, 1), 200, cancel(7));
+        scene.inject(1, &answered);
+        scene.turns(4);
+        let sent = scene.sent(1);
+        assert_eq!(
+            (errors(&sent, request(5, 1)), read(&scene)),
+            (1, (before + 1, 0)),
+            "with no answer kept the same CANCEL draws its PUT ERROR: {sent:?}"
+        );
+    });
+}
+
+/// An INVALIDATE of an entry and session whose INVALIDATED the owner still keeps is a new pair where no held row names its entry, as none does here. Sends toward peer 1 are blocked, so the ring stays full and the second INVALIDATE's answer stays kept while its entry is asked again. The owner holds the later INVALIDATE as a pair of its own and runs its removal, one step of the key's shard between two probing removals; the kept answer still names the earlier frame's session, request and sequence; and the new pair takes its own page write. Once sends resume, each answer leaves under its own request, in the order the owner offered them.
 #[test]
 fn an_invalidate_beside_a_kept_answer_of_its_entry_and_session_is_a_new_pair() {
     use super::link::Faults;
@@ -11610,7 +11657,7 @@ fn an_invalidate_beside_a_kept_answer_of_its_entry_and_session_is_a_new_pair() {
     });
 }
 
-/// What a kept INVALIDATED outlives and what ends it, by cause, at a reply ring of one that holds one INVALIDATED of peer 1 while the owner keeps seven, beside one held local entry. A drain to stage two, a cover call the shut mutation gate refuses, a coverage withdrawal that leaves the authority serving, and the latch of a spent tenure, behind which the owner refuses every later INVALIDATE, each drop the held entry and no kept answer: a kept answer is the answer of a page write acknowledged ahead of the cause, and every one of the eight INVALIDATED is then sent in order. Behind a withdrawn or a closed authority, peer 1's replaced session, and `close`, no kept answer holds a place one poll later and no INVALIDATED is sent from then on. A cause that takes no poll sends none of the eight; the replacement's handshake takes polls, each of which sends one INVALIDATED at the most, and fewer polls than would empty the kept list.
+/// What a kept INVALIDATED outlives and what ends it, by cause, at a reply ring of one that holds one INVALIDATED of peer 1 while the owner keeps seven, beside one held local entry. A drain to stage two, that drain with a cover call behind it, which the gate the drain shut refuses, a coverage withdrawal that leaves the authority serving, and the latch of a spent tenure, behind which the owner refuses every later INVALIDATE, each leave no held entry and drop no kept answer: a kept answer is the answer of a page write acknowledged ahead of the cause, and every one of the eight INVALIDATED is then sent in order. Behind a withdrawn or a closed authority, peer 1's replaced session, and `close`, no kept answer holds a place one poll later and no INVALIDATED is sent from then on. A cause that takes no poll sends none of the eight; the replacement's handshake takes polls, each of which sends one INVALIDATED at the most, and fewer polls than would empty the kept list.
 #[test]
 fn a_kept_invalidated_outlives_each_drop_of_the_held_entries_and_leaves_with_its_retired_peer() {
     use super::owner::DrainStage;
