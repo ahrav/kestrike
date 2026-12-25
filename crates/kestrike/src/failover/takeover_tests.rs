@@ -252,12 +252,14 @@ pub(crate) fn fence_among(
             .unwrap();
         if witness.ended().is_some() {
             steps
-                .mark_deposed(&gate, &witness, &[], &listings, timing)
+                .mark_deposed(&gate, &witness, &[], &listings, timing, || Ok(Vec::new()))
                 .unwrap();
         } else {
             let ended = steps.detachable(&record, record.active, host, &[]).unwrap();
             steps
-                .release_attach(&gate, &record, &ended, &listings, timing, &[])
+                .release_attach(&gate, &record, &ended, &listings, timing, &[], || {
+                    Ok(Vec::new())
+                })
                 .unwrap();
         }
     }
@@ -305,7 +307,7 @@ pub(crate) fn mark_of(store: &Shared, shard: crate::net::ownership::Shard) {
         settle: 1,
     };
     steps
-        .mark_deposed(&gate, &witness, &[], &listings, timing)
+        .mark_deposed(&gate, &witness, &[], &listings, timing, || Ok(Vec::new()))
         .unwrap();
 }
 
@@ -1413,7 +1415,7 @@ fn a_fence_whose_write_back_got_no_reply_holds_the_takeover_until_a_later_write_
             settle: 1,
         };
         steps
-            .mark_deposed(&gate, &fence, &[], &listings, timing)
+            .mark_deposed(&gate, &fence, &[], &listings, timing, || Ok(Vec::new()))
             .unwrap();
         let mut card = card_after_cas(&store, c_pair(), c_host(), &reservation);
         takeover_of(&store, c_host())
@@ -1541,7 +1543,7 @@ fn a_bump_committed_behind_a_mark_with_no_write_back_opens_no_session_and_refuse
             requested: 0,
             settle: 1,
         };
-        (steps.mark_deposed(&gate, &fence, &[], &listings, timing)).unwrap();
+        (steps.mark_deposed(&gate, &fence, &[], &listings, timing, || Ok(Vec::new()))).unwrap();
         let writes = st.0.borrow().commit_count(&Key::Shard(shard()));
         assert_eq!(writes, 1, "no write-back of the shard record commits");
         bump()
@@ -5665,7 +5667,15 @@ fn a_late_register_under_a_dropped_key_does_not_strand_the_takeover() {
                 settle: 300,
             };
             reconciler
-                .release_attach(&gate, &shard_now(&store), &witness, &listings, settle, &[])
+                .release_attach(
+                    &gate,
+                    &shard_now(&store),
+                    &witness,
+                    &listings,
+                    settle,
+                    &[],
+                    || Ok(Vec::new()),
+                )
                 .unwrap();
             fence_owner(&store);
         }

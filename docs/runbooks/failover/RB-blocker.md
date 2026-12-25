@@ -370,6 +370,13 @@ a role read that unwinds; a read of the restart role or of a retired role keeps 
 and retained, and the shard stays unavailable until an operator acts or the
 volume is lost (`failover/restart.rs`, `Check::Unheld`).
 
+On the kernel's driver a controller reset, a reboot, and a stop and start of the holder's instance were read to end
+in this state; on the cache's own driver the detach of the volume's last attachment was, while a hard reboot of the
+guest, a kill and new start of the owner's process and a detach beside another attached host left the holder's row
+standing, and a stop and start of the instance is unread
+([the row REGISTRATION-END](../../storage-assumptions.md#the-assumptions)). The service has no exit from this state,
+by decision ([the entry of 2026-12-25 on a restart that finds nobody holding](../../DECISIONS.md#failover-rollout)).
+
 ### Step U1: Confirm the reservation state
 
 - **Effect:** READ-ONLY
