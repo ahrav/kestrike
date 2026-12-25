@@ -47,6 +47,9 @@ fn binding(bdf: &str) -> NvmeBinding {
     }
 }
 
+/// Scripts the controller and puts `bdf` into the process's set of attached addresses, as an attach does ahead of
+/// its connect. The entry stays until the case's driver or the case takes it out, so `bdf` follows the rule
+/// [`recorded_attach`] states: no other case of the process uses it.
 pub(super) fn script(bdf: &str, serial: &str, lbads: u32) {
     script_controller(serial, lbads);
     assert!(attached().insert(bdf.to_owned()));
@@ -143,6 +146,9 @@ impl Recorded {
 
 /// The Identify namespace page and `NamespaceFacts` both use `2^lbads` bytes per logical block.
 /// `NamespaceFacts.sectors` counts complete logical blocks in `sectors * 512` bytes.
+///
+/// Puts `bdf` into the process's set of attached addresses and panics where it stands there already;
+/// [`recorded_attach`] states the rule for `bdf`.
 fn script_recorded(bdf: &str, live: &Recorded, sectors: u64) {
     let fields = Fields {
         serial: live.serial,
@@ -844,6 +850,8 @@ fn recorded_setup(recorded: &Recorded, bdf: &str) -> crate::bind::authority_test
     recorded_in(crate::bind::authority_tests::Setup::new(), recorded, bdf)
 }
 
+/// The owner's setup and the scripted controller of `RECORDED[row]` at `bdf`. It holds `bdf` in the process's set
+/// of attached addresses as [`recorded_attach`] does, and `bdf` follows the rule stated there.
 pub(crate) fn recorded_owner_attach(row: usize, bdf: &str) -> crate::bind::authority_tests::Setup {
     let recorded = RECORDED[row];
     let setup = recorded_in(crate::bind::authority_tests::owner_setup(), &recorded, bdf);
@@ -894,6 +902,8 @@ pub(crate) fn granted_transfer() -> Option<u32> {
     SCRIPT.with_borrow(|script| script.facts.map(|facts| facts.max_transfer))
 }
 
+/// [`recorded_attach`] of the first recorded row as it stands, with a controller whose Get Features reads back the
+/// host identifier of the pair that the assignment tests' record holds. `bdf` follows the rule stated there.
 pub(crate) fn recorded_serving_attach(bdf: &str) -> crate::bind::authority_tests::Setup {
     let setup = recorded_attach(0, Live::Recorded, bdf);
     let pair = crate::failover::assignment_tests::record().pair();
@@ -901,6 +911,15 @@ pub(crate) fn recorded_serving_attach(bdf: &str) -> crate::bind::authority_tests
     setup
 }
 
+/// The setup and the scripted controller of `RECORDED[row]` at `bdf`, as `live` alters it.
+///
+/// While it scripts, the fixture holds `bdf` in the process's set of attached addresses: `script_recorded` puts it
+/// there and this function takes it out before it returns. The attach the case then makes puts it there again, for
+/// as long as the case's driver holds the controller. The set is one for the process, and the cases of a test
+/// target run on threads of one process: each has a script and a state directory of its own and shares the set. So
+/// `bdf` is an address that no other case running in the same process uses. A case whose body runs in a child
+/// process has that process's set to itself, and one case may attach its own address more than once. Nothing checks
+/// the rule: two cases of one process on one address fail where their spans meet, and pass where they do not.
 pub(crate) fn recorded_attach(
     row: usize,
     live: Live,
@@ -1739,7 +1758,7 @@ fn attach_refuses_a_held_device_lock_before_connecting() {
 fn attach_refuses_a_device_lock_directory_open_to_its_group_before_connecting() {
     use std::os::unix::fs::PermissionsExt;
     let setup = crate::bind::authority_tests::Setup::new();
-    let bdf = "0000:ab:1f.5";
+    let bdf = "0000:ae:02.3";
     let mut mappings = setup.lock.mappings().unwrap();
     mappings.nvme.as_mut().unwrap().bdf = bdf.into();
     mappings.write(&setup.state.join("mappings")).unwrap();
