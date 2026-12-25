@@ -1314,14 +1314,7 @@ fn a_line_on_a_full_nonblocking_standard_error_blocks_no_later_line() {
 }
 
 #[cfg(not(spdk_sys_asan))]
-const UNSTARTED_CHILD: &str = "log_tests::an_unstarted_child_holds_where_no_thread_starts";
-
-#[cfg(not(spdk_sys_asan))]
-#[test]
-fn an_unstarted_child_holds_where_no_thread_starts() {
-    if std::env::var_os(MARKER).is_none() {
-        return;
-    }
+fn queued_where_no_thread_starts() {
     unsafe { spdk_sys_log_disable_syslog() };
     limited(RLIMIT_AS, 1, || {
         assert!(std::thread::Builder::new().spawn(|| ()).is_err());
@@ -1331,11 +1324,46 @@ fn an_unstarted_child_holds_where_no_thread_starts() {
     assert_eq!(taken(HELD), (String::from("held\n"), 0));
     release();
     limited(RLIMIT_AS, 1, || dpdk_said("queued\n"));
+}
+
+#[cfg(not(spdk_sys_asan))]
+const UNSTARTED_CHILD: &str = "log_tests::an_unstarted_child_logs_again_once_a_thread_can_start";
+
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn an_unstarted_child_logs_again_once_a_thread_can_start() {
+    if std::env::var_os(MARKER).is_none() {
+        return;
+    }
+    queued_where_no_thread_starts();
+    let mut stalled = Stalled::begin();
     dpdk_said("behind\n");
+    writing_task("");
+    let text = stalled.read("queued\nbehind\n".len());
+    stalled.end();
+    assert_eq!(text, "queued\nbehind\n");
 }
 
 #[cfg(not(spdk_sys_asan))]
 #[test]
 fn a_hold_whose_writer_thread_does_not_start_keeps_dpdk_s_lines_and_a_later_line_starts_it() {
-    assert_eq!(child_stderr(UNSTARTED_CHILD), "queued\nbehind\n");
+    assert_eq!(child_stderr(UNSTARTED_CHILD), "");
+}
+
+#[cfg(not(spdk_sys_asan))]
+const LAST_CHILD: &str = "log_tests::a_last_child_ends_behind_a_line_queued_where_no_thread_starts";
+
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn a_last_child_ends_behind_a_line_queued_where_no_thread_starts() {
+    if std::env::var_os(MARKER).is_none() {
+        return;
+    }
+    queued_where_no_thread_starts();
+}
+
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn an_exit_starts_the_writer_thread_for_lines_that_no_thread_took() {
+    assert_eq!(child_stderr(LAST_CHILD), "queued\n");
 }

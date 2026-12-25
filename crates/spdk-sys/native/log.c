@@ -16,7 +16,8 @@
  *
  * Queued lines keep their order among themselves. Other output can reach standard error ahead of an
  * earlier queued line: SPDK's lines, and the held lines that a caller writes after a hold. A queued
- * line goes to the file that descriptor 2 names when the writer thread writes it.
+ * line goes to the file that descriptor 2 names when the writer thread writes it, so a caller must see
+ * its earlier lines arrive before it repoints descriptor 2.
  *
  * The destructor drained runs on exit and on a return from main, after the atexit handlers. It flushes
  * DPDK's stream, then waits until the queue is written or DRAIN_SECONDS pass. Lines logged after
@@ -320,7 +321,7 @@ static void *writer(void *unused)
 }
 
 /*
- * The caller must hold held_lock. If pthread_create fails, the next queued line tries again.
+ * The caller must hold held_lock. If pthread_create fails, the next queued line or drained tries again.
  * The writer thread blocks signals because a handler that logs through SPDK could wait for the
  * print_lock that the interrupted thread holds.
  */
@@ -374,6 +375,9 @@ __attribute__((destructor(101))) static void drained(void)
 	clock_gettime(CLOCK_MONOTONIC, &limit);
 	limit.tv_sec += DRAIN_SECONDS;
 	pthread_mutex_lock(&held_lock);
+	if (pending(filling)) {
+		started();
+	}
 	while (running && (pending(&queues[0]) || pending(&queues[1])) &&
 	       pthread_cond_clockwait(&written, &held_lock, CLOCK_MONOTONIC, &limit) == 0) {
 	}
