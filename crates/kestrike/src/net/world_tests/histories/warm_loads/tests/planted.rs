@@ -19,7 +19,8 @@ thread_local! {
     static REPLACED: Cell<bool> = const { Cell::new(false) };
     /// What `relaunch_halves_read` read behind the history's relaunch: whether the saved deadline of key 2 stood
     /// more than a second past the latest bound of the loads' physical reading, and whether the probe under no
-    /// coverage kept key 2, `None` where that probe did not end `Open`. The cell is empty where that step did not run.
+    /// coverage kept key 2, `None` where no such probe ended `Open`. The cell is empty where that step did not run.
+    /// The rows `deadline-at-bound` and `removal-landed` run it, and the case holds the two halves apart for both.
     static LIVE_HALVES: Cell<Option<(bool, Option<bool>)>> = const { Cell::new(None) };
 }
 
@@ -275,11 +276,8 @@ fn close_resumed(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     close_first(world, now)
 }
 
-/// Runs the history's relaunch and reads the two halves of `KEY_2_LIVE`
-/// apart behind it, for the case to hold each by itself: whether the saved
-/// deadline of key 2 stands more than a second past the latest bound of
-/// the loads' physical reading, and whether the probe under no coverage
-/// kept key 2.
+/// Runs the history's relaunch and, once it returns, records the two halves
+/// of `KEY_2_LIVE` in `LIVE_HALVES`, also where the mark did not form.
 fn relaunch_halves_read(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     let ran = relaunch_offered(world, now);
     let ahead = deadline_ahead(world);
@@ -361,9 +359,10 @@ fn stop_misnamed(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 /// Hands the relaunch key 2's walked deadline at exactly a second past the
 /// latest bound of the physical reading each load takes. The deadline's
 /// half of `KEY_2_LIVE` asks for more than that second, so it fails. The
-/// change alters the saved deadline alone, which no load reads, so the
-/// probe's half holds as in the registered history: the probe under no
-/// coverage ends `Open` with key 2 kept.
+/// change alters the saved deadline alone, which no load of this row reads,
+/// so the probe's half holds as in the registered history: the probe under
+/// no coverage ends `Open` with key 2 kept. The case holds the two halves
+/// apart for this row, as it does for `removal-landed`.
 fn relaunch_at_bound(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     plant_once(world, |world| {
         let deadline = &mut warm_state(world).deadline_ns;
