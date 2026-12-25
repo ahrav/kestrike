@@ -81,6 +81,8 @@ pub use summaries::{
 pub(crate) use summaries::{Line, STARTED};
 
 #[cfg(test)]
+pub(crate) use fleet_scenarios::tests::head_inventory;
+#[cfg(test)]
 #[path = "lane_build_tests.rs"]
 mod lane_build_tests;
 #[cfg(test)]
