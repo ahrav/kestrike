@@ -2440,6 +2440,22 @@ fn a_bring_up_held_on_a_refused_warm_load_reports_its_entry_at_the_renewed_tenur
     }
 }
 
+/// The control: under the plant `held-credit` of the agent's cases the gauge credits the final held entry of a
+/// restart whose bump was not sent and of a held load, so the case above reads the held load's owned role produced
+/// in the first report it checks and fails on its comparison of the gauge, whose left side is the gauge that
+/// report sealed. The expected text opens with that comparison's label, the first report behind the hand-over, so
+/// a failure at a later report alone does not pass.
+#[test]
+#[should_panic(
+    expected = "Unreadable, 1000 us after the hand-over\n  left: Known { used: 0, limit: 1 }\n right: Known { used: 1, limit: 1 }"
+)]
+fn the_control_that_credits_a_final_held_entry_fails_the_held_load_case() {
+    crate::host::agent::tests::planted(
+        "held-credit",
+        a_bring_up_held_on_a_refused_warm_load_reports_its_entry_at_the_renewed_tenure,
+    );
+}
+
 fn falls_back_with_no_final_status(held: &HeldLoad, refusal: crate::storage::LoadRefusal) {
     use crate::storage::LoadCause;
     assert_eq!(held.verdict, Some(Verdict::Drop));

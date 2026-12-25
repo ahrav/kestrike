@@ -45,6 +45,7 @@ thread_local! {
     static UNORDERED: Cell<bool> = const { Cell::new(false) };
     static KEPT_ORDER: Cell<bool> = const { Cell::new(false) };
     static EARLY_CREDIT: Cell<bool> = const { Cell::new(false) };
+    static HELD_CREDIT: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The health rule's mutant: a held or silent process makes the host unhealthy whether or not its shard names a
@@ -76,6 +77,13 @@ pub(super) fn kept_order() -> bool {
 /// the producer-missing gauge.
 pub(super) fn early_credit() -> bool {
     EARLY_CREDIT.with(Cell::get)
+}
+
+/// The plant under which the final held entry of a restart whose bump was not sent, or of a bring-up held on a
+/// refused warm load, credits its owned role in the producer-missing gauge. The entry of a restart held after a bump
+/// whose reply is unknown, the shape `VolumeEntry::held_restart` names, stays uncredited under it.
+pub(super) fn held_credit() -> bool {
+    HELD_CREDIT.with(Cell::get)
 }
 
 pub(super) fn unbound() -> bool {
@@ -119,6 +127,7 @@ pub(crate) fn armed() -> bool {
         &UNORDERED,
         &KEPT_ORDER,
         &EARLY_CREDIT,
+        &HELD_CREDIT,
     ]
     .into_iter()
     .any(|plant| plant.with(Cell::get))
@@ -145,6 +154,7 @@ fn cell_of(plant: &'static str) -> &'static std::thread::LocalKey<Cell<bool>> {
         "unordered" => &UNORDERED,
         "kept-order" => &KEPT_ORDER,
         "early-credit" => &EARLY_CREDIT,
+        "held-credit" => &HELD_CREDIT,
         _ => panic!("no plant {plant}"),
     }
 }
@@ -608,6 +618,7 @@ fn a_planted_body_that_unwinds_leaves_no_plant_armed_on_the_thread() {
         "unordered",
         "kept-order",
         "early-credit",
+        "held-credit",
     ] {
         let seen = Cell::new(false);
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -4639,6 +4650,62 @@ fn a_latched_held_restart_counts_its_owned_role_missing() {
     assert_eq!(
         report.host.producer_missing,
         Members::Known { used: 1, limit: 1 }
+    );
+}
+
+/// A latched held-unsent entry, the final entry of a restart held on a bump its client did not send, credits no
+/// owned role in the producer-missing gauge: it is the final entry of an attempt that will not serve the role. The
+/// agent owns the shard and takes the final status in a turn. Two later reports, read in their order through one
+/// reader, which takes the second only as a report sealed behind the first, each hold the entry and read the one
+/// owned role missing: the one sealed a report period later, while the status is fresh, and the one sealed past the
+/// status's freshness bound.
+#[test]
+fn a_latched_held_unsent_entry_counts_its_owned_role_missing() {
+    let records = [record(1, OWN, None)];
+    let held = held_unsent_final(&records[0], run(7));
+    let mut agent = synced(&records, &[held]);
+    let mut reader = Reader::default();
+    for now in [REPORT_US, 10 * STALE_US] {
+        let out = at(&mut agent, now, &[]);
+        let report = reader
+            .accept(out.report.as_ref().unwrap(), reader_key)
+            .unwrap();
+        assert!(
+            report.entries.iter().any(VolumeEntry::held_unsent),
+            "at {now}"
+        );
+        assert_eq!(
+            report.host.producer_missing,
+            Members::Known { used: 1, limit: 1 },
+            "at {now}"
+        );
+    }
+}
+
+/// The control: under the plant `held-credit` the gauge credits the final held entry of a restart whose bump was
+/// not sent and of a held load, so the case above reads the held-unsent entry's owned role produced in the first
+/// report it checks and fails on its comparison of the gauge, whose left side is the gauge that report sealed. The
+/// expected text opens with that comparison's label, the turn at `REPORT_US`, so a failure at the later report
+/// alone does not pass.
+#[test]
+#[should_panic(
+    expected = "at 30\n  left: Known { used: 0, limit: 1 }\n right: Known { used: 1, limit: 1 }"
+)]
+fn the_control_that_credits_a_final_held_entry_fails_the_held_unsent_case() {
+    planted(
+        "held-credit",
+        a_latched_held_unsent_entry_counts_its_owned_role_missing,
+    );
+}
+
+/// The plant `held-credit` leaves uncredited the entry of a restart held after a bump whose reply is unknown, the
+/// shape `VolumeEntry::held_restart` names: under it the case of a latched held restart reads its owned role
+/// missing, as it does with no plant armed.
+#[test]
+fn the_plant_that_credits_a_final_held_entry_leaves_a_held_restart_s_entry_uncredited() {
+    planted(
+        "held-credit",
+        a_latched_held_restart_counts_its_owned_role_missing,
     );
 }
 
