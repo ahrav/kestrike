@@ -25,13 +25,19 @@
 //! is refused. The usage behind a refused command line names the command
 //! words a first argument selects.
 //! Messages quote the path with its non-UTF-8 bytes escaped, so they name it
-//! exactly. The image is only read.
+//! exactly. The image is only read. The scan writes to its standard output
+//! and its standard error as it goes and holds neither apart from the
+//! image, so a caller keeps both elsewhere: a stream that is the image is
+//! written over, the image's line ahead of the first read.
 //!
-//! The scan writes the image's line ahead of its first read and holds each
-//! later line no longer than `LONGEST_HOLD` and the time it takes over
-//! `CLOCK_STRIDE`, as `Hold` states, so a scan that is stopped has
-//! written what it found up to its last write. A read that fails ends the
-//! scan with exit status 2 and a line that names the read's length and
+//! The scan writes the image's line ahead of its first read. It writes the
+//! lines it holds at a reading of its clock that stands `LONGEST_HOLD` or
+//! more behind the last write a reading called for, and takes a reading
+//! where a read stands `CLOCK_STRIDE` past the last one, as `Hold` states:
+//! a line is held for one hold and the time the reads take to the next
+//! reading, and for as long as one read takes. A scan that is stopped has
+//! so written what it found up to its last write. A read that fails ends
+//! the scan with exit status 2 and a line that names the read's length and
 //! offset; the scan reads no further unit and prints no closing line.
 
 use std::cell::{Cell, RefCell};
@@ -962,30 +968,34 @@ fn scan(mut args: impl Iterator<Item = OsString>) -> ExitCode {
     }
 }
 
-/// The longest time the image scan holds a line it has ready: a working value, read on the scan's clock.
+/// The age of the rule's last write at which a reading of the scan's clock sends the held lines out: a working
+/// value. A line is held for this long and the time the reads take to the next reading, as [`Hold`] states.
 const LONGEST_HOLD: Duration = Duration::from_secs(1);
 
 /// The distance the image scan's reads advance between two readings of its clock: sixteen units.
 const CLOCK_STRIDE: u64 = 65_536;
 
-/// The bytes of lines the image scan holds before it writes them out whatever its clock reads. A scan of
-/// records that verify fills them many times a second, and at the writer's default of 8,192 bytes it makes
-/// eight times the writes, which a scan onto a file or a pipe shows in its time.
+/// The bytes of lines the image scan holds before it writes them out whatever its clock reads: eight times the
+/// writer's default of 8,192. A scan of records that verify fills them many times a second and so makes about
+/// an eighth of the writes it makes at the default, which a scan onto a file or a pipe shows in its time.
 const HELD_BYTES: usize = 65_536;
 
 /// When the image scan writes out the lines it holds.
 ///
 /// The scan asks ahead of each read. A read takes a reading of the clock only where it stands [`CLOCK_STRIDE`]
 /// or more past the read that took the last one, or behind that read, as a unit's read behind a record that
-/// failed at a later chunk stands; so a scan pays no reading for each unit or record. The lines go out at a
-/// reading that stands [`LONGEST_HOLD`] or more behind the last write. A scan that is stopped has so written
-/// each line it had one hold, and the time it takes over one stride, ahead of its stop. A read that does not
-/// return holds the lines behind the last write for as long as it does not return.
+/// failed at a later chunk stands; so a scan pays one reading for each stride its reads advance and none for
+/// each unit or record inside one. The lines go out at a reading that stands [`LONGEST_HOLD`] or more behind
+/// the last write the rule called for, or behind the scan's start until it calls for one: the write of the
+/// image's line and a write of a full buffer leave that reading as it is. A scan that is stopped has so
+/// written each line it had one hold, and the time its reads took to the next reading, ahead of its stop. A
+/// read holds the lines for as long as it takes: one that does not return, or one of a chunk longer than a
+/// stride, holds them that long.
 #[derive(Debug, Default)]
 struct Hold {
     /// The offset of the read that took the last reading of the clock, zero until a read takes one.
     last: Cell<u64>,
-    /// The clock's reading at the last write.
+    /// The clock's reading at the last write the rule called for, zero until it calls for one.
     written: Cell<Duration>,
 }
 
@@ -1028,7 +1038,8 @@ where
 {
     /// Takes the clock's reading at the read at `offset` and writes the held lines out where they are due.
     /// The clock's call, the rule's arithmetic and the write stand out of line here, apart from `read_into`,
-    /// which the scan inlines at each of its reads: with them inline a scan of records that verify is slower.
+    /// which is marked to be inlined at each of the scan's reads: with them inline there a scan of records that
+    /// verify is slower.
     #[cold]
     #[inline(never)]
     fn reading(&self, offset: u64) -> io::Result<()> {
