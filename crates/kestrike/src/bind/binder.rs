@@ -15,6 +15,12 @@
 //! driver move. A release takes every recorded device's lock, then refuses
 //! when a given other owner's record names one of the devices, before it
 //! restores anything.
+//!
+//! THE RELEASE'S RECORD: a successful release reports, to its caller inside
+//! the crate (`Binder::release_digested`), the SHA-256 of exactly the bytes
+//! it decoded under the owner lock, taken in the call that decoded them, and
+//! of no earlier and no later read of the record. `release`, `release_kept`
+//! and `kestrike-bind` report no digest.
 
 use std::cell::Cell;
 use std::ffi::{OsStr, OsString};
@@ -121,6 +127,13 @@ pub struct DeviceState {
 }
 
 /// The outcome of a release that removed its record.
+///
+/// THE RELEASE'S RECORD: inside the crate, `Binder::release_digested` returns
+/// this outcome with the SHA-256 of the record the release consumed: the
+/// digest, as 64 lowercase hexadecimal digits, of exactly the bytes the
+/// release decoded under the owner lock, taken in the call that decoded
+/// them, and of no earlier and no later read of the record. `release_kept`
+/// returns the outcome without the digest, and `release` returns neither.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Released {
     /// Every recorded device is bound to its recorded driver with its
@@ -1959,6 +1972,25 @@ impl<K: Kernel> Binder<K> {
         &self,
         others: &[PathBuf],
     ) -> (Result<Released, BindError>, Vec<super::KeptStaging>) {
+        let (released, kept) = self.release_digested(others);
+        (released.map(|(released, _)| released), kept)
+    }
+
+    /// [`release_kept`](Self::release_kept) with the digest of the record the release consumed beside its
+    /// outcome. Every release runs through this call, and a caller that wants no digest drops it.
+    ///
+    /// THE RELEASE'S RECORD: the digest of a successful release is the SHA-256, as 64 lowercase hexadecimal
+    /// digits, of exactly the bytes that its one read of the record decoded under the owner lock, taken in
+    /// the call that decoded them. The release reads the record for the digest at no other time, ahead of
+    /// the lock or behind that read. A caller that read the record ahead of the release holds the digest of
+    /// its own read, and the two are equal only where the release consumed the bytes that caller read.
+    pub(crate) fn release_digested(
+        &self,
+        others: &[PathBuf],
+    ) -> (
+        Result<(Released, String), BindError>,
+        Vec<super::KeptStaging>,
+    ) {
         match checkpoint::step("owner", "", || OwnerLock::acquire(&self.state_dir)) {
             Ok(mut lock) => {
                 let kept = lock.take_kept();
@@ -1968,9 +2000,14 @@ impl<K: Kernel> Binder<K> {
         }
     }
 
-    fn released(&self, others: &[PathBuf], lock: OwnerLock) -> Result<Released, BindError> {
-        let mappings =
-            checkpoint::step("readRecord", "", || lock.mappings()).map_err(BindError::Mappings)?;
+    fn released(
+        &self,
+        others: &[PathBuf],
+        lock: OwnerLock,
+    ) -> Result<(Released, String), BindError> {
+        let (mappings, record_sha256) =
+            checkpoint::step("readRecord", "", || lock.mappings_digested())
+                .map_err(BindError::Mappings)?;
         let (instance, boot) = self.host.shown_instance_and_boot().ok_or(BindError::Host)?;
         let earlier = match mappings.check_current(&instance, &boot) {
             Ok(()) => false,
@@ -2034,7 +2071,7 @@ impl<K: Kernel> Binder<K> {
             state: self.state(mappings.first_bdf()),
         });
         drop(locks);
-        discarded.map(|()| released)
+        discarded.map(|()| (released, record_sha256))
     }
 
     /// The caller must hold each recorded device's lock throughout
