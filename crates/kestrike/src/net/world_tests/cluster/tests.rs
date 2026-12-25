@@ -759,7 +759,7 @@ fn controls_planted_after_cuts_still_fail() {
     let corrupt = (1..=6)
         .find_map(|root| late(shape("cluster-late-corrupt").unwrap(), root))
         .expect("the changed byte fails");
-    let stale = late(shape("cluster-late-stale").unwrap(), 12);
+    let stale = late(shape("cluster-late-stale").unwrap(), 14);
     assert_eq!(
         stale,
         Some(super::Failure::Violation(
