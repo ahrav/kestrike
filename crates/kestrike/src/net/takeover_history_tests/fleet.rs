@@ -4178,6 +4178,7 @@ struct Fleet<'c> {
     /// Whether the host loop runs a due rerun of [`Fleet::refused`] ahead of a queued takeover in the same pass: the
     /// order of a held process's rerun and a standby's takeover that both became due in one round.
     rerun_first: bool,
+    loop_window_us: u64,
     cycles: cycles::CycleLog,
     /// Each zone double's create, attach and detach requests the zone loop sent, in double order.
     zone_requests: Vec<[u32; 3]>,
@@ -4448,6 +4449,7 @@ impl<'c> Fleet<'c> {
             retaken: std::collections::BTreeMap::new(),
             witnessed: std::collections::BTreeMap::new(),
             rerun_first: false,
+            loop_window_us: hosts::watch_bounds().detect.h,
             capturing: Vec::new(),
             draining: Vec::new(),
             plain,

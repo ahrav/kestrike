@@ -4702,6 +4702,7 @@
             "net::takeover_history_tests::fleet::host_tests::a_store_caused_hold_turns_the_owners_host_unhealthy_and_its_named_standby_takes_over",
             "net::takeover_history_tests::fleet::host_tests::a_bump_released_behind_a_mark_with_no_write_back_is_taken_over_at_the_mark_s_next_role_read",
             "net::takeover_history_tests::fleet::returned_owner_tests::an_owner_heard_again_behind_its_standby_s_witnesses_keeps_its_shard_and_a_silent_one_is_ended",
+            "net::takeover_history_tests::fleet::returned_owner_tests::agents_of_a_longer_window_than_the_zone_s_leave_a_lost_owner_unfenced_under_a_fence_overdue_page",
             "net::takeover_history_tests::fleet::returned_owner_tests::an_owner_whose_restart_commits_ahead_of_the_end_s_requests_serves_and_no_fence_follows",
             "net::takeover_history_tests::fleet::returned_owner_tests::a_raise_ahead_of_the_end_s_parked_volume_write_is_taken_over_at_the_mark_with_no_new_nomination",
             "net::takeover_history_tests::fleet::returned_owner_tests::a_raise_inside_the_end_s_requests_is_taken_over_at_the_mark_with_no_new_nomination",

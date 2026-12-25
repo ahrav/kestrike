@@ -989,13 +989,15 @@ nothing: step F1 reads every shard of the zone.
     stays within the silent window, so an attempt that reads older than the nomination window on report after report
     raises this alarm with no end sent. Read then whether the owner serves between the standby's attempts, where
     nothing is owed, or whether `detector_window_us` of `{config}` stands below the window the agents run with, where
-    the loop reads each standing nomination as ended: set it to the agents' window and start the service again. Such a
-    host can also be the next standby on its way in: the loop attached it, and the shard record does not name it yet.
-    The shard's row then reads `Enrolling` with that host; detach nothing of it, since its enrollment, once it
-    completes, ends this reading. The causes that follow are read under a nomination. One of these holds the end: the
-    listing shows the host's instance and omits the standby's, which is also the reading where the standby's entry
-    binds no instance and its directory row names another host's instance, listed or not; the volume record holds its
-    most entries and none that the fence's mark removes, by the rule that [RB-attach-slots step
+    the loop reads each standing nomination as ended: set it to the agents' window and start the service again. The
+    second reads so while the owner is lost: `shard-silent` and `host-silent` fire at the loss, the shard's row names
+    no blocker, no `owner-attach-ended` follows, and this page comes three detach settle times behind the first
+    nomination. Such a host can also be the next standby on its way in: the loop attached it, and the shard record
+    does not name it yet. The shard's row then reads `Enrolling` with that host; detach nothing of it, since its
+    enrollment, once it completes, ends this reading. The causes that follow are read under a nomination. One of these
+    holds the end: the listing shows the host's instance and omits the standby's, which is also the reading where the
+    standby's entry binds no instance and its directory row names another host's instance, listed or not; the volume
+    record holds its most entries and none that the fence's mark removes, by the rule that [RB-attach-slots step
     2](RB-attach-slots.md#step-2-choose-the-stall) states in its case `EntryCap`; the volume record's next sequence
     number is spent (it reads 4294967295); the host's entry binds no instance and the directory lists none for it that
     is free; another entry of the record holds the host's instance; the owner's live entry has no recorded pair of its

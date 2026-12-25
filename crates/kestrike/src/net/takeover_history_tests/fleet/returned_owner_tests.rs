@@ -229,3 +229,57 @@ fn an_owner_whose_restart_commits_ahead_of_the_end_s_requests_serves_and_no_fenc
     let recovered = recovered.expect("the restart's recovery");
     assert_eq!(recovered.host.get(), H3);
 }
+
+fn lost_under(loop_window_us: u64) -> Report {
+    let config = Config::impaired_reread(1);
+    let (mut fleet, draws) = hosted_unstarted(&config);
+    let crash = episode(Trigger::When(hosts::booted), vec![AT], Action::Crash, None);
+    fleet.faults = Faults::new(vec![crash], fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    fleet.loop_window_us = loop_window_us;
+    let _guards = super::guards(&config);
+    let ran = fleet.play_script_with(draws, |fleet, live, slots| fleet.run_hosts(live, slots));
+    ran.expect("a run inside the limits")
+}
+
+#[test]
+fn agents_of_a_longer_window_than_the_zone_s_leave_a_lost_owner_unfenced_under_a_fence_overdue_page()
+ {
+    use crate::failover::report::alarm_tests::catalog;
+    let window = hosts::watch_bounds().detect.h;
+    let bound = reconcile::zone_config(crate::failover::standbys::Zone(1), 6, 6);
+    let bound = bound.detach_settle_us * crate::failover::zone_loop::config::FENCE_PERIODS;
+    for (loop_window_us, fenced) in [(window, true), (window / 4, false)] {
+        let row = format!("a loop window of {loop_window_us} under agents of {window}");
+        let report = lost_under(loop_window_us);
+        let shard = report.shards[AT].placement.shard;
+        let ends = report.recon.outcomes.iter();
+        let ends = ends.filter(|of| matches!(of.step, Step::End { shard: at, .. } if at == shard));
+        let ends: Vec<(u64, StepVerdict)> = ends.map(|of| (of.round, of.verdict)).collect();
+        let (inputs, refused) = alarms::inputs(&report.alarm_log);
+        assert_eq!(refused, 0, "{row}");
+        let fired = alarms::fired(&catalog(), &inputs);
+        let pages = fired.iter().filter(|of| of.row == "fence-overdue").count();
+        let rows = alarms::rows(&fired);
+        assert!(rows.contains("shard-silent"), "{row}: {rows:?}");
+        assert_eq!(rows.contains("owner-attach-ended"), fenced, "{row}");
+        if fenced {
+            assert_eq!(ends, [(20, StepVerdict::Advance)], "{row}");
+            assert_eq!(
+                (taken(&report), pages),
+                (vec![(shard.get(), H0)], 0),
+                "{row}"
+            );
+            continue;
+        }
+        let overdue = |of: &(u64, StepVerdict)| of.1 == StepVerdict::Alarm(Reason::Fence);
+        assert!(
+            !ends.is_empty() && ends.iter().all(overdue),
+            "{row}: {ends:?}"
+        );
+        assert!(ends[0].0 >= bound / ROUND_US, "{row}: {ends:?}");
+        assert_eq!((taken(&report), pages), (vec![], 1), "{row}");
+        let named = report.recon.runs.iter().filter(|run| run.0 == shard.get());
+        assert_eq!(named.count(), 0, "{row}: the shard's row names no blocker");
+    }
+}
