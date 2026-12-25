@@ -125,12 +125,18 @@ fn a_word_that_ends_in_read_opens_no_commit_declaration() {
         format!("sys_read at commit `{ID}`\n"),
         format!("a _read at commit `{ID}`\n"),
         format!("unread at commit `{ID}`\n"),
+        format!("e\u{301}read at commit `{ID}`\n"),
+        format!("\u{e9}read at commit `{ID}`\n"),
+        format!("\u{200d}read at commit `{ID}`\n"),
+        format!("\u{2014}read at commit `{ID}`\n"),
+        format!("ead at commit `{ID}`\n"),
     ] {
         assert_eq!(commits(&other), [], "{other}");
     }
     for declared in [
         format!("(read at commit `{ID}`)\n"),
         format!("rows:read at commit `{ID}`\n"),
+        format!("the rows \u{2014} read at commit `{ID}`\n"),
     ] {
         assert_eq!(commits(&declared), [(1, ID.to_owned())], "{declared}");
     }

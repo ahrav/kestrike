@@ -25,8 +25,11 @@ fn marked(before: &str) -> bool {
         .rev()
         .map(|word| word.trim_matches('*'));
     let [commit, at, read] = [words.next(), words.next(), words.next()];
-    let inside = |code: char| code.is_alphanumeric() || code == '_';
-    let read = read.and_then(|word| word.rsplit(|code: char| !inside(code)).next());
+    let free = |sign: char| sign.is_ascii() && !sign.is_ascii_alphanumeric() && sign != '_';
+    let read = read.and_then(|word| {
+        let (ahead, read) = word.split_at_checked(word.len().checked_sub(READ_AT[0].len())?)?;
+        ahead.chars().next_back().is_none_or(free).then_some(read)
+    });
     let same = |(word, expected): (Option<&str>, &str)| {
         word.is_some_and(|word| word.eq_ignore_ascii_case(expected))
     };

@@ -23,8 +23,9 @@ the words `read at commit`, with any white space between them, a line break incl
 words match in either letter case, with the asterisks of emphasis taken off around a word, around
 the mark behind the last word and ahead of the span, and
 with one colon, comma or opening parenthesis between the last word and the span. The word
-`read` stands alone or behind a character that continues no identifier, as in `(read`; an
-underscore continues one, so `sys_read` opens no declaration. Each code
+`read` stands alone or directly behind an ASCII character other than a letter, a digit and an
+underscore, as in `(read`. So `sys_read` opens no declaration, and no more does `read`
+directly behind a character outside ASCII, a combining mark among them. Each code
 span behind those words is a declaration: a second one, and a sole one that is no full commit
 id, leave `pinned` with no verdict. A line's fault ends the words a declaration can follow: an
 unclosed span ends them at its line's end and a stray closing mark where it stands.
