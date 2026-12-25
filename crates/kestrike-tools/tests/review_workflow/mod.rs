@@ -869,8 +869,8 @@ fn a_body_that_stands_deeper_than_ten_spaces_is_cut_by_its_own_depth() {
 }
 
 /// A blank line with fewer spaces than the block's depth is an empty line of the block, and one with
-/// more keeps those beyond the depth (YAML 1.2.2, sections 6.4 and 8.1.2). The blank line ahead of
-/// `one` sets no depth.
+/// more, behind the first nonblank line, keeps those beyond the depth (YAML 1.2.2, sections 6.4 and
+/// 8.1.2). The first nonblank line `one` sets the depth, and the blank line ahead of it does not.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_blank_line_of_fewer_spaces_than_the_bodys_depth_is_an_empty_line() {
