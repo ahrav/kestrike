@@ -995,8 +995,8 @@ fn the_bring_up_s_end_or_its_unwind_is_read_into_a_kept_or_a_released_custody() 
     };
     assert_eq!(
         read(None),
-        "kept: the dataplane's start or the incarnation behind it unwound and ran no release; a device may be \
-         left in reach of memory"
+        "kept: the dataplane's start, the incarnation behind it or its release unwound, and no whole release \
+         is proven; a device may be left in reach of memory"
     );
     let attach = Ended {
         body: Err(StartError::CallerAttach("no controller".to_owned())),

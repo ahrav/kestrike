@@ -40,10 +40,10 @@
 //!   medium withheld. The incarnation is the bring-up's body.
 //! - KEPT-IN-REACH: an end that left a device in reach keeps the process (`hold`) and returns no status, on
 //!   a host with an IOMMU and on one without, and so does a bring-up that unwinds, or whose body, the
-//!   incarnation, unwinds: it ran no release. A kept process keeps what its stage held: the stage is never
-//!   dropped. An end whose release was held with no device left in reach returns its status, and the start
-//!   never gives the owner lock back ahead of it: the lock ends with the process, as the bring-up asks of its
-//!   caller behind a held release.
+//!   incarnation, unwinds: no whole release is proven behind it. A kept process keeps what its stage held:
+//!   the stage is never dropped. An end whose release was held with no device left in reach returns its
+//!   status, and the start never gives the owner lock back ahead of it: the lock ends with the process, as
+//!   the bring-up asks of its caller behind a held release.
 //! - DRAINED: the run's end offers its last line to the handoff in front of standard error and ends both
 //!   handoffs behind a bounded wait for their drain threads, standard output's first, so a line a handoff
 //!   took is written before the process ends, the open's line among them. The stop guard stands from ahead
@@ -174,18 +174,18 @@ pub(crate) enum Custody<T> {
 
 /// What `up`, the bring-up with the incarnation as its body and with its release, left behind it
 /// (KEPT-IN-REACH): the custody of its end, or of its unwind, which stops here. An unwind is kept, since it
-/// ran no release and where it began cannot be told, and so is an end that left a device in reach of memory
-/// (`hold::in_reach`), each with its cause. Every other end is released, with the run's end and its last line
-/// and with whether its release was held: behind a held release the bring-up's caller keeps the owner lock
-/// for the life of the process.
+/// returned no whole release and where it began cannot be told, and so is an end that left a device in
+/// reach of memory (`hold::in_reach`), each with its cause. Every other end is released, with the run's end
+/// and its last line and with whether its release was held: behind a held release the bring-up's caller
+/// keeps the owner lock for the life of the process.
 pub(crate) fn left(up: impl FnOnce() -> Ended<Outcome, String>) -> Custody<((End, String), bool)> {
     let ended = match catch_unwind(AssertUnwindSafe(up)) {
         Ok(ended) => ended,
         Err(unwound) => {
             // The payload is neither read nor dropped: its drop is code of the frame that unwound.
             std::mem::forget(unwound);
-            let why = "the dataplane's start or the incarnation behind it unwound and ran no release; a device \
-                       may be left in reach of memory";
+            let why = "the dataplane's start, the incarnation behind it or its release unwound, and no whole \
+                       release is proven; a device may be left in reach of memory";
             return Custody::Kept(why.to_owned());
         }
     };
