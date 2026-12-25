@@ -45,6 +45,8 @@ use monitor::{Publication, Read};
 #[cfg(test)]
 mod bound_tests;
 #[cfg(test)]
+mod first_format_tests;
+#[cfg(test)]
 mod full_ledger_tests;
 #[cfg(test)]
 mod monitor_tests;
