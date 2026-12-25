@@ -675,3 +675,63 @@ fn a_report_key_that_changes_between_two_surveys_ends_the_run() {
         assert_eq!(read(&seen, 1), expected, "{at}0 s");
     }
 }
+
+#[test]
+fn a_new_boot_of_the_standby_s_host_starts_a_new_bound() {
+    let mut fixture = zone(1);
+    designate_all(&fixture);
+    for at in 0..=20 {
+        if at == 10 {
+            fixture.stopped.insert((3, 1));
+            fixture.reboot(3);
+        }
+        let row = read(&tick(&mut fixture, &[], NAMED + at * 10 * S), 1);
+        let expected = match at < 20 {
+            true => (PROTECTED, 0, false),
+            false => (SILENT, 1, true),
+        };
+        assert_eq!(row, expected, "{at}0 s");
+    }
+}
+
+#[test]
+fn a_standby_with_no_wait_entry_reads_silent_past_the_bound_on_a_host_whose_agent_restarts_each_100_s()
+ {
+    let mut fixture = zone(1);
+    designate_all(&fixture);
+    fixture.stopped.insert((3, 1));
+    for at in 0..=30 {
+        if at > 0 && at % 10 == 0 {
+            fixture.reboot(3);
+        }
+        let row = read(&tick(&mut fixture, &[], NAMED + at * 10 * S), 1);
+        let expected = match at < 10 {
+            true => (PROTECTED, 0, false),
+            false => (SILENT, 1, true),
+        };
+        assert_eq!(row, expected, "{at}0 s");
+    }
+}
+
+#[test]
+fn the_loop_keeps_the_wait_stamps_of_each_shard_s_named_standby_alone() {
+    let mut fixture = zone(1);
+    designate_all(&fixture);
+    let sealed = fixture.waits(3).remove(0);
+    assert_eq!(sealed.named, Some(true));
+    for number in 1..=fixture.hosts {
+        let entries = if number == 4 {
+            vec![sealed]
+        } else {
+            Vec::new()
+        };
+        fixture.publish(number, &entries);
+    }
+    let directory = Ok(fixture.directory());
+    fixture.zone.tick(directory, &mut fixture.world, NAMED);
+    let stamp = |number: u64| {
+        let reports = &fixture.zone.reports;
+        reports.waited(host(number), sealed.shard, sealed.volume)
+    };
+    assert_eq!((stamp(3), stamp(4)), (Some(NAMED), None));
+}

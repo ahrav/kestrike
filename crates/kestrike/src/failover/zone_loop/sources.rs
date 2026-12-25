@@ -26,6 +26,8 @@ pub trait ReportSource {
     /// An implementation returns at most `report::MAX_LEN + 1` bytes, so the caller tells an oversized publication
     /// from one of exactly `report::MAX_LEN` bytes.
     ///
+    /// `ReportSource::latest` uses the host's publication order.
+    ///
     /// # Errors
     ///
     /// [`Unreachable`] when the medium gave no answer.

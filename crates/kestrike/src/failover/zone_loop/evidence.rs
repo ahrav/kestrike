@@ -395,6 +395,11 @@ pub(crate) fn waits(entry: &VolumeEntry) -> bool {
     entry.phase == Some(Phase::Standby) && entry.role == Some(RecordedRole::Standby)
 }
 
+pub(crate) fn waits_on(report: Option<&Arc<HostReport>>, shard: Shard, volume: VolumeId) -> bool {
+    let wait = |entry: &VolumeEntry| waits(entry) && (entry.shard, entry.volume) == (shard, volume);
+    report.is_some_and(|report| report.entries.iter().any(wait))
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ReportMemory {
     hosts: BTreeMap<Host, Seen>,
@@ -513,6 +518,12 @@ impl ReportMemory {
         for seen in self.hosts.values_mut() {
             let taken_us = seen.taken_us.unwrap_or(0);
             (seen.waits).retain(|&(.., at_us)| taken_us.saturating_sub(at_us) <= bound_us);
+        }
+    }
+
+    pub(crate) fn retain_waits(&mut self, kept: impl Fn(Host, Shard, VolumeId) -> bool) {
+        for (host, seen) in &mut self.hosts {
+            (seen.waits).retain(|&(shard, volume, _)| kept(*host, shard, volume));
         }
     }
 

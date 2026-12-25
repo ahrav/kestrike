@@ -32,7 +32,7 @@ use crate::failover::zone_loop::sources::{
     AttachRefusal, AttachReply, Attacher, Delivery, DetachReply, LoopClock, RequestSink, Witness,
 };
 use crate::failover::zone_loop::status::{Blocker, ShardState};
-use crate::net::ownership::Shard;
+use crate::net::ownership::{Shard, session_of};
 use crate::storage::store::sim::{Arm, AsReconciler, MemLog, Shared};
 use crate::storage::store::{
     Client, Item, Key, Outcome as Written, Store, Tracked, Unavailable, Write,
@@ -615,18 +615,20 @@ impl Cell {
         let mut client = owner(self.store());
         for number in 1..=self.fixture.shards {
             let record = self.shard(number);
+            let owner = instance(record.owner.get());
+            let listed = self.fixture.world.instances.iter();
+            let mut serving = listed.filter(|listed| listed.state == InstanceState::Running);
+            if !serving.any(|listed| listed.instance == owner) {
+                continue;
+            }
             let read = client
                 .read::<VolumeRecord>(Key::Volume(record.active))
                 .unwrap();
             let held = read.value();
-            let ended = |pair: &RecordedPair| {
-                let ended = held.event(pair.attach);
-                pair.host != record.owner
-                    && ended.is_some_and(|event| event.kind == EventKind::Ended)
-            };
-            if held.pairs.iter().any(ended) {
-                let mut next = held.clone();
-                next.pairs.retain(|pair| !ended(pair));
+            let ended = held.ended_pairs().filter(|pair| pair.host != record.owner);
+            let pairs: Vec<Pair> = ended.map(|recorded| recorded.pair).collect();
+            let session = session_of(record.generation.get() as u32, 2 * record.attempts);
+            if let Some(next) = held.dropped(&pairs, session) {
                 client.replace(&read, next).unwrap();
             }
         }
@@ -2069,8 +2071,21 @@ fn a_fresh_host_the_loop_designates_takes_the_retained_volume_over() {
     let mut d_record = None;
     let mut now_us = START;
     for _ in 0..80 {
+        let held: VolumeRecord = stored(&store, Key::Volume(volume_id()));
+        let waits = held.enrolled(d).map(|_| {
+            let run = crate::host::link::tests::run(1);
+            let of = (&takeover::holder_of(d), shard_now(&store).shard, run);
+            let status =
+                crate::host::recover::standing(of, (&held, &shard_now(&store)), None, false);
+            VolumeEntry {
+                phase: Some(status.phase),
+                ..status.entry.unwrap()
+            }
+        });
         for (writer, h) in writers.iter_mut().zip(&live) {
-            let sealed = writer.seal(&state, &[], now_us, now_us).unwrap();
+            let entries = waits.as_slice().iter().filter(|_| *h == d);
+            let entries: Vec<VolumeEntry> = entries.copied().collect();
+            let sealed = writer.seal(&state, &entries, now_us, now_us).unwrap();
             world.reports.insert(*h, sealed);
         }
         let survey = zone.survey(Ok(directory()), &mut world, now_us);
@@ -3426,6 +3441,9 @@ fn a_record_step_on_a_volume_that_filled_after_the_survey_waits_owner_not_ready(
         "each refused record counts one conflict"
     );
     assert_eq!(cell.volume(1), before);
+    cell.survey();
+    let slots = &cell.zone.survey.slots;
+    assert!(!slots.unready(shard(1), candidate));
 }
 
 #[test]

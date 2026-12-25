@@ -606,7 +606,7 @@
             ".or((self.hosts.get(&host))",
             ".is_some_and(|view| Self::unwithdrawn(view, records))",
             ".then_some(Blocker::NoEligibleHost));",
-            "let step = step.filter(|_| !held && refused.is_none());"]},
+            "let step = step.filter(|_| !held && refused.is_none() && waits);"]},
   {"case": "a_committed_capacity_proof_counts_a_deposed_owner_from_its_first_report_with_no_standing_serving_machine",
    "document": "crates/kestrike/src/failover/zone_loop/plan.rs",
    "region": [{"after": "    fn crowded("}, {"before": "\n    }\n"}],

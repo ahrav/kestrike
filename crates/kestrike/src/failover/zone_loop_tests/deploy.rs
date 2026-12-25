@@ -231,6 +231,7 @@ impl Zone {
             .collect();
         let standby = self.standby_entry();
         let named = self.record().standby.map(|host| host.get());
+        self.fixture.waiting = !self.unlisted;
         for number in 1..=self.fixture.hosts {
             if self.silent.contains(&number) {
                 continue;

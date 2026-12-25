@@ -335,6 +335,48 @@ fn a_successor_whose_report_reads_unhealthy_takes_no_designation_until_a_report_
 }
 
 #[test]
+fn a_successor_whose_report_reads_unhealthy_takes_no_designation_and_loses_its_place_on_a_full_volume()
+ {
+    let mut cell = Cell::new(8, 1);
+    cell.fixture.waiting = true;
+    cell.run_until(80, Cell::designated);
+    let named = cell.shard(1).standby.unwrap();
+    let others = (1..=8).filter(|&number| number != named.get());
+    cell.fixture
+        .stopped
+        .extend(others.map(|number| (number, 1)));
+    declare(&mut cell, &[named.get()], Health::Unhealthy);
+    let slot = |cell: &Cell| slot_host(cell, 1);
+    let enrolled = |cell: &Cell| {
+        slot(cell).is_some_and(|host| host != named && cell.volume(1).enrolled(host).is_some())
+    };
+    cell.run_until(20, enrolled);
+    let successor = slot(&cell).unwrap();
+    cell.fixture.stopped.clear();
+    declare(&mut cell, &[successor.get()], Health::Unhealthy);
+    for at in 0..2 {
+        let (survey, _) = cell.tick();
+        assert_eq!(steps(&survey), [0u32; 0], "report {at}");
+        let held = (cell.shard(1).standby, slot(&cell));
+        assert_eq!(held, (Some(named), Some(successor)), "report {at}");
+    }
+    let (survey, _) = cell.tick();
+    assert_eq!(state_of(survey.plan(), 1), UNHEALTHY);
+    let shard = crate::failover::zone_loop::tests::actuate::shard(1);
+    let end = Step::End {
+        shard,
+        host: successor,
+        fenced: false,
+    };
+    assert_eq!(survey.plan().steps, [end]);
+    let second = |cell: &Cell| {
+        let standby = cell.shard(1).standby;
+        standby.is_some_and(|host| host != named && host != successor)
+    };
+    cell.run_until(20, second);
+}
+
+#[test]
 fn a_standby_at_the_count_whose_host_stops_reporting_reads_unknown_and_yields_nothing() {
     let mut cell = ring(2);
     declare(&mut cell, &[1, 2, 3, 4, 5, 6], Health::Unhealthy);

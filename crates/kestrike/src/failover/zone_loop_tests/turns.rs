@@ -927,6 +927,9 @@ fn three_detaches_that_stay_listed_take_the_tick_s_one_call_in_turn() {
     cell.drops = true;
     let held = cell.fixture.listing.as_mut().unwrap();
     (held.version, held.zone_hold) = (held.version + 1, true);
+    for number in 1..=3 {
+        drop_pairs(&cell, number);
+    }
     let mut turns: Vec<Vec<u32>> = Vec::new();
     for _ in 0..60 {
         let from = cell.fixture.world.events().len();
@@ -1602,6 +1605,7 @@ fn drop_pairs(cell: &Cell, number: u32) {
 fn a_release_reads_the_listing_its_volume_s_attach_step_left_unread_at_a_spent_call_budget() {
     let bounds = config_of(8).validate().unwrap().with_calls(1);
     let mut cell = Cell::with(12, 2, true, bounds);
+    cell.fixture.waiting = true;
     spread_partitions(&mut cell);
     cell.run_until(400, Cell::designated);
     let left = cell.shard(2).standby.unwrap();

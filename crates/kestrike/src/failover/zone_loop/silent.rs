@@ -48,6 +48,7 @@ pub(crate) struct Run {
     standby: Host,
     volume: VolumeId,
     enrolled: (u32, Pair),
+    boot: Option<[u8; 16]>,
     since_us: u64,
     stood_us: u64,
 }
@@ -135,8 +136,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 continue;
             };
             let (holder, volume) = (records.record.owner, records.record.active);
+            let boot = (self.reports.latest(standby)).map(|report| report.writer.boot);
             let named = (holder, standby, volume, enrolled);
-            let run = run.filter(|run| (run.owner, run.standby, run.volume, run.enrolled) == named);
+            let waited = self.reports.waited(standby, held.shard, volume);
+            let rebooted =
+                |run: &Run| run.boot != boot && waited.is_some_and(|at_us| at_us >= run.stood_us);
+            let run = run.filter(|run| {
+                (run.owner, run.standby, run.volume, run.enrolled) == named && !rebooted(run)
+            });
             let live = |host: Host| verdict(host) == Some(HostEvidence::Live);
             let stated = seen(standby).and_then(|seen| seen.report.as_deref());
             let yields = (counted && self.reports.unhealthy(standby) >= UNHEALTHY_REPORTS)
@@ -159,7 +166,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
             let run = run.filter(|run| now_us.saturating_sub(run.stood_us) <= fresh_us);
             let since_us = run.map_or(now_us, |run| run.since_us);
-            let waited = self.reports.waited(standby, held.shard, volume);
             let taken_us = self.reports.taken_us(standby).unwrap_or(0);
             let past = taken_us.saturating_sub(since_us.max(waited.unwrap_or(0))) > bound_us;
             let stood = Run {
@@ -167,6 +173,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 standby,
                 volume,
                 enrolled,
+                boot,
                 since_us,
                 stood_us: now_us,
             };
@@ -175,6 +182,15 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 silent.insert(held.shard);
             }
         }
+        let named = |host: Host, shard: Shard, volume: VolumeId| {
+            let at = (view.shards).binary_search_by_key(&shard, |held| held.shard);
+            at.is_ok_and(|at| match &view.shards[at].records {
+                Ok(Some(held)) => (held.record.standby, held.record.active) == (Some(host), volume),
+                Ok(None) => false,
+                Err(_) => true,
+            })
+        };
+        self.reports.retain_waits(named);
         silent
     }
 

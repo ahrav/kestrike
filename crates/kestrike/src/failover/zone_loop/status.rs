@@ -422,12 +422,14 @@ pub struct Exposure {
     // Each entry pairs the shard's last observed target with the time of the first consecutive observation of
     // that target.
     owners: BTreeMap<Shard, (Target, u64)>,
+    turns: BTreeMap<Shard, u64>,
 }
 
 impl Exposure {
     pub fn observe(&mut self, shard: Shard, protected: bool, now_us: u64) -> Option<u64> {
         if protected {
             self.since.remove(&shard);
+            self.turns.remove(&shard);
             return None;
         }
         let since = *self.since.entry(shard).or_insert(now_us);
@@ -451,8 +453,17 @@ impl Exposure {
         self.owners.insert(shard, (target, since_us));
     }
 
+    pub fn turn(&self, shard: Shard) -> Option<u64> {
+        self.turns.get(&shard).copied()
+    }
+
+    pub fn took(&mut self, shard: Shard, now_us: u64) {
+        self.turns.insert(shard, now_us);
+    }
+
     pub fn retain(&mut self, listed: impl Fn(Shard) -> bool) {
         self.since.retain(|&shard, _| listed(shard));
         self.owners.retain(|&shard, _| listed(shard));
+        self.turns.retain(|&shard, _| listed(shard));
     }
 }

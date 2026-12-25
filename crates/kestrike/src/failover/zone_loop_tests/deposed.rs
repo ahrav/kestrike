@@ -266,10 +266,16 @@ fn a_deposed_owner_is_named_standby_again_only_once_its_report_shows_its_tenure_
     let others: Vec<(Host, VolumeEntry)> = bystanders
         .flat_map(|host| elsewhere.map(|entry| (host, entry)))
         .collect();
+    let sealed = |cell: &Cell| -> Vec<(Host, VolumeEntry)> {
+        let waits = |host: Host| cell.volume(1).enrolled(host).is_some();
+        let kept = |(host, entry): &(Host, VolumeEntry)| entry.shard == shard(1) || !waits(*host);
+        others.iter().copied().filter(kept).collect()
+    };
     let mut enrolling = Vec::new();
     let mut named = None;
     for tick in 1..=6 {
-        let survey = round(&mut cell, &others);
+        let now = sealed(&cell);
+        let survey = round(&mut cell, &now);
         if tick == 1 {
             assert_eq!(verdict(&survey, deposed), HostEvidence::Live);
         }
@@ -290,7 +296,8 @@ fn a_deposed_owner_is_named_standby_again_only_once_its_report_shows_its_tenure_
     let named = named.expect("a standby within six ticks of the takeover");
     assert!(enrolling.is_empty(), "{enrolling:?}");
     assert!(!cell.silent.contains(&named.get()));
-    let survey = round(&mut cell, &others);
+    let now = sealed(&cell);
+    let survey = round(&mut cell, &now);
     assert_eq!(verdict(&survey, named), HostEvidence::Live);
     assert_eq!(survey.plan().shards[0].state, ShardState::Protected);
     assert_eq!(cell.shard(1).standby, Some(named));

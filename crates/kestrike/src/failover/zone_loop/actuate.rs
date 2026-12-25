@@ -888,6 +888,7 @@ pub(super) struct Tick<'a> {
     pub(super) fenced: BTreeSet<Shard>,
     /// The shards whose named standby the survey read silent (SILENT-STANDBY in `zone_loop::silent`).
     pub(super) silent: &'a BTreeSet<Shard>,
+    pub(super) failed: &'a BTreeSet<(Shard, Host)>,
 }
 
 impl Tick<'_> {
@@ -901,9 +902,10 @@ impl Tick<'_> {
         let yields = held.is_some_and(|held| drained(self.view, held, host));
         let named = held.is_some_and(|held| held.record.standby == Some(host));
         let silent = named && self.silent.contains(&shard);
+        let timed = !named && self.failed.contains(&(shard, host));
         let unhealthy = !named && unhealthy(self.view, host);
         let refuses = held.is_some_and(|held| refuses(report(self.view, host), &held.record));
-        let failed = yields || silent || unhealthy || refuses;
+        let failed = yields || silent || timed || unhealthy || refuses;
         lost(self.view, host) || failed || self.ended.contains(&(shard, host))
     }
 }
@@ -968,6 +970,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             settling: BTreeSet::new(),
             fenced: BTreeSet::new(),
             silent: survey.silent(),
+            failed: survey.failed(),
         };
         let config = self.bounds.config();
         let mut budget = Budget {
@@ -1078,6 +1081,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 },
                 _ => verdict,
             };
+            if let Step::RecordAttach { shard, host, .. } | Step::Attach { shard, host, .. } = step
+            {
+                self.survey.slots.stepped(shard, host, verdict);
+            }
             self.count(step, verdict, reply, reclaim);
             if matches!(step, Step::Replace { .. }) && budget.calls < calls {
                 self.called.insert(shard, now_us);
@@ -2067,8 +2074,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return (verdict, false);
         }
         match self.reconciler.standby_ready(shard, volume, host) {
+            Ok(true) if self.survey.slots.unready(shard, host) => {
+                return (Verdict::Wait(Reason::Budget), false);
+            }
             Ok(true) => {}
-            Ok(false) => return (Verdict::Wait(Reason::OwnerNotReady), false),
+            Ok(false) => {
+                self.survey.slots.owner_waits(shard, host);
+                return (Verdict::Wait(Reason::OwnerNotReady), false);
+            }
             Err(error) => return (self.failed(error.into()), false),
         }
         let unbound = peers(view.directory.hosts().iter());
