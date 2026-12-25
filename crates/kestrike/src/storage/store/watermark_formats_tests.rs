@@ -11,8 +11,8 @@ use std::path::Path;
 use sha2::{Digest, Sha256};
 
 use super::{
-    ATTEMPTS_MAX, ENTRY, Entry, FORMAT, FREE, FileLog, LOAD_LIMIT, Mark, Presence, SLOT, Watermark,
-    sealed, slot,
+    ATTEMPTS_MAX, ENTRY, Entry, FORMAT, FREE, FileLog, LOAD_LIMIT, MIN_SLOTS, Mark, Presence, SLOT,
+    Watermark, sealed, slot,
 };
 use crate::bind::fixture::temp_base;
 use crate::failover::records::{CodecError, NamedCheckpoint};
@@ -1158,7 +1158,9 @@ fn a_table_of_one_slot_past_the_most_is_refused_in_either_format() {
     ));
     let path = scratch.0.join("mark");
     let invalid = Err(std::io::ErrorKind::InvalidData);
-    let free: Vec<u8> = (0..=MOST).flat_map(|index| sealed(index, [FREE])).collect();
+    let mut free: Vec<u8> = (0..=MOST).flat_map(|index| sealed(index, [FREE])).collect();
+    let held = watermark(&[numbered(1)]);
+    free[..SLOT].copy_from_slice(&held.encoded(MIN_SLOTS)[SLOT..2 * SLOT]);
     for (what, slots, expected) in [
         ("the most", MOST, Ok(true)),
         ("one more", MOST + 1, invalid),
@@ -1168,7 +1170,7 @@ fn a_table_of_one_slot_past_the_most_is_refused_in_either_format() {
         file.write_all(&free[..SLOT * slots]).unwrap();
         drop(file);
         let mut log = FileLog::new(path.clone()).unwrap();
-        let empty = |mark: Watermark| mark == Watermark::default();
+        let empty = |mark: Watermark| mark == held;
         let read = |error: std::io::Error| error.kind();
         // The longer file is no longer than the longest file the log reads, so its size admits it and its
         // count of slots refuses it.
@@ -2024,7 +2026,7 @@ fn a_stop_inside_the_reload_s_record_of_a_table_filled_past_half_leaves_a_siblin
 #[test]
 fn the_table_a_reload_converts_at_an_odd_slot_count_or_under_half_full_decodes_and_loads() {
     let kind = |error: std::io::Error| error.kind();
-    for (held, slots) in [(40, 71), (40, 81), (10, 100), (0, 65)] {
+    for (held, slots) in [(40, 71), (40, 81), (10, 100), (0, MIN_SLOTS)] {
         let directory = crate::scratch::own_dir(&temp_base(), "watermark-odd", 0o700);
         let path = directory.join("mark");
         let marks: Vec<_> = (1..=held).rev().map(numbered).collect();
@@ -2048,6 +2050,71 @@ fn the_table_a_reload_converts_at_an_odd_slot_count_or_under_half_full_decodes_a
         assert_eq!(loaded.as_ref(), Ok(&expected), "a load: {case}");
         assert_eq!(again.as_ref(), Ok(&expected), "a second reload: {case}");
     }
+}
+
+#[test]
+fn a_table_of_no_mark_decodes_at_the_count_a_record_writes_and_at_no_other_in_either_format() {
+    let kind = |error: std::io::Error| error.kind();
+    let directory = Removed(crate::scratch::own_dir(
+        &temp_base(),
+        "watermark-free",
+        0o700,
+    ));
+    let path = directory.0.join("mark");
+    let free2 = |slots: usize| -> Vec<u8> {
+        let table = (0..slots).flat_map(|index| sealed(index, [FREE]));
+        header(2, slots).into_iter().chain(table).collect()
+    };
+    let least = free2(MIN_SLOTS);
+    let mut log = FileLog::new(path.clone()).unwrap();
+    log.record(&Watermark::default()).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), least, "a record of no mark");
+    let (entry, held, _) = numbered(1);
+    let key = Key::Shard(shard(1));
+    let mut raised = Watermark::default();
+    assert_eq!(raised.observe(key, (held.version, held.value)), Ok(true));
+    log.raise(&raised, &[key]).unwrap();
+    let in_place = std::fs::read(&path).unwrap();
+    assert_eq!(
+        (
+            in_place.len(),
+            Watermark::decode(&in_place).map(|mark| mark.marks.contains_key(&entry))
+        ),
+        (least.len(), Ok(true)),
+        "a raise over the table of no mark keeps its count and fills a slot"
+    );
+    std::fs::remove_file(&path).unwrap();
+    put(&path, &format3([], MIN_SLOTS));
+    let converted = FileLog::new(path.clone()).unwrap().reload().map_err(kind);
+    assert_eq!(converted, Ok(Watermark::default()), "the conversion");
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        least,
+        "a conversion of a source of no mark keeps the source's count"
+    );
+    let refused = Err(CodecError::Length);
+    for slots in [MIN_SLOTS + 1, 2 * MIN_SLOTS] {
+        assert_eq!(
+            Watermark::decode(&free2(slots)),
+            refused,
+            "format 2, {slots} free slots"
+        );
+        assert_eq!(
+            Watermark::decode(&format3([], slots)),
+            refused,
+            "format 3, {slots} free slots"
+        );
+    }
+    std::fs::remove_file(&path).unwrap();
+    let over = format3([], MIN_SLOTS + 1);
+    put(&path, &over);
+    let unconverted = FileLog::new(path.clone()).unwrap().reload().map_err(kind);
+    assert_eq!(unconverted, Err(std::io::ErrorKind::InvalidData));
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        over,
+        "the refused source stands"
+    );
 }
 
 /// `FileLog::swept` removes the stage when a format 2 or format 3 log has the same marks and slot count. When the

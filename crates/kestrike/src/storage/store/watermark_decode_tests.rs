@@ -312,12 +312,22 @@ fn a_table_of_each_slot_count_and_fill_that_a_record_a_raise_or_a_converting_rel
         }
         watermark
     };
-    for count in [MIN_SLOTS, MIN_SLOTS + 1, MIN_SLOTS + 2, 2 * MIN_SLOTS] {
-        let all_free = [header(count), free(0, count)].concat();
+    let all_free = |count: usize| [header(count), free(0, count)].concat();
+    assert_eq!(
+        Watermark::default().encode().unwrap(),
+        all_free(MIN_SLOTS),
+        "a record of no mark writes the least table"
+    );
+    assert_eq!(
+        Watermark::decode(&all_free(MIN_SLOTS)),
+        Ok(Watermark::default()),
+        "the table a record of no mark writes, which a converting reload keeps at its source's count"
+    );
+    for count in [MIN_SLOTS + 1, MIN_SLOTS + 2, 2 * MIN_SLOTS] {
         assert_eq!(
-            Watermark::decode(&all_free),
-            Ok(Watermark::default()),
-            "{count} free slots, the table a reload converts from a source that holds no mark"
+            Watermark::decode(&all_free(count)),
+            Err(CodecError::Length),
+            "{count} free slots and no mark: more slots than a record of no mark writes"
         );
     }
     let below = [header(MIN_SLOTS - 1), free(0, MIN_SLOTS - 1)].concat();

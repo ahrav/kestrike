@@ -643,6 +643,9 @@ impl Watermark {
                 }
             }
         }
+        if mark.marks.is_empty() && count > MIN_SLOTS {
+            return Err(CodecError::Length);
+        }
         Ok((mark, indices, count))
     }
 }
