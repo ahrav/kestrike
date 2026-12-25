@@ -12,6 +12,8 @@ pub(super) mod commands;
 mod commands_tests;
 pub(super) mod crash;
 mod crash_tests;
+pub(super) mod damage;
+mod damage_tests;
 mod hold;
 mod hold_tests;
 mod instant;

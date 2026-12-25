@@ -18,6 +18,7 @@ use super::commands::{
 };
 use super::commands_tests::Lingering;
 use super::commands_tests::custody::{self, Cycle};
+use super::damage::Kind;
 use super::hold::{self, Armed, Arming, Header, WRITES, Writes};
 use super::instant::{ARM, INSTANT, Instant, WORDS, crash_words, named, observed};
 use super::instants::{self, Given};
@@ -141,15 +142,18 @@ fn the_instant_s_variable_has_two_readers_and_each_word_is_taken_by_exactly_one(
     let ours = Instant::ALL.map(Instant::name);
     assert!(!theirs.is_empty() && theirs.iter().all(|word| !word.is_empty()));
     for word in &theirs {
-        let own = instants::Instant::parse(word);
-        assert!(own.is_some(), "{word}: a word of the crash's own list");
+        let own = (instants::Instant::parse(word), Kind::parse(word));
+        assert!(
+            own.0.is_some() != own.1.is_some(),
+            "{word}: an instant or a kind of damage of the crash's own list"
+        );
         assert_eq!(
             Instant::parse(word),
             None,
             "{word}: no name of the write path"
         );
         for arm in [None, Some("event"), Some("control")] {
-            let taken = crash(arm, Some(word)).map(|given| given.instant);
+            let taken = crash(arm, Some(word)).map(|given| (given.instant, given.kind));
             assert_eq!(
                 taken,
                 Ok(own),
@@ -164,8 +168,8 @@ fn the_instant_s_variable_has_two_readers_and_each_word_is_taken_by_exactly_one(
             "{name}: in both lists"
         );
         assert_eq!(
-            instants::Instant::parse(name),
-            None,
+            (instants::Instant::parse(name), Kind::parse(name)),
+            (None, None),
             "{name}: no crash's word"
         );
         let state = Instant::parse(name);

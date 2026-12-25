@@ -41,11 +41,15 @@ The gated start and its owner also read:
                              segment-landed, header-write, header-landed, suffix-write, suffix-landed; another word
                              exits 2, and so does root-slot-landed on the network-disk kind; an empty word and a
                              word of a crash's instant (payload-write-outstanding, suffix-write-outstanding,
-                             streaming) name no state here. suffix-write is a state of the write path, read under
+                             streaming) name no state here, and neither does a kind of damage at rest
+                             (checkpoint-unit-header, checkpoint-unit-chunk, journal-block-header,
+                             journal-block-chunk), which is read under either arm as a crash's instant is.
+                             suffix-write is a state of the write path, read under
                              the event arm alone; suffix-write-outstanding is a crash's instant, read under either.
                              The check of gated::commands reads the same two words and no crash: under event it
-                             exits 2 for a word of a crash's instant, since it then judges a state's reading and
-                             takes no pass on such a word. A crash exercise's cycle is judged by
+                             exits 2 for a word of a crash's instant or of a kind of damage, since it then judges a
+                             state's reading and takes no pass on such a word. A crash exercise's cycle, and one
+                             that damage was made in, is judged by
                              gated::crash::check, which reads no instant's word and takes each interrupted
                              start's instant from its cell-armed.<ordinal> record under either arm
 With an instant, the cycle's first tenure writes cell-writes in the state directory: a header line, then,
@@ -178,7 +182,8 @@ pub(crate) fn refused(rule: &str) -> String {
 pub(crate) enum Word {
     /// No state: the control arm, an unset word or an empty one.
     Unset,
-    /// A word of a crash's instant ([`super::instants::Instant`]), under the event arm: no state either. A
+    /// A word of the crash's reader under the event arm: a crash's instant ([`super::instants::Instant`]) or a
+    /// kind of damage ([`super::damage::Kind`]). It names no state either. A
     /// start and an owner route it to the crash's reader; a check, which reads no crash, refuses it.
     Crash,
     /// One of the nine named states.
@@ -204,7 +209,7 @@ pub(crate) fn named(var: Var<'_>) -> Result<Option<Instant>, String> {
 /// # Errors
 ///
 /// The arm's name for a word that is neither `event` nor `control`, and [`refused`] for an instant's word outside
-/// the nine names and a crash's three, or one that is not UTF-8.
+/// the nine names and the words of the crash's reader, or one that is not UTF-8.
 pub(crate) fn worded(var: Var<'_>) -> Result<Word, String> {
     let reader = Reader(var);
     let arm = Arm::parse(reader.set(ARM)?.as_deref()).ok_or_else(|| Reader::name(ARM))?;
@@ -218,7 +223,8 @@ pub(crate) fn worded(var: Var<'_>) -> Result<Word, String> {
     if word.is_empty() {
         return Ok(Word::Unset);
     }
-    if super::instants::Instant::parse(&word).is_some() {
+    let crash = super::instants::Instant::parse(&word).is_some();
+    if crash || super::damage::Kind::parse(&word).is_some() {
         return Ok(Word::Crash);
     }
     (Instant::parse(&word).map(Word::State)).ok_or_else(|| refused(rule))

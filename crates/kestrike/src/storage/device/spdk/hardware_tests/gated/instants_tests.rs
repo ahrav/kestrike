@@ -15,6 +15,7 @@ use super::commands_tests::{
     Clocked, Held, KEYS, Raised, SPAN, acts, asked, based, delta_region, header, ledger, opening,
     remote, unhooked,
 };
+use super::damage::Kind;
 use super::instants::{
     ASK_PERIOD_US, ASKED, Armed, Flight, Given, Instant, LISTED, MAX_PACE_MS, Record, Reuse, Turn,
     Watch, ask, earlier, turned, watching,
@@ -61,11 +62,42 @@ fn an_instant_is_one_of_three_words_an_empty_word_is_none_and_another_word_is_re
     assert_eq!(given(&empty), Ok(Given::default()));
     for word in ["Streaming", "payload", "suffix-write-outstanding ", ASKED] {
         let refused = given(&[("INSTANT", word)]).unwrap_err();
-        let words = "payload-write-outstanding, suffix-write-outstanding, streaming";
+        let words = "payload-write-outstanding, suffix-write-outstanding, streaming, \
+                     checkpoint-unit-header, checkpoint-unit-chunk, journal-block-header, \
+                     journal-block-chunk";
         assert_eq!(
             refused,
             format!("KESTRIKE_CELL_INSTANT: it admits one of {words}"),
             "{word:?}"
+        );
+    }
+}
+
+#[test]
+fn a_kind_of_damage_reaches_the_unit_alone_and_arms_and_sizes_nothing() {
+    let setup = owner_setup();
+    let base = based(&setup.state);
+    let words = [
+        ("checkpoint-unit-header", Kind::UnitHeader),
+        ("checkpoint-unit-chunk", Kind::UnitChunk),
+        ("journal-block-header", Kind::BlockHeader),
+        ("journal-block-chunk", Kind::BlockChunk),
+    ];
+    for (word, kind) in words {
+        // A stream's variables beside a kind are not read.
+        let read = given(&[("INSTANT", word), ("STREAM_ROUNDS", "0")]).unwrap();
+        let expected = Given {
+            kind: Some(kind),
+            ..Given::default()
+        };
+        assert_eq!(read, expected);
+        let passed = ("KESTRIKE_CELL_INSTANT".to_owned(), word.to_owned());
+        assert_eq!(read.passed(), [passed]);
+        assert_eq!(read.streamed(), 0);
+        assert_eq!(
+            Armed::of((&base, 1), &read),
+            None,
+            "{word}: no armed record"
         );
     }
 }

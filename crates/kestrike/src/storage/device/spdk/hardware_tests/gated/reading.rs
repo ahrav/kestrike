@@ -3138,6 +3138,30 @@ pub(crate) struct Node {
     cap: u64,
 }
 
+/// `is_volume` holds an opened file, by its device numbers `rdev` and whether it is a `block` device, to the
+/// volume `serial` under the kernel's node `namespace` of `host`.
+///
+/// # Errors
+///
+/// The refusal of a file that is no block device, whose numbers are not the namespace's, or whose serial, read
+/// as [`node`] states, is another.
+pub(super) fn is_volume(
+    host: &Host,
+    (namespace, serial): (&str, &str),
+    (rdev, block): (u64, bool),
+) -> Result<(), String> {
+    let number = format!("{}:{}", libc::major(rdev), libc::minor(rdev));
+    let sys = host.sys();
+    let numbered = shown_attribute(sys, &sys.join("block").join(namespace).join("dev"));
+    let own = shown_identity(sys, &node_serial(sys, rdev));
+    match block && numbered == Some(number) && own.as_deref() == Some(serial) {
+        true => Ok(()),
+        false => Err(format!(
+            "the node {namespace} is no block device of the namespace's numbers and the volume's serial"
+        )),
+    }
+}
+
 /// `node` opens the block node `namespace` of `host` and admits it only where the opened file is a block
 /// device whose numbers are the namespace's and whose serial is `serial`, as the cell's own read does. The
 /// serial is the device's identity as the cell reads one: the field less its line feed and its trailing
@@ -3152,15 +3176,7 @@ pub(crate) fn node(
 ) -> Result<Node, String> {
     let opened = open(&host.dev().join(namespace))
         .map_err(|error| format!("the node {namespace} does not open: {:?}", error.kind()))?;
-    let number = format!("{}:{}", libc::major(opened.rdev), libc::minor(opened.rdev));
-    let sys = host.sys();
-    let numbered = shown_attribute(sys, &sys.join("block").join(namespace).join("dev"));
-    let own = shown_identity(sys, &node_serial(sys, opened.rdev));
-    if !opened.block || numbered != Some(number) || own.as_deref() != Some(serial) {
-        return Err(format!(
-            "the node {namespace} is no block device of the namespace's numbers and the volume's serial"
-        ));
-    }
+    is_volume(host, (namespace, serial), (opened.rdev, opened.block))?;
     let bounce = vec![0_u8; 2 * PIECE];
     let at = bounce.as_ptr().align_offset(PIECE);
     Ok(Node {

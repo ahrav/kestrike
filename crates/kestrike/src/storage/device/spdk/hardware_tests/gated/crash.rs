@@ -118,6 +118,7 @@ use super::super::cell::state;
 use super::super::cell::tools::{Clock, Printed};
 use super::super::cell::units::{Live, Stopped, Systemd, Units, ended};
 use super::commands::usage;
+use super::damage::{self, Behind};
 use super::instants::{self, Armed, Given, Instant, Record};
 
 /// The period at which a command reads the state directory for the owner's record.
@@ -2508,6 +2509,29 @@ fn judged(
         named: std::cell::OnceCell::new(),
     };
     let met = changed(&held, &pattern, last);
+    if let Some(behind) = Behind::read(dir, base, last)? {
+        let (mut result, clock) = printed_verdict(&handed.name, printed)?;
+        let mut report = reported(exercise, last, handed)?;
+        if matches!(met, Ok(Carried::Hit)) {
+            super::check::failed_as(&mut result, "check:1");
+        }
+        let interrupted =
+            interruptions.map(|all| (!all.is_empty()).then(|| INTERRUPTED.to_owned()));
+        let unread = met.and(interrupted).unwrap_or_else(Some);
+        // A changed byte and a served invalidation are read from the check's own reads: they stand ahead of every
+        // reason to withhold a result.
+        let withheld = behind
+            .unmade()
+            .or(unread)
+            .filter(|_| stood(&result).is_none());
+        report["damage"] = behind.ruled(&opening, (ledger, missed), &mut result);
+        report["result"] = withheld
+            .as_ref()
+            .map_or_else(|| result.clone(), |_| Value::Null);
+        report["no_result"] = withheld.clone().into();
+        let verdict = withheld.map_or(Ok((result, clock)), Err);
+        return Ok(Some((report, verdict)));
+    }
     // The judged start stands behind no interrupted start.
     let lone = matches!(&interruptions, Ok(all) if all.is_empty());
     let line_of = |tag: &str| {
@@ -2558,10 +2582,7 @@ fn judged(
     // Beside a miss that an earlier recovery's reuse record carries and that fails there, a verdict that holds is
     // taken as a missed fill.
     let standing = || -> Result<(Value, String, Value), String> {
-        let lines = line_of("RESULT").zip(line_of("CLOCK"));
-        let (result, clock) = lines.ok_or("the standing check printed no RESULT and CLOCK")?;
-        let mut result = serde_json::from_str::<Value>(result.trim_end())
-            .map_err(|error| format!("{name}: {error}"))?;
+        let (mut result, clock) = printed_verdict(&name, printed)?;
         let rule = match &met {
             Ok(Carried::Hit) => Some("check:1"),
             _ if carried > 0 => Some("check:missed-fill"),
@@ -2622,6 +2643,27 @@ fn judged(
         report["missed_carried"] = carried.into();
     }
     Ok(Some((report, verdict.map(|result| (result, clock)))))
+}
+
+/// The refusal of a damage exercise's cycle that a kill interrupted: the rule at rest places no miss against an
+/// interrupted session's record.
+const INTERRUPTED: &str = "the rule on damage at rest judges no cycle with an interrupted start";
+
+/// The `RESULT` object and the `CLOCK` text that the standing check printed.
+///
+/// # Errors
+///
+/// An error for a line that is absent, and one that names the report `name` for a `RESULT` that is no JSON.
+fn printed_verdict(name: &str, printed: &str) -> Result<(Value, String), String> {
+    let line_of = |tag: &str| {
+        let line = |line: &str| line.strip_prefix(tag)?.strip_prefix(' ').map(str::to_owned);
+        printed.lines().find_map(line)
+    };
+    let lines = line_of("RESULT").zip(line_of("CLOCK"));
+    let (result, clock) = lines.ok_or("the standing check printed no RESULT and CLOCK")?;
+    let result = serde_json::from_str::<Value>(result.trim_end())
+        .map_err(|error| format!("{name}: {error}"))?;
+    Ok((result, clock))
 }
 
 /// `ledger_named` refuses a cycle whose ledger has left its name in `dir`: the crash's rules judge the ledger
@@ -3603,4 +3645,10 @@ fn reuse() {
 #[ignore = "needs a cell: root, a disposable EBS volume that gated start bound behind a kill, a state directory of this cell alone and the KESTRIKE_CELL_* variables of the usage text"]
 fn check() {
     commands::run(check_command);
+}
+
+#[test]
+#[ignore = "needs a cell: root, a disposable EBS volume that stop handed back to the kernel and whose last block holds the cell's marker, a state directory of this cell alone, the KESTRIKE_CELL_* variables of the usage text, a kind of damage in KESTRIKE_CELL_INSTANT and the marker in KESTRIKE_CELL_MARKER; a cycle runs it between a stop and the next gated start"]
+fn damage() {
+    commands::run(damage::damage_command);
 }

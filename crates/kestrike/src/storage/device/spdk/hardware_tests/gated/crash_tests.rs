@@ -18,7 +18,7 @@ use super::super::cell::inputs::Base;
 use super::super::cell::ledger::{Book, Header, LEDGER, Ledger, Line};
 use super::super::cell::measure::{Stopped, clock_us};
 use super::super::cell::ops::{Op, Request};
-use super::super::cell::owner::Opened;
+use super::super::cell::owner::{Opened, Shape};
 use super::super::cell::pattern::{Fate, Pattern as Acts};
 use super::super::cell::rules::{Arm, Event, Opening};
 use super::super::cell::sim::{CYCLE, RUN, Sim};
@@ -43,22 +43,28 @@ const KEYS: u64 = 8;
 const WORKLOAD: &[u8] = include_bytes!("../cell/fixtures/workload.json");
 const FIXTURE: &str = "src/storage/device/spdk/hardware_tests/cell/fixtures/workload.json";
 
-/// One cycle over a simulated device: the state directory of its tenures, the exercise its commands read, and
-/// the pattern that exercise's workload gives.
-struct Cycle {
-    setup: Setup,
-    exercise: Exercise,
-    acts: Acts,
+/// One cycle over a simulated device: the state directory of its tenures, the exercise its commands read, the
+/// pattern that exercise's workload gives, and the shape its tenures run over.
+pub(super) struct Cycle {
+    pub(super) setup: Setup,
+    pub(super) exercise: Exercise,
+    pub(super) acts: Acts,
+    pub(super) shape: Shape,
 }
 
 impl Cycle {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
+        let workload = Path::new(env!("CARGO_MANIFEST_DIR")).join(FIXTURE);
+        Self::over(workload, KEYS, shape())
+    }
+
+    pub(super) fn over(workload: PathBuf, keys: u64, shape: Shape) -> Self {
         let setup = owner_setup();
         let exercise = Exercise {
             base: based(&setup.state),
-            workload: Path::new(env!("CARGO_MANIFEST_DIR")).join(FIXTURE),
+            workload,
             seed: SEED,
-            keys: KEYS,
+            keys,
             event: Event::Plain,
             arm: Arm::Event,
             peer: None,
@@ -75,14 +81,15 @@ impl Cycle {
             setup,
             exercise,
             acts,
+            shape,
         }
     }
 
-    fn dir(&self) -> &Path {
+    pub(super) fn dir(&self) -> &Path {
         &self.setup.state
     }
 
-    fn base(&self) -> &Base {
+    pub(super) fn base(&self) -> &Base {
         &self.exercise.base
     }
 
@@ -94,13 +101,18 @@ impl Cycle {
         state::publish(dir, &record_name("start", ordinal), start.as_bytes()).unwrap();
         let tenure = tenure_record(base, ordinal);
         state::publish(dir, &record_name("tenure", ordinal), tenure.as_bytes()).unwrap();
-        readied(base, ordinal, &sha256_of(WORKLOAD)).unwrap();
+        readied(
+            base,
+            ordinal,
+            &sha256_of(&self.exercise.snapshot().unwrap()),
+        )
+        .unwrap();
         if given.instant.is_some() {
             assert_eq!(super::commands::armed(&self.exercise, given), 0);
         }
     }
 
-    fn ledger(&self) -> Ledger {
+    pub(super) fn ledger(&self) -> Ledger {
         let held = Book::open(self.dir(), &self.exercise.header()).unwrap();
         held.expect("the cycle's ledger").0
     }
@@ -109,7 +121,7 @@ impl Cycle {
         Record::read(self.dir(), self.base(), ordinal).unwrap()
     }
 
-    fn report(&self, ordinal: u64) -> Value {
+    pub(super) fn report(&self, ordinal: u64) -> Value {
         let name = record_name("check", ordinal);
         let text = state::read(self.dir(), &name)
             .unwrap()
@@ -118,7 +130,7 @@ impl Cycle {
     }
 
     /// The end record that the owner's command writes behind a tenure of `ordinal` that stopped clean.
-    fn ended(&self, ordinal: u64) {
+    pub(super) fn ended(&self, ordinal: u64) {
         let end = end_record(self.base(), ordinal, Ended::Clean);
         state::publish(self.dir(), &record_name("end", ordinal), end.as_bytes()).unwrap();
     }
@@ -150,7 +162,7 @@ fn killable(rig: &mut Sim<'_>, kill: Arc<AtomicBool>, stop: Arc<AtomicBool>) {
 /// `commands` runs on a thread of its own once the open record stands. A park or a raised `kill` ends the tenure
 /// as a kill does; the end of `commands` asks for its stop. It returns the tenure, what `commands` returned and
 /// how often the owner parked.
-fn tenure<T: Send>(
+pub(super) fn tenure<T: Send>(
     cycle: &Cycle,
     (rig, doubled): (&mut Sim<'_>, &mut Doubled),
     (ordinal, given): (u64, &Given),
@@ -175,9 +187,9 @@ fn tenure<T: Send>(
         expired.set(!killing.swap(true, Ordering::AcqRel));
         raised.store(true, Ordering::Release);
     });
-    let of = (ordinal, KEYS);
+    let of = (ordinal, cycle.exercise.keys);
     let watch = Watch::of(cycle.dir(), cycle.base(), of, given.instant, park).unwrap();
-    let watching = watching(watch);
+    let watching = super::commands::watched((cycle.base(), ordinal), given, watch);
     let refills = given.refills(&cycle.acts).unwrap();
     let requested = AtomicBool::new(false);
     let open = cycle.dir().join(record_name("open", ordinal));
@@ -192,7 +204,8 @@ fn tenure<T: Send>(
         });
         let run = Run {
             pattern: counted(&cycle.acts).refilling(refills).unwrap(),
-            keys: KEYS,
+            keys: cycle.exercise.keys,
+            shape: cycle.shape.clone(),
             stop: Some(&stop),
             requested: Some(&requested),
             stops_at_open: false,
@@ -211,7 +224,7 @@ fn tenure<T: Send>(
     (tenured, done, parks.get())
 }
 
-fn fill(exercise: &Exercise, given: &Given) -> (i32, String) {
+pub(super) fn fill(exercise: &Exercise, given: &Given) -> (i32, String) {
     let mut out = Vec::new();
     let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
     let exit = filling(
@@ -322,7 +335,7 @@ fn driven(exercise: &Exercise, given: &Given, kill: &AtomicBool) -> ((i32, Strin
     ((exit, String::from_utf8(out.text).unwrap()), live)
 }
 
-fn check(exercise: &Exercise) -> (i32, String) {
+pub(super) fn check(exercise: &Exercise) -> (i32, String) {
     let mut out = Vec::new();
     let exit = check_into(exercise, &mut out);
     (exit, String::from_utf8(out).unwrap())
@@ -348,7 +361,7 @@ fn handed(ordinal: u64, text: &str) -> Handed {
 }
 
 /// The object of the line `out` holds under `tag`.
-fn tagged(out: &str, tag: &str) -> Option<Value> {
+pub(super) fn tagged(out: &str, tag: &str) -> Option<Value> {
     let line = (out.lines()).find_map(|line| line.strip_prefix(tag)?.strip_prefix(' '))?;
     serde_json::from_str(line).ok()
 }
@@ -639,6 +652,7 @@ fn past(exercise: &Exercise, acts: &Acts, (key, version): (u64, u64)) -> Result<
 fn a_streaming_fill_relays_its_record_and_streams_until_the_kill_and_a_whole_stream_is_no_result() {
     for whole in [false, true] {
         let given = Given {
+            kind: None,
             instant: Some(Instant::Streaming),
             rounds: 2,
             pace_ms: 1,
@@ -796,11 +810,11 @@ fn a_streaming_fill_relays_its_record_and_streams_until_the_kill_and_a_whole_str
 
 /// A connection whose answers a case changes: a miss for each read of `miss`, and other bytes in each hit of
 /// `other`. It notes the act and the key of each request it hands on in `sent`.
-struct Changing<'s, C> {
-    call: C,
-    miss: Option<u64>,
-    other: Option<u64>,
-    sent: Option<&'s RefCell<Vec<(Op, u64)>>>,
+pub(super) struct Changing<'s, C> {
+    pub(super) call: C,
+    pub(super) miss: Option<u64>,
+    pub(super) other: Option<u64>,
+    pub(super) sent: Option<&'s RefCell<Vec<(Op, u64)>>>,
 }
 
 impl<C: Call> Call for Changing<'_, C> {
@@ -889,6 +903,7 @@ impl<C: Call> Call for Late<'_, C> {
 fn a_miss_of_the_owed_fill_that_the_ledger_lacks_fails_the_check_behind_a_streaming_fill_cut_at_its_limit()
  {
     let given = Given {
+        kind: None,
         instant: Some(Instant::Streaming),
         rounds: 2,
         pace_ms: 1,
@@ -7033,6 +7048,7 @@ fn a_fourth_start_given_a_held_instant_or_streaming_is_held_to_the_start_directl
         let row = format!("{}, start 3 stopped cleanly: {clean}", instant.word());
         // Each start of the cycle is given the same instant and the same stream.
         let given = Given {
+            kind: None,
             instant: Some(instant),
             rounds: 2,
             pace_ms: 1,
@@ -10662,6 +10678,7 @@ fn a_fill_exits_1_with_no_request_where_a_later_start_opens_between_its_read_of_
 fn a_stream_sends_no_refill_behind_a_ledger_that_is_not_the_whole_pattern_under_the_connected_session()
  {
     let given = Given {
+        kind: None,
         instant: Some(Instant::Streaming),
         rounds: 2,
         pace_ms: 0,
@@ -10751,6 +10768,7 @@ fn a_stream_over_a_ledger_whose_every_key_ends_on_an_invalidation_returns_with_n
                 "premise: the ledger holds the pattern's four acts, and no key's last row is a fill"
             );
             let given = Given {
+                kind: None,
                 instant: Some(Instant::Streaming),
                 rounds: u64::MAX,
                 pace_ms: 0,
@@ -11203,6 +11221,7 @@ fn a_fill_behind_its_relayed_instant_exits_0_on_a_call_with_no_reply_and_1_on_an
     ];
     for (error, expected) in errors {
         let given = Given {
+            kind: None,
             instant: Some(Instant::Streaming),
             rounds: 2,
             pace_ms: 1,
@@ -11261,6 +11280,7 @@ fn a_fill_exits_1_on_a_call_with_no_reply_ahead_of_the_flushed_instant_line_and_
 {
     for ahead in [true, false] {
         let given = Given {
+            kind: None,
             instant: Some(Instant::Streaming),
             rounds: 2,
             pace_ms: 1,
@@ -11372,6 +11392,7 @@ fn a_streaming_fill_publishes_no_ask_behind_an_acknowledgment_under_another_sess
     let half = (KEYS / 2).max(1);
     for foreign in [true, false] {
         let given = Given {
+            kind: None,
             instant: Some(Instant::Streaming),
             rounds: 2,
             pace_ms: 1,
@@ -11431,6 +11452,7 @@ fn a_streaming_fill_publishes_no_ask_behind_an_acknowledgment_under_another_sess
 fn a_streaming_fill_relays_the_answer_to_its_own_ask_and_no_record_that_answers_another() {
     for stale in [true, false] {
         let given = Given {
+            kind: None,
             instant: Some(Instant::Streaming),
             rounds: 1,
             pace_ms: 1,
@@ -11538,6 +11560,7 @@ fn a_streaming_fill_publishes_its_ask_behind_the_acknowledgment_of_half_of_the_f
  {
     let half = usize::try_from(KEYS / 2).unwrap();
     let given = Given {
+        kind: None,
         instant: Some(Instant::Streaming),
         rounds: 1,
         pace_ms: 1,
@@ -11643,6 +11666,7 @@ fn a_fill_given_a_held_instant_behind_an_earlier_start_of_its_cycle_exits_2_ahea
 #[test]
 fn a_stream_sends_no_further_refill_once_the_fill_s_watcher_ended_with_an_error() {
     let given = Given {
+        kind: None,
         instant: Some(Instant::Streaming),
         rounds: 2,
         pace_ms: 0,
@@ -11761,6 +11785,7 @@ impl std::io::Write for Refusing {
 #[test]
 fn a_streaming_fill_whose_relay_cannot_be_written_sends_no_refill_behind_its_pattern_and_exits_1() {
     let given = Given {
+        kind: None,
         instant: Some(Instant::Streaming),
         rounds: 2,
         pace_ms: 1,
@@ -11809,6 +11834,7 @@ fn a_streaming_fill_whose_relay_cannot_be_written_sends_no_refill_behind_its_pat
 #[test]
 fn a_streaming_fill_whose_ask_is_not_published_sends_no_refill_and_exits_1() {
     let given = Given {
+        kind: None,
         instant: Some(Instant::Streaming),
         rounds: 2,
         pace_ms: 1,

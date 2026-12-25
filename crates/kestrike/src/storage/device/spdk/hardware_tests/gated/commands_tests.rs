@@ -3972,7 +3972,7 @@ fn the_owner_command_sizes_and_watches_from_the_unit_s_instant_around_its_tenure
         "let (base, of) = (&exercise.base, (ordinal, exercise.keys));",
         "instants::Watch::of(&base.state, base, of, crash.instant, instants::parked())",
         "Armed::lodged(&base.state, base, ordinal, crash)",
-        "let watching = instants::watching(watch);",
+        "let watching = watched((base, ordinal), crash, watch);",
         "commands::owner_held(&exercise.base, ordinal, |lock| {\n        tenure(",
         "    });\n    drop(watching);\n    exit",
     ];

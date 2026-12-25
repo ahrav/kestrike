@@ -1769,6 +1769,14 @@ where
             Err(unbrought) => {
                 #[cfg(test)]
                 at(Point::Unbrought);
+                #[cfg(test)]
+                if SHORT.get().is_some() {
+                    SHORT.set(Some(match &unbrought.custody {
+                        Custody::Owner(owner) => Some(owner.recovery_report()),
+                        Custody::Volume { volume, .. } => Some(volume.recovery_report()),
+                        Custody::Driver { .. } => None,
+                    }));
+                }
                 let bounded = (&mut now_us, patience_us);
                 let settled = settle(
                     gate,
@@ -2221,6 +2229,10 @@ thread_local! {
     /// A test build's plant: while set, [`standby`] starts its fencer's device ahead of the arm, so the wait is
     /// handed a fencer that connected.
     pub(crate) static EARLY: Cell<bool> = const { Cell::new(false) };
+    /// A test build's plant: while it holds `Some`, [`incarnate`] puts in it the recovery report of the owner or
+    /// the volume that a bring-up short of `Live` left in custody, and `None` for a custody of the bare driver.
+    pub(crate) static SHORT: Cell<Option<Option<crate::storage::RecoveryReport>>> =
+        const { Cell::new(None) };
 }
 
 /// Holds the plant of an early device start ([`EARLY`]) at the value it was made with, and clears the plant
