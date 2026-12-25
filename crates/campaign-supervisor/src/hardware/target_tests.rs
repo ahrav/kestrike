@@ -437,13 +437,15 @@ fn a_gate_whose_poll_s_pause_is_refused_takes_no_signal_and_the_refusal_is_retur
     let (unreleased, mut released, unwatched) = (gate(), gate(), gate());
     let kept = [unreleased.id(), unwatched.id()];
     let signals = crate::sys::Signals::open().unwrap();
-    let calls = [libc::SYS_clock_nanosleep, libc::SYS_kill, libc::SYS_ppoll];
+    let polls = crate::sys::tests::POLLS;
+    let calls = [libc::SYS_clock_nanosleep, libc::SYS_kill];
+    let calls = [calls.as_slice(), polls].concat();
     crate::sys::tests::answered_each(&calls, |data| match libc::c_long::from(data.nr) {
         libc::SYS_kill => {
             KILLS.fetch_add(1, Ordering::SeqCst);
             None
         }
-        libc::SYS_ppoll => POLLS_REFUSED
+        call if polls.contains(&call) => POLLS_REFUSED
             .load(Ordering::SeqCst)
             .then_some(-i64::from(libc::EACCES)),
         _ => Some(-i64::from(libc::EPERM)),
