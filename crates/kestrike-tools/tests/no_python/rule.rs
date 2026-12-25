@@ -1948,10 +1948,15 @@ fn a_parameter_ahead_of_as_brings_its_word_behind_a_word_use_that_is_no_keyword(
 /// separates the turns of a repetition outside every bracket of the import. Each start draws
 /// its line: a reader that opens no walk at a parameter passes the first, one that ends
 /// an import at every `;` passes the other three, and one that ends it at every `;` outside
-/// its brackets passes the last. None of the eight draws a line with the
+/// its brackets passes the last. In the three texts behind those a parameter `$use` opens
+/// the import directly behind a `(`: the `(` of a repetition that may stand no time, and
+/// the `(` of a transcriber in round brackets, ahead of a path and of one that opens with
+/// `::`. Each start draws its line, where a reader that opens no import at a parameter
+/// behind a `(` passes all three. None of the eleven draws a line with the
 /// values of the two constants changed about: a reader that refuses each start behind such
 /// a word draws one. Each source's macro has a matcher that names
-/// the parameters of its text, and none where the text names no parameter.
+/// the parameters of its text, and none where the text names no parameter. The sources of
+/// the last two are written here, since the helper gives a transcriber in braces.
 #[test]
 fn a_word_use_that_is_no_keyword_opens_a_walk_inside_an_import_alone() {
     let values = ["python3", "git"];
@@ -2005,11 +2010,25 @@ fn a_word_use_that_is_no_keyword_opens_a_walk_inside_an_import_alone() {
             "r#use",
             "use $($m::)=>+ $($n::);* r#use as T;",
         ),
+        ("$($use:tt)?", "P", "$($use crate::P as T;)?"),
     ] {
         let (source, start) = started_under(matcher, constant, values, text, "T");
         assert_eq!(launched(&source), [start], "{text}");
         let (source, _) = started_under(matcher, constant, ["git", "python3"], text, "T");
         assert_eq!(launched(&source), [] as [&str; 0], "{text}");
+    }
+    let start = "    Command::new(T);";
+    for import in ["$use crate::P as T;", "$use ::module::P as T;"] {
+        let source = |values: [&str; 2]| {
+            format!(
+                "const P: &str = \"{}\";\nconst OTHER: &str = \"{}\";\n\nmacro_rules! import \
+                 {{\n    ($use:tt) => ({import});\n}}\n\nfn run() {{\n{start}\n}}\n",
+                values[0], values[1]
+            )
+        };
+        assert_eq!(launched(&source(values)), [start], "{import}");
+        let harmless = source(["git", "python3"]);
+        assert_eq!(launched(&harmless), [] as [&str; 0], "{import}");
     }
 }
 
