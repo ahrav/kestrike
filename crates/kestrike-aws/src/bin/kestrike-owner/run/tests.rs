@@ -1541,6 +1541,38 @@ fn a_line_that_fails_in_its_drain_behind_the_run_s_last_line_is_named_on_standar
     assert!(said[1].starts_with(unwritten), "{written}");
 }
 
+/// DRAINED, the one rule for the status behind an unwritten line. Standard output's handoff took a line
+/// whose write fails. A stop and a rerun then end with the unwritten status, 8. A store cycle's end keeps
+/// 9, so its starter still resets, a start that ended short keeps 1, and a mark of the boot keeps 10. Each
+/// run's standard error names the unwritten line. A rule that gives a cycle's end the unwritten status,
+/// and one that keeps a stop's status behind a failed line, each fail it.
+#[test]
+fn an_unwritten_line_takes_the_status_of_every_end_but_a_short_start_a_mark_and_a_cycle_s_end() {
+    let rows = [
+        (End::Stopped, 8),
+        (End::Rerun, 8),
+        (End::Cycle, 9),
+        (End::Failed, 1),
+        (End::Marked, 10),
+    ];
+    for (end, status) in rows {
+        let err = Kept::default();
+        let failing = Behind {
+            out: Kept::default(),
+            watched: err.clone(),
+            fails: true,
+        };
+        let lines = patient(failing, err.clone()).expect("the handoffs");
+        let took = (&lines.out).write(b"open\n");
+        assert_eq!(took.ok(), Some(5), "the handoff takes the line");
+        let ended = finished(end, "the run's last line", lines);
+        assert_eq!(ended, status, "{end:?}");
+        let said = err.text();
+        let unwritten = "a line was not written whole: standard output";
+        assert!(said.contains(unwritten), "{end:?}: {said}");
+    }
+}
+
 /// The report of a child whose handoffs stand and whose standard output took all it can.
 const ARMED: &str = "armed";
 /// The case whose child's standard output is a pipe nobody reads.
