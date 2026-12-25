@@ -408,7 +408,7 @@ fn waiting(
         let relisted = volume.marked(host).is_some() && shown == Some(true);
         let released = left && shown == Some(false) && volume.pinned(host, seq).is_some();
         let step = match entry.kind {
-            EventKind::Attach if nominated && !left => Step::End {
+            EventKind::Attach if !left => Step::End {
                 shard,
                 host,
                 fenced: true,

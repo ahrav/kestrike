@@ -1700,7 +1700,7 @@ fn a_mark_behind_an_ended_entry_at_a_full_record_s_start_stays_through_a_later_m
     let witness = witness(&mut steps, &store).unwrap();
     let before = volume_now(&store);
     assert_eq!(before.deposed(b_host()), Some((0, b)));
-    let shown = rows_of(&[b, instance_of(c_host())]);
+    let shown = rows_of(&[instance_of(c_host())]);
     let wrote = mark(&mut steps, &witness, [(15, &shown), (20, &shown)], SETTLE);
     let after = volume_now(&store);
     assert_eq!((wrote, marked(&store)), (Ok(()), true));
@@ -2570,6 +2570,46 @@ fn a_mark_behind_a_standby_whose_attach_ended_after_the_deposition_writes_nothin
     let wrote = mark(&mut steps, &behind, [(15, &shown), (20, &shown)], SETTLE);
     assert_eq!(wrote, Err(ReconcileError::Stale));
     assert_eq!(volume_now(&store), before);
+}
+
+#[test]
+fn a_mark_behind_a_newest_listing_that_shows_a_marked_host_writes_nothing() {
+    let (owner, b, c) = (shard_record().owner, b_host(), c_host());
+    for (first, then) in [(owner, b), (b, owner)] {
+        let row = format!("{first:?} marked, {then:?} due");
+        let store = world_with_b();
+        rewrite_volume(&store, |volume| {
+            for entry in &mut volume.events {
+                if entry.host != c {
+                    (entry.kind, entry.instance) =
+                        (EventKind::Ended, Some(instance_of(entry.host)));
+                }
+            }
+        });
+        let mut steps = steps(&store);
+        let clean = shown();
+        let witness = witness_of(&mut steps, &store, first).unwrap();
+        let wrote = mark(&mut steps, &witness, [(15, &clean), (20, &clean)], SETTLE);
+        assert_eq!(wrote, Ok(()), "{row}");
+        let before = volume_now(&store);
+        let relisted = rows_of(&[instance_of(c), instance_of(first)]);
+        let witness = witness_of(&mut steps, &store, then).unwrap();
+        let wrote = mark(
+            &mut steps,
+            &witness,
+            [(15, &clean), (20, &relisted)],
+            SETTLE,
+        );
+        assert_eq!(wrote, Err(ReconcileError::Conflict), "{row}");
+        assert_eq!(volume_now(&store), before, "{row}");
+        let wrote = mark(
+            &mut steps,
+            &witness,
+            [(15, &relisted), (20, &clean)],
+            SETTLE,
+        );
+        assert_eq!(wrote, Ok(()), "{row}: the newest omits it");
+    }
 }
 
 #[test]

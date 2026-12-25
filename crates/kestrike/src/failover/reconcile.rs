@@ -2213,7 +2213,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         };
         let clean =
             (listings.iter()).all(|listing| recorded(held, peers, listing.instances, instance));
-        if !settled(timing, first.at, second.at) || !clean {
+        let newest = if first.at > second.at { first } else { second };
+        let relisted = shows_marked(held, newest.instances.iter());
+        if !settled(timing, first.at, second.at) || !clean || relisted {
             return Err(ReconcileError::Conflict);
         }
         let both = [first.instances, second.instances];
@@ -4373,6 +4375,17 @@ pub(crate) fn bound(held: &VolumeRecord, instance: InstanceId) -> bool {
 
 fn unlisted(gone: InstanceId, own: Option<InstanceId>, listings: &[&[String]]) -> bool {
     Some(gone) == own || (listings.iter()).all(|listing| omits(listing, Some(gone)))
+}
+
+pub(crate) fn shows_marked<'a>(
+    held: &VolumeRecord,
+    mut rows: impl Iterator<Item = &'a String>,
+) -> bool {
+    let of = |id: InstanceId| {
+        let mut hosts = held.events.iter().map(|event| event.host);
+        hosts.any(|host| (held.marked(host)).is_some_and(|(_, bound)| bound == id))
+    };
+    rows.any(|row| InstanceId::new(row).is_some_and(of))
 }
 
 fn mark_drops(

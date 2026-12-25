@@ -1008,7 +1008,8 @@ fn a_draining_third_host_ends_as_reclaim_while_a_named_spare_defers_the_fence_s_
 }
 
 #[test]
-fn a_stuck_host_with_no_instance_to_bind_alarms_binding_alone_while_no_standby_starts_the_fence() {
+fn a_stuck_host_with_no_instance_to_bind_alarms_binding_and_fence_while_no_standby_starts_the_fence()
+ {
     let (mut cell, owner) = fenced_cell();
     let standby = cell.shard(1).standby.unwrap();
     let third = free_host(&cell, &[]);
@@ -1026,13 +1027,17 @@ fn a_stuck_host_with_no_instance_to_bind_alarms_binding_alone_while_no_standby_s
     end(&cell, owner);
     planted(&cell, third, EventKind::Attach, None);
     planted(&cell, fourth, EventKind::Ended, Some(third));
-    let until = cell.now_us + 3 * cell.bounds.fence_us();
+    let from = cell.now_us;
+    let until = from + 3 * cell.bounds.fence_us();
     let seen = run(&mut cell, None, TICKS, |cell| cell.now_us > until);
     assert_eq!(cell.shard(1).standby, Some(standby));
     assert!(cell.volume(1).enrolled(standby).is_none());
     let binding = first_at(&seen, alarmed(third, Reason::Binding)).expect("the Binding alarm");
+    let fence = first_at(&seen, alarmed(third, Reason::Fence)).expect("the Fence alarm");
+    let bound = from + cell.bounds.fence_us();
+    let tick_us = cell.bounds.config().tick_us;
+    assert!(fence + tick_us >= bound && fence <= bound + 3 * tick_us);
     assert!(until > binding + cell.bounds.fence_us());
-    assert_eq!(first_at(&seen, alarmed(third, Reason::Fence)), None);
 }
 
 #[test]

@@ -908,7 +908,7 @@ withdraws and asks for a retirement, which pages `enumeration-foreign` and `reti
 serve it. A lost or paused owner polls no listing, and its shard stays at the stopped fence, with no flip committed,
 until the stray instance leaves the listing. Each displaced host has one bound for each of its two waits,
 `FENCE_PERIODS` detach settle times: for its end, from the first survey that held the standby's nomination over its
-live entry, and for its mark, from the return of its first detach request, or from the first survey that showed the
+live entry or that showed it live beside an owner whose entry is ended, and for its mark, from the return of its first detach request, or from the first survey that showed the
 ended entry where no request was sent. Past the bound the loop alarms `Fence` for that host, whatever holds it back
 (`ZoneLoop::overdue_steps`). The loop holds these times in memory, so a loop that restarts counts each bound from its
 own first survey, and the page comes that much later. An entry that can take no mark alarms `Fence` with no bound. Two other
@@ -979,7 +979,8 @@ nothing: step F1 reads every shard of the zone.
 
   For `fence-overdue`:
   - An end that is held back: a displaced host's latest entry reads live, and the standby's report carries the
-    nomination. One of these holds the end: the listing shows the host's instance and omits the standby's, which is
+    nomination, or the owner's latest entry is no live attach. With no nomination nothing sends the end: the standby
+    has to report again, or the loop has to name another. The causes that follow are read under a nomination. One of these holds the end: the listing shows the host's instance and omits the standby's, which is
     also the reading where the standby's entry binds no instance and its directory row names another host's instance,
     listed or not; the volume
     record holds its most entries and none that the fence's mark removes, by the rule that
@@ -1008,7 +1009,8 @@ nothing: step F1 reads every shard of the zone.
   - A displaced host's fence with the instance gone: the same entry, and the volume's row reads and omits that
     instance. The mark waits for two listings `detach_settle_us` apart, or for a free entry of a record that holds its
     most entries, or, where the record has fewer free entries than hosts that owe a mark, for the detach of another
-    displaced host whose instance a gone entry binds.
+    displaced host whose instance a gone entry binds. It also waits while the listing shows the instance of a host
+    that holds a standing mark, which the last source below names.
   - A displaced host's fence with no listing: the same entry, and the volume's listing stays unread.
   - An ended owner with no standby: the owner's latest entry reads ended with no mark, and the shard record names no
     standby or one with no recorded pair, so no fence step runs.
@@ -1100,7 +1102,8 @@ nothing: step F1 reads every shard of the zone.
   - A flip short of its fence: watch the replacement by
     [RB-correlated-hold step A1](RB-correlated-hold.md#step-a1-watch-the-replacement), as for a loss flip awaited.
   - A marked predecessor that is listed again: escalate to `{escalation_owner}` with the shard record, the volume
-    record and the row, since the mark said that this attachment had left.
+    record and the row, since the mark said that this attachment had left. Until the listing omits it the loop writes no
+    further mark of the shard. Where every other displaced host is marked already, nothing holds the takeover back.
 - **Retry or reconcile:** read the rows and the records again after one tick of the zone loop.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the alarm, the rows, the shard and volume records, in `{evidence_store}`.

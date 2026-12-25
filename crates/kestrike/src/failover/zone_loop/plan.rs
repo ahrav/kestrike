@@ -2182,7 +2182,7 @@ impl<'a> Zone<'a> {
             let releases = volume.pinned(host, seq).is_some() && shown == Some(false);
             let fenced = reconcile::takeover_fenced(volume, record.owner, host);
             if entry.kind == EventKind::Attach {
-                if nominated && (held || !self.defers(records, host)) {
+                if held || !self.defers(records, host) {
                     self.awaited.push(Step::End {
                         shard,
                         host,

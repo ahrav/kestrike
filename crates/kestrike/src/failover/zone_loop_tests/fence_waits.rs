@@ -756,6 +756,99 @@ fn a_report_that_serves_beside_the_refused_attempt_nominates_for_neither_the_loo
 }
 
 #[test]
+fn a_live_host_behind_the_owner_s_mark_alarms_fence_at_the_bound_though_the_standby_reports_no_more()
+ {
+    let mut case = Case::new(true, false);
+    let (host, standby) = (case.host, case.standby);
+    let owner = case.cell.shard(1).owner;
+    assert!(case.cell.volume(1).deposed(owner).is_some());
+    assert!(case.cell.volume(1).enrolled(host).is_some());
+    let mut judge = Deadlines::default();
+    let config = case.bounds.config();
+    let periods = (
+        config.tick_us,
+        case.bounds.fence_us(),
+        case.bounds.silent_us(),
+    );
+    case.cell.restart();
+    let from = case.cell.now_us;
+    let mut seen = Vec::new();
+    while case.cell.now_us <= from + periods.1 + 4 * periods.0 {
+        let at = case.cell.now_us;
+        case.cell.silent.push(standby.get());
+        let (survey, outcomes) = case.cell.tick();
+        assert_eq!(case.cell.shard(1).standby, Some(standby), "at {at}");
+        let stepped = |of: &Outcome| Stepped {
+            round: 0,
+            actor: 0,
+            step: of.step,
+            verdict: of.verdict,
+            sent: sent(of),
+        };
+        let rows: Vec<Stepped> = outcomes.iter().map(stepped).collect();
+        let planned = survey.plan().steps.len() + survey.plan().unrun().count();
+        let added: Vec<Step> = rows[planned..].iter().map(|of| of.step).collect();
+        let due = judge.overdue(&survey, &rows[..planned], at, periods);
+        assert_eq!(due, added, "at {at}");
+        seen.push((at, outcomes));
+    }
+    alarm_within(&seen, host, (from, &case));
+    assert!(case.cell.volume(1).enrolled(host).is_some(), "no End");
+}
+
+#[test]
+fn no_further_mark_lands_while_a_marked_host_of_the_set_lists_again() {
+    for owner_marked in [true, false] {
+        let row = format!("the owner marked first {owner_marked}");
+        let mut case = Case::new(owner_marked, owner_marked);
+        let owner = case.cell.shard(1).owner;
+        let standby = case.standby;
+        let (marked, due) = match owner_marked {
+            true => (owner, case.host),
+            false => {
+                let third = free_host(&case.cell, &[]);
+                attach(&mut case.cell, third);
+                case.hold(Wait::DetachLingers, true);
+                let both = |cell: &Cell| cell.volume(1).ended(owner) && cell.volume(1).ended(third);
+                run(&mut case.cell, Some(standby), TICKS, both);
+                (case.cell.fixture.world).detach(volume(1), instance(third.get()));
+                run(&mut case.cell, Some(standby), TICKS, |cell| {
+                    cell.volume(1).fenced(third)
+                });
+                (third, owner)
+            }
+        };
+        assert!(case.cell.volume(1).deposed(marked).is_some(), "{row}");
+        case.hold(Wait::DetachLingers, true);
+        (case.cell.fixture.world).detach(volume(1), instance(due.get()));
+        let entry = (volume(1), case.cell.volume(1).latest_entry(due).unwrap().0);
+        run(&mut case.cell, Some(standby), TICKS, |cell| {
+            cell.zone.clean.contains_key(&entry)
+        });
+        assert!(case.cell.zone.clean.contains_key(&entry), "{row}");
+        let settle = case.bounds.config().detach_settle_us;
+        attachments(&mut case.cell).push(instance(marked.get()).as_str().to_owned());
+        let until = case.cell.now_us + 2 * settle;
+        let seen = run(&mut case.cell, Some(standby), TICKS, |cell| {
+            cell.now_us > until
+        });
+        assert!(!case.cell.volume(1).fenced(due), "{row}: a mark");
+        for (at, outcomes) in &seen {
+            let relisted = outcomes.iter().any(alarmed(marked, Reason::Fence));
+            assert!(relisted, "{row} at {at}: {outcomes:?}");
+        }
+        let id = instance(marked.get()).as_str().to_owned();
+        attachments(&mut case.cell).retain(|listed| *listed != id);
+        let from = case.cell.now_us;
+        let seen = run(&mut case.cell, Some(standby), TICKS, |cell| {
+            cell.volume(1).fenced(due)
+        });
+        assert!(case.cell.volume(1).fenced(due), "{row}: no mark behind it");
+        assert!(seen.last().unwrap().0 >= from + settle, "{row}");
+    }
+}
+
+#[test]
 fn a_nomination_of_age_zero_ends_the_held_end_s_wait_once_the_standby_falls_silent() {
     let mut case = Case::new(false, false);
     case.hold(Wait::NoRoom, true);

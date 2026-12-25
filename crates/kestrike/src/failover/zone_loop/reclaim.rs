@@ -51,7 +51,7 @@ use crate::failover::attachments::{ControlPlane, InstanceId, Peer, Unlisted};
 use crate::failover::loss::{FenceMark, Phase, Request};
 use crate::failover::reconcile::{
     Deposition, Displacement, Leftovers, Listing, ReconcileError, Settle, StandbyGate, UNREAD,
-    bound as bound_instance, end_binds, mark_successor, unrecorded as foreign,
+    bound as bound_instance, end_binds, mark_successor, shows_marked, unrecorded as foreign,
 };
 use crate::failover::records::{EventKind, Host, ShardRecord, VolumeId, VolumeRecord};
 use crate::failover::retire::Target;
@@ -850,9 +850,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         let peers = tick.view.directory.peers();
         let held = &records.active;
-        if fenced && foreign(held, &peers, survey.iter().chain(sighted)) {
+        if fenced && foreign(held, &peers, survey.iter().chain(sighted.clone())) {
             self.clean.remove(&(volume, seq));
             return (Verdict::Alarm(Reason::Foreign), None);
+        }
+        if fenced && shows_marked(held, survey.iter().chain(sighted)) {
+            self.clean.remove(&(volume, seq));
+            return (self.fencing(tick, fenced, entry, Reason::Moved), None);
         }
         let marks = |listings: &[&[String]]| {
             let set = record.standby.map(|standby| (standby, host));
