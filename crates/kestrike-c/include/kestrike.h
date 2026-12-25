@@ -583,7 +583,10 @@ typedef struct kestrike_stop_report {
  * group's members read zero and say nothing. `strangers` counts the
  * datagrams of no configured endpoint, which the runtime dropped at its
  * receive and no client saw, as the last finished turn left the count; it
- * reads zero until a turn has finished.
+ * reads zero until a turn has finished. Over the native port the count
+ * stays zero: the port refuses a frame of a source that is no configured
+ * peer at its own frame check and counts it in its own report, which this
+ * record does not map, so a zero is no sign that no such frame came.
  */
 typedef struct kestrike_counters_record {
 	uint64_t entries_in_use;
@@ -631,7 +634,7 @@ typedef struct kestrike_counters_record {
 #define KESTRIKE_PEER_UNADMITTED 1
 #define KESTRIKE_PEER_ADMITTED 2
 
-/* Where the session with an endpoint stands. */
+/* Where the latest opening of the session with an endpoint stands. */
 /* No session was asked for. */
 #define KESTRIKE_SESSION_IDLE 1
 /* A handshake is under way. */
@@ -649,9 +652,13 @@ typedef struct kestrike_counters_record {
  * whether that session still stands. `fault`, under `fault_present`, is the
  * slot's fault at this endpoint: the shard that READY named in place of the
  * declared one. The endpoint is offered no request while it stands, which
- * is until its next activating READY. `state` is a KESTRIKE_SESSION_* value
- * and `activations` the count of the activating READYs the endpoint's
- * client accepted.
+ * is until its next activating READY. `state` is a KESTRIKE_SESSION_* value,
+ * where the client's latest opening stands, and `activations` the count of
+ * the activating READYs the endpoint's client accepted. `state` does not
+ * say whether a session serves, which `active_present` alone shows:
+ * KESTRIKE_SESSION_OPENING and KESTRIKE_SESSION_FAILED can stand beside an
+ * active session that still serves, and KESTRIKE_SESSION_ACTIVE beside none
+ * once that session's send sequence was spent.
  *
  * The members of the active session stand under `active_present` together:
  * `owner_nonce`, the owner's boot nonce, which differs between two boots of
@@ -880,8 +887,11 @@ int32_t kestrike_counters(kestrike_handle_token handle, uint32_t size,
  * that is null or off a row's alignment beside a `capacity` above zero, and
  * for a token that names no handle. A `capacity` of zero reads the count
  * alone, whatever `rows` is. The library copies each row once, inside the
- * call, and keeps no pointer of the array. The rows stay readable behind a
- * stop.
+ * call, and keeps no pointer of the array. It writes the rows while it
+ * holds the lock of the polling thread's report, which each turn of that
+ * thread takes: a caller passes an array whose pages it has written, so
+ * the copy takes no page fault under that lock. The rows stay readable
+ * behind a stop.
  */
 int32_t kestrike_counters_peers(kestrike_handle_token handle, uint32_t size,
 				kestrike_peer_row *rows, uint32_t capacity,

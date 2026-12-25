@@ -108,7 +108,7 @@ Compile and run it there:
 
 ```sh
 cc first.c -o first -I crates/kestrike-c/include -L target/release -Wl,-rpath,'$ORIGIN/target/release' -lkestrike_c
-./first    # kestrike_version() = 1
+./first    # kestrike_version() = 2
 ```
 
 `kestrike-client check --state DIR` reads the `end` record of a client's state

@@ -202,7 +202,7 @@ pub struct CountersRecord {
     pub refusals_present: u32,
 }
 
-/// One configured endpoint's row, as the last finished turn left it: `kestrike_peer_row`. `admitted` is a number of [`admitted`] and `state` one of [`session_state`]. `fault`, the shard the endpoint's last activating READY named in place of its slot's declared one, stands under `fault_present`. The active session's four members, `owner_nonce`, `shard`, `tenure_generation` with `tenure_epoch`, and `tenure_host`, stand under `active_present` together; an absent member reads zero and says nothing.
+/// One configured endpoint's row, as the last finished turn left it: `kestrike_peer_row`. `admitted` is a number of [`admitted`] and `state` one of [`session_state`]; `state` is where the client's latest opening stands and does not say whether a session serves, which `active_present` alone shows. `fault`, the shard the endpoint's last activating READY named in place of its slot's declared one, stands under `fault_present`. The active session's five members, `owner_nonce`, `shard`, `tenure_generation`, `tenure_epoch` and `tenure_host`, stand under `active_present` together; an absent member reads zero and says nothing.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PeerRow {

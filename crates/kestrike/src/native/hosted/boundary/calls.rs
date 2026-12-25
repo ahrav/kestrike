@@ -212,7 +212,7 @@ pub unsafe fn counters(
 ///
 /// # Safety
 ///
-/// `count` is null, off a `u32`'s alignment, which is refused ahead of any write, or valid for the write of a `u32`. Where `size` is the library's own size of a row and `capacity` is above zero, `rows` is null, off a row's alignment, or valid for the write of `capacity` rows, which stand apart from `count`.
+/// `count` is null, off a `u32`'s alignment, which is refused ahead of any write, or valid for the write of a `u32`. Where `size` is the library's own size of a row and `capacity` is above zero, `rows` is null, off a row's alignment, or valid for the write of `capacity` rows.
 pub unsafe fn counters_peers(
     handle: abi::HandleToken,
     size: u32,
@@ -228,7 +228,7 @@ pub unsafe fn counters_peers(
         let room = checks::counted(rows.cast_const(), capacity, u32::MAX).ok_or(REFUSED)?;
         let handle = tables::resolve(handle).ok_or(REFUSED)?;
         // A REFUSAL WRITES NOTHING: no check stands behind this point.
-        // SAFETY: where `room` is above zero, `rows` is not null and stands on a row's alignment, and by the caller's contract it is valid for the write of `capacity` rows, which `room` is.
+        // SAFETY: where `room` is above zero, `rows` is not null and stands on a row's alignment, and by the caller's contract it is valid for the write of `capacity` rows, which `room` is. The rows the handle holds stand in the runtime's own storage, which is no memory of a caller's to write.
         Ok(handle.peers_with(|held| unsafe { written(held, rows, room) }))
     };
     // SAFETY: the caller's contract.
@@ -239,12 +239,12 @@ pub unsafe fn counters_peers(
 ///
 /// # Safety
 ///
-/// Where `room` is above zero, `rows` is valid for the write of `room` rows.
+/// Where `room` is above zero, `rows` is not null, stands on a row's alignment and is valid for the write of `room` rows, none of which `held` covers.
 pub(super) unsafe fn written(held: &[PeerRow], rows: *mut abi::PeerRow, room: usize) -> u32 {
     if held.len() <= room {
-        for (at, held) in held.iter().enumerate() {
-            // SAFETY: `at` is below the count of `held`, which `room` holds, so by the caller's contract `rows` is valid for the write of this row.
-            unsafe { rows.add(at).write(row(held)) };
+        for (at, one) in held.iter().enumerate() {
+            // SAFETY: `at` is below the count of `held`, which `room` holds, so by the caller's contract `rows.add(at)` stands on a row's alignment within the `room` rows and is valid for the write of this row.
+            unsafe { rows.add(at).write(row(one)) };
         }
     }
     // A runtime holds one row for each client of its configuration, whose count the boundary's build holds under the lists' cap, so the count fits its word.
