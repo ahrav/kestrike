@@ -259,7 +259,10 @@ impl<C: Clocks> Lane<'_, C> {
 /// itself because a device function's stop is not shown, and the lane cannot tell which, so the
 /// sentence names the stop of the case's device functions as unproven. It names the port by the
 /// `address` of the entry's `mappings`, `unnamed` where that is no text, and the PCI functions by
-/// their `functions`, as `repr` prints them. An entry whose `mappings` is no object names no port.
+/// their `functions`, as `repr` prints a flat array of texts, the form the lane's start writes. Any
+/// other `functions` reads `unreadable`: the sentence is built ahead of the group's stop, so it
+/// reads the kind of each item of the outer array and descends into no value. An entry whose
+/// `mappings` is no object names no port.
 fn device_stop(entry: &Object) -> Text {
     let named = match entry.get("mappings") {
         Some(Value::Object(mappings)) => {
@@ -267,7 +270,14 @@ fn device_stop(entry: &Object) -> Text {
                 Some(Value::String(address)) => address.clone(),
                 _ => Text::from("unnamed"),
             };
-            let functions = repr(mappings.get("functions").unwrap_or(&Value::Null));
+            let functions = match mappings.get("functions") {
+                Some(list @ Value::Array(items))
+                    if items.iter().all(|item| matches!(item, Value::String(_))) =>
+                {
+                    repr(list)
+                }
+                _ => "unreadable".to_owned(),
+            };
             text!("port ", port, ", PCI functions ", functions)
         }
         _ => Text::from("no mappings file names its port"),

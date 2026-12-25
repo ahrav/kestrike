@@ -43,8 +43,9 @@ const UNPROVEN: &str = "the stop of the case's device functions is unproven: the
 
 /// What a row of a case that outlives its grace plants as its entry's `mappings`, where it plants
 /// one, and the end of its sentence: the port by the mappings' `address` and the PCI functions by
-/// their `functions`, `unnamed` for a null address, and no port for an entry whose `mappings` is
-/// null, as the lane's start writes it for a case that names no mappings path, or absent.
+/// their `functions`, `unnamed` for a null address, `unreadable` for functions that are no flat
+/// array of texts, and no port for an entry whose `mappings` is null, as the lane's start writes
+/// it for a case that names no mappings path, or absent.
 fn outlives(name: &str) -> (Option<&'static str>, &'static str) {
     match name {
         "slow-mapped" => (
@@ -54,6 +55,10 @@ fn outlives(name: &str) -> (Option<&'static str>, &'static str) {
         "slow-unnamed" => (
             Some(r#"{"address":null,"functions":["0000:00:1f.0"]}"#),
             "port unnamed, PCI functions ['0000:00:1f.0']",
+        ),
+        "slow-malformed" => (
+            Some(r#"{"address":"10.0.1.5","functions":[["0000:00:06.0"],"0000:00:1f.0"]}"#),
+            "port 10.0.1.5, PCI functions unreadable",
         ),
         "slow-null" => (Some("null"), "no mappings file names its port"),
         "slow" => (None, "no mappings file names its port"),
@@ -234,7 +239,8 @@ fn child_role() {
     let handler = match name.as_str() {
         "clean" | "survivor" | "withheld" => clean as extern "C" fn(i32) as libc::sighandler_t,
         "failed" => failed as extern "C" fn(i32) as libc::sighandler_t,
-        "slow" | "slow-mapped" | "slow-unnamed" | "slow-null" | "brief-member" => libc::SIG_IGN,
+        "slow" | "slow-mapped" | "slow-unnamed" | "slow-malformed" | "slow-null"
+        | "brief-member" => libc::SIG_IGN,
         _ => libc::SIG_DFL,
     };
     if matches!(name.as_str(), "survivor" | "natural-survivor") {
@@ -790,6 +796,7 @@ fn close_receipts_and_group_disposition() {
         ("slow", "slow", true, "wrong"),
         ("slow-mapped", "slow", true, "wrong"),
         ("slow-unnamed", "slow", true, "wrong"),
+        ("slow-malformed", "slow", true, "wrong"),
         ("slow-null", "slow", true, "wrong"),
         ("wrong", "wrong", false, "wrong"),
         ("disabled", "disabled", false, "clear"),
