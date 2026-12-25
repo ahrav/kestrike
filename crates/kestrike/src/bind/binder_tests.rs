@@ -16,8 +16,8 @@ use super::binder::{
 use super::eni::EniError;
 use super::fixture::{
     BDF, BOOT, CONFIG, ENI, ENI_BDF, ENI_MAC, ENS6_ADDRESS, FakeKernel, FakeMetadata, Fixture,
-    INSTANCE, RELEASE, ROUTE_READ, SRCVERSION, StandInOverflow, VOLUME, group_of, make_fifo,
-    neighbor_entry, release,
+    INSTANCE, RELEASE, ROUTE_READ, SRCVERSION, StandInOverflow, VOLUME,
+    assert_exited_children_wait, group_of, make_fifo, neighbor_entry, release,
 };
 use super::group::{CONTAINER_SET, VIABLE};
 use super::host::{Host, Kernel};
@@ -5685,25 +5685,6 @@ fn start_one_test_polled(
         stdout: text("stdout"),
         stderr: text("stderr"),
     })
-}
-
-fn assert_exited_children_wait() {
-    // SAFETY: all-zero bytes are a valid `sigaction`, and a null new action makes the call only store the current
-    // one in `current`.
-    let current = unsafe {
-        let mut current: libc::sigaction = std::mem::zeroed();
-        assert_eq!(
-            libc::sigaction(libc::SIGCHLD, std::ptr::null(), &mut current),
-            0
-        );
-        current
-    };
-    let ignored = current.sa_sigaction == libc::SIG_IGN;
-    let unwaited = current.sa_flags & libc::SA_NOCLDWAIT != 0;
-    assert!(
-        !ignored && !unwaited,
-        "premise: an exited child stays until this process waits; SIGCHLD reads ignored {ignored}, SA_NOCLDWAIT {unwaited}"
-    );
 }
 
 fn in_a_child_with_its_base(id: &str, deadline: std::time::Duration, body: impl FnOnce(&Path)) {
