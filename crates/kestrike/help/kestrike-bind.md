@@ -374,9 +374,16 @@ times that: a bind of a volume on a host that keeps starting tasks can
 run more than 90 seconds before it answers, and it holds its owner
 lock, its device locks and its record that long. A check also reads
 the host's count of device events ahead of its three readings and
-behind them and refuses the bind as `loops` where that count moved, so
-a check that waits longer leaves such an event more time to fall
-inside it.
+behind them. Where that count moved and no reading found the volume in
+use, the tool makes the whole check again from its first reading, four
+times in all at the most, and refuses the bind as `loops` where the
+count moved in each of the four. A check that waits longer leaves such
+an event more time to fall inside it, and a bind whose checks are made
+again holds its locks and its record for each of them. Behind the
+bind, ahead of a refusal's line and beside a `bound` line, the tool
+prints `identity: asked again what=loops count=<n>` on standard error,
+once for each check it made again, where `<n>` counts them through
+the run; the exit status is the bind's.
 A reading that has no answer refuses the bind before any driver write,
 and the tool prints `identity: unverifiable what=<label>` with the
 label of the reading's cause. The list of labels is closed, and of a
