@@ -2890,6 +2890,7 @@ fn hosted_drop(arm: Arm, then: Then, passes: u32) -> Report {
                     label,
                     units,
                     cut,
+                    version: 0,
                 });
             }
             let cut = Some(cut);

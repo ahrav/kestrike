@@ -16481,7 +16481,8 @@ fn a_sweep_get_that_surfaced_an_invalidated_object_s_whole_bytes_counts_a_stale_
             assert_eq!(fleet.swept, swept + served, "object {n}: {ended:?}");
             let whole_bytes = u32::from(short == 0);
             assert_eq!(fleet.swept_whole, exposed + whole_bytes, "object {n}");
-            fleet.stale_hit(at, n, exposed);
+            let tenure = live[at].as_ref().expect("the boot tenure").tenure;
+            fleet.stale_hit(at, n, exposed, tenure);
             let arm = format!("object {n} short {short} refused {refused} {ended:?}");
             assert_eq!(fleet.log.stale_hits, hits + stale, "{arm}");
             assert_eq!(fleet.swept_missing, missed, "{arm}: no miss");

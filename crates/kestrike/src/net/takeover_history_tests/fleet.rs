@@ -3547,14 +3547,28 @@ impl Cell {
     /// Whether the cut `tenure`'s activation names captured object `n`: the World holds a `Captured` row of `n` under
     /// that cut. An activation from no cut captured nothing.
     fn activated_capture(&self, tenure: Tenure, n: u8) -> bool {
+        self.captured_version(tenure, n).is_some()
+    }
+
+    fn captured_version(&self, tenure: Tenure, n: u8) -> Option<u64> {
         use super::Event;
-        let events = &self.world.events;
-        let Some(cut) = self.activated_cut(tenure) else {
-            return false;
-        };
-        events.iter().any(|event| {
-            matches!(event, Event::Captured { n: of, cut: under, .. } if (*of, *under) == (n, cut))
+        let cut = self.activated_cut(tenure)?;
+        self.world.events.iter().find_map(|event| match event {
+            Event::Captured {
+                n: of,
+                cut: under,
+                version,
+                ..
+            } if (*of, *under) == (n, cut) => Some(*version),
+            _ => None,
         })
+    }
+
+    fn excludes(&self, tenure: Tenure, n: u8) -> bool {
+        let version = self.captured_version(tenure, n).unwrap_or_default();
+        let covered =
+            version == 0 || super::interval().contains(crate::storage::CacheVersion(version));
+        covered && self.invalidated.contains(&n)
     }
 
     fn activated_cut(&self, tenure: Tenure) -> Option<crate::oracle::CutId> {
@@ -3665,7 +3679,9 @@ struct Got {
 
 impl Flight {
     fn whole(&self) -> bool {
-        self.get.bytes == content(self.get.n, first(self.get.n))
+        let n = self.get.n;
+        let mut labels = self.get.labels.iter();
+        labels.any(|&label| self.get.bytes == content(n, label))
     }
 }
 
@@ -5333,6 +5349,9 @@ impl<'c> Fleet<'c> {
             .position(|&(of, _)| of == n && matches!(purpose, Purpose::Sweep));
         let wait_us = next.map_or(30_000_000, |next| self.sweep_waits.remove(next).1);
         let pages = self.page_counts(at);
+        let mut known = self.cells[at].world.objects.iter();
+        let known = known.find(|object| object.n == n);
+        let labels = known.map_or_else(|| vec![first(n)], super::Object::labels);
         let serving = live[at].as_mut().expect("a request's shard serves");
         let now = serving.turn * ROUND_US;
         match (serving.client).get(object_key(n), 1 << 16, 1 << 20, now, wait_us) {
@@ -5341,7 +5360,7 @@ impl<'c> Fleet<'c> {
                 purpose,
                 pages,
                 loss: self.watching,
-                get: GetRecord::new(id, (n, &[first(n)]), serving),
+                get: GetRecord::new(id, (n, &labels), serving),
             }),
             Err(GetRefused::NoSession | GetRefused::Unrouted) => {
                 self.settle(at, (purpose, self.watching), Got::default())

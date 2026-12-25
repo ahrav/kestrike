@@ -6623,8 +6623,8 @@ impl<'c> Fleet<'c> {
     }
 
     /// `whole` is the value of `swept_whole` before the sweep sends its GET for `n`.
-    pub(super) fn stale_hit(&mut self, at: usize, n: u8, whole: u32) {
-        let invalidated = self.cells[at].invalidated.contains(&n);
+    pub(super) fn stale_hit(&mut self, at: usize, n: u8, whole: u32, tenure: Tenure) {
+        let invalidated = self.cells[at].excludes(tenure, n);
         self.log.stale_hits += u32::from(invalidated && self.swept_whole > whole);
     }
 
@@ -6691,7 +6691,7 @@ impl<'c> Fleet<'c> {
                 let cell = &self.cells[at];
                 let captured = cell.dropped && cell.activated_capture(tenure, n);
                 let counted = (n <= retained || (filled && n == fill) || captured)
-                    && !cell.invalidated.contains(&n);
+                    && !cell.excludes(tenure, n);
                 eligible += u32::from(counted);
                 let (before, missing) = (self.swept, self.swept_missing);
                 let whole = self.swept_whole;
@@ -6699,7 +6699,7 @@ impl<'c> Fleet<'c> {
                 self.drain(live)?;
                 unanswered |= cold && self.swept == before && self.swept_missing == missing;
                 if !counted {
-                    self.stale_hit(at, n, whole);
+                    self.stale_hit(at, n, whole, tenure);
                     if !cold {
                         self.swept = before;
                     }

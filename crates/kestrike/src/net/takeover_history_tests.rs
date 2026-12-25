@@ -292,6 +292,7 @@ enum Event {
         label: Label,
         units: (u32, u32),
         cut: CutId,
+        version: u64,
     },
     /// The existence of cut `cut`: the history recorded its capture, whatever entries the cut holds.
     Cut { cut: CutId },
@@ -562,6 +563,7 @@ impl Event {
                 label,
                 units,
                 cut,
+                ..
             } => {
                 script.captured(EVIDENCE, (KeyId(*n), *label), *cut, *units);
             }
@@ -985,11 +987,12 @@ impl World {
             label: first(o.n),
             tenure: None,
         });
-        let captured = objects.iter().map(|o| Event::Captured {
+        let captured = (objects.iter().zip(&a.entries)).map(|(o, entry)| Event::Captured {
             n: o.n,
             label: first(o.n),
             units: o.units.expect("a captured object"),
             cut: CUT,
+            version: entry.version,
         });
         let events = (published.chain([Event::Cut { cut: CUT }]))
             .chain(captured)
@@ -1115,6 +1118,7 @@ impl World {
                     label,
                     units,
                     cut,
+                    version: entry.version,
                 });
             }
             let publisher = tenure_of(named.session);
@@ -1680,6 +1684,7 @@ impl World {
             label: first(n),
             units: (unit, unit),
             cut: CUT,
+            version: 0,
         });
         true
     }
@@ -2306,6 +2311,7 @@ fn a_whole_history_that_names_an_unlisted_object_is_refused() {
         label,
         units,
         cut: CUT,
+        version: 0,
     });
     drop_behind_a_refused_read(&mut world, Tenure { g: 3, a: 10 }, 1);
     assert_eq!(world.key_groups(), [[1]]);
@@ -2502,6 +2508,7 @@ fn the_whole_history_judgment_judges_the_keys_of_a_group_in_one_history() {
                 label: first(n),
                 units,
                 cut: CUT,
+                version: 0,
             });
         }
     }
@@ -4109,6 +4116,7 @@ fn a_warm_load_activates_the_cut_of_its_warm_source_whatever_the_record_names_la
                     label,
                     units,
                     cut,
+                    version: 0,
                 });
             }
         }
@@ -6199,6 +6207,7 @@ fn an_activation_of_the_seeded_cut_is_judged_against_it_in_a_group_it_holds_no_k
             label,
             units,
             cut,
+            version: 0,
         });
         if !recorded {
             let before = world.events.len();
@@ -6633,6 +6642,7 @@ fn suffixed_of(count: u8, evictions: u8, suffix: Suffix, chain: Chain) -> (World
         label: SECOND,
         units: (block_unit(lap), new_unit),
         cut: CUT,
+        version: 0,
     });
     for (at, (lsn, bytes)) in appended.blocks.iter().enumerate() {
         let durable = suffix != Suffix::Unwritten;
