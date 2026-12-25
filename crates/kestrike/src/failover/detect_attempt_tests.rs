@@ -74,6 +74,11 @@ fn a_rise_of_the_attempt_count_alone_keeps_the_declared_count_and_both_graces() 
             "{name}: the second close nominates the record's new E"
         );
         assert!(second[0].generation > ahead.generation, "{name}");
+        assert!(
+            !valid(&w, &second[0], 52),
+            "{name}: the heartbeat at 47 arrived ahead of the tick at 52"
+        );
+        w.heartbeat(&held(11, 6), key, 52).unwrap();
         assert!(valid(&w, &second[0], 52), "{name}");
     }
 }

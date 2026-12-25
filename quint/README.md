@@ -712,7 +712,11 @@ DECLARED-BRAKE rules, which read declared evidence gray after a healthy
 heartbeat and under correlated declarations, and its SELF-SUSPICION exemption
 of fresh and recovering declarations lie outside the model: after a healthy
 heartbeat the model still nominates on the last close's declared reading,
-where the host detector refuses. The Rust tests and controls of
+where the host detector refuses. Its DECLARED-CONFIRMED rule lies outside the
+model as well: the model nominates on a declared reading at the close that
+read it, where the host detector's revalidation waits for a heartbeat of the
+owner that arrives at or after both the tick that published the nomination
+and the owner's last window close. The Rust tests and controls of
 `declared-hold-nominates-on-the-ordinary-quorum` check those rules.
 `detect-safety-after-declared`, `detect-safety-after-gray` and
 `detect-safety-after-gray-declaring` run the free scheduler for three turns

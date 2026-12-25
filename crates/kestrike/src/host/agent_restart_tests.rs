@@ -6,6 +6,7 @@ use super::link::{Inbound, Status};
 use crate::failover::arbiter::{ArbiterBounds, Clock, Partition};
 use crate::failover::detect::DetectBounds;
 use crate::failover::detect::host::{Revalidated, WatchBounds};
+use crate::failover::detect::tests::planted;
 use crate::failover::records::{Host, ShardRecord, VolumeId};
 use crate::failover::report::{Ended, Phase, held_tenure};
 use crate::failover::retire::Target;
@@ -421,20 +422,80 @@ fn a_host_that_reads_healthy_again_keeps_its_shards_beside_a_restarting_process(
     }
 }
 
+fn refused(count: usize, until: u64) -> [(u32, u64, u64, Process); 3] {
+    let process = |n| match n < count {
+        true => Process::Refused { until },
+        false => Process::Serves,
+    };
+    [
+        (1, 1, 2, process(0)),
+        (2, 2, 3, process(1)),
+        (3, 3, 4, process(2)),
+    ]
+}
+
 #[test]
 fn no_shard_moves_from_three_owners_that_serve_again_behind_a_store_outage() {
     let outage = 120 * SECOND;
-    let refused = Process::Refused { until: outage };
-    let shards = [(1, 1, 2, refused), (2, 2, 3, refused), (3, 3, 4, refused)];
+    let (fell, serves) = (104 * SECOND, 125 * SECOND);
     for h in [SECOND, 2 * SECOND, 3 * SECOND] {
         for b in graced(h) {
             let grace = b.arbiter.holder_grace;
-            let zone = Zone::out(b, outage, &shards).run();
-            assert!(
-                zone.moved.is_empty(),
-                "window {h}, holder grace {grace}: {:?}",
-                zone.moved
-            );
+            let name = format!("window {h}, holder grace {grace}");
+            let zone = Zone::out(b, outage, &refused(3, outage)).run();
+            assert!(zone.moved.is_empty(), "{name}: {:?}", zone.moved);
+            for owner in 0..3 {
+                assert_eq!(
+                    zone.turned[owner],
+                    [fell, serves],
+                    "{name}: host {}",
+                    owner + 1
+                );
+            }
+            assert!(zone.turned[3..].iter().all(Vec::is_empty), "{name}");
         }
+    }
+}
+
+#[test]
+fn the_control_that_asks_no_heartbeat_behind_a_nomination_takes_shards_from_owners_that_serve() {
+    let outage = 120 * SECOND;
+    let zone = planted("unconfirmed", || {
+        Zone::out(bounds(SECOND, SECOND / 2), outage, &refused(3, outage)).run()
+    });
+    let at = 125 * SECOND;
+    let served = |shard| Move {
+        shard,
+        at,
+        owner_unhealthy: false,
+    };
+    assert_eq!(
+        zone.moved,
+        [served(1), served(2)],
+        "the control takes two shards from owners whose bit reads true"
+    );
+}
+
+#[test]
+fn every_shard_that_moves_behind_a_store_outage_leaves_an_owner_that_reads_unhealthy() {
+    for h in [SECOND, 2 * SECOND, 3 * SECOND] {
+        for count in 1..=3 {
+            for seconds in [104, 105, 110, 120, 150, 180] {
+                let outage = seconds * SECOND;
+                let zone = Zone::out(bounds(h, h / 2), outage, &refused(count, outage)).run();
+                assert!(
+                    zone.moved.iter().all(|m| m.owner_unhealthy),
+                    "window {h}, {count} owners, {seconds} s: {:?}",
+                    zone.moved
+                );
+            }
+        }
+        let outage = 120 * SECOND;
+        let zone = Zone::out(bounds(h, h / 2), outage, &refused(1, outage)).run();
+        let moved = zone.moved(1);
+        assert!(
+            moved.is_some_and(|at| (outage..=outage + h).contains(&at)),
+            "window {h}: the one restarting owner's shard moved at {moved:?}"
+        );
     }
 }

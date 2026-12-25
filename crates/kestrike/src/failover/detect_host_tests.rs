@@ -2327,8 +2327,9 @@ fn a_declaration_then_a_healthy_heartbeat() -> (bool, bool, Option<Liveness>) {
     let (shards, _) = run_one_class(&mut w, 4, &|n| vec![held(11, n)], &|_| DECLARED);
     assert_eq!(shards, [1]);
     let nominated = w.published()[0];
+    w.heartbeat(&held(11, 5), key, 41).unwrap();
     let before = valid(&w, &nominated, 41);
-    w.heartbeat(&beat(11, 7, 5, &[]), key, 42).unwrap();
+    w.heartbeat(&beat(11, 7, 6, &[]), key, 42).unwrap();
     (before, valid(&w, &nominated, 43), w.liveness(host(11)))
 }
 
@@ -2404,8 +2405,73 @@ fn a_declared_vote_past_its_lifetime_gives_no_vote() {
         w.heartbeat(&held(11, n), key, t - 5).unwrap();
         tick(&mut w, t);
     }
+    w.heartbeat(&held(11, 7), key, 65).unwrap();
     assert!(valid(&w, &kept, 65), "the votes count through 65");
     assert!(!valid(&w, &kept, 66), "the votes lapsed");
+}
+
+/// A declared nomination revalidates only behind an unhealthy heartbeat of its owner that arrives at or after both
+/// the publishing tick and the owner's last window close.
+#[test]
+fn a_declared_nomination_revalidates_behind_a_heartbeat_of_its_owner() {
+    let published = || {
+        let mut w = watch(&[record(1, 11, 2)]);
+        let both = [record(1, 11, 2), record(2, 12, 2)];
+        w.sync(&both, &placement(), 3).unwrap();
+        for n in 1..=3 {
+            w.heartbeat(&held(11, n), key, n * H - 5).unwrap();
+            w.heartbeat(&beat(12, 7, n, &[]), key, n * H - 2).unwrap();
+            tick(&mut w, n * H);
+            assert!(w.published().is_empty(), "the close at {}", n * H);
+            if n < 3 {
+                tick(&mut w, n * H + 3);
+            }
+        }
+        answer_one_class(&mut w, 30, &|_| DECLARED);
+        w.heartbeat(&held(11, 4), key, 31).unwrap();
+        tick(&mut w, 33);
+        let shards: Vec<_> = w.published().iter().map(|n| n.shard.get()).collect();
+        assert_eq!(shards, [1], "the tick at 33 publishes on the close at 30");
+        let nominated = w.published()[0];
+        (w, nominated)
+    };
+    let (mut w, nominated) = published();
+    assert!(
+        !valid(&w, &nominated, 33),
+        "the heartbeat at 31 arrived ahead of the tick at 33"
+    );
+    assert!(!valid(&w, &nominated, 35), "no heartbeat since the tick");
+    w.heartbeat(&held(11, 5), key, 36).unwrap();
+    assert!(valid(&w, &nominated, 36), "an unhealthy heartbeat at 36");
+    w.heartbeat(&beat(12, 7, 4, &[]), key, 38).unwrap();
+    tick(&mut w, 40);
+    assert!(
+        !valid(&w, &nominated, 40),
+        "the heartbeat at 36 arrived ahead of the close at 40"
+    );
+    w.heartbeat(&held(11, 6), key, 40).unwrap();
+    assert!(valid(&w, &nominated, 40), "a heartbeat at the close's time");
+
+    let (mut w, nominated) = published();
+    w.heartbeat(&held(11, 5), key, 33).unwrap();
+    assert!(valid(&w, &nominated, 33), "a heartbeat at the tick's time");
+
+    let (mut w, nominated) = published();
+    w.heartbeat(&beat(11, 7, 5, &[]), key, 36).unwrap();
+    assert!(!valid(&w, &nominated, 36), "a healthy heartbeat at 36");
+}
+
+/// The `unconfirmed` control accepts the heartbeat at 35 when revalidating the declared nomination at its
+/// publishing tick at 40.
+#[test]
+fn the_control_that_asks_no_heartbeat_behind_a_nomination_revalidates_at_its_tick() {
+    let mut w = watch(&[record(1, 11, 2)]);
+    let (shards, _) = run_one_class(&mut w, 4, &|n| vec![held(11, n)], &|_| DECLARED);
+    assert_eq!(shards, [1]);
+    let nominated = w.published()[0];
+    assert!(!valid(&w, &nominated, 40), "the heartbeat at 35");
+    let planted = planted("unconfirmed", || valid(&w, &nominated, 40));
+    assert!(planted, "the control revalidates at the tick");
 }
 
 thread_local! {
@@ -2417,7 +2483,7 @@ thread_local! {
 /// removes the brake on correlated declarations, `stale-declared` keeps a declared reading fresh across a healthy
 /// heartbeat, `gray-unread-after-quorum` reads no vote past the quorum's `k`-th counted one for gray evidence, and
 /// `stale-gray-counts` reads gray evidence from votes that do not count.
-const DEFECTS: [&str; 7] = [
+const DEFECTS: [&str; 8] = [
     "declared-as-gray",
     "declared-counts",
     "unbraked",
@@ -2425,6 +2491,7 @@ const DEFECTS: [&str; 7] = [
     "gray-unread-after-quorum",
     "stale-gray-counts",
     "recovering-counts",
+    "unconfirmed",
 ];
 
 /// Whether the running control planted `defect`.
@@ -2728,11 +2795,13 @@ fn revalidation_refuses_a_declared_nomination_once_the_brake_holds() {
     let (shards, _) = run_one_class(&mut w, 4, &late, &|_| DECLARED);
     assert_eq!(shards, [1, 2]);
     let kept = *w.published().iter().find(|n| n.shard.get() == 1).unwrap();
-    assert!(valid(&w, &kept, 41), "two fresh declarations");
     for n in 5..=6 {
         let t = n * H;
         for bytes in late(n) {
             w.heartbeat(&bytes, key, t - 5).unwrap();
+        }
+        if n == 5 {
+            assert!(valid(&w, &kept, 46), "two fresh declarations");
         }
         answer_one_class(&mut w, t - H, &|_| DECLARED);
         tick(&mut w, t);
@@ -2743,7 +2812,13 @@ fn revalidation_refuses_a_declared_nomination_once_the_brake_holds() {
             "{h} declares"
         );
     }
+    w.heartbeat(&held(11, 7), key, 61).unwrap();
     assert!(!valid(&w, &kept, 61), "the brake holds at revalidation");
+    let unbraked = planted("unbraked", || valid(&w, &kept, 61));
+    assert!(
+        unbraked,
+        "the heartbeat at 61 stands behind the close at 60"
+    );
 }
 
 /// An owner's declaration still counts toward the brake in a window its heartbeat misses, so the other declared
