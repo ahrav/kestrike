@@ -446,7 +446,8 @@ fn the_park_of_a_restart_refused_on_such_a_record_publishes_the_entry_of_its_ref
 enum Repair {
     /// In the first call of the park, so the park's second role read returns the repaired record.
     InPark,
-    /// In the first call of the park, by a write that also raises the record's attempt count by one.
+    /// In the first call of the park, by one write that mends the page cap and raises the record's attempt count
+    /// by one.
     InParkRaising,
     /// In the caller's stop, so the park's first role read returns it.
     AtStop,
@@ -505,7 +506,8 @@ struct Repaired {
 /// both checks pass, that read ends the park `Rerun::RoleChanged`, with no call of the park where it is the
 /// first: the park hands back no parked status and leaves none in the cell, and the next incarnation of the
 /// volume runs the restart, which bumps, acquires its tenure and opens warm over the checkpoint the record
-/// names. A repair whose write also raises the record's attempt count ends the park the same way, since the
+/// names. A rewrite of the page cap whose one write also raises the record's attempt count ends the park the
+/// same way, since the
 /// park compares no attempt count, and the next restart bumps from the raised count. Where the link side holds
 /// the cell from the caller's stop on, the cell keeps `Starting` and takes no publication of the
 /// park: the park that ends on the repaired record still hands no status back, and the park that goes on to its
@@ -627,12 +629,25 @@ fn a_record_repaired_at_the_same_owner_and_epoch_ends_the_park_and_the_next_inca
         let (behind, found, in_park) = (world.store.clone(), RefCell::new(Vec::new()), &guard);
         let mut read = || {
             found.borrow_mut().push(held_or_read(in_park, link));
-            if found.borrow().len() == 1 && matches!(row.when, InPark | InParkRaising) {
-                row.mended.iter().for_each(|ground| ground.repair(&behind));
-                rewrite(&behind, |record| ShardRecord {
-                    attempts: record.attempts + raised,
-                    ..record
-                });
+            if found.borrow().len() > 1 {
+                return;
+            }
+            match row.when {
+                InPark => row.mended.iter().for_each(|ground| ground.repair(&behind)),
+                InParkRaising => {
+                    assert_eq!(
+                        row.mended,
+                        [PageCap],
+                        "premise: the one write mends the cap"
+                    );
+                    let page_cap = sound(&behind).page_cap;
+                    rewrite(&behind, |record| ShardRecord {
+                        page_cap,
+                        attempts: record.attempts + 1,
+                        ..record
+                    });
+                }
+                AtStop | AtStopHeld => {}
             }
         };
         let (ahead, when, mended) = (world.store.clone(), row.when, row.mended);

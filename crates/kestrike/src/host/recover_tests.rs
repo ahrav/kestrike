@@ -1762,7 +1762,8 @@ fn each_refusal_maps_to_the_one_exit_its_class_names() {
         Check::Coverage(FenceRefused::Fence(exhausted)),
         Check::Coverage(FenceRefused::Fence(absent)),
         Check::Coverage(FenceRefused::Fencing(page_cap)),
-        // The two other refusals of the fencing, as the sequence would leave them with no flip and no hint.
+        // The two other refusals of the fencing, in a form the sequence does not leave: it gives each a hint, and
+        // they end held.
         Check::Coverage(FenceRefused::Fencing(FencingRefusal::Shard)),
         Check::Coverage(FenceRefused::Fencing(FencingRefusal::Generation)),
         Check::Named,
