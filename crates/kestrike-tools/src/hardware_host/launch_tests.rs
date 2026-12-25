@@ -780,10 +780,12 @@ fn a_read_judges_the_object_it_opened_while_the_name_changes() {
     );
 }
 
-/// `sized` writes a record of two lines, 31 bytes, to `<scratch>/m` and extends it with zero
-/// bytes to `len` bytes; the extension holds no data block.
+/// `sized` writes a record of two lines, 31 bytes, to `<scratch>/m` and sets the file's length to
+/// `len` bytes without writing the added bytes, which read as zeros. It reads the soft file size
+/// limit against `len` ahead of its first write.
 fn sized(scratch: &Scratch, len: usize) -> PathBuf {
     let path = scratch.0.join("m");
+    crate::hit_gate::test_support::fitting(&path, len);
     fs::write(&path, b"format=4\nnvme.bdf=0000:00:1e.0\n").expect("written");
     let record = fs::OpenOptions::new()
         .write(true)
@@ -818,7 +820,8 @@ fn a_mappings_file_at_the_byte_limit_gives_its_facts() {
 }
 
 /// The same record one byte longer than [`MAPPINGS_BYTES`] is refused: the read names the cause,
-/// and the reader gives no facts of it.
+/// and the reader gives no facts of it. The reported size alone refuses it: handed that file's
+/// metadata and a reader of one byte, `source_bytes` answers too long and leaves the byte unread.
 #[test]
 fn a_mappings_file_one_byte_past_the_limit_is_refused() {
     let scratch = Scratch::new("launch-past-limit");
@@ -828,6 +831,14 @@ fn a_mappings_file_one_byte_past_the_limit_is_refused() {
         Err(MappingsRefusal::TooLong)
     );
     assert_eq!(mappings_facts(path.as_os_str()), None);
+    let described = fs::File::open(&path).expect("the oversized file opens");
+    let mut unread: &[u8] = b"x";
+    assert_eq!(
+        super::source_bytes(&mut unread, |_| described.metadata()),
+        Err(MappingsRefusal::TooLong),
+        "the reported size alone refuses the file"
+    );
+    assert_eq!(unread, b"x", "a file that reports too long is not read");
 }
 
 /// The metadata read describes a regular file of nine bytes. A reader that returns those nine
@@ -874,7 +885,8 @@ impl io::Read for Unreadable {
 }
 
 /// A read that fails and a metadata read that fails each give no facts and no refusal: the lane
-/// treats such a file as one it cannot read, and names no cause of the bound for it.
+/// treats such a file as one it cannot read, and names no cause of the bound for it. An open that
+/// fails and an empty path give the same answer.
 #[test]
 fn a_read_or_a_metadata_read_that_fails_gives_no_bytes_and_no_refusal() {
     let scratch = Scratch::new("launch-unreadable");
@@ -892,6 +904,12 @@ fn a_read_or_a_metadata_read_that_fails_gives_no_bytes_and_no_refusal() {
         Ok(None),
         "a metadata read that fails"
     );
+    assert_eq!(
+        super::regular_bytes(scratch.0.join("absent").as_os_str()),
+        Ok(None),
+        "an open that fails"
+    );
+    assert_eq!(mappings_read(OsStr::new("")), Ok(None), "an empty path");
 }
 
 /// [`a_revision_needs_the_standard_descriptors_and_a_sigchld_that_waits`] runs this probe in a

@@ -57,7 +57,11 @@ impl std::error::Error for RevisionError {}
 pub(crate) enum MappingsRefusal {
     /// The descriptor reports, or the read returns, more than [`MAPPINGS_BYTES`] bytes.
     TooLong,
-    /// The read returns another count of bytes than the descriptor reported ahead of it.
+    /// The read returns at most [`MAPPINGS_BYTES`] bytes, and another count of bytes than the
+    /// descriptor reported ahead of it: a read above the limit is [`MappingsRefusal::TooLong`],
+    /// whatever the descriptor reported. A regular file whose descriptor reports a size that is
+    /// not its byte count, as a file of `/proc` does, is refused here too, though no writer
+    /// changed it.
     Changed,
 }
 
@@ -247,7 +251,8 @@ pub fn mappings_facts(path: &OsStr) -> Option<Object> {
 /// `mappings_read` returns `Ok(None)` for an open that fails.
 /// If the path changes after lookup, `regular_bytes` opens the replacement with
 /// `O_NONBLOCK | O_NOCTTY`. `mappings_read` returns `Ok(None)` if the opened descriptor refers to a
-/// non-regular file, and where the metadata read, a read or the close of the opened file fails.
+/// non-regular file, where the metadata read or a read fails, and where the close fails behind a
+/// read the bound admits.
 ///
 /// The reader opens the path once and judges the descriptor it opened: the read goes through the
 /// fault controller's [`fill`], which stops one byte past [`MAPPINGS_BYTES`], and the count of
@@ -259,7 +264,7 @@ pub fn mappings_facts(path: &OsStr) -> Option<Object> {
 ///
 /// `mappings_read` returns [`MappingsRefusal::TooLong`] where the opened regular file reports, or
 /// the read returns, more than [`MAPPINGS_BYTES`] bytes, and [`MappingsRefusal::Changed`] where
-/// the read returns another count of bytes than the descriptor reported.
+/// the read returns, within that limit, another count of bytes than the descriptor reported.
 pub(crate) fn mappings_read(path: &OsStr) -> Result<Option<Object>, MappingsRefusal> {
     if path.is_empty() {
         return Ok(None);
@@ -302,15 +307,17 @@ fn opened_bytes(mut file: File) -> Result<Option<Vec<u8>>, MappingsRefusal> {
 /// most [`MAPPINGS_BYTES`] bytes and the read returns exactly the reported count, and `Ok(None)`
 /// where `metadata` reports another object than a regular file or the metadata read or a read
 /// fails. The read goes through [`fill`], and the count that decides is the count of bytes read:
-/// a file that grows or shrinks between the metadata read and the end of the read is refused.
+/// a read that ends with another count than the metadata read reported is refused. A change that
+/// leaves the count equal, such as a rewrite of the same length or a truncation behind the bytes
+/// already read, is not detected here.
 /// The reader and the metadata read are arguments, so a case hands in a reader whose bytes differ
 /// from the file its metadata describes.
 ///
 /// # Errors
 ///
 /// `source_bytes` returns [`MappingsRefusal::TooLong`] where the reported size or the count of
-/// bytes read passes [`MAPPINGS_BYTES`], and [`MappingsRefusal::Changed`] where the two counts
-/// differ.
+/// bytes read passes [`MAPPINGS_BYTES`], and [`MappingsRefusal::Changed`] where both stand within
+/// the limit and differ.
 fn source_bytes<S: Read>(
     source: &mut S,
     metadata: impl FnOnce(&S) -> io::Result<Metadata>,

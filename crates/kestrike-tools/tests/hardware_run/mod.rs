@@ -462,26 +462,33 @@ fn reset_role() -> (State, Package, String) {
     (state, reset, root)
 }
 
-/// `past_the_limit` is one byte more than the mappings format's byte limit. It panics where the
-/// soft file size limit admits no file of that length.
+/// `shown` is `path` as the lane prints a path in a sentence.
+fn shown(path: &Path) -> String {
+    kestrike_tools::text::Text::from_os(path.as_os_str()).repr()
+}
+
+/// `past_the_limit` is one byte more than the mappings format's byte limit. It panics, which fails
+/// the calling case alone, where the soft file size limit of the test process admits no file of
+/// that length. The lane and the stand-in a case starts inherit that limit, and a file extended
+/// past it raises SIGXFSZ, whose default action ends the extending process.
 fn past_the_limit() -> u64 {
     let past = u64::try_from(MAPPINGS_BYTES).expect("the limit fits 64 bits") + 1;
-    fixture::admitted(past);
+    crate::pre_push_checks::file_size::soft_file_size_at_least(past);
     past
 }
 
 /// The control runs the role over the state's own mappings file: the role is credited and the
-/// stand-in's run of the case writes its mark. With the file extended one byte past the format's
-/// byte limit, with no data block behind its lines, the lane leaves the case unstarted: the
-/// stand-in writes no mark, the role's first failure names the file and the cause, and the case
-/// records a null mappings and no command, no start and no exit. The same holds where the case
-/// names no input and the path comes from its role's environment alone. The lane lists the case
-/// through the stand-in ahead of its read of the file, so the mark tells a run of the case from a
-/// listing.
+/// stand-in's run of the case writes its mark. With the file's length set one byte past the
+/// format's byte limit, the added bytes reading as zeros and none of them written, the lane
+/// leaves the case unstarted: the stand-in writes no mark, the role's first failure names the file
+/// and the cause, and the case records a null mappings and no command, no start and no exit. The
+/// same holds where the case names no input and the path comes from its role's environment alone.
+/// The lane lists the case through the stand-in ahead of its read of the file, so the mark tells
+/// a run of the case from a listing.
 #[test]
 fn an_oversized_mappings_file_ahead_of_a_case_leaves_the_case_unstarted_and_the_stand_in_not_run() {
-    let (mut state, reset, root) = reset_role();
     let past = past_the_limit();
+    let (mut state, reset, root) = reset_role();
     let mark = state.at("ran");
     fs::write(state.at("plan.then"), format!("echo ran > '{root}/ran'\n"))
         .expect("the stand-in's mark is planned");
@@ -497,8 +504,9 @@ fn an_oversized_mappings_file_ahead_of_a_case_leaves_the_case_unstarted_and_the_
         .set_len(past)
         .expect("the mappings file is extended");
     let refused = format!(
-        "{} names a mappings file at '{root}/mappings' that is longer than 3276766 bytes",
-        reset.case
+        "{} names a mappings file at {} that is longer than 3276766 bytes",
+        reset.case,
+        shown(&state.at("mappings"))
     );
     let unstarted = |ran: fixture::Lane, named_by: &str| {
         assert!(!mark.exists(), "{named_by}: the stand-in ran no case");
@@ -523,8 +531,9 @@ fn an_oversized_mappings_file_ahead_of_a_case_leaves_the_case_unstarted_and_the_
         ),
         "owner",
     );
-    let env = format!(r#"{{"KESTRIKE_MAPPINGS":"{root}/mappings"}}"#);
-    role.insert("env", Value::Object(parsed(&env)));
+    let mut env = Object::new();
+    env.insert("KESTRIKE_MAPPINGS", text(&format!("{root}/mappings")));
+    role.insert("env", Value::Object(env));
     let Some(Value::Array(cases)) = role.get_mut("cases") else {
         panic!("the role holds its cases");
     };
@@ -540,22 +549,24 @@ fn an_oversized_mappings_file_ahead_of_a_case_leaves_the_case_unstarted_and_the_
     );
 }
 
-/// The stand-in extends the mappings file one byte past the format's byte limit while its case
-/// runs, with no data block behind the file's lines. The case starts over the file as it stood,
-/// whose digest it records, and passes, and the lane's read behind it refuses the file: the role's
-/// first failure names the file and the cause, and the case records no digest behind its run.
+/// The stand-in sets the mappings file's length one byte past the format's byte limit while its
+/// case runs; the added bytes read as zeros and none of them is written. The case starts over the
+/// file as it stood, whose digest it records, and passes, and the lane's read behind it refuses
+/// the file: the role's first failure names the file and the cause, and the case records a null
+/// digest behind its run.
 #[test]
 fn a_mappings_file_that_grows_past_the_limit_while_its_case_runs_fails_the_case() {
+    let past = past_the_limit();
     let (mut state, reset, root) = reset_role();
     let before = fs::read(state.at("mappings")).expect("the mappings file reads");
-    let past = past_the_limit();
     let grow = format!("/usr/bin/truncate -s {past} '{root}/mappings'\n");
     fs::write(state.at("plan.then"), grow).expect("the stand-in's growth is planned");
     let ran = state.lane(reset.profile, &[]);
     let section = ran.section();
     let refused = format!(
-        "{} ended with a mappings file at '{root}/mappings' that is longer than 3276766 bytes",
-        reset.case
+        "{} ended with a mappings file at {} that is longer than 3276766 bytes",
+        reset.case,
+        shown(&state.at("mappings"))
     );
     assert_eq!(member(&section, "first_failure"), text(&refused));
     assert_eq!(ran.code, 1, "{}{}", ran.out, ran.err);
@@ -565,7 +576,40 @@ fn a_mappings_file_that_grows_past_the_limit_while_its_case_runs_fails_the_case(
     };
     assert_eq!(member(&mappings, "sha256"), text(&hexdigest(&before)));
     assert_eq!(member(&case, "exit"), integer(0));
-    assert_eq!(member(&case, "mappings_after"), Value::Null);
+    assert_eq!(case.get("mappings_after"), Some(&Value::Null));
     let grown = fs::metadata(state.at("mappings")).expect("the mappings file stands");
     assert_eq!(grown.len(), past);
+}
+
+/// The stand-in rewrites the mappings file while its case runs, with other bytes of the same
+/// length and within the format's byte limit. The lane's second read is a read of the file as it
+/// then stands: the case records the digest of the first bytes ahead of its run and the digest of
+/// the second bytes behind it, each computed here from the case's own copy, and the role stays
+/// credited, since the lane records the two digests and compares none.
+#[test]
+fn a_mappings_file_rewritten_within_the_limit_while_its_case_runs_records_both_digests() {
+    let (mut state, reset, root) = reset_role();
+    let before = fs::read_to_string(state.at("mappings")).expect("the mappings file reads");
+    let after = before.replace("nvme.kind=ebs", "nvme.kind=hdd");
+    assert_ne!(after, before, "the rewrite changes the bytes");
+    assert_eq!(after.len(), before.len(), "the rewrite keeps the length");
+    fs::write(state.at("next"), &after).expect("the second bytes are planted");
+    let rewrite = format!("/usr/bin/cat '{root}/next' > '{root}/mappings'\n");
+    fs::write(state.at("plan.then"), rewrite).expect("the stand-in's rewrite is planned");
+    let ran = state.lane(reset.profile, &[]);
+    assert_eq!(ran.code, 0, "{}{}", ran.out, ran.err);
+    let case = first_case(&ran.section());
+    let Value::Object(mappings) = member(&case, "mappings") else {
+        panic!("the case records the mappings file it started over: {case:?}");
+    };
+    assert_eq!(
+        member(&mappings, "sha256"),
+        text(&hexdigest(before.as_bytes())),
+        "the digest ahead of the case is the first bytes'"
+    );
+    assert_eq!(
+        member(&case, "mappings_after"),
+        text(&hexdigest(after.as_bytes())),
+        "the digest behind the case is the second bytes'"
+    );
 }
