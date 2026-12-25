@@ -832,7 +832,7 @@
   {"case": "a_committed_blocker_runbook_states_the_bring_up_s_end_on_an_unloadable_load_and_the_warm_gate_s_one_read_of_a_sealed_slot",
    "document": "crates/kestrike/src/storage/volume/metadata.rs",
    "region": [],
-   "in": ["                        Probe::Read(_) if !cold => {\n                            metadata.wide_gate = true;\n                            probe(self.crc, &metadata.area, block, slot, false)\n                        }", "            self.probed(slot, None);"]},
+   "in": ["                        Probe::Read(wide) if !cold => {\n                            metadata.wide_gate = true;\n                            if held && matches!(metadata.phase, Phase::ProbeA) {\n                                let unit = wide.unit().map_or(0, u64::from);\n                                let slot_b = unit / u64::from(metadata.area.layout().unit);\n                                metadata.held = Some((slot_b, Probe::Read(wide)));\n                            }\n                            probe(self.crc, &metadata.area, block, slot, false)\n                        }", "            self.probed(slot, None);"]},
   {"case": "a_committed_blocker_runbook_states_the_bring_up_s_end_on_an_unloadable_load_and_the_warm_gate_s_one_read_of_a_sealed_slot",
    "document": "crates/kestrike/src/storage/recovery/root.rs",
    "region": [],
