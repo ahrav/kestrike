@@ -6429,7 +6429,7 @@ Abstractions:
 | `NoDropsMeansWholeFreeSet` | While the drop count is zero, the index holds every maximal free run. | the same record: "zero drops means the index holds the whole free set" |
 | `IndexWithinCapacity` | The index holds at most its capacity. | the same record: "a full-index offer drops its smallest key" |
 | `PlacementFollowsFit` | No reservation passed over a smaller indexed run that held it, or, without one, over a lower free run that held it. | the same record: "a reservation takes the best indexed fit by length then start, else first fit, else NoFit" |
-| `HeldDisjoint` | Held extents lie inside the volume and share no unit, and the free units are exactly the units no held extent covers. | `owned-extents-disjoint-ledger-matches-census`: "owned slots hold disjoint in-volume locators". The model leaves that record's clause "a return frees only its own record's extent" to that record's tests: the model's held extents name no owner, so the model holds the free units to the complement of the held extents and cannot check whose extent a return frees. |
+| `HeldDisjoint` | Held extents lie inside the volume and share no unit, and the free units are exactly the units no held extent covers. | `owned-extents-disjoint-ledger-matches-census`: "owned slots hold disjoint in-volume locators". The model leaves that record's clause "a return frees only its own record's extent" to that record's tests: the model's held extents name no owner, so the model cannot check whose extent a return frees. |
 
 [The extent family](../crates/kestrike-tools/src/quint_check/extent.rs) checks `safety`, the conjunction of the
 five, with the free scheduler at `BOUND = 15` steps. Fourteen reachability
