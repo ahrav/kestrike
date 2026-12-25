@@ -121,7 +121,8 @@ fn help() -> String {
          second form stands on the line of the file that holds it, a line that a backslash at\n\
          its end carries on counting with the line it opens on. The second form is read in the\n\
          file's code as well, outside its comments: a word that ends in exec or env, spaces or\n\
-         tabs behind it, and the executable's word.\n\n\
+         tabs behind it, and the executable's word. A line that holds a quote mark followed by\n\
+         # can wait in no row of the port list, and its cure is its removal.\n\n\
          With --since, the tool reads the tree of each commit on COMMIT's first-parent chain\n\
          that BASE does not reach, and COMMIT's own tree where BASE reaches it. Such a commit\n\
          also fails for each row of its port list beyond those its first parent allows, where\n\
