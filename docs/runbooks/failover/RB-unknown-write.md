@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 23 |
+| Revision | 24 |
 | Status | DRAFT |
 | Outcome | The operator knows which tenure the shard record names, and the writer reaches the step that record decides: its same-host restart when its next incarnation reads its volume active and itself owner at `E > 0`, or its standby wait on that volume when it still reads the predecessor owner and itself standby after a takeover write; after a transfer write the target that reads itself owner on the active volume reaches its restart on rerun, or the withdrawn owner's transfer calls for one rerun if a view issued after the unknown outcome still names its tenure (the next incarnation reads its role again); a fresh acquisition's unknown bump on a shard record of shared reach is handed to [RB-retirement](RB-retirement.md) while its request covers the record's tenure; on a shard record of single reach (`Reach::Instance` or `Reach::Attached`) it opens no retirement, and the writer reaches its fresh acquisition again on a rerun as owner of the active volume at `E = 0`, continues a fresh acquisition on its own acknowledged bump to `E = 1` while that incarnation runs, or reaches its same-host restart on a new incarnation as owner of the active volume at `E > 0`; where step 3 cannot compare the held bump, the recorded owner's entry passes step 4's serving check; or step 3 records its later-tenure deviation and stops, or the procedure stops at the indicated handoff or escalation, including the [recovery blocker procedure](RB-blocker.md). No write is retried. |
 | Applies to / excludes | A restart's attempt bump, a takeover's compare-and-swap, a fresh first acquisition's writes or a planned transfer write whose store reply was lost or timed out. Excludes a write the store refused (see [RB-hold-store](RB-blocker.md#a-restart-held-on-a-store-error)). |
@@ -346,9 +346,11 @@ values at equal versions as bytes by the `Item.val.B` strings of the two saved r
 - **Action:** a coverage fence brings no unknown write to this step. The fencing loop takes a coverage-page
   write of unknown outcome into its next round, which reads the page and writes it again under that read, up
   to its bound of rounds; only an acknowledged write fences a page. A page that stays unfenced behind the last
-  round reads `check` `coverage` of a restart, a takeover or a single-reach sequence, or `check`
-  `unresolved-page` of a shared-reach fresh acquisition, with no store class, which
-  [RB-blocker](RB-blocker.md#a-coverage-fencing-refusal) rules. An entry that reads `check` `coverage` or
+  round reads `check` `coverage` of a restart, a takeover or a single-reach sequence, which
+  [RB-blocker](RB-blocker.md#a-coverage-fencing-refusal) rules, or `check` `unresolved-page` of a shared-reach
+  fresh acquisition, which
+  [RB-blocker](RB-blocker.md#a-fresh-acquisition-that-refused-with-no-retirement-request) carries; neither has
+  a store class. An entry that reads `check` `coverage` or
   `fence` with a store class reads another class than `unknown`, and step 1's Deviation sends it to the store
   hold. For a fresh acquisition's confirm (`check` `confirm`), compare nothing with the write: the unknown
   request followed the sequence's acknowledged bump and leaves the shard record's `(g, owner, E)` as that bump
@@ -380,8 +382,13 @@ values at equal versions as bytes by the `Item.val.B` strings of the two saved r
   its basis, go to step 4's owner watch without attributing a change in the record to the bump.
 
   For a fresh acquisition on a shard record of shared reach: an unknown first bump (`check` `bump`, `next` `flip`)
-  keeps its refusal and parks with a retirement request that holds whether or not the bump committed; open [RB-retirement](RB-retirement.md) and do
-  not wait for a same-host restart. Where the write of the local retention marker failed too (`check`
+  keeps its refusal and parks with a retirement request that holds whether or not the bump committed; open
+  [RB-retirement](RB-retirement.md). Once the record names this host owner at `E + 1` the bump committed, and
+  the park ends there, also where the marker was written: the parked process reads the restart role at its
+  next role read and ends as a rerun ([RB-retirement step 3](RB-retirement.md#step-3-choose-the-exit) names
+  the code). The restart that follows reads the marker and
+  refuses `local` with `next` `flip`, a retained refusal that RB-retirement rules, so wait for no tenure from
+  it. Where the write of the local retention marker failed too (`check`
   `retention`, `next` `flip`), the request names the tenure the bump read and no later one
   (`Refused::retirement` in `failover/fresh.rs`), so the record of step 2 decides: while it still holds that `E`,
   open RB-retirement; once it names this host owner at `E + 1` the bump committed and the request is stale, so go
