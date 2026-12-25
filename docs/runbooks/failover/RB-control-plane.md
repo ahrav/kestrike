@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 27 |
+| Revision | 28 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation, and its Action for two runs in a row that end by exit 1, by another status outside 2 to 4 or by a signal): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -991,6 +991,14 @@
     unit. The unit's own main process (`systemctl show -p MainPID kestrike-reconciler`): the service runs; start
     nothing and return to step 1. A holder you cannot name, or one on another unit or host: keep the unit stopped
     and escalate to `{escalation_owner}` with the listing.
+  - 4 with `the displaced name "watermark.displaced" holds an entry, and this write changed nothing`: an entry
+    stands at `{state_dir}/watermark.displaced`, and the conversion that the start makes of a watermark of the
+    third format refused over it, with both files as they stood
+    ([the reconciler guide](../../agents/reconciler.md#commands)). Keep the unit stopped and compare the entry
+    with `{state_dir}/watermark`. Move the entry aside only under the guide's condition, that
+    `{state_dir}/watermark` is the file the service last wrote and holds every mark the service raised, and
+    start only then. Where that condition is not shown: keep both files, start nothing and escalate to
+    `{escalation_owner}` with the journal's line.
   - 4 with any other cause: read the cause in the journal's line `state directory <path>: ...`, which names
     the directory the run opened, the `state` of `{config}`. The directory
     failed a check, or a publish failed: repair the state directory as
