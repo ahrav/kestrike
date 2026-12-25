@@ -1331,7 +1331,7 @@ fn a_load_refused_at_the_marks_keeps_its_omitted_count() {
             );
             assert!(volume.warm_decided(), "the collision decides the account");
             let retention = crate::failover::report::Retention::of(&volume.recovery_report());
-            assert_eq!((retention.installed, retention.omitted), (0, 1));
+            assert_eq!((retention.installed, retention.omitted), (Some(0), Some(1)));
         },
     );
 }
@@ -1519,8 +1519,8 @@ fn a_damaged_load_installs_its_survivors_only_with_its_loss_record() {
                     1,
                     0,
                     Some(crate::failover::report::Damage::Chunk),
-                    41,
-                    0,
+                    Some(41),
+                    Some(0),
                     full.held_units,
                 ),
                 "{retention:?}"

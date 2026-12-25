@@ -2439,6 +2439,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 .and_then(|(_, at)| now_us.checked_sub(at)),
             captures: observed.captures,
             exit: self.exit.as_ref().and_then(ExitTracker::last),
+            ended_exit: None,
+            witness: None,
             pressure: Pressure {
                 quarantine: match observed.quarantine {
                     Gauge::Known { used, limit } => Gauge::known(used, limit.get()),

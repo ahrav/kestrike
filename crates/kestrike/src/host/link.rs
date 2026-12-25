@@ -133,6 +133,8 @@ const fn ended_code(ended: Option<Ended>) -> u8 {
         Some(Ended::Refused) => 6,
         Some(Ended::Retired) => 7,
         Some(Ended::Fault) => 8,
+        Some(Ended::RoleChanged) => 9,
+        Some(Ended::Takeover) => 10,
     }
 }
 
@@ -420,6 +422,9 @@ pub fn encode_status(status: &Status, out: &mut [u8]) -> Result<usize, LinkError
         .map(VolumeEntry::encode)
         .transpose()
         .map_err(LinkError::Entry)?;
+    if usize::from(ended_code(status.ended)) > ENDINGS.len() {
+        return Err(LinkError::Field);
+    }
     let mut out = header(out, STATUS_LEN, Kind::Status)?;
     let present = [
         (status.tenure.is_some(), TENURE),

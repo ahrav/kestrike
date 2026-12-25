@@ -6090,3 +6090,53 @@ fn the_agent_tells_an_unheld_park_s_entry_from_an_early_end_s_and_a_waiting_stan
     );
     assert!(header.healthy);
 }
+
+#[test]
+fn an_agent_one_link_version_behind_its_owner_takes_no_status_and_seals_the_role_with_no_producer()
+{
+    use crate::host::link::{LinkError, Message, STATUS_LEN, VERSION, decode, encode_status};
+    let records = [record(1, OWN, Some(11))];
+    let serving = reporting_status(1);
+    let mut bytes = [0; STATUS_LEN];
+    assert_eq!(encode_status(&serving, &mut bytes), Ok(STATUS_LEN));
+    let taken = |bytes: &[u8]| match decode(bytes) {
+        Ok(Message::Status(status)) => vec![*status],
+        Err(LinkError::Version) => Vec::new(),
+        other => panic!("{other:?}"),
+    };
+    let own = taken(&bytes);
+    bytes[..2].copy_from_slice(&(VERSION + 1).to_be_bytes());
+    let later = taken(&bytes);
+    assert_eq!((own.as_slice(), later.len()), ([serving].as_slice(), 0));
+    let now = RESTART_GRACE_US + REPORT_US;
+    for (statuses, healthy, missing, shards) in [(own, true, 0, vec![1]), (later, false, 1, vec![])]
+    {
+        let mut agent = synced(&records, &[]);
+        let out = agent.turn(
+            now,
+            Inputs {
+                statuses: &statuses,
+                clock: clock(now),
+                ..Inputs::NONE
+            },
+        );
+        assert_eq!(beat_to(&out, 11).0.healthy, healthy);
+        let report = Reader::default()
+            .accept(out.report.as_ref().unwrap(), reader_key)
+            .unwrap();
+        let sealed: Vec<u32> = report.entries.iter().map(|e| e.shard.get()).collect();
+        assert_eq!(sealed, shards);
+        let health = match healthy {
+            true => Health::Healthy,
+            false => Health::Unhealthy,
+        };
+        assert_eq!(report.host.health, Some(health));
+        assert_eq!(
+            report.host.producer_missing,
+            Members::Known {
+                used: missing,
+                limit: 1
+            }
+        );
+    }
+}

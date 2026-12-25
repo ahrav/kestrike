@@ -952,6 +952,71 @@ fn the_watermark_bridge_is_admitted_beside_format_2_alone_and_beside_the_writer_
 }
 
 #[test]
+fn a_wave_onto_a_build_one_link_version_ahead_and_its_rollback_verify_where_the_host_s_agent_restarts_in_its_place()
+ {
+    let current = FormatSet::current();
+    let link = current.versions(Family::Link).writes.0;
+    let (report, _) = current.versions(Family::Report).reads;
+    let ahead = |low: u32| Versions {
+        reads: (low, low + 1),
+        writes: (low + 1, low + 1),
+    };
+    let sealing = with_row(
+        with_row(current, Family::Link, ahead(link)),
+        Family::Report,
+        ahead(report),
+    );
+    let apart = with_row(current, Family::Link, Versions::one(link + 1));
+    let (onto, back): (Make, Make) = (|release| start(A, release), super::baseline::rollback_of);
+    let no = Decision::Refused(Reason::Incompatible);
+    for (what, command, sets) in [
+        (
+            "onto a build that reads no earlier version",
+            onto,
+            [current, apart],
+        ),
+        ("back from it", back, [apart, current]),
+    ] {
+        assert_eq!(sent(command, sets, None, false).decisions, [no], "{what}");
+    }
+    for (what, command, sets, agent_first) in [
+        ("onto the sealing build", onto, [current, sealing], true),
+        (
+            "back from the sealing build",
+            back,
+            [sealing, current],
+            false,
+        ),
+    ] {
+        let (mut gate, mut world) = (gate(), solo());
+        let mut release = release(2, NEW);
+        release.formats = vec![(OLD, sets[0]), (NEW, sets[1])];
+        if agent_first {
+            world.hosts.get_mut(&host(1)).unwrap().digest = Some(NEW);
+        }
+        let first = tick(&mut gate, &mut world, vec![command(release)]);
+        assert_eq!(first.decisions, [Decision::Accepted], "{what}");
+        let action = first.admitted[0];
+        assert_eq!(action.host, host(1), "{what}");
+        world.later(20);
+        world.complete(&action);
+        if !agent_first {
+            world.hosts.get_mut(&host(1)).unwrap().digest = Some(OLD);
+            tick(&mut gate, &mut world, Vec::new());
+            assert!(
+                gate.unreleased().any(|held| held.id == action.id),
+                "{what}: the agent still seals the earlier digest"
+            );
+            world.later(1);
+            world.renew(host(1));
+        }
+        tick(&mut gate, &mut world, Vec::new());
+        let held = gate.unreleased().any(|held| held.id == action.id);
+        assert_eq!((gate.halt(), held), (None, false), "{what}");
+    }
+}
+
+#[test]
 fn a_rollout_onto_this_build_and_its_rollback_are_admitted_beside_a_form_0_build_and_a_writer_of_family_version_2_is_refused()
  {
     let current = FormatSet::current();
@@ -1079,6 +1144,10 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
                 let (low, high) = crate::storage::store::WATERMARK_READS;
                 (low.into(), high.into())
             }
+            Family::Report => {
+                let (low, high) = report::READS;
+                (low.into(), high.into())
+            }
             _ => range,
         };
         let range = match family {
@@ -1093,8 +1162,6 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
     }
 }
 
-/// A build that writes the version one past this build's read range, in any one family, is refused as the target
-/// and as the present build.
 #[test]
 fn a_build_one_version_ahead_in_any_one_family_is_incompatible_in_both_directions() {
     let current = FormatSet::current();
@@ -1108,16 +1175,15 @@ fn a_build_one_version_ahead_in_any_one_family_is_incompatible_in_both_direction
             writes: (next, next),
         };
         let ahead = FormatSet::new(rows).unwrap();
-        assert_eq!(
-            compatible(&current, &ahead),
-            Err(FormatRefusal::PresentReads(family)),
-            "{family:?}"
-        );
-        assert_eq!(
-            compatible(&ahead, &current),
-            Err(FormatRefusal::TargetReads(family)),
-            "{family:?}"
-        );
+        let (onto, back) = match family {
+            Family::Link => (Ok(()), Ok(())),
+            _ => (
+                Err(FormatRefusal::PresentReads(family)),
+                Err(FormatRefusal::TargetReads(family)),
+            ),
+        };
+        assert_eq!(compatible(&current, &ahead), onto, "{family:?}");
+        assert_eq!(compatible(&ahead, &current), back, "{family:?}");
     }
     let mut rows = Family::ALL.map(|at| current.versions(at));
     rows[Family::ShardRecord.position()] = Versions {

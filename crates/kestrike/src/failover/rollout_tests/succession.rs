@@ -27,6 +27,7 @@ enum Step {
         full: bool,
     },
     Refuse(usize),
+    Overtake(usize),
     InPlace(usize),
     Clear(u32),
     Take {
@@ -89,7 +90,8 @@ fn step(draw: &mut Draw, crowded: bool) -> Step {
             row,
             full: draw.below(4) != 0,
         },
-        58..=61 => Step::Refuse(row),
+        58..=59 => Step::Refuse(row),
+        60..=61 => Step::Overtake(row),
         62..=68 => Step::InPlace(row),
         69..=72 => Step::Clear(at),
         73..=76 => Step::Take {
@@ -198,6 +200,16 @@ fn opening(seed: u64, crowded: bool) -> (usize, Vec<Timed>) {
                 (Step::List, 120, None),
                 (handoff(5), 20, None),
             ],
+        ),
+        0 if seed % 16 == 8 => (
+            0,
+            even(vec![
+                handoff(1),
+                Step::Alarm(true),
+                Step::Overtake(0),
+                Step::Alarm(false),
+                Step::Resume,
+            ]),
         ),
         _ => return (seed as usize / 8 % 4, Vec::new()),
     };
@@ -347,6 +359,13 @@ impl Run {
                 if let Some(action) = pick(row).filter(|action| action.release().is_none()) {
                     let refused = ExitStatus::Restarting(Restart::TransferRefused);
                     world.entry(action.shard.0.get()).exit = exit(action.id, refused);
+                }
+            }
+            Step::Overtake(row) => {
+                if let Some(action) = pick(row).filter(|action| action.release().is_none()) {
+                    world.hosts.get_mut(&action.host).unwrap().schema = 7;
+                    let overtaken = ExitStatus::Overtaken;
+                    world.entry(action.shard.0.get()).exit = exit(action.id, overtaken);
                 }
             }
             Step::InPlace(row) => {

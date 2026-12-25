@@ -332,3 +332,23 @@ fn a_move_of_a_host_that_stands_by_for_a_format_6_shard_is_refused_under_a_relea
         "a host whose own build writes formats 2 to 4"
     );
 }
+
+#[test]
+fn a_transfer_is_verified_only_beside_a_standby_whose_build_writes_the_record_s_stored_format() {
+    for (end, released) in [(NARROW_END + 1, false), (NARROW_END, true)] {
+        let mut world = World::new();
+        let mut gate = gate();
+        let command = handoff(&world, 1, 7);
+        let action = tick(&mut gate, &mut world, vec![command]).admitted[0];
+        world.later(20);
+        world.complete(&action);
+        world.records.get_mut(&shard(1)).unwrap().standby = Some(host(2));
+        end_at(&mut world, 1, end);
+        for _ in 0..2 {
+            tick(&mut gate, &mut world, Vec::new());
+            world.later(1);
+        }
+        let unreleased = gate.unreleased().any(|held| held.id == action.id);
+        assert_eq!(!unreleased, released, "end {end:#x}");
+    }
+}

@@ -2,8 +2,8 @@
 
 use crate::failover::records::{Host, ShardRecord};
 use crate::failover::report::{
-    Exit, ExitStatus, Hold, HostReport, Phase, RecordedRole, RecoveryKind, RecoveryOutcome,
-    VolumeEntry, Withdrawal,
+    Ended, EndedExit, Exit, ExitStatus, Hold, HostReport, Phase, RecordedRole, RecoveryKind,
+    RecoveryOutcome, VolumeEntry, Withdrawal,
 };
 use crate::failover::rollout::gate::{Action, ActionKind, Bounds, Observation, Reason, ShardFact};
 use crate::failover::serving::State as Serving;
@@ -44,6 +44,14 @@ pub fn grade(action: &Action, observation: &Observation<'_>, bounds: &Bounds) ->
     graded(action, observation, bounds).0
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Lineage {
+    Unread,
+    Unlabeled,
+    Transfer,
+    Takeover,
+}
+
 /// [`grade`], and whether the same tick shows a transfer's target at the tenure of its own bump by a completed
 /// lineage recovery (`recovered`). One reading of the record and of the serving host's entry gives both, and a
 /// tick without that reading shows no such recovery. It is inlined into its two callers, so [`grade`] computes
@@ -53,7 +61,7 @@ pub(crate) fn graded(
     action: &Action,
     observation: &Observation<'_>,
     bounds: &Bounds,
-) -> (Grade, bool) {
+) -> (Grade, Lineage) {
     let windowed = observation.now_us >= action.admitted_us.saturating_add(bounds.window_us());
     let (shard, generation, attempts) = action.shard;
     let serving = match action.kind {
@@ -61,19 +69,19 @@ pub(crate) fn graded(
         ActionKind::Transfer { target } => target,
     };
     let Some(fact) = observation.shard(shard) else {
-        return (Grade::Inconclusive, false);
+        return (Grade::Inconclusive, Lineage::Unread);
     };
     #[cfg(test)]
     if super::tests::replaces(super::tests::Plant::UnrestartedIsHealthy, || {
         grade(action, observation, bounds) != Grade::Healthy { full: true }
     }) {
-        return (Grade::Healthy { full: true }, false);
+        return (Grade::Healthy { full: true }, Lineage::Unread);
     }
     #[cfg(test)]
     if super::tests::planted(super::tests::Plant::MissingReportIsHealthy)
         && observation.report(serving).is_none()
     {
-        return (Grade::Healthy { full: true }, false);
+        return (Grade::Healthy { full: true }, Lineage::Unread);
     }
     #[cfg(test)]
     if (fact.record).is_some_and(|record| record.owner == serving && record.attempts > attempts)
@@ -81,15 +89,20 @@ pub(crate) fn graded(
             grade(action, observation, bounds) != Grade::Healthy { full: true }
         })
     {
-        return (Grade::Healthy { full: true }, false);
+        return (Grade::Healthy { full: true }, Lineage::Unread);
     }
     let (Some(record), Some(report)) = (fact.record, observation.report(serving)) else {
-        return (Grade::Inconclusive, false);
+        return (Grade::Inconclusive, Lineage::Unread);
     };
     let Some(entry) = entry_of(report, record) else {
-        return (Grade::Inconclusive, false);
+        return (Grade::Inconclusive, Lineage::Unread);
     };
-    let lineage = recovered(action, record, entry);
+    let lineage = match (report.schema, entry.ended) {
+        (7.., Some(Ended::Takeover)) if completed(action, record, entry) => Lineage::Takeover,
+        (..=6, _) if recovered(action, record, entry) => Lineage::Unlabeled,
+        (7.., Some(Ended::RoleChanged)) if recovered(action, record, entry) => Lineage::Transfer,
+        _ => Lineage::Unread,
+    };
     if took_over(action, serving, record, entry) {
         return (Grade::Unhealthy(Reason::Takeover), lineage);
     }
@@ -180,12 +193,18 @@ fn took_over(action: &Action, serving: Host, record: &ShardRecord, entry: &Volum
 /// count says the target's pair held the device one attempt below, an entry without a kind names no sequence, and a
 /// record first read above this count may have passed through a takeover.
 fn recovered(action: &Action, record: &ShardRecord, entry: &VolumeEntry) -> bool {
+    let (_, _, attempts) = action.shard;
+    completed(action, record, entry) && Some(record.attempts) == attempts.checked_add(2)
+}
+
+fn completed(action: &Action, record: &ShardRecord, entry: &VolumeEntry) -> bool {
     let ActionKind::Transfer { target } = action.kind else {
         return false;
     };
     let (_, generation, attempts) = action.shard;
     record.owner == target
-        && (record.generation, Some(record.attempts)) == (generation, attempts.checked_add(2))
+        && record.generation == generation
+        && record.attempts > attempts
         && at_record(entry, record)
         && entry.recovery.kind == Some(RecoveryKind::Lineage)
         && entry.recovery.outcome == Some(RecoveryOutcome::Completed)
@@ -315,7 +334,9 @@ fn unhealthy(entry: &VolumeEntry, renewed: bool) -> Option<Reason> {
     }
     let damaged = renewed
         && ((entry.retention).is_some_and(|kept| {
-            kept.first_damage.is_some() || kept.suffix_damage > 0 || kept.omitted > 0
+            kept.first_damage.is_some()
+                || kept.suffix_damage > 0
+                || kept.omitted.is_none_or(|omitted| omitted > 0)
         }) || entry.load_refusal.is_some());
     match damaged {
         true => Some(Reason::LoadDamage),
@@ -324,7 +345,18 @@ fn unhealthy(entry: &VolumeEntry, renewed: bool) -> Option<Reason> {
 }
 
 pub(crate) fn active(exit: &Exit) -> bool {
-    !matches!(exit.status, ExitStatus::Exited | ExitStatus::Resumed(_))
+    !matches!(
+        exit.status,
+        ExitStatus::Exited | ExitStatus::Overtaken | ExitStatus::Resumed(_)
+    )
+}
+
+pub(crate) fn ended_exit(entry: &VolumeEntry, action: &Action) -> Option<EndedExit> {
+    let (_, generation, attempts) = action.shard;
+    (entry.ended_exit).filter(|ended| {
+        let (at, epoch) = ended.tenure;
+        at == generation && Some(epoch.get()) == attempts.checked_mul(2)
+    })
 }
 
 /// The first entry of `report` that shows an exit in progress or an active roll.

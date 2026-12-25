@@ -18,11 +18,11 @@ use super::*;
 type Row = (&'static str, (u32, u32), (u32, u32));
 
 const LANDED: &[Row] = &[
-    ("ShardRecord", (2, 4), (2, 4)),
+    ("ShardRecord", (2, 7), (2, 4)),
     ("VolumeRecord", (2, 4), (2, 4)),
     ("CoveragePage", (1, 1), (1, 1)),
     ("Census", (1, 1), (1, 1)),
-    ("Receipt", (1, 1), (1, 1)),
+    ("Receipt", (1, 2), (1, 1)),
     ("HostRecord", (2, 2), (2, 2)),
     ("Activation", (1, 1), (1, 1)),
     ("RecordHeader", (3, 3), (3, 3)),
@@ -33,7 +33,7 @@ const LANDED: &[Row] = &[
     ("Frame", (3, 3), (3, 3)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 4), (4, 4)),
-    ("Link", (5, 5), (5, 5)),
+    ("Link", (6, 6), (6, 6)),
     ("Report", (6, 6), (6, 6)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
@@ -62,7 +62,7 @@ const TABLE: &[Row] = &[
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 4), (4, 4)),
     ("Link", (6, 6), (6, 6)),
-    ("Report", (6, 6), (6, 6)),
+    ("Report", (6, 7), (6, 6)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
     ("Probe", (1, 1), (1, 1)),
@@ -347,6 +347,52 @@ fn with_row(name: &'static str, version: u32) -> Vec<Row> {
 fn the_last_landed_build_and_this_build_are_compatible_outside_the_recorded_breaks() {
     assert_eq!(unrecorded(LANDED, &BREAKS), Vec::<String>::new());
     assert!(named("Status").is_none());
+}
+
+#[test]
+fn the_readers_build_admits_a_wave_with_the_landed_build_and_with_a_build_that_seals_the_next_forms()
+ {
+    let current = FormatSet::current();
+    let reads = |low: u32, writes: u32| Versions {
+        reads: (low, low + 1),
+        writes: (writes, writes),
+    };
+    let link = current.versions(Family::Link).writes.0;
+    assert_eq!(current.versions(Family::Link), Versions::one(link));
+    assert_eq!(current.versions(Family::Report), reads(6, 6));
+    let with = |link: Versions, report: Versions| {
+        let mut rows = Family::ALL.map(|family| current.versions(family));
+        rows[Family::Link.position()] = link;
+        rows[Family::Report.position()] = report;
+        FormatSet::new(rows).unwrap()
+    };
+    let landed = with(Versions::one(link), Versions::one(6));
+    let sealing = with(reads(link, link + 1), reads(6, 7));
+    for (present, target) in [
+        (&landed, &current),
+        (&current, &landed),
+        (&current, &sealing),
+        (&sealing, &current),
+    ] {
+        assert_eq!(compatible(present, target), Ok(()));
+    }
+    let report = Family::Report;
+    let unread = FormatRefusal::PresentReads(report);
+    assert_eq!(compatible(&landed, &sealing), Err(unread));
+    assert_eq!(
+        compatible(&sealing, &landed),
+        Err(FormatRefusal::TargetReads(report))
+    );
+    let apart = with(Versions::one(link + 1), current.versions(report));
+    let neither = FormatRefusal::PresentReads(Family::Link);
+    assert_eq!(compatible(&current, &apart), Err(neither));
+    assert_eq!(compatible(&apart, &current), Err(neither));
+    let one_way = with(Versions::one(link), reads(7, 7));
+    assert_eq!(
+        compatible(&current, &one_way),
+        Err(FormatRefusal::TargetReads(report)),
+        "every family but the link is read in both directions"
+    );
 }
 
 #[test]

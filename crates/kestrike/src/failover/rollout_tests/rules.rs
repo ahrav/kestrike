@@ -906,7 +906,7 @@ fn planned_withdrawals_and_old_builds_halt_nothing_and_omitted_entries_halt_the_
     world.entry(1).withdrawal = None;
     let mut kept = damaged().unwrap();
     kept.first_damage = None;
-    kept.omitted = 1;
+    kept.omitted = Some(1);
     world.entry(1).retention = Some(kept);
     let omitted = tick(&mut gate, &mut world, Vec::new());
     assert_eq!(
@@ -5693,7 +5693,7 @@ fn a_renewed_tenure_whose_warm_load_ended_refused_halts_the_load() {
         ..VolumeEntry::unobserved(serving.volume, serving.shard)
     };
     let mut unread = damaged().unwrap();
-    (unread.first_damage, unread.installed, unread.suffix_unread) = (None, 0, 1);
+    (unread.first_damage, unread.installed, unread.suffix_unread) = (None, Some(0), 1);
     *world.entry(1) = held(None, Some(unread));
     assert_eq!(
         grade(&action, &world.observation(), &bounds()),
