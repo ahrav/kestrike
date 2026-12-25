@@ -179,9 +179,9 @@ pub(super) struct Load {
     /// The units of `slot` of which the tenure's device delivered no read with success. A damage row on one names
     /// no unit that a check of the load read, so it is no failed unit.
     unread: Vec<u32>,
-    /// The device units of the journal blocks below their suffix's certified end of which the tenure's device
-    /// delivered a read with success, over the suffixes the warm source carried ([`Serving::suffixes`]). A replay
-    /// reads no block below the record's cut, so a certified block there is none of them.
+    /// The device units of the journal blocks that the load read below their suffix's certified end: each at or above
+    /// the record's cut, below which no replay reads and an LSN can share its unit with one a region above it, whose
+    /// unit the tenure's device delivered in a read with success ([`Serving::journal`]).
     journal: Vec<u32>,
     /// Whether the device's capture held every event when `activate` noted the load: it passed no bound, it
     /// holds as many submitted commands as the device accepted, and the device's count of accepted commands had
@@ -314,8 +314,9 @@ impl Load {
             .as_ref()
             .map_or_else(|_| Vec::new(), |units| undelivered(&capture, units));
         let read = delivered_reads(&device, 0);
-        let certified = (serving.suffixes.as_slice().iter())
-            .flat_map(|suffix| suffix.start..suffix.certified)
+        let (from, suffixes) = &serving.journal;
+        let certified = (suffixes.as_slice().iter())
+            .flat_map(|suffix| suffix.start.max(*from)..suffix.certified)
             .map(block_unit);
         let journal = certified
             .filter(|&unit| covers(&read, unit_bytes(unit)))
@@ -838,22 +839,29 @@ fn a_wrong_figure_of_a_loads_report_over_a_right_set_fails_by_the_leg_that_names
 /// ahead of the cut record or of a restore from the cut.
 ///
 /// The note holds the blocks the load read below their suffix's certified end. Over an uncertified suffix, whose
-/// block the load read, it holds the earlier suffix's certified block alone, and a certified block that the device
-/// delivered to no read is none of them.
+/// block the load read, it holds the earlier suffix's certified block alone. A certified block that the device
+/// delivered to no read is none of them, and neither is one below the record's cut, though the device delivered a
+/// read of its unit.
 #[test]
 fn a_refused_load_names_a_block_only_where_its_report_its_reads_and_a_recorded_fault_agree() {
     let region = crate::storage::warm_sim::region();
     let (removal, replacement) = (block_unit(2 * region - 1), block_unit(region));
     let (mut landed, _) = suffixed(1, Suffix::Landed, Chain::Short);
-    let longer = serve_taken(&mut landed, c_host(), |_, serving, outcome| {
+    let noted = serve_taken(&mut landed, c_host(), |_, serving, outcome| {
         assert_eq!(outcome, MetadataOutcome::Open);
-        let mut earlier = serving.suffixes.as_slice()[0];
+        let (from, suffixes) = serving.journal;
+        let mut earlier = suffixes.as_slice()[0];
         (earlier.certified, earlier.end) = (region + 2, region + 2);
-        serving.suffixes = Ancestry::new(&[earlier]).expect("one suffix");
-        Load::noted(serving, Some(CUT), (0, &[]), 0, true).journal
+        let longer = Ancestry::new(&[earlier]).expect("one suffix");
+        [(from, longer), (region + 1, suffixes)].map(|journal| {
+            serving.journal = journal;
+            Load::noted(serving, Some(CUT), (0, &[]), 0, true).journal
+        })
     });
     assert_eq!(landed.loads[0].journal, [replacement]);
-    assert_eq!(longer, [replacement], "a certified block no read delivered");
+    let [unread, below] = noted;
+    assert_eq!(unread, [replacement], "a certified block no read delivered");
+    assert_eq!(below, [0; 0], "a certified block below the cut");
 
     let (mut world, _) = suffixed(1, Suffix::Certified, Chain::Short);
     world.corrupt(removal);

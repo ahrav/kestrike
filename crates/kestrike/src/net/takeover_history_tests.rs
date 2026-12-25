@@ -49,12 +49,13 @@
 //! Every history is judged by [`preserved`], which runs the tenure-ordered checker and then requires each member of
 //! a retained set to be served or to lie on an injected unit. One recorded fault excuses a whole cut: where a load
 //! refuses on a damaged journal history, [`activate`] writes one [`Event::LoadRefused`] row for each journal block
-//! that the load read below its suffix's certified end and that a damage row of the load names, and the damage row
-//! then excuses every member of the refused cut for that tenure. The row reads the load's own report, and it excuses
-//! nothing without the damage row, so a refusal over damage that no row records fails the history.
+//! that the load read below its suffix's certified end and that a fault recorded since the last restore from the cut
+//! names. That fault's damage row then excuses every member of the refused cut for that tenure. The refusal row reads
+//! the load's own report, and it excuses nothing without the damage row, so a refusal over damage that no row records
+//! fails the history.
 //!
-//! The client high-water rule spans every key of the
-//! shard, so [`check_clients`] first judges the client's acceptances over the whole recorded history. The oracle
+//! The client high-water rule spans every key of the shard, so [`check_clients`] first judges the client's
+//! acceptances over the whole recorded history. The oracle
 //! judges at most `MAX_KEYS` keys a history, so the recorded events are then judged once for each group of that
 //! many objects, every group beside the activations, the damage rows and the cut records, and the accounts of one
 //! activation are summed over the groups; each object is in exactly one group. The groups are cut from the objects
@@ -2757,9 +2758,9 @@ struct Serving<'w> {
     /// before the attach takes the source. `None` for a tenure whose record named no checkpoint when its restart or
     /// takeover read it last, and for a tenure attached cold.
     restores: Option<NamedCheckpoint>,
-    /// The suffixes that warm source carried beside the checkpoint: the ancestry of the shard record the tenure's
-    /// restart or takeover returned, from which it built the source. A cold attach reads no block of them.
-    suffixes: Ancestry,
+    /// The journal that warm source carried beside the checkpoint: the cut and the suffixes of the shard record that
+    /// the tenure's restart or takeover returned, from which it built the source. A cold attach reads no block of it.
+    journal: (u64, Ancestry),
     /// The tenure's recovery line, once its first-safe-hit span has closed.
     recovery_line: Option<String>,
     /// The world's record of each tenure's entries, which an INVALIDATE's hold changes ([`hold`]).
@@ -3708,7 +3709,8 @@ fn open<'w>(
         now: Rc::clone(&now),
     };
     let restores = taken.warm().map(crate::storage::WarmSource::named);
-    let suffixes = taken.read().value().ancestry;
+    let record = taken.read().value();
+    let journal = (record.cut, record.ancestry);
     let (mut authority, fencing) =
         ServingAuthority::restarted(world.bounds, Box::new(clock), taken);
     if source == Source::Cold {
@@ -3760,7 +3762,7 @@ fn open<'w>(
         (client_end, net),
     );
     serving.restores = restores.filter(|_| source == Source::Named);
-    serving.suffixes = suffixes;
+    serving.journal = journal;
     serving
 }
 
@@ -3844,7 +3846,7 @@ impl<'w> Serving<'w> {
             rising: None,
             risen: None,
             restores: None,
-            suffixes: Ancestry::default(),
+            journal: Default::default(),
             recovery_line: None,
             members: Rc::clone(&world.members),
             landed: Rc::clone(&world.landed),
