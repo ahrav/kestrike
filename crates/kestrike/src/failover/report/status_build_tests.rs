@@ -1368,6 +1368,30 @@ fn a_served_shard_past_its_standby_target_takes_a_row() {
     );
 }
 
+#[test]
+fn a_standby_that_the_shard_s_own_running_attempt_ended_counts_as_no_need() {
+    let live = |number| host_view(number, HostEvidence::Live, Some(reported(number, vec![])));
+    let hosts = [live(12), live(13), live(15)];
+    let needs = |change: fn(&mut ShardRecords)| {
+        let active = VolumeRecord {
+            volume: record().active,
+            ..v3()
+        };
+        let mut held = records(1, active, vec![]);
+        (held.record.owner, held.record.standby) = (host(12), Some(host(13)));
+        held.receipt = Some(crate::failover::loss::tests::receipt());
+        held.judgement.health = Some(Health::Lost);
+        change(&mut held);
+        let shards = [(row(1, ShardState::Protected, None), Some(held))];
+        build(&hosts, &shards, &mut Memory::default(), &wide(), 5).needs
+    };
+    assert_eq!(needs(|_| {}), [0, 0], "the attempt's flip serves the need");
+    let ended = needs(|held| held.receipt = None);
+    assert_eq!(ended, [1, 0], "no attempt runs");
+    let healthy = needs(|held| held.judgement.health = Some(Health::Available));
+    assert_eq!(healthy, [1, 0], "the shard enrolls beside the receipt");
+}
+
 /// A replacement receipt counts under its phase, open, issued or created, and as held while an operator hold stands,
 /// only at a later generation than its shard record's; its clean twin at the record's own generation, a replacement
 /// the record already holds, counts in no receipt slot.

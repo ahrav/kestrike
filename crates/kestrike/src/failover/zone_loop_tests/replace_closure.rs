@@ -10,7 +10,7 @@ use crate::failover::identity::Exhid;
 use crate::failover::loss::{Phase, Receipt};
 use crate::failover::reconcile::{OperatorRelease, ReconcileError, Reconciler, StandbyGate};
 use crate::failover::records::{
-    ERA, EventKind, Host, MAX_EVENTS, ShardRecord, VolumeId, VolumeRecord,
+    ERA, EventKind, Host, MAX_EVENTS, RecordedPair, ShardRecord, VolumeId, VolumeRecord,
 };
 use crate::failover::restart::{Driver, Failed, Local};
 use crate::failover::retire::{Retirement, Role, Target, Trigger};
@@ -24,7 +24,8 @@ use crate::storage::store::{Client, Key, Outcome as Written, Outgoing, Read, Ref
 use crate::storage::{LineagePreempt, Session};
 
 use super::super::super::super::actuate::{
-    After, Cell, Faults, Hook, Site, plant_record, plant_stored, reconciler_client, shard, stored,
+    After, Cell, Faults, Hook, Site, fence, plant_record, plant_stored, reconciler_client, shard,
+    stored,
 };
 use super::super::super::super::directory::instance;
 use super::super::super::super::observe::{error, in_use, unvalued};
@@ -39,7 +40,7 @@ use super::super::super::super::takeover_fence::{
 use super::super::super::super::takeover_set::attach;
 use super::super::super::super::world::{DetachFault, Event, ListingHook, World};
 use super::super::super::{Lost, flipped, lost_zone, named, open_with, peer, receipt, record_of};
-use super::super::{count_reads, same_volume_takeover};
+use super::super::{bumped, count_reads, same_volume_takeover};
 use super::{
     Marking, Released, SETTLE_US, TICK_US, before_nth_read, flip_tick, latch_hold, mark_due,
     nominated_survey, parked_mark, parked_peer_flip, relisted_step_reads, takeover_marks, turn,
@@ -392,6 +393,31 @@ fn a_flip_at_each_place_stands_and_the_displaced_volume_takes_no_new_tenure() {
         let held = record_of(&cell, lost.active);
         assert_eq!(held.live(standby), None, "{place:?}");
     }
+}
+
+#[test]
+fn a_shard_enrolls_a_standby_on_its_new_volume_behind_the_flip_of_an_attempt_that_detached() {
+    let (mut cell, lost, _) = barrier_due();
+    flips(&mut cell, &lost, "the attempt");
+    assert_eq!(cell.shard(1).standby, None);
+    bumped(cell.store());
+    fence(cell.store(), 1);
+    let (active, owner) = (cell.shard(1).active, cell.shard(1).owner);
+    plant_record(&cell, active, |held| {
+        let pair = Pair {
+            key: held.attach_key(owner).unwrap(),
+            ..crate::failover::evidence_tests::pair(0x33, 3, 3)
+        };
+        let attach = held.live(owner).unwrap();
+        held.pairs.push(RecordedPair {
+            host: owner,
+            pair,
+            attach,
+        });
+    });
+    let successors = settles(&mut cell, "behind the flip");
+    assert_eq!(successors, []);
+    assert_ne!(cell.shard(1).active, lost.active);
 }
 
 #[test]

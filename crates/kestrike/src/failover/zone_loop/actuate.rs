@@ -2043,10 +2043,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let unknown = !held.uncompacted()
             || (held.events.iter())
                 .any(|e| e.kind == EventKind::Gone && e.instance == Some(entry.instance));
-        let over = match self.attempt_over(shard) {
-            Ok(over) => over.saturating_add(self.bounds.config().detach_settle_us),
-            Err(reason) => return (Verdict::Wait(reason), false),
-        };
+        let settle_us = self.bounds.config().detach_settle_us;
+        let over = self.attempt_over(shard).saturating_add(settle_us);
         let started = (tick.started_us.saturating_add(self.settled_us())).max(over);
         if self.detached.contains_key(&(volume, entry.instance))
             || (unknown && tick.surveyed_us < started)

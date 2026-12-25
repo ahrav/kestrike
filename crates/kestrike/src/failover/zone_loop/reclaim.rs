@@ -373,9 +373,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 continue;
             };
             let receipt = records.receipt_version;
-            let passed = pending(records)
+            let attempt = pending(records);
+            let passed = attempt
                 .is_some_and(|receipt| receipt.attempt > 1 || receipt.phase.volume().is_some());
             let fence = match self.attempts.get(&held.shard) {
+                _ if attempt.is_none() => AttemptFence::Unnamed,
                 _ if flip_awaits(records) => AttemptFence::Awaits,
                 Some(last) if passed && last.moved(receipt) => AttemptFence::Over(now_us),
                 Some(last) => last.fence,
@@ -396,12 +398,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
     }
 
-    pub(super) fn attempt_over(&self, shard: Shard) -> Result<u64, Reason> {
+    pub(super) fn attempt_over(&self, shard: Shard) -> u64 {
         let tick_us = self.bounds.config().tick_us;
         match self.attempts.get(&shard).map(|attempted| attempted.fence) {
-            Some(AttemptFence::Awaits) => Err(Reason::Settling),
-            Some(AttemptFence::Over(at)) => Ok(at.saturating_add(tick_us)),
-            Some(AttemptFence::Unnamed) | None => Ok(0),
+            Some(AttemptFence::Over(at)) => at.saturating_add(tick_us),
+            Some(AttemptFence::Awaits | AttemptFence::Unnamed) | None => 0,
         }
     }
 
