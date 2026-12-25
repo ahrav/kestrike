@@ -80,6 +80,17 @@
 //! that record's in their prefix alone has the record's digest and passes the
 //! header check, and one whose headers differ in a byte outside the quoted
 //! lead of a path at its prefix is refused.
+//! `rte_build_config.h` also holds what DPDK's configuration found on the
+//! host that built the install: one line for each of numa, fdt, libarchive,
+//! libbsd, jansson, OpenSSL and libpcap whose development files it finds
+//! there (`RTE_HAS_LIBNUMA`, `RTE_HAS_LIBFDT`, `RTE_HAS_LIBARCHIVE`,
+//! `RTE_USE_LIBBSD`, `RTE_HAS_JANSSON`, `RTE_HAS_OPENSSL` and
+//! `RTE_HAS_LIBPCAP`). An install built on a host where it finds another
+//! set of the seven than on the record's host is refused by that rule, and
+//! `install.sh build` exits 1 there at `record`, behind the whole build. On
+//! an Amazon Linux 2023 host with a Neoverse V2 core, the development files
+//! of numa and of OpenSSL and of none of the other five, `install.sh build`
+//! gives an install the Neoverse V2 record accepts.
 //! The record's prefix is its include root without the final `/include`;
 //! where the install's include root is another path than its prefix and
 //! `/include`, or the record's does not end in `/include`, the build compares
