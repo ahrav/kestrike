@@ -2330,10 +2330,10 @@ fn a_hold_and_an_answer_count_as_owed_an_act_whose_acknowledgment_s_own_try_foun
     }
 }
 
-/// An answer states the tries that found a lock of the storage held as the tenure's counters read them at its
-/// turn: the pool gate's failed tries and the sum of the shard gates', read from the storage with no lock, and the
-/// capture mutex's lost tries of both ends as the turn hands them from the owner's report, the owner thread's
-/// and the store lane's by kind.
+/// An answer states the counts of the storage's locks as they read at its turn: the pool gate's failed tries and
+/// the sum of the shard gates', read from the storage with no lock, so the answer is written while the case holds
+/// the pool gate, and the capture mutex's lost tries of both ends as the turn hands them from the owner's report,
+/// the owner thread's and the store lane's by kind. The record read is the answer to the case's ask.
 #[test]
 fn an_answer_states_the_gates_failed_tries_and_the_capture_mutex_s_lost_tries_of_both_ends() {
     use super::instants::Tries;
@@ -2342,7 +2342,8 @@ fn an_answer_states_the_gates_failed_tries_and_the_capture_mutex_s_lost_tries_of
     let (dir, base) = (setup.state.clone(), based(&setup.state));
     let storage = crate::storage::owner_fixture::storage(8);
     assert_eq!(storage.with_suffix(opened), Ok(true), "the journal is open");
-    // The two gates' counts are written where they stand, since no case makes this many failed tries.
+    // The two gates' counts are written where they stand, as two distinct values, so a record that crossed them
+    // or read another counter fails the case.
     let pool = storage.pool().telemetry();
     pool.failed_tries.store(3, Ordering::Relaxed);
     (shard_control(&storage).failed_tries).store(5, Ordering::Relaxed);
@@ -2374,7 +2375,11 @@ fn an_answer_states_the_gates_failed_tries_and_the_capture_mutex_s_lost_tries_of
         publish: &publish,
     };
     assert_eq!(ask(&dir, &base, 1), Ok(1));
+    // The answer is written while the case holds the pool gate: a read of the gate's count that waited on the
+    // gate, as the pool's report does for its ledger, would not return.
+    let gate = storage.pool().try_lock_quiet().expect("a free pool gate");
     watch.asked(&turn);
+    gate.release();
     let record = Record::read(&dir, &base, 1).unwrap().expect("the answer");
     let stated = Tries {
         pool_gate: 3,
@@ -2389,5 +2394,9 @@ fn an_answer_states_the_gates_failed_tries_and_the_capture_mutex_s_lost_tries_of
             open: 6,
         },
     };
-    assert_eq!(record.tries, stated, "{record:?}");
+    assert_eq!(
+        (record.ask, record.tries),
+        (Some(1), stated),
+        "the answer to the case's ask and its counts: {record:?}"
+    );
 }
