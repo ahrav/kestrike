@@ -359,16 +359,31 @@ fn stop_misnamed(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 /// Hands the relaunch key 2's walked deadline at exactly a second past the
 /// latest bound of the physical reading each load takes. The deadline's
 /// half of `KEY_2_LIVE` asks for more than that second, so it fails. The
-/// change alters the saved deadline alone, which no load of this row reads,
-/// so the probe's half holds as in the registered history: the probe under
-/// no coverage ends `Open` with key 2 kept. The case holds the two halves
-/// apart for this row, as it does for `removal-landed`.
+/// change counts as planted only where that half holds for the saved
+/// deadline moved one nanosecond later, so the planted deadline is the
+/// latest one the half refuses. The change alters the saved deadline
+/// alone, which no load of this row reads, so the probe's half holds as in
+/// the registered history: the probe under no coverage ends `Open` with
+/// key 2 kept. The case holds the two halves apart for this row, as it
+/// does for `removal-landed`.
 fn relaunch_at_bound(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     plant_once(world, |world| {
         let deadline = &mut warm_state(world).deadline_ns;
-        deadline.replace(LOAD_LATEST_NS + SECOND_NS).is_some()
+        let walked = deadline.replace(LOAD_LATEST_NS + SECOND_NS).is_some();
+        walked && ahead_a_nanosecond_later(world)
     });
     relaunch_halves_read(world, now)
+}
+
+/// Whether the deadline's half of `KEY_2_LIVE` holds for key 2's saved
+/// deadline moved one nanosecond later. The saved deadline stands unchanged
+/// once the call returns.
+fn ahead_a_nanosecond_later(world: &mut Mixed<'_, '_, '_>) -> bool {
+    let saved = warm_state(world).deadline_ns;
+    warm_state(world).deadline_ns = saved.map(|deadline| deadline + 1);
+    let ahead = deadline_ahead(world);
+    warm_state(world).deadline_ns = saved;
+    ahead
 }
 
 /// Hands the judgment a run that marked no acknowledgment of key 2's
