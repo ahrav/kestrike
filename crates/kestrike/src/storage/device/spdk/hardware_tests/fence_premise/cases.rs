@@ -15,8 +15,10 @@
 //! `restart_form` holds the restart's form.
 //! `own_key` holds the own key's form.
 //! Both of those attach under the pair of the local record, which each takes at its start through
-//! [`recorded_pair`] and from nowhere else: a record that the owner lock's restart admission does not pair with
-//! the host's present mappings ends the case there, ahead of its side's record and of any attach.
+//! [`recorded_pair`] and from nowhere else. Each takes its owner lock, runs that check under the lock and starts
+//! its environment only behind what the check admitted ([`start_behind`]): a record that the owner lock's
+//! restart admission does not pair with the host's present mappings ends the case there, with no environment
+//! started, ahead of its side's record and of any attach.
 
 use std::time::{Duration, Instant};
 
@@ -86,11 +88,28 @@ fn open<'p>(
     Side::open((form, name), inputs(), steps, (&boot, pairs), lines)
 }
 
+/// The start of a case that attaches under the recorded pair, behind its owner lock: `check`, and only behind
+/// what it admits, `start`, which starts the case's environment. The case hands in its check of the local
+/// record and the environment's start as two steps, so the order of the two is this function's alone, and a
+/// stand-in for the start shows without a device that a refused record starts nothing.
+///
+/// # Errors
+///
+/// The refusal of `check`, with `start` not called.
+pub(super) fn start_behind<A, E>(
+    check: impl FnOnce() -> Result<A, String>,
+    start: impl FnOnce() -> E,
+) -> Result<(A, E), String> {
+    let admitted = check()?;
+    Ok((admitted, start()))
+}
+
 /// The pair a case attaches under where it attaches under the recorded pair: the pair of the local record that
 /// a production attach wrote, taken only from the authority that the owner lock's restart admission gives for
 /// that record. The admission holds the record, under the same `lock`, against the instance and boot `host`
 /// shows and against the locked mappings file, and neither connects nor runs a restart. The own key's case and
-/// the restart's case each call this once, at their start, ahead of their side's record and of their bring-up,
+/// the restart's case each call this once, at their start, through [`start_behind`] and so ahead of their
+/// environment, of their side's record and of their bring-up,
 /// and attach under no other pair: the restart's earlier incarnations attach under the pair their side holds.
 ///
 /// # Errors

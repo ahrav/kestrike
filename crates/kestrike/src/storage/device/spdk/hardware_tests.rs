@@ -597,14 +597,32 @@ fn mapped() -> (std::path::PathBuf, Mappings) {
     (path, mappings)
 }
 
-/// The owner lock over the volume `KESTRIKE_MAPPINGS` names and an environment allowing only its controller. The
-/// mappings read through the variable's path, ahead of the lock, are held to the ones the lock reads
-/// ([`locked_as_read`]) before the environment is given their address.
+/// The owner lock over the volume `KESTRIKE_MAPPINGS` names and an environment allowing only its controller:
+/// [`locked`], then [`started`] over the mappings it returns.
 #[cfg(test)]
 fn bound() -> (OwnerLock, Environment) {
+    let (lock, mappings) = locked();
+    let env = started(&mappings);
+    (lock, env)
+}
+
+/// The half of [`bound`] ahead of the environment: the owner lock over the volume `KESTRIKE_MAPPINGS` names, and
+/// the mappings read through the variable's path, ahead of the lock, held to the ones the lock reads
+/// ([`locked_as_read`]). It reads the mappings file and the host's instance and boot and takes the lock: it
+/// starts no environment and opens nothing of the mapped function, so a case that checks its records under the
+/// lock ahead of [`started`] ends a refused check with the function untouched.
+#[cfg(test)]
+fn locked() -> (OwnerLock, Mappings) {
     let (path, mappings) = mapped();
     let lock = OwnerLock::acquire(path.parent().unwrap()).unwrap();
     locked_as_read(&lock, &mappings).unwrap_or_else(|why| panic!("{why}"));
+    (lock, mappings)
+}
+
+/// The half of [`bound`] behind the lock: an environment allowing only the controller of `mappings`, which are
+/// the ones [`locked`] returned, so the environment is given the address of the function the lock holds.
+#[cfg(test)]
+fn started(mappings: &Mappings) -> Environment {
     // SAFETY: reads this thread's CPU.
     let core = u32::try_from(unsafe { libc::sched_getcpu() }).unwrap();
     let allowed = [address(
@@ -614,13 +632,12 @@ fn bound() -> (OwnerLock, Environment) {
             .expect("the mappings record a volume")
             .bdf,
     )];
-    let env = Environment::initialize(&EnvConfig {
+    Environment::initialize(&EnvConfig {
         core,
         hugepage_dir: Path::new("/dev/hugepages"),
         allowed: &allowed,
     })
-    .unwrap();
-    (lock, env)
+    .unwrap()
 }
 
 /// Holds the mappings a case read by the path `KESTRIKE_MAPPINGS` names, ahead of its owner lock, to the ones

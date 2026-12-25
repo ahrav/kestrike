@@ -116,7 +116,8 @@
 //! keeps the host identifier of its first attach for a boot, so the other keys' form runs in a boot apart from
 //! the restart's and the own key's, which attach under the one recorded pair. Both take that pair from the
 //! local record only through the owner lock's restart admission of that record against the host and the
-//! locked mappings file; a refusal ends the case at its start with nothing attached. A start
+//! locked mappings file, under their owner lock and ahead of their environment's start; a refusal ends the case
+//! at its start with no environment started and nothing attached. A start
 //! with any other argument, or without one of the three, is refused at the case's first statement, ahead of
 //! the binding step, with nothing attached: beside more than one test thread libtest writes to descriptor 1
 //! from a thread of its own, which no latch of the side covers, and the check takes no argument it does not

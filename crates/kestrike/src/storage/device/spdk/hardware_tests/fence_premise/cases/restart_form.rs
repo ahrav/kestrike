@@ -8,8 +8,8 @@ use super::super::super::super::connect;
 use super::super::super::super::disk::SpdkDisk;
 use super::super::super::super::native::Native;
 use super::super::super::{
-    AbortOnUnwind, PATIENCE, StopFailure, arena_on, bound, cell::tools::hex, check_stopped,
-    restart_through_the_fencer, stop_outstanding, stop_released,
+    AbortOnUnwind, PATIENCE, StopFailure, arena_on, cell::tools::hex, check_stopped, locked,
+    restart_through_the_fencer, started, stop_outstanding, stop_released,
 };
 use super::super::issue::{Fence, close, watch};
 use super::super::pace::Wall;
@@ -19,7 +19,10 @@ use super::super::session::{Side, held, write_until};
 use super::super::stamp::Form;
 use super::super::tap::Taps;
 use super::super::writer::Writer;
-use super::{DEPTH, POLICY, STOP, finish, open, recorded_pair, say_refused, start_alone, writing};
+use super::{
+    DEPTH, POLICY, STOP, finish, open, recorded_pair, say_refused, start_alone, start_behind,
+    writing,
+};
 use crate::bind::{Host, OwnerLock};
 use crate::host::fencer::Release;
 use crate::native::{ArenaRegistration, Environment, Watchdog};
@@ -27,7 +30,7 @@ use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{BufferArena, CommandTable, QuiesceProgress, Quiesced, ReservationLimits};
 
 /// The earlier incarnation of one trial of the restart's form. It attaches under the recorded pair, which the
-/// case's start took through `recorded_pair` and the side holds, opens its
+/// case's start took through `recorded_pair`, ahead of its environment's start, and the side holds, opens its
 /// medium behind a Report that shows that pair holding, and writes as the holder does. The trial's seeded time
 /// behind its first completed write it ends as [`ended`] states. An incarnation whose first step failed, or
 /// whose trials' regions do not lie whole on the volume, writes nothing and ends the same way.
@@ -226,13 +229,14 @@ pub(in super::super) fn tapped(side: &Side<'_>, pace: &Wall, trial: &mut Trial, 
 
 pub(in super::super) fn restart() {
     start_alone();
-    let (lock, env) = bound();
+    let (lock, mappings) = locked();
+    let host = Host::system();
+    let behind = start_behind(|| recorded_pair(&lock, &host), || started(&mappings));
+    let (own, env) = behind.unwrap_or_else(|refusal| panic!("{refusal}"));
     assert!(
         connect::file_size_signal_blocked(),
         "the case blocks the file size signal on its thread"
     );
-    let host = Host::system();
-    let own = recorded_pair(&lock, &host).unwrap_or_else(|refusal| panic!("{refusal}"));
     let limits = ReservationLimits::new(2, 2, 1_000_000, 1_000_000).unwrap();
     let pace = Wall(Instant::now());
     let names = (Form::Restart, "restart");
