@@ -16,11 +16,14 @@
 use std::cell::RefCell;
 
 use crate::oracle::Obligation;
-use crate::sim::choice::{Candidate, Chooser, Domain};
+use crate::sim::choice::{CANDIDATE_LEN, Candidate, Chooser, Domain};
+use crate::sim::pct::{Chains, Pct};
 use crate::sim::trace::{Event, Outcome, Terminal};
 use crate::sim::turn::{End, Hook, Turn};
+use crate::storage::device::sim::Stage;
 
 use super::super::bundle::FAILURE;
+use super::chains::chain;
 use super::order::Order;
 use super::tests::{RAISED, checker, drawn_at, driven, fresh, profile_at, published};
 use super::{
@@ -806,4 +809,126 @@ fn the_depth_2_control_is_caught_as_drawn_and_idle_once_its_get_is_diverted() {
 #[test]
 fn the_depth_3_control_is_caught_as_drawn_and_idle_once_its_get_is_diverted() {
     caught_as_drawn_and_idle_once_diverted(3, 7);
+}
+
+/// The candidate of the device of partition `cell` for its command
+/// `ordinal` at `stage`, as a partition's `runnable` offers it: the device's
+/// candidate with the partition in the top byte of its ordinal.
+fn device(cell: u8, stage: Stage, ordinal: u64) -> Candidate {
+    let mut bytes = [0; CANDIDATE_LEN];
+    bytes[0] = Domain::Disk as u8;
+    bytes[1] = stage as u8;
+    bytes[2..10].copy_from_slice(&ordinal.to_be_bytes());
+    bytes[2] = cell;
+    Candidate(bytes)
+}
+
+/// A cluster candidate's chain is its process. Every operation the
+/// generator could issue is one chain, whatever its kind, partition,
+/// client, key, slot and size; so are a partition's owner's poll, service
+/// and cover, a client's poll, read and upload steps at a partition, and
+/// the commands of a partition's device at every stage. Two partitions'
+/// owners, clients and devices are chains of their own, and so are a
+/// partition's two clients: the eight processes below hold eight chains.
+/// A chain that read a candidate's kind would split the generator, and one
+/// that left out the domain would join a device to a client.
+#[test]
+fn a_cluster_candidate_s_chain_is_its_process() {
+    use super::{CANCEL, COVER, INVALIDATE, OWNER_POLL, PREPARE, PUT, SERVICE, SUPPLY, candidate};
+    let processes = [
+        vec![
+            candidate(GET, 0, 0, 0, 1, 0),
+            candidate(GET, 1, 1, 0, 2, 2),
+            candidate(PUT, 1, 0, 2, 3, 0),
+            candidate(INVALIDATE, 0, 0, 0, 1, 0),
+            candidate(CANCEL, 1, 1, 0, 2, 0),
+            candidate(PROBE, 1, 0, 0, 1, 0),
+        ],
+        vec![
+            candidate(OWNER_POLL, 0, 0, 0, 0, 0),
+            candidate(SERVICE, 0, 0, 0, 0, 0),
+            candidate(COVER, 0, 0, 0, 0, 0),
+        ],
+        vec![candidate(OWNER_POLL, 1, 0, 0, 0, 0)],
+        vec![
+            candidate(CLIENT_POLL, 0, 0, 0, 0, 0),
+            candidate(READ, 0, 0, 1, 0, 0),
+            candidate(PREPARE, 0, 0, 0, 3, 0),
+            candidate(SUPPLY, 0, 0, 2, 3, 0),
+            candidate(OUTCOME, 0, 0, 0, 3, 0),
+        ],
+        vec![
+            candidate(CLIENT_POLL, 0, 1, 0, 0, 0),
+            candidate(READ, 0, 1, 0, 0, 0),
+        ],
+        vec![candidate(CLIENT_POLL, 1, 0, 0, 0, 0)],
+        vec![
+            device(0, Stage::Execute, 0),
+            device(0, Stage::Post, 7),
+            device(0, Stage::Admit, 1),
+        ],
+        vec![device(1, Stage::Execute, 0)],
+    ];
+    let chains: Vec<u64> = processes
+        .iter()
+        .map(|process| {
+            let first = chain(&process[0]);
+            for candidate in process {
+                assert_eq!(chain(candidate), first, "{candidate:?}");
+            }
+            first
+        })
+        .collect();
+    for (at, first) in chains.iter().enumerate() {
+        assert!(
+            !chains[at + 1..].contains(first),
+            "process {at}: {chains:?}"
+        );
+    }
+}
+
+/// Runs the control of `depth` from `root` under a priority selection over
+/// `chains` whose turns lower their chain with odds `lower`, and returns
+/// the run with the tape its hook kept.
+fn run_by_priority(depth: u8, root: u64, chains: Chains, lower: (u64, u64)) -> (Ran, Vec<u8>) {
+    let shape = control(depth);
+    let (_, topology, _) = drawn_at(shape, root);
+    let cell = topology.hot % topology.owners;
+    let mut hook = Pct::new(root, chains, lower, Witness::new(cell, topology.hot, None));
+    let profile = profile_at(shape, root);
+    let chooser = profile.recorder(&super::sites());
+    let ran = run(chooser, &profile, shape, LIMITS, &mut hook);
+    (ran, hook.into_inner().tape)
+}
+
+/// From root 55 the depth-3 control ends with no effect under the drawn
+/// selection, under priorities of the processes that stand for the whole
+/// run, and under a round robin of the chains that a candidate's kind,
+/// partition and client name. Under the round robin of the cluster's
+/// processes the same root's run forms the premise and is caught, and its
+/// tape replays to the same failure with no hook: each forced selection is
+/// a recorded decision.
+#[test]
+fn the_depth_3_control_is_idle_as_drawn_and_caught_under_the_round_robin_of_the_processes() {
+    fn classes(candidate: &Candidate) -> u64 {
+        u64::from(u32::from_be_bytes([
+            candidate.0[0],
+            candidate.0[1],
+            candidate.0[2],
+            candidate.0[3],
+        ]))
+    }
+    const ROOT: u64 = 55;
+    let idle = Some(Failure::Unsuccessful(NO_EFFECT));
+    let (drawn, _) = witnessed(3, ROOT, None);
+    assert_eq!(drawn.failure, idle);
+    let (standing, _) = run_by_priority(3, ROOT, chain, (0, 1));
+    assert_eq!(standing.failure, idle);
+    let (split, _) = run_by_priority(3, ROOT, classes, (1, 1));
+    assert_eq!(split.failure, idle);
+    let (caught, tape) = run_by_priority(3, ROOT, chain, (1, 1));
+    assert_eq!(caught.failure, Some(FOREIGN));
+    let replay = replayed(3, ROOT, tape);
+    assert_eq!(replay.failure, Some(FOREIGN));
+    assert_eq!(replay.report.turn_count, caught.report.turn_count);
 }

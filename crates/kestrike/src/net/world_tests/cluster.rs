@@ -132,6 +132,7 @@ use super::{
 };
 
 pub(crate) mod causes;
+mod chains;
 mod order;
 #[cfg(test)]
 mod order_tests;
