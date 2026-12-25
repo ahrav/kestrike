@@ -29,7 +29,7 @@ pub const IDLE_AGE: Duration = Duration::from_secs(5);
 
 /// `Https` retains at most `IDLE_CONNECTIONS` idle connections across all hosts; one host can use the entire
 /// pool.
-pub const IDLE_CONNECTIONS: usize = 16;
+pub const IDLE_CONNECTIONS: usize = kestrike::storage::store::AT_ONCE;
 
 /// The header names that control how the body is sent, which `Https::send`
 /// derives from the body itself.

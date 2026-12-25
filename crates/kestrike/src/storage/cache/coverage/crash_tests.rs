@@ -1044,16 +1044,15 @@ fn fence_all_on_a_latched_withdrawal_returns_it_with_no_read_or_write_sent() {
     assert!(fencing.coverage().is_none());
 }
 
-/// `fence_all` holds each page to the tenure's page bound as its read returns. Two stored pages hold two entries
-/// each, written through the client under the shard's larger bound, and the store admits each as one item. A
-/// successor whose page bound is the stored pages' length fences both, with one read and one write of each (the
-/// control at the bound, first). A successor whose bound is one entry short withdraws as malformed for page 0 on
-/// that page's read alone: the store serves one page read and no write, so it is asked nothing of page 1, and both
-/// stored pages stand as written (the row above the bound, second).
+/// `fence_all` holds each page to the tenure's page bound as the client shows its read. Two stored pages hold two
+/// entries each, written through the client under the shard's larger bound, and the store admits each as one item.
+/// A successor whose page bound is the stored pages' length fences both, with one read and one write of each (the
+/// control at the bound, first). A successor whose bound is one entry short withdraws as malformed for page 0: the
+/// store serves the two page reads of the one store call and no write, and both stored pages stand as written (the
+/// row above the bound, second).
 ///
 /// Two more rows hold what the fence does around that refusal. With page 0 under the fence of a tenure later than
-/// the successor and the bound at the pages' length, the newer fence answers on page 0's read alone: the whole
-/// check runs as each read returns, where a fence that ended its reads on the length clause alone would read page 1
+/// the successor and the bound at the pages' length, the newer fence answers for page 0 and no page is written
 /// (the third row). With the bound one entry short and the successor's log failing, the log's error answers for
 /// page 0, whose mark the read raised, ahead of the page's own refusal (the fourth row).
 ///
@@ -1095,7 +1094,7 @@ fn fence_all_holds_each_page_to_the_page_bound_as_its_read_returns() {
             false,
             false,
             malformed,
-            (1, 0),
+            (2, 0),
         ),
         (
             "a newer fence at the bound",
@@ -1104,7 +1103,7 @@ fn fence_all_holds_each_page_to_the_page_bound_as_its_read_returns() {
             false,
             false,
             newer,
-            (1, 0),
+            (2, 0),
         ),
         (
             "above the bound, the log fails",
@@ -1113,7 +1112,7 @@ fn fence_all_holds_each_page_to_the_page_bound_as_its_read_returns() {
             false,
             true,
             unlogged,
-            (1, 0),
+            (2, 0),
         ),
         (
             "a newer fence above the bound",
@@ -1122,7 +1121,7 @@ fn fence_all_holds_each_page_to_the_page_bound_as_its_read_returns() {
             false,
             false,
             newer,
-            (1, 0),
+            (2, 0),
         ),
         (
             "a newer fence behind a mark the log fails to record",
@@ -1212,9 +1211,14 @@ fn fence_all_holds_each_page_to_the_page_bound_as_its_read_returns() {
 /// `fence_all` ends its reads at a page whose check withdraws and at no other result. A page read that returns no
 /// value withdraws nothing: the fence reads the page behind it and fences that page, the store having served two
 /// page reads and one page write, and the next call reads and fences the one page left (the first part). A page the
-/// store lacks, the second of three, withdraws with the store's error on that page's read: the store serves two page
-/// reads and no write, so it is asked nothing of the page behind the missing one and writes nothing of the page
-/// ahead of it, whose read passed its check; both stand as they were created (the second part).
+/// store lacks, the second of three, withdraws with the store's error for that page: the store serves the three
+/// page reads of the one store call and no write, so it writes nothing of the page ahead of the missing one, whose
+/// read passed its check, and nothing of the page behind it; both stand as they were created (the second part).
+///
+/// The reads of a fence go to the store sixteen a call, and a refused page ends them at its own call. Of seventeen
+/// pages, a store that lacks page 0 serves the sixteen page reads of the first call and none of page 16; one that
+/// lacks page 16 serves all seventeen; neither serves a write (the third part). A fence that reads every page ahead
+/// of its checks serves seventeen in both, and one that reads a page a call serves one in the first.
 #[test]
 fn fence_all_reads_on_behind_a_read_that_returns_no_value_and_ends_at_a_store_error() {
     let counted = |store: &Shared| {
@@ -1278,12 +1282,39 @@ fn fence_all_reads_on_behind_a_read_that_returns_no_value_and_ends_at_a_store_er
     );
     assert_eq!(
         requests.seen(),
-        (opened.0 + 2, opened.1),
-        "the fence read page 0 and the page the store lacks, no page behind it, and wrote none"
+        (opened.0 + 3, opened.1),
+        "the fence read the three pages of its one store call and wrote none"
     );
     for at in [0, 2] {
         assert!(fencing.known(at).is_none(), "page {at}");
         assert_eq!(page(&store, at), empty, "page {at} stands as created");
+    }
+
+    let seventeen = ShardRecord {
+        pages: NonZeroU16::new(17).unwrap(),
+        ..record()
+    };
+    for (lacking, reads) in [(0, 16), (16, 17)] {
+        let store = Shared::new();
+        for at in (0..17).filter(|&at| at != lacking) {
+            let created = store
+                .clone()
+                .write(&Key::Page(shard(), at), &Write::Create(empty.encode()));
+            assert!(matches!(created, Outcome::Committed(_)), "{created:?}");
+        }
+        let (mut client, requests) = counted(&store);
+        let mut fencing = Fencing::new(&seventeen, &later(), INTERVALS).unwrap();
+        let opened = requests.seen();
+        assert_eq!(
+            fencing.fence_all(&mut client),
+            Err(Withdraw::Store(StoreError::Absent)),
+            "the store lacks page {lacking}"
+        );
+        assert_eq!(
+            requests.seen(),
+            (opened.0 + reads, opened.1),
+            "the store lacks page {lacking}: page reads and page writes"
+        );
     }
 }
 

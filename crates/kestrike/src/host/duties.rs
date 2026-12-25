@@ -72,7 +72,8 @@
 //! lane, a turn that adopted no page completion gathers into one page job the saved follow-up requests of the
 //! writes in flight, each while [`Owner::cover_continues`] holds for its page, and then the requests
 //! [`Owner::cover_begin`] returns for the next held pages in ascending order, wrapping to the lowest held page
-//! when none lies above the last page written, until the job holds [`PAGES_AT_ONCE`] requests. Requests
+//! when every held page is at or below the last page written. The job holds at most one request when
+//! `page_single` is true and at most [`AT_ONCE`] requests otherwise. Requests
 //! the lane refuses wait for a later turn. Each page completion goes to [`Owner::cover_end`], which acknowledges
 //! the write's entries only on its acknowledged commit; an unresolved write with no value of the page from the
 //! store, an unknown outcome or an unavailable re-read, holds every page job for one view period. A coverage
@@ -191,7 +192,7 @@ use crate::storage::checkpoint::{
     PossiblyNamed, SuffixBounds, SuffixDue, WriteRefused, required_history,
 };
 use crate::storage::page_coverage::{Cover, Entry as CoverageEntry, PageRequest};
-use crate::storage::store::{Read, Store, StoreError, Tally, WatermarkLog};
+use crate::storage::store::{AT_ONCE, Read, Store, StoreError, Tally, WatermarkLog};
 use crate::storage::{Disk, Platform, PolledRefusal, PolledReport, Readiness};
 
 /// `Viewing`, `Confirming` and `Opening` each cover both an outstanding job and the wait before its retry.
@@ -263,9 +264,6 @@ pub const LISTING_US: u64 = 60_000_000;
 
 /// The longest host-side listing deadline.
 pub const LISTING_DEADLINE_US: u64 = 1_000_000;
-
-/// The most coverage pages whose writes one page job carries.
-pub const PAGES_AT_ONCE: usize = 16;
 
 pub(super) const MISBOUND: &str = "duties: the holder names another volume than the bump committed";
 
@@ -461,7 +459,6 @@ pub struct Duties<'l, S, L, P: Platform> {
     reclaimed: Option<(Read<VolumeRecord>, Vec<Pair>)>,
     page_next: Vec<PageRequest>,
     page_after: Option<u16>,
-    pages_at_once: usize,
     /// An unresolved write in the last adopted page job limits the next page job to at most one request.
     page_single: bool,
     page_at: u64,
@@ -581,7 +578,6 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             reclaimed: None,
             page_next: Vec::new(),
             page_after: None,
-            pages_at_once: PAGES_AT_ONCE,
             page_single: false,
             page_at: 0,
             acknowledged: Vec::new(),
@@ -754,11 +750,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
         let mut requests = std::mem::take(&mut self.page_next);
         requests.retain(|request| owner.cover_continues(request.page()));
-        let most = if self.page_single {
-            1
-        } else {
-            self.pages_at_once
-        };
+        let most = if self.page_single { 1 } else { AT_ONCE };
         while requests.len() < most {
             match owner.cover_begin(self.page_after, now) {
                 Ok(Some(request)) => {

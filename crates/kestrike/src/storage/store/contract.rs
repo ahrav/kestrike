@@ -109,8 +109,12 @@ pub enum Refusal {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Unavailable;
 
-/// A store class. Each call issues at most one request and makes no retry, because a retry reports a condition failure
-/// when the first conditional write committed.
+/// A [`Store`] implementation has at most `AT_ONCE` requests in flight for one [`Store::read_all`] or
+/// [`Store::write_all`] call.
+pub const AT_ONCE: usize = 16;
+
+/// Each call attempts each named record at most once. Repeating a committed conditional write can report a condition
+/// failure.
 pub trait Store {
     /// A linearizable read: the record's value at one point between the call and its return, reflecting every
     /// commit acknowledged before the call, or `None` when the record is absent at that point. A write that overlaps
@@ -120,6 +124,13 @@ pub trait Store {
     ///
     /// [`Unavailable`] when the class returns no value.
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable>;
+
+    /// `read_all` issues one read per slice entry and returns results in input order. An implementation may issue
+    /// the reads of one call concurrently; each result follows [`Store::read`]'s contract. The default
+    /// implementation reads the keys sequentially.
+    fn read_all(&mut self, keys: &[Key]) -> Vec<Result<Option<Item>, Unavailable>> {
+        keys.iter().map(|key| self.read(key)).collect()
+    }
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome;
 

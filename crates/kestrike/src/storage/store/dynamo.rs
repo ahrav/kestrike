@@ -43,6 +43,12 @@ pub trait Exchange {
     /// `key`.
     fn get(&mut self, key: &str) -> Result<Option<Item>, Fault>;
 
+    /// `get_all` applies [`Exchange::get`] to each key and returns the results in input order. An implementation
+    /// may send the requests of one call concurrently. This default sends them in order.
+    fn get_all(&mut self, keys: &[String]) -> Vec<Result<Option<Item>, Fault>> {
+        keys.iter().map(|key| self.get(key)).collect()
+    }
+
     /// The write's conditional call: the `ver` it committed, taken from the store's reply, `ReturnValues = ALL_OLD`
     /// with the old item's `ver + 1`, or 1 when the reply carries no old item.
     fn write(&mut self, key: &str, write: &Write) -> Result<Version, Fault>;
@@ -69,6 +75,17 @@ pub struct Dynamo<X>(pub X);
 impl<X: Exchange> Store for Dynamo<X> {
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
         self.0.get(&text(key)).map_err(|_| Unavailable)
+    }
+
+    fn read_all(&mut self, keys: &[Key]) -> Vec<Result<Option<Item>, Unavailable>> {
+        let named: Vec<String> = keys.iter().map(text).collect();
+        let mut results = self.0.get_all(&named).into_iter();
+        keys.iter()
+            .map(|_| match results.next() {
+                Some(Ok(item)) => Ok(item),
+                Some(Err(_)) | None => Err(Unavailable),
+            })
+            .collect()
     }
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {

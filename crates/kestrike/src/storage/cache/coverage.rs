@@ -57,7 +57,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::super::store::{
-    Client, Key, Read, Refusal, Regression, Store, StoreError, Version, WatermarkLog,
+    AT_ONCE, Client, Key, Read, Refusal, Regression, Store, StoreError, Version, WatermarkLog,
 };
 use crate::failover::records::{CoveragePage, ShardRecord};
 use crate::net::ownership::Shard;
@@ -80,6 +80,23 @@ pub const ENTRY_LEN: usize = 48;
 /// The encoded bytes of a page holding `entries` entries.
 pub fn page_len(entries: usize) -> usize {
     CoveragePage::default().encoded_len() + entries * ENTRY_LEN
+}
+
+/// The store round trip, in microseconds, that [`fence_fits`] charges each store call of a fence pass.
+pub const FENCE_CALL_US: u64 = 100_000;
+
+/// The time, in microseconds, within which [`fence_fits`] requires one fence pass to end.
+pub const FENCE_SPAN_US: u64 = 30_000_000;
+
+/// `fence_calls` returns two store calls for each [`AT_ONCE`] pages, a partial group included.
+pub const fn fence_calls(pages: NonZeroU16) -> u64 {
+    2 * (pages.get() as u64).div_ceil(AT_ONCE as u64)
+}
+
+/// `fence_fits` reports whether `fence_calls(pages)` store calls of [`FENCE_CALL_US`] each end within
+/// [`FENCE_SPAN_US`].
+pub const fn fence_fits(pages: NonZeroU16) -> bool {
+    fence_calls(pages) * FENCE_CALL_US <= FENCE_SPAN_US
 }
 
 /// An inclusive interval of one key's versions, with `low <= high`.
@@ -1730,13 +1747,14 @@ impl Fencing {
         })
     }
 
-    /// The complete fencing of `record`'s pages by the tenure of `session`, in at most `rounds` [`fence_all`]
-    /// passes: the step every tenure runs before it serves, so its acknowledged coverage precedes successor admission.
+    /// `fenced` returns `Ok` when [`fence_all`] reports `Progress::Done`. The request budget is
+    /// `2 * rounds * pages`, capped at `usize::MAX`, where `pages` is the number of pages in `record`. A pass is
+    /// charged two requests for each page still unfenced and starts only while the budget covers that charge.
     ///
     /// # Errors
     ///
     /// [`FenceRefused`]: the construction's refusal, the first withdrawing step, or the lowest page still unfenced
-    /// after `rounds` passes.
+    /// when the budget covers no further pass.
     ///
     /// [`fence_all`]: Self::fence_all
     pub fn fenced<S: Store, L: WatermarkLog>(
@@ -1747,7 +1765,14 @@ impl Fencing {
         rounds: usize,
     ) -> Result<Self, FenceRefused> {
         let mut fencing = Self::new(record, session, intervals).map_err(FenceRefused::Fencing)?;
-        for _ in 0..rounds {
+        let pages = fencing.known.len();
+        let mut requests = rounds.saturating_mul(2).saturating_mul(pages);
+        loop {
+            let pass = 2 * (pages - fencing.fenced);
+            if pass > requests {
+                break;
+            }
+            requests -= pass;
             if fencing.fence_all(client).map_err(FenceRefused::Fence)? == Progress::Done {
                 return Ok(fencing);
             }

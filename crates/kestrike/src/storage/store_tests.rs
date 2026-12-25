@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use super::store::dynamo::{Dynamo, Exchange, Fault, classify};
 use super::store::sim::{Arm, MemLog, Point, Shared, hooked};
 use super::store::{
-    Bumped, Client, Item, Key, Outcome, Refusal, Regression, Store, StoreError, Unavailable,
-    Version, Watermark, WatermarkLog, Write,
+    AT_ONCE, Bumped, Client, Item, Key, Outcome, Refusal, Regression, Store, StoreError,
+    Unavailable, Version, Watermark, WatermarkLog, Write,
 };
 use super::store::{Enrolled, Read};
 use crate::failover::flip::{VolumeMismatch, volume_state};
@@ -3548,14 +3548,16 @@ fn a_failed_log_write_fails_every_result_of_a_raised_key_in_the_batch() {
     withdrawn(&mut owner);
 }
 
-/// [`Client::read_until`] ends its reads at the result its caller refuses. The caller refuses the third of four
-/// pages: the fourth receives no request, the results of the three keys read return, and one log write records the
-/// marks the second and third reads raised, the first page's mark being held from an earlier read (the first row).
+/// [`Client::read_until`] ends its reads at the result its caller refuses. The caller refuses the third of eighteen
+/// pages, whose first sixteen are one store call: the thirteen behind it in that call each receive one request,
+/// whose answer the client drops, the two of the next call receive none, the results of the three keys shown
+/// return, and one log write records the marks the second and third reads raised, the first page's mark being held
+/// from an earlier read (the first row). A client that reads every key ahead of its caller fails the two last
+/// counts, and one that reads a key a call fails the thirteen.
 /// Where that one log write fails, each result of a raised key answers the log's error, the refused one among them,
 /// the held page's result returns its value, the log keeps what it held and the client is withdrawn (the second
-/// row). A read that returns no value is shown to the caller as any result is: the caller refuses it, the two keys
-/// behind it receive no request, the error returns in its place, and with no mark raised no log write is made (the
-/// third row).
+/// row). A read that returns no value is shown to the caller as any result is: the caller refuses it, the
+/// error returns in its place, and with no mark raised no log write is made (the third row).
 #[test]
 fn read_until_ends_at_the_refused_result_and_records_the_marks_raised_with_one_log_write() {
     let log_error = Err(StoreError::Log);
@@ -3578,7 +3580,7 @@ fn read_until_ends_at_the_refused_result_and_records_the_marks_raised_with_one_l
         ),
     ] {
         let store = Shared::new();
-        let keys = paged(&store, 4);
+        let keys = paged(&store, 18);
         let log = Counted::default();
         let mut owner = Client::open(store.clone(), log.clone()).unwrap();
         owner.read::<CoveragePage>(keys[0]).unwrap();
@@ -3610,10 +3612,17 @@ fn read_until_ends_at_the_refused_result_and_records_the_marks_raised_with_one_l
             "{row}: the results shown to the caller"
         );
         for at in shown..keys.len() {
+            let (requests, place) = match at < AT_ONCE {
+                true => (
+                    1,
+                    "in the refused result's store call, receives one request",
+                ),
+                false => (0, "in the next store call, receives no request"),
+            };
             assert_eq!(
                 asked(&keys[at]),
-                unread[at],
-                "{row}: key {at}, behind the refusal, receives no request"
+                unread[at] + requests,
+                "{row}: key {at}, {place}"
             );
         }
         assert_eq!(log.writes.get(), opened + writes, "{row}: the log writes");

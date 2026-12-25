@@ -3754,7 +3754,8 @@ fn restart_intended(
     incarnation: &super::restarting::Incarnation,
 ) -> Option<(u64, u64)> {
     use crate::storage::store::Key;
-    let fence = crate::failover::restart::FENCE_ROUNDS as u64;
+    let rounds = crate::failover::restart::FENCE_ROUNDS as u64;
+    let fence = 1 + (rounds - 1) * u64::from(incarnation.pages);
     let lineage = inherits(report, incarnation);
     let (volume, shard) = match (incarnation.takeover, lineage) {
         (true, _) => (4, 4),
