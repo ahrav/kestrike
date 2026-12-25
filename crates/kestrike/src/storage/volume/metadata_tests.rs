@@ -166,6 +166,9 @@ fn rechecks_its_own_reading<D: Disk>(
     if admitted == Admitted::Inside {
         readings.retain(|(reading, _)| *reading != Some(end));
     }
+    if admitted == Admitted::SteppedBack {
+        readings.push((Some(end - 1), "below the end that a submission read"));
+    }
     for (reading, why) in readings {
         time.set(reading);
         assert_eq!(
@@ -200,21 +203,7 @@ fn rechecks_its_own_reading<D: Disk>(
                 "{case}: a Report submitted at the old end renewed the window"
             );
         }
-        Admitted::SteppedBack => {
-            time.set(Some(end - 1));
-            assert_eq!(
-                volume.metadata_step(1),
-                0,
-                "{case}: a reading below the end that a submission read keeps the command staged"
-            );
-            assert_eq!(
-                (volume.report.metadata_submitted, medium(control)),
-                (submitted, device),
-                "{case}: the stepped-back reading sends the device no command"
-            );
-            assert_eq!(staged(volume), [expect], "{case}: it stays staged");
-            return;
-        }
+        Admitted::SteppedBack => return,
     }
     assert!(
         volume.report.metadata_submitted > submitted && medium(control) > device,

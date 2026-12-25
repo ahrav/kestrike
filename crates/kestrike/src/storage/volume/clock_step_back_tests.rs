@@ -8,19 +8,13 @@ use super::super::test_platform::TestPlatform;
 use super::super::volume_fixture::{BUFFER, device_with};
 use super::Volume;
 use super::authority::{AuthorityRefusal, ServingClock};
+use super::authority_tests::Clock;
 use super::gate_fixture::{attach_reserving, bounds_with, limits, own, ticks};
 use crate::failover::serving::{Event, Machine, MetadataKind, Outcome, Rejection, State};
 use crate::storage::{Basis, ServingAuthority};
 
 const WINDOW: u64 = 1_000;
 const ROOT: MetadataKind = MetadataKind::CheckpointRoot;
-
-struct Reading(Rc<Cell<u64>>);
-impl ServingClock for Reading {
-    fn now_us(&self) -> Option<u64> {
-        Some(self.0.get())
-    }
-}
 
 /// `Asking` consumes `later` before reentering `authority`, so the nested read observes `later` and the outer read returns the original `time`.
 struct Asking {
@@ -63,7 +57,7 @@ fn authority(time: &Rc<Cell<u64>>) -> ServingAuthority {
     let bounds = bounds_with(limits(), WINDOW, 0);
     let session = crate::storage::next_session();
     let machine = Machine::issued(bounds, &session, own());
-    ServingAuthority::new(bounds, machine, Box::new(Reading(Rc::clone(time))), session)
+    ServingAuthority::new(bounds, machine, Box::new(Clock(Rc::clone(time))), session)
 }
 
 fn on_each_basis(history: impl Fn(Basis, &mut dyn Tenure, &Cell<u64>)) {
