@@ -89,6 +89,9 @@ mod early_end;
 #[path = "incarnation_unheld_park_tests.rs"]
 mod unheld_park;
 
+#[path = "incarnation_unknown_bump_tests.rs"]
+mod unknown_bump;
+
 /// The records, the reservation and the media one incarnation runs over: the warm volume its owner restarts on,
 /// or a volume that awaits its fresh first acquisition.
 struct World {
@@ -692,6 +695,15 @@ where
 /// driver offered, so it holds a run over a writer that refuses as well; what such a writer took is its case's
 /// to hold.
 fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
+    incarnation_over(world, link, drive, &mut world.local())
+}
+
+fn incarnation_over<R: HoldSource + HoldRecords>(
+    world: &World,
+    link: &Link,
+    drive: Drive<'_>,
+    local: &mut R,
+) -> Ran {
     let Drive {
         exit,
         halted,
@@ -749,7 +761,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
     };
     let recorder = Recorder::new(&world.store);
     let client = Client::open(recorder.clone(), log).unwrap();
-    let (mut local, mut plane) = (world.local(), fresh_tests::plane());
+    let mut plane = fresh_tests::plane();
     let (mut refusals, mut status) = (Refusals::default(), RecoveryStatus::NO_ATTEMPT);
     let volume = stored();
     if closed {
@@ -813,7 +825,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         instance: &unbound,
         execution: Execution::new([0; EXECUTION]),
         client,
-        local: &mut local,
+        local,
         plane: &mut plane,
         refusals: &mut refusals,
         device: Device {

@@ -5,18 +5,22 @@ use crate::failover::report::{
 };
 use crate::host::Inbound;
 
-struct Turned {
+pub(super) struct Turned {
     at: u64,
-    took: Vec<Status>,
+    pub(super) took: Vec<Status>,
     report: Vec<u8>,
-    healthy: bool,
+    pub(super) healthy: bool,
 }
 
-type Turns = Rc<RefCell<Vec<Turned>>>;
+pub(super) type Turns = Rc<RefCell<Vec<Turned>>>;
 
 /// Each callback invocation advances the clock by `STATUS_US` and runs `own`'s agent with `link.status.take()`
 /// and the latest shard record from `store`.
-fn watched(own: Host, store: &Shared, link: &'static Link) -> (impl FnMut() + use<>, Turns) {
+pub(super) fn watched(
+    own: Host,
+    store: &Shared,
+    link: &'static Link,
+) -> (impl FnMut() + use<>, Turns) {
     let peer = if own == c_host() {
         inputs().holder().host
     } else {
@@ -56,7 +60,7 @@ fn watched(own: Host, store: &Shared, link: &'static Link) -> (impl FnMut() + us
     (turn, turns)
 }
 
-fn sealed(turns: &Turns) -> Vec<Vec<VolumeEntry>> {
+pub(super) fn sealed(turns: &Turns) -> Vec<Vec<VolumeEntry>> {
     let shard = inputs().shard();
     let mut reader = Reader::default();
     (turns.borrow().iter())
@@ -69,7 +73,7 @@ fn sealed(turns: &Turns) -> Vec<Vec<VolumeEntry>> {
 }
 
 /// `fired` maps each firing catalog row to its severity and first firing turn (numbered from 1).
-fn fired(turns: &Turns) -> BTreeMap<String, (&'static str, u64)> {
+pub(super) fn fired(turns: &Turns) -> BTreeMap<String, (&'static str, u64)> {
     use crate::failover::report::alarm_tests::{Deltas, Input, catalog, evaluate};
     let mut reader = Reader::default();
     let records: Vec<Input> = (turns.borrow().iter())
