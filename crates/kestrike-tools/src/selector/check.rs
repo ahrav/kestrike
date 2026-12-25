@@ -3296,11 +3296,40 @@ fn beside(file: &str) -> &str {
 
 const SCOPE_VISITS: usize = 4096;
 const EXPANSIONS: usize = 65_536;
+const WALK_BYTES: usize = 1 << 26;
+
+/// `copied` returns an upper bound on the bytes of the module paths that [`loads`] builds for one
+/// scope: the call records, each item's path below `named`, each `path` value joined to `joins`,
+/// and the default files of each item, with the copies of `file` beside them and the copies the
+/// walk keeps of each file it visits.
+fn copied(lines: &[Line], calls: &[&str], file: &str, joins: &str, named: &str) -> usize {
+    let sum = |parts: &[usize]| {
+        parts
+            .iter()
+            .fold(0_usize, |sum, part| sum.saturating_add(*part))
+    };
+    let mut bytes = 0_usize;
+    for name in calls {
+        let record = sum(&[named.len(), joins.len(), file.len(), file.len()]);
+        bytes = sum(&[bytes, record, name.len(), name.len()]);
+    }
+    for line in lines {
+        let below = sum(&[named.len(), 1, line.name.len()]);
+        let defaults = sum(&[below.saturating_mul(10), 30, file.len(), file.len()]);
+        bytes = sum(&[bytes, below, defaults]);
+        for path in &line.paths {
+            let target = sum(&[joins.len(), 1, path.as_deref().map_or(0, str::len)]);
+            bytes = sum(&[bytes, target.saturating_mul(5), file.len()]);
+        }
+    }
+    bytes
+}
 
 fn loads(directory: &Path, parents: &mut Parents) -> Result<Loads, Error> {
     let mut found = Loads::default();
     let mut pending = vec![("mod.rs".to_owned(), String::new())];
     let mut walked = BTreeSet::new();
+    let mut bytes = 0_usize;
     while let Some((file, named)) = pending.pop() {
         if walked.contains(&(file.clone(), named.clone())) || !stands(&directory.join(&file))? {
             continue;
@@ -3326,6 +3355,16 @@ fn loads(directory: &Path, parents: &mut Parents) -> Result<Loads, Error> {
             if expansions > EXPANSIONS {
                 return Err(fault(format!(
                     "{}: the scopes of its inline modules give more than {EXPANSIONS} mod items and paths to walk",
+                    directory.join(&file).display()
+                )));
+            }
+            let names: Vec<&str> = (call.iter().map(String::as_str))
+                .chain(listed.iter().copied())
+                .collect();
+            bytes = bytes.saturating_add(copied(lines, &names, &file, &joins, &named));
+            if bytes > WALK_BYTES {
+                return Err(fault(format!(
+                    "{}: the walk of its tree builds more than {WALK_BYTES} bytes of module paths",
                     directory.join(&file).display()
                 )));
             }
@@ -4048,14 +4087,21 @@ struct Census {
 
 fn marked(path: &Path) -> Result<bool, Error> {
     let unread = |words: String| fault(format!("{}: {words}", path.display()));
-    let mut file = fs::File::options()
+    let opened = fs::File::options()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(path)
-        .map_err(|error| unread(error.to_string()))?;
+        .open(path);
+    let mut file = match opened {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(unread(error.to_string())),
+    };
     let status = file.metadata().map_err(|error| unread(error.to_string()))?;
     if !status.is_file() {
         return Err(unread("no regular file".to_owned()));
+    }
+    if status.len() > READ_BYTES {
+        return Err(unread(format!("over {READ_BYTES} bytes")));
     }
     let mut bytes = Vec::new();
     (&mut file)

@@ -5893,7 +5893,7 @@ fn a_wide_scope_below_conditional_paths_is_the_rule_s_fault_at_the_walk_s_second
         format!("{open}{lines}{}", "}\n".repeat(depth))
     };
     let mut found = Vec::new();
-    for wide in [50, 100] {
+    for wide in [50, 63] {
         let scratch = Top::new();
         let net = with_net(&scratch);
         append_to(&net.join("mod.rs"), "#[cfg(test)]\nmod holder;\n");
@@ -5904,13 +5904,42 @@ fn a_wide_scope_below_conditional_paths_is_the_rule_s_fault_at_the_walk_s_second
         let fault = super::net_unit_cited(&scratch.loaded())
             .err()
             .map(|error| shown(&[super::problem_of(&error)]).join(""));
-        let expected = (wide == 100).then(|| {
+        let expected = (wide == 63).then(|| {
             format!(
                 "unexpected {}: the scopes of its inline modules give more than 65536 mod items and paths to walk",
                 holder.display()
             )
         });
         found.push((wide, fault == expected, fault));
+    }
+    assert!(found.iter().all(|(_, held, _)| *held), "{found:#?}");
+}
+
+#[test]
+fn a_long_name_below_conditional_paths_is_the_rule_s_fault_at_the_walk_s_byte_bound() {
+    let nested = |depth: usize, leaf: &str| {
+        let open = "#[cfg_attr(loom, path = \"moved\")]\nmod inner {\n".repeat(depth);
+        format!("{open}mod {leaf};\n{}", "}\n".repeat(depth))
+    };
+    let mut found = Vec::new();
+    for long in [200, 16_000] {
+        let scratch = Top::new();
+        let net = with_net(&scratch);
+        append_to(&net.join("mod.rs"), "#[cfg(test)]\nmod holder;\n");
+        let holder = net.join("holder.rs");
+        fs::write(&holder, nested(10, &"a".repeat(long))).expect("the file is written");
+        let keeper = format!("#[cfg(test)]\n{KEEPER}");
+        fs::write(net.join("stale_tests.rs"), keeper).expect("the file is written");
+        let fault = super::net_unit_cited(&scratch.loaded())
+            .err()
+            .map(|error| shown(&[super::problem_of(&error)]).join(""));
+        let expected = (long == 16_000).then(|| {
+            format!(
+                "unexpected {}: the walk of its tree builds more than 67108864 bytes of module paths",
+                holder.display()
+            )
+        });
+        found.push((long, fault == expected, fault));
     }
     assert!(found.iter().all(|(_, held, _)| *held), "{found:#?}");
 }
@@ -5933,6 +5962,16 @@ fn a_file_under_another_suffix_longer_than_the_read_s_bound_is_the_rule_s_fault(
         .map(|error| shown(&[super::problem_of(&error)]).join(""));
     let expected = format!("unexpected {}: over 268435456 bytes", over.display());
     assert_eq!(fault, Some(expected));
+}
+
+#[test]
+fn an_entry_under_another_suffix_that_is_gone_at_its_open_holds_no_definition() {
+    let scratch = Top::new();
+    let gone = with_net(&scratch).join("gone.inc");
+    fs::write(&gone, KEEPER).expect("the file is written");
+    assert!(matches!(super::marked(&gone), Ok(true)));
+    fs::remove_file(&gone).expect("the file is removed");
+    assert!(matches!(super::marked(&gone), Ok(false)));
 }
 
 #[test]

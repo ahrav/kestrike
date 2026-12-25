@@ -339,6 +339,7 @@ fn a_build_step_that_fails_states_its_peak_and_its_remedy_ahead_of_the_lane_s_fa
 fn a_build_step_that_fails_states_its_failure_where_the_peak_s_check_does_not_answer() {
     let script = lane_script();
     let (bound, step) = (body(&script, "compiler_bound"), body(&script, "step"));
+    assert_eq!(bound.matches("limited=(timeout 30s)").count(), 1, "{bound}");
     let lane = Lane::new();
     let (root, evidence) = (lane.path("root"), lane.path("evidence"));
     made(&root.join("scripts"));

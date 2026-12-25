@@ -1,6 +1,7 @@
 //! [`bounded_by_work`] holds a child to a limit on a clock of the child's own work. The clock
 //! counts processor time reported by [`used`] for the child's PID, and each stretch of more than
-//! [`GRACE`] between observed processor-time increases, less [`GRACE`].
+//! [`GRACE`] between observed processor-time increases, less [`GRACE`]. Each increase takes its
+//! length off the sum of the counted stretches, down to zero.
 
 use std::cell::{Cell, RefCell};
 use std::fs;
@@ -77,7 +78,11 @@ impl<'a> Work<'a> {
 
     /// `now` returns the base before [`Work::started`]. Afterward, `now` returns the base plus
     /// the greatest processor time `used` has given and the counted stretches. A read that
-    /// fails or gives no greater time leaves the current stretch running.
+    /// fails or gives no greater time leaves the current stretch running. A greater read takes
+    /// its gain off the sum of the counted stretches, down to zero: the time of a waited-for
+    /// descendant arrives when the child reaps it, and the clock estimates that the descendant ran
+    /// during the stretches counted so far. The child's own later processor time cancels an
+    /// earlier counted wait the same way.
     ///
     /// # Panics
     ///
@@ -94,7 +99,7 @@ impl<'a> Work<'a> {
         let mut counted = state.stood.saturating_add(stretch);
         if let Some(read) = (self.used)(id).filter(|read| *read > state.used) {
             let gain = read.saturating_sub(state.used);
-            counted = state.stood.saturating_add(stretch.saturating_sub(gain));
+            counted = counted.saturating_sub(gain);
             state.used = read;
             state.stood = counted;
             state.advanced = wall;
@@ -148,7 +153,27 @@ fn the_work_clock_counts_processor_time_and_each_stretch_past_the_grace() {
         given.set(used.map(Duration::from_secs));
         found.push(work.now());
     }
-    assert_eq!(found, [0, 0, 1, 4, 4, 4, 6, 17, 27, 67, 107].map(at));
+    assert_eq!(found, [0, 0, 1, 4, 4, 4, 6, 17, 27, 60, 100].map(at));
+}
+
+#[test]
+fn the_work_clock_charges_a_reaped_descendant_once_behind_an_earlier_gain() {
+    let start = Instant::now();
+    let (wall, given) = (Cell::new(start), Cell::new(None));
+    let (read, clock) = (|_: libc::pid_t| given.get(), || wall.get());
+    let work = Work::new(&read, &clock);
+    work.started(1);
+    let mut found = Vec::new();
+    let reads = [(50_000, 10), (100_000, 90_010)]
+        .map(|(wall, used): (u64, u64)| (Duration::from_millis(wall), Duration::from_millis(used)));
+    for (elapsed, used) in reads {
+        wall.set(start + elapsed);
+        given.set(Some(used));
+        let reading = work.now().duration_since(start);
+        assert!(reading <= elapsed.max(used), "{reading:?} at {elapsed:?}");
+        found.push(reading);
+    }
+    assert_eq!(found, [45_000, 90_010].map(Duration::from_millis));
 }
 
 #[test]
