@@ -2732,6 +2732,85 @@ fn a_cold_open_under_a_time_ceiling_already_due_serves_the_owed_publication_and_
     });
 }
 
+/// The hold behind a pass that served a refused reservation's publication outlasts a time ceiling that is
+/// already due. The tenure's suffix reservation refuses `Chain`, so its open settles with the log closed and the
+/// publication owed over a record that names a checkpoint. Its first pass serves that publication and ends
+/// abandoned, under a budget that admits no copy, with the publication still due. The policy's ceiling, shorter
+/// than one view period, comes due again inside the hold, and the retry starts one view period or more behind
+/// the abandoned pass's end all the same: the ceiling ends the hold behind a cold open's publication alone.
+#[test]
+fn the_retry_behind_a_refused_reservation_s_pass_waits_one_view_period_under_a_ceiling_already_due()
+{
+    use super::status_tests::{Refused, refusing_volume};
+    use super::step_tests::{idle, step_duties};
+    const CEILING_US: u64 = 1_000;
+    let serve = || {
+        staged_over(refusing_volume(Refused::Region), |mut stage| {
+            let policy = policy_every(CEILING_US * 1_000);
+            let mut duties = step_duties(&stage, Some(policy));
+            // Each pass's start with whether it serves a due publication, and each pass's end with the Publishes
+            // settled and whether the publication is still due, at their turns' times.
+            let (mut starts, mut ends) = (Vec::new(), Vec::new());
+            let (mut closed, mut kept) = (false, None);
+            let done = Cell::new(false);
+            let (served, _) = stage.serve_until(
+                |_, _, stop| {
+                    if done.get() {
+                        stop.store(true, Ordering::Release);
+                    }
+                },
+                |owner, now| {
+                    let was_idle = idle(&duties);
+                    let exit = duties.turn(owner, now);
+                    closed |= duties.open_again;
+                    let capture = duties.capture.as_mut().unwrap();
+                    match (was_idle, matches!(capture.pass, Pass::Idle)) {
+                        (true, false) => {
+                            starts.push((now, capture.serving_due));
+                            if starts.len() == 1 {
+                                let none = EngineBudget::new(0);
+                                kept = Some(std::mem::replace(&mut capture.budget, none));
+                            }
+                        }
+                        (false, true) => {
+                            ends.push((now, capture.published, capture.publish_due));
+                            if let Some(budget) = kept.take() {
+                                capture.budget = budget;
+                            }
+                        }
+                        _ => {}
+                    }
+                    done.set(starts.len() == 2);
+                    exit
+                },
+            );
+            assert_eq!(served.exit, Exit::Stopped);
+            assert!(
+                closed,
+                "premise: the reservation refused and the open settled closed"
+            );
+            let ((first, serving), (ended, published, due)) = (starts[0], ends[0]);
+            assert_eq!(
+                (serving, published, due),
+                (true, 0, true),
+                "premise: the first pass served the owed publication and ended with it still due"
+            );
+            assert!(
+                first + CEILING_US < ended + VIEW_US,
+                "premise: the ceiling comes due again inside the hold: the pass started at {first} and ended \
+                 at {ended}"
+            );
+            let (retried, _) = starts[1];
+            assert!(
+                retried >= ended + VIEW_US,
+                "the retry waits one view period behind the abandoned pass's end at {ended}: it started at \
+                 {retried}"
+            );
+        })
+    };
+    crate::host::serve::tests::inline(serve);
+}
+
 /// A restart over a record that names no checkpoint owes its first publication from its open as a first
 /// acquisition does. Under a time ceiling no turn reaches, the first pass is in flight on the turn the open
 /// settles and serves the owed publication, and the owner's entry reads the publication owed on that turn.
