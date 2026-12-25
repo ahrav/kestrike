@@ -66,8 +66,8 @@ __attribute__((constructor)) static void defaulted(void)
 
 /*
  * The stages a start's script can name, each with the header's number for
- * it: the first and the last of each run of numbers that the header's table
- * reads alike, and the four it reads "stays alive".
+ * it: the first and the last number of each row of stages in the header's
+ * table, and three between.
  */
 static const struct {
 	const char *word;
@@ -163,9 +163,12 @@ int32_t kestrike_completion_release(kestrike_handle_token handle,
 }
 
 /*
- * A stop with nothing held and its outcome present, but under two scripts:
- * `held`, a stage held with no outcome, behind which a process stays alive,
- * and `held-with-outcome`, a stage held behind a proven stop.
+ * A stop with nothing held and its outcome present, but under two scripts,
+ * each a report that a stop which returns can give: `held`, the header pool
+ * held with no outcome, a release held ahead of the registration's undo, where
+ * the stop gave the unfinished requests none; and `held-with-outcome`, the
+ * port's close held behind a proven stop. A release held at the port's stop
+ * itself shows no stop proven and carries no outcome.
  */
 int32_t kestrike_stop(kestrike_runtime_token runtime,
 		      kestrike_stop_report *report)
@@ -183,9 +186,10 @@ int32_t kestrike_stop(kestrike_runtime_token runtime,
 	report->outcome = KESTRIKE_OUTCOME_STOPPED;
 	if (held || scripted("KESTRIKE_SCRIPT_STOP", "held-with-outcome")) {
 		report->held_present = KESTRIKE_PRESENT;
-		report->held = KESTRIKE_RELEASE_PORT_STOP;
+		report->held = KESTRIKE_RELEASE_PORT_CLOSE;
 	}
 	if (held) {
+		report->held = KESTRIKE_RELEASE_HEADER_POOL;
 		report->outcome_present = KESTRIKE_ABSENT;
 		report->outcome = 0;
 	}

@@ -6,7 +6,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
 use super::fixture::{BDF, Live};
-use super::lock::{DeviceLock, overflow_uid_at};
+use super::lock::{DeviceLock, ROUTE_STEP_LOCK, RouteStepLock, overflow_uid_at};
 
 fn scratch(prefix: &str) -> PathBuf {
     let base = super::fixture::temp_base();
@@ -314,6 +314,48 @@ fn each_refused_state_of_the_lock_directory_path_keeps_its_code() {
     );
 }
 
+/// ROUTE-STEP: the route-step lock holds its directory to the device lock's checks. A link to a directory, a
+/// dangling link and a directory with a group permission bit refuse it with the code that refuses the device lock
+/// there, and no entry is made in the link's target or in the directory with the bit. In a directory of the
+/// caller's own it is taken, and its one entry is `route-step.lock`.
+#[test]
+fn the_route_step_lock_holds_its_directory_to_the_device_lock_s_checks() {
+    let base = scratch("lock-directory-route-step");
+    let real = base.join("real");
+    fs::create_dir(&real).unwrap();
+    set_mode(&real, 0o700);
+    symlink(&real, base.join("to-dir")).unwrap();
+    symlink(base.join("absent"), base.join("dangling")).unwrap();
+    let open = base.join("group-write");
+    fs::create_dir(&open).unwrap();
+    set_mode(&open, 0o720);
+    let refused = ["to-dir", "dangling", "group-write"].map(|name| {
+        let dir = base.join(name);
+        let device = kind(&DeviceLock::acquire(&dir, BDF));
+        (kind(&RouteStepLock::acquire(&dir)), device)
+    });
+    // The link's target is listed ahead of the acquisition that makes its entry there.
+    let behind_the_link = names(&real);
+    let taken = kind(&RouteStepLock::acquire(&real));
+    let (made, unmade) = (names(&real), names(&open));
+    fs::remove_dir_all(&base).unwrap();
+    let denied = Err(io::ErrorKind::PermissionDenied);
+    let exists = Err(io::ErrorKind::AlreadyExists);
+    assert_eq!(
+        (refused, behind_the_link, taken, made, unmade),
+        (
+            [(denied, denied), (exists, exists), (denied, denied)],
+            Vec::new(),
+            Ok(()),
+            vec![ROUTE_STEP_LOCK.to_owned()],
+            Vec::new()
+        ),
+        "((the route-step lock's answer, the device lock's answer) for a link to a directory, a dangling link \
+         and a directory with a group bit, the entries of the link's target behind the refusals, the lock in \
+         a directory of the caller's own, that directory's entries, the entries of the directory with the bit)"
+    );
+}
+
 /// The lock directory's path fits `PATH_MAX`, but the joined entry path exceeds it.
 #[test]
 fn the_lock_entry_opens_in_the_checked_directory_where_its_joined_path_exceeds_path_max() {
@@ -355,7 +397,7 @@ const META: [&str; 10] = [
     "let", "meta", "=", "held", ".", "metadata", "(", ")", "?", ";",
 ];
 
-const ENTRY_PATH: &str = r#"format!("/proc/thread-self/fd/{}/{bdf}.lock", held.as_raw_fd())"#;
+const ENTRY_PATH: &str = r#"format!("/proc/thread-self/fd/{}/{name}", held.as_raw_fd())"#;
 
 const BY_DESCRIPTOR: [&str; 15] = [
     "let",
@@ -425,6 +467,20 @@ const ACQUIRE: &str = "pub fn acquire(dir: &Path, bdf: &str) -> io::Result<Self>
 const ACQUIRE_FOR_OWNER: &str =
     "fn acquire_for_owner(dir: &Path, bdf: &str, owner: u32) -> io::Result<Self>";
 
+const ENTRY: &str =
+    "fn lock_directory_entry(dir: &Path, name: &str, owner: u32) -> io::Result<File>";
+
+const ROUTE_STEP_ACQUIRE: &str =
+    "pub(super) fn acquire_within(dir: &Path, bound: Duration) -> io::Result<Self>";
+
+/// The device lock's one open of its entry.
+const DEVICE_OPEN: &str =
+    r#"let file = locked(lock_directory_entry(dir, &format!("{bdf}.lock"), owner)?)?;"#;
+
+/// The route-step lock's read of its owner and its one open of its entry.
+const ROUTE_STEP_OPEN: &str = r#"let owner = fs::metadata("/proc/thread-self")?.uid();
+        let file = waited(lock_directory_entry(dir, ROUTE_STEP_LOCK, owner)?, bound)?;"#;
+
 fn code_of(source: &str) -> String {
     let mut code = String::new();
     let mut rest = source;
@@ -471,19 +527,26 @@ fn count_in_body(code: &str, header: &str, text: &str) -> usize {
 fn entry_open_findings(source: &str) -> Vec<String> {
     let code = code_of(source);
     let tokens = crate::oracle::guard_tests::tokens(source);
-    let Some(body) = body(&tokens, "acquire_for_owner") else {
-        return vec!["no body of fn acquire_for_owner".to_owned()];
+    let Some(body) = body(&tokens, "lock_directory_entry") else {
+        return vec!["no body of fn lock_directory_entry".to_owned()];
     };
     let mut found = Vec::new();
     if count_in_body(&code, ACQUIRE, OWNER_READ) != 1 {
         found.push("the owner is not read once from /proc/thread-self and passed on".to_owned());
     }
-    if count_in_body(
-        &code,
-        ACQUIRE_FOR_OWNER,
-        &format!("let path = {ENTRY_PATH};"),
-    ) != 1
-    {
+    if count_in_body(&code, ACQUIRE_FOR_OWNER, DEVICE_OPEN) != 1 {
+        found.push(
+            "the device lock does not open its entry through lock_directory_entry".to_owned(),
+        );
+    }
+    if count_in_body(&code, ROUTE_STEP_ACQUIRE, ROUTE_STEP_OPEN) != 1 {
+        found.push(
+            "the route-step lock does not read its thread's owner and open its entry through \
+             lock_directory_entry"
+                .to_owned(),
+        );
+    }
+    if count_in_body(&code, ENTRY, &format!("let path = {ENTRY_PATH};")) != 1 {
         found.push(format!(
             "the entry path {ENTRY_PATH} stands other than once"
         ));
@@ -516,7 +579,7 @@ fn entry_open_findings(source: &str) -> Vec<String> {
         );
     }
     let calls: Vec<usize> = (1..body.len())
-        .filter(|&at| body[at - 1] == "lock_file" && body[at] == "(")
+        .filter(|&at| body[at - 1] == "lock_entry" && body[at] == "(")
         .collect();
     let argument_ok = calls.len() == 1
         && body[calls[0] + 1..]
@@ -524,28 +587,29 @@ fn entry_open_findings(source: &str) -> Vec<String> {
             .is_some_and(|argument| argument == ENTRY_ARGUMENT)
         && body.get(calls[0] + 1 + ENTRY_ARGUMENT.len()) == Some(&",");
     if !argument_ok {
-        found.push("lock_file is not called once with Path::new(&path)".to_owned());
+        found.push("lock_entry is not called once with Path::new(&path)".to_owned());
     }
     found
 }
 
 /// The source check requires `DeviceLock::acquire` to read the owner once from `/proc/thread-self` and pass it on,
-/// and `acquire_for_owner` to read its metadata from the `open_directory(dir)` descriptor and open the entry once
-/// through that descriptor's `/proc/thread-self/fd` path. The source check counts `OWNER_READ` and `ENTRY_PATH` in
-/// the code portion of each line. The test inspects source text because a single call holds both the checks and the
-/// open.
+/// the route-step lock's `acquire_within` to read its owner there as well, each of the two locks to open its entry through
+/// `lock_directory_entry` alone, and that function to read its metadata from the `open_directory(dir)` descriptor and
+/// open the entry once through that descriptor's `/proc/thread-self/fd` path. The source check counts `OWNER_READ`,
+/// `ENTRY_PATH` and each lock's open in the code portion of each line. The test inspects source text because a single
+/// call holds both the checks and the open.
 #[test]
 fn the_lock_entry_opens_through_the_checked_directory_descriptor_in_the_lock_source() {
     let source = LOCK_SOURCE;
     let leader_s_table = ENTRY_PATH.replace("/proc/thread-self/fd", "/proc/self/fd");
     let decoy = format!(
-        "{}\nfn decoy(held: &File, bdf: &str) -> String {{\n    let path = {ENTRY_PATH};\n    path\n}}\n",
+        "{}\nfn decoy(held: &File, name: &str) -> String {{\n    let path = {ENTRY_PATH};\n    path\n}}\n",
         source.replacen(ENTRY_PATH, &leader_s_table, 1)
     );
     let controls = [
         (
-            "lock_file(Path::new(&path), 0o600)",
-            "lock_file(&dir.join(format!(\"{bdf}.lock\")), 0o600)".to_owned(),
+            "lock_entry(Path::new(&path), 0o600)",
+            "lock_entry(&dir.join(name), 0o600)".to_owned(),
         ),
         (
             r#"let path = format!("/proc/thread-self/fd/{}"#,
@@ -596,6 +660,18 @@ fn the_lock_entry_opens_through_the_checked_directory_descriptor_in_the_lock_sou
             "if owner == overflow_uid()? {",
             "if owner == overflow_uid().unwrap_or(0) {".to_owned(),
         ),
+        (
+            r#"locked(lock_directory_entry(dir, &format!("{bdf}.lock"), owner)?)?"#,
+            r#"locked(lock_entry(&dir.join(format!("{bdf}.lock")), 0o600)?)?"#.to_owned(),
+        ),
+        (
+            "waited(lock_directory_entry(dir, ROUTE_STEP_LOCK, owner)?, bound)?",
+            "waited(lock_entry(&dir.join(ROUTE_STEP_LOCK), 0o600)?, bound)?".to_owned(),
+        ),
+        (
+            ROUTE_STEP_OPEN,
+            ROUTE_STEP_OPEN.replace("/proc/thread-self", "/proc/self"),
+        ),
     ];
     let findings = controls.each_ref().map(|(from, to)| {
         let planted = source.replacen(from, to, 1);
@@ -610,7 +686,7 @@ fn the_lock_entry_opens_through_the_checked_directory_descriptor_in_the_lock_sou
         (
             Vec::<String>::new(),
             [
-                "lock_file is not called once with Path::new(&path)".to_owned(),
+                "lock_entry is not called once with Path::new(&path)".to_owned(),
                 format!("the entry path {ENTRY_PATH} stands other than once"),
                 format!("the entry path {ENTRY_PATH} stands other than once"),
                 "the owner is not read once from /proc/thread-self and passed on".to_owned(),
@@ -626,6 +702,13 @@ fn the_lock_entry_opens_through_the_checked_directory_descriptor_in_the_lock_sou
                 "the overflow user ID is not read once ahead of the directory's open and creation"
                     .to_owned(),
                 "the overflow user ID is not read once ahead of the directory's open and creation"
+                    .to_owned(),
+                "the device lock does not open its entry through lock_directory_entry".to_owned(),
+                "the route-step lock does not read its thread's owner and open its entry through \
+                 lock_directory_entry"
+                    .to_owned(),
+                "the route-step lock does not read its thread's owner and open its entry through \
+                 lock_directory_entry"
                     .to_owned(),
             ]
             .map(|finding| (true, vec![finding])),
