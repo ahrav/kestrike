@@ -187,11 +187,14 @@ fn routed<T: std::fmt::Debug, E: std::fmt::Debug>(
 /// by each of its writes: the flip, the spare retirement where the volume record reads retired, where the shard
 /// record names the spare and where it names the volume in no role, each through `retire_spare` and through
 /// `judge_spare`, the judgment that the replacement of a volume calls by itself, and the store client's spare
-/// removal. Each
-/// refusal is the stale target's, ahead of every write, and the table stands as it was. The flip and the spare
+/// removal. Each of those refusals is the stale target's, ahead of every write, and the table stands as it was.
+/// The flip and the spare
 /// retirement refuse ahead of their first store request, so the flip gives the stale refusal also where the
 /// second shard's record stands a generation later, which a flip that read that record first would answer as a
-/// flip already made. The removal's one request is the row's own read of the record it judges.
+/// flip already made. The removal's one request is the row's own read of the record it judges. Two rows hand a
+/// step the first shard's request of the other role than the step serves, the spare request to the flip and the
+/// active request to the spare retirement: each is refused `Conflict` with no store request, since a step tests
+/// the role ahead of the shard, where a step that tests the shard first answers `Stale`.
 ///
 /// Which guard each row tests: the admission (`Retirement::admit`) holds the two admission rows, where `admit`
 /// stands in for it, and the store client's removal. An admission that compares `(g, owner, E)` and the volume
@@ -214,6 +217,7 @@ fn another_shard_s_request_is_refused_before_any_write(
     };
     let unadmitted = format!("{:?}", Err::<Admitted, _>(Stale::Target));
     let stale = format!("{:?}", ReconcileError::Stale);
+    let conflict = format!("{:?}", ReconcileError::Conflict);
     let unnamed = |table: &Shared| {
         rewrite_other(table, |record| ShardRecord {
             spare: None,
@@ -289,6 +293,16 @@ fn another_shard_s_request_is_refused_before_any_write(
             "the store client's spare removal",
             routed(|_| (), spare, removal),
             (format!("{:?}", StoreError::Stale(Stale::Target)), judged),
+        ),
+        (
+            "the flip over the first shard's spare request",
+            routed(|_| (), spare, flip),
+            (conflict.clone(), Vec::new()),
+        ),
+        (
+            "the spare retirement over the first shard's active request",
+            routed(|_| (), active, retire),
+            (conflict, Vec::new()),
         ),
     ];
     let wrong: Vec<String> = rows
