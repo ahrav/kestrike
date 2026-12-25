@@ -2123,6 +2123,7 @@ fn unguarded(
     let removal =
         "remove that page, with no owner started over the store meanwhile, and run the reset again";
     let unread = "the failed open or read shows nothing of what the page holds: keep the page, end what refused the open, and run the reset again";
+    let denied = "the refused open shows nothing of what the page holds: where the page's own mode or attributes refuse the open, remove that page, with no owner started over the store meanwhile; otherwise keep the page and end what refused the open; then run the reset again";
     let (refused, act) = match page {
         Ok(None) => return staged(Key::Page(shard, 0)),
         Ok(Some(Item { version, value })) => {
@@ -2140,6 +2141,7 @@ fn unguarded(
         Err(error) => {
             let act = match error.kind() {
                 io::ErrorKind::InvalidData => removal,
+                io::ErrorKind::PermissionDenied => denied,
                 _ => unread,
             };
             let refused =

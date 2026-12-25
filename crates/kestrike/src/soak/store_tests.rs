@@ -4610,7 +4610,7 @@ fn plan_refused(
     plant: impl FnOnce(&Path, &Path) -> PathBuf,
     entry: &str,
     (refusal, both): (&str, bool),
-) {
+) -> String {
     let (state, mut lock) = shardless(name);
     let store = state.join(STORE_DIR);
     let planted = plant(&state, &store);
@@ -4655,6 +4655,7 @@ fn plan_refused(
     assert_eq!(first.epoch().get(), 2, "a first run behind the reset");
     drop(lock);
     remove(&state);
+    ended
 }
 
 /// A second name of the watermark's file, for which both opens refuse the store: in the store directory,
@@ -4770,13 +4771,20 @@ fn a_reset_over_a_store_with_no_shard_record_refuses_a_plan_that_removes_a_first
         plant_first_page(store, &[0xff; 64], 0o600);
         store.join("page-1-0")
     };
-    plan_refused("reset-plan-malformed", malformed, page, unsent);
+    let ended = plan_refused("reset-plan-malformed", malformed, page, unsent);
+    let removal = ": remove that page, with no owner started over the store meanwhile, and run the reset again";
+    assert!(
+        ended.ends_with(removal),
+        "a page that does not load: {ended}"
+    );
     let closed = |state: &Path, store: &Path| {
         fs::write(state.join("authority"), b"a local record").unwrap();
         plant_first_page(store, &empty_first_page(), 0o400);
         store.join("page-1-0")
     };
-    plan_refused("reset-plan-mode", closed, page, unsent);
+    let ended = plan_refused("reset-plan-mode", closed, page, unsent);
+    let named = "remove that page, with no owner started over the store meanwhile";
+    assert!(ended.contains(named), "a page of mode 0400: {ended}");
 }
 
 #[test]
@@ -4990,15 +4998,14 @@ fn a_reset_over_a_first_run_s_empty_page_and_no_shard_record_goes_on_and_the_ope
 /// page, beside a local record, the open refuses the store for the page, the reset refuses the plan with
 /// nothing removed and the page's bytes as they stood, and the open still refuses. Once the page takes an
 /// open for writing, the store is the control's and the open takes it.
-#[test]
-fn a_reset_refuses_a_plan_over_a_first_page_that_takes_no_open_for_writing() {
+fn a_page_that_takes_no_open_refuses_the_plan(errno: i32, act: &str) {
     let (state, mut lock) = shardless("reset-plan-unwritable");
     let store = state.join(STORE_DIR);
     fs::write(state.join("authority"), b"a local record").unwrap();
     plant_first_page(&store, &empty_first_page(), 0o600);
     let stood = [names(&store), names(&state)];
     let page = fs::read(store.join("page-1-0")).unwrap();
-    UNWRITABLE.set(Some(libc::EPERM));
+    UNWRITABLE.set(Some(errno));
     let before = volume_session(&mut lock, "vol-0a");
     let (ended, removal) = reset_stopped_behind_its_first_removal(&mut lock);
     let behind = volume_session(&mut lock, "vol-0a");
@@ -5014,10 +5021,11 @@ fn a_reset_refuses_a_plan_over_a_first_page_that_takes_no_open_for_writing() {
             && ended.contains("so nothing is removed"),
         "{ended}"
     );
+    let removes = ended.contains("remove that page");
     assert!(
-        ended.ends_with(": keep the page, end what refused the open, and run the reset again")
-            && !ended.contains("remove that page"),
-        "a failed open names no removal of the page: {ended}"
+        ended.ends_with(act) && removes == (errno == libc::EPERM),
+        "errno {errno}: a refused open names the page's removal where its own state can refuse it, and a \
+         failed one names none: {ended}"
     );
     assert!(!removal, "the refused plan reached no removal");
     let behind = behind.map(|session| session.epoch().get()).unwrap_err();
@@ -5033,6 +5041,16 @@ fn a_reset_refuses_a_plan_over_a_first_page_that_takes_no_open_for_writing() {
     drop(lock);
     fs::remove_file(state.join("authority")).unwrap();
     remove(&state);
+}
+
+#[test]
+fn a_reset_refuses_a_plan_over_a_first_page_that_takes_no_open_for_writing() {
+    let denied = ": where the page's own mode or attributes refuse the open, remove that page, with no owner \
+                  started over the store meanwhile; otherwise keep the page and end what refused the open; then \
+                  run the reset again";
+    a_page_that_takes_no_open_refuses_the_plan(libc::EPERM, denied);
+    let unread = ": keep the page, end what refused the open, and run the reset again";
+    a_page_that_takes_no_open_refuses_the_plan(libc::EIO, unread);
 }
 
 /// An unmarked format 3 watermark of sixty-four slots, the fewest a file holds, as the decision on the format
@@ -6017,6 +6035,8 @@ fn the_store_s_open_removes_a_whole_and_an_empty_staging_record_and_the_next_cre
         "{} bytes that its record's proof accepts",
         slot(0, &created).len()
     );
+    let mut kept = kept;
+    kept.sort();
     assert_eq!(
         (kept, swept),
         (
