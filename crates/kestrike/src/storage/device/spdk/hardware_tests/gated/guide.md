@@ -1030,9 +1030,10 @@ with nothing printed where the cell's output holds no one `RESULT` line and one 
 no object with a format version and a verdict, and where a line does not print. The cell's report
 `cell-check.<ordinal>` keeps the cell's object.
 
-Under the event `replace` in the event arm the case runs one step more, behind a status of 0 and a passed
-result of the cell's check; [The check of a replace](#the-check-of-a-replace) states it. A rule of that step
-that fails changes the printed `RESULT` alone, and the step can end the case with 1 or 2 and no line.
+Under the event `replace` in the event arm the case runs one step more, behind a status of 0 of the cell's
+check; [The check of a replace](#the-check-of-a-replace) states it. There the case holds the cell's report
+back and publishes `cell-check.<ordinal>` once, behind the step, with the result it prints. The step can end
+the case with 1 or 2, with no line and no report.
 
 Under `event` with an instant the case judges the reading for the start the cell
 judged, the last start of the state directory, whenever the cell's check ended 0: it replays the record and
@@ -1192,7 +1193,8 @@ record:
 - `loss-report`: the control plane's report reads A lost, with no other volume impaired;
 - `provider`: the provider answers the create with B and lists B at its device's capacity under the layout of
   the create. The layout the receipt takes is the one A's volume record holds;
-- `spare-health` and `spare-attachment`: B reads available and attached to this host's instance alone;
+- `spare-health` and `spare-attachment`: the harness's own statements that B reads available and attached to
+  this host's instance alone. No reading of a control plane stands behind either;
 - `peers` and `era`: no peer host stands beside this one, and the attach entry takes the host report's era;
 - `displaced-listing`, twice: the two listings of A that the fenced flip asks read empty.
 
@@ -1232,7 +1234,7 @@ met by B's open, which refuses behind a `replace` that exited 0.
 | `played`: `qualification` | `gate`: `the test build's` |
 | `played`: `loss-report` | `volume`, A's volume ID; `health`, `lost`; `others`, the count of other impaired volumes, 0 |
 | `played`: `provider` | `token`, the receipt's; `volume`, B's volume ID; `units`, B's capacity in units of 4096 bytes; `layout`, the receipt's, with `units` (the units of the prefix), `slots`, `slot_units` and `entries` |
-| `played`: `spare-health`, `spare-attachment` | `volume`, B's volume ID, with `health`, `available`, and with `rows`, this host's instance alone |
+| `played`: `spare-health`, `spare-attachment` | `volume`, B's volume ID, with `health`, `available`, and with `rows`, this host's instance alone; each holds `stated_by`, `harness` |
 | `played`: `peers`, `era` | `rows`, empty, and `era`, the host report's |
 | `played`: `displaced-listing` | `volume`, A's volume ID; `at_us`, the listing's reading in microseconds; `rows`, empty |
 | `settle` | `requested_us` and `settle_us`: the request reading and the settle time of the listings, in microseconds |
@@ -1248,33 +1250,37 @@ its own that fails behind the flip, and a line that does not print, behind which
 
 ### The check of a replace
 
-The cycle's `check` runs with `KESTRIKE_CELL_EVENT=replace` in the event arm. Under that event and arm alone
-the cell's rule 4 asks a cold open at a higher generation than each line of the ledger, and `check` runs one
-step behind a cell's check that ended with 0 and a result that passed. The step judges the start the cell's
-check judged:
+The cycle's `check` runs with `KESTRIKE_CELL_EVENT=replace` in the event arm. Under that event and arm the
+cell's check reads `check:4` unless the judged start opened cold at a higher generation than each line of the
+ledger and `cell-generation.<ordinal>` of that start names the two opens; a record there that does not read
+exits 2. Under that event and arm alone the case holds the cell's report back and runs one step behind a
+cell's check that ended with 0. Where the cell's result passed, the step judges the start the cell's check
+judged:
 
-- it reads `check:4` where that start's open is not cold, where no `cell-generation.<ordinal>` record stands
-  for it, and where the record's successor generation is not the open's. A record that does not read as one
-  of this run, cycle and start ends the check with exit 2;
 - it requires the ledger's rows ahead of the judged open's session to be the pattern's acts, whole and in
   order, and ends with exit 1 where they are not. Each row is an act that A's owner acknowledged;
-- it takes each key whose last row is an invalidation of that tenure, and ends with exit 2 where the seed and
-  the key count leave no such key;
+- it takes each key that A left invalidated, a key whose last row is an invalidation of that tenure, and ends
+  with exit 2 where the seed and the key count leave no such key;
 - it sends each such key one fill at the invalidation's version and then one read, under the judged open's
-  session. The owner has to refuse the fill and the read has to miss. A fill that the owner acknowledges, and
-  a hit behind a refused fill, read `check:covered-fill`, name the key on standard error and end the step
-  with no further request. Another answer ends the check with exit 1.
+  session. The owner has to refuse the fill as `Contended`, the status the cache gives a covered version,
+  and the read has to miss. A fill that the owner acknowledges, and a hit behind a refused fill, read
+  `check:covered-fill`, name the key on standard error and end the step with no further request. A fill
+  that the owner refuses with another status or with none, as a device error, a pressure or a closed gate
+  ends it, ends the check with exit 1, and so does another answer.
 
-The step appends no row to the ledger and writes no record. A rule that fails replaces the cell's `RESULT`
-line: `ok` reads false under the rule's code. The control arm, and a check under another event, send no such
-fill and print the cell's result as it stands.
+The owner states the status of a refused fill in the reply's member `refused_as`. The step appends no row to
+the ledger. Behind the step the case publishes the report `cell-check.<ordinal>` once, under the ledger's
+lock: the cell's report as it was handed over, or, where a rule of the step failed, with that rule's result,
+which also replaces the cell's `RESULT` line. A step that ends with 1 or 2 publishes no report and prints no
+line. The control arm, and a check under another event, send no such fill: the cell's check publishes its
+report and the case prints the cell's result as it stands.
 
 A pass of the cycle shows one host and two volumes, neither physically removed. The cell reported the loss
 and answered the provider's create with a volume that stood already. The zone loop ran none of the steps: the
 case called them in its order. The pass shows that B opened cold at the generation behind A's, that each key
-missed ahead of its refill, and that B's owner refused a fill at each version an invalidation acknowledged on
-A covers: the owner read that coverage from the store's pages. A pass says nothing of a provider's detach or
-of a deployed control plane.
+missed ahead of its refill, and that, for each key that A left invalidated, B's owner refused a fill at the
+invalidation's version as contended: the owner read that coverage from the store's pages. A pass says nothing
+of a provider's detach or of a deployed control plane.
 
 ## The takeover's cases
 

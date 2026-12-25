@@ -2,26 +2,27 @@
 //! `Invalidate` of the tenure ahead, at that row's version, and then one `Get` of the key.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use serde_json::Value;
 
 use super::super::cell::binding::Host;
 use super::super::cell::channel::{Call, Replied};
-use super::super::cell::commands::{Var, last_open, pinned, state_held, stated_as, told};
+use super::super::cell::commands::{
+    Put, Var, check_as, check_with, last_open, pinned, state_held, stated_as, told,
+};
 use super::super::cell::exercise::Exercise;
 use super::super::cell::ledger::{Book, Ledger};
 use super::super::cell::ops::{Op, Request};
 use super::super::cell::pattern::Pattern;
 use super::super::cell::rules::{Arm, Event, Opening};
+use super::super::cell::state;
 use super::check::{failed_as, stated};
 use super::commands::usage;
-use super::replace::explains;
 
 pub(crate) const COVERED: &str = "check:covered-fill";
 
 pub(crate) const CONTENDED: &str = "Contended";
-
-const UNEXPLAINED: &str = "check:4";
 
 type Ended = (i32, String);
 
@@ -120,28 +121,26 @@ pub(crate) fn admitted(
 
 pub(crate) fn covered_over<C: Call>(
     exercise: &Exercise,
-    (last, open): (u64, &Opening),
-    pattern: &Pattern,
+    (pattern, ledger, open): (&Pattern, &Ledger, &Opening),
     connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
 ) -> Result<Option<&'static str>, Ended> {
-    let (base, dir) = (&exercise.base, exercise.base.state.as_path());
-    if !explains(dir, base, last, open).map_err(|why| (2, why))? {
-        return Ok(Some(UNEXPLAINED));
-    }
-    let held = Book::open(dir, &exercise.header()).map_err(|why| (2, why))?;
-    let (ledger, book) = held.ok_or((1, "no ledger stands behind the cell's check".to_owned()))?;
-    let covered = covered(pattern, &ledger, open)?;
+    let covered = covered(pattern, ledger, open)?;
     let mut call = connect(exercise, pattern, open).map_err(|why| (1, why))?;
     let admitted = admitted(pattern, &covered, open, &mut call).map_err(|why| (1, why))?;
-    drop(book);
     Ok(admitted.map(|why| {
         told(format_args!("{why}"));
         COVERED
     }))
 }
 
-pub(crate) fn failed(printed: &mut Vec<u8>, mut result: Value, rule: &str) {
+pub(crate) fn failed(printed: &mut Vec<u8>, report: &[u8], rule: &str) -> Option<Vec<u8>> {
+    let mut result = stated(printed)?;
     failed_as(&mut result, rule);
+    let text = std::str::from_utf8(report).ok()?;
+    let mut report: Value = serde_json::from_str(text.strip_suffix('\n')?).ok()?;
+    report
+        .as_object_mut()?
+        .insert("result".to_owned(), result.clone());
     let text = String::from_utf8_lossy(printed).into_owned();
     let lines: Vec<String> = (text.split('\n'))
         .map(|line| match line.strip_prefix("RESULT ") {
@@ -150,44 +149,92 @@ pub(crate) fn failed(printed: &mut Vec<u8>, mut result: Value, rule: &str) {
         })
         .collect();
     *printed = lines.join("\n").into_bytes();
+    Some(format!("{report}\n").into_bytes())
 }
+
+type Report = Option<(String, Vec<u8>)>;
 
 pub(crate) fn covered_as<C: Call>(
     var: Var<'_>,
     (owner, caller): (u32, (u32, &Host)),
     connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
-    printed: &mut Vec<u8>,
+    (printed, report): (&mut Vec<u8>, Report),
 ) -> i32 {
+    let ended = |why: String| {
+        told(format_args!("{why}"));
+        1
+    };
     let mut exercise = match stated_as(var, (owner, caller)) {
         Ok(exercise) => exercise,
         Err(why) => return usage(&why),
     };
-    let result = match stated(printed) {
-        Some(result) if result["ok"] == true => result,
-        _ => return 0,
+    let Some((name, report)) = report else {
+        return usage(
+            "the cell's check handed over no report: a check of a replace takes no instant of a hold",
+        );
     };
-    if (exercise.event, exercise.arm) != (Event::Replace, Arm::Event) {
-        return 0;
-    }
-    let judged = state_held(&exercise.base.state, owner)
-        .map_err(|why| (2, why))
-        .and_then(|held| {
-            exercise.base.state = pinned(&held);
-            let workload = exercise.snapshot().map_err(|why| (2, why))?;
+    let Some(result) = stated(printed) else {
+        return ended("the cell's check printed no one RESULT line".to_owned());
+    };
+    let held = match state_held(&exercise.base.state, owner) {
+        Ok(held) => held,
+        Err(why) => return usage(&why),
+    };
+    exercise.base.state = pinned(&held);
+    let dir = exercise.base.state.clone();
+    let (ledger, book) = match Book::open(&dir, &exercise.header()) {
+        Ok(Some(read)) => read,
+        Ok(None) => return ended("no ledger stands behind the cell's check".to_owned()),
+        Err(why) => return usage(&why),
+    };
+    let judged = match result["ok"] == true {
+        true => (exercise.snapshot().map_err(|why| (2, why))).and_then(|workload| {
             let (pattern, _) = exercise.shaped(&workload, None).map_err(|why| (2, why))?;
-            let (last, open) = last_open(&exercise, &workload).map_err(|why| (2, why))?;
-            covered_over(&exercise, (last, &open), &pattern, connect)
-        });
-    match judged {
-        Ok(None) => 0,
-        Ok(Some(rule)) => {
-            failed(printed, result, rule);
-            0
-        }
-        Err((2, why)) => usage(&why),
-        Err((_, why)) => {
-            told(format_args!("{why}"));
-            1
-        }
+            let (_, open) = last_open(&exercise, &workload).map_err(|why| (2, why))?;
+            covered_over(&exercise, (&pattern, &ledger, &open), connect)
+        }),
+        false => Ok(None),
+    };
+    let report = match judged {
+        Ok(None) => Some(report),
+        Ok(Some(rule)) => failed(printed, &report, rule),
+        Err((2, why)) => return usage(&why),
+        Err((_, why)) => return ended(why),
+    };
+    let published = match report {
+        Some(report) => state::publish(&dir, &name, &report),
+        None => Err(std::io::ErrorKind::InvalidData.into()),
+    };
+    drop(book);
+    match published {
+        Ok(()) => 0,
+        Err(error) => ended(format!("the check report: {:?}", error.kind())),
+    }
+}
+
+pub(crate) fn checked<C: Call, D: Call>(
+    var: Var<'_>,
+    caller: (u32, (u32, &Host)),
+    seams: (
+        impl FnOnce(&Path) -> Result<bool, String>,
+        impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
+    ),
+    connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<D, String>,
+    clock: &mut dyn FnMut() -> Option<u64>,
+    printed: &mut Vec<u8>,
+) -> i32 {
+    let replaced = Exercise::read(var)
+        .is_ok_and(|exercise| (exercise.event, exercise.arm) == (Event::Replace, Arm::Event));
+    if !replaced {
+        return check_as(var, caller, seams, clock, printed);
+    }
+    let mut report = None;
+    let mut hold = |_: &Path, name: &str, bytes: &[u8], _: Put| {
+        report = Some((name.to_owned(), bytes.to_vec()));
+        Ok(())
+    };
+    match check_with(var, caller, seams, clock, printed, Some(&mut hold)) {
+        0 => covered_as(var, caller, connect, (printed, report)),
+        exit => exit,
     }
 }

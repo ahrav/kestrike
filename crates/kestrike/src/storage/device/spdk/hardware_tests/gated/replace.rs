@@ -8,13 +8,13 @@ use serde_json::{Value, json};
 use super::super::cell::binding::{Host as CellHost, OwnerLock};
 use super::super::cell::commands::{Var, own_euid, pinned, roomed, ruled, told};
 use super::super::cell::exercise::{
-    ending, held, identity_serial, last_start, opening, ordinals, record_name, started,
+    ending, identity_serial, last_start, opening, ordinals, record_name, started,
 };
 use super::super::cell::inputs::{Base, Reader, placed};
 use super::super::cell::measure::{Device, device, fits, marked, tagged};
 use super::super::cell::owner::{FORM, MARKED, Opened, condemned_at_draw};
 use super::super::cell::record::{IDENTITY, identity};
-use super::super::cell::rules::{Composition, Event, Opening};
+use super::super::cell::rules::{Composition, Event};
 use super::super::cell::said::Deferred;
 use super::super::cell::state;
 use super::super::cell::tools::{Printed, window};
@@ -548,8 +548,18 @@ fn record(base: &Base, changed: &Changed, stated: &Stated<'_>) -> Value {
                     "entries": entries,
                 },
             },
-            {"play": "spare-health", "volume": successor, "health": "available"},
-            {"play": "spare-attachment", "volume": successor, "rows": [stated.instance]},
+            {
+                "play": "spare-health",
+                "volume": successor,
+                "health": "available",
+                "stated_by": "harness",
+            },
+            {
+                "play": "spare-attachment",
+                "volume": successor,
+                "rows": [stated.instance],
+                "stated_by": "harness",
+            },
             {"play": "peers", "rows": []},
             {"play": "era", "era": ERA},
             listing(&changed.fenced.listings[0]),
@@ -561,17 +571,6 @@ fn record(base: &Base, changed: &Changed, stated: &Stated<'_>) -> Value {
         },
         "acts": acts,
     })
-}
-
-pub(crate) fn explains(
-    dir: &Path,
-    base: &Base,
-    ordinal: u64,
-    open: &Opening,
-) -> Result<bool, String> {
-    let stated = held(dir, GENERATION, ordinal, base)?;
-    let behind = stated.and_then(|value| value["successor"]["generation"].as_u64());
-    Ok(open.open == Opened::Cold && behind.is_some() && behind == open.generation)
 }
 
 pub(crate) struct Given<'g> {

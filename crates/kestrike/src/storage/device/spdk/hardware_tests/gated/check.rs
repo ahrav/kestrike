@@ -60,10 +60,8 @@ pub(crate) fn check_command(var: Var<'_>) -> i32 {
             seen.note(&exercise.base.state);
             remote(exercise, pattern, opening)
         };
-        match commands::check_as(var, caller, (answers, calls), &mut clock_us, printed) {
-            0 => super::covered::covered_as(var, caller, remote, printed),
-            exit => exit,
-        }
+        let seams = (answers, calls);
+        super::covered::checked(var, caller, seams, remote, &mut clock_us, printed)
     };
     check_under(var, caller.0, cell, &mut Printed)
 }

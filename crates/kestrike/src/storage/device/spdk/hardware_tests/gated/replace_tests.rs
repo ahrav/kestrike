@@ -366,15 +366,15 @@ fn ledger(acts: &Acts, session: u64) -> Ledger {
     }
 }
 
-pub(super) fn opening_of(base: &Base, ordinal: u64) -> Opening {
+pub(super) fn opening_of(base: &Base, ordinal: u64, keys: u64) -> Opening {
     use super::super::cell::exercise::{composed, opening};
     let dir = base.state.as_path();
     let (read, _) = opening(dir, ordinal, base).unwrap().unwrap();
-    composed(dir, ordinal, read, base, (SEED, shape().keys)).unwrap()
+    composed(dir, ordinal, read, base, (SEED, keys)).unwrap()
 }
 
 fn opening(cell: &Cell, ordinal: u64) -> Opening {
-    opening_of(&cell.base, ordinal)
+    opening_of(&cell.base, ordinal, shape().keys)
 }
 
 fn answered(acts: &Acts, replies: &[Replied]) -> Vec<Answer> {
@@ -558,11 +558,17 @@ fn a_fill_at_a_version_the_volume_ahead_invalidated_is_refused_on_the_spare_at_t
             receipt.token()
         ))
     );
+    assert_eq!(
+        played[3],
+        json(&format!(
+            r#"{{"play":"spare-health","volume":"{SPARE}","health":"available","stated_by":"harness"}}"#
+        ))
+    );
     let instance = &cell.host.0;
     assert_eq!(
         played[4],
         json(&format!(
-            r#"{{"play":"spare-attachment","volume":"{SPARE}","rows":["{instance}"]}}"#
+            r#"{{"play":"spare-attachment","volume":"{SPARE}","rows":["{instance}"],"stated_by":"harness"}}"#
         ))
     );
     for (at, reading) in [(7, 7_000_000), (8, 8_000_000)] {
@@ -1396,22 +1402,45 @@ fn the_listings_are_taken_once_behind_the_witness_and_not_behind_an_earlier_refu
     );
 }
 
-/// The identity record takes the spare last. A write that fails behind the flip, the host-local record's or the
-/// generation record's, leaves the identity of the volume ahead, so the start's admission refuses the spare's
-/// device, and a second run of the change is refused as well.
+/// The identity record takes the spare last. A write that fails behind the flip, of the host-local record, of
+/// the generation record or of the identity record ahead of its rename, leaves the identity of the volume
+/// ahead. The start's admission then refuses the spare's device. So does the act of a start under the event
+/// `replace`, which reads a device of another serial than the identity record's as a change of its own: it
+/// exits 2 and writes nothing. A second run of the change, with the planted entry gone, is refused for the
+/// state the cut left.
 #[test]
 fn a_change_cut_behind_the_flip_keeps_the_identity_of_the_volume_ahead_and_a_start_refuses_the_spare()
  {
+    use super::super::cell::binding::{shard_held, superseded};
+    use super::super::cell::exercise::tenure_record;
     use super::super::cell::measure::{Unclaimed, admitted_by};
-    for (staging, why) in [
-        ("authority.tmp", "the host-local record"),
-        ("cell-generation.2.tmp", "cell-generation.2"),
-        ("cell-identity.tmp", "cell-identity: "),
-    ] {
+    use super::super::cell::replace::{Store, succeeded_by};
+    let rows = [
+        (
+            "authority.tmp",
+            "the host-local record",
+            "the device's kind states no volume ahead of its bind",
+            "the shard record names",
+        ),
+        (
+            "cell-generation.2.tmp",
+            "cell-generation.2",
+            "an entry stands at the staging name of cell-generation.2",
+            "is not that of",
+        ),
+        (
+            "cell-identity.tmp",
+            "cell-identity: ",
+            "cell-generation.2 stands, and a state directory takes one generation change",
+            "cell-generation.2 stands: a cycle takes one change",
+        ),
+    ];
+    for (staging, why, started, again) in rows {
         let mut cell = Cell::new();
         let arena = shape().arena(TestPlatform::heap(4096));
         let (mut ahead, _) = rig(&arena);
         filled_and_stopped(&cell, (&mut ahead, &mut Doubled::new()));
+        cell.lodge("tenure", 1, tenure_record(&cell.base, 1));
         let former = identity(&cell.base, &serial(&cell.ahead_volume()), NODES.0);
         let state = cell.base.state.clone();
         let cut = |volumes, units| {
@@ -1428,8 +1457,8 @@ fn a_change_cut_behind_the_flip_keeps_the_identity_of_the_volume_ahead_and_a_sta
             SPARE,
             "{staging}: the cut stands behind the flip"
         );
-        let held = state::read(&cell.base.state, IDENTITY).unwrap().unwrap();
-        assert_eq!(held, former, "{staging}");
+        let held_identity = state::read(&cell.base.state, IDENTITY).unwrap().unwrap();
+        assert_eq!(held_identity, former, "{staging}");
         let line = identity(&cell.base, &serial(SPARE), NODES.1);
         let admitted = admitted_by(&cell.base.state, &line, Step::Bind, || {
             panic!("a standing identity record takes no claim")
@@ -1437,7 +1466,31 @@ fn a_change_cut_behind_the_flip_keeps_the_identity_of_the_volume_ahead_and_a_sta
         let refused =
             matches!(&admitted, Err(Unclaimed::Refused(why)) if why.contains("or device"));
         assert!(refused, "{staging}: {admitted:?}");
-        assert!(act(&mut cell).is_err(), "{staging}: a second run");
+
+        let before = held(&cell);
+        let store = Store {
+            held: &shard_held,
+            superseded: &superseded,
+        };
+        let ended = std::cell::Cell::new(None);
+        let probed = Ok(spare_device(&cell));
+        let given = (&cell.base, Event::Replace);
+        let unstarted = succeeded_by(
+            probed,
+            given,
+            (None, None),
+            &cell.setup.lock,
+            &ended,
+            &store,
+        );
+        let (exit, told) = ended.take().expect("the start's act ends the start");
+        assert!(unstarted.is_err() && exit == 2, "{staging}: {told}");
+        assert!(told.contains(started), "{staging}: {told}");
+        assert_eq!(held(&cell), before, "{staging}: the start's act wrote");
+
+        std::fs::remove_file(cell.base.state.join(staging)).unwrap();
+        let second = act(&mut cell).unwrap_err();
+        assert!(second.contains(again), "{staging}: {second}");
         assert_eq!(
             state::read(&cell.base.state, IDENTITY).unwrap(),
             Some(former),
