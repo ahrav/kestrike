@@ -4,7 +4,7 @@ use std::fs::{self, File};
 use std::io::ErrorKind;
 use std::path::PathBuf;
 
-use super::{Region, answered};
+use super::{Region, answered, whole};
 
 /// A scratch file of `bytes` and a region of `size` bytes from `at` over it.
 fn region(bytes: &[u8], at: u64, size: u64) -> (Region, PathBuf) {
@@ -54,4 +54,27 @@ fn an_access_that_would_end_past_the_region_is_refused_and_writes_nothing() {
 fn a_request_failed_where_it_answered_a_negative_number_and_no_other() {
     let answers = [-1, i32::MIN, 0, 7, i32::MAX].map(|answer| answered(answer).is_ok());
     assert_eq!(answers, [false, false, true, true, true]);
+}
+
+/// An access of a register is made again behind an interruption, which moved no byte, and behind nothing else. A count other than four is refused with no second access, so a rule that went on behind a short count, as a stream's helpers do, would write a register in two parts beneath one call; an error ends the access where it is made. Each row scripts the answers of the accesses in turn, with four for any access past the script, and holds the result and the count of accesses made.
+#[test]
+fn an_access_is_made_again_behind_an_interruption_and_behind_nothing_else() {
+    let made = |answers: &[Result<usize, ErrorKind>]| {
+        let mut made = 0;
+        let result = whole(|| {
+            let answer = answers.get(made).copied().unwrap_or(Ok(4));
+            made += 1;
+            answer.map_err(Into::into)
+        });
+        (result.map_err(|error| error.kind()), made)
+    };
+    let interrupted = Err(ErrorKind::Interrupted);
+    assert_eq!(made(&[Ok(4)]), (Ok(()), 1));
+    assert_eq!(made(&[interrupted, interrupted, Ok(4)]), (Ok(()), 3));
+    assert_eq!(made(&[Ok(2), Ok(2)]), (Err(ErrorKind::UnexpectedEof), 1));
+    assert_eq!(made(&[Ok(0)]), (Err(ErrorKind::UnexpectedEof), 1));
+    assert_eq!(
+        made(&[Err(ErrorKind::BrokenPipe)]),
+        (Err(ErrorKind::BrokenPipe), 1)
+    );
 }
