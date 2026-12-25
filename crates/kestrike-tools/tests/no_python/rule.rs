@@ -769,10 +769,14 @@ fn a_constant_s_value_is_read_behind_a_type_that_a_macro_s_call_in_braces_spells
 /// a reader that finds no value behind such a call passes it.
 ///
 /// Where the value inside the group names the interpreter, the value behind the group is
-/// read as well: a compiler takes that one. The constant of the last two sources holds the
-/// interpreter's absolute path behind a call whose group holds `python3` and `git` in turn,
-/// and each draws the constant's own line. A reader that takes the value inside the group
-/// alone holds the bare name for the first constant and draws no line for it.
+/// read as well: a compiler takes that one. The constant of the last three sources holds
+/// the interpreter's absolute path behind a call whose group holds `python3`, `git`, and
+/// `python3` with a word between its `;` and the group's `)`, and each draws the constant's
+/// own line. A reader that takes the value inside the group alone holds the bare name for
+/// the first constant and draws no line for it, and one that asks for the `)` directly
+/// behind that `;` draws none for the third. The last source holds the first declaration
+/// whole inside another call's round group, and draws the constant's line as well: a
+/// reader that takes the value behind the outer group for the constant's draws none.
 #[test]
 fn a_constant_s_value_is_read_behind_a_type_that_a_macro_s_call_in_round_or_square_brackets_spells()
 {
@@ -803,10 +807,16 @@ fn a_constant_s_value_is_read_behind_a_type_that_a_macro_s_call_in_round_or_squa
     }
     let open = format!("const P: ty!( = \"python3\";\n\nfn run() {{\n{start}\n}}\n");
     assert_eq!(launched(&open), [start]);
-    for inside in ["python3", "git"] {
-        let held = format!("const P: ty!(= \"{inside}\";) = \"/usr/bin/python3\";");
-        assert_eq!(launched(&format!("{held}\n")), [held.as_str()], "{inside}");
+    for call in [
+        "ty!(= \"python3\";)",
+        "ty!(= \"git\";)",
+        "ty!(= \"python3\"; ignored)",
+    ] {
+        let held = format!("const P: {call} = \"/usr/bin/python3\";");
+        assert_eq!(launched(&format!("{held}\n")), [held.as_str()], "{call}");
     }
+    let held = "m!(const P: ty!(= \"python3\";) = \"/usr/bin/python3\";);";
+    assert_eq!(launched(&format!("{held}\n")), [held]);
 }
 
 #[test]
@@ -2488,16 +2498,19 @@ fn the_matching_of_brackets_asks_for_each_piece_a_bounded_number_of_times() {
 
 /// The search for a constant's value is recorded for every piece in one reading of the
 /// pieces: the index of the first `=`, `;` or `{` outside square brackets from there, and
-/// the count of the pieces where none follows. The six lists are worked by hand. In the
+/// the count of the pieces where none follows. The eight lists are worked by hand. In the
 /// first a `;` inside square brackets ends the search from inside them and none from ahead
 /// of them, and a `]` that closes nothing is passed. In the second a `{` behind a word and a
 /// `!` is passed with its group, and a `{` behind a word alone ends the search. In the third
 /// a `(` behind a word and a `!` is passed with its group, and a `(` behind a word alone is
 /// no mark of the search, which ends at the `=` inside it. In the fourth the group of such
 /// a `(` holds a `=`, a literal that names the interpreter, written `p`, and a `;`, and the
-/// search from ahead of the group ends at that `=`. In the fifth the `(` of a
+/// search from ahead of the group ends at that `=`; the entry of that `;` is the `=` behind
+/// the group, also where a word stands between the `;` and the group's `)`, as the fifth
+/// list holds, and where another call's group stands around the declaration, as the sixth
+/// holds: the entry stays that of the inner group. In the seventh the `(` of a
 /// macro's call never closes, since the inner `(` takes the one `)`, and the search reads on
-/// inside the call. In the sixth the outer `[` never closes, so the search from it and from
+/// inside the call. In the eighth the outer `[` never closes, so the search from it and from
 /// ahead of it meets nothing.
 ///
 /// The last list is 32 declarations whose square bracket never closes, each two words, a
@@ -2530,7 +2543,12 @@ fn the_search_for_a_constant_s_value_asks_for_each_piece_a_bounded_number_of_tim
     let (stops, _) = valuing(b"a:a!(=)=\0;a(=)");
     assert_eq!(stops, [7, 7, 7, 7, 7, 5, 7, 7, 9, 9, 12, 12, 12, 14]);
     let (stops, _) = valuing(b"a:a!(=p;)=\0;");
-    assert_eq!(stops, [5, 5, 5, 5, 5, 5, 7, 7, 9, 9, 11, 11]);
+    assert_eq!(stops, [5, 5, 5, 5, 5, 5, 7, 9, 9, 9, 11, 11]);
+    let (stops, _) = valuing(b"a:a!(=p;a)=\0;");
+    assert_eq!(stops, [5, 5, 5, 5, 5, 5, 7, 10, 10, 10, 10, 12, 12]);
+    let (stops, _) = valuing(b"a!(a:a!(=p;)=\0;)");
+    let nested = [8, 8, 8, 8, 8, 8, 8, 8, 8, 10, 12, 12, 12, 14, 14, 16];
+    assert_eq!(stops, nested);
     let (stops, _) = valuing(b"a!((=)");
     assert_eq!(stops, [4, 4, 4, 4, 4, 6]);
     let (stops, _) = valuing(b"[a[=]");

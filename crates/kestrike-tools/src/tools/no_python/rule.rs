@@ -399,7 +399,9 @@ pub fn matched(
 /// and a `!` opens such a group as well and is passed to the `)` that brings the count of
 /// `(` and `)` behind it to nothing, unless the search inside the group ends there at a
 /// value that names the interpreter, a `=`, a literal for which `named` holds and a `;`:
-/// that reading stands, so that no constant passes which it refused. Where no `)` closes
+/// that reading stands, so that no constant passes which it refused, and the entry of
+/// that `;` is the end of the search behind the innermost such group, where a reader finds
+/// the value that a compiler takes. Where no `)` closes
 /// the group, and behind every other `(`, the search goes on with the next piece, since a
 /// `(` is no mark of the search.
 ///
@@ -473,7 +475,15 @@ pub fn valued(
                         && named(next + 1)
                         && kind(next + 2) == b';';
                     match inside {
-                        true => next,
+                        // For a reader that takes the value behind the group as well, the
+                        // entry of that `;` is where the search behind the group ends. A
+                        // group around this one finds the entry set and leaves it.
+                        true => {
+                            if stops[next + 2] == next + 2 {
+                                stops[next + 2] = behind(&stops, close);
+                            }
+                            next
+                        }
                         false => behind(&stops, close),
                     }
                 }
@@ -688,7 +698,7 @@ fn spells(held: &[u8]) -> (bool, bool) {
 ///   behind a type that a macro's call spells, a word, `!` and the group, whichever of the
 ///   three kinds of bracket opens it, and a value inside such a group in round brackets
 ///   that names the interpreter counts as the constant's, beside the value behind the
-///   group where the group's `)` stands directly behind the inner value's `;`. A brace of
+///   group. A brace of
 ///   another kind that
 ///   stands in the type outside square brackets and outside such a group, as that of a
 ///   const argument in `Name<{ N }>`, ends the
@@ -1129,12 +1139,12 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                 let literal = text(value).filter(|_| mark(value + 1, b';'));
                 let python = literal.is_some_and(program);
                 kept(&mut declared, (constant, python), &mut room)?;
-                // A value that names the interpreter inside a call's round group, with the
-                // group's `)` directly behind its `;`, stands ahead of the value that a
-                // compiler takes. The search from that `)` ends at that value, and the
-                // reader reads it as well.
-                let outer = match python && mark(value + 2, b')') {
-                    true => Some(ends[value + 2] + 1).filter(|outer| mark(outer - 1, b'=')),
+                // A value that names the interpreter inside a call's round group stands ahead
+                // of the value that a compiler takes. For such a group the entry of the inner
+                // value's `;` is where the search behind the group ends, and the reader
+                // reads the value there as well.
+                let outer = match python {
+                    true => Some(ends[value + 1] + 1).filter(|outer| mark(outer - 1, b'=')),
                     false => None,
                 };
                 for value in [Some(value), outer].into_iter().flatten() {
