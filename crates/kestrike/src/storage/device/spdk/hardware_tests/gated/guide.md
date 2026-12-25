@@ -1248,21 +1248,28 @@ same names and bytes.
   | `KESTRIKE_CELL_FORMER_INSTANCE` | A's instance ID |
   | `KESTRIKE_CELL_FORMER_SESSION` | the `session` of A's last open record |
   | `KESTRIKE_CELL_DETACHED_US` | the reading at which the provider's detach of A returned |
-  | `KESTRIKE_CELL_LISTING_FIRST`, `KESTRIKE_CELL_LISTING_SECOND` | `<reading>:<row>,<row>`: the reading taken ahead of an attachment listing of the volume, and the rows the provider returned, each 1 to 63 printable ASCII bytes; a listing with no row ends at the colon |
+  | `KESTRIKE_CELL_LISTING_FIRST`, `KESTRIKE_CELL_LISTING_SECOND` | `<reading>:<volume>:<row>,<row>`: the reading taken ahead of an attachment listing, the ID of the volume that was listed, and the instance ID of each attachment record the provider returned, each 1 to 63 bytes of `!` to `~` with no comma |
 
   The three readings are microseconds of Unix time on one clock. The mark's settle time is the zone loop's
   default, 300 seconds: the first listing's reading stands at least that far behind the detach's, and the
-  second's at least that far behind the first's. The case hands the readings and the rows to the product
+  second's at least that far behind the first's. Each listing names the bound volume and holds B's instance,
+  since the caller attaches B at the cycle's begin: the owner refuses another volume and a listing with no
+  row of B, an empty one among them, with the code `carried`. It refuses with the code `mark`, ahead of the
+  end of A's attach, a second listing whose reading lies ahead of B's own reading of Unix time or more than
+  900 seconds behind it. The case hands the readings and the rows to the product
   unjudged. It exits 2 ahead of its launch for a word it cannot take, and for `KESTRIKE_CELL_EVENT`, as the
   gated `start` does. Behind a launch that opened, it reads `cell-successor.<ordinal>` beside the open
-  record and exits 1 where the record does not read or states another tenure or open than the open record.
+  record and exits 1 where the record does not read, is a restart's, states another tenure or open than the
+  open record, or the open is not `warm`. The unit stays active behind that exit until `stop` ends it.
 - **`successor_owner`** admits the carried store, plays the zone loop's acts and takes the volume over.
   Ahead of every store write and device step it refuses, with the code `carried`, a state directory with no
   `soak-store`, a store with no shard record, no record of the bound volume or a missing coverage page, a
-  shard record of another owner or tenure than `KESTRIKE_CELL_FORMER_SESSION`, an owner's entry bound to
+  shard record of another owner or tenure than `KESTRIKE_CELL_FORMER_SESSION` or with no checkpoint of that
+  tenure, an owner's entry bound to
   another instance than `KESTRIKE_CELL_FORMER_INSTANCE`, and a volume record that holds an entry of B. It
   then calls the product's wait twice. In the first call, B is named in no role. The first view period
-  records B's attach (`attach`), the wait's own role read enrolls B's pair (`enroll`), and the second view
+  records B's attach (`attach`), the wait's own role read enrolls B's pair, which the harness reads back as
+  B's own pair behind the enrollment's write of the shard record (`enroll`, outcome `seen`), and the second view
   period reserves B's slot (`reserve`), designates B (`designate`), ends A's attach (`end`) and writes the
   takeover fence's mark over the two listings (`mark`). Each act runs once through the product's reconciler,
   and a refused act ends the case with a refused open whose code is the act's name and whose reason is the
@@ -1392,3 +1399,21 @@ record names, and rule 3 reads it as a cell's own restart. Behind `CLOCK`, `chec
 A pass shows the former's two replies, its ledger and the successor's answers on this pair of hosts. The
 instants stand in the record for a reader: no rule compares them, since two hosts' clocks and the caller's
 state them. The check does not tell by which sequence the successor's open took the volume.
+
+The takeover starts from a mark that the harness established. The zone loop records a standby's attach ahead
+of the attach request, ends the owner's attach ahead of its detach, acts on a live nomination, takes a
+fresh listing of its own and reads its own host report. The harness writes the same records behind the
+provider's detach from the caller's two listings and does none of those. A pass therefore shows the
+product's takeover from a standing mark, and leaves the zone loop's own ordering to its own cases.
+
+A start that is refused ahead of the gated tenure publishes the open record alone and leaves no
+`cell-successor`: a refusal at the owner's entry, its bind, its custody or its arena. A refusal inside the
+tenure, the codes `carried`, `pair`, `local`, `store`, an act's name and a refused takeover among them,
+publishes the record ahead of the refused open. A store read that fails ahead of an act is recorded as
+`read`, the record's last entry, and ends the case under that code. A restart's record is accepted where
+its first Report shows B's pair holding; a takeover's where its first Report shows A's pair holding and its
+second B's pair alone, where each Report's rows are what its bytes hold, and where the mark's reading
+stands at or behind the second listing's by 900 seconds at most and at or ahead of the first Report's.
+
+A cycle on a volume begins with no registration of an earlier cycle on it. On B the first `check` runs
+ahead of any `fill` of B: it is the one that shows what A had acknowledged.
