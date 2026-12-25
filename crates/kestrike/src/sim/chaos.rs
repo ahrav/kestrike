@@ -286,7 +286,7 @@ const RETRIES: &str = "the failure branch retries and returns no outcome";
 /// `IncrementError::Contended` when its budget ends after a failed exchange,
 /// the outcome of the `exchange-lost` point.
 #[cfg(test)]
-pub(crate) const DECLINED: [Candidate; 48] = [
+pub(crate) const DECLINED: [Candidate; 49] = [
     Candidate {
         function: "TableImage::try_lock",
         file: "storage/tables.rs",
@@ -494,6 +494,20 @@ pub(crate) const DECLINED: [Candidate; 48] = [
              `Mappings::write_kept` calls it, and only `Mappings::write`, through \
              `Mappings::write_bytes`, and the measurement cell's record write call that; the \
              cell and the crates' tests call `Mappings::write`, and no profile's plan runs them",
+        ),
+    },
+    Candidate {
+        function: "Record::open",
+        file: "bind/supervise/record.rs",
+        kind: Attempt::TryLock,
+        outcome: "`Ok(None)`, with no record made, while another open file holds the lock of the \
+                  state directory, as a running supervisor's does; the lock's own error otherwise",
+        disposition: Disposition::Declined(
+            "no profile enters the function: by the callers in the source, only `supervise` of \
+             `bind/supervise/shell.rs` and the cases of `bind::supervise` call it, and only \
+             those cases call `supervise`, whose module compiles for tests and under the lab \
+             cfg alone; the supervisor's shell is the loop of a parent process that starts each \
+             incarnation of a volume's owner as its child, and no profile's plan runs it",
         ),
     },
     Candidate {

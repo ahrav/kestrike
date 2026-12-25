@@ -1504,8 +1504,19 @@ What the read does not see:
     and a host with a start in every window never does.
   - `kestrike-bind: identity: unverifiable what=processes-listing` and
     `kestrike-bind: identity: unverifiable what=rings-listing`: every listing of the process table the reading
-    allows found a process no earlier one listed, or, for the descriptors, followed a fall of the last task ID;
-    run step 2 and this step again once the starts have stopped.
+    allows found a process no earlier one listed, or, for the descriptors, followed a fall of the last task ID.
+    The tool asks these two causes again by itself: where a reading ended so and no reading of the check found
+    the volume in use, it waits 10 seconds (`LISTING_PAUSE` in `bind/identity.rs`) and makes the whole check again
+    from its first reading, over a fresh mount table. A check is made four times in all at the most for each of a
+    bind's two checks (`UNUSED_TRIES`), whatever mix of these two causes and of the device event of the item on
+    `what=loops` below ended its tries, so three waits at the most stand inside one check. A check whose reading
+    ended on a listing makes its other readings: where they find a use it ends as
+    `kestrike-bind: identity: in-use device=`, and where one of them has no answer for another cause it ends on
+    that cause's line, each with no check made again. So one of these two lines stands behind four whole checks
+    of which the last ended on a listing, and the `asked again` lines ahead of it (the item on `what=loops`) name
+    the cause that ended each earlier check: the host still started a process inside every listing of a reading,
+    the check had no answer, the controller is still on `nvme`, and no later step follows it. Run step 2 and this
+    step again once the starts have stopped.
   - `kestrike-bind: identity: unverifiable what=processes-threads` and
     `kestrike-bind: identity: unverifiable what=rings-threads`: a process started or ended threads through every
     listing of its threads the reading allows; run step 2 and this step again.
@@ -1554,18 +1565,23 @@ What the read does not see:
   - Under each of these labels, where the refusal stays, escalate to `{escalation_owner}` with the output.
   - `kestrike-bind: identity: unverifiable what=loops` behind a bind whose readings waited: the host may have
     sent a device event between the check's two readings of the loop devices, which stand ahead of the three
-    readings of the processes and behind them. The tool asks that one cause again by itself: where the count of
-    device events differs between the two readings and no reading found the volume in use, it makes the whole
-    check again from its first reading, over a fresh mount table and with no pause, through four whole checks
-    in all for each of a bind's two checks (`UNUSED_TRIES` in `bind/identity.rs`). A check whose two loop
-    readings read two counts and that found a use ends as `kestrike-bind: identity: in-use device=`, with no
-    check made again. Behind the bind, ahead of
+    readings of the processes and behind them. The tool asks that cause again by itself, as it asks the two
+    listing causes of the item above: where the count of device events differs between the two readings and no
+    reading found the volume in use, it makes the whole check again from its first reading, over a fresh mount
+    table and with no pause, through four whole checks in all for each of a bind's two checks (`UNUSED_TRIES` in
+    `bind/identity.rs`), a bound that the three causes share. A check whose two loop readings read two counts
+    and that found a use ends as `kestrike-bind: identity: in-use device=`, with no check made again; where a
+    target's or a gadget's listing names another node than the volume's, such a check ends as `what=targets` or
+    `what=gadgets` ahead of the use of an NVMe target passthrough or of an open character node, with no check
+    made again either. Behind the bind, ahead of
     a refusal's line and beside `bound`, the tool prints
-    `kestrike-bind: identity: asked again what=loops count=<n>` on standard error once for each check it made
-    again, where `<n>` counts them through both of the bind's checks, six at the most; the lines decide
-    nothing and name no cause of a refusal, and `bound` or the refusal's line with the exit status decides.
-    This line behind three or more `asked again` lines can mean that the count moved inside each of four whole
-    checks, as where the host still sends device events behind a boot. The tool prints the same line with no
+    `kestrike-bind: identity: asked again what=<cause> count=<n>` on standard error once for each check it made
+    again, where `<cause>` is `loops`, `rings-listing` or `processes-listing`, the cause that ended the check
+    before it, and `<n>` counts them through both of the bind's checks, six at the most; the lines decide
+    nothing, and `bound` or the refusal's line with the exit status decides.
+    This line behind three or more `asked again` lines can mean that one of the three causes ended each of four
+    whole checks and that the count moved in the last of them, as where the host still sends device events behind
+    a boot. The tool prints the same line with no
     check made again for it where a read of the loop devices failed: the host's count of device
     events was unreadable or moved across every pass over the loop devices, the listing of block devices or a
     loop device's backing file was unreadable or stood under a mount, a loop device's backing path read as
@@ -1584,11 +1600,14 @@ What the read does not see:
     for each process. So on a host that holds many open descriptors the passes outweigh the waits, and by the fit of
     those rows a check whose three readings each run to their last window takes 122 s on 400 processes with 8,800
     descriptors, 307 s on 1,000 with 70,000 and 522 s on 2,000 with 140,000. The tool makes that check again
-    where a device event fell inside it, through four whole checks in all (the item on `what=loops` above), so
-    the fit of the second check's closing windows, where each of its four checks runs to its last window, is
-    four times those times: 488 s, 1,228 s and 2,088 s. The first check, which makes no closing pass and can be
-    made four times as well, the rounds of each reading and the bind's other steps come on top, and no run timed
-    them. A site sets `{bind_wait}` at or above the fit of four checks for the largest table of its
+    where a device event fell between its two loop readings or a reading of the processes ended on a listing,
+    through four whole checks in all, and it waits 10 seconds ahead of each check that follows a listing, three
+    waits at the most (the items on the two listing labels and on `what=loops` above). So the fit of the second
+    check's closing windows, where each of its four checks runs to its last window, is four times those times,
+    488 s, 1,228 s and 2,088 s, and with its three waits 518 s, 1,258 s and 2,118 s. The first check, which makes
+    no closing pass and can be made four times with three waits of its own as well, 30 s, the rounds of each
+    reading and the bind's other steps come on top, and no run timed them. A site sets `{bind_wait}` at or above
+    the fit of four checks and three waits for the largest table of its
     hosts, since a shorter wait escalates a bind that can still answer; the fit is no run, no run timed a check
     made again, and the longest refusal timed took 232.7 s. `ls -d /proc/[0-9]* | wc -l` prints the host's count
     of processes, and the first number of `cat /proc/sys/fs/file-nr` its count of open files, which is a lower bound
