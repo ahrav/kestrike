@@ -1930,7 +1930,7 @@ fn ordered(gate: &Gate, order: Order) {
     gate.passed(2);
 }
 
-/// Returns once the driver's transport handed in a READY frame beyond the `heard` it had handed in, and two passes of the polling thread more, so the turn whose poll read that frame has ended. The frame is a READY that came in, which the client may have dropped: [`taken`] waits for the READY the client took.
+/// Returns once the driver's transport handed in a READY frame beyond the `heard` it had handed in, and two passes of the polling thread more, so the turn whose poll read that frame has ended. The frame is a READY that came in, which may have activated no session: [`taken`] waits for the session an activating READY left.
 fn ready_beyond(gate: &Gate, heard: usize) {
     let began = Instant::now();
     while gate.readies.load(Ordering::SeqCst) <= heard {
@@ -1945,8 +1945,13 @@ fn takings(handle: &Handle) -> u64 {
     handle.peer().map_or(0, |row| row.session.activations)
 }
 
-/// Returns once the client took a READY that names `shard`: the driver's row of the runtime's one endpoint, as a finished turn left it, reads an active session under that shard. A READY frame the transport handed in is no READY taken: the client drops the READY of an opening it abandoned, as the session policy abandons one in a turn that comes twice the opening time behind the turn that opened, and it opens again by itself one backoff later. The wait ends within [`PROMPT`].
+/// [`taken_between`] for a case whose polling thread runs: the wait sleeps between two reads of the row.
 fn taken(handle: &Handle, shard: u32) {
+    taken_between(handle, shard, || thread::sleep(Duration::from_micros(200)));
+}
+
+/// Returns once the client took an activating READY that names `shard`: the driver's row of the runtime's one endpoint, as a finished turn of the serving loop left it, reads an active session under that shard. A session that already stands under `shard` ends the wait at once, so a case waits here for a first session or for another shard than the standing session's. A READY frame the transport handed in may have activated no session: the client drops the READY of an opening it abandoned, as the session policy abandons an opening that is still in flight behind the poll of a turn that comes twice the opening time or more behind the turn that opened, and it opens again by itself one backoff later. Between two reads of the row the wait does `between`: a case whose polling thread runs sleeps there, and a case that holds that thread at the shut gate lets it make one turn. The wait fails the case where [`PROMPT`] passes with no such row.
+fn taken_between(handle: &Handle, shard: u32, mut between: impl FnMut()) {
     let began = Instant::now();
     loop {
         let row = handle.peer();
@@ -1958,11 +1963,11 @@ fn taken(handle: &Handle, shard: u32) {
             began.elapsed() < PROMPT,
             "the client takes a READY of shard {shard}: its row reads {row:?}"
         );
-        thread::sleep(Duration::from_micros(200));
+        between();
     }
 }
 
-/// Holds the polling thread, which waits at the shut gate, turn by turn until the driver's transport handed in a READY frame beyond `heard`: the turn behind each turn that sent a HELLO comes `late_us` later on the runtime's clock. The owner answers a HELLO in the hook behind its turn, so the turn that is held back is the one that reads the CHALLENGE and answers it with a CONFIRM. The polling thread sleeps nowhere: the case holds it between two turns.
+/// Holds the polling thread, which waits at the shut gate, turn by turn until the driver's transport handed in a READY frame beyond `heard`: behind each turn that sent a HELLO the case keeps the gate shut until the runtime's clock, read behind that turn, is at least `late_us` further. The owner answers a HELLO in the hook behind its turn, so the turn that is held back reads the CHALLENGE, and answers it with a CONFIRM where the opening still stands. The lateness is the case's hold at the gate, apart from the idle wait that the polling thread's loop makes behind a turn where no work waits and its time to wake lies ahead: no hook and no call of the transport sleeps for it.
 fn late_behind_each_hello(gate: &Gate, handle: &Handle, heard: usize, late_us: u64) {
     let began = Instant::now();
     while gate.readies.load(Ordering::SeqCst) == heard {
@@ -1985,7 +1990,7 @@ fn late_behind_each_hello(gate: &Gate, handle: &Handle, heard: usize, late_us: u
 ///
 /// With `holder`, the first owner takes no turn at first, so no session is bound: the client takes a HOLDER of the second undeclared shard, sealed under the owner's key, and then the first owner's READY. Without it, the first owner's READY comes in, that owner ends, and an owner of the second undeclared shard starts, whose READY answers the session the client opens behind a get that passed the faulted owner over. In both the table has then heard two undeclared shards. The owner ends and an owner of the declared shard starts; a get that passes the faulted owner over ends `OwnerUnavailable` with no endpoint, and the session behind it brings the READY of the declared shard. A put is then published and a get reads its bytes, each by endpoint 0. A build that holds no place for the declared shard leaves the two undeclared shards the table's two places, and the put ends `OwnerUnavailable`.
 ///
-/// With `late`, the opening behind that last get meets a late turn. The link's client resends its bootstrap frame 4 times, 5,000 microseconds apart, so its opening time is (4 + 1) × 5,000 = 25,000 microseconds, and the session policy abandons an opening that is twice that, 50,000 microseconds, in flight. The case holds the polling thread at the gate so that the turn behind the HELLO's comes 50,000 microseconds later: that turn reads the owner's CHALLENGE, answers it with a CONFIRM and abandons the opening, and the READY the owner of the declared shard sends for that CONFIRM comes in and is dropped. The client opens again one backoff later, with no request between, and the case waits until it took that opening's READY.
+/// With `late`, the opening behind that last get meets a late turn. The link's client resends an unanswered bootstrap frame up to 4 times, 5,000 microseconds apart, so its opening time is (4 + 1) × 5,000 = 25,000 microseconds, and the session policy abandons an opening that is still in flight twice that, 50,000 microseconds, or more behind the turn that opened. The case holds the polling thread at the gate so that the turn behind the HELLO's comes at least 50,000 microseconds later: that turn reads the owner's CHALLENGE, answers it with a CONFIRM and abandons the opening, and the READY the owner of the declared shard sends for that CONFIRM comes in and activates no session. The client opens again by itself one backoff later, with no request between, and the case, which still holds the polling thread and lets it turn step by step, waits until the client took the READY of an opening of its own: the next one, where no further turn comes late.
 ///
 /// Each wait for an owner's READY ends where the client took it, as [`taken`] reads it, and not where its frame came in.
 fn the_declared_shard_behind_two_others_of_the_hosted_client(holder: bool, late: bool) {
@@ -1994,7 +1999,6 @@ fn the_declared_shard_behind_two_others_of_the_hosted_client(holder: bool, late:
     let mut config = link_config();
     config.slots[0].shard = declared;
     let open_us = config_tests::open_us(&config.clients[0]);
-    assert_eq!(open_us, 25_000, "the opening time of the link's client");
     let unavailable = |read: Completion, heard: usize| {
         assert_eq!(
             (read.outcome(), read.status(), read.endpoint()),
@@ -2009,10 +2013,11 @@ fn the_declared_shard_behind_two_others_of_the_hosted_client(holder: bool, late:
         ready_beyond(&gate, heard);
         taken(handle, names);
     };
-    // The same get with the polling thread held at the gate from ahead of its submit, and the opening behind it under a late turn. The premise: behind the get more READY frames came in than the client took, so the late turn cost a READY.
+    // The same get with the polling thread held at the gate from ahead of its submit until the client took the READY of `names`, and the opening behind the get under a late turn. The premise is read where it happens, with the gate still shut: behind the late turn one READY frame came in and the client took none. The wait runs with the gate shut too, so what it returned on is read ahead of any turn the case did not let through: the client took one READY more than at the stall.
     let passed_over_late = |handle: &Handle, names: u32| {
-        let (heard, took) = (gate.readies.load(Ordering::SeqCst), takings(handle));
+        assert_eq!(open_us, 25_000, "the opening time of the link's client");
         let shut = gate.stall();
+        let (heard, took) = (gate.readies.load(Ordering::SeqCst), takings(handle));
         let ticket = get(handle, KEY);
         let began = Instant::now();
         let read = loop {
@@ -2024,15 +2029,19 @@ fn the_declared_shard_behind_two_others_of_the_hosted_client(holder: bool, late:
         };
         unavailable(read, heard);
         late_behind_each_hello(&gate, handle, heard, 2 * open_us);
-        drop(shut);
-        ready_beyond(&gate, heard);
-        taken(handle, names);
-        let frames = (gate.readies.load(Ordering::SeqCst) - heard) as u64;
-        let took = takings(handle) - took;
-        assert!(
-            frames > took,
-            "the premise: the late turn cost a READY: {frames} READY frames came in behind the get and the client took {took}"
+        let frames = gate.readies.load(Ordering::SeqCst) - heard;
+        assert_eq!(
+            (frames, takings(handle) - took),
+            (1, 0),
+            "the premise: behind the late turn one READY frame came in and the client took none"
         );
+        taken_between(handle, names, || gate.step());
+        assert_eq!(
+            takings(handle) - took,
+            1,
+            "the wait for the READY of shard {names} ended where the client took it"
+        );
+        drop(shut);
     };
     let runtime = if holder {
         gate.silent.store(true, Ordering::SeqCst);
@@ -2093,15 +2102,15 @@ fn a_holder_of_one_undeclared_shard_and_a_ready_of_another_leave_the_hosted_clie
     the_declared_shard_behind_two_others_of_the_hosted_client(true, false);
 }
 
-/// A late turn inside a handshake costs the hosted client one READY and no more. Behind a turn that comes twice the opening time behind the turn that opened, the client drops the READY of the opening it abandoned in that turn; it opens again by itself one backoff later, with no request between, takes that opening's READY of the declared shard, and a put is then published by endpoint 0. The case is [`the_declared_shard_behind_two_others_of_the_hosted_client`] with the late turn in the opening that brings the declared shard, and it holds its premise: behind the get that passed the faulted owner over, more READY frames came in than the client took.
+/// A late turn inside a handshake, at a hosted client none of whose sessions serves, costs the READY of the opening it abandons and the backoff behind it. Behind a turn that comes at least twice the opening time behind the turn that opened and reads the owner's CHALLENGE, the client answers with a CONFIRM, abandons the opening in that turn and drops the READY that answers the CONFIRM; it opens again by itself one backoff later, with no request between, takes the READY of the declared shard in an opening of its own, the next one where no further turn comes late, and a put is then published by endpoint 0. The case is [`the_declared_shard_behind_two_others_of_the_hosted_client`] with the late turn in the opening that brings the declared shard, and it holds its premise with the polling thread still held at the gate: behind the late turn one READY frame came in and the client took none.
 ///
-/// The case rejects a wait that takes a READY frame the driver's transport handed in for a READY the client took, behind which the put ends `OwnerUnavailable`, and a client that opens no session again behind an opening it abandoned, whose wait for the READY of the declared shard ends at its bound.
+/// The case rejects a wait that takes a READY frame the driver's transport handed in for a READY the client took: such a wait ends with the client's count of READYs taken where it stood, which the case reads with the gate still shut. It rejects a client that opens no session again behind an opening it abandoned, whose wait for the READY of the declared shard ends at its bound.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
-fn a_turn_twice_the_opening_time_late_costs_the_hosted_client_one_ready_and_its_next_opening_serves()
+fn a_turn_twice_the_opening_time_late_costs_the_hosted_client_one_ready_and_an_opening_of_its_own_then_serves()
  {
     the_declared_shard_behind_two_others_of_the_hosted_client(false, true);
 }

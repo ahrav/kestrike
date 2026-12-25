@@ -74,7 +74,7 @@ struct Turns {
     /// The data leases of the receive view as the last finished turn left them: the received fragments the engine still held.
     #[cfg(test)]
     leases_held: u32,
-    /// The driver's row of the runtime's one endpoint as the last finished turn left it: whether its last activating READY named the slot's declared shard, the slot's fault where it named another, and the client's session, whose count of activating READYs moves only where the client took one. Absent until a turn has finished.
+    /// The driver's row of the runtime's one endpoint as the last finished turn of the serving loop left it: whether its last activating READY named the slot's declared shard, the slot's fault where it named another, and the client's session, whose count of activating READYs moves only where the client took one. Absent until a turn of the serving loop has finished: a turn of the planted start's wait writes none.
     #[cfg(test)]
     peer: Option<driver::PeerRow>,
     /// What the polling side's body left behind its return, once it returned.
@@ -194,7 +194,7 @@ impl Shell {
         turns.peer = row;
     }
 
-    /// The driver's row of the runtime's one endpoint at the end of the last finished turn, or `None` while no turn has finished.
+    /// The driver's row of the runtime's one endpoint as the last finished turn of the serving loop left it, or `None` while no turn of that loop has finished.
     #[cfg(test)]
     pub(crate) fn peer(&self) -> Option<driver::PeerRow> {
         let turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
@@ -308,7 +308,7 @@ impl Handle {
         self.shell.leases_held()
     }
 
-    /// The driver's row of the runtime's one endpoint at the end of the polling thread's last finished turn, which stays readable behind the runtime's stop: `None` while no turn has finished. A case reads here which READY the client took: a READY frame its transport handed in is none while the row does not show it.
+    /// The driver's row of the runtime's one endpoint as the last finished turn of the polling thread's serving loop left it, which stays readable behind the runtime's stop: `None` while no turn of that loop has finished. A case reads here the session that the client's last activating READY left, and the count of its activating READYs. A READY frame that its transport handed in activated no session while neither shows it: a READY the client dropped changes neither, and no more does a repeat of the active session's READY, which the client accepts.
     #[cfg(test)]
     pub(crate) fn peer(&self) -> Option<driver::PeerRow> {
         self.shell.peer()
