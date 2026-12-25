@@ -32,6 +32,16 @@ const DISABLED: u32 = 0x0046_4000;
 /// The bytes the cases' mark holds: a boot's id.
 const BOOT: &str = "0f2c7e9a-5b1d-4c3e-8a6f-9d0b1c2e3f4a";
 
+/// CERTIFICATE, held at build time: if [`Certificate`] implements `Clone`, two `AmbiguousIfClone` implementations apply and the lookup becomes ambiguous, so a certificate cannot be copied to stand behind a second removal. `Copy` needs `Clone`, so it is implemented neither. That its fields are its module's alone and that the removal takes it by value are held by the module's privacy and by the signature of `admitted`.
+const _: () = {
+    trait AmbiguousIfClone<A> {
+        fn item() {}
+    }
+    impl<T: ?Sized> AmbiguousIfClone<()> for T {}
+    impl<T: Clone> AmbiguousIfClone<u8> for T {}
+    let _ = <Certificate as AmbiguousIfClone<_>>::item;
+};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Register {
     Capabilities,
@@ -329,8 +339,8 @@ fn certified_unread(
 struct Left {
     /// The refusal's step and words, or `None` for a proof that returned `Ok`.
     refused: Option<(Step, String)>,
-    /// The certificate the removal was handed, as it prints.
-    certificate: Option<String>,
+    /// The certificate the removal was handed, by its three fields: the configuration, the status and the command register.
+    certificate: Option<(u32, u32, u16)>,
     /// Whether the mark stands with the bytes it was given.
     mark: bool,
     /// Each write of the controller's configuration.
@@ -368,7 +378,7 @@ fn left_by(scene: Scene, prove: Proof) -> Left {
     let mut certificate = None;
     let mut lift = |handed: Certificate| {
         seen.note("mark: removal");
-        certificate = Some(format!("{handed:?}"));
+        certificate = Some((handed.configuration, handed.status, handed.command));
         if lift_fails {
             return Err(failed());
         }
@@ -434,12 +444,15 @@ const ORDER: [&str; 17] = [
     "mark: removal",                    // 9
 ];
 
-/// The certificate of a proof over [`Scene::killed`], as it prints: the configuration with its enable bit clear, the status with its ready bit clear, and the command register the open left.
-fn read_backs() -> Option<String> {
-    let (configuration, status, command) = (DISABLED, READY & !BIT, OPENED);
-    Some(format!(
-        "Certificate {{ configuration: {configuration}, status: {status}, command: {command} }}"
-    ))
+/// The certificate of a proof over [`Scene::killed`], by its fields: the configuration with its enable bit clear, the status with its ready bit clear, and the command register the open left.
+fn read_backs() -> Option<(u32, u32, u16)> {
+    Some((DISABLED, READY & !BIT, OPENED))
+}
+
+/// The reads of the status a proof made, counted in its order log.
+fn status_reads(left: &Left) -> usize {
+    let reads = left.log.iter().filter(|call| **call == "registers: status");
+    reads.count()
 }
 
 /// A killed owner's controller, enabled and ready, is disabled by one write and certified by read-backs, in the table's order: the mark is removed last, behind the closes, with a certificate that holds the read-backs, and the function's command register is left as the open left it.
@@ -483,6 +496,63 @@ fn a_controller_that_reads_disabled_is_certified_by_read_backs_with_nothing_writ
         log,
     };
     assert_eq!(left, expected);
+}
+
+/// Step 7 on the branch that writes nothing: a controller that reads enable clear and ready still set, a disable in progress, is waited for by nothing and refused at the certificate, behind its two reads. A proof that judged step 7's reads only behind its own write would lift the mark over it.
+#[test]
+fn a_disable_that_reads_pending_behind_no_write_is_refused_at_the_certificate() {
+    let scene = Scene {
+        configuration: DISABLED,
+        ..Scene::killed()
+    };
+    let why = "configuration 0x00464000 and status 0x00000009 do not read disabled";
+    let left = refuses(scene, (Step::Certificate, why), &[]);
+    assert_eq!(left.waited, Duration::ZERO);
+    let mut log = ORDER[..7].to_vec();
+    log.extend(["registers: configuration", "registers: status"]);
+    assert_eq!(left.log, log);
+}
+
+/// The certificate holds what step 7 read, and the one write is the configuration as step 5 read it with its enable bit clear. The controller reads a second configuration, and step 7's three reads are scripted to differ from every read ahead of them: a configuration that lost a further bit, a status of zero, and a command register without interrupt disable. A proof that kept an earlier value for the certificate, or wrote a constant, shows in one of them.
+#[test]
+fn the_certificate_holds_step_7_s_reads_and_the_write_is_the_configuration_read_with_enable_clear()
+{
+    let scene = Scene {
+        configuration: 0x0052_8001,
+        planted: vec![
+            (Register::Configuration, 1, Planted::Reads(0x0052_0000)),
+            (Register::Status, 4, Planted::Reads(0)),
+        ],
+        recommanded: Some((1, 0x0002)),
+        ..Scene::killed()
+    };
+    let expected = Left {
+        refused: None,
+        certificate: Some((0x0052_0000, 0, 0x0002)),
+        mark: false,
+        writes: vec![0x0052_8000],
+        command: Some(0x0002),
+        waited: Duration::from_millis(30),
+        log: ORDER.to_vec(),
+    };
+    assert_eq!(left_by(scene, proved), expected);
+}
+
+/// Each wait passes on its last permitted read: ready sets on the first wait's 1,000th read, at 10 s, and drops on the second wait's 1,000th, 10 s behind the write. A wait that made one read fewer than its count would refuse this controller.
+#[test]
+fn each_wait_passes_on_its_last_permitted_read() {
+    let scene = Scene {
+        status: READY & !BIT,
+        ready_at: Some(Duration::from_secs(10)),
+        drops_ready: Some(Duration::from_secs(10)),
+        ..Scene::killed()
+    };
+    let left = left_by(scene, proved);
+    assert_eq!(left.refused, None);
+    assert_eq!((left.certificate, left.mark), (read_backs(), false));
+    assert_eq!(left.writes, [DISABLED]);
+    assert_eq!(left.waited, Duration::from_secs(20));
+    assert_eq!(status_reads(&left), 2_002, "1 + 1,000 + 1,000 + 1");
 }
 
 /// An enabled controller whose ready reads clear is awaited ahead of the disable: ready sets at 30 ms, on the wait's third read, the disable is written behind it, and ready drops on the third read behind the write.
@@ -669,6 +739,7 @@ fn a_ready_that_never_sets_is_refused_at_the_wait_s_count_with_nothing_written()
     let why = "ready stayed clear through 1000 reads of the status";
     let left = refuses(scene, (Step::Disable, why), &[]);
     assert_eq!(left.waited, Duration::from_secs(10));
+    assert_eq!(status_reads(&left), 1_001, "step 5's and the wait's 1,000");
 }
 
 /// Step 6, the second wait: a controller that never drops ready behind the disable is refused when the wait has taken its count, with the disable its one write and no call behind the wait's last read.
@@ -681,6 +752,7 @@ fn a_ready_that_never_drops_is_refused_at_the_wait_s_count_behind_the_one_write(
     let why = "ready stayed set through 1000 reads of the status";
     let left = refuses(scene, (Step::Disable, why), &[DISABLED]);
     assert_eq!(left.waited, Duration::from_secs(10));
+    assert_eq!(status_reads(&left), 1_001, "step 5's and the wait's 1,000");
     assert_eq!(left.log.last(), Some(&"registers: status"));
 }
 
@@ -696,6 +768,7 @@ fn a_wait_is_held_to_the_controller_s_own_timeout_where_that_is_shorter() {
     let why = "ready stayed set through 50 reads of the status";
     let left = refuses(scene, (Step::Disable, why), &[DISABLED]);
     assert_eq!(left.waited, Duration::from_millis(500));
+    assert_eq!(status_reads(&left), 51, "step 5's and the wait's 50");
     let scene = Scene {
         capabilities: timeout(0),
         ..Scene::killed()
@@ -832,15 +905,14 @@ fn a_refusal_s_line_names_each_step_by_its_number_in_the_table_and_its_words() {
     }
 }
 
-/// The device file's own registers lie at the controller's offsets: the low word of the capabilities at 0x00, the configuration at 0x14 and the status at 0x1c, each read by its value over an ordinary file of eight distinct words, and the one write lands in the configuration's four bytes and no other.
+/// The device file's own registers lie at the controller's offsets, each read little-endian: the low word of the capabilities at 0x00, the configuration at 0x14 and the status at 0x1c, each read by its value over an ordinary file of 32 distinct bytes, so that neither another offset nor another byte order reads the same, and the one write lands in the configuration's four bytes and no other.
 #[test]
 fn the_device_file_s_registers_lie_at_the_controller_s_offsets_and_its_write_is_the_configuration_s()
  {
     let base = crate::bind::fixture::temp_base();
     let dir = crate::scratch::own_dir(&base, "quiet-registers", 0o700);
     let path = dir.join("region");
-    let words: Vec<u32> = (1..=8).map(|word| 0x1111_1111 * word).collect();
-    let region: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+    let region: Vec<u8> = (0..32).collect();
     fs::write(&path, &region).unwrap();
     let registers = DeviceFile::file_backed(&path).unwrap();
     let read = (
@@ -852,7 +924,7 @@ fn the_device_file_s_registers_lie_at_the_controller_s_offsets_and_its_write_is_
     let closed = Registers::close(registers);
     let written = fs::read(&path).unwrap();
     fs::remove_dir_all(dir).unwrap();
-    assert_eq!(read, (0x1111_1111, 0x6666_6666, 0x8888_8888));
+    assert_eq!(read, (0x0302_0100, 0x1716_1514, 0x1f1e_1d1c));
     let mut expected = region;
     expected[0x14..0x18].copy_from_slice(&[0x00, 0x40, 0x46, 0x00]);
     assert_eq!(written, expected);
