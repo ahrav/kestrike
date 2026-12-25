@@ -381,6 +381,19 @@ fn a_stopped_scan_has_written_the_lines_it_found() {
     let image = dir.join("sparse.img");
     fs::write(&image, golden()).unwrap();
     let len: u64 = 1 << 40;
+    // The case lengthens its image in its own process. Under a file size limit below that length the kernel
+    // answers with the limit's signal, which would end every case of the target with this one.
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `limit` is a valid place for the limit the call reads.
+    let read = unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) };
+    assert!(
+        read == 0 && limit.rlim_cur >= len,
+        "premise: the file size limit of the test's process admits a file of a tebibyte: {}",
+        limit.rlim_cur
+    );
     fs::OpenOptions::new()
         .write(true)
         .open(&image)
