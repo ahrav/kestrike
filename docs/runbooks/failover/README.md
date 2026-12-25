@@ -934,7 +934,9 @@ behind those three exits of 0. On a host whose unit ran before the file
 existed, the provisioning carries each hold, of step R1 and of a takeover,
 that the evidence of earlier runs shows standing: the one `printf` of the provisioning command
 takes, behind the first line, one `hold` line for each as a further
-argument, the first with the unit's recorded state ahead of the holds, so
+argument, the first with the unit's recorded state ahead of the holds and a
+takeover's under a `<run>` word that opens with `to:<host>:` and names the
+host the zone went to, so
 that the file never stands with its first line alone on such a host.
 Where that evidence does not show which holds stand, and where a provisioned
 file is lost, the file stays absent, which stands as a hold, and the
