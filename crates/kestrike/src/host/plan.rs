@@ -57,13 +57,14 @@
 //! own constructors, its engine budget and the gate's comparison of the shape are what a build checks. The
 //! recovery's I/O share is the whole host's, for a host of one owner. The storage is sized for a base page of
 //! 4 KiB, and on a host of another page size the storage's initialization refuses. The plan rounds its metadata
-//! prefix up to four units of 4 KiB, the root's largest unit, so the prefix is a whole number of blocks for a
-//! persistence unit of 4, 8 or 16 KiB. A unit that does not divide 16 KiB, one of 12 KiB among them, tiles a
-//! prefix only where the prefix's bytes happen to be its multiple; for every other prefix the attach refuses
-//! the plan's volume, with a typed refusal and no write. The plan turns back every
-//! configuration that sets `no_iommu`, since the DMA policy it builds admits no host without an IOMMU. That
-//! takes a listed host that has an IOMMU with it. The owner's start path holds no rule of the boot's mark, which
-//! `docs/agents/hosted-client.md` states ahead of its code, and without that rule no plan admits such a host.
+//! prefix up to four units of 4 KiB, the root's largest unit, so the prefix is a whole number of blocks for an
+//! atomic persistence unit of 4, 8 or 16 KiB, and for sealed metadata, whose blocks are 4 KiB. An atomic unit
+//! that does not divide 16 KiB, one of 12 KiB among them, tiles a prefix only where the prefix's bytes happen
+//! to be its multiple; for every other prefix the attach refuses the plan's volume, with a typed refusal and
+//! no write. The plan turns back every configuration that sets `no_iommu`, since the DMA policy it builds admits
+//! no host without an IOMMU. That takes a listed host that has an IOMMU with it. The owner's start path holds
+//! no rule of the boot's mark, which `docs/agents/hosted-client.md` states ahead of its code, and without that
+//! rule no plan admits such a host.
 //! [`Plan::of`] judges the storage's initialization charge against the engine budget and the capture policy's
 //! side list against a budget of the start's size, and not the warm attach's charge. The terms of that charge
 //! that follow from the plan's sizing, its entry cap, its payload units and its delta region, are bounded with
