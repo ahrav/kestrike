@@ -5587,7 +5587,7 @@ fn leaked(place: &str, file: &str) -> String {
         "INFO: Seed: 2828382039\n\n==1155031==ERROR: LeakSanitizer: detected memory leaks\n\nDirect \
          leak of 4096 byte(s) in 1 object(s) allocated from:\n{trace}\nSUMMARY: AddressSanitizer: \
          4096 byte(s) leaked in 1 allocation(s).\n\nINFO: to ignore leaks on libFuzzer side use \
-         -detect_leaks=0.\n\nMS: 0 ; base unit: 0000000000000000000000000000000000000000\n\
+         -detect_leaks=0.\n\nMS: 0 ; base unit: adc83b19\n\
          artifact_prefix='./'; Test unit written to ./{file}\n"
     )
 }
