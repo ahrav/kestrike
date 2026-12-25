@@ -4,7 +4,7 @@
 use crate::failover::records::{ERA, EventKind, Host, MAX_EVENTS};
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict};
 use crate::failover::zone_loop::plan::Step;
-use crate::net::takeover_history_tests::fleet::degraded::Deadlines;
+use crate::net::takeover_history_tests::fleet::degraded::{Deadlines, sent};
 use crate::net::takeover_history_tests::fleet::reconcile::Stepped;
 use crate::storage::store::Key;
 
@@ -289,6 +289,7 @@ fn the_fleet_s_judge_derives_each_overdue_line_that_the_loop_adds_for_each_displ
                         actor: 0,
                         step: of.step,
                         verdict: of.verdict,
+                        sent: sent(of),
                     })
                     .collect();
                 let planned = survey.plan().steps.len() + survey.plan().unrun().count();
@@ -597,6 +598,75 @@ fn an_overdue_end_whose_volume_write_landed_unanswered_counts_no_fence_on_that_t
         !outcomes.iter().any(alarmed(owner, Reason::Fence)),
         "{outcomes:?}"
     );
+}
+
+fn judged_ticks(
+    case: &mut Case,
+    judge: &mut Deadlines,
+    ticks: std::ops::Range<u64>,
+    mut before: impl FnMut(&mut Case, u64),
+) -> usize {
+    let tick_us = case.bounds.config().tick_us;
+    let periods = (tick_us, case.bounds.fence_us(), case.bounds.silent_us());
+    let mut lines = 0;
+    for tick in ticks {
+        before(case, tick);
+        let at = case.cell.now_us;
+        let (survey, outcomes) = nominated_tick(&mut case.cell, case.standby, FRESH_US);
+        let stepped = |of: &Outcome| Stepped {
+            round: 0,
+            actor: 0,
+            step: of.step,
+            verdict: of.verdict,
+            sent: sent(of),
+        };
+        let rows: Vec<Stepped> = outcomes.iter().map(stepped).collect();
+        let planned = survey.plan().steps.len() + survey.plan().unrun().count();
+        let added: Vec<Step> = rows[planned..].iter().map(|of| of.step).collect();
+        let due = judge.overdue(&survey, &rows[..planned], at, periods);
+        assert_eq!(due, added, "tick {tick}, at {at}");
+        lines += added.len();
+    }
+    lines
+}
+
+#[test]
+fn the_fleet_s_judge_starts_no_request_clock_at_a_detach_that_found_the_instance_gone() {
+    let mut case = Case::new(false, false);
+    case.hold(Wait::NoRoom, true);
+    case.cell.restart();
+    let mut judge = Deadlines::default();
+    judged_ticks(&mut case, &mut judge, 0..4, |_, _| {});
+    case.hold(Wait::NoRoom, false);
+    case.hold(Wait::PointListingOmits, true);
+    let bound = case.bounds.fence_us() / case.bounds.config().tick_us;
+    let lines = judged_ticks(&mut case, &mut judge, 4..bound + 8, |_, _| {});
+    assert!(case.cell.volume(1).ended(case.host));
+    assert!(lines > 0 && detach_calls(&case.cell, case.host) == 0);
+}
+
+#[test]
+fn the_fleet_s_judge_drops_each_clock_with_the_loop_while_the_directory_omits_the_shard() {
+    for ended in [false, true] {
+        let mut case = Case::new(false, ended);
+        case.hold(Wait::ListingUnread, true);
+        case.cell.restart();
+        let mut judge = Deadlines::default();
+        let bound = case.bounds.fence_us() / case.bounds.config().tick_us;
+        let mut omitted = Vec::new();
+        let lines = judged_ticks(&mut case, &mut judge, 0..2 * bound, |case, tick| {
+            super::actuate::relist(&mut case.cell, |shards| match tick {
+                at if at == bound / 2 => omitted = std::mem::take(shards),
+                at if at == bound / 2 + 2 => *shards = std::mem::take(&mut omitted),
+                _ => {}
+            });
+        });
+        let expected = 2 * bound - (bound / 2 + 2) - bound;
+        assert!(
+            lines > 0 && lines as u64 <= expected + 2,
+            "ended {ended}: {lines} lines, {expected} behind the return"
+        );
+    }
 }
 
 #[test]

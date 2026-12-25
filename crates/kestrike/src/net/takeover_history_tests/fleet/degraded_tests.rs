@@ -130,6 +130,45 @@ fn relog(report: &mut Report) {
     report.recon.releases = advanced(report, Kind::Release);
 }
 
+#[test]
+fn an_overdue_line_that_moves_to_another_host_of_its_shard_fails_the_unplanned_rule() {
+    use crate::failover::zone_loop::plan::Step;
+    let mut report = passing(&Config::store_outage(1));
+    let at = tick_at(&report, |tick| tick.actuated);
+    let shard = report.shards[0].placement.shard;
+    let line = |host: u32| Step::ReleaseAttach {
+        shard,
+        host: report.shards[host as usize].owner,
+    };
+    let [own, other] = [line(0), line(1)];
+    assert_ne!(own, other);
+    let (round, actor) = {
+        let tick = &mut report.degraded.ticks[at];
+        tick.overdue.push(own);
+        (tick.round, tick.actor)
+    };
+    let fence = actuate::Verdict::Alarm(Reason::Fence);
+    let row = |step: Step, verdict: actuate::Verdict| Stepped {
+        round,
+        actor,
+        step,
+        verdict,
+        sent: false,
+    };
+    let judged = |row: Stepped| {
+        let mut logged = report.clone();
+        logged.recon.outcomes.push(row);
+        match oracles::unplanned(&logged) {
+            None => true,
+            Some(Verdict::Fail(rule, _)) if rule == oracles::UNPLANNED => false,
+            other => panic!("{other:?}"),
+        }
+    };
+    let waits = actuate::Verdict::Wait(Reason::Settling);
+    let rows = [row(own, fence), row(other, fence), row(own, waits)];
+    assert_eq!(rows.map(judged), [true, false, false]);
+}
+
 /// What the unplanned rule names when the dependency-fault judgment of `report` fails by it.
 fn unplanned(report: &Report) -> Option<String> {
     match oracles::degraded(report) {
@@ -214,6 +253,7 @@ fn plan(report: &mut Report, at: usize, (kind, shard): (Kind, u32), verdict: act
         actor: tick.actor,
         step: step(kind, shard),
         verdict,
+        sent: false,
     });
 }
 
@@ -227,6 +267,7 @@ fn refuse(report: &mut Report, at: usize, shard: u32) {
         actor: tick.actor,
         step: step(Kind::End, shard),
         verdict: actuate::Verdict::Alarm(Reason::Binding),
+        sent: false,
     });
 }
 
@@ -2350,6 +2391,7 @@ fn a_tick_s_debug_form_names_its_refused_ends_only_where_it_holds_one() {
         actuated: true,
         steps: vec![(Kind::Reserve, 1), (Kind::Designate, 2)],
         refused: Vec::new(),
+        overdue: Vec::new(),
         fenced: Vec::new(),
         sent: vec![(Key::Standbys(Zone(1)), read)],
     };
@@ -2365,6 +2407,13 @@ fn a_tick_s_debug_form_names_its_refused_ends_only_where_it_holds_one() {
     };
     let named = format!("{head}, refused: [(End, 2)], {tail}");
     assert_eq!(format!("{refusing:?}"), named);
+    let late = step(Kind::Detach, 2);
+    let waiting = Tick {
+        overdue: vec![late],
+        ..plain.clone()
+    };
+    let named = format!("{head}, overdue: [{late:?}], {tail}");
+    assert_eq!(format!("{waiting:?}"), named);
     let fencing = Tick {
         fenced: vec![(Kind::End, 2)],
         ..plain

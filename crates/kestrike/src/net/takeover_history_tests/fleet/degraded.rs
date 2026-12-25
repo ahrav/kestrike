@@ -195,6 +195,7 @@ impl Kind {
 pub(crate) struct Logged {
     pub(crate) steps: Vec<(Kind, u32)>,
     pub(crate) refused: Vec<(Kind, u32)>,
+    pub(crate) overdue: Vec<Step>,
     pub(crate) fenced: Vec<(Kind, u32)>,
 }
 
@@ -217,18 +218,20 @@ impl Logged {
         Self {
             steps: plan.steps.iter().map(logged).collect(),
             refused: (plan.unrun()).map(|(step, _)| logged(&step)).collect(),
+            overdue: Vec::new(),
             fenced: plan.steps.iter().filter(fenced).map(logged).collect(),
         }
-    }
-
-    pub(crate) fn overdue(&mut self, due: &[Step]) {
-        let logged = |step: &Step| (Kind::of(step), step.shard().get());
-        self.refused.extend(due.iter().map(logged));
     }
 
     pub(crate) fn planned(&self) -> usize {
         self.steps.len() + self.refused.len()
     }
+}
+
+pub(crate) fn sent(outcome: &crate::failover::zone_loop::actuate::Outcome) -> bool {
+    use crate::failover::zone_loop::actuate::Reclaim;
+    let requests = [Reclaim::DetachRequested, Reclaim::DetachUnknown];
+    outcome.reclaim.is_some_and(|made| requests.contains(&made))
 }
 
 #[derive(Debug, Clone, Default)]
@@ -282,7 +285,7 @@ impl Deadlines {
                 let held = read(shard).filter(|held| takes_mark(held, host))?;
                 Some(key(held, held.active.latest_entry(host)?.0))
             });
-            let sent = detach && (row.advanced() || row.verdict == unknown);
+            let sent = detach && row.sent;
             if let Some(entry) = fenced {
                 self.entries
                     .entry(entry)
@@ -298,17 +301,21 @@ impl Deadlines {
             }
         }
         let live = |step: &Step| matches!(step, Step::End { .. });
+        let listed = |shard: Shard| view.shards.iter().any(|held| held.shard == shard);
         self.ends.retain(|at, _| {
             let named = waits.iter().any(|(step, _, key)| key == at && live(step));
-            named || read(at.0).is_none()
+            named || (listed(at.0) && read(at.0).is_none())
         });
         self.entries.retain(|at, _| {
-            let runs = read(at.0).is_none_or(|held| {
+            let runs = |held: &ShardRecords| {
                 let owner = held.record.owner;
                 let own = held.active.event(at.3).map(|event| event.host) == Some(owner);
                 own || held.active.live(owner).is_none()
-            });
-            runs || waits.iter().any(|(_, _, key)| key.0 == at.0)
+            };
+            match read(at.0) {
+                Some(held) => runs(held) || waits.iter().any(|(_, _, key)| key.0 == at.0),
+                None => listed(at.0),
+            }
         });
         let mut due = Vec::new();
         for (step, of, key) in waits {
@@ -353,6 +360,7 @@ fn waiting(
         let recovery = &entry.recovery;
         (entry.shard, entry.volume, entry.phase) == (shard, record.active, Some(Phase::Standby))
             && entry.role == Some(RecordedRole::Standby)
+            && entry.serving.is_none()
             && entry.tenure.is_some()
             && entry.tenure == held_tenure(Target::of(record))
             && recovery.kind == Some(RecoveryKind::Takeover)
@@ -437,6 +445,7 @@ pub(crate) struct Tick {
     /// The `End`s the tick's plan refused (`Plan::refused`), each an outcome row with no step: the actuation sends
     /// no request for one, so [`Tick::allowed`] grants it none, and no judgment of a tick's steps reads it as one.
     pub(crate) refused: Vec<(Kind, u32)>,
+    pub(crate) overdue: Vec<Step>,
     /// The kind and shard of each `End`, `Detach` or `ReleaseAttach` of `steps` whose host matches the surveyed
     /// shard record's owner ([`Logged::fenced`]).
     pub(crate) fenced: Vec<(Kind, u32)>,
@@ -458,6 +467,7 @@ impl std::fmt::Debug for Tick {
             actuated,
             steps,
             refused,
+            overdue,
             fenced,
             sent,
         } = self;
@@ -471,6 +481,9 @@ impl std::fmt::Debug for Tick {
             .field("steps", steps);
         if !refused.is_empty() {
             tick.field("refused", refused);
+        }
+        if !overdue.is_empty() {
+            tick.field("overdue", overdue);
         }
         if !fenced.is_empty() {
             tick.field("fenced", fenced);
@@ -1058,6 +1071,7 @@ impl Fleet<'_> {
             actuated: plan.is_some(),
             steps: plan.map_or_else(Vec::new, |plan| plan.steps.clone()),
             refused: plan.map_or_else(Vec::new, |plan| plan.refused.clone()),
+            overdue: plan.map_or_else(Vec::new, |plan| plan.overdue.clone()),
             fenced: plan.map_or_else(Vec::new, |plan| plan.fenced.clone()),
             sent: sent.collect(),
         };

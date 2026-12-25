@@ -2798,7 +2798,7 @@ impl<'w> Serving<'w> {
         let store = self.records.0.borrow();
         let item = store.current(&crate::storage::store::Key::Volume(self.volume));
         let held = item.and_then(|item| VolumeRecord::decode(&item.value).ok());
-        held.is_some_and(|held| held.fenced(self.host))
+        held.is_some_and(|held| detached_in(&held, self.host))
     }
 
     fn fence(&mut self, fenced: bool) {
@@ -3335,6 +3335,14 @@ fn sample_units(records: &Shared, shard: crate::net::ownership::Shard, landed: &
         item.map_or(0, |item| item.version.get())
     };
     landed.borrow_mut().sample(version);
+}
+
+fn detached_in(held: &crate::failover::records::VolumeRecord, host: Host) -> bool {
+    use crate::failover::records::EventKind;
+    let gone = held
+        .latest_entry(host)
+        .is_some_and(|(_, entry)| entry.kind == EventKind::Gone && entry.instance.is_some());
+    gone || held.marked(host).is_some()
 }
 
 /// Whether no entry of `reservation` is `own`'s: a takeover's preempt removed the tenure's registration.
@@ -5816,6 +5824,39 @@ fn a_deposed_tenure_s_fill_fails_behind_its_host_s_mark_with_the_reservation_scr
         .unwrap_or_else(|verdict| panic!("{verdict:?}"));
     let served: Vec<_> = accounts.iter().map(|a| (a.tenure.a, a.served)).collect();
     assert_eq!(served, [(10, 4), (12, 4)]);
+}
+
+#[test]
+fn a_host_is_detached_behind_a_bound_gone_entry_or_a_marked_ended_one_alone() {
+    use crate::failover::records::{AttachmentEvent, EventKind};
+    use EventKind::{Attach, Detach, Ended, Force, Gone};
+    let host = c_host();
+    let rows: [(&[(EventKind, bool)], bool); 9] = [
+        (&[(Attach, true)], false),
+        (&[(Ended, true)], false),
+        (&[(Ended, true), (Detach, false)], true),
+        (&[(Ended, false), (Detach, false)], false),
+        (&[(Gone, true)], true),
+        (&[(Gone, true), (Detach, false)], true),
+        (&[(Gone, false)], false),
+        (&[(Detach, false)], false),
+        (&[(Gone, true), (Force, false)], false),
+    ];
+    for (kinds, detached) in rows {
+        let mut held = restart_tests::volume_record();
+        held.events = (0..)
+            .zip(kinds)
+            .map(|(seq, &(kind, bound))| AttachmentEvent {
+                seq,
+                kind,
+                host,
+                era: crate::failover::records::ERA,
+                instance: bound.then(|| crate::failover::sim::instance_of_host(host)),
+            })
+            .collect();
+        assert_eq!(detached_in(&held, host), detached, "{kinds:?}");
+        assert!(!detached_in(&held, d_host()), "{kinds:?}: another host");
+    }
 }
 
 #[test]
