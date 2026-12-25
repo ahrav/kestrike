@@ -1172,8 +1172,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         let mut issued = Vec::new();
         for (read, mut next) in writes {
             let lent = self
-                .admit()
-                .and_then(|()| next.succeeds(&read.value).map_err(StoreError::Successor))
+                .permits(read, &next)
                 .and_then(|()| self.namespaced(&next))
                 .and_then(|()| {
                     next.lend(&read.key, sealed::Loan(()))
@@ -1207,10 +1206,14 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         read: &Read<R>,
         next: R,
     ) -> Result<(Read<R>, bool), StoreError> {
+        self.permits(read, &next)?;
+        self.exact_one(read, next)
+    }
+
+    fn permits<R: Tracked>(&self, read: &Read<R>, next: &R) -> Result<(), StoreError> {
         self.admit()?;
         next.succeeds(&read.value).map_err(StoreError::Successor)?;
-        next.admits(&read.value).map_err(StoreError::Successor)?;
-        self.exact_one(read, next)
+        next.admits(&read.value).map_err(StoreError::Successor)
     }
 
     /// Writes `next` over `read` by an exact-version compare-and-swap on `read`'s version, after the namespace check
