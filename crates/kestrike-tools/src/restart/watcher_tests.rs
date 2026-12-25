@@ -1312,7 +1312,8 @@ fn the_watcher_starts_in_a_descriptor_table_with_two_free_slots() {
         drop(copies);
         let ([report, spare], answer) = started.unwrap_or_else(|| {
             panic!(
-                "`watched` gave no watcher after {took:?}; it waits {ANSWER_MS} ms for an answer"
+                "`watched` gave no watcher after {took:?}; the limit of its wait for the \
+                 watcher's answer is {ANSWER_MS} ms"
             )
         });
         assert!([WATCHED, GROUPED].contains(&answer), "{answer}");
