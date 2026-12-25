@@ -34,7 +34,9 @@
 //!    withheld, and the start's body calls the incarnation function over the Linux platform, the disk, the
 //!    dataplane's transport, the file store, the configured listing, the lab clock and the boot clock, with
 //!    the incarnation `N` and the label `LABEL` of the volume's last end.
-//! 7. A SIGTERM sets the stop flag: a bring-up, a tenure and a park end on it, stopped, through the teardown.
+//! 7. A SIGTERM sets the stop flag. A tenure ends on it stopped, through its teardown, and a park ends on it
+//!    stopped: status 0. A bring-up ends on it held, status 4: the library withdraws a bring-up's storage on
+//!    a stop request, and a withdrawn bring-up ends held and is settled through its fallback.
 //! 8. Behind an end that left no device in reach of memory the mark the start laid is lifted, or the run's
 //!    last line names the lift's refusal, both handoffs are drained, and the status names the end.
 //!
