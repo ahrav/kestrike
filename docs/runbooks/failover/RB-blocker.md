@@ -594,11 +594,10 @@ Alarm `suffix-only` (slug `RB-suffix-only`). The shard record names suffixes and
 refuses before any write with no flip and no recovery hint; every restart and takeover of the record refuses the
 same way, and the shard stays unavailable until an operator rewrites the record or its volume is replaced
 (`Check::SuffixOnly`, `failover/restart.rs`). The host exit parks the process (`Exit::Refused`, `host/recover.rs`),
-and that park publishes no entry: nothing behind its `Starting` status, or a parked status with no entry under
-another shard's name on the volume (`incarnate` in `host/incarnation.rs`). So no report
-entry carries the check: `suffix-only` does not fire on such a park, and no report of it meets step X1's
-Precondition. The refusal then shows in the shard record, which names suffixes and no checkpoint, and in the
-incarnation's refused `open` line where one was kept and passes
+and that park publishes no entry ([What the code does](#what-the-code-does)). So no report
+entry of the parked owner carries the check: `suffix-only` does not fire on the owner's park, and no report of
+that park meets step X1's Precondition. The shard record, which names suffixes and no checkpoint, shows the
+cause; that this incarnation refused on it shows only in its refused `open` line, where one was kept and passes
 [the line check](#a-record-read-failed-or-a-host-local-refusal).
 
 ### Step X1: Confirm the record
@@ -2360,9 +2359,9 @@ deployment until a build seals the entry. A refusal whose store result is unknow
 
 A fresh first acquisition's refusal never holds. Its bring-up after the acquisition can hold as every bring-up
 can (`short_of_live` in `host/serve.rs`). A fresh tenure names no warm source, so such a hold hands over an entry
-only over a root of an unsupported version (`unsupported_status` in `host/recover.rs`): that entry reads
-`entries.metadata` `unsupported` and `entries.ended` `held` in phase `recovering`, `withdrawn` or `closing`,
-and step 3 routes it by its labels. Every other such hold publishes no entry. A fresh acquisition that refuses with no flip request ends in one of four ways
+only over a root of an unsupported version (`unsupported_status` in `host/recover.rs`): that entry names no
+tenure and reads `entries.metadata` `unsupported` and `entries.ended` `held` in phase `recovering`, `withdrawn` or `closing`,
+and step 3 routes it by its labels. Every other such hold publishes no entry. A fresh acquisition that refuses with no flip request ends in one of five ways
 (`fresh_exit` in `host/recover.rs`):
 
 - `deposed` and `superseded` end the process `Deposed`: a later tenure exists, and there is nothing to do.
@@ -2374,12 +2373,14 @@ and step 3 routes it by its labels. Every other such hold publishes no entry. A 
   parks stands ahead of the bump: a shard record whose `page_cap` is below the encoded empty page is refused by
   the record checks (`fresh::Check::PageCap`).
   The record stays at `E = 0`, no device command and no host-local record precede the park, and the park is
-  entered again at every start over that record. The park publishes no entry (nothing behind its `Starting`
-  status, or a parked status with no entry under another shard's name on the volume), so no
-  report entry carries the refusal and `fresh-refused` does not fire on it: the record's `page_cap` shows it,
-  beside the incarnation's refused `open` line where one was kept and passes
-  [the line check](#a-record-read-failed-or-a-host-local-refusal). The act is the repair of `page_cap` in the shard record: `TBD - BLOCKS EXECUTION`; escalate to
+  entered again at every start that reaches that check over that record. The park publishes no entry
+  ([What the code does](#what-the-code-does)), so no
+  report carries the refusal and `fresh-refused` does not fire on it. The record's `page_cap` shows the cause;
+  that an incarnation refused on it shows only in its refused `open` line, where one was kept and passes the line
+  check of [RB-retirement step 1](RB-retirement.md#step-1-confirm-the-request). The act is the repair of `page_cap` in the shard record: `TBD - BLOCKS EXECUTION`; escalate to
   `{escalation_owner}` with the record's `page_cap` and that line where it was read.
+- A record past the LSN limit (`fresh::Check::PastLimit`) parks the process (`Exit::Refused`) with no entry, as
+  [a record read failed or a host-local refusal](#a-record-read-failed-or-a-host-local-refusal) states.
 - Every other check ends the incarnation `Rerun::Unactivated`, and the next incarnation reads its role at the
   record's current `E`. A `retention` refusal takes the exit of the check it wraps.
 
@@ -2574,10 +2575,9 @@ report arrives: escalate to `{escalation_owner}` with the entries and the shard 
 replacement volume reads unchanged; the shard stays unavailable until an operator rewrites the page or the record
 (`failover/restart.rs`). The host exit parks a refusal of class `Malformed`, `Store(Codec|Absent)`,
 `Fencing(PageCap)` or a newer fence of a session not activated, and ends `Deposed` on a newer fence of an activated
-session (`host/recover.rs`). A park on one of those classes publishes no entry: nothing behind its `Starting`
-status, or a parked status with no entry where the park's first role read finds another shard's name on the
-volume (`incarnate` in `host/incarnation.rs`). So no report shows a parked coverage refusal. Rewriting a page: `TBD - BLOCKS EXECUTION`; escalate to `{escalation_owner}` with
-the page, or for `Fencing(PageCap)`, which names no page, with the record's `page_cap`, and with the entry
+session (`host/recover.rs`). A park on one of those classes publishes no entry
+([What the code does](#what-the-code-does)). So no report shows a parked coverage refusal. Rewriting a page: `TBD - BLOCKS EXECUTION`; escalate to `{escalation_owner}` with
+the page where the refusal names one (a store error names none), or for `Fencing(PageCap)`, which names no page, with the record's `page_cap`, and with the entry
 where a report carries one. A page also refuses as `Malformed` where it holds more intervals of one key than the
 host's fencing bound (`intervals` of its host inputs, or 1 where that input reads 0), as on a successor host of a single-reach
 shard that runs a smaller bound than an earlier tenure did ([RB-retirement](RB-retirement.md#a-single-reach-shard)): that page's bytes are valid, the
