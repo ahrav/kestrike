@@ -600,7 +600,8 @@ fn fenced_reads(workflow: &Workflow) {
 ///
 /// # Panics
 ///
-/// The step's keys hold no line `run: |` or several.
+/// The step has no line, its keys hold no line `run: |` or several, or [`workflow::scalar`] panics on
+/// the block.
 fn after_run(step: &str) -> String {
     let lines = workflow::lines(step);
     let keys = workflow::indent(&lines[0]) + 2;
@@ -825,13 +826,15 @@ fn diff_body(workflow: &Workflow) -> String {
     shell_text(&workflow.step_named("Diff of the reviewed commits"))
 }
 
-/// `shell_text` returns the body of `step` as the shell reads it: the lines of [`after_run`], each
+/// `shell_text` returns the body of `step` with its indentation cut: the lines of [`after_run`], each
 /// less the block's own depth, the [`workflow::content_depth`] of those lines. A line of fewer
-/// spaces than that depth is an empty line of the block.
+/// spaces than that depth is an empty line of the block. The text leaves off the line feed that ends
+/// the block's last line and keeps the empty lines behind that line, where YAML hands the shell the
+/// line feed and drops those lines (YAML 1.2.2, section 8.1.1.2).
 ///
 /// # Panics
 ///
-/// A line with fewer spaces than the depth holds another character.
+/// [`after_run`] panics, or a line with fewer spaces than the depth holds another character.
 #[cfg(target_os = "linux")]
 fn shell_text(step: &str) -> String {
     let body = after_run(step);
@@ -874,9 +877,17 @@ fn a_body_that_stands_deeper_than_ten_spaces_is_cut_by_its_own_depth() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_blank_line_of_fewer_spaces_than_the_bodys_depth_is_an_empty_line() {
-    let body = ["    ", "          one", "", "            ", "          two"];
-    let step = format!("      - name: Blank\n        run: |\n{}", body.join("\n"));
-    assert_eq!(shell_text(&step), "\none\n\n  \ntwo");
+    let step = "      - name: Blank\n        run: |\n    \n          one\n\n  \n            \n          two";
+    assert_eq!(shell_text(step), "\none\n\n\n  \ntwo");
+}
+
+/// YAML counts spaces alone as indentation. A tab inside the block's depth is therefore another
+/// character than indentation, and the cut refuses its line and reads no empty line there.
+#[cfg(target_os = "linux")]
+#[test]
+#[should_panic(expected = "starts with the 10 spaces of its block")]
+fn a_line_with_a_tab_inside_the_bodys_depth_is_refused() {
+    shell_text("      - name: Tab\n        run: |\n          one\n         \t\n          two");
 }
 
 #[cfg(target_os = "linux")]
