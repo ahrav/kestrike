@@ -391,6 +391,7 @@
             "storage::device::spdk::hardware_tests::gated::reading_tests::the_check_judges_the_directory_and_the_start_it_held_ahead_of_the_cell_s_check",
             "storage::device::spdk::hardware_tests::gated::reading_tests::the_replay_settles_a_piece_by_the_last_write_that_completed_whole_over_it",
             "storage::device::spdk::hardware_tests::gated::relay_tests::a_relay_over_a_driver_whose_word_behind_the_fault_no_loss_sets_fails_the_loss_pairing",
+            "storage::device::spdk::hardware_tests::gated::relay_tests::the_relay_reads_a_loss_query_that_unwinds_as_a_loss_and_keeps_it",
             "storage::device::spdk::hardware_tests::gated::relay_tests::the_relay_s_word_reads_the_loss_of_the_driver_it_samples",
             "storage::device::spdk::hardware_tests::gated::relay_tests::the_sampling_wrapper_forwards_its_simulated_device_s_loss_and_word"
           ]
