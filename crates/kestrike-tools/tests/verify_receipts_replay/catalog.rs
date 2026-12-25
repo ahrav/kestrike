@@ -194,5 +194,21 @@ fn credit_of_the_quint_lane_reports_a_failing_record_by_its_code_and_the_gates()
             if refusal.get("code").map(json::line).as_deref() == Some("\"malformed-record\""))
     };
     assert!(refusals.iter().any(malformed), "{report:?}");
-    assert_eq!(report.get("blocked").map(json::line).as_deref(), Some(GATES));
+    assert_eq!(
+        report.get("blocked").map(json::line).as_deref(),
+        Some(GATES)
+    );
+}
+
+#[test]
+fn the_second_judgment_refuses_a_catalog_with_no_records_by_the_catalog_s_code() {
+    let mut bare = catalog_with_quint_record();
+    assert!(bare.remove("records").is_some());
+    let (code, report) = aggregated(&checkout(&bare, &["workspace", "quint"]));
+    assert_eq!(code, 1, "{report:?}");
+    assert_eq!(
+        lane_reason(&report, "workspace"),
+        "credit refused: ['malformed-record']"
+    );
+    assert_eq!(quint_gates(&report), "{}");
 }

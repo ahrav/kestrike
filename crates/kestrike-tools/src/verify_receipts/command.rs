@@ -694,12 +694,20 @@ fn listed_refusal(reason: Text, named: &Value) -> Refused {
     }
 }
 
-/// `malformed_records` lists at most [`MALFORMED_LISTED`] individual shape failures.
+/// `malformed_records` lists at most [`MALFORMED_LISTED`] individual shape failures. A catalog
+/// object without a `records` member gets one refusal under a null record.
 ///
 /// # Errors
 ///
 /// `malformed_records` returns the fault of [`records_of`].
 fn malformed_records(catalog: &Value, fuzz: &[Text]) -> Result<Vec<Refused>, Fault> {
+    if super::values::members(catalog)?.get("records").is_none() {
+        return Ok(vec![Refused {
+            code: MALFORMED,
+            record: Value::Null,
+            reason: Value::String("the catalog holds no records".into()),
+        }]);
+    }
     let records = records_of(catalog)?.iter().enumerate();
     let listed = records
         .filter_map(|(index, record)| failing(index, record, fuzz))
