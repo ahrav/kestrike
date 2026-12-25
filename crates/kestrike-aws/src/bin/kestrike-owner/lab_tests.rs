@@ -1077,7 +1077,8 @@ fn invoked_with(
         out: &mut out,
         err: &mut err,
     };
-    let status = lab.invoked(words.iter().map(OsString::from));
+    let words: Vec<OsString> = words.iter().map(OsString::from).collect();
+    let status = lab.invoked(&words);
     let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("text");
     (status, text(out), text(err))
 }
@@ -1262,7 +1263,8 @@ fn init_and_reset_refuse_a_link_under_a_name_they_remove_and_leave_it_as_it_was(
 /// hold. A command line of one of the two
 /// words in another form than the usage's exits 2
 /// with the usage. Each leaves both directories as they stood, with no lock file. An invocation whose first
-/// word is neither word, `run` among them, is left to the binary's refusal and prints nothing.
+/// word is neither word, `run` among them, prints nothing here and is left to the binary's entry, which
+/// answers `run` through that word's own module and refuses every other.
 #[test]
 fn a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock() {
     let _locks = locking();

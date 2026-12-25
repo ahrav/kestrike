@@ -14,9 +14,9 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use kept_threads::child::{self, ExactChild};
+use kept_threads::child::{self, Launch, Launched};
 use kestrike::bind::{Host, OwnerLock};
 use kestrike::failover::report::Ended as Label;
 use kestrike::host::config::Config;
@@ -45,9 +45,24 @@ const USAGE: &str = concat!(
     "custody and waits to be contained",
 );
 
+/// The words of `--ended`, each with the label it names, written out: `none` and the eight labels of the
+/// closed set.
+const PAIRS: [(&str, Option<Label>); 9] = [
+    ("none", None),
+    ("stopped", Some(Label::Stopped)),
+    ("rerun", Some(Label::Rerun)),
+    ("held", Some(Label::Held)),
+    ("deposed", Some(Label::Deposed)),
+    ("retire", Some(Label::Retire)),
+    ("refused", Some(Label::Refused)),
+    ("retired", Some(Label::Retired)),
+    ("fault", Some(Label::Fault)),
+];
+
 /// The usage text and the statuses are one table: the text is exact, the statuses are 1, 2 and 10 in the
-/// table's order with each end listed once under its own status, and the labels' words are `none` and the
-/// eight labels of the closed set, each read back as its word.
+/// table's order with each end listed once under its own status, and the table of the labels' words is the
+/// nine pairs this file writes out ([`PAIRS`]), each label read back as its word. A table that pairs a word
+/// with another label's value differs from the pairs.
 #[test]
 fn the_usage_text_and_the_statuses_are_one_table() {
     assert_eq!(usage(), USAGE);
@@ -67,30 +82,24 @@ fn the_usage_text_and_the_statuses_are_one_table() {
         let again = ENDS.iter().skip(at + 1).any(|(other, ..)| other == end);
         assert!(!again, "{end:?} stands once");
     }
-    let words: Vec<&str> = LABELS.iter().map(|(word, _)| *word).collect();
-    assert_eq!(
-        words,
-        [
-            "none", "stopped", "rerun", "held", "deposed", "retire", "refused", "retired", "fault"
-        ]
-    );
-    for (named, label) in LABELS {
+    assert_eq!(LABELS, PAIRS);
+    for (named, label) in PAIRS {
         assert_eq!(word(label), named);
     }
-    let labels: Vec<Label> = LABELS.iter().filter_map(|(_, label)| *label).collect();
-    assert_eq!(labels.len(), 8, "the closed set of labels");
 }
 
 fn words(words: &[&str]) -> Vec<OsString> {
     words.iter().map(OsString::from).collect()
 }
 
-/// The one form reads into its three values, for each label's word; every other command line reads as none:
-/// a word missing or added, the words in another order, an incarnation of zero, beyond its type or no number,
-/// and a label outside the closed set.
+/// The one form reads into its three values, for each label's word, with the label the written pairs give
+/// it, and the incarnation reads through its whole type: the widest, 2^64 - 1, reads as itself. Every other
+/// command line reads as none: a word missing or added, the words in another order, an
+/// incarnation of zero, beyond its type or no number, a label outside the closed set, and the one form with
+/// one of its three flag words in another spelling and every other word as it reads.
 #[test]
 fn the_one_command_line_reads_into_its_words_and_every_other_reads_as_none() {
-    for (named, label) in LABELS {
+    for (named, label) in PAIRS {
         let line = words(&[
             "--config",
             "/etc/owner.conf",
@@ -104,6 +113,16 @@ fn the_one_command_line_reads_into_its_words_and_every_other_reads_as_none() {
         assert_eq!(Some(read.incarnation), Incarnation::new(7));
         assert_eq!(read.ended, label);
     }
+    let widest = [
+        "--config",
+        "/etc/owner.conf",
+        "--incarnation",
+        "18446744073709551615",
+        "--ended",
+        "none",
+    ];
+    let read = Words::read(&words(&widest)).expect("the widest incarnation");
+    assert_eq!(Some(read.incarnation), Incarnation::new(u64::MAX));
     let refused: [&[&str]; 9] = [
         &[],
         &["--config", "/etc/owner.conf", "--incarnation", "7"],
@@ -168,6 +187,20 @@ fn the_one_command_line_reads_into_its_words_and_every_other_reads_as_none() {
     for line in refused {
         assert_eq!(Words::read(&words(line)), None, "{line:?}");
     }
+    let form = [
+        "--config",
+        "/etc/owner.conf",
+        "--incarnation",
+        "7",
+        "--ended",
+        "none",
+    ];
+    assert!(Words::read(&words(&form)).is_some(), "the one form");
+    for (at, other) in [(0, "--conf"), (2, "--incarnations"), (4, "--end")] {
+        let mut line = form;
+        line[at] = other;
+        assert_eq!(Words::read(&words(&line)), None, "{line:?}");
+    }
 }
 
 /// The boot the cases' host reads as its own.
@@ -205,6 +238,14 @@ fn ran_in(line: &[&str], boot: Option<&str>) -> (u8, String, [CpuSet; 2]) {
 fn ran(line: &[&str]) -> (u8, String) {
     let (status, lines, _) = ran_in(line, Some(BOOT));
     (status, lines)
+}
+
+/// The status and the lines of one run of `line`, which leaves every entry of `dirs` as it stood.
+fn kept(dirs: [&Path; 2], line: &[&str]) -> (u8, String) {
+    let before = snapshot(dirs);
+    let ended = ran(line);
+    assert_eq!(snapshot(dirs), before, "{line:?}");
+    ended
 }
 
 /// The command line that runs the configuration at `config` as incarnation `incarnation` behind the last end
@@ -272,42 +313,56 @@ fn removed(dirs: [PathBuf; 2]) {
 const UNSTARTED: &str = "kestrike-owner: run: the dataplane did not start: Inventory(";
 
 /// REFUSE-BEFORE-ACCESS: a configuration that does not load, a key file that does not load, a key file that
-/// holds a key for one of the configuration's two clients alone, and a configuration whose port the wire's
-/// constructor refuses each end the run with status 2 and one line, the refusal. The case holds the state
-/// directory's owner lock throughout: behind accepted values a run ends at that lock with status 1, so each
-/// status 2 above was given ahead of the lock, and no entry of the two directories changes. A run that takes
-/// the lock ahead of its plan fails it at the refused port.
+/// holds a key for one of the configuration's two clients alone, a second configuration of the same host
+/// whose `put` line grants a principal that is no client of it, which the grant's rule refuses, and a
+/// configuration whose port the wire's constructor refuses each end the run with status 2 and one line, the
+/// refusal. A run that hands the key source no grant, or its clients as the grant, fails the case at the
+/// ungranted configuration. Each refused run stands with no owner lock held and no lock file in the state
+/// directory and leaves every entry of the two directories as it stood, so a run that takes the lock ahead of
+/// a refusal, the plan's among them, leaves the lock's file and fails the case. The last run, of the host's
+/// own configuration, stands under the lock the case then holds: behind accepted values it ends at that lock
+/// with status 1 and changes no entry.
 #[test]
 fn a_refused_configuration_key_file_or_port_ends_with_status_2_ahead_of_the_owner_lock() {
     let _locks = locking();
     let (files, state, config) = lab_host("run-front", None);
-    let held = OwnerLock::acquire(&state).expect("the case holds the owner lock");
+    let dirs = [files.as_path(), state.as_path()];
     let absent = files.join("absent.conf");
     let unloaded = "kestrike-owner: run: the configuration is refused: File(Open)\n";
-    assert_eq!(ran(&line(&absent, "1", "none")), (2, unloaded.to_owned()));
+    let refused = kept(dirs, &line(&absent, "1", "none"));
+    assert_eq!(refused, (2, unloaded.to_owned()));
     let unkeyed = "kestrike-owner: run: the key file is refused: File(Open)\n";
-    assert_eq!(ran(&line(&config, "1", "none")), (2, unkeyed.to_owned()));
+    let refused = kept(dirs, &line(&config, "1", "none"));
+    assert_eq!(refused, (2, unkeyed.to_owned()));
     let keys = files.join("principals.1");
     private(&keys, &format!("11={}\n", "1a".repeat(32)));
     let unpaired =
         "kestrike-owner: run: the key file is refused: Ring(Missing { principal: 12 })\n";
-    assert_eq!(ran(&line(&config, "1", "none")), (2, unpaired.to_owned()));
+    let refused = kept(dirs, &line(&config, "1", "none"));
+    assert_eq!(refused, (2, unpaired.to_owned()));
     private(
         &keys,
         &format!("11={}\n12={}\n", "1a".repeat(32), "2b".repeat(32)),
     );
+    let text = std::fs::read_to_string(&config).expect("the configuration's text");
+    assert!(text.contains("\nput=11;12\n"), "{text}");
+    let ungranted = files.join("ungranted.conf");
+    private(&ungranted, &text.replace("\nput=11;12\n", "\nput=11;13\n"));
+    let unknown = "kestrike-owner: run: the key file is refused: Put(Unknown { principal: 13 })\n";
+    let refused = kept(dirs, &line(&ungranted, "1", "none"));
+    assert_eq!(refused, (2, unknown.to_owned()));
     // The owner's source ports run from its base port, and none lies past 65535.
     let unwired = changed(&config, "unwired.conf", "port=4000\n", "port=65535\n");
-    let before = snapshot([&files, &state]);
-    let (status, lines) = ran(&line(&unwired, "1", "none"));
+    let (status, lines) = kept(dirs, &line(&unwired, "1", "none"));
     let refused = "kestrike-owner: run: the configuration is refused: the values of port, client are refused: ";
     assert!(
         status == 2 && lines.starts_with(refused),
         "{status}: {lines}"
     );
+    let held = OwnerLock::acquire(&state).expect("the case holds the owner lock");
     let locked = "kestrike-owner: run: refused: the state directory's lock is held\n";
-    assert_eq!(ran(&line(&config, "7", "rerun")), (1, locked.to_owned()));
-    assert_eq!(snapshot([&files, &state]), before);
+    let accepted = kept(dirs, &line(&config, "7", "rerun"));
+    assert_eq!(accepted, (1, locked.to_owned()));
     drop(held);
     removed([files, state]);
 }
@@ -610,7 +665,9 @@ fn swapped(target: BorrowedFd<'_>, stream: BorrowedFd<'_>) -> Swapped {
     let own = stream.try_clone_to_owned();
     let own = own.expect("the standard stream duplicates");
     let stream = stream.as_raw_fd();
-    // SAFETY: both descriptors are open, and the case's child is the one process that writes to the stream.
+    // SAFETY: both descriptors are open. The caller is the case's one-test child, in which no other thread
+    // writes to `stream` while the case runs, so no thread uses the stream between this call and the guard's
+    // drop.
     assert_eq!(unsafe { libc::dup2(target.as_raw_fd(), stream) }, stream);
     Swapped(own, stream)
 }
@@ -641,73 +698,63 @@ fn file_at_its_limit() -> (PathBuf, std::fs::File, u64) {
         rlim_cur: 0,
         rlim_max: 0,
     };
-    // SAFETY: `limit` is a valid place for the limit the first call reads and the second sets, which lowers
-    // the soft limit of this one-case child alone.
-    let set = unsafe {
-        libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit);
-        limit.rlim_cur = size;
-        libc::setrlimit(libc::RLIMIT_FSIZE, &limit)
-    };
+    // SAFETY: `limit` is a valid place for the call to fill.
+    let read = unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) };
+    assert_eq!(read, 0, "the file size limit is read");
+    limit.rlim_cur = size;
+    // SAFETY: `limit` is a valid limit for the call to read, and the call lowers the soft limit of this
+    // one-case child alone.
+    let set = unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &limit) };
     assert_eq!(set, 0, "the soft file size limit is set");
     (path, file, size)
 }
 
-/// The binary's answer to a lab word in a child that starts with the default action for a write at the file
-/// size limit, whatever its parent's was, and whose standard error is a regular file at its soft size limit.
-/// `reset` over a command line of another form answers with its usage on standard error and the status of a
-/// refused command line. The write of that text meets the limit: behind the answer's first act it fails as
-/// a write, the file keeps its size, and the word's status stands.
+/// A lab build's answer, as `main` gives it, in a child that starts with the default action for a write at the
+/// file size limit and with that signal open on its thread, whatever action and mask it inherited, and whose
+/// standard error is a regular file at its soft size limit. The answer writes the lab line and then, for `run`
+/// with no further word, its usage with the status of a refused command line, and each write meets the limit:
+/// behind the answer's first act, which sets the write signals ignored, each fails as a write, the file keeps
+/// its size, and the word's status stands.
 fn unprotected() {
-    // An ignored signal stays ignored across the start of a process, so the child sets the default action.
+    // An ignored signal stays ignored across the start of a process, and a blocked one stays blocked on the
+    // thread that runs the case, so the child sets the default action and opens the signal on its thread.
     // SAFETY: sets one signal's action for this one-case child, which holds no handler of its own.
     let unset = unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_DFL) };
     assert_ne!(unset, libc::SIG_ERR, "the signal's default action is set");
+    // SAFETY: all-zero bytes are a valid set for `sigemptyset` to fill, `open` then holds `SIGXFSZ` alone,
+    // and a null old mask is valid.
+    let opened = unsafe {
+        let mut open: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut open);
+        libc::sigaddset(&mut open, libc::SIGXFSZ);
+        libc::pthread_sigmask(libc::SIG_UNBLOCK, &open, std::ptr::null_mut())
+    };
+    assert_eq!(opened, 0, "`SIGXFSZ` is open on the case's thread");
     let (path, file, size) = file_at_its_limit();
     let status = {
         let _filed = swapped(file.as_fd(), io::stderr().as_fd());
-        crate::answered(&words(&["reset"]))
+        crate::answered(&words(&["run"]))
     };
     assert_eq!(file.metadata().expect("the file's size").len(), size);
-    child::report(&format!("answered {status:?}"));
+    assert_eq!(status, Some(2), "the status of a refused command line");
     std::fs::remove_file(&path).expect("the case's file is removed");
 }
 
-/// Starts this case's child and returns its reports once it has ended inside its deadline, which runs from
-/// the child's start.
-fn supervised(id: &str) -> Vec<String> {
-    let (started, deadline) = {
-        let _alone = spawning();
-        (
-            ExactChild::spawn(id, &[]),
-            Instant::now() + Duration::from_secs(60),
-        )
-    };
-    let child = started.unwrap_or_else(|error| panic!("spawn {id}: {error}"));
-    let outcome = child.finish(deadline);
-    assert!(
-        child::credited(id, &outcome),
-        "{id} in a fresh child: {outcome:?}"
-    );
-    match outcome {
-        child::Outcome::Completed { reports } => reports,
-        _ => Vec::new(),
-    }
+/// Starts a child of this target while no case holds an owner lock.
+fn alone(launch: &mut Launch) -> io::Result<Launched> {
+    let _alone = spawning();
+    launch.spawn()
 }
 
 /// A lab word answered in a process that set no signal's action, with its standard error a regular file at
 /// its soft size limit, ends with the word's own status and on no signal: the binary sets the write signals
-/// ignored ahead of all three lab words, and not for one of them alone, so the write of `reset`'s usage fails
-/// as a write ([`unprotected`]). A child the signal ended reports nothing and fails the case.
+/// ignored ahead of its lab line and of all three lab words, so the write of the lab line and the write of
+/// `run`'s usage each fail as a write ([`unprotected`]). A child the signal ended is credited with nothing and
+/// fails the case, and so ends a child whose answer writes the lab line ahead of the signals' setting. The
+/// child answers `run` through the binary's entry: an entry that hands the word to no module answers nothing,
+/// and the child fails on the status it requires. The child's deadline runs from its start.
 #[test]
 fn a_lab_word_answered_under_a_file_size_limit_ends_with_its_status_and_not_on_a_signal() {
-    if child::is_child(UNPROTECTED_CASE) {
-        child::report(&child::entered(UNPROTECTED_CASE));
-        unprotected();
-        return;
-    }
-    let reports = supervised(UNPROTECTED_CASE);
-    assert!(
-        reports.iter().any(|said| said == "answered Some(2)"),
-        "{reports:?}"
-    );
+    let deadline = Duration::from_secs(60);
+    child::run_through(alone, UNPROTECTED_CASE, deadline, unprotected);
 }

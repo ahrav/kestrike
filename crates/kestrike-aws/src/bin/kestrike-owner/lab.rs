@@ -106,7 +106,7 @@ pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
         out: &mut out,
         err: &mut err,
     };
-    lab.invoked(words.iter().cloned())
+    lab.invoked(words)
 }
 
 /// Two digests of a patch set as one text, the JSON object `{"install":H,"commit":H}` with no space and
@@ -131,8 +131,7 @@ pub(crate) fn pair((install, commit): (Option<&str>, &str)) -> String {
 impl Lab<'_> {
     /// The status of the subcommand `words` name, or `None` where their first word is neither `init` nor
     /// `reset`.
-    pub(crate) fn invoked(&mut self, words: impl Iterator<Item = OsString>) -> Option<u8> {
-        let words: Vec<OsString> = words.collect();
+    pub(crate) fn invoked(&mut self, words: &[OsString]) -> Option<u8> {
         let (command, rest) = words.split_first()?;
         let run: fn(&mut Self, &Path) -> u8 = match command.to_str()? {
             "init" => Self::init,
