@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 33 |
+| Revision | 34 |
 | Status | DRAFT |
 | Outcome | The stall's cause is named and removed by the act its section states, and the loop's own reclamation frees the slot; this runbook has no reclaim command. |
 | Applies to / excludes | A shard whose standby attach is closed by an attach bound, and the three stalls an operator can act on. Excludes a full census ([RB-census](RB-census.md)). |
@@ -272,13 +272,11 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
     `FENCE_PERIODS` (3) detach settle times, 900 s at the default, the stop shows in the volume record alone,
     which holds `MAX_EVENTS` entries while the owner's attach stays live under a named standby. From that bound
     on, counted from the first survey the loop actuated that held the standby's nomination over the owner's live
-    entry, the loop
-    also alarms `Fence` for that End on every tick on which the nomination stands (`ZoneLoop::overdue_steps` in
-    `failover/zone_loop/reclaim.rs`), and `fence-overdue` pages:
-    [RB-retirement step F1](RB-retirement.md#step-f1-find-the-attachment-that-stops-the-fence). While the
-    owner holds no live attach the same rule closes a new attach: the row reads `EntryCap` where the record
-    that the attach would leave has no place for each mark still owed (`mark_reserved` in
-    `failover/standbys.rs`).
+    entry, the loop also alarms `Fence` for that End on every tick on which the nomination stands
+    (`ZoneLoop::overdue_steps` in `failover/zone_loop/reclaim.rs`), and `fence-overdue` pages:
+    [RB-retirement step F1](RB-retirement.md#step-f1-find-what-stops-the-fence). While the owner holds no live
+    attach the same rule closes a new attach: the row reads `EntryCap` where the record that the attach would
+    leave has no place for each mark still owed (`mark_reserved` in `failover/standbys.rs`).
   - `LiveCap`: the record holds `MAX_ATTACHED` live attaches, each of another host than the one the row judged.
     A shard record names one owner and at most one standby, so at least one of the three belongs to a host the
     record names in neither role. Read the latest event of each such host and the pair the record pins to it:
