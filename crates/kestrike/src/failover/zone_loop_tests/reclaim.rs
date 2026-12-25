@@ -1913,7 +1913,8 @@ fn detach_requests(cell: &Cell, number: u32, host: Host) -> usize {
 /// enrolled pair. The loop ends the entry at the first survey that shows the name, requests the detach of its
 /// instance and marks the entry gone once two listings omit it. The entry of a host that no slot names stays
 /// live through the same ticks, the ended entry of another such host stays ended, and no step of the shard names
-/// either host: the exit is the candidate's alone.
+/// either host: the exit is the candidate's alone. Behind the gone mark the candidate's instance is attached to
+/// the volume again: the loop requests its detach once more, over the same gone entry, and the listing omits it.
 #[test]
 fn a_shard_ends_detaches_and_releases_its_own_candidate_s_entry_on_a_volume_whose_record_names_another_shard()
  {
@@ -1953,6 +1954,26 @@ fn a_shard_ends_detaches_and_releases_its_own_candidate_s_entry_on_a_volume_whos
     assert_eq!(entry_steps(&seen, ended), []);
     let left = cell.volume(1).latest(ended).map(|(_, event)| event.kind);
     assert_eq!(left, Some(EventKind::Ended));
+    let marked = cell.volume(1).latest(candidate).map(|(seq, _)| seq);
+    let shown = instance(candidate.get()).as_str().to_owned();
+    cell.fixture
+        .world
+        .attach(volume(1), instance(candidate.get()));
+    assert!(cell.listed(1).contains(&shown));
+    let again = run(&mut cell, 200, |cell| !cell.listed(1).contains(&shown));
+    let relisted = entry_steps(&again, candidate);
+    assert!(!cell.listed(1).contains(&shown), "{relisted:?}");
+    assert_eq!(detach_requests(&cell, 1, candidate), 2, "{relisted:?}");
+    let detach = Step::Detach {
+        shard: shard(1),
+        host: candidate,
+    };
+    assert!(
+        relisted.contains(&(detach, Verdict::Advance)),
+        "{relisted:?}"
+    );
+    let entry = (cell.volume(1).latest(candidate)).map(|(seq, event)| (seq, event.kind));
+    assert_eq!(entry, marked.map(|seq| (seq, EventKind::Gone)));
     assert_eq!(cell.volume(1).shard, Some(shard(2)), "the name stands");
 }
 
