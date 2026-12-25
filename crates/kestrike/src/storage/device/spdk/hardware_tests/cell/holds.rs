@@ -31,7 +31,7 @@ use super::exercise::{
     started,
 };
 use super::inputs::{Base, Reader};
-use super::ledger::{Book, Ledger};
+use super::ledger::{Book, Ledger, Line};
 use super::measure::{Ahead, Left, Reads, Steps, Unlocated, Untenured, tagged};
 use super::ops::{Op, Outcome, Request};
 use super::owner::{Cpus, Refused};
@@ -62,10 +62,11 @@ tenure where the bytes are not the ones it loaded, where the pattern holds no fi
 where a cell-hold record of its own start or a later one stands, where a cell-hold record of an earlier start
 is no hold record of this run and cycle, where cell-hold.<ordinal>.tmp stands, and where the state
 directory's entries and its reserve with the record, 14, pass 16384. An owner that finds a whole cell-hold
-record of an earlier start holds nothing. The hold stands for the pattern's fill alone: a fill of the held key
-at another version or of another class is served as any request. The six states:
+record of an earlier start holds nothing, whatever its words name. The hold stands for the pattern's fill
+alone: a fill of the held key at another version or of another class is served as any request. The six states:
   data-begun    the fill's first write is accepted by the driver's table, ahead of the next poll
-  data-sent     behind a poll, a write of the fill is with the device and has not ended
+  data-sent     behind a poll, a write of the fill is with the device and has not ended; a volume that is lost
+                or a rig that read a failure stands none
   data-written  every write of the fill ended with success, ahead of the publish
   published     the index entry is committed in memory, ahead of the settled outcome
   ack-begun     the reply is queued and no byte of it is written
@@ -94,24 +95,28 @@ and, in this order: the open is not cold (check:cold-open); no start stands belo
 start's cell-hold.<ordinal> is absent, is no record's line, is of another run, cycle or start, or names another
 instant than the word or another key or version than the pattern's held act (check:hold-record); the ledger,
 as it stood ahead of this check's refills, holds other rows than those of the pattern's acts ahead of the
-held one, with the held fill's row under acked alone (check:held-ledger); the interrupted start's record
-states the boot id that check reads of its host, the judged start's record states another than that reading,
+held one, with the held fill's row under acked alone, or a row under another session than the interrupted
+start's open record states (check:held-ledger); the interrupted start's record states the boot id that check
+reads of its host, the judged start's record states another than that reading,
 or one of the three is unread or has another form than a boot id's (check:same-boot); a key answered a read
 with a hit ahead of this check's refill of it (check:hit-ahead-of-refill). It publishes cell-check.<ordinal>
-with that result and a member hold, under the ledger's lock, ahead of RESULT.
-The member states what the check judged: the instant,
+with that result and a member hold, under the ledger's lock, ahead of RESULT. The member states what the
+check judged: the instant,
 the interrupted start's ordinal, the boot ids of both starts' records and of the check's host, and the held
-act's key and version, each null where it was not read. A cycle is checked once: the first check's refills
-add rows to the ledger, and a second check reads check:held-ledger.
+act's key and version, each null where it was not read. A cycle is checked once: check lodges its report only
+at a free name, and exits 2 ahead of its first request where cell-check.<ordinal> of the last start stands.
 check chooses between these rules and the cell's own by the open record of the last start, ahead of its
-first request, and holds that choice to the open it judges at its connection: it exits 1 with no RESULT
-where the two differ. Behind a fixture owner's open record and under the event arm, a check with no word
-exits 2 where the state directory holds a cell-hold record.
+first request, and holds that choice to the open it judges: where the two differ it refuses its connection,
+sends no request, adds no row and exits 1 with no RESULT. Behind a fixture owner's open record and under the
+event arm, a check with no word exits 2 where the state directory holds a cell-hold record.
 An owner behind an earlier start's whole hold record refuses a medium that reads unformatted, with the open's
-reason code Unformatted: a format there would hand check an empty cache that reads as a cold open.
+reason code Unformatted, whatever its own words name: a format there would hand check an empty cache that
+reads as a cold open. On a disk that one host reaches, the blank medium's code is BlankDevice.
 What the states and the check leave unshown: at data-sent the owner has collected no end of a write, and the
 disk normally ends the write ahead of the reset, so a pass is no evidence of a write in flight at the cut.
-Two boot ids say that the host booted again and not how: the controller's own record of the reset says that.";
+The two boot ids say that another boot was read. They say nothing of the host's name, of the way the host went
+down, or of a stop ahead of it: the controller's own record of the reset holds these. A hit behind a refill
+has the old tenure's key, version and bytes, so a pass says nothing of hits behind the refills.";
 
 /// One named state of a fill, in the order a fill passes them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -629,7 +634,8 @@ pub(crate) fn staged(id: u64, progress: impl FnOnce() -> WriteProgress) {
     });
 }
 
-/// The owner calls `polled` behind each poll with a reader of a pending fill's progress. `data-sent` stands
+/// The owner calls `polled` behind each poll with a reader of a pending fill's progress, which reads nothing
+/// where the rig read a failure or the volume is lost. `data-sent` stands
 /// where the target fill has not failed and holds a write command outstanding.
 pub(crate) fn polled(progress: impl FnOnce(u64) -> Option<WriteProgress>) {
     hooked(|hold| match hold.stage {
@@ -705,8 +711,9 @@ pub(crate) fn formats() -> bool {
 }
 
 /// `arm` installs the hold of the owner of start `ordinal` for the tenure that runs next on the calling thread.
-/// It returns `None` where the owner's words name no instant, and [`Armed::Behind`] where a whole hold record
-/// of an earlier start of the cycle stands. `loaded` is the SHA-256 of the workload the owner loaded.
+/// It returns [`Armed::Behind`] where a whole hold record of an earlier start of the cycle stands, whatever the
+/// owner's words name, and `None` where no such record stands and the words name no instant.
+/// `loaded` is the SHA-256 of the workload the owner loaded.
 ///
 /// # Errors
 ///
@@ -718,9 +725,7 @@ pub(crate) fn arm(
     exercise: &Exercise,
     (ordinal, loaded): (u64, &str),
 ) -> Result<Option<Armed>, String> {
-    let Some(instant) = named(var)? else {
-        return Ok(None);
-    };
+    let instant = named(var)?;
     let dir = exercise.base.state.as_path();
     let held =
         ordinals(dir, HOLD).map_err(|error| format!("the hold records: {:?}", error.kind()))?;
@@ -743,6 +748,9 @@ pub(crate) fn arm(
         BEHIND.set(true);
         return Ok(Some(Armed::Behind(Behind(std::marker::PhantomData))));
     }
+    let Some(instant) = instant else {
+        return Ok(None);
+    };
     let name = record_name(HOLD, ordinal);
     if state::staged(dir, &name) {
         return Err(format!(
@@ -785,6 +793,8 @@ fn held_under(var: Var<'_>, open: &Opening) -> Result<Option<Instant>, String> {
 
 const UNNAMED: &str =
     "KESTRIKE_CELL_INSTANT: the cycle holds a hold record, and the check names no instant";
+const OTHER_CHECK: &str =
+    "the open the check judges asks for another check than the one under its word";
 
 /// `judged_under` returns the instant a check judges the open `open` of the state directory `dir` under: the
 /// word's instant behind a fixture owner's open record under the event arm, and `None` behind a gated
@@ -1119,23 +1129,18 @@ impl<C: Call> Call for Watched<'_, C> {
     }
 }
 
-/// What the held check notes at the connection of the cell's check, of the open that check judges and of the
-/// pattern it sends: the instant [`judged_under`] reads for that open, the pattern's held act, and the rows
-/// the ledger holds behind a fill that the owner held at that instant.
 struct Judged {
-    instant: Result<Option<Instant>, String>,
     act: Option<Act>,
     rows: Vec<(Op, u64, u64)>,
 }
 
 impl Judged {
-    fn of(instant: Result<Option<Instant>, String>, pattern: &Pattern) -> Self {
+    fn of(instant: Instant, pattern: &Pattern) -> Self {
         let held = held_act(pattern);
-        let acked = matches!(instant, Ok(Some(Instant::Acked)));
+        let acked = instant == Instant::Acked;
         let sent = held.map_or(0, |(at, _)| at + usize::from(acked));
         let rows = pattern.steps().take(sent);
         Self {
-            instant,
             act: held.map(|(_, act)| act),
             rows: rows.map(|act| (act.op, act.key, act.version)).collect(),
         }
@@ -1147,8 +1152,9 @@ struct Read<'r> {
     open: Option<&'r str>,
     /// The boot id the check read of its host.
     boot: Option<&'r str>,
-    /// Whether the ledger, as it stood ahead of this check's refills, holds the rows of [`Judged::rows`] alone.
-    ledger: bool,
+    /// The check compares [`Judged::rows`] with the pre-refill ledger in order.
+    asked: Option<&'r [(Op, u64, u64)]>,
+    rows: &'r [Line],
     early: bool,
 }
 
@@ -1191,10 +1197,20 @@ fn verdict(
         (Some(before), Some(opened), Some(now)) => before != now && opened == now,
         _ => false,
     };
+    let session = interrupted
+        .and_then(|start| opening(dir, start, base).ok().flatten())
+        .and_then(|(open, _)| open.session);
+    let ledgered = read.asked.zip(session).is_some_and(|(asked, session)| {
+        let rows = read.rows.iter();
+        asked.len() == read.rows.len()
+            && rows.zip(asked).all(|(row, asked)| {
+                (row.op, row.key, row.version, row.session) == (asked.0, asked.1, asked.2, session)
+            })
+    });
     let fact = match () {
         () if read.open != Some("cold") => Some(COLD_OPEN),
         () if !recorded => Some(HOLD_RECORD),
-        () if !read.ledger => Some(HELD_LEDGER),
+        () if !ledgered => Some(HELD_LEDGER),
         () if !apart => Some(SAME_BOOT),
         () if read.early => Some(EARLY_HIT),
         () => None,
@@ -1227,10 +1243,22 @@ pub(crate) fn held_check<C: Call>(
     };
     exercise.base.state = pinned(&held);
     let (dir, base) = (exercise.base.state.as_path(), &exercise.base);
+    let standing = last_start(dir).map(|last| record_name("check", last));
+    let standing = standing.and_then(|name| match std::fs::symlink_metadata(dir.join(&name)) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        entry => entry.map(|_| Some(name)),
+    });
+    match standing {
+        Ok(None) => {}
+        Ok(Some(name)) => return usage(&format!("{name} stands: a held cycle is checked once")),
+        Err(error) => return usage(&format!("the check report: {:?}", error.kind())),
+    }
     let (early, noted) = (Cell::new(false), RefCell::new(None));
     let watched = |exercise: &Exercise, pattern: &Pattern, opening: &Opening| {
-        let judged = judged_under(var, &exercise.base.state, opening);
-        *noted.borrow_mut() = Some(Judged::of(judged, pattern));
+        if judged_under(var, &exercise.base.state, opening) != Ok(Some(instant)) {
+            return Err(OTHER_CHECK.to_owned());
+        }
+        *noted.borrow_mut() = Some(Judged::of(instant, pattern));
         connect(exercise, pattern, opening).map(|call| Watched {
             call,
             refilled: std::collections::HashSet::new(),
@@ -1256,14 +1284,6 @@ pub(crate) fn held_check<C: Call>(
         return exit;
     }
     let noted = noted.take();
-    if noted
-        .as_ref()
-        .is_some_and(|judged| judged.instant != Ok(Some(instant)))
-    {
-        return failed(
-            "the open the check judged asks for another check than the one under its word",
-        );
-    }
     let judged = report
         .as_deref()
         .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
@@ -1275,13 +1295,13 @@ pub(crate) fn held_check<C: Call>(
     let (Some((ordinal, mut report)), Some(clock_line)) = (judged, clock_line) else {
         return failed("the cell's check left no report and CLOCK line to judge");
     };
-    let rows = kept.iter().flat_map(|(ledger, _)| &ledger.lines);
-    let rows: Vec<_> = rows.map(|row| (row.op, row.key, row.version)).collect();
+    let rows: &[Line] = kept.as_ref().map_or(&[], |(ledger, _)| &ledger.lines);
     let open = report["result"]["open"].as_str().map(str::to_owned);
     let read = Read {
         open: open.as_deref(),
         boot: seen.boot.as_deref(),
-        ledger: noted.as_ref().is_some_and(|judged| judged.rows == rows),
+        asked: noted.as_ref().map(|judged| judged.rows.as_slice()),
+        rows,
         early: early.get(),
     };
     let act = noted.as_ref().and_then(|judged| judged.act);
@@ -1295,7 +1315,7 @@ pub(crate) fn held_check<C: Call>(
         }
     }
     let name = record_name("check", ordinal);
-    if let Err(error) = state::publish(dir, &name, format!("{report}\n").as_bytes()) {
+    if let Err(error) = state::lodged_first(dir, &name, format!("{report}\n").as_bytes()) {
         return failed(&format!("the check report: {:?}", error.kind()));
     }
     let written = tagged(out, "RESULT", &report["result"].to_string())

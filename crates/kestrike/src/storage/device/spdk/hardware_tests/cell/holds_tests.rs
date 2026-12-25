@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::binding::{Binder, Host};
-use super::channel::{Call, Replied, Reply, SOCKET, parse_reply, request_line};
+use super::channel::{Call, Desk, Replied, Reply, SOCKET, Server, parse_reply, request_line};
 use super::commands::Owner;
 use super::commands::{Seen, readied};
 use super::commands_tests::{euid, state_scratch};
@@ -102,7 +102,7 @@ struct Ran {
 /// `ran` serves the held act's script over the simulated device, under a hold at `instant` when one is given.
 /// With `halted`, the device executes no command from the held fill's request on.
 fn ran(instant: Option<Instant>, halted: bool) -> Ran {
-    ran_over(instant, halted, false)
+    ran_over(instant, halted, Device::Serves)
 }
 
 /// The cell's pools with a receive pool of two buffers: the held fill's header segment keeps one through the
@@ -142,13 +142,22 @@ fn tight_arena() -> crate::storage::device::BufferArena<TestPlatform> {
     super::shape::unbudgeted_arena(&pools, TestPlatform::heap(4096)).unwrap()
 }
 
-/// [`ran`], and with `tight` over [`tight_arena`] and a device that refuses the first submit behind the held
-/// fill's request.
-fn ran_over(instant: Option<Instant>, halted: bool, tight: bool) -> Ran {
+/// What the device does behind the held fill's request.
+#[derive(Clone, Copy, PartialEq)]
+enum Device {
+    Serves,
+    /// Over [`tight_arena`], the device refuses the first submit.
+    RefusesOnce,
+    /// The first submit the device accepts marks it gone, and its command stays outstanding.
+    GoneAtAccept,
+}
+
+/// [`ran`] over a device that does `device` behind the held fill's request.
+fn ran_over(instant: Option<Instant>, halted: bool, device: Device) -> Ran {
     let scratch = state_scratch();
-    let arena = match tight {
-        true => tight_arena(),
-        false => shape().arena(TestPlatform::heap(4096)),
+    let arena = match device {
+        Device::RefusesOnce => tight_arena(),
+        Device::Serves | Device::GoneAtAccept => shape().arena(TestPlatform::heap(4096)),
     };
     let mut rig = Sim::new(&arena, shape().bytes);
     let (dir, shape) = (scratch.path().to_owned(), shape());
@@ -220,9 +229,14 @@ fn ran_over(instant: Option<Instant>, halted: bool, tight: bool) -> Ran {
                 if at + 1 == script.len() {
                     sent_at.set(Some(counts(&control)));
                     control.set_halted(halted);
-                    if tight {
-                        let reason = crate::storage::RefusalReason::QueueFull;
-                        control.refuse_next(crate::storage::SubmitRefusal { reason, code: None });
+                    match device {
+                        Device::Serves => {}
+                        Device::RefusesOnce => {
+                            let reason = crate::storage::RefusalReason::QueueFull;
+                            control
+                                .refuse_next(crate::storage::SubmitRefusal { reason, code: None });
+                        }
+                        Device::GoneAtAccept => control.latch_gone_at_accept(),
                     }
                 }
                 let line = request_line(at as u64, &run.run, run.cycle, script[at]);
@@ -279,6 +293,12 @@ fn ran_over(instant: Option<Instant>, halted: bool, tight: bool) -> Ran {
         served.map(drop).map_err(|cut| cut.what)
     }));
     match served {
+        Ok(served) if device == Device::GoneAtAccept => {
+            assert!(
+                served.is_err(),
+                "a tenure over a gone device ends with its cut"
+            )
+        }
         Ok(served) => assert_eq!(served, Ok(()), "a tenure that held nothing stops clean"),
         Err(payload) => assert!(payload.is::<Parked>(), "the unwind is the park's"),
     }
@@ -317,11 +337,11 @@ fn ran_over(instant: Option<Instant>, halted: bool, tight: bool) -> Ran {
 /// record to the word, the held fill of the pattern and start 1, and the next open to a cold one whose keys
 /// all miss.
 fn held(instant: Instant, halted: bool) -> (Standing, Read, Ran) {
-    held_over(instant, halted, false)
+    held_over(instant, halted, Device::Serves)
 }
 
-fn held_over(instant: Instant, halted: bool, tight: bool) -> (Standing, Read, Ran) {
-    let mut ran = ran_over(Some(instant), halted, tight);
+fn held_over(instant: Instant, halted: bool, device: Device) -> (Standing, Read, Ran) {
+    let mut ran = ran_over(Some(instant), halted, device);
     let (standing, read) = ran
         .stood
         .take()
@@ -368,7 +388,7 @@ fn data_begun_holds_behind_the_first_accepted_write_and_ahead_of_the_next_poll()
 /// so the retrying receive submits that segment with both buffers of the receive pool taken.
 #[test]
 fn data_begun_holds_behind_a_first_write_that_a_refused_receive_submitted() {
-    let (standing, read, _ran) = held_over(Instant::DataBegun, false, true);
+    let (standing, read, _ran) = held_over(Instant::DataBegun, false, Device::RefusesOnce);
     assert_eq!((read.accepted, read.delivered), (1, 0), "{read:?}");
     assert!(!read.published);
     assert_eq!((standing.owed, read.received.len()), (None, 0));
@@ -389,6 +409,15 @@ fn data_sent_holds_behind_a_poll_with_a_write_of_the_fill_outstanding() {
     assert_eq!((standing.owed, read.received.len()), (None, 0));
 }
 
+/// A device that goes with a write of the held fill accepted stands no `data-sent`: the command stays
+/// outstanding with no device to end it, and the owner answers the fill with an error.
+#[test]
+fn a_device_that_is_gone_behind_an_accepted_write_stands_no_data_sent() {
+    let ran = ran_over(Some(Instant::DataSent), true, Device::GoneAtAccept);
+    assert_eq!(ran.stood.map(|(standing, _)| standing.record), None);
+    assert_eq!(ran.replies.last(), Some(&Replied::Error));
+    assert_eq!(holds::Record::read(&ran.dir, 1), Ok(None));
+}
 #[test]
 fn data_written_holds_with_every_write_ended_and_the_fill_unpublished() {
     let (standing, read, _ran) = held(Instant::DataWritten, false);
@@ -1639,7 +1668,7 @@ fn interrupted_at_acked() -> Stood {
     stood
 }
 
-fn verdict_under(stood: &Stood, word: &str, mem: &mut Mem) -> (bool, String) {
+fn verdict_under<C: Call>(stood: &Stood, word: &str, mem: C) -> (bool, String) {
     let seen = Seen {
         boot: Some(B2.to_owned()),
         host_time: true,
@@ -1703,17 +1732,6 @@ fn the_check_holds_the_ledger_to_the_patterns_rows_ahead_of_the_held_act() {
     stood.start(2, B2, &opened(Opened::Cold, LATER));
     let rowed = verdict(&stood, Some(&mut Mem(HashMap::new())));
     assert_eq!(rowed, failed, "a row of the held fill under data-sent");
-}
-
-/// A cycle is checked once: the first check's refill rows stand in the ledger, so a second check fails.
-#[test]
-fn a_second_check_of_a_held_cycle_fails() {
-    let stood = interrupted();
-    stood.start(2, B2, &opened(Opened::Cold, LATER));
-    let mut mem = Mem(HashMap::new());
-    assert_eq!(verdict(&stood, Some(&mut mem)), (true, "Open".to_owned()));
-    let second = verdict(&stood, Some(&mut mem));
-    assert_eq!(second, (false, "check:held-ledger".to_owned()));
 }
 
 #[test]
@@ -1815,7 +1833,8 @@ fn under_acked_a_failed_sync_of_the_held_fills_row_prints_no_instant() {
 
 /// An owner behind an earlier start's hold record refuses a medium whose roots read unformatted: a format
 /// there would hand the check an empty cache that reads as a cold open. With no such record the harness
-/// formats the blank medium and opens cold.
+/// formats the blank medium and opens cold. The mark follows the record: an owner whose words name no instant,
+/// or name the control arm, refuses the same medium.
 #[test]
 fn an_owner_behind_an_earlier_starts_hold_record_refuses_an_unformatted_medium() {
     let opened_on_a_blank_medium = || {
@@ -1836,16 +1855,19 @@ fn an_owner_behind_an_earlier_starts_hold_record_refuses_an_unformatted_medium()
     };
     assert!(holds::formats());
     assert_eq!(opened_on_a_blank_medium().0, Opened::Cold);
-    let stood = interrupted();
     let loaded = sha256_of(include_bytes!("fixtures/workload.json"));
-    let word = words(&[("INSTANT", "data-sent")]);
-    let armed = holds::arm(&word, &stood.exercise, (2, &loaded)).unwrap();
-    assert!(matches!(armed, Some(holds::Armed::Behind(_))));
-    assert!(!holds::formats());
-    let refused = (Opened::Refused, "Unformatted".to_owned());
-    assert_eq!(opened_on_a_blank_medium(), refused);
-    drop(armed);
-    assert!(holds::formats());
+    let control = ("ARM", "control");
+    let word = ("INSTANT", "data-sent");
+    for pairs in [&[word][..], &[], &[control], &[word, control]] {
+        let stood = interrupted();
+        let armed = holds::arm(&words(pairs), &stood.exercise, (2, &loaded)).unwrap();
+        assert!(matches!(armed, Some(holds::Armed::Behind(_))), "{pairs:?}");
+        assert!(!holds::formats(), "{pairs:?}");
+        let refused = (Opened::Refused, "Unformatted".to_owned());
+        assert_eq!(opened_on_a_blank_medium(), refused, "{pairs:?}");
+        drop(armed);
+        assert!(holds::formats());
+    }
     assert_eq!(opened_on_a_blank_medium().0, Opened::Cold);
 }
 
@@ -1871,99 +1893,6 @@ fn the_units_park_does_not_return_behind_an_unpark() {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     assert!(!parked.is_finished() && !returned.load(Ordering::Acquire));
-}
-
-/// The check through its command: two starts on one boot read `check:same-boot`, and the same cycle with
-/// the interrupted start on another boot passes.
-#[test]
-fn the_check_command_fails_two_starts_on_one_boot_and_passes_them_on_two() {
-    let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap();
-    let boot = boot.trim().to_owned();
-    let other = "00000000-0000-4000-8000-000000000000";
-    let checked = |interrupted_boot: &str| {
-        let stood = interrupted();
-        let base = stood.exercise.base.clone();
-        let clocks = (1_000_000, None, None);
-        stood.put(
-            "start",
-            1,
-            &start_record(&base, 1, interrupted_boot, clocks, true),
-        );
-        stood.start(2, &boot, &opened(Opened::Cold, LATER));
-        let pairs = [
-            ("RUN", base.run.clone()),
-            ("CYCLE", base.cycle.to_string()),
-            ("DEVICE", "/dev/nvme1n1".to_owned()),
-            ("BYTES", base.bytes.to_string()),
-            ("STATE", base.state.to_str().unwrap().to_owned()),
-            ("LIMIT_S", "60".to_owned()),
-            ("WC_MANIFEST", "/etc/kestrike/wc.json".to_owned()),
-            (
-                "WORKLOAD",
-                stood.exercise.workload.to_str().unwrap().to_owned(),
-            ),
-            ("SEED", SEED.to_string()),
-            ("KEYS", KEYS.to_string()),
-            ("INSTANT", "data-sent".to_owned()),
-        ];
-        let pairs: Vec<(&str, &str)> = pairs
-            .iter()
-            .map(|(name, value)| (*name, value.as_str()))
-            .collect();
-        let var = words(&pairs);
-        let mut mem = Mem(HashMap::new());
-        let listening = |_: &Path| -> Result<bool, String> { Ok(true) };
-        let mem = &mut mem;
-        let connect = move |_: &Exercise, _: &Pattern, _: &Opening| Ok::<_, String>(mem);
-        let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
-        let host = Host::system();
-        let caller = (euid(), (0, &host));
-        let exit =
-            super::commands::check_as(&var, caller, (listening, connect), &mut clock, &mut out);
-        let out = String::from_utf8(out).unwrap();
-        let line = out.lines().find_map(|line| line.strip_prefix("RESULT "));
-        let result: Value =
-            serde_json::from_str(line.unwrap_or_else(|| panic!("exit {exit}: {out}"))).unwrap();
-        (
-            exit,
-            result["ok"].as_bool().unwrap(),
-            result["reason_code"].as_str().unwrap().to_owned(),
-        )
-    };
-    assert_eq!(checked(&boot), (0, false, "check:same-boot".to_owned()));
-    assert_eq!(checked(other), (0, true, "Open".to_owned()));
-}
-
-/// The held check reads the instant again for the open the cell's check connects under. Where that reading
-/// differs from the instant the check chose ahead of it, the check exits 1 and prints no line.
-#[test]
-fn a_held_check_whose_judged_open_reads_another_instant_exits_1_with_no_result() {
-    let stood = interrupted();
-    stood.start(2, B2, &opened(Opened::Cold, LATER));
-    let seen = Seen {
-        boot: Some(B2.to_owned()),
-        host_time: true,
-    };
-    let mut mem = Mem(HashMap::new());
-    let mem = &mut mem;
-    let listening = |_: &Path| -> Result<bool, String> { Ok(true) };
-    let connect = move |_: &Exercise, _: &Pattern, _: &Opening| Ok::<_, String>(mem);
-    let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
-    let var = words(&[("INSTANT", "published")]);
-    let seams = (listening, connect);
-    let exercise = stood.exercise.clone();
-    let chosen = Instant::DataSent;
-    let exit = holds::held_check(
-        &var,
-        exercise,
-        (euid(), &seen),
-        seams,
-        &mut clock,
-        &mut out,
-        chosen,
-    );
-    assert_eq!((exit, out.len()), (1, 0));
-    assert!(!stood.dir().join("cell-check.2").exists());
 }
 
 /// A held fill holds the state directory it admitted. Where the directory's path names another directory
@@ -2019,4 +1948,266 @@ fn the_check_takes_no_text_of_another_form_than_a_boot_ids_as_a_boot() {
         let verdict = verdict_on(&stood, Some(now), Some(&mut Mem(HashMap::new())));
         assert_eq!(verdict, failed, "{before} {judged} {now}");
     }
+}
+
+/// `Counting` counts the requests a check sends.
+struct Counting<'c>(&'c mut Mem, &'c Cell<usize>);
+
+impl Call for Counting<'_> {
+    fn call(&mut self, request: Request) -> Result<Reply, String> {
+        self.1.set(self.1.get() + 1);
+        (&mut *self.0).call(request)
+    }
+}
+
+/// The held check reads the instant for the open the cell's check connects under and refuses the connection
+/// where that reading differs from the instant the check chose. It exits 1 with no line and no report,
+/// sends no request and adds no row.
+#[test]
+fn a_held_check_whose_judged_open_reads_another_instant_sends_no_request_and_adds_no_row() {
+    let stood = interrupted();
+    stood.start(2, B2, &opened(Opened::Cold, LATER));
+    let rows = stood.rows();
+    let seen = Seen {
+        boot: Some(B2.to_owned()),
+        host_time: true,
+    };
+    let (mut mem, asked) = (Mem(HashMap::new()), Cell::new(0));
+    let counting = Counting(&mut mem, &asked);
+    let listening = |_: &Path| -> Result<bool, String> { Ok(true) };
+    let connect = move |_: &Exercise, _: &Pattern, _: &Opening| Ok::<_, String>(counting);
+    let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
+    let var = words(&[("INSTANT", "published")]);
+    let seams = (listening, connect);
+    let exercise = stood.exercise.clone();
+    let chosen = Instant::DataSent;
+    let exit = holds::held_check(
+        &var,
+        exercise,
+        (euid(), &seen),
+        seams,
+        &mut clock,
+        &mut out,
+        chosen,
+    );
+    assert_eq!((exit, out.len(), asked.get()), (1, 0, 0));
+    assert_eq!(stood.rows(), rows);
+    assert!(!stood.dir().join("cell-check.2").exists());
+}
+
+/// A held cycle is checked once. A second check exits 2 ahead of its connection, and the first check's
+/// report and the ledger stand as they stood.
+#[test]
+fn a_second_check_of_a_held_cycle_exits_2_and_leaves_the_first_report() {
+    let stood = interrupted();
+    stood.start(2, B2, &opened(Opened::Cold, LATER));
+    let mut mem = Mem(HashMap::new());
+    assert_eq!(verdict(&stood, Some(&mut mem)), (true, "Open".to_owned()));
+    let report = state::read(stood.dir(), "cell-check.2").unwrap();
+    let rows = stood.rows();
+    let (exit, result) = checked_on(&stood, Some(B2), None);
+    assert_eq!((exit, result), (2, None));
+    assert_eq!(state::read(stood.dir(), "cell-check.2").unwrap(), report);
+    assert_eq!(stood.rows(), rows);
+}
+
+/// `Under` answers as its owner does, under another session.
+struct Under<'m>(&'m mut Mem, u64);
+
+impl Call for Under<'_> {
+    fn call(&mut self, request: Request) -> Result<Reply, String> {
+        let reply = (&mut *self.0).call(request)?;
+        Ok(Reply {
+            session: self.1,
+            ..reply
+        })
+    }
+}
+
+/// Every row ahead of the check's refills carries the session of the interrupted start's open record. Here
+/// start 1 wrote the rows under its session, and start 2, under a later session, holds the hold record and
+/// is the interrupted one: the rows are of an activated session and of the pattern's acts, and the check
+/// reads `check:held-ledger`.
+#[test]
+fn the_check_holds_each_row_ahead_of_its_refills_to_the_interrupted_opens_session() {
+    let stood = interrupted();
+    let (_, act) = holds::held_act(&pattern()).unwrap();
+    stood.start(2, B1, &opened(Opened::Cold, LATER));
+    let record = holds::Record {
+        ordinal: 2,
+        ..stood.record("data-sent", act)
+    };
+    std::fs::write(stood.dir().join("cell-hold.2"), record.line()).unwrap();
+    stood.start(3, B2, &opened(Opened::Cold, LATER + 2));
+    let mut mem = Mem(HashMap::new());
+    let verdict = verdict_under(&stood, "data-sent", Under(&mut mem, LATER + 2));
+    assert_eq!(verdict, (false, "check:held-ledger".to_owned()));
+}
+
+/// Runs the check command over a held cycle whose interrupted start names `interrupted_boot`, under `word`
+/// where one is given. It returns the exit and what `RESULT` states.
+fn check_command(interrupted_boot: &str, word: Option<&str>) -> (i32, Option<(bool, String)>) {
+    let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap();
+    let stood = interrupted();
+    let base = stood.exercise.base.clone();
+    let clocks = (1_000_000, None, None);
+    let started = start_record(&base, 1, interrupted_boot, clocks, true);
+    stood.put("start", 1, &started);
+    stood.start(2, boot.trim(), &opened(Opened::Cold, LATER));
+    let mut pairs = vec![
+        ("RUN", base.run.clone()),
+        ("CYCLE", base.cycle.to_string()),
+        ("DEVICE", "/dev/nvme1n1".to_owned()),
+        ("BYTES", base.bytes.to_string()),
+        ("STATE", base.state.to_str().unwrap().to_owned()),
+        ("LIMIT_S", "60".to_owned()),
+        ("WC_MANIFEST", "/etc/kestrike/wc.json".to_owned()),
+        (
+            "WORKLOAD",
+            stood.exercise.workload.to_str().unwrap().to_owned(),
+        ),
+        ("SEED", SEED.to_string()),
+        ("KEYS", KEYS.to_string()),
+    ];
+    pairs.extend(word.map(|word| ("INSTANT", word.to_owned())));
+    let pairs: Vec<(&str, &str)> = (pairs.iter())
+        .map(|(name, value)| (*name, value.as_str()))
+        .collect();
+    let var = words(&pairs);
+    let mut mem = Mem(HashMap::new());
+    let mem = &mut mem;
+    let listening = |_: &Path| -> Result<bool, String> { Ok(true) };
+    let connect = move |_: &Exercise, _: &Pattern, _: &Opening| Ok::<_, String>(mem);
+    let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
+    let host = Host::system();
+    let caller = (euid(), (0, &host));
+    let seams = (listening, connect);
+    let exit = super::commands::check_as(&var, caller, seams, &mut clock, &mut out);
+    let out = String::from_utf8(out).unwrap();
+    let result = out.lines().find_map(|line| line.strip_prefix("RESULT "));
+    let result = result.map(|line| {
+        let result: Value = serde_json::from_str(line).unwrap();
+        let code = result["reason_code"].as_str().unwrap().to_owned();
+        (result["ok"].as_bool().unwrap(), code)
+    });
+    (exit, result)
+}
+
+/// The check through its command: two starts on one boot read `check:same-boot`, the same cycle with the
+/// interrupted start on another boot passes, and with no word the command exits 2 and prints no `RESULT`.
+#[test]
+fn the_check_command_judges_the_boots_under_a_word_and_refuses_a_held_cycle_with_none() {
+    let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap();
+    let same = check_command(boot.trim(), Some("data-sent"));
+    assert_eq!(same, (0, Some((false, "check:same-boot".to_owned()))));
+    let apart = check_command(B1, Some("data-sent"));
+    assert_eq!(apart, (0, Some((true, "Open".to_owned()))));
+    assert_eq!(check_command(B1, None), (2, None));
+}
+
+/// An operation table whose requests stay pending, or with `true` end at once acknowledged.
+struct Table(bool);
+
+impl Ops for Table {
+    fn start(&mut self, _: u64, _: Request) -> Option<Outcome> {
+        self.0.then_some(Outcome::Acked)
+    }
+
+    fn settle(&mut self, _: &mut Vec<(u64, Outcome)>) {}
+}
+
+/// The server's hang-up ends the arming. The held fill's asker leaves with the reply queued, the server's
+/// write to it fails, and the whole reply the server writes to the next asker stands no `acked`.
+#[test]
+fn a_server_whose_held_fills_asker_left_stands_no_acked_behind_the_next_reply() {
+    let stood = Stood::new();
+    let base = stood.exercise.base.clone();
+    let parked = Rc::new(Cell::new(0));
+    let counted = Rc::clone(&parked);
+    let plan = script(3);
+    let _installed = holds::installed(
+        (Instant::Acked, plan[2]),
+        (&base, 1),
+        Box::new(|| None),
+        Box::new(move |_| counted.set(counted.get() + 1)),
+    );
+    let mut server = Server::bind(stood.dir(), Desk::new(&base.run, base.cycle, OWN)).unwrap();
+    let turns = |server: &mut Server, table: &mut Table| {
+        for _ in 0..16 {
+            server.turn(table).unwrap();
+        }
+    };
+    let sent = |client: &mut UnixStream, id: u64, request: Request| {
+        let line = request_line(id, &base.run, base.cycle, request);
+        client.write_all(line.as_bytes()).unwrap();
+    };
+    let mut first = UnixStream::connect(stood.dir().join(SOCKET)).unwrap();
+    sent(&mut first, 0, plan[1]);
+    turns(&mut server, &mut Table(false));
+    server.ended(Outcome::Acked, None, None);
+    turns(&mut server, &mut Table(false));
+    sent(&mut first, 1, plan[2]);
+    turns(&mut server, &mut Table(false));
+    drop(first);
+    server.ended(Outcome::Acked, None, None);
+    turns(&mut server, &mut Table(false));
+    let mut second = UnixStream::connect(stood.dir().join(SOCKET)).unwrap();
+    sent(&mut second, 0, plan[0]);
+    turns(&mut server, &mut Table(true));
+    let mut reply = String::new();
+    second.set_nonblocking(true).unwrap();
+    let _ = second.read_to_string(&mut reply);
+    assert!(
+        reply.ends_with('\n'),
+        "the next asker's reply is written whole: {reply:?}"
+    );
+    assert_eq!(parked.get(), 0);
+    assert_eq!(holds::Record::read(stood.dir(), 1), Ok(None));
+}
+
+/// The fill gives its reader the state directory's own sync. At the held act the directory loses its read
+/// permission and then takes the owner's record, so the directory's sync fails at its open: the fill prints
+/// no line and exits 1.
+#[test]
+fn a_held_fill_whose_state_directory_does_not_sync_prints_no_instant() {
+    struct Shut(Holder, String);
+    impl Call for &mut Shut {
+        fn call(&mut self, request: Request) -> Result<Reply, String> {
+            if self.0.asked == self.0.at {
+                let shut = Permissions::from_mode(0o300);
+                std::fs::set_permissions(&self.0.dir, shut).unwrap();
+                std::fs::write(self.0.dir.join("cell-hold.1"), &self.1).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(60));
+            }
+            (&mut self.0).call(request)
+        }
+    }
+    let stood = Stood::new();
+    let (at, act) = holds::held_act(&pattern()).unwrap();
+    let holder = Holder {
+        dir: stood.dir().to_owned(),
+        at,
+        record: None,
+        answer: Err(UNANSWERED.to_owned()),
+        asked: 0,
+    };
+    let mut owner = Shut(holder, stood.record("data-sent", act).line());
+    let (mut out, var) = (Out::default(), words(&[("INSTANT", "data-sent")]));
+    let mut clock = out.clock();
+    let shown = out.clone();
+    let owner = &mut owner;
+    let connect = move |_: &Exercise, _: &Pattern, _: &Opening| Ok::<_, String>(owner);
+    let exit = holds::filled(
+        &var,
+        (&stood.exercise, euid()),
+        connect,
+        (&mut out, &mut clock),
+    );
+    let opens = std::fs::File::open(stood.dir()).is_ok();
+    std::fs::set_permissions(stood.dir(), Permissions::from_mode(0o700)).unwrap();
+    if opens {
+        eprintln!("not run: this process opens a directory of mode 0o300");
+        return;
+    }
+    assert_eq!((exit, shown.text().as_str()), (1, ""));
 }
