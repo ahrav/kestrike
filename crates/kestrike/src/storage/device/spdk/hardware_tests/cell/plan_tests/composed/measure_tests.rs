@@ -2,15 +2,18 @@ use std::collections::HashMap;
 
 use super::cell::binding::{RecordStep, Scripted};
 use super::cell::commands_tests::listed;
+use super::cell::inputs::Inputs;
 use super::cell::inputs_tests::{admitted, given};
 use super::cell::measure_steps_tests::identity_of;
-use super::cell::measure_tests::on_low_cpus;
+use super::cell::measure_tests::{
+    clock, inputs, invocations, on_low_cpus, sh, shell_word, stand_in,
+};
 use super::cell::owner_tests::{Scratch, scripted};
 use super::cell::tools::sha256_of;
 use super::file::COMPOSED;
 use super::input::Composed;
 use super::input_tests::{TAPE, WORKLOAD};
-use super::measure::{USAGE, checked, of_run, published, retired};
+use super::measure::{USAGE, checked, judged, of_run, published, retired, taped};
 use super::tape::Taped;
 
 const PLAIN: &str = include_str!("../../fixtures/workload.json");
@@ -169,6 +172,64 @@ fn a_tape_of_another_file_kind_or_seed_is_refused() {
 }
 
 #[test]
+fn the_tape_and_the_judge_start_measure_composed_with_their_words_and_refuse_a_nonzero_exit() {
+    let scratch = Scratch::new();
+    let mut inputs = inputs(scratch.path());
+    inputs.seed = 34;
+    let composed = Composed::parse(WORKLOAD.as_bytes()).unwrap();
+    let golden = scratch.path().join("golden");
+    std::fs::write(&golden, TAPE).unwrap();
+    let printed = format!("cat {}", shell_word(&golden));
+    stand_in(&inputs, &printed);
+    let tape = taped((&inputs, &sh()), &composed, (&mut clock(), u64::MAX));
+    assert_eq!(tape, Taped::read(TAPE, None));
+    stand_in(&inputs, &format!("{printed}; exit 2"));
+    let refused = taped((&inputs, &sh()), &composed, (&mut clock(), u64::MAX));
+    assert_eq!(refused, Err("measure-composed tape exited 2".to_owned()));
+
+    let line = r#"MEASURE {"target": "made-composed.steady-p99", "value": 2, "low": 1, "high": 3}"#;
+    let [samples, lines, targets] =
+        ["samples", "lines", "targets"].map(|name| scratch.path().join(name));
+    let judge = |inputs: &Inputs| {
+        let files = (samples.as_path(), lines.as_path());
+        judged(
+            (inputs, &sh()),
+            "made-composed",
+            files,
+            (&mut clock(), u64::MAX),
+        )
+    };
+    stand_in(&inputs, &format!("echo '{line}'"));
+    assert_eq!(judge(&inputs), Ok(vec![line.to_owned()]));
+    let targeted = Inputs {
+        targets: Some(targets.clone()),
+        ..inputs.clone()
+    };
+    assert_eq!(judge(&targeted), Ok(vec![line.to_owned()]));
+    stand_in(&inputs, &format!("echo '{line}'; exit 2"));
+    let refused = judge(&inputs);
+    assert_eq!(refused, Err("measure-composed judge exited 2".to_owned()));
+
+    let word = |path: &std::path::Path| path.to_str().unwrap().to_owned();
+    let workload = word(&inputs.workload);
+    let tape = [
+        "measure-composed",
+        "tape",
+        "--workload",
+        &workload,
+        "--seed",
+        "34",
+    ];
+    let (samples, lines, targets) = (word(&samples), word(&lines), word(&targets));
+    let judge = ["measure-composed", "judge", "--workload", &workload];
+    let judge = [&judge[..], &["--samples", &samples, "--composed", &lines]].concat();
+    let targeted = [&judge[..], &["--targets", &targets]].concat();
+    let handed = [&tape[..], &tape[..], &judge[..], &targeted[..], &judge[..]];
+    let calls = invocations(&scratch.path().join("words"));
+    assert_eq!(calls, handed);
+}
+
+#[test]
 fn the_usage_text_names_the_case_s_path_the_member_s_keys_and_the_budget_s_range() {
     let module = module_path!();
     let module = module.split_once("::").unwrap().1;
@@ -181,6 +242,7 @@ fn the_usage_text_names_the_case_s_path_the_member_s_keys_and_the_budget_s_range
         "attach_budget_bytes (a power of two from 268435456 to\n4294967296)",
         "Each attach takes attach_budget_bytes as its budget",
         "refuses a set KESTRIKE_CELL_STEP",
+        "KESTRIKE_CELL_TOOLS names a build of the tools binary that has both\nmeasure-composed tape and measure-composed judge",
     ] {
         assert!(USAGE.contains(stated), "{stated}");
     }

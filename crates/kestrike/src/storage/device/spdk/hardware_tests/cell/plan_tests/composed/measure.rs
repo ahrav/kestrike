@@ -37,7 +37,10 @@ pub(super) const USAGE: &str = "\
 composed measure: a workload file that ends with a composition member, against a bound EBS volume in five phases.
 The command runs the phases, the bind, the release and the judge of the cell's measure command over a full
 volume. It reads the variables of the cell's measure command as that command's usage text states them, and it
-refuses a set KESTRIKE_CELL_STEP. Run the ignored case as root in the host's PID namespace:
+refuses a set KESTRIKE_CELL_STEP. KESTRIKE_CELL_TOOLS names a build of the tools binary that has both
+measure-composed tape and measure-composed judge: a build that has measure-tape tape and measure-judge samples
+alone cannot run this command, and a run over it ends at the tape step, behind the bind. Run the ignored case
+as root in the host's PID namespace:
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::cell::plan_tests::composed::measure::measure --nocapture
 The workload file: its last member is composition, an object of exactly retired_units (a whole number of
 4096-byte units from 1 to 4294967295), invalidate_share and replace_share (each a decimal from 0 to below 1 in
@@ -301,7 +304,7 @@ pub(super) fn of_run(tape: &Taped, composed: &Composed, seed: u64) -> Result<(),
     }
 }
 
-fn taped(
+pub(super) fn taped(
     (inputs, tools): (&Inputs, &Tools),
     composed: &Composed,
     (clock, limit_us): Clock<'_>,
@@ -341,7 +344,7 @@ pub(super) fn published(held: &Path, text: &str) -> Result<Pinned, String> {
     }
 }
 
-fn judged(
+pub(super) fn judged(
     (inputs, tools): (&Inputs, &Tools),
     kind: &str,
     (samples, composed): (&Path, &Path),
