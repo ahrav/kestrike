@@ -4,6 +4,10 @@
 //! starter reads and the text an operator reads cannot differ. The table holds the ends this build's word
 //! reaches and no other. An open, in the table's words, is an open of a start: of the owner lock, a device,
 //! a store or a port. The reads of the configuration and of the key file, which judge the start, are none.
+//!
+//! One end of an invocation of `run` stands outside the table, since it is no end of the word: where the
+//! binary's entry cannot set a write signal's action it tries no word and ends with status 1 (`answered` in
+//! `main.rs`), and the table's words for 1 do not describe that end.
 
 use kestrike::failover::report::Ended as Label;
 

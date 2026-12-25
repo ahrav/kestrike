@@ -63,6 +63,11 @@ const LAB: &str = "kestrike-owner: lab build: this binary was compiled under the
 /// among them, fails as a write and no signal ends a process that holds the owner lock. Where a signal's action
 /// cannot be set, the lab line is still written first and no word is tried: the line that says so goes to
 /// standard error behind the lab line and the status is the lab module's for a command that ended short.
+/// That end is the entry's and no end of a word, whatever the first word is: neither the lab module's
+/// statuses nor the table of `run` hold it, and their words for status 1, which follow an accepted
+/// configuration, do not describe it. Its two lines are written with at least one of the three signals at the
+/// action the process started with, so a write that such a signal answers can still end or stop the process
+/// there, with no lock held.
 #[cfg(kestrike_lab)]
 fn answered(words: &[std::ffi::OsString]) -> Option<u8> {
     let signals = kestrike::native::ignore_write_signals();
