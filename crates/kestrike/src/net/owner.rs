@@ -571,7 +571,7 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     armed: bool,
     /// A turn unwound: while the owner is open or its volume lost, later GETs and PUT BEGINs are refused `OwnerUnavailable`; every read keeps its custody, and the flag stays set after a close.
     poisoned: bool,
-    /// The owner's own receive returned its transport closed ([`DatagramError::Closed`]). The flag stays set for the rest of the attach; a receive that reports a failure sets none, and no send reads or sets it.
+    /// The owner's own receive returned its transport closed ([`DatagramError::Closed`]). That arm of the receive is the flag's one write, and the flag stays set for the rest of the attach; a receive that reports a failure sets none.
     transport_closed: bool,
     /// The tenure's coverage fencing governs FILL admission and INVALIDATE writes. Invalidation returns `InvalidateError::Withdrawn` when `coverage` is `None`.
     coverage: Option<Fencing>,
@@ -2578,10 +2578,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     /// Whether the owner's own receive returned its transport closed ([`DatagramError::Closed`]), as the burst
-    /// logic returns it for a link that is down or lost. A receive alone sets the flag, which stays set for the
-    /// rest of the attach: a receive that reports a failure sets none, and neither does a send the transport
-    /// refuses. An owner whose admission is closed makes no receive, so a transport that closes behind
-    /// [`Owner::close`] sets none either. The flag changes no admission and no send; the tenure's exit reads it
+    /// logic returns it for a link that is down or lost. The receive's arm of a closed transport is the flag's
+    /// one write, and the flag stays set for the rest of the attach: a receive that reports a failure sets none.
+    /// An owner whose admission is closed makes no receive, so a transport that closes behind [`Owner::close`]
+    /// sets none either. The flag changes no admission; the tenure's exit alone reads it
     /// (`host::serve::ended`).
     pub fn transport_closed(&self) -> bool {
         self.transport_closed
