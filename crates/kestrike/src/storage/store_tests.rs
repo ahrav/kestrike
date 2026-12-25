@@ -43,6 +43,10 @@ pub(crate) fn shard() -> Shard {
     Shard::new(7).unwrap()
 }
 
+thread_local! {
+    pub(crate) static PAGES: std::cell::Cell<u16> = const { std::cell::Cell::new(2) };
+}
+
 pub(crate) fn record() -> ShardRecord {
     ShardRecord {
         shard: shard(),
@@ -53,7 +57,7 @@ pub(crate) fn record() -> ShardRecord {
         spare: Some((VolumeId::new("vol-0b").unwrap(), Host::new(SPARE).unwrap())),
         checkpoint: None,
         cut: 0,
-        pages: NonZeroU16::new(2).unwrap(),
+        pages: NonZeroU16::new(PAGES.with(std::cell::Cell::get)).unwrap(),
         page_cap: NonZeroU32::new(4096).unwrap(),
 
         namespace: crate::storage::store::sim::NAMESPACE,

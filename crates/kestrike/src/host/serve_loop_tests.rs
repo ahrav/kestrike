@@ -40,6 +40,9 @@ use crate::storage::{
 
 /// The microseconds one round lasts.
 pub(crate) const ROUND_US: u64 = 100;
+thread_local! {
+    pub(crate) static ROUND_CAP: Cell<u64> = const { Cell::new(20_000) };
+}
 /// The network end of the stage's client, and the end of its owner.
 pub(crate) const CLIENT_END: usize = 0;
 pub(crate) const OWNER_END: usize = 1;
@@ -152,7 +155,7 @@ impl Rounds<'_> {
     /// Runs one round and returns its time, the owner's next poll time.
     pub(crate) fn round(&self) -> u64 {
         let turn = self.turn.get();
-        assert!(turn < 20_000, "the tenure never ended");
+        assert!(turn < ROUND_CAP.with(Cell::get), "the tenure never ended");
         ROUND_START.with(|observer| {
             if let Some(observer) = observer.borrow_mut().as_mut() {
                 observer(turn, &self.control);

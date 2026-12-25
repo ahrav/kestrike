@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::num::NonZeroU16;
 use std::rc::Rc;
@@ -1061,4 +1061,201 @@ fn a_page_write_waits_for_the_adoption_of_a_listing() {
         assert!(listing.is_some(), "the listing and the hold shared a turn");
         assert_eq!(probe.on(0), [true], "one write of the page");
     });
+}
+
+const CALL_US: u64 = 10_000;
+const SLOW_VIEW_US: u64 = 1_000_000;
+const SLOW_DEADLINE_US: u64 = SLOW_VIEW_US / 10;
+
+#[derive(Clone)]
+struct Timed {
+    inner: Shared,
+    owed: Rc<Cell<u64>>,
+    now: Rc<Cell<u64>>,
+    dark: Rc<Cell<bool>>,
+    calls: Rc<RefCell<Vec<(u64, usize)>>>,
+}
+
+impl Timed {
+    fn charge(&self, pages: usize) {
+        let dark = self.dark.get() && pages > 0;
+        let call = if dark { SLOW_DEADLINE_US } else { CALL_US };
+        self.owed.set(self.owed.get() + call);
+        if pages > 0 {
+            self.calls.borrow_mut().push((self.now.get(), pages));
+        }
+    }
+
+    fn written(&mut self, key: &Key, write: &Write) -> Outcome {
+        match (self.dark.get(), key) {
+            (true, Key::Page(..)) => Outcome::Unknown,
+            _ => self.inner.write(key, write),
+        }
+    }
+}
+
+impl Store for Timed {
+    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+        self.charge(0);
+        self.inner.read(key)
+    }
+
+    fn read_all(&mut self, keys: &[Key]) -> Vec<Result<Option<Item>, Unavailable>> {
+        self.charge(0);
+        keys.iter().map(|key| self.inner.read(key)).collect()
+    }
+
+    fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+        self.charge(usize::from(matches!(key, Key::Page(..))));
+        self.written(key, write)
+    }
+
+    fn write_all(&mut self, writes: &[(Key, Write)]) -> Vec<Outcome> {
+        let pages = writes
+            .iter()
+            .filter(|(key, _)| matches!(key, Key::Page(..)));
+        self.charge(pages.count());
+        let written = writes.iter().map(|(key, write)| self.written(key, write));
+        written.collect()
+    }
+
+    fn namespace(&self) -> crate::failover::records::Namespace {
+        self.inner.namespace()
+    }
+}
+
+fn numbered(n: u64) -> Entry {
+    let mut key = [0x5a; 32];
+    key[..8].copy_from_slice(&n.to_le_bytes());
+    entry(key)
+}
+
+struct Paced {
+    waits: Vec<u64>,
+    arrivals: u64,
+    calls: Vec<(u64, usize)>,
+    opened: u64,
+}
+
+fn paced(pages: u16, dark: bool, arrive_us: u64, most: u64, run_us: u64) -> Paced {
+    use crate::host::serve::loop_tests::ROUND_CAP;
+    use crate::storage::gate_fixture::{bounds_of, limits};
+    use crate::storage::store_tests::PAGES;
+    PAGES.with(|count| count.set(pages));
+    ROUND_CAP.with(|cap| cap.set((run_us + 5_000_000) / ROUND_US));
+    let periods = super::Periods::new(
+        &bounds_of(limits()),
+        SLOW_VIEW_US,
+        60 * SLOW_VIEW_US,
+        (SLOW_VIEW_US / 4, SLOW_DEADLINE_US),
+    )
+    .unwrap();
+    staged(|mut stage| {
+        let store = Timed {
+            inner: stage.store.clone(),
+            owed: Rc::default(),
+            now: Rc::default(),
+            dark: Rc::default(),
+            calls: Rc::default(),
+        };
+        let lane = Lane::inline(
+            Client::open(store.clone(), MemLog::default()).unwrap(),
+            stage.storage,
+        );
+        let gates = (
+            &HostGate::qualified(),
+            crate::failover::reconcile::StandbyGate::qualified(),
+        );
+        let mut duties = Duties::new(gates, lane, records(), None, bounds(), periods);
+        duties.lane.inline_mut().hold();
+        let mut due: VecDeque<u64> = VecDeque::new();
+        let (mut busy_until, mut opened, mut arrivals) = (0, None, 0);
+        let mut backlog: VecDeque<(Entry, u64)> = VecDeque::new();
+        let mut held: Vec<(Entry, u64)> = Vec::new();
+        let mut waits = Vec::new();
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                while due.front().is_some_and(|at| *at <= now) {
+                    due.pop_front();
+                    duties.lane.inline_mut().release();
+                }
+                if duties.open == Open::Opened && opened.is_none() {
+                    opened = Some(now);
+                    store.dark.set(dark);
+                }
+                if let Some(from) = opened {
+                    while arrivals < most && arrivals * arrive_us <= now - from {
+                        backlog.push_back((numbered(arrivals), now));
+                        arrivals += 1;
+                    }
+                }
+                while let Some(&(entry, at)) = backlog.front() {
+                    let mut budget = WorkBudget::new(1024);
+                    if (owner.invalidate_interval(&entry.0, entry.1, 2, &mut budget)).is_err() {
+                        break;
+                    }
+                    held.push((entry, at));
+                    backlog.pop_front();
+                }
+                let before = duties.lane.inline_mut().held();
+                store.owed.set(0);
+                store.now.set(now);
+                let exit = duties.turn(owner, now);
+                let after = duties.lane.inline_mut().held();
+                if after > before {
+                    busy_until = busy_until.max(now) + store.owed.get();
+                    due.extend((before..after).map(|_| busy_until));
+                }
+                for entry in duties.acknowledged() {
+                    let at = held.iter().position(|(held, _)| held == entry).unwrap();
+                    waits.push(now - held.swap_remove(at).1);
+                }
+                let ended = opened.is_some_and(|from| now >= from + run_us);
+                let settled = arrivals == most && backlog.is_empty() && held.is_empty();
+                if ended || (!dark && settled) {
+                    return Some(Exit::Stopped);
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        Paced {
+            waits,
+            arrivals,
+            calls: store.calls.borrow().clone(),
+            opened: opened.expect("the tenure opened"),
+        }
+    })
+}
+
+#[test]
+fn a_hundred_invalidates_a_second_over_64_pages_wait_under_100_ms_at_the_median_at_a_store_of_10_ms()
+ {
+    let mut paced = paced(64, false, 10_000, 3_000, 40_000_000);
+    assert_eq!(paced.arrivals, 3_000);
+    assert_eq!(paced.waits.len(), 3_000, "every INVALIDATE is acknowledged");
+    paced.waits.sort_unstable();
+    let median = paced.waits[paced.waits.len() / 2];
+    assert!(
+        median < 100_000,
+        "the median wait is {median} us, and the largest {} us",
+        paced.waits[paced.waits.len() - 1]
+    );
+}
+
+#[test]
+fn a_store_that_answers_no_page_write_takes_sixteen_requests_and_then_one_a_view_period() {
+    let paced = paced(64, true, 0, 64, 5_000_000);
+    assert!(
+        paced.waits.is_empty(),
+        "an unknown write acknowledges nothing"
+    );
+    let sizes: Vec<usize> = paced.calls.iter().map(|&(_, pages)| pages).collect();
+    assert_eq!(sizes, [16, 1, 1, 1, 1], "the page writes of five seconds");
+    let times: Vec<u64> = paced.calls.iter().map(|&(at, _)| at).collect();
+    assert!(times[0] < paced.opened + 10 * ROUND_US, "{times:?}");
+    for pair in times.windows(2) {
+        assert!(pair[1] - pair[0] >= SLOW_VIEW_US, "{times:?}");
+    }
 }
