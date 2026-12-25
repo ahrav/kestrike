@@ -185,7 +185,7 @@ fn a_former_that_acknowledged_or_served_behind_the_boundary_reads_check_6() {
     let last = former(&cell).lines.len() - 1;
     let record = marked_at(&cell, last - 1, &ANSWERED);
     given(&mut cell, &record);
-    let late = former(&cell).lines[last].clone();
+    let late = former(&cell).lines[last];
     match late.op {
         Op::Fill => drop(mem.held.remove(&late.key)),
         _ => drop(mem.held.insert(late.key, late.version)),
@@ -567,7 +567,7 @@ fn a_last_acknowledgment_behind_the_second_listing_reads_check_6() {
     let mut record = probed(&cell, &ANSWERED);
     record.last_acknowledged.as_mut().unwrap().at = "2026-12-24T10:10:01Z".to_owned();
     given(&mut cell, &record);
-    let late = former(&cell).lines.last().unwrap().clone();
+    let late = *former(&cell).lines.last().unwrap();
     match late.op {
         Op::Fill => drop(mem.held.remove(&late.key)),
         _ => drop(mem.held.insert(late.key, late.version)),
