@@ -3495,7 +3495,10 @@ and keeps its digest in `restoration.json`. A `restore` of an abort with no
 `{"abort_sha256": ..., "steps": ..., "reviewer": "<the reviewer's name>", "time": <the POSIX second the steps were done, from the abort's time T to the start of the restore that reads this record>}`,
 with the digest of the `abort.json` it read, the catalog's steps as a JSON
 string and T written out, and the reviewer and the time left for the
-operator to fill in; the form is no JSON until its time is a number. Where
+operator to fill in; the form is no JSON until its time is a number, and
+`restore` refuses a record whose reviewer is still the text
+`<the reviewer's name>`, the one open place of the form that a JSON record
+can hold. Where
 the catalog's steps are no longer those whose digest ends the mark's
 `detail`, the form leaves `steps` open as well and says to copy them whole,
 line breaks included, from the text the aborted run printed behind

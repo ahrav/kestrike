@@ -28,6 +28,8 @@ const REVIEWED: Schema = Schema::Object(&[
     ("time", Schema::scalar(Scalar::Time)),
 ]);
 
+const REVIEWER_OPEN: &str = "<the reviewer's name>";
+
 /// A stop request as `stop.json` holds it, checked against the judge's request schema.
 #[derive(Clone, Debug)]
 pub struct Request {
@@ -78,6 +80,7 @@ impl Request {
 ///
 /// The first refusal in this order: no `reviewed`; a path with a NUL byte or one that cannot be resolved; a record inside
 /// the evidence directory; each read of the record, then of `abort.json`; the record off its schema;
+/// a reviewer equal to the form's placeholder;
 /// the abort off the judge's layout; a guardrail named without cause `guardrail` or none with it;
 /// another abort's digest; a detail that does not end with a steps digest; other steps; an abort dated
 /// before the stop; a record dated before the abort or after `now`.
@@ -102,6 +105,16 @@ pub fn check_reviewed(
         &REVIEWED,
         &Text::from("the reviewed record"),
         &Names::new(),
+    )?;
+    need(
+        *text_at(object(&record), "reviewer") != REVIEWER_OPEN,
+        || {
+            sentence!(
+                "the reviewed record's reviewer is the form's placeholder ",
+                REVIEWER_OPEN,
+                ": fill in the reviewer's name"
+            )
+        },
     )?;
     let abort = abort_mark(&abort_raw)?;
     let (record, abort) = (object(&record), object(&abort));
@@ -217,7 +230,9 @@ fn unreviewed(abort_path: &Path, steps: &str, stop: &Request, limit: u64) -> Tex
         digest,
         "\", \"steps\": ",
         steps,
-        ", \"reviewer\": \"<the reviewer's name>\", \"time\": <the POSIX second the steps were \
+        ", \"reviewer\": \"",
+        REVIEWER_OPEN,
+        "\", \"time\": <the POSIX second the steps were \
          done, from the abort's time ",
         aborted,
         " to the start of the restore that reads this record>}"
