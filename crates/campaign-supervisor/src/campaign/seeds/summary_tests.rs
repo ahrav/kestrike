@@ -178,7 +178,10 @@ fn each_verdict_key_the_status_carries_is_named_with_its_entries() {
 #[test]
 fn a_profile_s_line_names_each_rare_required_event_with_its_reaching_passes() {
     let case = Case::new();
-    let reach = |runs| EventReach { runs, total: runs };
+    let reach = |runs| EventReach {
+        runs,
+        total: 2 * runs,
+    };
     let mut swarm = live(640, 640);
     swarm.covered = 640;
     swarm.reached = crate::protocol::COVERAGE

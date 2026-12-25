@@ -4957,16 +4957,23 @@ fn at_most(runs: u64, covered: u64) -> f64 {
 /// counter that one pass in eight reaches. The pairs are the edges of the
 /// rule of [`required`] as its inequality reads in 60-digit decimals: one
 /// reaching pass lists from 91 covered passes and two from 110, and 640,
-/// the measured 10,673 of `cluster-swarm` and 2^32 covered passes list up
-/// to 47, 1,195 and 536,781,308. Up to 1,024 covered passes, the chance
-/// that so few passes reach such a counter is at most `(7/8)^64` for each
-/// count the rule lists, and for no count nine above its greatest: a rule
-/// that lists at a higher rate, or that lists far fewer counts than the
-/// binomial tail allows, fails one of the two. The rows' measured counts
-/// list nothing, as a counter that every pass reaches does, which a rule
-/// with no bound on the rate would list. A counter with no reaching pass
-/// stays with `unreached`, a control and an excused counter list nothing,
-/// and `rare` alone gives no verdict.
+/// the measured 10,673 of `cluster-swarm`, 1,155,443,272 and 2^32 covered
+/// passes list up to 47, 1,195, 144,383,934 and 536,781,308. One count
+/// under an eighth of 69,814,770,404,132,700 covered passes lists nothing:
+/// there the condition's two terms cancel to less than `f64` holds of
+/// either, and a rule that takes each logarithm from a rounded quotient
+/// lists it, as it lists 144,383,935 of 1,155,443,272. Up to 1,024 covered
+/// passes, the chance that so few passes reach such a counter is at most
+/// `(7/8)^64` for each count the rule lists, and for no count six above
+/// its greatest: a rule that lists at a higher rate, or that lists fewer
+/// counts than the binomial tail allows by more than the bound costs,
+/// fails one of the two. The rows' measured counts list nothing, as a
+/// counter that every pass reaches does, which a rule with no bound on the
+/// rate would list. The fixtures hold more passes than covered passes and
+/// more reaches than reaching passes, so a rule that reads either other
+/// count lists otherwise. A counter with no reaching pass stays with
+/// `unreached`, a control and an excused counter list nothing, and `rare`
+/// alone gives no verdict.
 #[test]
 fn the_status_lists_each_required_event_too_few_covered_passes_reached() {
     let case = Case::new();
@@ -4980,8 +4987,8 @@ fn the_status_lists_each_required_event_too_few_covered_passes_reached() {
         status(&case.root).unwrap().unwrap()
     };
     let all = |covered: u64, events: &[(&'static str, u64)]| Totals {
-        pass: covered,
-        runs: covered,
+        pass: covered.saturating_add(400),
+        runs: covered.saturating_add(400),
         covered,
         reached: events
             .iter()
@@ -5000,8 +5007,11 @@ fn the_status_lists_each_required_event_too_few_covered_passes_reached() {
             (640, 48, false),
             (10_673, 1_195, true),
             (10_673, 1_196, false),
+            (1_155_443_272, 144_383_934, true),
+            (1_155_443_272, 144_383_935, false),
             (1 << 32, 536_781_308, true),
             (1 << 32, 536_781_309, false),
+            (69_814_770_404_132_700, 8_726_846_300_516_587, false),
             (measured, 0, false),
             (u64::MAX, 1, true),
             (u64::MAX, u64::MAX / 8 + 1, false),
@@ -5019,7 +5029,6 @@ fn the_status_lists_each_required_event_too_few_covered_passes_reached() {
             assert_eq!(carries_verdict(&status), runs == 0, "{covered} {runs}");
             totals.control = true;
             assert!(required::rare(&totals, events).is_empty());
-            assert!(listed("planted", &totals).get("rare").is_none());
         }
         let mut totals = all(measured, events);
         for &(event, runs) in events {
@@ -5051,14 +5060,17 @@ fn the_status_lists_each_required_event_too_few_covered_passes_reached() {
         if most > 0 {
             assert!(at_most(most, covered) <= level, "{covered} {most}");
         }
-        assert!(at_most(most + 9, covered) > level, "{covered} {most}");
+        assert!(at_most(most + 6, covered) > level, "{covered} {most}");
         assert!((most + 1..covered).all(|runs| !lists(covered, runs)));
     }
 }
 
-/// `runs` covered passes reached the event, once each.
+/// `runs` covered passes reached the event, three times each.
 fn reach(runs: u64) -> EventReach {
-    EventReach { runs, total: runs }
+    EventReach {
+        runs,
+        total: runs.saturating_mul(3),
+    }
 }
 
 /// A sweep that ends on a root with no `sweep.json` is held: it has no

@@ -225,7 +225,8 @@ was measured with `counts: {}`. An override can equal the default. The
 gate applies to roots swept with either setting.
 When `rare` lists an event, covered passes of that profile reached it, and
 too few of them for an event that one pass in eight reaches, the rate the
-table admits a required event at. It raises no exit status. Read it as an
+table admits a required event at. A pass with unavailable coverage counts
+among the covered passes and reaches nothing. `rare` raises no exit status. Read it as an
 `unreached` entry is read: a harness result, reported with the event's
 reaching passes, the profile's covered passes and the root's `counts`.
 

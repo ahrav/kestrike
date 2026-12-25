@@ -33,7 +33,7 @@
 //! eight of the root's covered passes reached is never listed, however far
 //! under its row's measured count it stands. A covered pass whose coverage
 //! reads unavailable counts in `n` and reaches nothing. The condition is
-//! evaluated in `f64`.
+//! evaluated in `f64` from the whole number `n - 8k`.
 
 use super::Totals;
 
@@ -147,11 +147,23 @@ pub(super) fn rare(totals: &Totals, events: &[(&'static str, u64)]) -> Vec<(&'st
 /// Whether `runs` reaching passes among `covered` meet the module's
 /// condition for `rare`.
 fn too_few(runs: u64, covered: u64) -> bool {
-    if runs == 0 || u128::from(runs) * u128::from(ONE_IN) >= u128::from(covered) {
+    if runs == 0 {
         return false;
     }
     let (k, n, one_in) = (runs as f64, covered as f64, ONE_IN as f64);
-    let below = k * (one_in * k / n).ln();
-    let above = (n - k) * (one_in * (n - k) / ((one_in - 1.0) * n)).ln();
+    // `gap` is `1 - 8k/n`, or zero where `8k >= n`, which gives a left
+    // side of zero. The condition's logarithms are `ln(1 - gap)` and
+    // `ln(1 + gap/7)`. Near the condition's edge both arguments are near
+    // one and the two terms nearly cancel; `ln_1p` keeps the digits that a
+    // rounded quotient loses there. A `gap` of a half or more can round to
+    // one, and there the quotient `8k/n` holds its logarithm.
+    let short = u128::from(covered).saturating_sub(u128::from(runs) * u128::from(ONE_IN));
+    let gap = short as f64 / n;
+    let below = if gap < 0.5 {
+        k * (-gap).ln_1p()
+    } else {
+        k * (one_in * k / n).ln()
+    };
+    let above = (n - k) * (gap / (one_in - 1.0)).ln_1p();
     below + above >= REQUIRED_PASSES as f64 * (one_in / (one_in - 1.0)).ln()
 }

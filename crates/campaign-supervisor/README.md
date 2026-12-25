@@ -924,7 +924,9 @@ lists where `0 < 8k < n` and
 covered passes, fixed ahead of the sweep, a counter that independent passes
 reach at one in eight or more lists with a chance of at most `(7/8)^64`,
 about one in 5,100, the bound on the chance that such a counter lists under
-`unreached` at 64 covered passes. One reaching pass
+`unreached` at 64 covered passes. A root read at more counts than one, as a
+sweep's root is while it grows, has a greater chance that one of the
+readings lists such a counter. One reaching pass
 lists from 91 covered passes, two from 110, and 640 covered passes list up to
 47. A counter that at least one in eight of the root's covered passes
 reached is never listed, however far under its row's measured count it
