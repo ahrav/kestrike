@@ -29,7 +29,7 @@ use super::cell::tools::{
     Clock, MEASURES, MEASURES_BYTES, Pinned, Printed, TAPE, Tools, Unpinned, built,
     children_awaited, limits_as_errors, relayed, tool,
 };
-use super::file::COMPOSED;
+use super::file::{COMPOSED, seal};
 use super::input::Composed;
 use super::run::{self, Bench, Given, Runner};
 use super::tape::Taped;
@@ -41,6 +41,8 @@ The command runs the phases, the bind, the release and the judge of the cell's m
 volume. It reads the variables of the cell's measure command as that command's usage text states them, and it
 refuses a set KESTRIKE_CELL_STEP. Run the ignored case as root in the host's PID namespace:
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::cell::plan_tests::composed::measure::measure --nocapture
+A run that enters a row starts a release test executable built with KESTRIKE_MEASURE_INSTALL_RUN=shipped, as
+the workload's rules file states, and its record then reads 1048576 at warm.install_run.
 The workload file: its last member is composition, an object of exactly retired_units (a whole number of
 4096-byte units from 1 to 4294967295), invalidate_share and replace_share (each a decimal from 0 to below 1 in
 0 to 9 digits, the two summing to at most 1) and attach_budget_bytes (a power of two from 268435456 to
@@ -52,11 +54,13 @@ tape and measure-composed judge read a sealed copy of the bytes it read.
 Each tenure's storage holds the volume's watermarks: one free slot, retired_units as the retired allowance, and
 a low mark of the reserve plus rates.concurrency times the largest object's units plus retired_units. The plan
 is refused where retired_units is below those units or the low mark is above the units an empty payload can
-place. Each attach takes attach_budget_bytes as its budget: the input check holds the dry charge to it, and the
-clean stop ahead of the restart holds the warm envelope to it. The input check holds sizes.population_objects
-to the largest count whose weighted mean charge fits a tenure's payload less its reserve. It holds both for
-the population's own keys; behind the tape the command holds both again with the tape's new keys counted,
-ahead of the first tenure.
+place. Each attach takes as its budget attach_budget_bytes less the invalidation history, the bytes of a
+coverage table of one entry for each key of sizes.population_objects: the input check holds the dry charge to it, and the clean stop ahead
+of the restart holds the warm envelope to it. A history above attach_budget_bytes is refused. The input check
+holds sizes.population_objects to at most the largest count whose weighted mean charge fits a tenure's payload
+less its reserve. It holds both for the population's own keys. Behind the tape, ahead of the first tenure, the
+command holds the plan that the tape's new keys size to its watermarks and to the dry charge; the population
+rule stays with the population's own keys.
 Each open makes two storages: the one the cell's open plans, which stays unused, and the one with the
 watermarks, which the tenure attaches and which stays mapped to the process's end. The second is made at the
 session draw, ahead of the attach reading: warm at a restart of a shape that has a warm guard, cold otherwise.
@@ -99,7 +103,9 @@ refill's span begins ahead of their open and the counts beside it begin behind i
 refused has no line. The BUSY line counts the maintenance calls and the second calls behind a refusal in its
 busy_ns, since both run inside a turn. cell-composed holds at most 1073741824 bytes: a
 line that would pass them cuts the run, and the file of such a run can end in rows with no line for their
-phase. The input check refuses an entry at cell-samples.tmp or cell-record.tmp in the state directory, which
+phase. The last line of a published cell-composed states the SHA-256 of the bytes ahead of it and of the
+published cell-samples, as composed_sha256 and samples_sha256, and measure-composed judge holds both files to
+it. The input check refuses an entry at cell-samples.tmp or cell-record.tmp in the state directory, which
 the run's publication of those two files would meet, and leaves it as it is. An admitted run removes
 cell-composed of an earlier run ahead of the bind. The judge is measure-composed judge over the workload file,
 the samples and cell-composed.
@@ -357,7 +363,7 @@ pub(super) fn begun_composed(
 
 pub(super) fn tenured(composed: &Composed, plan: &Plan, tape: &Taped) -> Result<Plan, String> {
     let plan = composed.sized(plan, tape)?;
-    composed.held(&plan).map(|()| plan)
+    composed.attached(&plan).map(|()| plan)
 }
 
 pub(super) fn captured_in(
@@ -614,7 +620,8 @@ fn measured(var: Var<'_>, kind: Kind<'_>) -> i32 {
     let (sealing, copy) = published_pinned(&inputs.state, &claim, &mut custody, text);
     provenance.samples_sha256 = copy.as_ref().ok().map(|copy| copy.sha256().to_owned());
     let lines = match (sealing.as_ref(), third.take(), &copy) {
-        (Some(lock), Some(text), Ok(_)) => published(&binding::held_state(lock), &text),
+        (Some(lock), Some(mut text), Ok(copy)) => seal(&mut text, copy.sha256())
+            .and_then(|()| published(&binding::held_state(lock), &text)),
         _ => Err(format!("{COMPOSED} was not published")),
     };
     let ran: Result<phases::Ran, String> = ran.map(shed);

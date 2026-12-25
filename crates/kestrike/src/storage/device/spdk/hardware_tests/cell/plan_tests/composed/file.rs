@@ -3,6 +3,7 @@ use serde_json::{Map, Value, json};
 use super::cell::owner::Cut;
 use super::cell::tape::Header;
 use super::cell::timed::Sample;
+use super::cell::tools::sha256_of;
 use super::ops::{OUTCOMES, Tally, Word};
 
 pub(super) const COMPOSED: &str = "cell-composed";
@@ -125,4 +126,15 @@ impl Lines {
     pub(super) fn into_text(self) -> String {
         self.text
     }
+}
+
+pub(super) fn seal(text: &mut String, samples_sha256: &str) -> Result<(), String> {
+    let line = format!(
+        "{{\"composed_sha256\":\"{}\",\"samples_sha256\":\"{samples_sha256}\"}}\n",
+        sha256_of(text.as_bytes())
+    );
+    let short = |_| format!("{COMPOSED}: no memory for its digest line");
+    text.try_reserve(line.len()).map_err(short)?;
+    text.push_str(&line);
+    Ok(())
 }
