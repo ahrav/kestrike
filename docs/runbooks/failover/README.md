@@ -1133,18 +1133,27 @@ The rules below state what each part shows and where the edit stops:
   [RB-zone-hold step 1's Rollback](RB-zone-hold.md#step-1-set-or-clear-the-flag)
   for the read and what to write. Where that Rollback directs another write or
   none, that stands in place of the previous content below and of nothing else
-  in this rule. Read the refusal afresh as the last act ahead of the restore's
-  `mv`, behind every read that the calling step asks ahead of a restore: read a
-  new baseline, as this rule reads one, and go on only where a document under
-  that baseline's `InvocationID` whose `tick` reads two or more above that
-  baseline's `tick` still shows the refusal and a line that meets the three
-  still names a check that this file failed. Where that document reads this
-  file's `version` as `directory_version`, restore nothing; where neither is
-  shown within this rule's wait, counted from that baseline, change nothing and
-  escalate the same way. Behind the `mv`, count the restore as made only on a
-  document that reads its `version` as `directory_version`. Only where a line
-  that meets the three names a check that this file failed, restore the previous
-  content at a version above both and stop.
+  in this rule. Read the refusal afresh ahead of the restore's `mv`, in this one
+  order of the last reads: behind the zone hold's read, where that Rollback asks
+  it, and behind every read that the calling step asks ahead of a restore,
+  except a read that it asks immediately ahead of a repair, stands this fresh
+  read; behind it that excepted read, as
+  [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service)
+  asks of step R1's evidence; behind it the reply of the unit that the three ask
+  again ahead of the restore; behind it the `mv`. No wait for a tick stands
+  behind the excepted read, and no `mv` follows where that read stops the repair
+  or that reply does not read `active` and the recorded `InvocationID`, whatever
+  the refusal shows. For the fresh read, read a new baseline, as this rule reads
+  one, and go on only where a document under that baseline's `InvocationID`
+  whose `tick` reads two or more above that baseline's `tick` still shows the
+  refusal and a line that meets the three still names a check that this file
+  failed. Where that document reads this file's `version` as
+  `directory_version`, restore nothing; where neither is shown within this
+  rule's wait, counted from that baseline, change nothing and escalate the same
+  way. Behind the `mv`, count the restore as made only on a document that reads
+  its `version` as `directory_version`. Only where a line that meets the three
+  names a check that this file failed, restore the previous content at a version
+  above both and stop.
 - Repair, while the loop refuses this edit's file: leave the unit running. A
   restart admits the file on disk with no comparison, a file that the run
   before it refused by succession among them, and stops on one that fails a
