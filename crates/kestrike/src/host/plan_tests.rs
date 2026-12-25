@@ -89,7 +89,8 @@ fn configured() -> Config {
     }
 }
 
-/// The recovery CPUs the cases plan with: two CPUs written out, since no case starts a helper on them.
+/// The recovery CPUs the cases plan with, two CPUs written out: no case starts a thread of the helper pool, and a
+/// warm restart's scoped workers take them where the kernel admits them.
 fn cpus() -> CpuSet {
     CpuSet::from_cpus(&[1, 2]).expect("two CPUs inside the set's width")
 }
@@ -629,9 +630,11 @@ const ROUNDS: u64 = 1_400_000;
 /// duties take each builder where the plan gives its inputs, as the incarnation's builder does, so a plan with no
 /// capture policy serves with none.
 ///
-/// The bring-up and the serve loop both run under the inline flag of the recovery helpers, so each helper's job,
-/// a capture pass's encode among them, runs on the case's thread: no thread is placed on the plan's recovery
-/// CPUs, and the round at which a pass publishes follows from the simulation alone.
+/// The bring-up and the serve loop both run under the inline flag of the recovery helpers, so the helper pool
+/// starts no thread and each of its jobs, a capture pass's encode among them, runs on the case's thread: the
+/// round at which a pass publishes follows from the simulation alone. A warm restart's load starts scoped
+/// workers whatever the flag; they take the plan's recovery CPUs where the kernel admits them and are joined in
+/// their tick.
 ///
 /// Returns the tenure's exit and whether its authority carried a warm source into the bring-up.
 fn tenure(
@@ -1322,8 +1325,8 @@ fn a_tenure_at_its_journals_bound_refuses_puts_and_restarts_warm_on_its_objects(
 ///   objects that span 1,157 extents lay 2,291,682, which the case holds as well, and each entry more adds its
 ///   bytes of the terms that follow the entries.
 /// - The warm attach's estimate beside the decode: 136 bytes an entry, a reading of an estimate the storage
-///   states to no caller, so the case would not see it grow; that estimate's terms that do not follow the
-///   entries stand outside the sum.
+///   states to no caller, so the case would not see it grow; that estimate's terms beside the 136 bytes an
+///   entry stand outside the sum.
 /// - The guards: two more of the plan's limit of 64 MiB, the recovery's input and the warm attach's bitmap of
 ///   held units.
 /// - The side list: the policy's own charge at a key for every two of those entries, the most keys an entry

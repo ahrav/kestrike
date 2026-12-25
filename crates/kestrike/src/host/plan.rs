@@ -55,7 +55,7 @@
 //! replay's are the storage's own estimate, and the warm attach's bound an entry beside them is that case's
 //! figure, a reading of an estimate the storage states to no caller. The sum is no bound of a start's whole
 //! charge: the start's budget also carries the arena's backing, the attach's arrays and command table, the
-//! endpoint's table and the warm attach's terms that do not follow the entries. The term the plan does not bound
+//! endpoint's table and the warm attach's terms beside the 136 bytes an entry. The term the plan does not bound
 //! is the copy of the shard's coverage, which follows from the shard's pages: the plan holds no page count, so
 //! nothing holds that copy to the room the other charges leave. Where that copy takes the charge past the
 //! start's budget, the attach refuses ahead of its claim of the volume, so no load runs that could drop the
@@ -80,17 +80,19 @@
 //! tenure changed anything since, for a publication the suffix asks, and where a roll asks its start; the policy
 //! holds a pass to the storage's slot count and its side list to the keys the index admits. A pass that writes a
 //! unit of its stage spends its slot, whether or not it publishes, and one that ends ahead of its first unit
-//! write spends none. An idle tenure therefore spends its slots in four ceilings, and the start its fifth ceiling
-//! brings is refused for want of a slot. A fresh tenure's suffix opens behind its first publication, so a
-//! restart ahead of that opens cold, with none of the tenure's objects, and a change that lands inside its first
-//! pass ends that pass unpublished: ahead of the pass's first unit write it spends no slot, which puts the first
-//! publication at the second ceiling and, under a steady load, the refused start at the sixth. From the refused
-//! start the tenure's roll is due. A roll starts where the duties' conditions of its start hold, among them a
-//! standby that the shard record names and a suffix of the tenure in that record. A roll that starts is the
-//! planned restart that ends the tenure, and the roll cap of 10 seconds bounds each try of it: a roll that has
-//! not withdrawn the tenure inside the cap resumes the tenure in place. Where the record names no standby, no
-//! roll starts and the tenure serves on to its journal's bound. A fresh tenure that has named no checkpoint
-//! holds no suffix, so it does not roll either, whatever the record names.
+//! write spends none. An idle tenure that owes no publication at its open therefore spends its slots in four
+//! ceilings, and the start its fifth ceiling brings is refused for want of a slot. A fresh tenure's suffix opens
+//! behind its first publication, so a restart ahead of that opens cold, with none of the tenure's objects, and a
+//! change that lands inside its first pass ends that pass unpublished: ahead of the pass's first unit write it
+//! spends no slot, which puts the first publication at the second ceiling and, under a steady load, the refused
+//! start at the sixth. From the refused start the tenure's roll is due. A roll starts where the duties'
+//! conditions of its start hold, among them a standby that the shard record names and, in that record, a suffix
+//! of the tenure, but for two states the roll's start names: a Publish at the bound dropped it, or the log
+//! stayed closed since the open. A roll that starts is the planned restart that ends the tenure, and the roll
+//! cap of 10 seconds bounds each try of it: a roll that has not withdrawn the tenure inside the cap resumes the
+//! tenure in place. Where the record names no standby, no roll starts and the tenure serves on to its journal's
+//! bound. A fresh tenure that has named no checkpoint holds no suffix and stands in neither state, so it does
+//! not roll either, whatever the record names.
 //!
 //! The delta region holds a block for each of four changes a key, no fewer than the 256 blocks of the suffix
 //! bounds' margins and no more than 1,024, and for every sizing three blocks more, by which the root's unit
@@ -115,9 +117,9 @@
 //! refuses no GET that a client's session lets it send once the peer's earlier requests have left the table, and
 //! two peers take the whole table; a case holds two clients with four hits in flight each. Three rules of the
 //! endpoint end a request inside a session's slots as request pressure all the same, each under a value this
-//! module gives: a request that ended keeps its share until its read has drained; a peer holds one PUT at a time
-//! and the owner two; and a GET that joins a fill is held to the follower caps, two a fill, two a peer and four
-//! in all.
+//! module gives: a request that ended keeps its share until its read has drained and its transmit buffers have
+//! returned; a peer holds one PUT at a time and the owner two; and a GET that joins a fill is held to the
+//! follower caps, two a fill, two a peer and four in all.
 //!
 //! The plan funds the storage's maintenance from its PUT cap. The storage's configuration holds watermarks: a
 //! retired allowance of one largest object's charge for each PUT of the cap, a free-slot floor of the slots the
@@ -153,10 +155,10 @@
 //!   them: two retired objects of the largest charge stand at the allowance, and every claim beside them is
 //!   refused as storage pressure until the units of one return. An eviction's victim must fit the allowance
 //!   beside the units already retired and one unit more while any unit is retired, and one that does not keeps
-//!   the eviction's hand until they return: a victim of the largest charge fits beside no retired unit, and not
-//!   beside one retired object of that charge. The allowance and the structural floor are sized from the
-//!   storage's largest object, which for an `object_bytes` above one extent's payload is an object no fill of
-//!   this storage places, so both then stand above what a stored object charges.
+//!   the eviction's hand until they return: a victim of the largest charge fits while fewer units than that
+//!   charge are retired, and so not beside one retired object of that charge. The allowance and the structural
+//!   floor are sized from the storage's largest object, which for an `object_bytes` above one extent's payload
+//!   is an object no fill of this storage places, so both then stand above what a stored object charges.
 //! - The low-unit mark is the structural floor itself, with no margin above it for the two raw terms of the
 //!   headroom's read that the watermark's own text names.
 //! - [`Plan::owner`] holds the plan's own starts alone. The endpoint's start admits PUT slots over a storage
@@ -417,10 +419,10 @@ fn recovery(cpus: CpuSet, slots: usize, payload: usize) -> Result<RecoveryLimits
 /// The owner endpoint's caps for `endpoint`: a table of [`REQUESTS`] request slots, of which a peer holds
 /// four, the slots of its session, and PUTs hold two, with one slot of each share kept for GETs. A session's
 /// slots and a peer's share are equal, so the share refuses no GET of a session whose earlier requests have left
-/// the table; the PUT caps, the follower caps and a request that still drains its read each refuse inside it, as
-/// the module's text states. Two peers take the whole table, and [`Plan::of`] hands the shares to the endpoint's
-/// constructor beside the client count. The maintenance work stands at zero here: it is the storage's to state,
-/// and [`Plan::owner`] takes it from the storage.
+/// the table; the PUT caps, the follower caps and a request that ended and still holds its read or a transmit
+/// buffer each refuse inside it, as the module's text states. Two peers take the whole table, and [`Plan::of`]
+/// hands the shares to the endpoint's constructor beside the client count. The maintenance work stands at zero
+/// here: it is the storage's to state, and [`Plan::owner`] takes it from the storage.
 fn owner(endpoint: u32) -> OwnerConfig {
     OwnerConfig {
         endpoint,
