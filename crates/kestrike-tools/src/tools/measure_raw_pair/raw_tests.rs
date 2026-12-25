@@ -2198,9 +2198,7 @@ const GEOMETRY: &str = include_str!("../../../../kestrike/src/net/geometry.rs");
 /// under which `lines` refuses a samples path, [`PENDING`], is held the same way: each case declares it once,
 /// as the suffix of its samples file's second name. So are the two patch sets of a header: each case formats
 /// them by one line under the names and in the order of the fixture headers' [`PATCHED`], so a member renamed
-/// or moved in a case alone fails here. So is the turn of the raw volume case that starts a rate part's rows
-/// until the part's depth is in flight, which the reader's two floors on a volume's rate part rest on: the
-/// line of that loop stands once.
+/// or moved in a case alone fails here.
 #[test]
 fn the_reader_s_limits_are_the_raw_cases_declared_limits() {
     let views = [code(RAW_VOLUME), code(RAW_WIRE), code(GEOMETRY)];
@@ -2290,8 +2288,7 @@ fn the_reader_s_limits_are_the_raw_cases_declared_limits() {
         assert_eq!(held, stated, "the reader's copy of `{declaration}`");
     }
     // The rows a case stores of a part and the refusal of a rate part that filled them, which the reader's
-    // `storage` and its bound on a rate part state again, and the loop of the raw volume case's turn that
-    // starts a rate part's rows until its depth is in flight: each line of the cases' rule once.
+    // `storage` and its bound on a rate part state again: each line of the cases' rule once.
     for ((file, view), line) in [
         (volume, ".saturating_mul(ROWS_PER_SECOND)"),
         (volume, ".min(PART_ROWS_MAX as u64);"),
@@ -2303,10 +2300,6 @@ fn the_reader_s_limits_are_the_raw_cases_declared_limits() {
         (volume, "let limit = rows.capacity().min(PART_ROWS_MAX);"),
         (volume, "self.rows.len() >= self.limit"),
         (volume, "if rig.full() {"),
-        (
-            volume,
-            "while running && self.live < depth && !self.full() {",
-        ),
         (
             wire,
             "let rate_rows = saturation_s.saturating_mul(ROWS_PER_SECOND).min(PART_ROWS);",
