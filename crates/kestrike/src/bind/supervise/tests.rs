@@ -844,21 +844,24 @@ fn a_record_appends_behind_the_lines_that_stand_and_writes_into_the_directory_it
 
 /// A record whose file ends in a part of a line, as an earlier supervisor's last write leaves it where the
 /// disk took a part of that line, takes its next line on a line of its own (LINES-WHOLE): the part stands
-/// as the earlier run left it, a line feed closes it, and the new line follows whole. A record that opened
-/// as if its file ended in a whole line would write the new line onto the part.
+/// as the earlier run left it, a carriage return and a line feed close it, and the new line follows whole.
+/// The part here is an `end` line cut two bytes short, which reads as a whole line under another label of
+/// the table, `retire` for `retired`; its last byte tells it from one. A record that opened as if its file
+/// ended in a whole line would write the new line onto the part, and one that closed the part by a line
+/// feed alone would leave it as a whole line.
 #[test]
 fn a_record_opened_behind_a_part_of_a_line_writes_its_next_line_on_a_line_of_its_own() {
     let stage = Stage::new("supervise-tail");
     let volume = VolumeId::new("vol-0a").unwrap();
     let named = stage.state.join(RECORD_NAME);
-    let part = "end volume=vol-0a incarnation=1 at_us=5 exit=0 la";
+    let part = "end volume=vol-0a incarnation=1 at_us=5 exit=3 label=retire";
     fs::write(&named, part).unwrap();
     let mut record = Record::open(&stage.state, volume).unwrap();
     let second = Incarnation::new(2).unwrap();
     record.line(second, 7, b"the next run's line").unwrap();
     assert_eq!(
         fs::read_to_string(&named).unwrap(),
-        format!("{part}\nline volume=vol-0a incarnation=2 at_us=7 text=the next run's line\n")
+        format!("{part}\r\nline volume=vol-0a incarnation=2 at_us=7 text=the next run's line\n")
     );
 }
 
@@ -918,7 +921,7 @@ fn a_record_closes_a_part_a_write_left_and_adds_no_line_behind_a_write_that_took
             record.line(first, 9, b"five").unwrap();
             assert_eq!(
                 fs::read_to_string(stage.state.join(RECORD_NAME)).unwrap(),
-                format!("{one}{}\n{five}", &three[..20])
+                format!("{one}{}\r\n{five}", &three[..20])
             );
         },
     );

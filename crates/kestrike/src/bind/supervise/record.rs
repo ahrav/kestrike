@@ -21,12 +21,13 @@
 //!   record's life, so a second supervisor of the same state directory is refused there, ahead of its first
 //!   child, and the record has one writer.
 //! - LINES-WHOLE: each line goes to the record in one write to a file opened for appending, with its line
-//!   feed. Behind a write that took a part of a line, the next one opens with a line feed, so the part
-//!   stands on a line of its own. A write that took nothing, by a refusal or a count of 0, left the file as
-//!   it stood, and the next line opens as it would have. [`Record::open`] reads the file's last byte for the
-//!   same: a part of a line
-//!   that an earlier supervisor's last write left is closed by a line feed ahead of this record's first
-//!   line.
+//!   feed. Behind a write that took a part of a line, the next one opens with a carriage return and a line
+//!   feed, so the part stands on a line of its own that ends in a carriage return. No whole line holds a
+//!   carriage return, since each one of a line's fields is written as a space, so a reader tells a part from
+//!   a whole line by that last byte, whatever the part's text reads as. A write that took nothing, by a
+//!   refusal or a count of 0, left the file as it stood, and the next line opens as it would have.
+//!   [`Record::open`] reads the file's last byte for the same: a part of a line that an earlier supervisor's
+//!   last write left is closed so ahead of this record's first line.
 //! - OPEN-WHOLE: the open file is replaced through the record writer's staged rename
 //!   (`Mappings::write_private_in`), so a reader finds the earlier line or the new one, whole.
 //! - HELD-STATE: [`Record::open`] holds the state directory by a descriptor: the record's file, the open
@@ -155,7 +156,7 @@ impl Record {
         let (volume, incarnation) = (self.volume.as_str(), incarnation.get());
         let mut line = Vec::with_capacity(96 + fields.len());
         if self.torn {
-            line.push(b'\n');
+            line.extend_from_slice(b"\r\n");
         }
         write!(
             line,
