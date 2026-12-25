@@ -9680,10 +9680,11 @@ The record is a list of entries, each a host, a kind (`attach`, `detach`,
 is its place. Two processes each run one operation at a time, an end or a
 gone mark, one store request a step. A write commits only at the version its
 operation read; a write's reply may be lost with or without its commit.
-An end reads the shard record, reads and writes the volume record, and
-writes the shard record back at the version of that first read; over an
-entry it finds ended it goes from the volume read to the write-back. It
-returns `ended` or `found` once the write-back commits, and `conflict` where
+An end reads the volume record, reads the shard record, writes the volume
+record at the version of the first read, and writes the shard record back at
+the version of the second; over an entry it finds ended it goes from the
+shard read to the write-back. An end that its volume read refuses returns
+that refusal behind its shard read. It returns `ended` or `found` once the write-back commits, and `conflict` where
 another write moved the shard record. `touch` is any other writer of the
 shard record: it raises the version and changes no field.
 `bind` is any other writer of the volume record: it proposes an instance for
@@ -9716,14 +9717,14 @@ The model leaves out, and so the replay of its traces does not show:
   changes one entry;
 - a root that holds two entries on one instance: none of the four does.
 
-`safety` is the conjunction of thirteen invariants:
+`safety` is the conjunction of fourteen invariants:
 
 | Invariant | Statement |
 |---|---|
 | `EndBinds` | Every ended entry that the root did not hold ended names an instance (END-BINDS). |
 | `BindsInTheEndingWrite` | A write of an end changes an entry's instance only as it moves the entry from attach to ended. |
 | `EndBindsAFreeInstance` | The instance a write of an end gives an entry is bound by no other attach or ended entry of the record it lands on. |
-| `NoRowRefuses` | The volume read of an end of a live attach that binds none, with no row for its host, ends the operation there with the record as it was. |
+| `NoRowRefuses` | The volume read of an end of a live attach that binds none, with no row for its host, leaves the end holding a refusal and the record as it was. |
 | `TakenRefuses` | The same where an attach or ended entry binds the listed instance. |
 | `EndedTakesNone` | An ended or gone entry keeps the instance it holds, none included. |
 | `NoLiveAttachTakesNone` | An attach that is not its host's live attach keeps the instance it holds. |
@@ -9733,6 +9734,7 @@ The model leaves out, and so the replay of its traces does not show:
 | `WitnessHolds` | No gone mark's second read refuses over a moved entry: the entry a detach witness names stays as the witness left it until it is gone. |
 | `KindMovesForward` | An entry's kind stays, or moves from attach to ended or from ended to gone. |
 | `EndReturnsBehindItsWriteBack` | An end returns `ended` or `found` in the step that commits its write of the shard record at the version it read. |
+| `RefusedWritesNothing` | An end that holds a refusal of its volume read stands ahead of its shard read, which ends it, so it reaches no write. |
 
 ## Parked table model
 
