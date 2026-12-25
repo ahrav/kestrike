@@ -344,6 +344,11 @@ thread_local! {
 const ENTRY_FIXED_BYTES: usize = RECORD_BYTES + WAITER_BYTES;
 
 impl Valid {
+    /// The bytes the budget holds debited: the completion table's entries, the one charge ahead of every stage.
+    pub(crate) fn charged(&self) -> usize {
+        self.budget.used()
+    }
+
     /// The checked configuration, for a case's reads.
     #[cfg(test)]
     pub(crate) fn config(&self) -> &Config {

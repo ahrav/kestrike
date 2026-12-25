@@ -1,5 +1,6 @@
 //! `kestrike-client` refuses its words before any effect, answers `check`
-//! with one line, written with no lock held, runs the stop's words
+//! with one line, written with no lock held, judges a start's words by
+//! `check config` as a start's own checks do and with nothing touched, runs the stop's words
 //! whatever the records read and
 //! judges the end record behind them, ends a start that cannot run
 //! ahead of any stage, ends a start, a `check` and refused words whose
@@ -420,8 +421,9 @@ fn files(dir: &Path) -> Vec<(String, Vec<u8>)> {
 /// the records an earlier start left there byte for byte: no
 /// first word, an unknown step, a start without one of its words, with an
 /// unknown word, with a word outside its grammar or with words behind `--`,
-/// a stop without its words, and a check with a word it does not take or
-/// with a state directory that is no absolute path.
+/// a stop without its words, a check with a word it does not take or
+/// with a state directory that is no absolute path, and a `check config`
+/// with no word behind it or with a line of words a start refuses.
 #[test]
 fn every_refused_command_line_exits_two_with_the_usage_before_any_effect() {
     let dir = scratch("refused");
@@ -600,6 +602,11 @@ fn every_refused_command_line_exits_two_with_the_usage_before_any_effect() {
     let mut behind = start("start-fail", &dir, &mappings);
     behind.extend(["--", "true"].map(OsStr::new));
     lines.push(behind);
+    // `check config` reads a start's words through the start's own reader: its two words alone, and behind them each of the four lines above that a start refuses.
+    let judged = ["check".as_ref(), "config".as_ref()];
+    let starts = lines[lines.len() - 4..].to_vec();
+    lines.push(judged.to_vec());
+    lines.extend(starts.iter().map(|start| [&judged, &start[1..]].concat()));
     for line in lines {
         let output = client(&line);
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -1450,6 +1457,150 @@ fn foreign_mappings(path: &Path) {
         }),
     };
     mappings.write(path).unwrap();
+}
+
+/// `check config` holds a start's words to the hosted configuration's
+/// checks and makes no start of them. Each row changes one word of a
+/// start's line. A `serve` of the row, over the mappings of another
+/// instance, is the witness: it ends ahead of every stage either way, at
+/// its configuration where the checks refuse the row and at the claim of
+/// its mappings where they pass it. `check config` answers the same words
+/// the same way: the row's refusal, as the start's own line shows it, with
+/// the field's name and status 1, or one `ok` line and status 0. A step
+/// that judged another configuration than a start's, or fewer checks,
+/// would part from the witness on a row.
+///
+/// The `ok` line of the unit's words holds the nine pages of 2 MiB that
+/// `docs/client-host.md` works out for them, and a debit of the entries
+/// at or above their buffers alone, eight entries of 48 and 262,144 bytes,
+/// and under the budget.
+///
+/// The step touches nothing: the records and the lock file a start left
+/// stand byte for byte behind it, it answers while another holder has the
+/// state directory's lock, where a start waits, and it passes words whose
+/// state directory and mappings do not stand, with no entry made. A step
+/// that admitted its directories as a start does would be refused there,
+/// and one that took the locks would wait or leave a lock file.
+#[test]
+fn check_config_answers_as_a_start_s_own_checks_do_and_touches_nothing() {
+    let dir = scratch("config");
+    let state = dir.join("state");
+    fs::create_dir(&state).unwrap();
+    mode(&state, 0o700);
+    let mappings = dir.join("mappings");
+    foreign_mappings(&mappings);
+    let rows = [
+        ("--slots", "2", None::<(&str, &str)>),
+        ("--slots", "64", None),
+        ("--batch", "100", None),
+        (
+            "--slots",
+            "0",
+            Some(("clients.caps", "Config(Endpoint(RequestSlots))")),
+        ),
+        ("--shard", "0", Some(("slots", "Config(Slots)"))),
+        (
+            "--teardown-ms",
+            "0",
+            Some(("dataplane.teardown", "Config(Teardown)")),
+        ),
+        (
+            "--recovery-ms",
+            "0",
+            Some(("dataplane.recovery", "Config(Recovery)")),
+        ),
+        (
+            "--reserve",
+            "2000",
+            Some(("dataplane.reserve", "Config(Endpoint(Receive(Reserve)))")),
+        ),
+        (
+            "--hugepage-dir",
+            "hugepages",
+            Some(("dataplane.hugepage_dir", "Config(HugepageDir)")),
+        ),
+        (
+            "--slots",
+            "1000",
+            Some(("dataplane.engine_bytes", "Config(EngineBytes {")),
+        ),
+    ];
+    for (word, value, refusal) in rows {
+        let mut words = start("serve", &state, &mappings);
+        let at = words.iter().position(|given| *given == word).unwrap();
+        words[at + 1] = value.as_ref();
+        let witness = client(&words);
+        let witness = String::from_utf8_lossy(&witness.stderr).into_owned();
+        let stood = files(&state);
+        let judged = [&["check".as_ref(), "config".as_ref()], &words[1..]].concat();
+        let output = client(&judged);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let row = format!("{word} {value}: {stdout}{stderr}");
+        assert_eq!(files(&state), stood, "{row}");
+        match refusal {
+            Some((field, refusal)) => {
+                let said = format!("the start failed: {refusal}");
+                assert!(witness.contains(&said), "{row}: {witness}");
+                let said = format!(
+                    "kestrike-client: check:config: the configuration's checks refuse the words at {field}: {refusal}"
+                );
+                assert!(stderr.starts_with(&said), "{row}");
+                assert_eq!(stderr.lines().count(), 1, "{row}");
+                assert_eq!(output.status.code(), Some(1), "{row}");
+                assert!(stdout.is_empty(), "{row}");
+            }
+            None => {
+                let claimed = "the file was written on another instance";
+                assert!(witness.contains(claimed), "{row}: {witness}");
+                assert_eq!(output.status.code(), Some(0), "{row}");
+                assert!(stdout.starts_with("ok page=2048kB backing=9 "), "{row}");
+                assert_eq!(stdout.lines().count(), 1, "{row}");
+                assert!(stderr.is_empty(), "{row}");
+            }
+        }
+    }
+
+    // The unit's words, with the records and the lock file the last witness left, while another holder has the lock.
+    let unit = start("serve", &state, &mappings);
+    let judged = [&["check".as_ref(), "config".as_ref()], &unit[1..]].concat();
+    let stood = files(&state);
+    assert!(stood.iter().any(|(name, _)| name == "end"), "{stood:?}");
+    let output = alone(|| {
+        let _held = kestrike::bind::OwnerLock::acquire(&state).unwrap();
+        client(&judged)
+    });
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(files(&state), stood);
+    let line = String::from_utf8(output.stdout).unwrap();
+    let pairs: Vec<&str> = line.trim_end().split(' ').collect();
+    let [
+        "ok",
+        "page=2048kB",
+        "backing=9",
+        debit,
+        "engine_bytes=67108864",
+    ] = pairs[..]
+    else {
+        panic!("the line of the unit's words: {line}");
+    };
+    let debit: u64 = debit
+        .strip_prefix("entries_bytes=")
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((8 * (48 + 262_144)..67_108_864).contains(&debit), "{line}");
+
+    // Words whose state directory and mappings do not stand.
+    let (absent, unbound) = (dir.join("absent"), dir.join("unbound/mappings"));
+    let nowhere = start("serve", &absent, &unbound);
+    let judged = [&["check".as_ref(), "config".as_ref()], &nowhere[1..]].concat();
+    let stood = entries(&dir);
+    let output = client(&judged);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), line);
+    assert_eq!(entries(&dir), stood);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// A start whose output streams are regular files and whose process stands

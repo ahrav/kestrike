@@ -102,7 +102,10 @@
 //!   lock, as a start takes its own: `check` ends at 1 where that
 //!   duplicate, the line's write or its flush fails, as a write does on a
 //!   descriptor open for reading alone, and at 0 once the line went out
-//!   whole.
+//!   whole. `check config` ends at 0 only where a start's words pass the
+//!   hosted configuration's checks, the ones a start of them runs ahead of
+//!   every stage, and its `ok` line went out whole, and at 1 where a check
+//!   refuses them or the line's write fails.
 //! - RECORDS: a start holds the lock of its mappings' directory and the
 //!   lock of its state directory, one lock where the two are one directory,
 //!   and under them removes the state directory's `end` and `ready`
@@ -120,7 +123,9 @@
 //!   `check` beside it holds for one read, and is refused where another
 //!   holder keeps the lock for all of that time; a mappings' directory
 //!   that is another directory has a lock no `check` and no `stop` takes,
-//!   and a start that finds it held is refused at once. Both
+//!   and a start that finds it held is refused at once. `check config`
+//!   takes no lock, opens no path its words name, and reads and removes
+//!   no record. Both
 //!   records of one start hold its `run`, a value no other start has. A
 //!   record is written through the crate's record writer: staged, synced
 //!   and renamed, so the state directory holds `ready`, `end`, their
@@ -225,7 +230,8 @@
 //!   nothing the native libraries write to the process's streams. A start
 //!   ignores SIGXFSZ from ahead of its streams and locks, so a write of a
 //!   line or a record that meets the process's file size limit fails as
-//!   a write and ends no start by a signal. A `check`, and a step whose
+//!   a write and ends no start by a signal. A `check`, a `check config`,
+//!   and a step whose
 //!   words are refused, block SIGXFSZ on the calling thread ahead of what
 //!   they write and leave it blocked, so the line of a `check` and the
 //!   usage of refused words fail as a write at that limit too, and the
@@ -324,7 +330,7 @@ use runtime::{Observer, Rig, Wire};
 use trust::{client_inventory, held_by, outside_proc, owned, private, trust};
 
 /// The usage line of every refused command line.
-pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port> --shard <number> --principal <n> --endpoint <n> --key-file <file> --slots <n> --idle-sleep-us <n> --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       kestrike-client fill|get|miss --state <dir> --seed <n> --limit-ms <n>\n       kestrike-client put --state <dir> --seed <n> --cycle <n> --place <n> --limit-ms <n>\n       kestrike-client concurrent-gets --state <dir> --seed <n> --threads <n> --gets <n> --limit-ms <n>\n       kestrike-client loaded-stop --state <dir> --seed <n> --gets <n> --limit-ms <n>\n       kestrike-client status --state <dir>\n       kestrike-client check requests --state <dir> --seed <n> --cycle <n> --threads <n> --gets <n>\n       kestrike-client --version\n       --state and --mappings take absolute paths that read no entry of a proc file system, and --key-file an absolute path in a directory that reads none; <bind dir> is the directory kestrike-bind wrote; <file> holds the one line <principal>=<64 hexadecimal digits>; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; --slots caps the client's requests in flight and declares no slot of the driver's table, which --shard alone names; --batch takes at most 65535; --threads takes 1 to 8, --gets of concurrent-gets and of check requests no fewer than --threads, --gets of loaded-stop 1 to 7 and, with its put, no more than the session's slot cap, and --place 0 to 154; --version or -V ahead of -- prints the build's revision and formats, and a word behind -- belongs to the stop's command";
+pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port> --shard <number> --principal <n> --endpoint <n> --key-file <file> --slots <n> --idle-sleep-us <n> --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       kestrike-client check config <the words of serve>\n       kestrike-client fill|get|miss --state <dir> --seed <n> --limit-ms <n>\n       kestrike-client put --state <dir> --seed <n> --cycle <n> --place <n> --limit-ms <n>\n       kestrike-client concurrent-gets --state <dir> --seed <n> --threads <n> --gets <n> --limit-ms <n>\n       kestrike-client loaded-stop --state <dir> --seed <n> --gets <n> --limit-ms <n>\n       kestrike-client status --state <dir>\n       kestrike-client check requests --state <dir> --seed <n> --cycle <n> --threads <n> --gets <n>\n       kestrike-client --version\n       --state and --mappings take absolute paths that read no entry of a proc file system, and --key-file an absolute path in a directory that reads none; <bind dir> is the directory kestrike-bind wrote; <file> holds the one line <principal>=<64 hexadecimal digits>; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; --slots caps the client's requests in flight and declares no slot of the driver's table, which --shard alone names; --batch takes at most 65535; --threads takes 1 to 8, --gets of concurrent-gets and of check requests no fewer than --threads, --gets of loaded-stop 1 to 7 and, with its put, no more than the session's slot cap, and --place 0 to 154; --version or -V ahead of -- prints the build's revision and formats, and a word behind -- belongs to the stop's command";
 
 /// The refusal of a first word that names no step.
 const STEPS: &str = "the first word is serve, stop, start-fail, check, fill, put, get, miss, concurrent-gets, status or loaded-stop";
@@ -470,12 +476,11 @@ impl Kind {
 
 /// One step of the program, by its first word.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "a process parses one step and moves it once"
-)]
 pub(crate) enum Step {
     Start(Kind, Start),
+    /// `check config`: a start's words, held to the hosted configuration's
+    /// checks alone. No start is made of them.
+    CheckConfig(Start),
     /// The service manager's stop of the unit, as `program` with
     /// `arguments`, for the client `state` addresses.
     Stop {
@@ -802,10 +807,12 @@ fn peer(word: &str) -> Option<(Ipv4Addr, u16)> {
 /// The first word that is no step, missing, repeated, unknown to its step
 /// or outside its grammar, as a sentence for the program's error stream.
 pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Step, String> {
-    let mut args = args.into_iter();
+    let mut args = args.into_iter().peekable();
     let step = args.next().ok_or("the first word names the step")?;
     let step = step.to_str().unwrap_or_default();
-    if let Some(kind) = Kind::of(step) {
+    // THE WORDS ARE JUDGED AS A START READS THEM: `check config` takes a start's words through the start's own reader.
+    let judged = step == "check" && args.next_if(|word| word == "config").is_some();
+    if judged || Kind::of(step).is_some() {
         let words = Words::read(args, &START_WORDS)?;
         if words.rest.is_some() {
             return Err(format!("{step} takes no words behind --"));
@@ -851,7 +858,10 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Step, St
                 })
                 .map(|allow_no_iommu| DmaPolicy { allow_no_iommu })?,
         };
-        return Ok(Step::Start(kind, start));
+        return Ok(match Kind::of(step) {
+            Some(kind) => Step::Start(kind, start),
+            None => Step::CheckConfig(start),
+        });
     }
     if let Some(known) = words::Ask::known(step) {
         let words = Words::read(args, &[&["--state"], known].concat())?;
@@ -864,7 +874,6 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Step, St
             line: format!("{step}{}", own.collect::<String>()),
         });
     }
-    let mut args = args.peekable();
     if step == "check" && args.next_if(|word| word == "requests").is_some() {
         let known = ["--state", "--seed", "--cycle", "--threads", "--gets"];
         let words = Words::read(args, &known)?;
@@ -2630,10 +2639,48 @@ fn checked(state: &Path, counts: &mut dyn FnMut() -> Option<Free>, out: &mut dyn
     }
 }
 
+/// `check config` over `words`, a start's words: the hosted configuration's
+/// checks, which a start of these words runs ahead of every stage, and
+/// nothing else of a start. RECORDS: the step takes no lock, opens no
+/// path its words name, the key file and the mappings among them, and
+/// removes no record, so it judges a unit's words beside a client that is
+/// up and on a host with no bind. The checks read no byte of the key, and
+/// the configuration is formed under a key of zeros at the loader's epoch.
+///
+/// The line of words that pass holds what the words alone give: the pages
+/// of the words' size that back the arena, as an end record's `page` and
+/// `backing` have them, and the entries' debit, the start's first charge,
+/// beside the budget it is held against.
+///
+/// # Errors
+///
+/// The first check the words fail, as a line for the error stream: the
+/// field of the configuration it names and the refusal as a start's line
+/// shows it.
+fn config_checked(words: &Start) -> Result<String, String> {
+    let unread = Credential {
+        key: PrincipalKey::from_bytes([0; 32]),
+        epoch: crate::host::keys::EPOCH,
+    };
+    let valid = words.hosted(&unread).validate().map_err(|refused| {
+        let field = refused.field();
+        let refused = StartError::Config(refused);
+        format!("check:config: the configuration's checks refuse the words at {field}: {refused:?}")
+    })?;
+    let backing = words.backing();
+    let backing = backing.map_or(UNBACKED.to_owned(), |pages| pages.to_string());
+    let passed = Record::default()
+        .with("page", format_args!("{}kB", kilobytes(words.page)))
+        .with("backing", backing)
+        .with("entries_bytes", valid.charged())
+        .with("engine_bytes", words.budget);
+    Ok(passed.line("ok"))
+}
+
 /// Runs the step `args` name, with `notify` as the service manager's notify
 /// socket, and returns the program's status: 0 by STATUS, 1 for a step that
 /// could not run or ended otherwise, 2 for words the program refuses. A
-/// `check`, a request word, a `check requests` and a call with refused
+/// `check`, a `check config`, a request word, a `check requests` and a call with refused
 /// words leave SIGXFSZ blocked on the
 /// calling thread.
 ///
@@ -2671,6 +2718,14 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
             let notify = notify.as_deref();
             let counts: Counts = Arc::new(Mutex::new(|| free_hugepages(Path::new(HUGEPAGES))));
             native(kind, &words, LOCK_WAIT, notify, &counts, streams)
+        }
+        Step::CheckConfig(words) => {
+            // SIGNAL and STATUS, as for `check`: the step's line goes out with SIGXFSZ blocked on this thread, through a duplicate of standard output, and the step ends at 0 only where the words passed and the line went out whole.
+            if !file_size_signal_blocked() {
+                return 1;
+            }
+            let passed = config_checked(&words).and_then(|line| said(&format!("{line}\n")));
+            passed.map_or_else(failed, |()| 0)
         }
         Step::Stop {
             state,

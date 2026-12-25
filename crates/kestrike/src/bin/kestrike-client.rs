@@ -15,6 +15,7 @@
 //! kestrike-client loaded-stop --state <dir> --seed <n> --gets <n> --limit-ms <n>
 //! kestrike-client stop --state <dir> -- systemctl stop <unit>
 //! kestrike-client check --state <dir>
+//! kestrike-client check config <the words of serve>
 //! kestrike-client start-fail --state <dir> --mappings <bind dir>/mappings \
 //!     --peer <IPv4 with no recorded next hop>:<port> --shard <number> <identity words> <size words>
 //! kestrike-client check --state <dir>
@@ -429,6 +430,30 @@
 //! `check:status`, `check:fill`, `check:put`, `check:get`, `check:miss`,
 //! `check:concurrent`. It exits 0 once the line went out, as `check` does.
 //!
+//! `check config` takes the words of a `serve`, each of them, and holds
+//! them to the hosted configuration's checks, the ones a start of those
+//! words runs ahead of every stage, with the program's own values for what
+//! the words do not give. It makes no start of them: it takes no lock,
+//! opens no path its words name, the key file and the mappings among
+//! them, removes no record and reads no count, so it judges a unit's words
+//! beside a client that is up, on a host with no bind, and on another host
+//! than the unit's. Words that pass print one line on standard output,
+//! `ok page=<size>kB backing=<pages> entries_bytes=<bytes>
+//! engine_bytes=<bytes>`, and exit 0: the pages of the `--page` size that
+//! back the arena, as an `end` record's `page` and `backing` hold them,
+//! and the entries' debit, the start's first charge, beside the budget it
+//! is held against. Words the checks refuse print one line on the error
+//! stream, `check:config: the configuration's checks refuse the words at
+//! <field>: <refusal>`, the field of the configuration and the refusal as
+//! a start's `the start failed:` line shows it, and exit 1. The checks
+//! name the first fault alone, so a line that holds several is run again
+//! behind each correction. A pass shows the configuration's checks alone.
+//! What a start judges on the host stays the start's: its directories, its
+//! key file, its mappings, the host's hugepages, and every refusal of a
+//! stage, the arena's node, the hugepage mount, the reserve against the
+//! started port's receive ring, the fetch boxes and each charge behind the
+//! entries' debit among them.
+//!
 //! Every step exits 2 for words it refuses, with the usage line, before any
 //! effect. A start, a stop and a check exit 1 where the step could not run
 //! or ended otherwise than its rule for 0 asks, with the reason on the
@@ -559,8 +584,8 @@
 //! A start ignores SIGXFSZ from ahead of its output streams and its locks:
 //! a write of a line or of a record that meets the process's file size
 //! limit fails as a write, and the start ends by its exit status. A
-//! `check`, and every step whose words are refused, blocks SIGXFSZ on its
-//! thread ahead of what it writes: a `RESULT` line or a usage line that
+//! `check`, a `check config`, and every step whose words are refused, blocks SIGXFSZ on its
+//! thread ahead of what it writes: a `RESULT` line, a line of `check config` or a usage line that
 //! meets that limit fails as a write, and the step exits 1 or 2. A `stop`
 //! that runs its words keeps the disposition and the mask it was started
 //! with, which those words inherit.
