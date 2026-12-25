@@ -86,7 +86,10 @@ pub(crate) struct Start<'a> {
 }
 
 /// The process's own invocation, whose words behind its name are `words`: the status of `run`, or `None`
-/// where the first word is another. The binary's entry has set the write signals ignored ahead of it.
+/// where the first word is another. The binary's entry has set the write signals ignored ahead of it. The
+/// run takes standard error unlocked, so each line locks the stream for its own write alone: a thread that
+/// is asked to contain the process while the run's thread stands inside the bring-up can write its cause
+/// (`hold`).
 pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
     let (word, words) = words.split_first()?;
     if word != "run" {
@@ -96,7 +99,7 @@ pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
     let start = Start {
         host: &host,
         identity: &|| host.shown_instance_and_boot(),
-        err: &mut io::stderr().lock(),
+        err: &mut io::stderr(),
     };
     Some(start.run(words))
 }
