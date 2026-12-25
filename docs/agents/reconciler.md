@@ -196,7 +196,10 @@ and names an unknown field by the name the file gives it, so a path that
 names the wrong file makes the line print a member's name of that file. A
 name that holds a control character, such as a line feed, or that takes the
 text past 4,096 bytes, is not printed: the line reads
-`an unknown field at line L column C`. A
+`an unknown field at line L column C`. The command line is held to the
+same rule: an argument that holds a control character is refused with exit
+2 and `an argument holds a control character`, so no `--config`,
+`--candidate` or `--prior` path splits a line. A
 line that an earlier build wrote prints the parser's message, which can
 quote a value, as `invalid type: string "...", expected u64`, and a journal
 can hold such lines: the rule above stands for a line that carries the
