@@ -7185,3 +7185,27 @@ pending run is not a passing gate. The closed-event workflow
 shares the pull-request group and has no runnable job, checkout, token
 permissions, or Rust gate. Verify cancellation of queued and running work on
 GitHub; the local contract test does not exercise GitHub's scheduler.
+
+## The local loop's values
+
+`AGENTS.md` gives the `cargo check`, `cargo clippy` and `cargo test` commands
+of a change's local loop three values. This section says what each does.
+
+The two profile values, `CARGO_PROFILE_DEV_OPT_LEVEL=1` and
+`CARGO_PROFILE_DEV_DEBUG=line-tables-only`, are the `workspace` lane's. The
+library and simulation tests then run several times faster, and a change of
+the values rebuilds the affected artifacts.
+
+The allocator value, `MALLOC_CONF=thp:always,metadata_thp:always`, is read by
+jemalloc, the allocator of the pinned toolchain's `rustc`, `rustdoc` and
+Clippy driver. jemalloc then asks the kernel for transparent huge pages for
+the compiler's memory, through `madvise` with `MADV_HUGEPAGE`. On a host whose
+`/sys/kernel/mm/transparent_hugepage/enabled` reads `madvise`, the kernel maps
+that memory in huge pages where it has them, so a compiler that holds
+gigabytes takes fewer page faults, and its resident set is larger. Where the
+file reads `never` the value changes nothing, and where it reads `always` the
+kernel maps huge pages without it. Cargo keeps no record of the variable, so
+setting or dropping it rebuilds nothing. Every process the command starts
+inherits the variable; `cargo`, `rustfmt` and the test executables allocate
+through the C library, which does not read it. The lanes and the hooks leave
+it unset.

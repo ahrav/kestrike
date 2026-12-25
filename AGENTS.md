@@ -111,11 +111,10 @@ Beside the section, three rules hold:
   dependency that other crates or modules consume.
 - Prefix the `cargo check`, `cargo clippy` and `cargo test` commands of the
   rule above with
-  `CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only`,
+  `MALLOC_CONF=thp:always,metadata_thp:always CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only`:
+  the allocator value of [the loop's values](docs/agents/ci.md#the-local-loops-values) and
   two profile values `scripts/rust-lane.sh` gives the `workspace` lane; debug
-  assertions and overflow checks stay on. The library and simulation tests
-  then run several times faster, and a change of the values rebuilds the
-  affected artifacts. Put the values on those commands only and do not export
+  assertions and overflow checks stay on. Put the values on those commands only and do not export
   them for the shell: the hardware lane, the tool `reproduce-test`,
   the tool `scan-barriers` and `campaign sim archive` read or record the
   environment they are given. To reproduce a CI failure use the failing lane's
