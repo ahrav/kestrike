@@ -118,7 +118,7 @@ mod cases {
 
     /// Every case the worker runs, in listing order; a build under
     /// `cfg(protocol_contract)` ends it with the protocol contract case.
-    pub(super) const CASES: [Case; 65 + cfg!(protocol_contract) as usize] = [
+    pub(super) const CASES: [Case; 66 + cfg!(protocol_contract) as usize] = [
         (
             "choice::derivation_vectors_match_in_a_fresh_process",
             vectors_hold,
@@ -322,6 +322,10 @@ mod cases {
             seeded_cuts_of_an_instance_reach_tenure_restart_on_a_durable_prefix,
         ),
         (
+            SINGLE_REACH_REPLACEMENTS,
+            seeded_replacements_depose_the_old_owner_and_refuse_the_old_device,
+        ),
+        (
             COLLISION,
             a_key_on_a_resident_fingerprint_reads_missing_on_roots_1_to_16,
         ),
@@ -402,6 +406,9 @@ mod cases {
     const SINGLE_REACH_CUTS: &str =
         "single_reach::seeded_cuts_of_an_instance_reach_tenure_restart_on_a_durable_prefix";
 
+    const SINGLE_REACH_REPLACEMENTS: &str =
+        "single_reach::seeded_replacements_depose_the_old_owner_and_refuse_the_old_device";
+
     /// The long-run lane selects `COLLISION` with `--ignored`.
     const COLLISION: &str =
         "boundary::a_key_on_a_resident_fingerprint_reads_missing_on_roots_1_to_16";
@@ -411,7 +418,7 @@ mod cases {
     /// attribute. Each names, after its last `::`, a function of this
     /// file whose ignore attribute carries the registry's cause text; the
     /// run reads this list, and the attribute only states the cause.
-    pub(super) const IGNORED: [&str; 21] = [
+    pub(super) const IGNORED: [&str; 22] = [
         LONG_RUN,
         SEEDS,
         GEOMETRIES,
@@ -432,6 +439,7 @@ mod cases {
         FLEET_ERRORS,
         FLEET_RECONCILERS,
         SINGLE_REACH_CUTS,
+        SINGLE_REACH_REPLACEMENTS,
         COLLISION,
     ];
 
@@ -6032,6 +6040,15 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
     fn seeded_cuts_of_an_instance_reach_tenure_restart_on_a_durable_prefix() -> Result<(), String> {
         use crate::host::duties::step_tests::power_cut_tests::single_reach_cuts;
         for line in single_reach_cuts(1..=16)? {
+            println!("{line}");
+        }
+        Ok(())
+    }
+
+    #[ignore = "seeded replacements of an Instance-reach shard's device with the old owner running, 16 seeds of one replacement each; the long-run lane runs it with --ignored"]
+    fn seeded_replacements_depose_the_old_owner_and_refuse_the_old_device() -> Result<(), String> {
+        use crate::host::duties::step_tests::power_cut_tests::single_reach_replacements;
+        for line in single_reach_replacements(1..=16)? {
             println!("{line}");
         }
         Ok(())

@@ -102,6 +102,8 @@ enum Planted {
     Payload,
     Pages,
     Unenrolled,
+    Named,
+    Relabelled,
 }
 
 thread_local! {
@@ -159,26 +161,7 @@ fn damage(left: &Left) {
             };
             let _ = left.store.clone().write(&key, &write);
         }
-        Some(Planted::Pages) => {
-            use crate::storage::store::Store;
-            use crate::storage::store::sim::SimStore;
-            let held = left.store.0.borrow().clone();
-            let mut rebuilt = SimStore::new();
-            rebuilt.namespace = held.namespace;
-            for key in held.keys() {
-                let versions = held.versions(key);
-                let item = match key {
-                    Key::Page(..) => versions.first(),
-                    _ => versions.last(),
-                };
-                let value = item
-                    .expect("a key of the store holds a version")
-                    .value
-                    .clone();
-                let _ = rebuilt.write(key, &crate::storage::store::Write::Create(value));
-            }
-            *left.store.0.borrow_mut() = rebuilt;
-        }
+        Some(Planted::Pages) => first_pages(&left.store),
         Some(
             Planted::Replay(_)
             | Planted::Restart(_)
@@ -189,10 +172,33 @@ fn damage(left: &Left) {
             | Planted::Kept
             | Planted::Overflow
             | Planted::Ends
-            | Planted::Unenrolled,
+            | Planted::Unenrolled
+            | Planted::Named
+            | Planted::Relabelled,
         )
         | None => {}
     }
+}
+
+fn first_pages(store: &Shared) {
+    use crate::storage::store::Store;
+    use crate::storage::store::sim::SimStore;
+    let held = store.0.borrow().clone();
+    let mut rebuilt = SimStore::new();
+    rebuilt.namespace = held.namespace;
+    for key in held.keys() {
+        let versions = held.versions(key);
+        let item = match key {
+            Key::Page(..) => versions.first(),
+            _ => versions.last(),
+        };
+        let value = item
+            .expect("a key of the store holds a version")
+            .value
+            .clone();
+        let _ = rebuilt.write(key, &crate::storage::store::Write::Create(value));
+    }
+    *store.0.borrow_mut() = rebuilt;
 }
 
 fn replaying<R>(restart: impl FnOnce() -> R) -> R {
@@ -3118,3 +3124,8 @@ fn control_a_restart_handed_no_enrolled_read_fails_the_instance_reach_sweep_at_e
         held.lines
     );
 }
+
+#[path = "duties_replacement_tests.rs"]
+mod replacement_tests;
+
+pub(crate) use replacement_tests::single_reach_replacements;
