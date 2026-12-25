@@ -48,8 +48,9 @@
 //! the key was never looked up. The bound is the member's own key's first
 //! lookup because damage recorded after that lookup cannot explain what it
 //! answered; retention's bound, the tenure's first lookup of any key, is a
-//! conservative tenure-wide choice. A damage row stops excusing a member once
-//! the unit it names was read whole after it, as the retention module
+//! conservative tenure-wide choice. A damage row stops excusing a member by
+//! the member's own unit once that unit was read whole after it, as the
+//! retention module
 //! states. A damage row that names
 //! no unit states the loss of the whole volume, which a cut-naming
 //! activation contradicts, so it excuses nothing. The caller records damage

@@ -2556,6 +2556,18 @@ fn hosted_drop(arm: Arm, then: Then, passes: u32) -> Report {
         fleet.run_hosts(live, slots)?;
         if matches!(then, Then::End) {
             drop_steps(fleet);
+            let cell = &fleet.cells[FAULTED];
+            if cell.blockers == [STALE] {
+                let block = block_unit(region());
+                let refused = |event: &super::super::Event| match event {
+                    super::super::Event::LoadRefused { unit, .. } => *unit == block,
+                    _ => false,
+                };
+                assert!(
+                    cell.world.events.iter().any(refused),
+                    "the refused load's row"
+                );
+            }
             return Ok(());
         }
         if matches!(then, Then::ReleasedLast) {

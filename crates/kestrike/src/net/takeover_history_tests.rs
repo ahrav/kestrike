@@ -566,6 +566,9 @@ impl Event {
     }
 
     fn record(&self, script: &mut Script, unused: bool) {
+        if !unused {
+            script.without_information_next();
+        }
         match self {
             Self::Publish { n, label, tenure } => {
                 script.in_tenure(*tenure);
@@ -596,15 +599,9 @@ impl Event {
                 script.activate(EVIDENCE, Some(*tenure), *cut);
             }
             Self::Dropped { tenure, cut, cause } => {
-                if !unused {
-                    script.without_information_next();
-                }
                 script.dropped(EVIDENCE, (*tenure, *cut), *cause);
             }
             Self::LoadRefused { tenure, cut, unit } => {
-                if !unused {
-                    script.without_information_next();
-                }
                 script.load_refused(EVIDENCE, (*tenure, *cut), *unit);
             }
             Self::Restore {

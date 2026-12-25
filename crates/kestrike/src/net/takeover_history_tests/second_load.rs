@@ -217,14 +217,14 @@ impl Arm {
 }
 
 /// The device range of unit `unit`, as its first byte and one past its last.
-fn unit_bytes(unit: u32) -> (u64, u64) {
+pub(super) fn unit_bytes(unit: u32) -> (u64, u64) {
     let start = u64::from(unit) * IO_UNIT as u64;
     (start, start + IO_UNIT as u64)
 }
 
 /// The device ranges, each as its first byte and one past its last, of the reads that `capture` holds accepted at
 /// or behind its event `from` and delivered with success.
-fn delivered_reads(capture: &Capture, from: usize) -> Vec<(u64, u64)> {
+pub(super) fn delivered_reads(capture: &Capture, from: usize) -> Vec<(u64, u64)> {
     let delivered = successes(capture);
     (capture.events.iter().skip(from))
         .filter_map(|event| match *event {
@@ -240,7 +240,7 @@ fn delivered_reads(capture: &Capture, from: usize) -> Vec<(u64, u64)> {
 }
 
 /// Whether one range of `ranges` covers the bytes from `start` to `end`.
-fn covers(ranges: &[(u64, u64)], (start, end): (u64, u64)) -> bool {
+pub(super) fn covers(ranges: &[(u64, u64)], (start, end): (u64, u64)) -> bool {
     (ranges.iter()).any(|&(from, to)| from <= start && end <= to)
 }
 

@@ -191,8 +191,10 @@
 //!
 //! A `LoadRefused` row records that a tenure's load of the cut refused whole on a damaged journal history, and names
 //! the device unit of one journal block that the load read. It excuses no entry by itself: a damage row that names
-//! the unit does, under the bounds of every damage row, and excuses each member of that activation's retained set
-//! while the tenure made no use of the cut ([`refused_on`]). The members stay in the retained set and the cut stays
+//! the unit does, behind the entry's capture, ahead of the tenure's first lookup and at or below its tenure, and it
+//! excuses each member of that activation's retained set while the tenure made no use of the cut ([`refused_on`]).
+//! No restore retires a damage row here: the row's writer names a block only for damage that no load of the cut read
+//! whole since. The members stay in the retained set and the cut stays
 //! live, so a later activation of the cut owes its restores. A refusal with no damage row on its unit excuses nothing,
 //! and damage on a unit that no refusal names excuses only the entries on that unit.
 

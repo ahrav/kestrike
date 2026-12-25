@@ -3397,10 +3397,11 @@ The oracle's damage excusal knows an entry's row unit and payload unit, and for
 a refused load the journal blocks it read. Where a load refused the whole cut
 on a damaged journal history that its report counts, with no unit or block
 unread or disputed, a recorded fault on a block it read below its suffix's
-certified end excuses every member of the cut for that load. A later load of
-the cut owes its restores. The excusal counts no suffix dependency of an entry,
-so a load that installed around a damaged block would have each entry it lost to
-that block judged a loss.
+certified end excuses every member of the cut for that load, while its tenure
+made no use of the cut. A later load of the cut owes its restores. The excusal
+counts no suffix dependency of an entry, so a load that installed around a
+damaged block would have each entry judged a loss that depended on that block
+and has its row and its payload on other units.
 
 These preservation runs have no witness:
 
