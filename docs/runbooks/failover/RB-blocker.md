@@ -2117,7 +2117,12 @@ second ticket: step T1 keeps the first one open and repeats its reads.
   escalate to `{escalation_owner}` and stop, and step T2 does not run. The owner-side read links the named read,
   and its wait, counted from its receipt by this tenure's process, is shorter than `{stall_window}`: no stall
   is confirmed; diagnose none, take no step T2, keep the ticket open and take a new window by a repeat of this
-  step at the next report of the tenure. `{stall_window}` is longer than the bound at which the owner ends a
+  step at the next report of the tenure. The bound on the repeats of this branch and of the unprovable span, a
+  deadline that counts from the first take that confirmed nothing and starts again at no new named read and at
+  no return from step T2: `TBD - BLOCKS EXECUTION`. Until it is set, the first repeat that confirms nothing,
+  and a next report of the tenure that does not arrive, end them: record the report entries and both reads of
+  each take with how each read ended, escalate to `{escalation_owner}` and stop, and step T2 does not run. The
+  waits of two reads are not added together. `{stall_window}` is longer than the bound at which the owner ends a
   read: no named read can wait the window, and this step shows no stall; diagnose none, take no step T2, record
   the reads and how each ended, escalate to `{escalation_owner}` and stop. The owner-side read links the named read and does not show when this
   tenure's process received it, or that the read waited on the owner's work from that receipt on: the wait is
