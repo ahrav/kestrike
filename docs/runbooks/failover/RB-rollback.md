@@ -768,7 +768,7 @@ free of a `0x8005` root.
 
 - **Effect:** REVERSIBLE, HIGH-BLAST-RADIUS; each step of [RB-wave](RB-wave.md) it follows keeps its own class and
   overlays: a resume (step 6) is TWO-PERSON-REQUIRED, and an abandon (step 7) is IRREVERSIBLE, HIGH-BLAST-RADIUS,
-  TWO-PERSON-REQUIRED, as is the first rebuild behind a reopen over a latched halt that succeeds with a log that leaves out an unreleased action the gate holds (RB-wave step 3).
+  TWO-PERSON-REQUIRED, as is the first rebuild behind a reopen over a latched halt, or of a gate that takes a record, that succeeds with a log that leaves out an unreleased action the gate or the record holds (RB-wave step 3).
 - **Precondition:** step 2's command reads `Accepted`, whatever state the gate reads; or a stop at a rebuild of unresolved result (Global abort, step 2, or the first send behind the reads of [RB-wave](RB-wave.md) step 5), which enters this step's rebuild rule alone, ahead of any send of the step it left, and returns to that step once the controller's record holds a successful rebuild.
 - **Target proof:** as [RB-wave](RB-wave.md) step 3.
 - **Action:** follow [RB-wave](RB-wave.md) from step 3. Its steps read neither list of step 1 while the wave
