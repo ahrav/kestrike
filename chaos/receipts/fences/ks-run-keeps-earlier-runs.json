@@ -4,9 +4,9 @@
   "fence": "ks-run-keeps-earlier-runs",
   "identity": {
     "command": "bash scripts/tool.sh chaos-reach-probe identity",
-    "output": "unix user tsw; aws role <role>; github app installation (ahrav/kestrike)"
+    "output": "unix user <user>; aws role <role>; github app installation on one repository, reduced: it may not write workflow files"
   },
   "output": "run_scenario: run id fences names an earlier run: chaos/receipts/fences exists\n",
-  "ran": "2026-12-17T20:51:40Z",
+  "ran": "2026-12-25T01:07:05Z",
   "refused": true
 }

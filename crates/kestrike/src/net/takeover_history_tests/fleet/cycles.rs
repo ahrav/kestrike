@@ -22,7 +22,7 @@ use super::draws::{self, Draws, Refusal, Tag};
 use super::faults::{Action, Episode, Reach, Trigger};
 use super::hosts::{BRIEF_ROUNDS, PAUSE_ROUNDS, Scenario};
 use super::topology::{Placing, Topology};
-use super::{Config, Fleet, Live, Purpose, Report, Stopped, replay, run};
+use super::{Config, Fleet, Got, Live, Purpose, Report, Stopped, replay, run};
 use crate::net::observe::{Lenses, Tables, tables};
 
 pub(crate) const ROUNDS: usize = 16;
@@ -978,15 +978,9 @@ impl Fleet<'_> {
             .into_iter()
             .partition(|f| f.purpose == Purpose::Background && cells[f.at].holder == member);
         self.flights = kept;
-        for mut flight in cut {
-            let sent_to = flight.get.tenure;
-            let serving = live[flight.at].as_mut().filter(|s| s.tenure == sent_to);
-            if let (None, Some(serving)) = (flight.get.ended, serving) {
-                serving.observe(&mut self.cells[flight.at].world, &mut flight.get);
-            }
-            match flight.get.ended {
-                Some(ended) => self.land(flight, ended),
-                None => self.interrupt(flight),
+        for flight in cut {
+            if let Some(flight) = self.land_ended(live, flight) {
+                self.interrupt(flight);
             }
         }
     }
@@ -997,7 +991,13 @@ impl Fleet<'_> {
         flight.get.dropped(&mut self.cells[flight.at].world.events);
         match flight.purpose {
             Purpose::Background => self.cycles.work.interrupted += 1,
-            purpose => self.settle(flight.at, (purpose, flight.loss), (false, false, whole)),
+            purpose => {
+                let got = Got {
+                    whole,
+                    ..Got::default()
+                };
+                self.settle(flight.at, (purpose, flight.loss), got);
+            }
         }
         if whole {
             let hit = super::oracles::Admitted::Hit;
