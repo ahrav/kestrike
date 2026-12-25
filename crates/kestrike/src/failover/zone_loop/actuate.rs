@@ -943,7 +943,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     ) -> Result<Vec<Outcome>, Discard> {
         let (surveyed_us, started_us) = self.admits(survey, now_us)?;
         self.actuated = survey.status().tick;
-        self.settle_marks(gate, survey.observation().zone.as_ref().ok());
+        self.settle_marks(gate);
         let Ok(view) = &survey.observation().zone else {
             return Ok(Vec::new());
         };

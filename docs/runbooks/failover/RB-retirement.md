@@ -1040,10 +1040,12 @@ nothing: step F1 reads every shard of the zone.
   - A marked predecessor: a host with a standing mark whose ended entry's instance the listing shows again. The loop
     counts it on each tick that lists it, with no bound, also where only a step's own listing shows it or the row
     holds an ID that is no instance ID beside it. Such a host can stand in a complete fence: it can list again right
-    behind the last mark, or the last write can have left behind a clean listing and land ahead of the loop's next
-    actuation. The records do not tell the two apart. Where a host comes and goes in the listing, each sighting starts
-    the two listings of the write that is still owed again, and `fence-overdue` counts the host that owes it from the
-    bound on.
+    behind the last mark, or the last write can have left behind a clean listing and landed ahead of the first
+    write-back of the loop that commits or finds the record moved. A write-back that does not reach the store refuses
+    nothing, and a write that lands between the write-back's read and its write has won: no order inside the loop
+    takes it back. The records do not tell the two apart. Where a host comes and goes in the listing, each sighting
+    starts the two listings of the write that is still owed again, and `fence-overdue` counts the host that owes it
+    from the bound on.
 - **Expected invariant:** the shard record names the same owner, standby and active volume, and the receipt the same
   attempt and phase, at every read of this step.
 - **Timeout:** none.

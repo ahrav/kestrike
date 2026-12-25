@@ -802,6 +802,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return Ok(None);
         };
         let active = self.volume(record.active)?;
+        self.owe_mark(&record, &active);
         let spare = record.spare.map(|(id, _)| self.volume(id)).transpose()?;
         let receipt = present(self.reconciler.read::<Receipt>(Key::Replacement(shard)))?;
         let named = |id: &VolumeId| {

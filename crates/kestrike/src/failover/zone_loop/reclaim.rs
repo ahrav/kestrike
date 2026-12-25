@@ -76,6 +76,7 @@ pub(crate) struct Kept {
     at: Option<u64>,
     instance: InstanceId,
     ids: Vec<String>,
+    standby: Option<InstanceId>,
     attempt: Option<(Target, Host)>,
 }
 
@@ -838,27 +839,19 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     };
                     !(host.is_some_and(|host| waited(held, host)) && contradicts())
                 }
-                None => shown().all(|id| kept.ids.contains(id)),
+                None => {
+                    let own = |id: &String| {
+                        (kept.standby).is_some_and(|instance| id == instance.as_str())
+                    };
+                    shown().all(own)
+                }
             }
         });
     }
 
-    /// At the loop's next actuation, `settle_marks` settles a fence's last write if its outcome is unknown.
-    pub(super) fn settle_marks(&mut self, gate: &StandbyGate, view: Option<&ZoneView>) {
-        let read = view.into_iter().flat_map(|view| &view.shards);
-        let read = read.filter_map(|held| held.records.as_ref().ok()?.as_ref());
-        for held in read {
-            let (record, volume) = (&held.record, &held.active);
-            if !self.doubts.read.insert(record.shard) {
-                continue;
-            }
-            let mut hosts = volume.events.iter().map(|event| event.host);
-            let waits =
-                |host| record.standby != Some(host) && fence_waits(volume, record.owner, host);
-            if hosts.any(waits) {
-                self.doubts.volumes.insert(volume.volume);
-            }
-        }
+    /// `settle_marks` writes the record of each volume in `doubts` back unchanged. A volume leaves `doubts` once that
+    /// write commits or finds the record moved, so a write in flight at an earlier version fails its condition.
+    pub(super) fn settle_marks(&mut self, gate: &StandbyGate) {
         for volume in self.doubts.volumes.clone() {
             match self.reconciler.settle_mark(gate, volume) {
                 Ok(()) => {
@@ -868,6 +861,19 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     self.failed(error);
                 }
             }
+        }
+    }
+
+    /// `owe_mark` adds `volume` to `doubts` at the loop's first read of `record`'s shard while a fence waits on the
+    /// volume, because an ended loop can have left the fence's last write in flight.
+    pub(super) fn owe_mark(&mut self, record: &ShardRecord, volume: &VolumeRecord) {
+        if !self.doubts.read.insert(record.shard) {
+            return;
+        }
+        let mut hosts = volume.events.iter().map(|event| event.host);
+        let waits = |host| record.standby != Some(host) && fence_waits(volume, record.owner, host);
+        if hosts.any(waits) {
+            self.doubts.volumes.insert(volume.volume);
         }
     }
 
@@ -994,10 +1000,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         let Some(kept) = self.clean.get(&(shard, volume, seq)) else {
             let behind = tick.fresh.get(&volume).and_then(|read| read.last());
+            let live = record.standby.and_then(|standby| held.live(standby));
             let kept = Kept {
                 at: None,
                 instance,
                 ids: behind.map_or_else(|| survey.to_vec(), Vec::clone),
+                standby: live.and_then(|seq| held.event(seq)?.instance),
                 attempt,
             };
             self.clean.insert((shard, volume, seq), kept);
@@ -1744,6 +1752,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             at: Some(0),
             instance,
             ids: Vec::new(),
+            standby: None,
             attempt: None,
         };
         self.clean.insert((shard, volume, seq), kept);

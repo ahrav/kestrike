@@ -81,28 +81,78 @@ impl Set {
     }
 
     fn due(paired: bool, owner_first: bool) -> (Self, Host, Host) {
-        let mut set = Self::ended(paired);
-        let (first, last) = match owner_first {
-            true => (set.owner, set.third),
-            false => (set.third, set.owner),
-        };
-        let standby = Some(set.standby);
-        unlist(&mut set.cell, first);
-        run(&mut set.cell, standby, TICKS, |cell| {
+        Self::ended(paired).last_due(owner_first)
+    }
+
+    fn order(&self, owner_first: bool) -> (Host, Host) {
+        match owner_first {
+            true => (self.owner, self.third),
+            false => (self.third, self.owner),
+        }
+    }
+
+    fn kept_ids(&self, host: Host) -> Option<&[String]> {
+        let seq = self.cell.volume(1).latest_entry(host).unwrap().0;
+        let kept = (self.cell.zone.clean).get(&(shard(1), volume(1), seq));
+        kept.map(|kept| kept.ids())
+    }
+
+    fn keeps(&mut self, last: Host) -> u64 {
+        unlist(&mut self.cell, last);
+        let standby = Some(self.standby);
+        let seq = self.cell.volume(1).latest_entry(last).unwrap().0;
+        let kept = |cell: &Cell| (cell.zone.clean).contains_key(&(shard(1), volume(1), seq));
+        let seen = run(&mut self.cell, standby, TICKS, kept);
+        assert!(kept(&self.cell), "no kept listing of {last:?}");
+        seen.last().unwrap().0
+    }
+
+    fn last_due(mut self, owner_first: bool) -> (Self, Host, Host) {
+        let (first, last) = self.order(owner_first);
+        let standby = Some(self.standby);
+        unlist(&mut self.cell, first);
+        run(&mut self.cell, standby, TICKS, |cell| {
             cell.volume(1).fenced(first)
         });
-        assert!(set.cell.volume(1).fenced(first), "{first:?} takes no fence");
-        unlist(&mut set.cell, last);
-        let seq = set.cell.volume(1).latest_entry(last).unwrap().0;
-        let kept = |cell: &Cell| (cell.zone.clean).contains_key(&(shard(1), volume(1), seq));
-        let seen = run(&mut set.cell, standby, TICKS, kept);
-        assert!(kept(&set.cell), "no kept listing of {last:?}");
-        let config = set.cell.bounds.config();
-        let at = seen.last().unwrap().0 + config.tick_us + config.detach_settle_us;
-        while set.cell.now_us < at {
-            nominated_tick(&mut set.cell, set.standby, FRESH_US);
+        assert!(
+            self.cell.volume(1).fenced(first),
+            "{first:?} takes no fence"
+        );
+        let kept = self.keeps(last);
+        let config = self.cell.bounds.config();
+        let at = kept + config.tick_us + config.detach_settle_us;
+        while self.cell.now_us < at {
+            self.tick();
         }
-        assert!(!set.cell.volume(1).fenced(last), "{last:?} is fenced early");
+        assert!(
+            !self.cell.volume(1).fenced(last),
+            "{last:?} is fenced early"
+        );
+        (self, first, last)
+    }
+
+    fn withheld(paired: bool, owner_first: bool) -> (Self, Host, Host) {
+        let mut set = Self::ended(paired);
+        let (first, last) = set.order(owner_first);
+        set.keeps(last);
+        unlist(&mut set.cell, first);
+        let releases = Step::ReleaseAttach {
+            shard: shard(1),
+            host: last,
+        };
+        for _ in 0..TICKS {
+            if set.cell.volume(1).fenced(first) {
+                break;
+            }
+            let mut survey = set.cell.survey_of(nominating(&set.cell, set.standby));
+            (survey.edit().plan.steps).retain(|step| *step != releases);
+            set.cell.actuate(&survey);
+            set.cell.after_actuate();
+        }
+        let fenced = [first, last].map(|host| set.cell.volume(1).fenced(host));
+        assert_eq!(fenced, [true, false], "{first:?} is fenced alone");
+        let ids = set.kept_ids(last).expect("the first listing stands");
+        assert!(ids.contains(&row(first)), "{first:?} is attached in it");
         (set, first, last)
     }
 
@@ -448,7 +498,8 @@ enum Shown {
 enum Beside {
     Clear,
     Restarted,
-    ReceiptUnread,
+    Discarded(Key),
+    ReceiptUnread { restarts: bool },
     BarrierUnwritten,
 }
 
@@ -463,7 +514,10 @@ fn a_last_write_in_flight_loses_at_the_next_actuation_whatever_the_listing_and_t
     let beside = [
         Beside::Clear,
         Beside::Restarted,
-        Beside::ReceiptUnread,
+        Beside::Discarded(Key::Replacement(shard(1))),
+        Beside::Discarded(Key::Shard(shard(1))),
+        Beside::ReceiptUnread { restarts: false },
+        Beside::ReceiptUnread { restarts: true },
         Beside::BarrierUnwritten,
     ];
     for paired in [true, false] {
@@ -504,7 +558,16 @@ fn in_flight(paired: bool, owner_first: bool, (shown, beside): (Shown, Beside), 
     match beside {
         Beside::Clear => {}
         Beside::Restarted => set.cell.restart(),
-        Beside::ReceiptUnread => {
+        Beside::Discarded(unread) => {
+            set.cell.restart();
+            drop(set.cell.survey_of(nominating(&set.cell, set.standby)));
+            set.cell.after_actuate();
+            set.cell.faults.borrow_mut().unread = Some(unread);
+        }
+        Beside::ReceiptUnread { restarts } => {
+            if restarts {
+                set.cell.restart();
+            }
             set.cell.faults.borrow_mut().unread = Some(Key::Replacement(shard(1)));
         }
         Beside::BarrierUnwritten => {
@@ -537,6 +600,34 @@ fn in_flight(paired: bool, owner_first: bool, (shown, beside): (Shown, Beside), 
 fn volume_commits(cell: &Cell) -> usize {
     let key = Key::Volume(volume(1));
     cell.store().0.borrow().commit_count(&key)
+}
+
+const ORDERS: [(bool, bool); 4] = [(true, true), (true, false), (false, true), (false, false)];
+
+#[test]
+fn a_start_whose_surveys_read_no_records_of_the_shard_writes_back_at_the_first_one_that_does() {
+    for unread in [Key::Shard(shard(1)), Key::Volume(volume(1))] {
+        for (paired, owner_first) in ORDERS {
+            let name = format!("{unread:?}, paired {paired}, owner first {owner_first}");
+            let (mut set, first, _) = Set::due(paired, owner_first);
+            set.cell.fault_next(Arm::Hold);
+            set.tick();
+            set.cell.restart();
+            set.cell.faults.borrow_mut().unread = Some(unread);
+            let from = volume_commits(&set.cell);
+            for _ in 0..3 {
+                set.tick();
+            }
+            assert_eq!(volume_commits(&set.cell), from, "{name}: a blind write");
+            set.cell.faults.borrow_mut().unread = None;
+            list(&mut set.cell, first);
+            set.tick();
+            assert!(volume_commits(&set.cell) > from, "{name}: no write-back");
+            assert_eq!(set.cell.store().release().len(), 1, "{name}");
+            assert!(!set.complete(), "{name}: the write in flight landed");
+            set.completes(&name);
+        }
+    }
 }
 
 #[test]
@@ -638,14 +729,19 @@ fn a_relisting_that_one_survey_or_one_writer_alone_sees_starts_the_kept_listing_
     ];
     for paired in [true, false] {
         for owner_first in [true, false] {
-            for (stray, holds) in [false, true]
+            for (attached, stray, holds) in [(false, false), (false, true), (true, false)]
                 .into_iter()
-                .flat_map(|stray| each.map(|holds| (stray, holds)))
+                .flat_map(|(attached, stray)| each.map(|holds| (attached, stray, holds)))
+                .filter(|(attached, _, holds)| !(*attached && *holds == Holds::Writer))
             {
                 let name = format!(
-                    "paired {paired}, owner first {owner_first}, a stray {stray}, {holds:?}"
+                    "paired {paired}, owner first {owner_first}, attached in the first listing \
+                     {attached}, a stray {stray}, {holds:?}"
                 );
-                let (mut set, first, last) = Set::due(paired, owner_first);
+                let (mut set, first, last) = match attached {
+                    true => Set::withheld(paired, owner_first),
+                    false => Set::due(paired, owner_first),
+                };
                 let shown = if stray {
                     crate::failover::sim::host(9)
                 } else {
@@ -700,6 +796,30 @@ fn a_relisting_that_one_survey_or_one_writer_alone_sees_starts_the_kept_listing_
                 );
                 set.completes(&name);
             }
+        }
+    }
+}
+
+#[test]
+fn a_first_listing_stands_on_a_tick_with_no_records_beside_the_standby_s_own_instance_alone() {
+    for known in [true, false] {
+        for (paired, owner_first) in ORDERS {
+            let name = format!("known {known}, paired {paired}, owner first {owner_first}");
+            let set = Set::ended(paired);
+            let standby = set.standby;
+            if !known {
+                plant_volume(&set.cell, 1, |held| {
+                    let entry = held.events.iter_mut().rfind(|entry| entry.host == standby);
+                    entry.unwrap().instance = None;
+                });
+            }
+            let (mut set, _, last) = set.last_due(owner_first);
+            assert_eq!(*attachments(&mut set.cell), [row(standby)], "{name}");
+            set.cell.faults.borrow_mut().unread = Some(Key::Shard(shard(1)));
+            set.tick();
+            assert_eq!(set.kept_ids(last).is_some(), known, "{name}");
+            set.cell.faults.borrow_mut().unread = None;
+            set.completes(&name);
         }
     }
 }
