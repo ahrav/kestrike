@@ -227,9 +227,6 @@ pub enum Check {
     /// Step 1: the volume record records no pair for the predecessor (`VolumeRecord::records_pair_of`), so no
     /// Report can resolve its holder.
     Predecessor,
-    /// Step 1, or a volume reread after a Report: `VolumeRecord::deposed` names no `Ended` entry of the predecessor
-    /// behind the fence's mark, or names another entry than step 1 read. Step 1's refusal precedes every write and
-    /// device command.
     Unfenced,
     /// Step 1 or a volume reread after a Report that ends this host's own entry (`Local::Ended`); step 2, or a volume
     /// reread whose entry for this host's live attach binds an instance other than the holder's (`Local::Binding`) or
@@ -531,10 +528,17 @@ impl<'a> Takeover<'a> {
         }
         Fencing::page_bytes(record)
             .map_err(|refusal| Check::Coverage(FenceRefused::Fencing(refusal)))?;
-        let mark = volume.value().deposed(self.target.owner);
+        let mark = self.fenced(volume.value());
         #[cfg(test)]
         let mark = mark.or_else(tests::unfenced);
         Ok((shard, volume, mark))
+    }
+
+    /// TAKEOVER-FENCE: the takeover accepts the predecessor's mark only when every host other than
+    /// `self.restart.holder.host` has a latest entry that is gone or marked.
+    fn fenced(&self, volume: &VolumeRecord) -> Option<(u32, InstanceId)> {
+        let set = volume.fenced_beside(self.restart.holder.host);
+        (volume.deposed(self.target.owner)).filter(|_| set.is_ok())
     }
 
     /// The poll's OWNER-EVENTS rule for this host over `self.restart.peers`, so the predecessor and each other live
@@ -572,7 +576,7 @@ impl<'a> Takeover<'a> {
             .read::<VolumeRecord>(Key::Volume(self.restart.holder.volume))
             .map_err(Check::Records)?;
         self.judge(shard, volume.value(), Some((own, attach)))?;
-        let reread = volume.value().deposed(self.target.owner);
+        let reread = self.fenced(volume.value());
         #[cfg(test)]
         let reread = reread.or_else(tests::unfenced);
         if reread != Some(mark) {

@@ -560,7 +560,7 @@ fn a_reread_behind_a_held_restart_s_bump_lets_the_standby_take_the_shard_over_on
             .next()
     };
     let ended = fenced(
-        &|step| matches!(step, Step::End { shard, host } if (shard.get(), host.get()) == (S3, H3)),
+        &|step| matches!(step, Step::End { shard, host, .. } if (shard.get(), host.get()) == (S3, H3)),
     );
     let detached = fenced(
         &|step| matches!(step, Step::Detach { shard, host } if (shard.get(), host.get()) == (S3, H3)),
