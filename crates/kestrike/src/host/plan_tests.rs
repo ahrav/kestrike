@@ -1226,7 +1226,9 @@ fn uploads(
 /// one tenure. The index holds four fill records, and the storage twelve object slots for the six keys. Seven
 /// PUTs of seven keys, each ended before the next begins, therefore need a fill record serviced by the fifth,
 /// which the plan's caps fund. The seventh key is one past the count: the index admits an entry for each slot,
-/// so the PUT is published beside the six, and the free-slot floor, not the index, holds the keys at rest.
+/// so its PUT needs no eviction for an index entry and is published. The case reads the PUTs' outcomes and no
+/// resident: the free-slot floor of eight over the twelve slots, not the index, holds the keys at rest, and
+/// maintenance evicts toward four of them.
 #[test]
 fn an_owner_from_the_plan_publishes_past_its_fill_records_and_its_key_count_in_one_tenure() {
     let config = six_keys();
