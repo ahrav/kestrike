@@ -9,7 +9,6 @@
 use std::cell::{Cell, RefCell};
 use std::fs;
 use std::io;
-use std::mem::ManuallyDrop;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -146,9 +145,9 @@ impl Seen {
     }
 }
 
-/// The controller of one case: the file-backed function in `dir` and the scripted registers.
+/// The controller of one case: the file-backed function in `dir`, which its scripted registers share, and the scripted registers.
 struct Double {
-    dir: Dir,
+    dir: Rc<Dir>,
     scene: Scene,
     seen: Rc<Seen>,
 }
@@ -160,7 +159,7 @@ impl Controller for Double {
     fn config(&self) -> io::Result<Opened> {
         self.seen.note("config: open");
         Ok(Opened {
-            command: Command::file_backed(&self.dir.0)?,
+            command: Command::file_backed(self.dir.path())?,
             seen: Rc::clone(&self.seen),
             close_fails: self.scene.close_fails == Some(Closing::Config),
             reads: Cell::new(0),
@@ -179,7 +178,7 @@ impl Controller for Double {
             scene: self.scene.clone(),
             seen: Rc::clone(&self.seen),
             configuration: Cell::new(self.scene.configuration),
-            function: ManuallyDrop::new(Dir(self.dir.0.clone())),
+            function: Rc::clone(&self.dir),
         })
     }
 }
@@ -232,8 +231,8 @@ struct Scripted {
     scene: Scene,
     seen: Rc<Seen>,
     configuration: Cell<u32>,
-    /// The function's directory, for the scene's write of the command register. It is never dropped: the case's own `Dir` removes the directory.
-    function: ManuallyDrop<Dir>,
+    /// The function's directory, for the scene's write of the command register: the case's one fixture, shared with its controller.
+    function: Rc<Dir>,
 }
 
 impl Scripted {
@@ -355,14 +354,14 @@ struct Left {
 
 /// Runs `prove` over `scene` with a mark that holds [`BOOT`], and reads what it left.
 fn left_by(scene: Scene, prove: Proof) -> Left {
-    let dir = Dir::new(scene.command, Some(scene.flr));
-    let mark = dir.0.join("mark");
+    let dir = Rc::new(Dir::new(scene.command, Some(scene.flr)));
+    let mark = dir.path().join("mark");
     fs::write(&mark, BOOT).unwrap();
     if scene.unconfigured {
-        fs::remove_file(dir.0.join("config")).unwrap();
+        fs::remove_file(dir.path().join("config")).unwrap();
     }
     if let Some(relisted) = scene.relisted {
-        let config = dir.0.join("config");
+        let config = dir.path().join("config");
         let mut bytes = fs::read(&config).unwrap();
         relisted(&mut bytes);
         fs::write(&config, bytes).unwrap();
