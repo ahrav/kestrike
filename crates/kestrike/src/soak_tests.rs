@@ -217,6 +217,62 @@ fn a_soak_fails_in_the_step_whose_poll_recorded_metadata_failed() {
 }
 
 #[test]
+fn a_metadata_write_the_volume_writes_again_is_counted_in_the_lifecycle_line_of_a_run_that_passes()
+{
+    use crate::storage::owner_fixture::Fault;
+    for retried in [false, true] {
+        let (storage, arena) = fixture();
+        let (disk, control) = crate::storage::owner_fixture::device_with(7, 16384);
+        let volume = crate::storage::Volume::attach(
+            &storage,
+            &arena,
+            disk,
+            crate::storage::portable::scripted::ScriptedClock::trusted(),
+            crate::storage::ServingAuthority::fixture(),
+            crate::storage::owner_fixture::DEPTH,
+            crate::storage::owner_fixture::TICK,
+            &mut crate::storage::EngineBudget::new(1 << 24),
+        )
+        .map_err(|(error, _)| error)
+        .expect("attach");
+        let reader = storage.register().unwrap();
+        let mut soak = Soak::new(&storage, volume, reader, CONFIG, Vec::new());
+        soak.device = Some(control.clone());
+        let mut faulted = false;
+        for _ in 0..300 {
+            let _ = soak.step();
+            if retried
+                && !faulted
+                && let Some(token) = write_tokens(&control).first().copied()
+            {
+                let failed = crate::storage::DeviceStatus::Kernel(-5);
+                control.fault(token, Fault::Status(failed));
+                faulted = true;
+            }
+            assert_eq!(soak.failure(), None, "retried={retried}");
+        }
+        assert_eq!(
+            (soak.metadata_outcome(), faulted),
+            (crate::storage::MetadataOutcome::Open, retried),
+            "premise: the volume opened, behind one failed RESET write where the case fails one"
+        );
+        for _ in 0..2_000 {
+            if soak.unsettled() == 0 {
+                break;
+            }
+            soak.poll();
+        }
+        let ended = soak.close();
+        let line = lifecycle(&ended);
+        assert_eq!(ended.failure, None, "retried={retried}: {line}");
+        assert!(
+            line.contains(&format!("\"metadata_failed\": {}", u8::from(retried))),
+            "retried={retried}: the line counts the metadata commands that ended failed: {line}"
+        );
+    }
+}
+
+#[test]
 fn a_soak_whose_authority_never_serves_ends_never_serving() {
     use crate::storage::gate_fixture::{arena_with, attach_reserving};
     let (storage, _) = fixture();

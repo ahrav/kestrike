@@ -201,7 +201,10 @@ as `own_wall_clock_unix_seconds`, or null where that clock reads a time
 before the epoch. That number is the host's own reading: no other party
 attests it, a host's clock can be wrong or can be set, and the number is no
 evidence of the order of two runs or of a run and another event. One cut line follows for each window, which ends at 64
-settled operations or 4,096 steps, and then the lifecycle line. The last
+settled operations or 4,096 steps, and then the lifecycle line. Its
+`metadata_failed` counts the volume's metadata commands that ended failed, a
+write that the volume then wrote again among them: a run with such a write
+still passes, and a count above 0 says that the device failed a write. The last
 line, written behind the teardown under the owner lock, reads
 `"concluded": "passed"`, `"concluded": "failed"` with the failure, or
 `"concluded": "error"` with the first 512 characters of the error. A run

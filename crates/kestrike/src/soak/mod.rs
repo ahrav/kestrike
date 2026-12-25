@@ -1775,7 +1775,8 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         let drained = quiesced && self.unsettled() == 0 && !self.volume.holds_terminals();
         let lifecycle = if drained { "drained" } else { "retained" };
         let table = self.volume.table_report();
-        let clock = self.volume.report().clock;
+        let report = self.volume.report();
+        let clock = report.clock;
         let record = match self.volume.window_basis() {
             Some(crate::storage::Basis::Record) => format!(
                 ", \"paused_turns\": {}, \"closed_reads\": {}, \"closures\": {}",
@@ -1788,7 +1789,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             None => String::new(),
         };
         let line = format!(
-            "{{\"envelope\": {{\"version\": 1, \"section\": \"soak\"}}, \"soak\": {{\"lifecycle\": \"{lifecycle}\", \"reason_code\": \"{}\", \"session\": {}, \"tenure_session\": {}, \"windows\": {}, \"refused\": {}, \"aborted_fill\": {}, \"unsettled\": {}, \"reads\": {}, \"commands_pending\": {}, \"commands_abandoned\": {}, \"clock_trust\": \"{:?}\", \"absent_expiry\": {}, \"failure\": \"{:?}\", \"witnesses\": \"{:?}\", \"cancelled\": {}, \"stalled\": {}, \"missing\": {}{record}{replaced}}}}}",
+            "{{\"envelope\": {{\"version\": 1, \"section\": \"soak\"}}, \"soak\": {{\"lifecycle\": \"{lifecycle}\", \"reason_code\": \"{}\", \"session\": {}, \"tenure_session\": {}, \"windows\": {}, \"refused\": {}, \"aborted_fill\": {}, \"unsettled\": {}, \"reads\": {}, \"commands_pending\": {}, \"commands_abandoned\": {}, \"clock_trust\": \"{:?}\", \"absent_expiry\": {}, \"failure\": \"{:?}\", \"witnesses\": \"{:?}\", \"cancelled\": {}, \"stalled\": {}, \"missing\": {}, \"metadata_failed\": {}{record}{replaced}}}}}",
             self.reason(),
             self.volume.session(),
             self.volume.tenure_session(),
@@ -1806,6 +1807,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             self.cancelled,
             self.stalled,
             self.missing,
+            report.metadata_failed,
         );
         self.record(&line, None, false);
         if let Some(replaced) = &self.replaced {
