@@ -1,6 +1,7 @@
 //! The values of an owner's start that need no device, store or port, each built by its own constructor from
 //! the owner's configuration: the storage's sizing with its index, the volume's metadata prefix, the arena's
-//! pools, the endpoint's fixed memory, and the wire's ports and client addresses. The owner endpoint's caps
+//! pools, the endpoint's fixed memory, the wire's ports and client addresses, and the serving values of the
+//! start's incarnation with their capture policy and roll cap. The owner endpoint's caps
 //! stand here as constants but one: the endpoint's constructor judges their request shares, the endpoint's
 //! start judges the rest against the attached volume, and the maintenance work is the storage's minimum, which
 //! [`Plan::owner`] takes from the initialized storage.
@@ -13,15 +14,17 @@
 //!   addresses and the hugepage directory it was built from, and [`Plan::dataplane`] reads those and takes no
 //!   configuration again, so the bring-up starts on no port the plan did not judge. [`Plan::owner`] reads the
 //!   storage that [`Plan::storage`] initialized, which is the engine's memory and no device, store or port.
+//!   [`Plan::serving`] reads the plan alone and refuses nothing: the capture policy's configuration was judged
+//!   by [`Plan::of`], so a start that holds a plan holds a capture policy and a roll cap.
 //! - KEYS-NAMED: a refusal carries what the refusing constructor returned, in that constructor's own words,
 //!   beside the configuration keys whose values the plan handed it ([`Refused`]). Where the plan itself
 //!   refuses, the words are the plan's: a configuration that puts its host on the no-IOMMU allowlist and, in
-//!   the plan's joining arithmetic, a value that passes its type, a prefix that leaves the volume no payload
-//!   unit for the allocator's bound, a warm load's guard above the plan's own limit, and a reservation report
-//!   above the storage driver's largest command.
+//!   the plan's joining arithmetic, a value that passes its type, a warm load's guard above the plan's own
+//!   limit, and a reservation report above the storage driver's largest command.
 //! - ONE-BODY-A-RULE: each range is its constructor's: [`StorageConfig::validate`], [`IndexConfig::validate`],
-//!   [`BufferConfig::validate`], [`EndpointConfig::validate`], [`Wire::new`] and the prefix floor of the records'
-//!   layout. The plan adds the arithmetic that joins them, each step checked, and restates no range. The
+//!   [`BufferConfig::validate`], [`EndpointConfig::validate`], [`Wire::new`], [`CapturePolicy::new`] and, for
+//!   the layout, the records' rule for a volume the control plane creates ([`Layout::check_created_on`]). The
+//!   plan adds the arithmetic that joins them, each step checked, and restates no range. The
 //!   low-unit mark is the structural floor the storage states for the plan's PUT cap
 //!   ([`ValidatedConfig::structural_floor`]), and the maintenance work is the storage's own minimum. The storage
 //!   driver's largest command is a constant with no constructor ahead of the device, and the plan holds the
@@ -41,13 +44,17 @@
 //! configuration that sets `no_iommu`, since the DMA policy it builds admits no host without an IOMMU. That
 //! takes a listed host that has an IOMMU with it. The refusal is lifted in the change that carries the rule of
 //! the boot's mark, which `docs/agents/hosted-client.md` states ahead of its code, into the owner's start path.
-//! [`Plan::of`] judges the storage's initialization charge against the engine budget and not the warm attach's
-//! charge. The terms of that charge that follow from the plan's sizing, its entry cap and its payload units,
-//! are bounded with them by the engine budget and the guard's limit, below the start's budget by arithmetic
-//! that no case holds. The term the plan does not bound is the copy of the shard's coverage, which follows from
-//! the shard's pages. Where that copy takes the charge past the start's budget, the attach refuses ahead of its
-//! claim of the volume, so no load runs that could drop the checkpoint, and such an owner ends as a fault at
-//! each start for as long as the shard's record names a checkpoint.
+//! [`Plan::of`] judges the storage's initialization charge against the engine budget and the capture policy's
+//! side list against the start's budget, and not the warm attach's charge. The terms of that charge that follow
+//! from the plan's sizing, its entry cap, its payload units and its delta region, are bounded with them by the
+//! engine budget, the guard's limit and the delta region's ceiling. A case of this module holds the sum of those
+//! bounds and of the largest side list inside the start's budget: the replay's bound for a delta block is the
+//! storage's own, and the two bounds an entry are that case's figures, since the storage states neither to a
+//! caller. The term the plan does not bound is the copy of the shard's coverage, which follows from the shard's
+//! pages: the plan holds no page count, so nothing holds that copy to the room the other bounds leave. Where
+//! that copy takes the charge past the start's budget, the attach refuses ahead of its claim of the volume, so
+//! no load runs that could drop the checkpoint, and such an owner ends as a fault at each start for as long as
+//! the shard's record names a checkpoint.
 //!
 //! The plan builds no sequence arena, so the storage holds objects of one extent: the duties refuse a capture
 //! policy over a storage that carries one, and a tenure that captures is what a warm restart needs. The
@@ -59,6 +66,36 @@
 //! The plan refuses a reservation report above the storage driver's largest command, by the driver's own
 //! constant: such a report can be issued on no device. A device that grants less than that command refuses,
 //! at its attach, a report above its grant; that ceiling is the device's.
+//!
+//! The layout holds four checkpoint slots for every sizing, one above the format's least, and the records' rule
+//! for a created volume holds it on the configuration's volume: a sizing on which four do not fit is refused,
+//! and none plans with three. A tenure publishes each checkpoint into a slot it has not named before, so a
+//! tenure publishes four at the most. The capture policy starts a pass 60 seconds behind the last pass's start,
+//! whether or not the tenure changed anything since, and for a publication the suffix asks; it holds a pass to
+//! the storage's slot count and its side list to the keys the index admits. A tenure therefore spends its slots
+//! in four ceilings, and the start a fifth ceiling brings is refused for want of a slot. A fresh tenure's suffix
+//! opens behind its first publication, so a restart ahead of that opens cold, with none of the tenure's
+//! objects, and a change that lands inside its first pass ends that pass unpublished, which puts the first
+//! publication at the second ceiling. From the refused start the tenure's roll is due. Where the shard record
+//! names a standby, the roll is the planned restart that ends the tenure, and the roll cap of 10 seconds
+//! bounds each try of it: a roll that has not withdrawn the tenure inside the cap resumes the tenure in place.
+//! Where the record names none, no roll starts and the tenure serves on to its journal's bound.
+//!
+//! The delta region holds a block for each of four changes a key, no fewer than the 256 blocks of the suffix
+//! bounds' margins and no more than 1,024. A tenure's suffix holds at most the region's blocks from its own
+//! start, whatever the tenure publishes, and under the plan's flush interval of one nanosecond a block is
+//! sealed at the poll behind its first record: the changes one poll records share a block, and one client's
+//! changes, a round trip apart, take a block each. A publication, an invalidation, an eviction and an expiry
+//! are each a change. At the bound a PUT ends as failed for object pressure, and maintenance's removals are
+//! refused, until the tenure ends: by its roll, where a standby is named, and otherwise by the process's stop,
+//! behind which the next incarnation's tenure holds the region's blocks again. A sizing of 256 keys or fewer
+//! therefore holds four changes a key in one tenure. A larger sizing, the lab configuration's 1,024 keys among
+//! them, takes 1,024 changes a tenure and up to three more, the blocks by which the root's unit rounds the
+//! prefix up, and four changes a key take it one tenure for each 256 keys. The ceiling stands where the warm
+//! attach's bounds fit the start's budget, as the text on that charge above states.
+//!
+//! A session holds four request slots and a peer's share of the owner's table of eight is four, so the owner
+//! admits each request a client's session lets it send, and two peers take the whole table.
 //!
 //! The plan funds the storage's maintenance from its PUT cap. The storage's configuration holds watermarks: a
 //! retired allowance of one largest object's charge for each PUT of the cap, a free-slot floor of the slots the
@@ -72,8 +109,9 @@
 //! What the terms cost, and what stands open:
 //!
 //! - Maintenance evicts while more keys are resident than `keys_max` less the cap's PUTs, so an owner from the
-//!   plan keeps at most that many of its keys at rest, and fewer while a PUT holds a slot or where the units
-//!   bind first. The index admits `keys_max` entries and the storage holds a slot for each entry of the
+//!   plan keeps at most that many of its keys at rest, 1,022 of the lab configuration's 1,024, and fewer while
+//!   a PUT holds a slot or where the units bind first. The floor counts object slots where it means index
+//!   entries: the index admits `keys_max` entries and the storage holds a slot for each entry of the
 //!   layout, two or more a key. While no slot that a replacement or an invalidation retired waits for its
 //!   return, the free slots therefore never fall under the slots the keys cannot fill by themselves: an evicted
 //!   slot not yet returned counts as free, and one that such a retirement detached counts as used. A floor of
@@ -89,6 +127,14 @@
 //!   that window no run shows what the count buys: closed loops of PUT fills on full simulated volumes
 //!   published every fill at one charge as at two. The change that set the terms records their counts, and no
 //!   case holds them.
+//! - The retired allowance counts the units of every retired version until they return, whatever still holds
+//!   them: two retired objects of the largest charge stand at the allowance, and every claim beside them is
+//!   refused as storage pressure until the units of one return. An eviction's victim must
+//!   fit the allowance beside the units already retired, and one that does not keeps the eviction's hand until
+//!   they return: a victim of the largest charge fits beside one retired object of that charge and not beside
+//!   two. The allowance and the structural floor are sized from the storage's largest object, which for an
+//!   `object_bytes` above one extent's payload is an object no fill of this storage places, so both then stand
+//!   above what a stored object charges.
 //! - The low-unit mark is the structural floor itself, with no margin above it for the two raw terms of the
 //!   headroom's read that the watermark's own text names.
 //! - [`Plan::owner`] holds the plan's own starts alone. The endpoint's start admits PUT slots over a storage
@@ -102,9 +148,11 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use super::config::Config;
-use crate::failover::records::{
-    Layout, MAX_ROOT_UNIT, MIN_SLOTS, VolumeRecord, prefix_floor, slot_units,
-};
+use super::duties::Periods;
+use super::incarnation::Serving;
+use super::lane::Plane;
+use crate::failover::planned::Deadline;
+use crate::failover::records::{Layout, MAX_ROOT_UNIT, VolumeRecord, prefix_floor, slot_units};
 use crate::index::{IndexConfig, Ratio, ShardLimits, ValidatedIndex};
 use crate::native::{DataplaneConfig, DmaPolicy, SOURCE_PORTS, Station, Wire};
 use crate::net::{Caps, EndpointConfig, FollowConfig, OwnerConfig, PutConfig, ServeConfig};
@@ -113,10 +161,10 @@ use crate::storage::checkpoint::{READ_LEN, SuffixBounds, SuffixLimits, WINDOWS};
 use crate::storage::device::MAX_COMMAND;
 
 use crate::storage::{
-    AttachShape, BufferConfig, Cleanup, ClockContract, ClockScale, CpuSet, EXTENT_PAYLOAD,
-    EngineBudget, FeedContract, HostShare, HugepageSize, IO_UNIT, NodeMask, PlacementConfig,
-    Platform, PoolKind, PoolSpec, RecordConfig, RecoveryLimits, SpdkConfig, Storage,
-    StorageCharges, StorageConfig, TickConfig, ValidatedBufferConfig, ValidatedConfig,
+    AttachShape, BufferConfig, CaptureConfig, CapturePolicy, Cleanup, ClockContract, ClockScale,
+    CpuSet, EXTENT_PAYLOAD, EngineBudget, FeedContract, HostShare, HugepageSize, IO_UNIT, NodeMask,
+    PlacementConfig, Platform, PoolKind, PoolSpec, RecordConfig, RecoveryLimits, SpdkConfig,
+    Storage, StorageCharges, StorageConfig, TickConfig, ValidatedBufferConfig, ValidatedConfig,
     VolumeConfig, VolumeWatermarks,
 };
 
@@ -134,10 +182,20 @@ const NO_IOMMU: [&str; 1] = ["no_iommu"];
 
 /// The inclusive metadata length cap of an object.
 const METADATA_CAP: usize = 64;
-/// The delta blocks of the metadata prefix beyond the checkpoint slots' floor: the margins of the suffix bounds a
-/// tenure runs under ([`SUFFIX`]), twice a reservation's step and the margin ahead of its end, and the blocks a
-/// tenure keeps above its certified end. The duties open a tenure's suffix only where one step fits the region.
-const DELTA_UNITS: u64 = 2 * (SUFFIX.step + SUFFIX.margin) + SUFFIX.limits.uncertified;
+/// The fewest delta blocks of a layout: the margins of the suffix bounds a tenure runs under ([`SUFFIX`]), twice a
+/// reservation's step and the margin ahead of its end, and the blocks a tenure keeps above its certified end. The
+/// duties open a tenure's suffix only where one step fits the region.
+const JOURNAL_MIN: u64 = 2 * (SUFFIX.step + SUFFIX.margin) + SUFFIX.limits.uncertified;
+/// The changes of one tenure that the delta region is sized for, for each key of the configuration. A tenure's
+/// suffix holds at most the region's blocks from its own start, whatever it publishes, and under [`SUFFIX`] a
+/// block is sealed at the poll behind its first record, so one client's changes take a block each.
+const CHANGES_A_KEY: u64 = 4;
+/// The most delta blocks of a layout. A warm attach charges the start's budget ([`BUDGET`]) the storage's replay
+/// bound for each block between the record's cut and the end of its last suffix, and a tenure that fills its
+/// region behind its last publication leaves all of them, so the region stays where that bound, the warm
+/// attach's other bounds and the capture policy's side list fit the budget together; a case of this module holds
+/// the sum with the storage's own bound for a block.
+const JOURNAL_MAX: u64 = 1024;
 /// The widest guard a warm load's input holds, in bytes.
 const GUARD_LIMIT: usize = 1 << 26;
 /// The storage's engine memory limit, in bytes.
@@ -148,13 +206,30 @@ const ENGINE_BUDGET: usize = 1 << 28;
 const SHAPE: AttachShape = AttachShape::EBS;
 /// The length of a maintenance buffer and of a packet receive buffer, a multiple of the record's chunk length.
 const BUFFER_BYTES: u32 = 16_384;
-/// Request slots of the owner's table, which the index's fill records are sized for.
-const REQUESTS: u32 = 4;
+/// Request slots of the owner's table: a session's four for each of two peers.
+const REQUESTS: u32 = 8;
+/// Fill records of an index shard: a PUT takes one at its BEGIN, and maintenance returns it behind the fill. The
+/// volume's attach asks a receive-write buffer for each record and one more, so the attach shape's eight buffers
+/// admit seven records at the most.
+const FILLS: usize = 4;
 /// Shards of the index.
 const SHARDS: usize = 1;
 /// Buffers of the packet receive pool, which bound the port's receive ring, and the buffers of it that the
 /// view keeps from data use.
 const RECEIVE: (u32, u32) = (1024, 600);
+/// Checkpoint slots of the volume's layout, one above the format's least. A tenure publishes into a slot it has
+/// not named before, so the count bounds a tenure's publications.
+const SLOTS: u64 = 4;
+/// The capture policy's time ceiling, in nanoseconds of the turn clock: a pass starts this long behind the last
+/// pass's start, whether or not the tenure changed anything since.
+const CAPTURE_CEILING_NS: u64 = 60_000_000_000;
+/// The interval between the unit writes of a capture pass, in nanoseconds.
+const CAPTURE_UNIT_NS: u64 = 100_000;
+/// The cap of a roll at the tenure's bound, in microseconds of the turn clock. A roll that has not withdrawn the
+/// tenure inside it resumes the tenure in place.
+const ROLL_US: u64 = 10_000_000;
+// A cap of zero is the one value the cap's constructor refuses, and with it a start would hold no roll cap.
+const _: () = assert!(ROLL_US > 0);
 
 /// The command table's depth at each attach.
 pub const DEPTH: u16 = SHAPE.table_depth;
@@ -240,23 +315,46 @@ pub fn recovery_cpus() -> Result<CpuSet, String> {
     Ok(cpus)
 }
 
-/// The volume record's layout for `keys` keys whose largest object holds `largest` bytes: the checkpoint
-/// slots' floor for the entry cap and [`DELTA_UNITS`] beyond it, rounded up to the root's unit.
+/// The volume record's layout for `keys` keys whose largest object holds `largest` bytes: [`SLOTS`] checkpoint
+/// slots for the entry cap and, beyond them, a delta block for each of [`CHANGES_A_KEY`] changes a key, held
+/// between [`JOURNAL_MIN`] and [`JOURNAL_MAX`], rounded up to the root's unit.
 fn layout(keys: u64, largest: u64) -> Result<Layout, String> {
     let extents = largest.div_ceil(EXTENT_PAYLOAD) + 1;
     let cap = (keys.checked_mul(extents)).ok_or("the entry cap passes its type")?;
     let entries = u32::try_from(cap).map_err(|_| "the entry cap passes its type")?;
-    let floor = prefix_floor(MIN_SLOTS, cap).ok_or("the entry cap has no prefix floor")?;
+    let floor = prefix_floor(SLOTS, cap).ok_or("the entry cap has no prefix floor")?;
     let slot = u32::try_from(slot_units(cap)).map_err(|_| "the slot's units pass their type")?;
-    let units = (floor.checked_add(DELTA_UNITS))
+    let journal = (keys.saturating_mul(CHANGES_A_KEY)).clamp(JOURNAL_MIN, JOURNAL_MAX);
+    let units = (floor.checked_add(journal))
         .and_then(|units| units.checked_next_multiple_of(MAX_ROOT_UNIT / IO_UNIT as u64))
         .ok_or("the metadata prefix passes its type")?;
     Ok(Layout {
         units,
-        slots: MIN_SLOTS as u32,
+        slots: SLOTS as u32,
         slot_units: slot,
         entries,
     })
+}
+
+/// The capture policy's configuration for a storage of `slots` object slots whose index admits `keys` entries.
+/// The slot bound is the pool's own count, which a pass's start holds the pool to. A pass checkpoints the
+/// published objects, of which the index admits `keys`, and the side list holds an entry and a word for each
+/// of them, so the duties' rule that the side list covers a pass's snapshot holds and no removal ahead of a
+/// pass's cursor overflows it. The duties feed the byte trigger nothing, so a pass starts on the time ceiling
+/// alone, or for a publication the suffix asks.
+fn capture(keys: usize, slots: usize) -> CaptureConfig {
+    CaptureConfig {
+        n_max: keys,
+        slot_bound: slots,
+        byte_trigger: u64::MAX,
+        time_ceiling_ns: CAPTURE_CEILING_NS,
+        paced_unit_ns: CAPTURE_UNIT_NS,
+        fast_unit_ns: CAPTURE_UNIT_NS,
+        decision_ns: 1,
+        max_removals_per_second: 1,
+        q_cap: keys,
+        extent_words: keys,
+    }
 }
 
 /// The recovery limits of a volume of `slots` slots and `payload` payload units, on `cpus`: room for the warm
@@ -285,9 +383,11 @@ fn recovery(cpus: CpuSet, slots: usize, payload: usize) -> Result<RecoveryLimits
 }
 
 /// The owner endpoint's caps for `endpoint`: a table of [`REQUESTS`] request slots, of which a peer holds
-/// two and PUTs hold two, with one slot of each share kept for GETs. Two peers take the whole table, and
-/// [`Plan::of`] hands the shares to the endpoint's constructor beside the client count. The maintenance work
-/// stands at zero here: it is the storage's to state, and [`Plan::owner`] takes it from the storage.
+/// four, the slots of its session, and PUTs hold two, with one slot of each share kept for GETs. A session's
+/// slots and a peer's share are equal, so the owner admits each request a client's session lets it send. Two
+/// peers take the whole table, and [`Plan::of`] hands the shares to the endpoint's constructor beside the client
+/// count. The maintenance work stands at zero here: it is the storage's to state, and [`Plan::owner`] takes it
+/// from the storage.
 fn owner(endpoint: u32) -> OwnerConfig {
     OwnerConfig {
         endpoint,
@@ -309,7 +409,7 @@ fn owner(endpoint: u32) -> OwnerConfig {
         lookup_retries: 3,
         lookup_work: 1024,
         request_slots: REQUESTS,
-        peer_requests: 2,
+        peer_requests: 4,
         get_reserve: 1,
         peer_get_reserve: 1,
         maintain_work: 0,
@@ -380,9 +480,9 @@ fn watermarked(
 }
 
 /// The index's validated configuration over `storage`: [`SHARDS`] shards that admit `keys` visible entries
-/// each, with a fill record for each request slot.
+/// each, with [`FILLS`] fill records.
 fn index(keys: usize, storage: &ValidatedConfig) -> Result<ValidatedIndex, String> {
-    let (limits, fills) = ([keys; SHARDS], [REQUESTS as usize; SHARDS]);
+    let (limits, fills) = ([keys; SHARDS], [FILLS; SHARDS]);
     let index = IndexConfig {
         shards: ShardLimits::Explicit(&limits),
         load: Ratio {
@@ -408,7 +508,7 @@ pub struct Plan {
     /// The maintenance watermarks the storage's configuration holds, which [`Plan::owner`] holds a storage to.
     marks: VolumeWatermarks,
     /// The index's validated configuration: [`SHARDS`] shards of one visible entry a key, the configuration's
-    /// key count, with a fill record for each request slot. The storage holds an object slot for each entry
+    /// key count, with [`FILLS`] fill records. The storage holds an object slot for each entry
     /// of the layout's entry cap, which is no fewer than the keys.
     index: ValidatedIndex,
     pools: Vec<PoolSpec>,
@@ -417,6 +517,8 @@ pub struct Plan {
     peers: Vec<(Ipv4Addr, u16)>,
     hugepages: PathBuf,
     owner: OwnerConfig,
+    /// The capture policy's configuration, which the policy's constructor judged against the start's budget.
+    capture: CaptureConfig,
 }
 
 impl Plan {
@@ -425,10 +527,11 @@ impl Plan {
     /// # Errors
     ///
     /// In this order, each with the keys it names (KEYS-NAMED): the `no_iommu` key for a configuration that sets
-    /// it, in the plan's words; the sizing keys for a layout, a storage configuration with its maintenance
-    /// watermarks, an index or an engine charge its constructor refuses, a structural floor above the placeable
-    /// ceiling and a free-slot floor that leaves no slot among them; the reservation pool's key for a report
-    /// above the storage driver's largest command, in the plan's words, and for arena pools
+    /// it, in the plan's words; the sizing keys for a layout of four checkpoint slots that the records' rule
+    /// for a created volume refuses on the configuration's volume, a storage configuration with its maintenance
+    /// watermarks, an index, an engine charge or a capture policy its constructor refuses, a structural floor
+    /// above the placeable ceiling and a free-slot floor that leaves no slot among them; the reservation pool's
+    /// key for a report above the storage driver's largest command, in the plan's words, and for arena pools
     /// [`BufferConfig::validate`] refuses, which no value of that key reaches behind the first; the clients' key
     /// for an endpoint shape [`EndpointConfig::validate`] refuses; and the wire's keys for a port or a client
     /// address [`Wire::new`] refuses.
@@ -453,10 +556,11 @@ impl Plan {
         let slots = layout.entries as usize;
         let bytes = usize::try_from(config.volume_bytes)
             .map_err(|_| words("the volume's bytes pass their type"))?;
-        let prefix = usize::try_from(layout.units).ok();
-        let payload = (prefix.and_then(|units| (bytes / IO_UNIT).checked_sub(units)))
-            .filter(|&payload| payload > 0)
-            .ok_or_else(|| words("the metadata prefix fills the volume"))?;
+        // The records' rule for a volume the control plane creates holds the layout on the configuration's
+        // volume: the slots' floor, a delta block, and a prefix that leaves the storage's least payload.
+        let created = layout.check_created_on((bytes / IO_UNIT) as u64);
+        created.map_err(|refusal| sizing(format!("layout: {refusal:?}")))?;
+        let payload = bytes / IO_UNIT - layout.units as usize;
         let record_units = (largest / IO_UNIT) as u64 + 2;
         let volume = VolumeConfig {
             raw_bytes: bytes,
@@ -503,6 +607,11 @@ impl Plan {
         let total = (charges.total()).ok_or_else(|| words("storage: the engine charge"))?;
         let charged = storage.engine_budget().charge(total);
         charged.map_err(|error| sizing(format!("storage: {error:?}")))?;
+        // The duties charge the policy's side list to the start's budget when they are built. The policy's own
+        // constructor judges the configuration and that charge here, over a budget of the start's size.
+        let capture = capture(keys, slots);
+        let judged = CapturePolicy::new(capture, 0, &mut EngineBudget::new(BUDGET));
+        judged.map_err(|error| sizing(format!("capture policy: {error:?}")))?;
         let planned = Self {
             layout,
             storage,
@@ -515,6 +624,7 @@ impl Plan {
                 .collect(),
             hugepages: config.hugepages.clone(),
             owner: caps,
+            capture,
         };
         let reservations = refused(&RESERVATIONS);
         // A report above the driver's largest command can be issued on no device, whatever that device grants,
@@ -579,6 +689,26 @@ impl Plan {
     /// The volume record's layout this plan's storage is sized for.
     pub fn layout(&self) -> Layout {
         self.layout
+    }
+
+    /// The serving values of an incarnation started from this plan, over the caller's attachment listing and its
+    /// periods: the suffix bounds the plan's delta region is sized for ([`SUFFIX`]), the capture policy's
+    /// configuration that [`Plan::of`] judged through the policy's own constructor, with the capture's headroom,
+    /// and the roll cap. The request key and the status period stay unset: each is its caller's to set where it
+    /// holds a request intake or a status link.
+    ///
+    /// The headroom bounds a pass's copy of its cut and its stage's units, apart from the start's budget, at that
+    /// budget's size.
+    pub fn serving(&self, plane: Plane, periods: Periods) -> Serving {
+        Serving {
+            plane: Some(plane),
+            bounds: SUFFIX,
+            periods,
+            capture: Some((self.capture, EngineBudget::new(BUDGET))),
+            roll: Deadline::new(ROLL_US).ok(),
+            requests: None,
+            status_us: None,
+        }
     }
 
     /// The owner endpoint's caps over `storage`, the storage [`Plan::storage`] initialized: the plan's request

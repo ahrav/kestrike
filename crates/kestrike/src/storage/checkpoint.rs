@@ -72,6 +72,10 @@ pub use super::recovery::checkpoint::{
 };
 use super::recovery::checkpoint::{Counted, Members, encode_counted};
 use super::recovery::delta::blocks as delta_blocks;
+/// The bytes a replay of a run of delta blocks holds at most, for the cases that hold a volume layout's delta
+/// region to a start's budget.
+#[cfg(test)]
+pub(crate) use super::recovery::delta_replay::bytes as replay_bound;
 use super::recovery::delta_replay::{bytes as replay_bytes, lsns, region_end};
 pub use super::recovery::suffix::SuffixLimits;
 pub use super::recovery::{CaptureEpoch, CutIntact};
