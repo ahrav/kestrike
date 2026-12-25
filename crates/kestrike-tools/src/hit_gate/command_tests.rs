@@ -551,7 +551,7 @@ const ENTRY_ARGS: [&str; 3] = [
 
 fn ran_at_tool_entry(arranged: &Arranged) -> Ran {
     let streams = scratch("hit-gate-entry-streams");
-    let mut child = Command::new(std::env::current_exe().expect("the test executable is named"));
+    let mut child = Command::new("/proc/self/exe");
     child.args(ENTRY_ARGS).env(ENTRY_DIR, &streams.0).env(
         "KESTRIKE_HIT_GATE_ARG_COUNT",
         arranged.args.len().to_string(),

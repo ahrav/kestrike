@@ -870,8 +870,7 @@ const LONG_PATH: &str = "KESTRIKE_READINESS_LONG_PATH";
 fn a_long_path_is_split_within_the_deadline() {
     const NAME: &str = "a_long_path_is_split_within_the_deadline";
     if crate::restart::started_again(LONG_PATH).is_none() {
-        let executable = std::env::current_exe().expect("the test executable");
-        let launcher = std::process::Command::new(executable);
+        let launcher = std::process::Command::new("/proc/self/exe");
         crate::restart::rerun(launcher, module_path!(), NAME, LONG_PATH);
         return;
     }

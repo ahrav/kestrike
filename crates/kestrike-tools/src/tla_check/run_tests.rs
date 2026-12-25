@@ -1074,7 +1074,7 @@ const JAVA_DEADLINE: &str = "KESTRIKE_TLC_JAVA_DEADLINE";
 fn a_java_deadline_retains_only_the_files_reached_before_it() {
     if crate::restart::started_again(JAVA_DEADLINE).is_none() {
         crate::restart::rerun(
-            Command::new(std::env::current_exe().unwrap()),
+            Command::new("/proc/self/exe"),
             module_path!(),
             "a_java_deadline_retains_only_the_files_reached_before_it",
             JAVA_DEADLINE,
@@ -2155,7 +2155,7 @@ fn a_stop_of_a_traced_java_behind_a_failed_descriptor_wait_is_no_reap() {
     const LIMIT: Duration = Duration::from_millis(300);
     if crate::restart::started_again(TRACED_STOP).is_none() {
         crate::restart::rerun(
-            Command::new(std::env::current_exe().unwrap()),
+            Command::new("/proc/self/exe"),
             module_path!(),
             "a_stop_of_a_traced_java_behind_a_failed_descriptor_wait_is_no_reap",
             TRACED_STOP,

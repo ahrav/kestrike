@@ -1095,8 +1095,7 @@ fn a_diagnostic_to_a_standard_error_that_takes_no_byte_is_left_behind_at_its_bou
     const NAME: &str =
         "a_diagnostic_to_a_standard_error_that_takes_no_byte_is_left_behind_at_its_bound";
     if crate::restart::started_again(SAID_ROLE).is_none() {
-        let executable = std::env::current_exe().expect("the test executable");
-        let launcher = std::process::Command::new(executable);
+        let launcher = std::process::Command::new("/proc/self/exe");
         crate::restart::rerun(launcher, module_path!(), NAME, SAID_ROLE);
         return;
     }

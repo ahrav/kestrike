@@ -505,10 +505,12 @@ fn sigchld_set_changes_the_action_only_behind_a_claim_of_started_alone() {
 
 /// `rerun` starts `launcher` with the libtest words that run the case `name` of `module` alone,
 /// names a new [`Start`] to it in the variable `start`, and waits under [`bounded`] with a limit
-/// of [`RERUN`]. `launcher` ends in the test executable's path. `rerun` honors explicit
-/// `launcher` settings for `RUST_TEST_NOCAPTURE`. By default, `rerun` removes
-/// `RUST_TEST_NOCAPTURE` from the child's environment, so libtest captures what the child's case
-/// prints.
+/// of [`RERUN`]. `launcher` ends in the test executable's path. A launcher whose own program is
+/// the test executable may name it `/proc/self/exe`: the link starts the image this process runs,
+/// whatever file stands at the executable's path by then, where a path from `current_exe` starts
+/// the file that stands there. `rerun` honors explicit `launcher` settings for
+/// `RUST_TEST_NOCAPTURE`. By default, `rerun` removes `RUST_TEST_NOCAPTURE` from the child's
+/// environment, so libtest captures what the child's case prints.
 ///
 /// # Panics
 ///
