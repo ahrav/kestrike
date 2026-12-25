@@ -56,7 +56,9 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     ledger's read and of any lane's judgment, so an earlier receipt at the path --receipt names\n\
     stays. A module other than the row's own\n\
     names another judge than the row's: the ledger's read refuses it behind the placement of\n\
-    the receipt, so it clears an earlier receipt there. row hands the module to the read-only\n\
+    the receipt, so it clears an earlier receipt there, where the module is a word the command\n\
+    takes; one that names an absolute path or is no such word is exit 2 ahead of the\n\
+    placement, so the receipt stays. row hands the module to the read-only\n\
     path of credit, which decides whether the job and the module cover the record. An arm of\n\
     row serves each of the jobs loom and tlc and none serves genmc or kani, so a row of one of\n\
     those two ends at exit 2, and admit reads no link of a row's judge to a record of one; it\n\
