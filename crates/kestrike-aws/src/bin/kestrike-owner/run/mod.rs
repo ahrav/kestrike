@@ -11,9 +11,12 @@
 //! 3. Behind the three the word ends: one line says so, with the incarnation and the label as they were read,
 //!    and the status is 1.
 //!
-//! What a run keeps: it opens the configuration and the key file and nothing else. It builds no start value,
-//! takes no lock, constructs no gate and reaches no device, store or port, so it starts no owner. The
-//! statuses stand in one table (`exits`), which the usage text prints.
+//! What a run keeps: of the host's files it reads the configuration and the key file and no other. Their
+//! loader (`kestrike::host::config`) also reads, under `/proc`, the caller's user and the kernel's overflow
+//! user ID, holds each directory above the two files by an open that opens nothing of it, and reaches each
+//! file a second time through the descriptor it holds. A run builds no start value, takes no lock, constructs
+//! no gate and reaches no device, store or port, so it starts no owner. The statuses stand in one table
+//! (`exits`), which the usage text prints.
 
 mod exits;
 mod start;

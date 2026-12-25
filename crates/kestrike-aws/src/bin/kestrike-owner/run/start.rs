@@ -3,10 +3,11 @@
 //! Invariant this file keeps:
 //!
 //! - REFUSE-BEFORE-ACCESS: the command line, the configuration and the key file are judged, in that order,
-//!   and a refusal of any of them ends the run with the status of a refusal. The run opens those two files
-//!   and nothing else: it takes no lock and reaches no device, store or port. The key file is loaded for the
-//!   configuration's own clients and PUT grant (`PrincipalKeys::of`), so the key source is handed no peer and
-//!   no grant of another configuration.
+//!   and a refusal of any of them ends the run with the status of a refusal. Of the host's files the run reads
+//!   those two and no other, through their loader, whose own reads under `/proc` and of the directories above
+//!   the two files the module's text names: it takes no lock and reaches no device, store or port. The key
+//!   file is loaded for the configuration's own clients and PUT grant (`PrincipalKeys::of`), so the key source
+//!   is handed no peer and no grant of another configuration.
 //!
 //! Behind the three the word ends in this build: it says so in one line, which names the incarnation and the
 //! label it read, and returns the status of a start that ended short.
