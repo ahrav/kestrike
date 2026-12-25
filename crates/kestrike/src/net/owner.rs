@@ -405,14 +405,14 @@ pub struct OwnerReport {
     pub retained: RetainedCensus,
     /// `maintenance_evicted` is the storage's saturating total of evictions at the report
     /// ([`MaintainTotals::evicted`](crate::storage::MaintainTotals::evicted)), a total since the owner's start
-    /// while the owner's turn alone maintains its storage: one count is one object that a maintenance call's
-    /// headroom stage removed as its victim, an object and not its units, with no key named.
+    /// where no call maintained its storage ahead of that start: one count is one object that a maintenance
+    /// call's headroom stage removed as its victim, an object and not its units, with no key named.
     pub maintenance_evicted: u64,
     /// `maintenance_expired` is the storage's saturating total of expiries at the report
     /// ([`MaintainTotals::expired`](crate::storage::MaintainTotals::expired)), a total since the owner's start
-    /// while the owner's turn alone maintains its storage: one count is one object that a maintenance pass's
-    /// sweep removed as expired, counted at the pass that removed it and not where its lifetime ended or where a
-    /// GET found it expired.
+    /// where no call maintained its storage ahead of that start: one count is one object that a maintenance
+    /// call's sweep removed as expired, counted at the call that removed it and not where its lifetime ended or
+    /// where a GET found it expired.
     pub maintenance_expired: u64,
 }
 

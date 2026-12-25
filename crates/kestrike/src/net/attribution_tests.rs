@@ -14,7 +14,7 @@ use super::owner::{Bundle, Keys, MAINTAIN_REST_US, Owner, OwnerConfig};
 use super::owner_tests::{Mux, ONE_REPLY_RING, OWNER, PRINCIPALS, entries, key, payload, pool};
 use super::put::{PutConfig, PutReport};
 use super::put_tests::{
-    Scene, error, fragmentable_storage, pin_holes, ready_upload, refusal_parts, request,
+    Scene, error, fragmentable_storage, pin_holes, ready_upload_from, refusal_parts, request,
     scene_over, scene_with, send_all,
 };
 use super::requests::GENERATION_LIMIT;
@@ -609,40 +609,63 @@ fn removals(scene: &Scene<'_, '_>) -> (u64, u64) {
     carried
 }
 
-/// The owner's report carries the storage's totals of evictions and of expiries as they stand at the report. On
-/// a fragmented volume headroom pressure evicts the scene's published object through the owner's turns, and the
-/// report reads one eviction and no expiry. With the pins returned a PUT publishes an object that lives 60 s, the
-/// storage clock passes that deadline, and the owner's turns sweep the object: the report reads one eviction and
-/// one expiry.
+/// Uploads `object`, of two fragments, under key 5 from peer 1 at `at` and turns the scene until the owner has
+/// published it. The object lives 60 s of the storage clock.
+fn published_put(scene: &mut Scene<'_, '_>, at: u64, object: &[u8]) {
+    let serial = ready_upload_from(scene, 1, at, 5, object);
+    send_all(scene, at, serial, object, 0..2);
+    scene.turns(40);
+    let result = scene
+        .replies(1)
+        .iter()
+        .any(|reply| reply.kind == Kind::PutResult);
+    assert!(
+        result && scene.visible(5),
+        "premise: the PUT published its object"
+    );
+}
+
+/// The owner's report carries the storage's totals of evictions and of expiries as they stand at the report. A
+/// PUT publishes a second object, of several units, and on the then fragmented volume headroom pressure evicts
+/// both objects through the owner's turns: the report reads two evictions, the count of objects and not of their
+/// units, and no expiry. With the pins returned a second PUT publishes an object that lives 60 s, the storage
+/// clock passes that deadline, and the storage's own maintenance call sweeps the object with no owner turn
+/// behind it: the report reads two evictions and one expiry, so the fill reads the totals at the report and not
+/// in the owner's turn.
 #[test]
 fn the_owner_report_carries_the_storage_s_totals_of_evictions_and_expiries() {
     scene_over(fragmentable_storage(), OWNER, &PRINCIPALS, |mut scene| {
         assert_eq!(removals(&scene), (0, 0), "premise: nothing removed yet");
+        let object = payload(2 * FRAGMENT_LEN as usize, 36);
+        published_put(&mut scene, request(1, 1), &object);
         let pins = pin_holes(scene.storage, 8);
         let evicted = (0..100).any(|_| {
             scene.polls(1);
-            scene.storage.maintain_totals().evicted == 1
+            scene.storage.maintain_totals().evicted == 2
         });
-        assert!(evicted, "premise: the pressure evicts the published object");
-        assert_eq!(removals(&scene), (1, 0));
+        assert!(evicted, "premise: the pressure evicts both objects");
+        let totals = scene.storage.maintain_totals();
+        assert!(
+            totals.evicted_units > totals.evicted,
+            "premise: the victims held more units than there are victims: {totals:?}"
+        );
+        assert_eq!(removals(&scene), (2, 0));
         for pin in pins {
             pin.cancel().unwrap();
         }
-        let object = payload(2 * FRAGMENT_LEN as usize, 36);
-        let (at, serial) = ready_upload(&mut scene, &object);
-        send_all(&mut scene, at, serial, &object, 0..2);
-        scene.turns(40);
-        assert!(scene.visible(5), "premise: the PUT published its object");
+        published_put(&mut scene, request(1, 2), &object);
         set_clock(scene.storage, &[Some(120 * SECOND)]);
         let expired = (0..100).any(|_| {
-            scene.polls(1);
+            let _ = scene
+                .storage
+                .maintain(&mut WorkBudget::new(OWNER.maintain_work));
             scene.storage.maintain_totals().expired == 1
         });
         assert!(
             expired,
             "premise: a sweep past the deadline expires the object"
         );
-        assert_eq!(removals(&scene), (1, 1));
+        assert_eq!(removals(&scene), (2, 1));
     });
 }
 
