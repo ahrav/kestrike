@@ -73,7 +73,9 @@ pub struct ServeConfig {
     /// call's datagrams, handles up to `OwnerConfig::batch * MAX_PACKED_GETS` GET frames. A peer's ring drops none of
     /// that step's replies when the step starts with the ring empty and `replies` is at least the replies that peer's
     /// frames in the step can draw: refusals, replays, PUT replies and one queued PARKED answer for each parked
-    /// request, of which one peer may hold `FollowConfig::peer_followers`. Start does not check this.
+    /// request, of which one peer may hold `FollowConfig::peer_followers`. Of that relation start checks one part: with
+    /// joins on it refuses `replies` below `FollowConfig::peer_followers`, a ring that the answers of that many parked
+    /// requests alone overfill. It checks neither the room for the refusals, replays and PUT replies beside them nor the ring's drain.
     pub replies: u32,
     /// The longest a request may run, in microseconds, whatever duration its GET names.
     pub max_wait_us: u64,
@@ -356,10 +358,16 @@ impl<C: Chunk> Serve<C> {
     /// Drops every chunk the receipt passed, or every chunk once the request ended, whose last device reference returned, keeping the rest in payload order; returns whether such a chunk stays because a device reads it, which the caller stores as the request's holding bit.
     #[inline(always)]
     fn reap(&mut self) -> bool {
+        debug_assert!(
+            (self.chunks.iter().skip(usize::from(self.held))).all(Option::is_none),
+            "slot {:?} holds a chunk at or past the held count {}",
+            self.chunks.iter().rposition(Option::is_some),
+            self.held
+        );
         let horizon = self.horizon();
         let (mut kept, mut holding) = (0, false);
         // A kept chunk swaps down past the dropped ones before it, which keeps payload order; with none dropped, every chunk stays in place.
-        for at in 0..HELD_CHUNKS {
+        for at in 0..usize::from(self.held).min(HELD_CHUNKS) {
             let retain = Self::retain(&self.chunks[at], horizon);
             holding |= retain.holding;
             if retain.keep {

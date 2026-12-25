@@ -1,5 +1,6 @@
 use std::ffi::CString;
 use std::fs;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -12,6 +13,8 @@ use crate::fixture::Scratch;
 fn mode(path: &Path, mode: u32) {
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
 }
+
+const UNSHARE: libc::c_int = libc::CLOSE_RANGE_UNSHARE as libc::c_int;
 
 #[test]
 fn a_file_of_the_limit_reads_and_one_byte_more_is_too_large() {
@@ -55,6 +58,60 @@ fn a_fifo_without_a_writer_is_refused_at_once() {
         .recv_timeout(Duration::from_secs(5))
         .expect("the read of a FIFO without a writer returns within 5 s");
     assert!(matches!(result, Err(FileError::NotRegular)), "{result:?}");
+}
+
+#[test]
+fn a_fifo_is_refused_with_no_data_open_so_a_waiting_writer_stays_blocked() {
+    let scratch = Scratch::new("fifo-writer");
+    let path = scratch.path().join("fifo");
+    let name = CString::new(path.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `name` is a NUL-terminated path that outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    let (send, receive) = mpsc::channel();
+    let writer = path.clone();
+    let waiting = std::thread::spawn(move || {
+        let opened = fs::OpenOptions::new().write(true).open(&writer);
+        let _ = send.send(());
+        opened
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    let result = read(&path, 4, Access::Readable);
+    assert!(matches!(result, Err(FileError::NotRegular)), "{result:?}");
+    let released = receive.recv_timeout(Duration::from_millis(300));
+    assert!(released.is_err(), "the read opened the FIFO for data");
+    let reader = fs::OpenOptions::new().read(true).open(&path).unwrap();
+    waiting.join().unwrap().unwrap();
+    drop(reader);
+}
+
+/// `read` must reopen the pin through the calling thread's descriptor table.
+#[test]
+fn a_thread_with_its_own_descriptor_table_reads_the_file_its_path_names() {
+    let scratch = Scratch::new("own-table");
+    let path = scratch.write("input", "abcd");
+    let decoy = fs::File::open(scratch.write("decoy", "wxyz")).unwrap();
+    let (number, numbered) = mpsc::channel();
+    let (placed, place) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        // SAFETY: On success, `CLOSE_RANGE_UNSHARE` gives the calling thread a private descriptor table. The
+        // private table retains only the descriptors that were open below 3.
+        let own = unsafe { libc::close_range(3, libc::c_uint::MAX, UNSHARE) };
+        assert_eq!(own, 0, "{}", std::io::Error::last_os_error());
+        let lowest_free = fs::File::open("/dev/null").unwrap().as_raw_fd();
+        number.send(lowest_free).unwrap();
+        place.recv().unwrap();
+        read(&path, 4, Access::Readable)
+    });
+    let free = numbered.recv().unwrap();
+    // SAFETY: `decoy` is an open descriptor, and `F_DUPFD_CLOEXEC` takes an integer argument.
+    let held = unsafe { libc::fcntl(decoy.as_raw_fd(), libc::F_DUPFD_CLOEXEC, free) };
+    assert!(held >= free, "{}", std::io::Error::last_os_error());
+    // SAFETY: `fcntl` returned `held` as a new descriptor that no other value owns.
+    let held = unsafe { OwnedFd::from_raw_fd(held) };
+    placed.send(()).unwrap();
+    let result = reader.join().unwrap();
+    drop(held);
+    assert_eq!(result.unwrap(), b"abcd");
 }
 
 #[test]

@@ -6,10 +6,9 @@
 //!    holds the nomination's `(g, owner, E)` with `E > 0` and this active volume, admits one more session, names a
 //!    checkpoint whenever it names suffixes, and the volume is active under it, unmodified, with a layout
 //!    `Layout::check_floor` admits, events that pass the poll's OWNER-EVENTS rule for this host over `peers`, a live
-//!    own entry (an ended or gone one refuses `Local(Ended)`), and a pair recorded for the predecessor on a live
-//!    attach or an ended entry. The step ends with the two checks of a record the sequence could not complete on:
-//!    the volume's layout holds the checkpoint the shard record names (`restart::layout_holds`), and the record's
-//!    page cap holds an empty coverage page (`Fencing::page_bytes`, the judgment step 9's fencing makes).
+//!    own entry (an ended or gone one refuses `Local(Ended)`), a pair recorded for the predecessor, and the zone
+//!    loop's fence mark behind that pair's entry (`VolumeRecord::deposed`): the predecessor host's latest event is a
+//!    detach with no instance, behind its ended entry, which binds an instance and keeps the pair (TAKEOVER-FENCE).
 //! 2. Read the host-local record, and require it present, readable, valid, bound to this instance and this volume,
 //!    and carrying the pair the volume record enrolls for this host's live attach, whose entry binds this instance or
 //!    none (INSTANCE-BOUND in `failover::restart`); the volume rereads after Reports #1 and #2 repeat the check.
@@ -46,6 +45,12 @@
 //!
 //! Invariants:
 //!
+//! - TAKEOVER-FENCE: step 1 refuses `Check::Unfenced`, with no write and no device command, unless the
+//!   predecessor's mark stands, and the volume rereads after Reports #1 and #2 refuse it unless they show the mark
+//!   of the entry step 1 read. The zone loop writes the mark only after it ended the predecessor's attach, detached
+//!   its instance and read two listings `detach_settle_us` apart that omit it (`Reconciler::mark_deposed`), so no
+//!   CAS or preempt of this takeover precedes the control-plane detach of the predecessor. A same-host restart
+//!   detaches nothing of its own, and a predecessor and a successor on one instance stay unparted.
 //! - NAMED-STANDBY: only the host the shard record names as standby passes step 1 or the CAS, and the CAS clears the
 //!   name, so one nomination of `(g, owner, E)` yields at most one takeover. An attached host the record does not
 //!   name, a replacement standby included, refuses `Stale` with no write and no device command.
@@ -77,14 +82,17 @@
 //!   following its own host's acknowledged shard-record write.
 //!   KEY-REUSE-EXPOSURE: a process paused between its last tenure check and the preempt can preempt a later tenure
 //!   of the attachment whose key it captured, because an attachment keeps its key across its tenures. A later attach
-//!   of the same host takes its own key (KEY-PER-ATTACH), so such a preempt spares it. The deposed
+//!   of the same host takes its own key (KEY-PER-ATTACH), so such a preempt spares it. Under the takeover fence the
+//!   later tenure is one of another attachment: the fenced predecessor's attach stays ended behind its mark, so the
+//!   predecessor takes no later tenure of the captured key. The deposed
 //!   owner withdraws with no request on the deposing status (STATUS-IS-DEPOSITION) or under the recorded holder, and
 //!   its next restart preempts that holder through its lineage arm; the paused process refuses at Report #2 or as
 //!   `Superseded`, a paused lineage restart as `Lineage::Superseded` at its tenure read before the fence, and the
 //!   volume stays retained. Each tenure read shows the record at that read only.
 //! - HOST-LOSS-KEEPS-VOLUME: no refusal requests a retirement, and step 1 refuses before the CAS unless its volume
-//!   record read records a pair for the predecessor; a detach or end recorded between that read and the CAS keeps
-//!   that pair recorded, so Report #1 still admits its holding. Step 1 reads the shard record before the volume
+//!   record read records a pair for the predecessor behind its mark; a write between that read and a Report's reread
+//!   that moves the mark refuses that reread `Unfenced`, and the mark keeps the pair recorded, so Report #1 admits
+//!   its holding. Step 1 reads the shard record before the volume
 //!   record, so a CAS that commits conditions on a shard version its volume read follows: when a designation of this
 //!   host commits after the end of this host's entry and the drop of its pair, the volume read shows the entry ended
 //!   and step 1 refuses `Local(Ended)` before the CAS and before any device command, so no takeover leaves the shard
@@ -131,6 +139,7 @@
 //!
 //! [`Client::take_over`]: crate::storage::store::Client::take_over
 
+use crate::failover::attachments::InstanceId;
 use crate::failover::detect::host::Revalidated;
 use crate::failover::evidence::{NotSole, Pair, Registrant};
 use crate::failover::identity::Exhid;
@@ -144,6 +153,12 @@ use crate::failover::retire::{Role, Target, Trigger};
 use crate::storage::page_coverage::{FenceRefused, Fencing};
 use crate::storage::store::{Client, Key, Read, Store, StoreError, WatermarkLog};
 use crate::storage::{Fenced, HolderRefusal, LineagePreempt, Session, SessionRefusal};
+
+type StepOne = (
+    Read<ShardRecord>,
+    Read<VolumeRecord>,
+    Option<(u32, InstanceId)>,
+);
 
 /// The device half of the sequence. Each method issues its step's commands. An `Ok` return follows every command's
 /// terminal; an `Err` return may come while a command is outstanding, and the implementation keeps its custody.
@@ -211,6 +226,10 @@ pub enum Check {
     /// Step 1: the volume record records no pair for the predecessor (`VolumeRecord::records_pair_of`), so no
     /// Report can resolve its holder.
     Predecessor,
+    /// Step 1, or a volume reread after a Report: `VolumeRecord::deposed` names no `Ended` entry of the predecessor
+    /// behind the fence's mark, or names another entry than step 1 read. Step 1's refusal precedes every write and
+    /// device command.
+    Unfenced,
     /// Step 1 or a volume reread after a Report that ends this host's own entry (`Local::Ended`); step 2, or a volume
     /// reread whose entry for this host's live attach binds an instance other than the holder's (`Local::Binding`) or
     /// that enrolls no pair or another pair for that attach (`Local::Unenrolled`, `Local::Altered`). Step 2 also
@@ -311,6 +330,14 @@ impl<'a> Takeover<'a> {
         })
     }
 
+    /// `at_mark` accepts a matching-shard `witness` even at or after `witness.until_us`.
+    pub fn at_mark(restart: Restart<'a>, witness: &Revalidated) -> Option<Self> {
+        (witness.shard == restart.shard).then_some(Self {
+            restart,
+            target: witness.target,
+        })
+    }
+
     /// The step after `refused`: [`Next::Restart`] of this standby's volume when the refusal is [`Check::Restart`] or
     /// names a recovery tenure, and [`Next::Stop`] otherwise. A reread licenses no session: the restart mints one
     /// only from its own acknowledged bump.
@@ -336,7 +363,7 @@ impl<'a> Takeover<'a> {
             check,
             recovery: None,
         };
-        let (shard, volume) = self.records(client).map_err(before)?;
+        let (shard, volume, mark) = self.records(client).map_err(before)?;
         // Step 1 matched the read to `self.target` and bounded `E` below `ATTEMPTS_MAX`.
         let own_target = Target {
             owner: self.restart.holder.host,
@@ -352,6 +379,7 @@ impl<'a> Takeover<'a> {
             volume.value(),
         );
         let own = own.map_err(|local| before(Check::Local(local)))?;
+        let mark = mark.ok_or_else(|| before(Check::Unfenced))?;
         // The attach entry step 2's record enrolls the own pair for, which every later volume read judges.
         let pin = (
             own,
@@ -360,11 +388,7 @@ impl<'a> Takeover<'a> {
         let taken = client
             .take_over(&shard, self.target, self.restart.holder.host)
             .map_err(|error| Refused {
-                recovery: matches!(
-                    error,
-                    StoreError::Unknown | StoreError::Log | StoreError::Regression(_)
-                )
-                .then_some(own_target),
+                recovery: error.may_commit().then_some(own_target),
                 check: Check::TakeOver(error),
             })?;
         let session = Session::activate(taken)
@@ -395,7 +419,7 @@ impl<'a> Takeover<'a> {
             .map_err(|failed| refuse(Check::FirstReport(failed)))?;
         let report = parse(self.restart.limits, &first, &mut entries)
             .map_err(|refusal| refuse(Check::Unparsed(refusal)))?;
-        let volume = self.reread(client, pin, shard.value()).map_err(refuse)?;
+        let volume = (self.reread(client, pin, shard.value(), mark)).map_err(refuse)?;
         let admitted: Vec<Pair> = volume.value().admitted(report.entries).copied().collect();
         let preempt = LineagePreempt::resolve(
             &report,
@@ -419,7 +443,7 @@ impl<'a> Takeover<'a> {
             .map_err(|failed| refuse(Check::SecondReport(failed)))?;
         let report = parse(self.restart.limits, &second, &mut entries)
             .map_err(|refusal| refuse(Check::SecondUnparsed(refusal)))?;
-        let volume = self.reread(client, pin, shard.value()).map_err(refuse)?;
+        let volume = (self.reread(client, pin, shard.value(), mark)).map_err(refuse)?;
         let recorded: Vec<Pair> = volume.value().admitted(report.entries).copied().collect();
         let fenced = Fenced::restarted(&report, own, &recorded, &self.restart.bounds)
             .map_err(|refusal| refuse(Check::NotSole(refusal)))?;
@@ -455,7 +479,7 @@ impl<'a> Takeover<'a> {
     fn records<S: Store, L: WatermarkLog>(
         &self,
         client: &mut Client<S, L>,
-    ) -> Result<(Read<ShardRecord>, Read<VolumeRecord>), Check> {
+    ) -> Result<StepOne, Check> {
         #[cfg(test)]
         if tests::volume_first() {
             let volume = client
@@ -480,7 +504,7 @@ impl<'a> Takeover<'a> {
         &self,
         shard: Read<ShardRecord>,
         volume: Read<VolumeRecord>,
-    ) -> Result<(Read<ShardRecord>, Read<VolumeRecord>), Check> {
+    ) -> Result<StepOne, Check> {
         let record = shard.value();
         if record.active == self.restart.holder.volume && record.owner == self.restart.holder.host {
             return Err(Check::Restart);
@@ -506,7 +530,10 @@ impl<'a> Takeover<'a> {
         }
         Fencing::page_bytes(record)
             .map_err(|refusal| Check::Coverage(FenceRefused::Fencing(refusal)))?;
-        Ok((shard, volume))
+        let mark = volume.value().deposed(self.target.owner);
+        #[cfg(test)]
+        let mark = mark.or_else(tests::unfenced);
+        Ok((shard, volume, mark))
     }
 
     /// The poll's OWNER-EVENTS rule for this host over `self.restart.peers`, so the predecessor and each other live
@@ -538,11 +565,18 @@ impl<'a> Takeover<'a> {
         client: &mut Client<S, L>,
         (own, attach): (Pair, Option<u32>),
         shard: &ShardRecord,
+        mark: (u32, InstanceId),
     ) -> Result<Read<VolumeRecord>, Check> {
         let volume = client
             .read::<VolumeRecord>(Key::Volume(self.restart.holder.volume))
             .map_err(Check::Records)?;
         self.judge(shard, volume.value(), Some((own, attach)))?;
+        let reread = volume.value().deposed(self.target.owner);
+        #[cfg(test)]
+        let reread = reread.or_else(tests::unfenced);
+        if reread != Some(mark) {
+            return Err(Check::Unfenced);
+        }
         enrolled(&self.restart.holder, volume.value(), own).map_err(Check::Local)?;
         Ok(volume)
     }
