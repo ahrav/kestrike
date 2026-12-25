@@ -3,16 +3,17 @@
 //!
 //! One check refuses every text outside the form ahead of any reading:
 //! [`admitted`] for the tool's version and [`arrays`] for a listing's
-//! output. A text the check refuses is read for nothing, so a bind fails
-//! closed on it and a release fails its `network` step with the record
-//! kept. The form is narrower than JSON: it is what the JSON writer of
-//! iproute2 prints from 6.1.0 to 6.10.0, without `-pretty`, for a listing
-//! the binder decides from.
+//! output. A text the check refuses is read for nothing. A bind reads the
+//! version's line alone and fails closed on it; a release reads that line
+//! and its first listing, and fails its `network` step on either with the
+//! record kept. The form is narrower than JSON: it is what the JSON writer
+//! of iproute2 prints from 6.1.0 to 6.10.0, without `-pretty`, for a
+//! listing the binder decides from.
 //!
 //! | Text | Taken | Refused |
 //! |---|---|---|
 //! | The line of `ip -V` | `ip utility, iproute2-X.Y.Z` and a newline, alone or with `, libbpf A.B.C` ahead of the newline, each of the six a decimal number with no sign and no leading zero, at or above [`FLOOR`] as three numbers | every other text; a lower version |
-//! | A listing's output | one array for each command the process was fed, each closed by one newline; arrays, objects, strings, numbers in JSON's form, `true`, `false` and `null`, with no space between them, nested [`DEPTH`] deep at most | a raw control byte in a string; an escape other than the seven the tool prints (`\"`, `\\`, `\b`, `\f`, `\n`, `\r`, `\t`); a member name twice in one object; a number with a leading zero or a plus sign, and a word that is no number, as the bare hexadecimal word the tool prints for a link flag it has no name for; text behind an array's close; deeper nesting; another count of arrays |
+//! | A listing's output | one array for each command the process was fed, each closed by one newline; arrays, objects, strings, numbers in JSON's form, `true`, `false` and `null`, with no space between them, nested [`DEPTH`] deep at most | a raw control byte in a string; an escape other than the seven the tool prints (`\"`, `\\`, `\b`, `\f`, `\n`, `\r`, `\t`); a member name twice in one object; a number with a leading zero or a plus sign, and a word that is no number, as a bare hexadecimal word; text behind an array's close; deeper nesting; another count of arrays |
 //! | A link object | `ifindex` an unsigned whole number that fits 32 bits, `ifname` a string, `altnames` absent or an array of strings; every other member unread | one of the three of another type, or `ifindex` or `ifname` absent; an `ifindex` with a sign, a fraction or an exponent; an element that is no object; two objects with one `ifindex` |
 //! | The link object at a release's interface index | as every link object, and `link_type` and `address`, each a string | one of the two absent or of another type |
 //!
@@ -37,13 +38,15 @@
 //! seventh.
 //!
 //! One text the tool prints for a valid host stands outside the form, and
-//! a host that holds it binds and releases no ENI while it stands: a link
-//! flag the tool has no name for, which it prints as a bare hexadecimal
-//! word that is no JSON.
+//! a release on a host that holds it fails its `network` step at the
+//! first listing while it stands: a control byte in a string of a device,
+//! as its name or its alias, other than the five the tool escapes, which
+//! the tool prints raw.
 
 use std::fmt;
 use std::io;
 
+use super::canonical_number;
 use super::eni::parse_mac;
 
 /// The lowest iproute2 whose `ip` the binder runs under. The three numbers
@@ -125,8 +128,9 @@ impl fmt::Display for Refusal {
 impl std::error::Error for Refusal {}
 
 impl From<Refusal> for io::Error {
-    /// `NotFound` where the listing shows no one device to name by the
-    /// index's word, and `InvalidData` for a text outside the form.
+    /// `NotFound` where the listing shows two devices at one index, none at
+    /// the release's, or another device that holds the index's word, and
+    /// `InvalidData` for a text outside the form.
     fn from(refusal: Refusal) -> Self {
         let kind = match refusal {
             Refusal::Twice(_) | Refusal::Absent(_) | Refusal::Held { .. } => {
@@ -142,21 +146,14 @@ impl From<Refusal> for io::Error {
     }
 }
 
-/// The number `text` spells in decimal digits alone, with no sign and no
-/// leading zero, where it fits 32 bits.
-fn number(text: &str) -> Option<u32> {
-    let digits = !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
-    let led = text.len() > 1 && text.starts_with('0');
-    (digits && !led).then(|| text.parse().ok()).flatten()
-}
-
-/// The three numbers of `text`, `X.Y.Z`.
+/// The three numbers of `text`, `X.Y.Z`, each with no sign and no leading
+/// zero and inside 32 bits.
 fn three(text: &str) -> Option<[u32; 3]> {
-    let mut parts = text.split('.');
+    let mut parts = text.split('.').map(str::as_bytes);
     let numbers = [
-        number(parts.next()?)?,
-        number(parts.next()?)?,
-        number(parts.next()?)?,
+        canonical_number(parts.next()?)?,
+        canonical_number(parts.next()?)?,
+        canonical_number(parts.next()?)?,
     ];
     parts.next().is_none().then_some(numbers)
 }
@@ -226,9 +223,14 @@ impl Text<'_> {
         stands
     }
 
-    /// The value that stands next, inside `depth` containers.
+    /// The value that stands next, inside `depth` containers. A container
+    /// that would be one past [`DEPTH`] is refused at its opening byte, so
+    /// the calls nest no deeper than the bound.
     fn value(&mut self, depth: usize) -> Result<Value, Refusal> {
         match self.peek() {
+            Some(b'[' | b'{') if depth == DEPTH => {
+                Err(self.refuse("a container nested deeper than the bound"))
+            }
             Some(b'[') => self.array(depth + 1).map(Value::Array),
             Some(b'{') => self.object(depth + 1).map(Value::Object),
             Some(b'"') => self.string().map(Value::String),
@@ -254,13 +256,8 @@ impl Text<'_> {
         Err(self.refuse("a text that opens no value of the form"))
     }
 
-    /// The array that opens here, as container number `depth`. The check
-    /// of `depth` stands ahead of the first element, so the calls nest no
-    /// deeper than [`DEPTH`].
+    /// The array that opens here, as container number `depth`.
     fn array(&mut self, depth: usize) -> Result<Vec<Value>, Refusal> {
-        if depth > DEPTH {
-            return Err(self.refuse("a container nested deeper than the bound"));
-        }
         self.at += 1;
         let mut elements = Vec::new();
         if self.take(b']') {
@@ -279,9 +276,6 @@ impl Text<'_> {
 
     /// The object that opens here, as container number `depth`.
     fn object(&mut self, depth: usize) -> Result<Vec<(String, Value)>, Refusal> {
-        if depth > DEPTH {
-            return Err(self.refuse("a container nested deeper than the bound"));
-        }
         self.at += 1;
         let mut members = Vec::new();
         if self.take(b'}') {
@@ -376,9 +370,8 @@ impl Text<'_> {
             }
         }
         let unsigned = plain
-            .then(|| std::str::from_utf8(&self.bytes[start..self.at]).ok())
-            .flatten()
-            .and_then(|digits| digits.parse().ok());
+            .then(|| canonical_number(&self.bytes[start..self.at]))
+            .flatten();
         Ok(unsigned.map_or(Value::OtherNumber, Value::Number))
     }
 

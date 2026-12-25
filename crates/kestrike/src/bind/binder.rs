@@ -1620,12 +1620,17 @@ impl<K: Kernel> Binder<K> {
         let index = self
             .host
             .netdev_index_on(netdev, &binding.eni.bdf)
-            .ok_or_else(|| BindError::Step {
-                step: "network",
-                error: Some(io::ErrorKind::NotFound.into()),
-                state: self.state(&binding.eni.bdf),
-            })?;
+            .ok_or_else(|| self.network_failed(binding, io::ErrorKind::NotFound.into()))?;
         self.restore_net_at(binding, index)
+    }
+
+    /// The failure of `binding`'s `network` step with `error`.
+    fn network_failed(&self, binding: &EniBinding, error: io::Error) -> BindError {
+        BindError::Step {
+            step: "network",
+            error: Some(error),
+            state: self.state(&binding.eni.bdf),
+        }
     }
 
     /// Restores the recorded MTU, link state, addresses and routes on the
@@ -1667,7 +1672,7 @@ impl<K: Kernel> Binder<K> {
     /// listing takes the commands ahead of the route read, and one that
     /// takes it behind the read's link lines takes the route commands. A
     /// word another device holds at the first listing, and a first listing
-    /// with no device or with two at the index, fail the step as
+    /// with no device at the index or with two at one index, fail the step as
     /// `NotFound` before any command runs, and a first listing outside the
     /// closed form fails it as `InvalidData`. A first listing beside which
     /// `ip` wrote to its standard error, as it does for a dump the kernel
@@ -1720,11 +1725,7 @@ impl<K: Kernel> Binder<K> {
     /// ahead of the route read, with an error that names the lock and its
     /// directory and carries a [`RouteStepRefusal`].
     pub(super) fn restore_net_at(&self, binding: &EniBinding, index: u32) -> Result<(), BindError> {
-        let failed = |error| BindError::Step {
-            step: "network",
-            error: Some(error),
-            state: self.state(&binding.eni.bdf),
-        };
+        let failed = |error| self.network_failed(binding, error);
         let device = format!("if{index}");
         let netdev = device.as_str();
         let listing = self.kernel.list("ip", &LINKS, "").map_err(failed)?;
@@ -2150,11 +2151,8 @@ impl<K: Kernel> Binder<K> {
             .map(|bdf| checkpoint::guard(bdf, || self.host.guard_group(&self.kernel, bdf)))
             .collect::<Result<Vec<File>, _>>()?;
         if let Some(binding) = &mappings.eni {
-            self.admit_ip().map_err(|error| BindError::Step {
-                step: "network",
-                error: Some(error),
-                state: self.state(&binding.eni.bdf),
-            })?;
+            self.admit_ip()
+                .map_err(|error| self.network_failed(binding, error))?;
         }
         self.restore_recorded(mappings, &on_vfio)?;
         drop(guards);

@@ -24,7 +24,7 @@ use super::replay_control::lists;
 /// The wait between two lookup probes, and between a failed replay and its second lookup.
 const INTERVAL: Duration = Duration::from_millis(100);
 /// The first command of every restore of the fixture's ENI.
-const MTU: &str = "ip link set dev if6 mtu 9001";
+pub(super) const MTU: &str = "ip link set dev if6 mtu 9001";
 /// The link listing that precedes every replay's commands; it names no device and writes none.
 const LISTING: &str = fake_links::LINKS;
 /// The read of the tool's version, the first run of every release of a record that holds an ENI.
@@ -32,23 +32,23 @@ const VERSION: &str = fake_links::VERSION;
 
 /// What one release did, in plain values.
 #[derive(Debug, PartialEq)]
-struct Seen {
+pub(super) struct Seen {
     /// `ok`, `network` for `BindError::Network`, `step:<name>` for `BindError::Step`, else `other`.
-    ended: String,
+    pub(super) ended: String,
     /// Settling intervals release waited through, on the fake kernel's virtual clock; `u32::MAX` when
     /// the wait is not a whole number of intervals.
     waits: u32,
     /// Queued settle actions release left unrun.
     settles_left: usize,
     /// Every command release ran, in order.
-    runs: Vec<String>,
+    pub(super) runs: Vec<String>,
     /// Whether the binding record is still in the state directory, byte for byte as it stood ahead of
     /// the release.
-    record_kept: bool,
+    pub(super) record_kept: bool,
 }
 
 /// A fixture host whose ENI is bound alone, with an empty command log.
-fn bound() -> (Fixture, Binder<FakeKernel>) {
+pub(super) fn bound() -> (Fixture, Binder<FakeKernel>) {
     let fixture = Fixture::new(4096);
     let binder = new_binder(&fixture);
     bind_eni(&binder, None, &FakeMetadata::new()).expect("premise: the ENI-only bind succeeds");
@@ -68,7 +68,7 @@ fn whole_intervals(waited: Duration) -> u32 {
 }
 
 /// Runs release and records what it did. It asserts nothing.
-fn release(fixture: &Fixture, binder: &Binder<FakeKernel>) -> Seen {
+pub(super) fn release(fixture: &Fixture, binder: &Binder<FakeKernel>) -> Seen {
     let before = fs::read(mappings_path(&fixture.state_dir())).ok();
     let started = binder.kernel.now();
     let ended = match binder.release(&[]) {
@@ -119,7 +119,7 @@ fn returning_after(fixture: &Fixture, binder: &Binder<FakeKernel>, waits: usize)
 /// the route read's listing by device among them, restores nothing. The listings that name no device
 /// are the read of the tool's version, the link listing ahead of a replay's commands and the last
 /// two of the route read.
-fn targets_only_if6(runs: &[String]) -> bool {
+pub(super) fn targets_only_if6(runs: &[String]) -> bool {
     let on_if6 = |run: &String| {
         let mut words = run.split_whitespace().skip_while(|word| *word != "dev");
         words.nth(1) == Some("if6")

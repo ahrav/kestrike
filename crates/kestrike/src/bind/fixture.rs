@@ -1431,6 +1431,10 @@ pub(super) struct FakeKernel {
     /// with `None` failing its run, before `outputs` answers it again.
     pub(super) queued: RefCell<HashMap<String, VecDeque<Option<String>>>>,
     pub(super) runs: RefCell<Vec<String>>,
+    /// Each tool process the binder started, as its program and
+    /// arguments, in order. A process that was started and never fed
+    /// stands here and not in `runs`.
+    pub(super) starts: RefCell<Vec<String>>,
     /// The length of `runs` when each tool process began, in order: the
     /// commands one process read are the `runs` from its entry up to the
     /// next entry.
@@ -1592,6 +1596,7 @@ impl FakeKernel {
             outputs: RefCell::new(outputs),
             queued: RefCell::new(HashMap::new()),
             runs: RefCell::new(Vec::new()),
+            starts: RefCell::new(Vec::new()),
             processes: RefCell::new(Vec::new()),
             wide: RefCell::new(Vec::new()),
             solicits: RefCell::new(Vec::new()),
@@ -1755,6 +1760,8 @@ impl Fed for Ran {
 #[cfg(test)]
 impl Kernel for FakeKernel {
     fn start<'k>(&'k self, program: &str, args: &[&str]) -> io::Result<Box<dyn Started + 'k>> {
+        let started = std::iter::once(program).chain(args.iter().copied());
+        (self.starts.borrow_mut()).push(started.collect::<Vec<_>>().join(" "));
         Ok(Box::new(Deferred {
             kernel: self,
             program: program.to_owned(),

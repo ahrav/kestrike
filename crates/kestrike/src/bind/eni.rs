@@ -3280,15 +3280,16 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 ///   refuses the replace, so the release fails at its `network` step on
 ///   every run.
 ///
+/// The read runs under an `ip` of iproute2 6.1.0 or newer: the binder
+/// refuses an older one ahead of a bind's first other `ip` process and of
+/// a release's first driver write
+/// ([`listing::FLOOR`](super::listing::FLOOR)). That floor stands above the
+/// release that first printed a device's alternative names, so no release
+/// runs under an `ip` whose link listing leaves them out.
+///
 /// What the read needs of the host and of the deployment, and cannot hold
 /// for them, each with what a release does where it does not hold:
 ///
-/// - The host's `ip` prints each device's alternative names. The binder
-///   refuses an `ip` below iproute2 6.1.0 ahead of a bind's first other
-///   `ip` process and of a release's first driver write
-///   ([`listing::FLOOR`](super::listing::FLOOR)), which stands above the
-///   release that first printed them, so no release runs under an `ip`
-///   whose link listing leaves a device's alternative names out.
 /// - The deployment keeps the ENI's name and the word `if<index>` off
 ///   every other device's name and alternative names from the bind to the
 ///   release. The read finds such a device only by the link lines it is
@@ -3402,10 +3403,9 @@ pub(crate) struct HostRoutes<'o> {
 impl<'o> HostRoutes<'o> {
     /// The most standard output the read's `ip` run captures: twice the
     /// bound of one tool run. The read prints the host's link lines beside
-    /// the two route listings, and each of the two parts fits one run's
-    /// bound on a host whose state a bind's capture and the restore's own
-    /// link listing read: the capture holds both route listings inside one
-    /// run, and the link listing holds the link lines inside another.
+    /// the two route listings. A bind's capture held both route listings
+    /// inside one run's bound, and the link lines take the other; link
+    /// lines past it fail the read.
     pub(crate) const STDOUT: usize = 2 * LIMITS.stdout;
 
     /// The input of the `ip IP_SHOW` run whose output [`read`](Self::read)

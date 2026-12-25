@@ -209,7 +209,9 @@ its first other `ip` process and refuses an older `ip`, or a version
 line it cannot read, with `version`, and a release reads it ahead of
 its first driver write and fails at its `network` step with the
 mappings file kept. The version is compared as three numbers, so 6.10.0
-stands above 6.1.0. A bind and a release that name no ENI start no `ip`.
+stands above 6.1.0, and the floor stands above the release that first
+printed a device's alternative names in a link listing. A bind and a
+release that name no ENI start no `ip`.
 A listing beside which `ip` writes to its standard error ahead of an
 exit of success is a failed read, as `ip` writes there for a listing
 the kernel flagged as interrupted, for a dump it reports as ended early
@@ -227,8 +229,9 @@ member name twice in one object, no space between values, at most six
 arrays and objects inside one another and nothing behind the array but
 one newline. A listing outside that form fails the release at its
 `network` step before any command, with the mappings file kept; `ip`
-prints a link flag it has no name for as a bare hexadecimal word, which
-is outside it. A release whose replay failed looks the
+prints a control byte of a device's name or alias raw, other than the
+five it escapes, and a listing that holds one is outside it. A release
+whose replay failed looks the
 returned ENI up again and replays from its first command, with listings
 of its own, where the ENI's name changed meanwhile; under an unchanged
 name, and behind the last such rerun, it fails at its `network` step
@@ -280,10 +283,6 @@ hold:
   check passes, the release sets the MTU, the link state, the
   addresses and the routes on it, and removes the mappings file where
   its commands succeed.
-- The host's `ip` prints each device's alternative names in its link
-  listing. A bind and a release refuse an `ip` below iproute2 6.1.0,
-  which is above the release that first printed them, so no release
-  runs under an `ip` whose listing leaves them out.
 - From the bind to the release the deployment keeps the ENI's name and
   the word `if<N>` off every other device's name and alternative
   names: a release names the ENI by that word and tells its routes by

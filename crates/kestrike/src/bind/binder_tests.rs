@@ -6510,8 +6510,11 @@ fn an_index_word_counts_as_held_only_by_another_devices_name_or_altname() {
     let held = Some(listing::Refusal::Held { index: 2, by: 3 });
     let named = listed_with(|_| Link::ether(3, "if2", "1e:bb:98:b2:34:31"));
     let altnamed = listed_with(|d1| d1.altname("x9").altname("if2"));
+    let first = listed_with(|d1| d1.altname("if2").altname("x9"));
     let mut own = listed_none();
     own[1] = own[1].clone().altname("if2");
+    let mut own_name = listed_none();
+    own_name[1] = Link::ether(2, "if2", "1a:11:dc:da:69:8c");
     let mut stacked = listed_none();
     stacked[3] = Link::ether(4, "if2", "1a:11:dc:da:69:8c").on("d1");
     assert_eq!(
@@ -6519,18 +6522,22 @@ fn an_index_word_counts_as_held_only_by_another_devices_name_or_altname() {
             refused_at(&listed_none(), 2),
             refused_at(&named, 2),
             refused_at(&altnamed, 2),
+            refused_at(&first, 2),
             refused_at(&own, 2),
+            refused_at(&own_name, 2),
             refused_at(&stacked, 2),
         ],
         [
             None,
             held.clone(),
             held.clone(),
+            held.clone(),
+            None,
             None,
             Some(listing::Refusal::Held { index: 2, by: 4 }),
         ],
-        "(no holder, d1 named if2, d1 with the altnames x9 and if2, d0 with its own altname if2, a \
-         VLAN named if2 on d1)"
+        "(no holder, d1 named if2, d1 with the altnames x9 and if2, d1 with the altnames if2 and \
+         x9, d0 with its own altname if2, the device at 2 named if2, a VLAN named if2 on d1)"
     );
     assert!(matches!(
         listing::arrays::<1>("garbage\n"),

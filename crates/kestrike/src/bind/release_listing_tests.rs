@@ -15,81 +15,32 @@
 //! whose links print such a line ends at the `network` step there, with
 //! the record kept and every command it ran naming the ENI.
 
-use std::fs;
-
-use super::binder::{BindError, Binder, mappings_path};
+use super::binder::{BindError, mappings_path};
 use super::binder_tests::{ALLOWLISTED, bind_eni, bind_volume, new_binder};
 use super::eni::EniError;
 use super::fake_links::{self, LINKS, Link, VERSION};
-use super::fixture::{ENI_MAC, FakeKernel, FakeMetadata, Fixture, VOLUME};
+use super::fixture::{ENI_MAC, FakeMetadata, Fixture, VOLUME};
 use super::replay_control::lists;
+use super::restore_target_tests::{MTU, Seen, bound, release, targets_only_if6};
 
-/// The first command of every restore of the fixture's ENI.
-const MTU: &str = "ip link set dev if6 mtu 9001";
 /// The MAC of the fixture's other device, `ens5` at the interface index 5.
 const OTHER_MAC: &str = "0a:00:00:00:00:01";
 /// A version line of an iproute2 below the floor.
 const BELOW: &str = "ip utility, iproute2-6.0.0, libbpf 0.8.1\n";
 
-/// What one release did, in plain values.
-#[derive(Debug)]
-struct Seen {
-    /// `ok`, `step:<name>` for `BindError::Step`, else the error's `Debug` form.
-    ended: String,
-    /// Whether the binding record stands byte for byte as the bind wrote it.
-    record_kept: bool,
-    /// Every command line the release ran, in order.
-    runs: Vec<String>,
-    /// How many driver files the release wrote.
-    driver_writes: usize,
+/// The command lines of `seen` that are no listing: each sets or replaces
+/// state.
+fn commands(seen: &Seen) -> Vec<&str> {
+    (seen.runs.iter())
+        .map(String::as_str)
+        .filter(|run| !lists(run))
+        .collect()
 }
 
-impl Seen {
-    /// The command lines that are no listing: each sets or replaces state.
-    fn commands(&self) -> Vec<&str> {
-        (self.runs.iter())
-            .map(String::as_str)
-            .filter(|run| !(*run == VERSION || *run == LINKS || lists(run)))
-            .collect()
-    }
-
-    /// Whether the release ran a command, its first set the ENI's MTU, and
-    /// every command names the ENI by its index's word behind `dev`.
-    fn wrote_the_eni_alone(&self) -> bool {
-        let commands = self.commands();
-        let on_if6 = |run: &&str| {
-            let mut words = run.split_whitespace().skip_while(|word| *word != "dev");
-            words.nth(1) == Some("if6")
-        };
-        commands.first() == Some(&MTU) && commands.iter().all(on_if6)
-    }
-}
-
-/// A fixture host whose ENI is bound alone, with empty command and write logs.
-fn bound() -> (Fixture, Binder<FakeKernel>) {
-    let fixture = Fixture::new(4096);
-    let binder = new_binder(&fixture);
-    bind_eni(&binder, None, &FakeMetadata::new()).expect("premise: the ENI-only bind succeeds");
-    binder.kernel.runs.borrow_mut().clear();
-    binder.kernel.writes.borrow_mut().clear();
-    (fixture, binder)
-}
-
-/// Runs a release and records what it did. It asserts nothing.
-fn release(fixture: &Fixture, binder: &Binder<FakeKernel>) -> Seen {
-    let before = fs::read(mappings_path(&fixture.state_dir())).ok();
-    let ended = match binder.release(&[]) {
-        Ok(()) => "ok".to_owned(),
-        Err(BindError::Step { step, .. }) => format!("step:{step}"),
-        Err(other) => format!("{other:?}"),
-    };
-    Seen {
-        ended,
-        record_kept: before.is_some()
-            && fs::read(mappings_path(&fixture.state_dir())).ok() == before,
-        runs: binder.kernel.runs.borrow().clone(),
-        driver_writes: binder.kernel.writes.borrow().len(),
-    }
+/// Whether the release ran a command, its first set the ENI's MTU, and
+/// every command names the ENI by its index's word behind `dev`.
+fn wrote_the_eni_alone(seen: &Seen) -> bool {
+    commands(seen).first() == Some(&MTU) && targets_only_if6(&seen.runs)
 }
 
 /// The fixture's two devices, `ens5` at 5 and the ENI at 6, as a link
@@ -116,8 +67,10 @@ fn released_beside(links: &[Link]) -> Seen {
 #[test]
 fn a_release_under_a_tool_below_the_floor_fails_ahead_of_its_first_driver_write() {
     let (fixture, binder) = bound();
+    let bind_writes = binder.kernel.writes.borrow().len();
     (binder.kernel.outputs.borrow_mut()).insert(VERSION.to_owned(), Some(BELOW.to_owned()));
     let below = release(&fixture, &binder);
+    let driver_writes = binder.kernel.writes.borrow().len() - bind_writes;
     (binder.kernel.outputs.borrow_mut()).insert(
         VERSION.to_owned(),
         Some(fake_links::VERSION_LINE.to_owned()),
@@ -131,13 +84,13 @@ fn a_release_under_a_tool_below_the_floor_fails_ahead_of_its_first_driver_write(
             below.ended.as_str(),
             below.record_kept,
             &below.runs[..],
-            below.driver_writes
+            driver_writes
         ),
         ("step:network", true, &[VERSION.to_owned()][..], 0),
         "(the release's end, the record kept, the command lines, the driver writes) under {BELOW:?}"
     );
     assert_eq!(
-        (at.ended.as_str(), at.record_kept, at.wrote_the_eni_alone()),
+        (at.ended.as_str(), at.record_kept, wrote_the_eni_alone(&at)),
         ("ok", false, true),
         "the control, under the fixture's own tool: {:?}",
         at.runs
@@ -146,8 +99,8 @@ fn a_release_under_a_tool_below_the_floor_fails_ahead_of_its_first_driver_write(
 
 /// An `ip` below 6.1.0 is refused ahead of a bind's first `ip` process:
 /// the bind of an ENI answers `Unverifiable("version")`, starts no `ip`
-/// beside the read of the version, writes no driver file and leaves no
-/// record.
+/// beside the read of the version, fed or unfed, writes no driver file
+/// and leaves no record.
 #[test]
 fn a_bind_under_a_tool_below_the_floor_is_refused_ahead_of_its_first_ip_process() {
     let fixture = Fixture::new(4096);
@@ -155,6 +108,7 @@ fn a_bind_under_a_tool_below_the_floor_is_refused_ahead_of_its_first_ip_process(
     (binder.kernel.outputs.borrow_mut()).insert(VERSION.to_owned(), Some(BELOW.to_owned()));
     let answer = bind_eni(&binder, None, &FakeMetadata::new()).map(drop);
     let runs = binder.kernel.runs.borrow().clone();
+    let starts = binder.kernel.starts.borrow().clone();
     let driver_writes = binder.kernel.writes.borrow().len();
     let record = mappings_path(&fixture.state_dir()).exists();
     drop(binder);
@@ -167,9 +121,35 @@ fn a_bind_under_a_tool_below_the_floor_is_refused_ahead_of_its_first_ip_process(
         "{answer:?}"
     );
     assert_eq!(
-        (&runs[..], driver_writes, record),
-        (&[VERSION.to_owned()][..], 0, false),
-        "(the command lines, the driver writes, a record) of the refused bind"
+        (&runs[..], &starts[..], driver_writes, record),
+        (
+            &[VERSION.to_owned()][..],
+            &[VERSION.to_owned()][..],
+            0,
+            false
+        ),
+        "(the command lines, the processes started, the driver writes, a record) of the refused bind"
+    );
+}
+
+/// A first listing outside the closed form fails the release at its
+/// `network` step before any command, with the record kept: here the
+/// listing is JSON that names the ENI alone at its index, with a space
+/// ahead of the array's close.
+#[test]
+fn a_first_listing_outside_the_closed_form_fails_the_release_before_any_command() {
+    let (fixture, binder) = bound();
+    let spaced = fake_links::json(&[Link::ether(6, "ens6", ENI_MAC)]).replace("}]", "} ]");
+    assert!(spaced.ends_with("} ]\n"), "premise: {spaced:?}");
+    (binder.kernel.outputs.borrow_mut()).insert(LINKS.to_owned(), Some(spaced));
+    let seen = release(&fixture, &binder);
+    drop(binder);
+    drop(fixture);
+    assert_eq!(
+        (commands(&seen), seen.ended.as_str(), seen.record_kept),
+        (vec![], "step:network", true),
+        "(the commands, the release's end, the record kept): {:?}",
+        seen.runs
     );
 }
 
@@ -214,7 +194,7 @@ fn a_release_beside_a_bridge_and_a_link_of_an_unnamed_namespace_restores_the_eni
     let seen = released_beside(&links);
     assert_eq!(
         (
-            seen.wrote_the_eni_alone(),
+            wrote_the_eni_alone(&seen),
             seen.ended.as_str(),
             seen.record_kept
         ),
@@ -238,7 +218,7 @@ fn an_alias_that_holds_a_newline_leaves_the_first_listing_the_eni() {
     ));
     assert_eq!(
         (
-            seen.wrote_the_eni_alone(),
+            wrote_the_eni_alone(&seen),
             seen.ended.as_str(),
             seen.record_kept
         ),
@@ -261,7 +241,7 @@ fn an_alias_with_a_backslash_ahead_of_altname_gives_its_device_no_altname() {
     ));
     assert_eq!(
         (
-            seen.wrote_the_eni_alone(),
+            wrote_the_eni_alone(&seen),
             seen.ended.as_str(),
             seen.record_kept
         ),
@@ -286,7 +266,7 @@ fn an_alias_that_spells_a_link_line_of_the_index_is_no_second_device_there() {
         ));
         assert_eq!(
             (
-                seen.wrote_the_eni_alone(),
+                wrote_the_eni_alone(&seen),
                 seen.ended.as_str(),
                 seen.record_kept
             ),
@@ -310,7 +290,7 @@ fn a_name_that_holds_an_at_sign_holds_the_word_only_as_its_whole_name() {
     let stacked = released_beside(&links_beside(Link::ether(5, "if6", OTHER_MAC).on("x")));
     assert_eq!(
         (
-            named.wrote_the_eni_alone(),
+            wrote_the_eni_alone(&named),
             named.ended.as_str(),
             named.record_kept
         ),
@@ -320,7 +300,7 @@ fn a_name_that_holds_an_at_sign_holds_the_word_only_as_its_whole_name() {
     );
     assert_eq!(
         (
-            stacked.commands(),
+            commands(&stacked),
             stacked.ended.as_str(),
             stacked.record_kept
         ),

@@ -8,7 +8,7 @@
 //! printed for an ENA device, with the fixture's names in the place of the
 //! host's.
 
-use super::listing::{DEPTH, FLOOR, Refusal, Value, Version, admitted, arrays, device_at, links};
+use super::listing::{FLOOR, Refusal, Value, Version, admitted, arrays, device_at, links};
 
 /// The link listing of iproute2 6.1.0 for a host with a loopback device
 /// and an ENA device with three alternative names. It prints no
@@ -258,7 +258,6 @@ fn a_number_is_json_s_and_reads_as_a_value_only_unsigned_and_whole() {
 /// more, or seven arrays, leaves the form where the seventh opens.
 #[test]
 fn a_listing_nests_six_containers_and_no_seventh() {
-    assert_eq!(DEPTH, 6);
     let deepest = "[{\"ifindex\":6,\"ifname\":\"ens6\",\"xdp\":{\"mode\":1,\"prog\":{\"id\":7,\
                    \"tag\":\"a04f5eef06a7f555\",\"jited\":1},\"attached\":[{\"mode\":1,\"prog\":{\"id\":7,\
                    \"tag\":\"a04f5eef06a7f555\",\"jited\":1}}]}}]\n";
@@ -397,6 +396,7 @@ fn the_link_at_the_index_gives_its_type_and_its_address_as_strings() {
         (format!(",\"link_type\":1{own}"), "link_type"),
         (format!(",\"link_type\":null{own}"), "link_type"),
         (ether.to_owned(), "address"),
+        (",\"link_type\":\"none\"".to_owned(), "address"),
         (format!("{ether},\"address\":11"), "address"),
         (
             format!("{ether},\"address\":[\"0a:11:22:33:44:55\"]"),
