@@ -1079,16 +1079,18 @@ fn ends(byte: &u8) -> bool {
 
 /// `runs` tells whether `text`, the bytes a string literal spells, holds `exec` or `env`, one
 /// space or tab or more, and the executable's word, which names a Python interpreter by
-/// [`program`]. The word runs to the text's end or to its first byte that [`ends`] takes, and a
-/// word that opens with `-` or holds `=` ahead of its first `/` is none.
+/// [`program`]. The word runs to the text's end or to its first byte that [`ends`] takes. A
+/// word that opens with `-` is an option and none. Behind `env` a word that holds `=` is an
+/// assignment and none; behind `exec` the word is the executable whatever `=` it holds, as the
+/// path `build=debug/bin/python3` is.
 fn runs(text: &[u8]) -> bool {
     found(text, b'e', |at| {
         let rest = &text[at..];
-        let behind = rest
-            .strip_prefix(b"exec")
-            .or_else(|| rest.strip_prefix(b"env"));
-        let Some(behind) = behind else {
-            return false;
+        // The bytes behind the call, and whether the call is `env`, which alone assigns.
+        let (behind, assigns) = match (rest.strip_prefix(b"exec"), rest.strip_prefix(b"env")) {
+            (Some(behind), _) => (behind, false),
+            (None, Some(behind)) => (behind, true),
+            (None, None) => return false,
         };
         let blank = |byte: &&u8| matches!(byte, b' ' | b'\t');
         let gap = behind.iter().take_while(blank).count();
@@ -1098,10 +1100,10 @@ fn runs(text: &[u8]) -> bool {
             return false;
         }
         let word = behind[gap..].split(ends).next().unwrap_or_default();
-        // An option opens with `-` and an assignment holds `=` ahead of any `/`: neither is the
-        // executable.
-        let ahead = word.split(|&byte| byte == b'/').next().unwrap_or_default();
-        !word.starts_with(b"-") && !ahead.contains(&b'=') && program(word)
+        // An option opens with `-`, and an operand of `env` that holds `=` is an assignment:
+        // neither is the executable.
+        let assigned = assigns && word.contains(&b'=');
+        !word.starts_with(b"-") && !assigned && program(word)
     })
 }
 
@@ -1213,8 +1215,9 @@ fn calls(ahead: &[u8]) -> bool {
 ///   [`starts`] reads, `python` alone or with a version, and nothing more, alone or as the last
 ///   part of a path. The word ends at the text's end, at a space, a tab, a line feed and a
 ///   carriage return, and at `<`, `>`, `|`, `&`, `;`, `(`, `)`, a quote mark and a backtick. A
-///   word that opens with `-`, or that holds `=` ahead of its first `/`, is an option or an
-///   assignment and no executable. The form reads `exec` and `env` at any byte of the text,
+///   word that opens with `-` is an option and no executable. Behind `env` a word that holds
+///   `=` is an assignment and no executable; behind `exec` the word is the executable whatever
+///   `=` it holds. The form reads `exec` and `env` at any byte of the text,
 ///   also at the end of a longer word, as in `pyenv python3`.
 ///
 /// Code outside a string literal, a comment and a char literal hold no form, and the line of a
@@ -1222,7 +1225,8 @@ fn calls(ahead: &[u8]) -> bool {
 /// literal is read for a form only where its text holds the letters as the source spells them,
 /// by [`heads`] for the first form and by [`words`] for the second, so the verdict on a literal
 /// is that of its own bytes. The function reads one source by its text, so these pass it: a
-/// name behind an option of `env` or of `exec`, behind an assignment or behind a quote mark, a
+/// name behind an option of `env` or of `exec`, behind an assignment of `env` or behind a quote
+/// mark, a
 /// file that the text calls by its name with neither `exec` nor `env` ahead of it, and a name
 /// that a literal spells in pieces, with another escape than [`spelled`] reads or builds at run
 /// time.

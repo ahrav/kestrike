@@ -2330,8 +2330,9 @@ fn a_literal_whose_text_opens_with_a_script_line_of_an_interpreter_is_taken() {
 
 /// A reading that takes no text of a string literal passes each line of the table. The name is
 /// the executable's one shell word behind an `exec` or an `env` and its blanks: a reading that
-/// asks a word bound ahead of `exec` or `env`, that ends the word at a blank alone, or that
-/// reads an escape as the two bytes the source spells, passes one of them.
+/// asks a word bound ahead of `exec` or `env`, that ends the word at a blank alone, that
+/// reads an escape as the two bytes the source spells, or that takes a word which holds `=`
+/// behind an `exec` for an assignment, passes one of them.
 #[test]
 fn a_literal_whose_text_execs_an_interpreter_is_taken() {
     for line in [
@@ -2363,6 +2364,10 @@ fn a_literal_whose_text_execs_an_interpreter_is_taken() {
         r##"const STUB: &str = "#!/bin/sh\nexec python3 \"chaos/tools/$name\" \"$@\"\n";"##,
         r##"    script(&path, "#!/bin/sh\nexec /usr/bin/env python3 \"$@\"\n");"##,
         r##"    let text = "exec /usr/bin/python3 \"$@\"\n";"##,
+        // Behind `exec` the word is the executable whatever `=` it holds, ahead of its first
+        // `/` or behind it.
+        r##"    plant("exec build=debug/bin/python3");"##,
+        r##"    plant("exec group/key=/opt/python3");"##,
     ] {
         assert_eq!(invoked(line), [line], "{line}");
         // Each is a starting line, which a row of the port list passes, and no finding of the
@@ -2372,8 +2377,9 @@ fn a_literal_whose_text_execs_an_interpreter_is_taken() {
 }
 
 /// Each line names the word and holds no form: a reading that takes the word wherever a text
-/// holds it, that takes a word which only opens with the name, or that skips an option or an
-/// assignment to the word behind it, takes one of them.
+/// holds it, that takes a word which only opens with the name, that skips an option or an
+/// assignment to the word behind it, or that looks for the `=` of an assignment of `env` ahead
+/// of the word's first `/` alone, takes one of them.
 #[test]
 fn a_literal_whose_text_names_the_word_in_no_form_passes() {
     for line in [
@@ -2397,6 +2403,10 @@ fn a_literal_whose_text_names_the_word_in_no_form_passes() {
         r##"    plant("env -i /usr/bin/python3 tool");"##,
         r##"    plant("env PYTHONDONTWRITEBYTECODE=1 python3");"##,
         r##"    plant("exec -a py python3");"##,
+        // Behind `env` a word that holds `=` is an assignment, ahead of its first `/` or
+        // behind it: the words that an `exec` takes as its executable.
+        r##"    plant("env build=debug/bin/python3");"##,
+        r##"    plant("env group/key=/opt/python3 true");"##,
         // The word is longer than the name, or another word.
         r##"    plant("cannot exec python3: permission denied");"##,
         r##"    plant("exec python3+custom");"##,

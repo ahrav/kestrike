@@ -2098,8 +2098,11 @@ one list it reads is the rule's own source file in the tree it judges. A tree fa
      `exec python3</dev/null` holds the form and `exec cat>/tmp/python3` does not. The name is the
      whole of the word's last part: a path may stand ahead of it, as in `env /usr/bin/python3`,
      and nothing stands behind it, so `exec python3+custom` and
-     `cannot exec python3: permission denied` hold no form. A word that opens with `-`, or that
-     holds `=` ahead of its first `/`, is an option or an assignment and no executable. The form
+     `cannot exec python3: permission denied` hold no form. A word that opens with `-` is an
+     option and no executable. Behind `env` a word that holds `=` is an assignment and no
+     executable, ahead of its first `/` or behind it: `env build=debug/bin/python3` and
+     `env group/key=/opt/python3 true` hold no form. Behind `exec` the word is the executable
+     whatever `=` it holds, so `exec build=debug/bin/python3` holds the form. The form
      reads `exec` and `env` at any byte of the text, also behind an escape, as in
      `"shift\nexec python3"`, and at the end of a longer word, as in `pyenv python3`.
 
