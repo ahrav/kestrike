@@ -1439,7 +1439,7 @@ fn a_check_of_a_replace_asks_the_whole_fill_an_invalidated_key_and_a_live_key_of
     let behind = |op: Op, keys: Vec<u64>| {
         let mut ledger = whole.clone();
         for key in keys {
-            let last = ledger.last(key).unwrap().clone();
+            let last = *ledger.last(key).unwrap();
             ledger.lines.push(super::ledger::Line { op, ..last });
         }
         ledger
