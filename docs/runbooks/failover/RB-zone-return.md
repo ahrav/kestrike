@@ -775,7 +775,10 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   If it reads true, before clearing the hold or recording completion, the two persons compare the `version`
   now read under the
   lock with the `version` this run read with the hold under the lock before any write on its latest pass through
-  step 1; where they differ, write nothing, record no completion, release the lock and run step 1 again, then
+  step 1, each together with the reconciler unit's `InvocationID` that the target proof's readings print beside
+  it, which this run records with the `version` on every pass; an `InvocationID` that was not read or not
+  recorded counts as one that differs; where they differ, write nothing, record no completion, release the lock
+  and run step 1 again, then
   repeat this step's full precondition once a fresh admitted sample reads true without calling for another read
   under the lock.
   An inherited hold stays set at
