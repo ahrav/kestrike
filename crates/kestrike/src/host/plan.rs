@@ -168,11 +168,11 @@
 //!   their own, so fewer can rest behind a history of fills and evictions than on a fresh volume. The lab
 //!   configuration keeps 1,022 of its 1,024 keys, and a volume whose units bind first keeps fewer than its
 //!   keys: `object_bytes` is one object's cap and `keys_max` the configured key count, which sizes the layout's
-//!   entries and the free-slot floor, and the plan holds no volume to the product of the two. Fewer rest while
-//!   a PUT holds a slot. More than the count stay resident for as long as maintenance cannot evict them: an
-//!   object under a lease is not evicted, and a tenure whose journal stands at its bound refuses each removal
-//!   that needs a record, as the text on the delta region says, until the tenure ends. A fresh tenure ahead of
-//!   its first publication records no removal and evicts.
+//!   entries, its delta region and the free-slot floor, and the plan holds no volume to the product of the two.
+//!   Fewer rest while a PUT holds a slot. More than the count stay resident for as long as maintenance cannot
+//!   evict them: an object under a lease is not evicted, and a tenure whose journal stands at its bound refuses
+//!   each removal that needs a record, as the text on the delta region says, until the tenure ends. A fresh
+//!   tenure ahead of its first publication records no removal and evicts.
 //! - The plan refuses a sizing whose count by that rule is zero: beside one resident of `c` units the most
 //!   placeable units lie under the mark, so every placement of such an object reads short of units while no
 //!   eviction is in flight, and maintenance takes the object for a victim once its lease ends. The check shows
@@ -232,7 +232,8 @@ use crate::storage::{
 const SIZING: [&str; 3] = ["volume_bytes", "keys_max", "object_bytes"];
 /// The key the volume's units are counted from.
 const VOLUME: [&str; 1] = ["volume_bytes"];
-/// The key the configured key count comes from, which sizes the layout's entries and the free-slot floor.
+/// The key the configured key count comes from, which sizes the layout's entries, its delta region and the
+/// free-slot floor.
 const KEYS: [&str; 1] = ["keys_max"];
 /// The key the largest object's extents are counted from.
 const OBJECT: [&str; 1] = ["object_bytes"];
@@ -954,7 +955,8 @@ impl Plan {
     /// other filled and holds its four evictions. Each eviction of such a start is a change of the starting
     /// tenure and is recorded in its suffix, beside its PUTs and expiries, so a surplus that the delta region
     /// does not hold leaves the tenure at its journal's bound above its count. The module's text on the delta
-    /// region says what a tenure at its bound refuses and what ends it; the tenures behind it evict the rest.
+    /// region says what a tenure at its bound refuses and what ends it; each tenure behind it evicts further,
+    /// within its own region.
     ///
     /// # Errors
     ///
