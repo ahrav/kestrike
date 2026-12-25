@@ -1818,7 +1818,7 @@ fn begun(setup: &Setup) -> (Result<Pair, String>, usize) {
 /// A local record that the admission refuses starts no environment. Each record of [`elsewhere`] is refused in
 /// the helper's words, and the stand-in for the environment's start is not called: the case ends with its
 /// owner lock taken and nothing of the mapped function opened. A start that initialized the environment ahead
-/// of its check, as the two cases did while they took both from `bound`, calls the stand-in once.
+/// of its check, as `bound` followed by the check does, calls the stand-in once.
 #[test]
 fn a_local_record_the_admission_refuses_starts_no_environment() {
     for (name, setup) in elsewhere() {

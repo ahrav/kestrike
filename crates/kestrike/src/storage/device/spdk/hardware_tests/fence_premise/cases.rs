@@ -19,7 +19,9 @@
 //! its environment only behind what the check admitted ([`start_behind`]): a record that the owner lock's
 //! restart admission does not pair with the host's present mappings ends the case there, with no environment
 //! started, ahead of its side's record and of any attach. The check hands the case what it admitted
-//! ([`Recorded`]), and the case attaches under the pair of that.
+//! ([`Recorded`]), and the case attaches under the pair of that. The restart's case enrolls the admitted record
+//! in its successor's fixture inside the same check, so a pair that fixture cannot enroll ends the case there
+//! too, ahead of the earlier incarnation's first write.
 
 use std::time::{Duration, Instant};
 
@@ -108,9 +110,9 @@ pub(super) fn start_behind<A, E>(
 
 /// What the check of a case that attaches under the recorded pair admitted: the local record as the check read
 /// it, and the device entry of the locked mappings file that the owner lock's restart admission paired it
-/// with. The case attaches under [`Recorded::pair`], so the pair it attaches under never stands apart from the
+/// with. The case attaches under [`Recorded::pair`], and the restart's case builds its successor's fixture from
+/// [`Recorded::record`], so neither the pair a case attaches under nor that fixture stands apart from the
 /// record the check admitted.
-#[derive(Debug)]
 pub(super) struct Recorded {
     record: LocalRecord,
     mapped: NvmeBinding,

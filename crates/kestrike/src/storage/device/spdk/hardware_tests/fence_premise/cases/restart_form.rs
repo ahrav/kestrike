@@ -1,6 +1,10 @@
 //! The restart's form on the bound volume: an earlier incarnation's writes outstanding at a proven controller
 //! disable, then its successor's same-host restart through the host's fencer, whose self Preempt-and-Abort is the
-//! trial's fence, and the scans through the driver the fencer released.
+//! trial's fence, and the scans through the driver the fencer released. The case's check, under its owner lock
+//! and ahead of its environment's start, is the admission of the recorded pair and then the enrollment of the
+//! admitted record in the successor's fixture (`enrolled` of the hardware tests' root): a pair that fixture
+//! cannot enroll ends the case there, ahead of the earlier incarnation's first write, and every successor runs
+//! over that one enrollment.
 
 use std::time::Instant;
 
@@ -8,8 +12,8 @@ use super::super::super::super::connect;
 use super::super::super::super::disk::SpdkDisk;
 use super::super::super::super::native::Native;
 use super::super::super::{
-    AbortOnUnwind, PATIENCE, StopFailure, arena_on, cell::tools::hex, check_stopped, locked,
-    restart_through_the_fencer, started, stop_outstanding, stop_released,
+    AbortOnUnwind, PATIENCE, StopFailure, arena_on, cell::tools::hex, check_stopped, enrolled,
+    locked, restart_through_the_fencer, started, stop_outstanding, stop_released,
 };
 use super::super::issue::{Fence, close, watch};
 use super::super::pace::Wall;
@@ -231,14 +235,20 @@ pub(in super::super) fn restart() {
     start_alone();
     let (lock, mappings) = locked();
     let host = Host::system();
-    let behind = start_behind(|| recorded_pair(&lock, &host), || started(&mappings));
-    let (recorded, env) = behind.unwrap_or_else(|refusal| panic!("{refusal}"));
+    let limits = ReservationLimits::new(2, 2, 1_000_000, 1_000_000).unwrap();
+    let behind = start_behind(
+        || {
+            let recorded = recorded_pair(&lock, &host)?;
+            enrolled(recorded.record().clone(), limits)
+        },
+        || started(&mappings),
+    );
+    let (enrolled, env) = behind.unwrap_or_else(|refusal| panic!("{refusal}"));
     assert!(
         connect::file_size_signal_blocked(),
         "the case blocks the file size signal on its thread"
     );
-    let own = recorded.pair();
-    let limits = ReservationLimits::new(2, 2, 1_000_000, 1_000_000).unwrap();
+    let own = enrolled.record.pair();
     let pace = Wall(Instant::now());
     let names = (Form::Restart, "restart");
     let mut side = open(names, (own, limits), &pace, &[("own", own)]);
@@ -280,7 +290,7 @@ pub(in super::super) fn restart() {
         if let Some(Ok(mut registration)) = registered {
             let over = (&arena, &clock);
             let (restarted, released, taps) =
-                restart_through_the_fencer(&lock, &host, over, &mut registration, limits);
+                restart_through_the_fencer(&lock, &host, over, &mut registration, &enrolled);
             tapped(&side, &pace, &mut trial, &taps);
             match (restarted, released) {
                 (Ok(restarted), Release::Driver(mut disk)) => {
