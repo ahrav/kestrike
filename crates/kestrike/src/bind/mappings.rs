@@ -29,7 +29,7 @@ use super::behind_open::Opened;
 use super::eni::{
     Eni, NetState, format_mac, next_hop, parse_cidr, parse_mac, unicast, valid_eni_ipv4,
 };
-use super::held_directory::HeldDirectory;
+use super::held_directory::{HeldDirectory, reopened_regular};
 use super::host::{STATUS_BYTES, serial_of};
 use super::identity::{format_pci, parse_pci};
 use super::kind::{DeviceKind, is_serial};
@@ -1474,9 +1474,18 @@ impl Mappings {
         name: &OsStr,
         accept: impl FnOnce(&fs::Metadata) -> bool,
     ) -> Result<Self, MappingsError> {
-        let bytes = Self::read_bytes_in(directory, name, MAPPINGS_BYTES, accept)
-            .map_err(MappingsError::Io)?;
-        Self::decoded(bytes)
+        let pin = directory.pinned(name).map_err(MappingsError::Io)?;
+        Self::read_pinned(name, &pin, accept)
+    }
+
+    pub(crate) fn read_pinned(
+        name: &OsStr,
+        pin: &File,
+        accept: impl FnOnce(&fs::Metadata) -> bool,
+    ) -> Result<Self, MappingsError> {
+        let file = reopened_regular(name, pin, false).map_err(MappingsError::Io)?;
+        let bytes = Self::read_through(Opened::Named(name), &file, MAPPINGS_BYTES, accept);
+        Self::decoded(bytes.map_err(MappingsError::Io)?)
     }
 
     /// [`read_bytes`](Self::read_bytes) for the entry `name` of `directory`, with the same open flags, checks,

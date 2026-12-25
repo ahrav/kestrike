@@ -667,3 +667,90 @@ fn a_linked_start_refuses_a_mappings_directory_replaced_between_its_walk_and_its
         );
     }
 }
+
+type Kind = std::io::Result<crate::bind::local_fs::Magic>;
+
+type Reader = fn(std::os::fd::BorrowedFd<'_>) -> Kind;
+
+fn real_unless_file(held: std::os::fd::BorrowedFd<'_>, file: Kind) -> Kind {
+    let opened = std::fs::File::from(held.try_clone_to_owned()?);
+    match opened.metadata()?.is_file() {
+        true => file,
+        false => crate::bind::local_fs::type_of(held),
+    }
+}
+
+fn proc_for_a_file(held: std::os::fd::BorrowedFd<'_>) -> Kind {
+    real_unless_file(held, Ok(libc::PROC_SUPER_MAGIC))
+}
+
+fn unread_for_a_file(held: std::os::fd::BorrowedFd<'_>) -> Kind {
+    real_unless_file(held, Err(std::io::Error::from_raw_os_error(libc::EIO)))
+}
+
+const PROC: &str =
+    "is an entry of a proc file system, which reads as another file to another process";
+const UNREAD: &str = "is to stand: it could not be opened, or its file system's type, owner and mode could not be read";
+
+/// The mappings path passes the name check, so each refusal tests the file-system type check on the pinned file.
+#[test]
+fn a_start_holds_the_pin_its_mappings_are_read_from_to_the_proc_rule() {
+    let _live = Live::enter();
+    for (reader, rule) in [
+        (proc_for_a_file as Reader, PROC),
+        (unread_for_a_file, UNREAD),
+    ] {
+        let client = Client::new("serve", false);
+        let entry = client.bound.join("mappings");
+        let inventory = mappings(false);
+        inventory.write(&entry).unwrap();
+        let admit = || super::super::hosted::admitted_on(&Host::system(), &client.start, TRIES);
+        let stood = files(&client.state);
+        assert!(!stood.is_empty(), "premise: an earlier start's records");
+        let judged = Rc::new(std::cell::Cell::new(false));
+        let asked = Rc::clone(&judged);
+        super::super::hosted::JUDGED.set(Some(Box::new(move |_: &std::fs::Metadata| {
+            asked.set(true);
+        })));
+        crate::bind::STAND_IN_TYPE.set(Some(reader));
+        let refused = admit().map(drop);
+        crate::bind::STAND_IN_TYPE.set(None);
+        super::super::hosted::JUDGED.set(None);
+        assert_eq!(refused, Err(format!("--mappings: {entry:?} {rule}")));
+        assert_eq!(
+            kept_files(&client.state),
+            stood,
+            "{rule}: the records stand"
+        );
+        assert!(!judged.get(), "{rule}: the file was not opened for data");
+        assert!(free_lock(&client.bound), "{rule}: the mappings' lock");
+        let (_locks, given, _) = admit().expect("the control: the pin's own type");
+        assert_eq!(given, inventory, "the control decodes the pinned file");
+        assert_eq!(names(&client.state), ["bind.lock"], "the control's records");
+    }
+}
+
+#[test]
+fn a_linked_start_holds_the_pin_its_mappings_are_read_from_to_the_proc_rule() {
+    let _live = Live::enter();
+    for (reader, rule) in [
+        (proc_for_a_file as Reader, PROC),
+        (unread_for_a_file, UNREAD),
+    ] {
+        let client = Client::new("serve", false);
+        let config = client.start.hosted(&credential());
+        let entry = client.bound.join("mappings");
+        let inventory = mappings(false);
+        inventory.write(&entry).unwrap();
+        crate::bind::STAND_IN_TYPE.set(Some(reader));
+        let refused = linked_start(&config).map(drop);
+        crate::bind::STAND_IN_TYPE.set(None);
+        assert_eq!(refused, Err(format!("{entry:?} {rule}")));
+        assert!(free_lock(&client.bound), "{rule}: the mappings' lock");
+        let rig = linked_start(&config).expect("the control: the pin's own type");
+        assert_eq!(
+            rig.mappings, inventory,
+            "the control decodes the pinned file"
+        );
+    }
+}

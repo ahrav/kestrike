@@ -721,6 +721,19 @@ impl OwnerLock {
     ) -> Result<Mappings, MappingsError> {
         Mappings::read_in_where(&self.directory, OsStr::new(MAPPINGS_NAME), accept)
     }
+
+    pub(crate) fn mappings_pin(&self) -> io::Result<(File, io::Result<super::local_fs::Magic>)> {
+        let pin = self.directory.pinned(OsStr::new(MAPPINGS_NAME))?;
+        let kind = super::binder::file_system_type(pin.as_fd());
+        Ok((pin, kind))
+    }
+
+    pub(crate) fn mappings_of(
+        pin: &File,
+        accept: impl FnOnce(&fs::Metadata) -> bool,
+    ) -> Result<Mappings, MappingsError> {
+        Mappings::read_pinned(OsStr::new(MAPPINGS_NAME), pin, accept)
+    }
 }
 
 #[derive(Debug)]

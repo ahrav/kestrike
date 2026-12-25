@@ -54,8 +54,8 @@ use super::config::{Charged, Config, ConfigError, Valid};
 use super::handle::LeftBehind;
 use super::handle::{Handle, PortRead, Recoveries, Shell};
 use super::lock::{Ending, Report, Tell};
-use super::trust::{client_inventory, elsewhere, outside_proc, owned, private, trust};
-use crate::bind::{Host, MAPPINGS_NAME, Mappings, OtherDirectory, OwnerLock};
+use super::trust::{client_inventory, elsewhere, outside_proc, owned, pinned, private, trust};
+use crate::bind::{Host, MAPPINGS_NAME, Mappings, MappingsError, OtherDirectory, OwnerLock};
 use crate::net::driver::table::{Started, Work};
 use crate::net::driver::{
     self, Driver, DriverConfig, DriverError, DriverMemory, OperationId, PeerMemory, routes_needed,
@@ -455,7 +455,8 @@ where
     let trusted = trust().map_err(refused)?;
     let admitted = private(&host, directory, trusted)
         .map_err(|cause| refused(format!("the mappings' directory: {cause}")))?;
-    outside_proc(&host, &admitted.path.join(MAPPINGS_NAME)).map_err(refused)?;
+    let entry = admitted.path.join(MAPPINGS_NAME);
+    outside_proc(&host, &entry).map_err(refused)?;
     let guard = admitted
         .held
         .and_then(|held| OwnerLock::acquire_held(&held, directory));
@@ -465,11 +466,15 @@ where
             None => format!("the lock of {directory:?}: {error}"),
         })
     })?;
+    let pin = pinned(&guard, &entry).map_err(refused)?;
     let mut ruled = true;
-    let mappings = guard.mappings_where(|entry| {
+    let admit = |entry: &std::fs::Metadata| {
         ruled = owned(entry, trusted);
         ruled
-    });
+    };
+    let mappings = pin
+        .map_err(MappingsError::Io)
+        .and_then(|pin| OwnerLock::mappings_of(&pin, admit));
     if !ruled {
         let rule =
             "is to be a regular file that root or this user owns and no other user can write";

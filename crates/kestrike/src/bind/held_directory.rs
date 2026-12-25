@@ -253,7 +253,7 @@ impl HeldDirectory {
         reopened_regular(name, &self.pinned(name)?, write)
     }
 
-    fn pinned(&self, name: &OsStr) -> io::Result<File> {
+    pub(crate) fn pinned(&self, name: &OsStr) -> io::Result<File> {
         let pinned = self.entry(name, libc::O_PATH | libc::O_NOFOLLOW, 0)?;
         #[cfg(test)]
         if let Some(act) = PINNED.take() {
