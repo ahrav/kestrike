@@ -2284,8 +2284,13 @@ fn an_operation_waits_for_engine_room_and_ends_owner_unavailable_where_admission
     );
 }
 
-/// What `asked` left where it waits for engine room to its deadline: its terminal, and the refusals for room the engine counted from its submit through the turn of its deadline, which the engine counts for a get and not for a put. Under a silent owner four gets hold the engine's four request slots; `asked`, submitted behind them with a deadline five rounds out, is pending and unadmitted behind each of the five turns ahead of that deadline while the four hold their slots, a premise held ahead of the return. The deadline's turn then ends it, and the driver sent no datagram and no PUT BEGIN for it.
-fn still_waiting_at_its_deadline(asked: Request, bytes: &[u8]) -> (Terminal, u64) {
+/// What `asked` left where it waits for engine room to its deadline, `wait_us` behind its submit: its terminal, and the refusals for room the engine counted from its submit through the turn that ended it, which the engine counts for a get and not for a put. Under a silent owner four gets hold the engine's four request slots; `asked`, submitted behind them, is pending and unadmitted behind each turn ahead of its deadline while the four hold their slots, a premise held ahead of the return. Where `cancelled`, the operation takes the caller's cancel behind the last of those turns, so the cancel stands on it, with no turn between, when the next turn comes. That turn, the first at or after the deadline, then ends the operation and stamps it with its own time, and the driver sent no datagram and no PUT BEGIN for it.
+fn still_waiting_at_its_deadline(
+    asked: Request,
+    bytes: &[u8],
+    wait_us: u64,
+    cancelled: bool,
+) -> (Terminal, u64) {
     let mut ended = None;
     scene(0x29, |mut scene| {
         scene.open(1);
@@ -2301,8 +2306,8 @@ fn still_waiting_at_its_deadline(asked: Request, bytes: &[u8]) -> (Terminal, u64
         scene.round();
         scene.round();
         let (carried, before) = (scene.net.borrow().carried(), refused(&scene));
-        let deadline_us = scene.now() + 5 * ROUND_US;
-        let waiting = scene.submit(key(1), asked, bytes, 5 * ROUND_US);
+        let deadline_us = scene.now() + wait_us;
+        let waiting = scene.submit(key(1), asked, bytes, wait_us);
         while scene.now() < deadline_us {
             scene.round();
             let held = scene.driver.client().admission_state().0.active;
@@ -2312,11 +2317,21 @@ fn still_waiting_at_its_deadline(asked: Request, bytes: &[u8]) -> (Terminal, u64
                 "premise: no engine room"
             );
         }
+        if cancelled {
+            assert!(
+                scene.cancel(waiting),
+                "a pending operation takes its cancel"
+            );
+        }
+        let deciding_us = scene.now();
         scene.round();
         let Taken::Done(terminal) = scene.take(waiting) else {
-            panic!("the deadline's turn ends the waiting operation");
+            panic!("the first turn at or after the deadline ends the waiting operation");
         };
-        assert_eq!(terminal.decided_us, deadline_us, "the deadline's turn");
+        assert_eq!(
+            terminal.decided_us, deciding_us,
+            "the first turn at or after the deadline"
+        );
         let refusals = refused(&scene) - before;
         let carried = scene.net.borrow().carried() - carried;
         assert_eq!(
@@ -2334,24 +2349,46 @@ fn still_waiting_at_its_deadline(asked: Request, bytes: &[u8]) -> (Terminal, u64
     ended.expect("the scene ran")
 }
 
-/// A get still waiting for engine room at its deadline never starts: it ends `Expired` in its deadline's turn, never admitted, by no endpoint, refused by the engine once in each turn it waited and not in the turn of its deadline, and the driver sent no datagram for it ([`still_waiting_at_its_deadline`]). A put that waits so ends `NotStarted`, in the case below.
+/// A get still waiting for engine room at its deadline never starts: it ends `Expired` in the first turn at or after its deadline, never admitted, by no endpoint, refused by the engine once in each of the five turns it waited and not in the turn that ended it, and the driver sent no datagram for it ([`still_waiting_at_its_deadline`]). The deadline stands on that turn's time and, in the second run, one microsecond ahead of it. A put that waits so ends `NotStarted`, in the case below.
 #[test]
 fn a_get_still_waiting_at_its_deadline_never_starts_and_ends_expired() {
-    let (terminal, refusals) = still_waiting_at_its_deadline(Request::Get, &[]);
-    assert_eq!(
-        (terminal.outcome, terminal.admitted_us, terminal.endpoint),
-        (Outcome::Expired, None, None)
-    );
-    assert_eq!(refusals, 5, "one refusal a waiting turn");
+    for wait_us in [5 * ROUND_US, 5 * ROUND_US - 1] {
+        let (terminal, refusals) = still_waiting_at_its_deadline(Request::Get, &[], wait_us, false);
+        assert_eq!(
+            (terminal.outcome, terminal.admitted_us, terminal.endpoint),
+            (Outcome::Expired, None, None),
+            "a wait of {wait_us}"
+        );
+        assert_eq!(refusals, 5, "one refusal a waiting turn");
+    }
 }
 
-/// A put still waiting for engine room at its deadline ends `NotStarted`: the engine never admitted it, so no send call was offered a frame of it, and its terminal carries no admission and no endpoint ([`still_waiting_at_its_deadline`]).
+/// A put still waiting for engine room at its deadline ends `NotStarted`: the engine never admitted it, so no send call was offered a frame of it, and its terminal carries no admission and no endpoint ([`still_waiting_at_its_deadline`]). It ends so in a turn on its deadline and in one that comes a microsecond behind it.
 #[test]
 fn a_put_still_waiting_at_its_deadline_never_starts_and_ends_not_started() {
     let (put, sent) = sessions::put_of(20_000, 4);
-    let (terminal, _) = still_waiting_at_its_deadline(put, &sent);
+    for wait_us in [5 * ROUND_US, 5 * ROUND_US - 1] {
+        let (terminal, _) = still_waiting_at_its_deadline(put, &sent, wait_us, false);
+        assert_eq!(
+            (terminal.outcome, terminal.admitted_us, terminal.endpoint),
+            (Outcome::NotStarted, None, None),
+            "a wait of {wait_us}"
+        );
+    }
+}
+
+/// A cancel that stands on an operation still waiting for engine room when the turn of its deadline comes changes no ending: the deadline decides first ([`still_waiting_at_its_deadline`]). The get ends `Expired`, where the cancel's arm would end it `Cancelled`, so the deadline's arm decided. The put ends `NotStarted`, never admitted and by no endpoint.
+#[test]
+fn a_cancel_standing_on_a_waiting_operation_at_its_deadline_changes_no_ending() {
+    let (get, _) = still_waiting_at_its_deadline(Request::Get, &[], 5 * ROUND_US, true);
     assert_eq!(
-        (terminal.outcome, terminal.admitted_us, terminal.endpoint),
+        (get.outcome, get.admitted_us, get.endpoint),
+        (Outcome::Expired, None, None)
+    );
+    let (put, sent) = sessions::put_of(20_000, 4);
+    let (put, _) = still_waiting_at_its_deadline(put, &sent, 5 * ROUND_US, true);
+    assert_eq!(
+        (put.outcome, put.admitted_us, put.endpoint),
         (Outcome::NotStarted, None, None)
     );
 }
