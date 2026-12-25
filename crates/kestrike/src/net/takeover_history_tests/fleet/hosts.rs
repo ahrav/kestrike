@@ -1987,10 +1987,7 @@ pub(crate) fn zone_outcome(report: &super::Report) -> Option<super::Verdict> {
     None
 }
 
-/// The version of shard `shard`'s record that the bump of `tenure`, a returning owner's, committed: the first
-/// version of the tenure's generation at the tenure's attempt. None where the shard's history holds no such
-/// version, a shard the report holds no history row of included: the zone rule reads such a restart as one with
-/// no bump, whatever its sweep counted.
+/// `bump_of` returns the shard record committed by the bump that started `tenure`.
 fn bump_of(report: &super::Report, shard: u32, tenure: Tenure) -> Option<&ShardRecord> {
     let versions = versions_of(report, shard);
     bump_at(versions, tenure).map(|at| &versions[at])
