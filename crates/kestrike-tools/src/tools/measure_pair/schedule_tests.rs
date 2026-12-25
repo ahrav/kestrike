@@ -226,6 +226,12 @@ fn edited(lines: &[String], edit: impl FnOnce(&mut Vec<String>)) -> Vec<String> 
     lines
 }
 
+/// `headed` returns a copy of `lines` with `from` replaced by `to` in the header.
+fn headed(lines: &[String], from: &str, to: &str) -> Vec<String> {
+    assert!(lines[0].contains(from), "the header holds {from}");
+    edited(lines, |lines| lines[0] = lines[0].replace(from, to))
+}
+
 /// `lines` with the row `at` intended, first tried, started and ended at `stamp`.
 fn instant(lines: &[String], at: usize, stamp: u64) -> Vec<String> {
     let stamped = [0, 1, 2, 8].into_iter();
@@ -311,10 +317,7 @@ fn each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it() {
         let lines = raised(&base, late_miss, place, 1);
         raised(&lines, late_miss + 1, place, 1)
     };
-    let headed = |from: &str, to: &str| {
-        assert!(base[0].contains(from), "the header holds {from}");
-        edited(&base, |lines| lines[0] = lines[0].replace(from, to))
-    };
+    let headed = |from: &str, to: &str| headed(&base, from, to);
     let row = |at: usize, what: &str| format!("line {}: {what}", at + 1);
     let whole = |what: &str| what.to_owned();
     let bytes = "holds other bytes than the body size of its key's class";
@@ -720,51 +723,83 @@ fn a_point_that_reads_no_tape_row_is_refused_ahead_of_the_tape() {
         )
     };
     let loaded = "the load phase holds 64 rows, the tape's load section 1048576";
+    let ahead: usize = 1 << 10;
+    let flights = base[load.clone()].iter();
+    let flights = flights.map(|line| (number(line, 1), number(line, 2)));
+    let (_, swept) = heap::asked(|| in_flight(flights));
+    assert!(
+        swept > ahead,
+        "premise: the load's sweep asks {swept} bytes, above the bound of each point ahead of it"
+    );
     let cases = [
-        (keys.as_str(), base.clone(), loaded.to_owned(), 1 << 12),
-        (rate.as_str(), base.clone(), SHORT.to_owned(), 1 << 12),
-        (far.as_str(), base.clone(), SPARE.to_owned(), 1 << 12),
-        (near.as_str(), base.clone(), SPARE.to_owned(), 1 << 12),
-        (WORKLOAD, over, row(steady.end, OVER), 1 << 12),
-        (WORKLOAD, brief, SPAN.to_owned(), 1 << 12),
+        (
+            WORKLOAD,
+            headed(&base, "\"kind\":\"io2-served\"", "\"kind\":\"io9\""),
+            "the header names another kind than the workload file".to_owned(),
+            ahead,
+        ),
+        (
+            WORKLOAD,
+            headed(&base, workload().sha256(), &"0".repeat(64)),
+            "the header names another workload file's digest".to_owned(),
+            ahead,
+        ),
+        (
+            WORKLOAD,
+            headed(&base, "\"seed\":1", "\"seed\":3"),
+            "the seed is none of the workload file's seeds".to_owned(),
+            ahead,
+        ),
+        (keys.as_str(), base.clone(), loaded.to_owned(), ahead),
+        (rate.as_str(), base.clone(), SHORT.to_owned(), ahead),
+        (far.as_str(), base.clone(), SPARE.to_owned(), ahead),
+        (near.as_str(), base.clone(), SPARE.to_owned(), ahead),
+        (WORKLOAD, over, row(steady.end, OVER), ahead),
+        (WORKLOAD, brief, SPAN.to_owned(), ahead),
         (
             WORKLOAD,
             instant(&base, ended - 1, closes),
             row(ended - 1, LATE),
-            1 << 12,
+            ahead,
         ),
         (
             WORKLOAD,
             closed(base.clone(), &[("hits", 1)]),
             COUNTS.to_owned(),
-            1 << 12,
+            ahead,
         ),
-        (WORKLOAD, leading, row(steady.start, UNANSWERED), 1 << 12),
-        (WORKLOAD, unfilled, row(miss, UNFILLED), 1 << 12),
-        (WORKLOAD, ending, row(last, UNFILLED), 1 << 12),
+        (WORKLOAD, leading, row(steady.start, UNANSWERED), ahead),
+        (WORKLOAD, unfilled, row(miss, UNFILLED), ahead),
+        (WORKLOAD, ending, row(last, UNFILLED), ahead),
         (
             WORKLOAD,
             raised(&base, fill, 4, 1),
             row(fill, UNANSWERED),
-            1 << 12,
+            ahead,
         ),
         (
             WORKLOAD,
             tried_at(&base, slow, number(&base[slow + 1], 8) + 1),
             row(slow + 1, REVERSED),
-            1 << 12,
+            ahead,
         ),
         (
             WORKLOAD,
             filled_late(&base, lone, [1_000, 3_000, 2_700]),
             row(lone + 2, PASSED_OVER),
-            1 << 12,
+            ahead,
         ),
         (
             WORKLOAD,
             started_later(&base, load.start + 4, 11),
             row(load.start + 5, BACKWARD),
-            1 << 12,
+            ahead,
+        ),
+        (
+            WORKLOAD,
+            started_later(&base, saturation.start + 4, 2_501),
+            row(saturation.start + 5, BACKWARD),
+            ahead,
         ),
         (
             WORKLOAD,
