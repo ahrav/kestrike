@@ -1680,7 +1680,7 @@ fn a_plan_of_fewer_keys_starts_warm_over_the_volume_of_a_plan_of_the_equal_layou
 ///   entry stand outside the sum.
 /// - The guards: two more of the plan's limit of 64 MiB, the recovery's input and the warm attach's bitmap of
 ///   held units.
-/// - The side list: the policy's own charge at an entry for each of those entries.
+/// - The side list: the charge of the plan's own policy, an entry for each of those entries.
 ///
 /// The sum is checked ahead of the region's block count, 1,027 by hand, so a higher ceiling fails at the sum.
 /// It leaves under 128 MiB of the start's budget. That remainder is an upper bound of the room for the one term
@@ -1728,7 +1728,15 @@ fn a_full_journal_at_the_ceiling_fits_the_starts_budget_beside_the_warm_attachs_
     // The warm attach's own estimate at 136 bytes an entry, and two guards more of the plan's limit.
     let warm = 1_835_008 * 136 + 2 * (1 << 26);
     let mut side = EngineBudget::new(BUDGET);
-    let widest = super::capture(1_835_008);
+    // The side list is the plan's own policy, an entry for each of the layout's entries.
+    let widest = plan.capture;
+    let bounds = (
+        widest.n_max,
+        widest.slot_bound,
+        widest.q_cap,
+        widest.extent_words,
+    );
+    assert_eq!(bounds, (1_835_008, 1_835_008, 1_835_008, 1_835_008));
     CapturePolicy::new(widest, 0, &mut side).expect("the largest side list alone");
     let sum = read + warm + side.used();
     assert!(sum <= BUDGET, "{read} + {warm} + {}", side.used());
