@@ -4735,6 +4735,13 @@ fn counts_that_no_sweep_writes_hold_status_and_resume() {
         ("cluster-pressure", live.clone()),
         (control, caught(64, 64)),
         (control, caught(64, 63)),
+        (
+            control,
+            Totals {
+                missed: 1,
+                ..caught(64, 64)
+            },
+        ),
         ("a-history", failing(caught(3, 3))),
         ("a-history-with-no-declaration-stored", passing),
     ] {
@@ -4751,6 +4758,14 @@ fn counts_that_no_sweep_writes_hold_status_and_resume() {
             "cluster-pressure",
             Totals {
                 caught: 1,
+                ..live.clone()
+            },
+        ),
+        (
+            "a missed run of a live profile",
+            "cluster-pressure",
+            Totals {
+                missed: 1,
                 ..live.clone()
             },
         ),
@@ -4791,10 +4806,70 @@ fn a_counter_at_its_last_value_stays_there_and_the_last_run_number_is_not_taken(
     assert_eq!((totals.numbered(), totals.next), (None, u64::MAX));
     totals.count(5, None, &Ending::Suspect(MISSED[0].to_owned()), 1);
     assert_eq!((totals.missed, totals.busy_us), (u64::MAX, u64::MAX));
+    totals.uncredited = [("a rule".to_owned(), u64::MAX)].into();
+    totals.count(6, None, &Ending::Uncredited("a rule".to_owned()), 0);
+    assert_eq!(totals.uncredited["a rule"], u64::MAX);
     let mut progress: Progress = serde_json::from_slice(&swept(&pins('b'))).unwrap();
     progress.profiles.get_mut("upload").unwrap().begun = u64::MAX;
     assert_eq!(progress.next_listed(&[word("upload")]), 0);
     assert_eq!(progress.profiles["upload"].begun, u64::MAX);
+    let case = Case::new();
+    let plan = plan(&case, 1);
+    let mut runner = frozen(&plan, &passing(":"));
+    runner.before_ms = u64::MAX;
+    std::thread::sleep(Duration::from_millis(2));
+    runner.flush().unwrap();
+    let stored = super::read(&plan.root).unwrap().unwrap();
+    assert_eq!(stored.elapsed_ms, u64::MAX);
+}
+
+#[test]
+fn a_resume_holds_a_row_whose_catch_or_miss_the_listing_s_class_cannot_earn() {
+    let case = Case::new();
+    let plan = plan(&case, 1);
+    std::fs::create_dir_all(plan.root.join("manifests")).unwrap();
+    let pins = pins('b');
+    let listing = with_histories(4);
+    let histories = histories_of(&listing).unwrap();
+    let bind = |stored| bound(&plan, &pins, &listing, (&[], &histories), stored);
+    let bound = serde_json::to_value(bind(None).unwrap().0).unwrap();
+    let checkpoint = plan.root.join("sweep.json");
+    for (profile, count) in [
+        ("upload", "caught"),
+        ("upload", "missed"),
+        ("h1-get", "caught"),
+    ] {
+        let mut legacy = bound.clone();
+        let row = legacy["profiles"][profile].as_object_mut().unwrap();
+        row.remove("history");
+        for member in ["next", "runs", count] {
+            row.insert(member.to_owned(), 1.into());
+        }
+        let bytes = serde_json::to_vec(&legacy).unwrap();
+        crate::store::replace_host(&checkpoint, &bytes).unwrap();
+        assert!(matches!(status(&plan.root), Ok(Some(_))), "{profile}");
+        let refusal = bind(stored(&plan, &pins.build).unwrap()).err();
+        let expected = format!("sweep.json: inconsistent counts for {profile:?}");
+        assert!(
+            matches!(&refusal, Some(Error::Held(reason)) if *reason == expected),
+            "{profile} {count}: {refusal:?}"
+        );
+        assert_eq!(std::fs::read(&checkpoint).unwrap(), bytes, "{profile}");
+    }
+    let mut declared = bound;
+    let row = declared["profiles"]["h1-get-stale"]
+        .as_object_mut()
+        .unwrap();
+    for member in ["history", "failing_history"] {
+        row.remove(member);
+    }
+    for member in ["next", "runs", "caught", "missed"] {
+        row.insert(member.to_owned(), 1.into());
+    }
+    let bytes = serde_json::to_vec(&declared).unwrap();
+    crate::store::replace_host(&checkpoint, &bytes).unwrap();
+    let rebound = bind(stored(&plan, &pins.build).unwrap()).unwrap().0;
+    assert_eq!(rebound.profiles["h1-get-stale"].caught, 1);
 }
 
 #[test]

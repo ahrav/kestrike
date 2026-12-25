@@ -629,7 +629,8 @@ impl Totals {
         } else {
             OTHER
         };
-        *self.uncredited.entry(rule.to_owned()).or_default() += 1;
+        let count = self.uncredited.entry(rule.to_owned()).or_default();
+        *count = count.saturating_add(1);
         let runs = self.uncredited_runs.entry(rule.to_owned()).or_default();
         if runs.len() < EXAMPLES {
             runs.push(run);
@@ -2054,7 +2055,8 @@ impl Frozen<'_> {
             .progress
             .lock()
             .expect("no thread panics holding totals");
-        progress.elapsed_ms = self.before_ms + self.began.elapsed().as_millis() as u64;
+        let elapsed = self.began.elapsed().as_millis() as u64;
+        progress.elapsed_ms = self.before_ms.saturating_add(elapsed);
         progress.batches = self.batches.load(Ordering::Relaxed);
         let bytes = serde_json::to_vec(&*progress).expect("progress encodes");
         if bytes.len() as u64 > CHECKPOINT_BOUND {
@@ -2342,7 +2344,7 @@ fn read(root: &Path) -> Result<Option<Progress>, Error> {
         }
         let live =
             totals.history == Some(false) && !totals.control && controls::named(profile).is_none();
-        let unearned = live && totals.caught > 0;
+        let unearned = live && (totals.caught > 0 || totals.missed > 0);
         if !totals.counts_agree() || !totals.outcomes_fit() || unearned {
             return Err(Error::Held(format!(
                 "sweep.json: inconsistent counts for {profile:?}"
@@ -2449,6 +2451,15 @@ fn bound(
         // agree. A history is counted as a history.
         let control = class == Some(&Class::Control);
         let declared = controls::named(profile.as_str()).is_some();
+        let kept = stored.as_ref();
+        let kept = kept.and_then(|progress| progress.profiles.get(profile.as_str()));
+        let earned = |totals: &Totals| totals.caught > 0 || totals.missed > 0;
+        if !declared && !failing_history && kept.is_some_and(earned) {
+            return Err(Error::Held(format!(
+                "sweep.json: inconsistent counts for {:?}",
+                profile.as_str()
+            )));
+        }
         if control && !declared {
             return Err(Error::Rejected(format!(
                 "the control {} declares no failure",
