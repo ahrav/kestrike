@@ -431,6 +431,8 @@ fn an_exit_code_names_its_label_and_the_volume_s_last_end_starts_no_child() {
         || {
             let stage = Stage::new("supervise-last");
             let (ended, said) = supervised(&stage, &["exit-4", "exit-9"], |stage| {
+                // The record stands once a child has started: the shell opens it ahead of its first start.
+                until("the first start", || stage.starts().first().cloned());
                 // The supervision ends by itself; the script waits for the record's last line.
                 until("the last end", || {
                     (stage.record().iter())
