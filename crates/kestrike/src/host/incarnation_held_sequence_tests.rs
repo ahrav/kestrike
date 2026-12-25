@@ -198,6 +198,7 @@ struct Sequence {
     runs: u32,
     refused: u32,
     sours: bool,
+    moves: bool,
 }
 
 impl Sequence {
@@ -211,6 +212,7 @@ impl Sequence {
             runs: 0,
             refused: 0,
             sours: false,
+            moves: false,
         }
     }
 
@@ -229,7 +231,13 @@ impl Sequence {
         };
         let (connecting, reading) = (take.clone(), take.clone());
         let mut connecting = Some(connecting);
+        let (store, moves) = (world.store.clone(), self.moves);
         let drive = Drive {
+            short: Box::new(move || {
+                if moves {
+                    rewrite(&store, |record| record);
+                }
+            }),
             run: run(2 + self.runs),
             ended: self.label,
             refused: fault.and_then(|fault| fault.refused.clone()),
@@ -512,5 +520,35 @@ fn a_restart_parked_on_a_flip_request_seals_no_entry_and_reads_silent_past_the_g
             "the park's silence turns the bit with a standby named alone"
         );
         assert!(silent.is_none_or(|at| at > RESTART_GRACE_US), "{silent:?}");
+    }
+}
+
+#[test]
+fn a_bring_up_held_on_a_refused_warm_load_fires_load_refused_once_through_the_latch() {
+    for standby in [true, false] {
+        let world = World::warm(true);
+        named(&world, standby);
+        let mut sequence = Sequence::over(&world, SECOND_US);
+        sequence.moves = true;
+        for at in 0..4 {
+            let exit = sequence.run(&world, None, 2 * SECOND_US);
+            assert!(matches!(exit, Exit::Held { .. }), "run {at}: {exit:?}");
+        }
+        let watcher = sequence.done();
+        let first = (watcher.reports.iter()).position(|report| report.own().is_some());
+        let first = first.expect("a report holds the entry");
+        let shapes: Vec<_> = (watcher.reports[first..].iter())
+            .map(|report| report.own().and_then(VolumeEntry::held_shape))
+            .collect();
+        assert!(shapes.len() >= 8, "{shapes:?}");
+        assert!(
+            shapes.iter().all(|shape| *shape == Some(HeldShape::Load)),
+            "{shapes:?}"
+        );
+        let expected = [
+            ("load-refused".to_owned(), 1),
+            ("producer-missing".to_owned(), 1),
+        ];
+        assert_eq!(fired(&watcher.reports), expected, "{standby}");
     }
 }

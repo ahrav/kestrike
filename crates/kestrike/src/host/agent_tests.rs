@@ -3949,6 +3949,30 @@ pub(crate) fn held_unsent_final(record: &ShardRecord, run: Run) -> Status {
         .expect("the final status of a restart held on a bump that returned Unsent")
 }
 
+pub(crate) fn refused_final(
+    record: &ShardRecord,
+    run: Run,
+    check: crate::failover::restart::Check,
+) -> Status {
+    use crate::failover::restart::Refused;
+    let holder = crate::failover::poll::Holder {
+        volume: record.active,
+        ..crate::failover::takeover::tests::holder_of(record.owner)
+    };
+    let target = Target::of(record);
+    let refused = Refused {
+        check,
+        flip: None,
+        recovery: Some(target),
+    };
+    let mut recovery = crate::failover::report::RecoveryStatus::NO_ATTEMPT;
+    recovery.start(crate::failover::report::RecoveryKind::Restart, 0);
+    recovery.refuse(crate::failover::report::RecoveryRefusal::from(&refused));
+    let exit = super::super::recover::restart_exit(&refused);
+    super::super::recover::held_status((&holder, record.shard, run), &exit, &recovery, 5)
+        .expect("the final status of a restart that ended held at the check")
+}
+
 /// The report entries the agent seals at `now` with `statuses` received at that turn and, when given, `records`
 /// synced at it.
 fn sealed_entries(
