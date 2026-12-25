@@ -74,11 +74,6 @@ impl<'l> Stage<'l> {
         self.pending.take()
     }
 
-    /// Puts back a handle that a connect took and ran no install on, for the stage's stop.
-    pub(crate) fn put(&self, pending: LabPending<'l>) {
-        self.pending.set(Some(pending));
-    }
-
     /// Stops what `handed` holds to its proven stop and keeps the stopped controller for the release.
     ///
     /// # Errors

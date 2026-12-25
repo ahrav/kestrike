@@ -326,19 +326,21 @@ where
     let install = Cell::new(None::<String>);
     let connect = || {
         let unconnected = |refused| Err(ConnectError::Attach(SpdkAttachError::Authority(refused)));
+        // A restart's record is read ahead of the handle's take: a read that refuses or unwinds leaves the
+        // handle with the stage for its stop.
+        let record = match role.get() {
+            Some(Role::Fresh) => None,
+            _ => match LocalSource::local(stage.lock) {
+                Ok(record) => Some(record),
+                Err(_) => return unconnected(AdmissionError::Record),
+            },
+        };
         let Some(pending) = stage.take() else {
             return unconnected(AdmissionError::Binding);
         };
-        let connected = match role.get() {
-            Some(Role::Fresh) => pending.install_fresh(metadata, registration),
-            _ => match LocalSource::local(stage.lock) {
-                Ok(record) => pending.install_restart(registration, record),
-                Err(_) => {
-                    // The handle goes back to the stage for its stop: no install ran on it.
-                    stage.put(pending);
-                    return unconnected(AdmissionError::Record);
-                }
-            },
+        let connected = match record {
+            None => pending.install_fresh(metadata, registration),
+            Some(record) => pending.install_restart(registration, record),
         };
         if let Err(ConnectError::Unready(_, unready)) = &connected {
             install.set(Some(format!("{unready:?}")));
