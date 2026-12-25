@@ -46,10 +46,10 @@ use std::path::Path;
 
 use super::behind_open::Opened;
 use super::eni::{
-    Eni, NetState, format_mac, next_hop, parse_cidr, parse_mac, unicast, valid_eni_ipv4,
+    Eni, NetState, format_mac, is_eni_id, next_hop, parse_cidr, parse_mac, unicast, valid_eni_ipv4,
 };
 use super::held_directory::HeldDirectory;
-use super::host::{STATUS_BYTES, serial_of};
+use super::host::{STATUS_BYTES, serial_of, volume_id_of};
 use super::identity::{format_pci, parse_pci};
 use super::kind::{DeviceKind, is_serial};
 use super::record_step::{RecordStep, StepWriter, step};
@@ -311,7 +311,7 @@ fn matched<'n, 'f>(
 /// read-only open of the pinned file's `/proc/thread-self/fd` path, passes `family.whole`, and `name` still links
 /// it. `removed_staging` opens the pinned file for reading only after confirming its regular-file type, owner,
 /// single link, and size in `1..=family.bound`. It retains a file whose UID equals `overflow`.
-/// `removed_staging` also retains a file when `family.whole` returns an error carrying [`OtherVolume`]. After a
+/// `removed_staging` also retains a file when `family.whole` returns an error carrying [`Foreign`]. After a
 /// successful unlink, `removed_staging` returns the pinned file's length in bytes.
 fn removed_staging(
     directory: &HeldDirectory,
@@ -326,11 +326,10 @@ fn removed_staging(
     if meta.len() > 0 {
         let file =
             super::held_directory::reopened(name, &pinned, false).map_err(Keeping::Unopened)?;
-        let proved =
-            (family.whole)(record, &file).map_err(|error| match OtherVolume::of(&error) {
-                true => Keeping::Volume,
-                false => Keeping::Unexamined(error),
-            })?;
+        let proved = (family.whole)(record, &file).map_err(|error| match Foreign::of(&error) {
+            Some(cause) => Keeping::Foreign(cause),
+            None => Keeping::Unexamined(error),
+        })?;
         if !proved {
             return Err(Keeping::Unproved);
         }
@@ -404,7 +403,7 @@ enum Keeping {
     Linked(u64),
     Bound(u64),
     Unproved,
-    Volume,
+    Foreign(Foreign),
     Bytes(u64),
     Live,
     Replaced,
@@ -536,9 +535,7 @@ impl std::fmt::Display for Keeping {
             Self::Linked(names) => write!(f, "a file of {names} names"),
             Self::Bound(bytes) => write!(f, "{bytes} bytes, past its record's bound"),
             Self::Unproved => f.write_str("bytes its record's proof refuses"),
-            Self::Volume => {
-                f.write_str("a whole record of another volume than the record beside it")
-            }
+            Self::Foreign(cause) => write!(f, "{cause}"),
             Self::Bytes(bytes) => write!(
                 f,
                 "a file of {bytes} bytes, where the write removes an empty file alone"
@@ -743,25 +740,32 @@ impl std::fmt::Display for Unconfirmed {
 
 impl std::error::Error for Unconfirmed {}
 
-/// `OtherVolume` is the payload of the `io::Error` that [`Mappings::staged_beside`] returns for a whole staged
-/// record whose volume differs from the volume of the record beside it. The sweep reports such an entry as kept
-/// with this cause.
-#[derive(Debug)]
-pub(crate) struct OtherVolume;
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Foreign {
+    Volume,
+    Eni,
+    Controller,
+}
 
-impl OtherVolume {
-    fn of(error: &io::Error) -> bool {
-        (error.get_ref()).is_some_and(|cause| cause.is::<Self>())
+impl Foreign {
+    fn of(error: &io::Error) -> Option<Self> {
+        error.get_ref()?.downcast_ref().copied()
     }
 }
 
-impl std::fmt::Display for OtherVolume {
+impl std::fmt::Display for Foreign {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("the staged record names another volume than the record beside it")
+        f.write_str(match self {
+            Self::Volume => "a whole record of another volume than the record beside it",
+            Self::Eni => "a whole record of another ENI than the record beside it",
+            Self::Controller => {
+                "a whole record with a volume beside a record with none, or with none beside a record with one"
+            }
+        })
     }
 }
 
-impl std::error::Error for OtherVolume {}
+impl std::error::Error for Foreign {}
 
 #[derive(Debug)]
 pub(crate) struct Unsynced(io::Error);
@@ -1056,37 +1060,83 @@ impl Mappings {
 
     /// OWN-VOLUME: `staged_beside` is the owner lock's proof for a staged `mappings` file. It accepts what
     /// [`FAMILY`](Self::FAMILY)'s proof accepts, with one added condition for a staged record of
-    /// [`FORMAT_VERSION`]: the `mappings` entry of `directory` is absent, or parses and names the staged
-    /// record's volume. A cut write stages the directory's own volume, so the sweep keeps a complete staged
-    /// record that names a different volume.
+    /// [`FORMAT_VERSION`]: the `mappings` entry of `directory` is absent, or is a witness whose volume equals
+    /// the staged volume, or whose ENI equals the staged ENI when both records name only an ENI. A witness
+    /// is a regular file on the directory's mount that `owner` or root owns and that neither its group nor
+    /// others can write. The proof checks file type, mount, ownership, and mode on the same descriptor it uses
+    /// to decode the witness. A witness volume ID must use the `vol-` form. A cut write stages the directory's
+    /// own record, so the sweep keeps a complete staged record beside every other `mappings` entry.
     ///
     /// # Errors
     ///
-    /// `staged_beside` returns `InvalidData` carrying [`OtherVolume`] when both records parse and name
-    /// different volumes. It returns `InvalidData` naming the read's error when the `mappings` entry stands and
-    /// fails to read or parse. It propagates the read errors of the staged file.
-    pub(super) fn staged_beside(directory: &HeldDirectory, file: &File) -> io::Result<bool> {
+    /// `staged_beside` returns `InvalidData` carrying [`Foreign`] when the witness names another volume or
+    /// ENI. When an existing `mappings` entry fails a witness check, `staged_beside` returns `InvalidData`
+    /// naming the cause. It propagates the read errors of the staged file.
+    pub(super) fn staged_beside(
+        directory: &HeldDirectory,
+        owner: u32,
+        file: &File,
+    ) -> io::Result<bool> {
+        use std::os::unix::fs::MetadataExt;
         let staged = match Self::staged(file)? {
             None => return Ok(false),
             Some(None) => return Ok(true),
             Some(Some(staged)) => staged,
         };
-        let beside = match Self::read_in(directory, OsStr::new(MAPPINGS_NAME)) {
-            Ok(beside) => beside,
-            Err(MappingsError::Io(absent)) if absent.kind() == io::ErrorKind::NotFound => {
-                return Ok(true);
-            }
-            Err(error) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("the record beside it does not read: {error:?}"),
-                ));
-            }
+        let unread = |error: MappingsError| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("the record beside it does not read: {error:?}"),
+            )
         };
+        let opened = match directory.regular_placed(OsStr::new(MAPPINGS_NAME), false) {
+            Err(absent) if absent.kind() == io::ErrorKind::NotFound => return Ok(true),
+            Err(placed) if super::Misplaced::of(&placed).is_some() => return Err(placed),
+            opened => opened.map_err(|error| unread(MappingsError::Io(error)))?,
+        };
+        let no_witness = |why: String| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("the record beside it is no witness: {why}"),
+            )
+        };
+        let mut refused = None;
+        let bytes = Self::read_opened(&opened, MAPPINGS_BYTES, |entry| {
+            let admitted = (entry.uid() == owner || entry.uid() == 0) && entry.mode() & 0o022 == 0;
+            refused = (!admitted).then(|| (entry.uid(), entry.mode() & 0o7777));
+            admitted
+        });
+        if let Some((user, mode)) = refused {
+            return Err(no_witness(format!(
+                "it is user {user}'s, with mode {mode:04o}, where user {owner} or root is to own it and no \
+                 other user is to write it"
+            )));
+        }
+        let (beside, _) = bytes
+            .map_err(MappingsError::Io)
+            .and_then(Self::decoded)
+            .map_err(unread)?;
         let volume = |record: &Self| record.nvme.as_ref().map(|nvme| nvme.volume.clone());
-        match volume(&staged) == volume(&beside) {
-            true => Ok(true),
-            false => Err(io::Error::new(io::ErrorKind::InvalidData, OtherVolume)),
+        let interface = |record: &Self| record.eni.as_ref().map(|bound| bound.eni.id.clone());
+        let cause = match (volume(&staged), volume(&beside)) {
+            (Some(staged), Some(beside)) => {
+                if volume_id_of(&beside).as_ref() != Some(&beside) {
+                    return Err(no_witness(format!("it names no volume ID: {beside:?}")));
+                }
+                (staged != beside).then_some(Foreign::Volume)
+            }
+            (None, None) => {
+                let beside = interface(&beside).unwrap_or_default();
+                if !is_eni_id(&beside) {
+                    return Err(no_witness(format!("it names no ENI ID: {beside:?}")));
+                }
+                (interface(&staged) != Some(beside)).then_some(Foreign::Eni)
+            }
+            _ => Some(Foreign::Controller),
+        };
+        match cause {
+            None => Ok(true),
+            Some(cause) => Err(io::Error::new(io::ErrorKind::InvalidData, cause)),
         }
     }
 

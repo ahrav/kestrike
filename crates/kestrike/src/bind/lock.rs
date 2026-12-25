@@ -517,7 +517,7 @@ impl OwnerLock {
                 return Err(error);
             }
         };
-        let own = |_: &[u8], staged: &File| Mappings::staged_beside(&directory, staged);
+        let own = |_: &[u8], staged: &File| Mappings::staged_beside(&directory, owner, staged);
         let [mappings, authority] = OWNER_RECORDS;
         let kept = sweep(
             &directory,

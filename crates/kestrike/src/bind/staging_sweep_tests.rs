@@ -751,6 +751,208 @@ fn the_owner_lock_keeps_and_names_a_whole_staged_record_of_another_volume_than_t
     );
 }
 
+fn client_bytes(id: &str, boot: u8) -> Vec<u8> {
+    let dir = scratch("encoded-client");
+    let mut record = sample(None);
+    record.boot = format!("6f2a9a1c-0000-4000-8000-00000000000{boot}");
+    record.nvme = None;
+    let mut bound = eni(1);
+    bound.eni.id = id.to_owned();
+    record.eni = Some(bound);
+    record.write(&dir.join("mappings")).unwrap();
+    let bytes = fs::read(dir.join("mappings")).unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    bytes
+}
+
+fn unnamed(record: &[u8]) -> Vec<u8> {
+    let text = std::str::from_utf8(record).unwrap();
+    replaced_once(
+        text,
+        "nvme.volume=vol-0123456789abcdef0\n",
+        "nvme.volume=\n",
+    )
+    .into_bytes()
+}
+
+const WITNESS: &str = "its read failed: the record beside it is no witness: ";
+const MIXED: &str =
+    "a whole record with a volume beside a record with none, or with none beside a record with one";
+
+#[test]
+fn the_owner_lock_keeps_a_whole_staged_record_that_no_admitted_record_beside_it_shows_to_be_its_own()
+ {
+    let _live = super::fixture::Live::enter();
+    let user = fs::metadata("/proc/thread-self").unwrap().uid();
+    let (own, later) = (
+        volume_bytes("0123456789abcdef0", 1),
+        volume_bytes("0123456789abcdef0", 2),
+    );
+    let (client, client_later, other_client) = (
+        client_bytes("eni-0123456789abcdef0", 1),
+        client_bytes("eni-0123456789abcdef0", 2),
+        client_bytes("eni-0fedcba9876543210", 2),
+    );
+    let (blank, blank_later) = (unnamed(&own), unnamed(&later));
+    let idless = |record: &[u8]| {
+        let text = std::str::from_utf8(record).unwrap();
+        replaced_once(text, "eni.id=eni-0123456789abcdef0\n", "eni.id=\n").into_bytes()
+    };
+    let (anonymous, anonymous_later) = (idless(&client), idless(&client_later));
+    for parsed in [&blank, &blank_later] {
+        let text = std::str::from_utf8(parsed).unwrap();
+        let volume = Mappings::parsed(text).map(|record| record.nvme.map(|nvme| nvme.volume));
+        assert_eq!(
+            volume.ok(),
+            Some(Some(String::new())),
+            "premise: a record with an empty volume parses"
+        );
+    }
+    let held = |mode: u32| {
+        format!(
+            "{KEPT}{WITNESS}it is user {user}'s, with mode {mode:04o}, where user {user} or root is to own it \
+             and no other user is to write it"
+        )
+    };
+    let rows = [
+        ("the directory's volume", &own, 0o600, &later, None),
+        (
+            "a record beside it that its group can write",
+            &own,
+            0o620,
+            &later,
+            Some(held(0o620)),
+        ),
+        (
+            "a record beside it that others can write",
+            &own,
+            0o602,
+            &later,
+            Some(held(0o602)),
+        ),
+        (
+            "two records of one text that is no volume ID",
+            &blank,
+            0o600,
+            &blank_later,
+            Some(format!("{KEPT}{WITNESS}it names no volume ID: \"\"")),
+        ),
+        (
+            "two records of no volume and one text that is no ENI ID",
+            &anonymous,
+            0o600,
+            &anonymous_later,
+            Some(format!("{KEPT}{WITNESS}it names no ENI ID: \"\"")),
+        ),
+        (
+            "two records of one ENI and no volume",
+            &client,
+            0o600,
+            &client_later,
+            None,
+        ),
+        (
+            "two records of no volume and two ENIs",
+            &client,
+            0o600,
+            &other_client,
+            Some(format!(
+                "{KEPT}a whole record of another ENI than the record beside it"
+            )),
+        ),
+        (
+            "a record of a volume beside a record of an ENI alone",
+            &client,
+            0o600,
+            &later,
+            Some(format!("{KEPT}{MIXED}")),
+        ),
+        (
+            "a record of an ENI alone beside a record of a volume",
+            &own,
+            0o600,
+            &client_later,
+            Some(format!("{KEPT}{MIXED}")),
+        ),
+    ];
+    let mut seen = Vec::new();
+    let mut expected = Vec::new();
+    for (case, beside, mode, staged, kept) in rows {
+        let dir = scratch("witness");
+        private(&dir.join("mappings"), beside);
+        fs::set_permissions(dir.join("mappings"), fs::Permissions::from_mode(mode)).unwrap();
+        private(&dir.join("mappings.tmp"), staged);
+        let mut lock = OwnerLock::acquire(&dir).unwrap();
+        let report = reports(&lock.take_kept());
+        let left = fs::read(dir.join("mappings.tmp")).ok();
+        drop(lock);
+        fs::remove_dir_all(&dir).unwrap();
+        let stands = left.map(|left| left == *staged);
+        seen.push((case, report, stands));
+        let line = kept.clone();
+        let line = line.unwrap_or_else(|| removed("mappings.tmp", user, staged.len()));
+        expected.push((case, vec![line], kept.map(|_| true)));
+    }
+    assert_eq!(
+        seen, expected,
+        "(the case, the report, whether the stage stands with its bytes)"
+    );
+}
+
+#[test]
+fn the_volume_proof_takes_no_witness_whose_mount_does_not_read_or_that_another_user_owns() {
+    let _live = super::fixture::Live::enter();
+    let user = fs::metadata("/proc/thread-self").unwrap().uid();
+    let (own, later) = (
+        volume_bytes("0123456789abcdef0", 1),
+        volume_bytes("0123456789abcdef0", 2),
+    );
+    let dir = scratch("witness-place");
+    private(&dir.join("mappings"), &own);
+    private(&dir.join("mappings.tmp"), &later);
+    super::held_directory::UNREAD.set(Some(libc::EIO));
+    let mut lock = OwnerLock::acquire(&dir).unwrap();
+    let unread = lock.take_kept();
+    let unread = (
+        reports(&unread),
+        unread
+            .iter()
+            .map(KeptStaging::misplaced)
+            .collect::<Vec<_>>(),
+        fs::read(dir.join("mappings.tmp")).ok() == Some(later),
+    );
+    let proof = |owner: u32| {
+        let staged = fs::File::open(dir.join("mappings.tmp")).unwrap();
+        Mappings::staged_beside(lock.directory(), owner, &staged).map_err(|error| error.to_string())
+    };
+    let other = user.checked_add(1).unwrap();
+    let (by_owner, by_other) = (proof(user), proof(other));
+    drop(lock);
+    fs::remove_dir_all(&dir).unwrap();
+    let error = std::io::Error::from_raw_os_error(libc::EIO);
+    assert_eq!(
+        unread,
+        (
+            vec![format!(
+                "{KEPT}its read failed: the mount of the file mappings or of its directory could not be read: \
+                 {error}"
+            )],
+            vec![true],
+            true
+        ),
+        "(the report, each line's misplaced answer, whether the stage stands with its bytes)"
+    );
+    assert_eq!(by_owner, Ok(true));
+    let refused = format!(
+        "the record beside it is no witness: it is user {user}'s, with mode 0600, where user {other} or \
+         root is to own it and no other user is to write it"
+    );
+    match user {
+        0 => assert_eq!(by_other, Ok(true)),
+        _ => assert_eq!(by_other, Err(refused)),
+    }
+}
+
 #[test]
 fn an_acquire_the_lock_s_holder_refuses_leaves_the_staging_files_as_they_stand() {
     let _live = super::fixture::Live::enter();
