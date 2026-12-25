@@ -65,6 +65,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     /// Advances every operation by one bounded step and pushes its events into `out`.
     ///
     /// The call applies at most `terminal_burst` terminals and submits at most `submit_burst` commands.
+    /// The call applies terminals and pushes events only while `out` has at least two spare slots, and it pushes at most one `Chunk` and one `Done` per operation, so `out` keeps its capacity.
     /// A tick can submit one joined command per open run in addition to the commands covered by `submit_burst`, up to the payload commands left in an owner turn's allowance where `begin_write_turn` set one. `TickReport::submitted` counts both groups.
     /// `validate_bytes` limits the bytes of arrived reads one call folds into their running header and chunk checksums.
     /// Operations share the byte budget in slot order, starting one slot later each call that serves: a call with at least two spare output slots, a live operation and work to do (a taken terminal, a ready read, a waiting read the share has room for, a sweep, the proven stop, or a metadata command the call submits).

@@ -48,7 +48,7 @@ pub(super) const BOOTSTRAP_COMMAND_BOUND_US: u64 = 30_000_000;
 /// [`BOOTSTRAP_COMMAND_BOUND_US`] in the nanoseconds [`Platform::now_ticks`] counts.
 pub(super) const BOOTSTRAP_COMMAND_BOUND_NS: u64 = BOOTSTRAP_COMMAND_BOUND_US * 1_000;
 
-fn expired(stamp: u64, sample: u64) -> bool {
+fn overdue(stamp: u64, sample: u64) -> bool {
     sample.saturating_sub(stamp) > BOOTSTRAP_COMMAND_BOUND_NS
 }
 
@@ -702,17 +702,18 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         else {
             return Deadline::Quiet;
         };
+        if !self.pick_drained.get() {
+            return Deadline::Quiet;
+        }
         let mut unstamped = false;
         for command in outstanding {
             match command.stamp.value() {
-                Some(stamp) if self.pick_drained.get() && expired(stamp, sample) => {
-                    return Deadline::Expired(sample);
-                }
+                Some(stamp) if overdue(stamp, sample) => return Deadline::Expired(sample),
                 Some(_) => {}
                 None => unstamped = true,
             }
         }
-        if unstamped && self.pick_drained.get() {
+        if unstamped {
             Deadline::Unstamped(sample)
         } else {
             Deadline::Quiet
