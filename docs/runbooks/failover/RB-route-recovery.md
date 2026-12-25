@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 52 |
+| Revision | 53 |
 | Status | DRAFT |
 | Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `shard-recovering`, `fresh-refused`, `owner-stalled`, `owner-ended-fault`, `metadata-unsupported`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. An owner entry that reads `other-device` or `blank-device` fires no row either; [its section below](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device) routes it. An owner entry with `entries.metadata` `unloadable` that RB-blocker's step 3 sends to the row `load-refused` enters at that row. |
@@ -286,7 +286,7 @@ checkpoint with a data unit ends `entries.metadata` `unloadable` with `entries.l
 the replay lists the region's end unread (`records` in `storage/recovery/delta_replay.rs`). The stage takes the
 slot's own verdict first (`stage_warm` in `storage/volume/warm.rs`): a slot whose verdict refuses ends the load
 with that refusal, `stale-write` for an inconsistency among its decoded units or the label of its guard's
-refusal, which reads `unreadable` in place of `entries` or `units` by a rule of the final set where a block of
+refusal, which reads `unreadable` in place of `entries` by the rule of the final set where a block of
 the suffix failed its read or its two reads returned other bytes. Where the verdict refuses nothing, the load ends `unloadable` with `unreadable` ahead of the stage's two
 stale-write checks, with a data unit or without. `load-refused` fires for that label too. One failed device
 read gives it as well, and so does a unit or a block whose two reads returned other bytes, as
@@ -311,7 +311,10 @@ warm install refused a pair the clock withholds, and `saved` or `limit` for ever
 `load-refused-clock` fires on the cause `clock`. The clock's verdict gives the refusal only where no earlier
 refusal stands at that load, so an earlier refusal keeps its own label and cause, or none, under an untrusted
 clock: where the slot's verdict refuses nothing, a load with an unread unit and a clock error reads `unreadable`,
-and a load whose slot decode withheld an entry reads `unrestorable` with the cause `saved`.
+and a load whose slot decode withheld an entry reads `unrestorable` with the cause `saved`. The label `units` for
+restored entries past the pool's capacity is judged behind the clock's verdict, so a load past the capacity that
+may hold a present pair reads `unrestorable` with the cause `clock` under an untrusted clock and is held, and under
+a trusted reading it opens where that reading omits what made it too large and reads `units` where it does not.
 [RB-activation step 12](RB-activation.md#step-12-a-warm-restart-reads-a-trusted-clock) states the clock's
 prerequisite and its preflight. At this revision the shipped reader reads untrusted on AArch64 with the daemon or
 without it. A load there whose pairs are all absent opens with an empty cache and no operator, each entry
@@ -628,7 +631,7 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
   - beside an inconsistent report, and for an uncorrelated alarm, whose refusal and counts are unread, the causes of
     the other refusals as well: a slot unit or a suffix block unread, which the warm stage refuses ahead of the
     clock's verdict as `unreadable` in two cases, where the slot's verdict refuses nothing, and where that verdict
-    refuses `entries` or `units` by a rule of the final set, the slot's entries and its suffix's together, beside a
+    refuses `entries` by the rule of the final set, the slot's entries and its suffix's together, beside a
     suffix block unread; and the causes of each other label the `load-refused` row's condition names (`limits`,
     `memory`, `bounds`, `key`, `slot`, `overlap`, `units`, `entries`, `stale-write`, `unreadable`, `other-encoding`),
     none of which a host read shows or rules out. The record names each with the fields that differ or, for an

@@ -2722,6 +2722,149 @@ fn a_torn_counts_unit_opens_a_load_of_absent_pairs_under_a_refused_clock() {
     );
 }
 
+#[test]
+fn a_checkpoint_row_that_no_writer_makes_ends_as_a_sound_row_of_its_pair_and_coverage_does() {
+    use super::super::super::recovery::LoadCause::Saved;
+    let (store, written, _) = written(2);
+    let ended = |entries: &[CaptureEntry], covered: &[[u8; 32]]| {
+        relaunch_covered(
+            &store,
+            covered,
+            whole(entries),
+            |storage, volume, control| {
+                let before = pristine(storage);
+                settle(volume, control);
+                let outcome = volume.metadata_outcome();
+                if outcome == MetadataOutcome::Unloadable(LoadRefusal::Unrestorable) {
+                    refused(storage, volume, control, (outcome, before));
+                }
+                let warm = volume.recovery_record().warm;
+                (outcome, warm.cause, (warm.installed, warm.omitted))
+            },
+        )
+    };
+    let edited = |edit: fn(&mut CaptureEntry)| {
+        let mut entries = written.clone();
+        edit(&mut entries[0]);
+        entries
+    };
+    let malformed = edited(|entry| (entry.deadline_ns, entry.lifetime_ms) = (5_000_000_000, 0));
+    let unissued = edited(|entry| entry.allocation &= !0xFFFF_FFFF);
+    let unpaired = edited(|entry| {
+        entry.allocation &= !0xFFFF_FFFF;
+        (entry.deadline_ns, entry.lifetime_ms) = (0, 0);
+    });
+    let open = |installed, omitted| (MetadataOutcome::Open, None, (installed, omitted));
+    assert_eq!(
+        ended(&malformed, &[]),
+        (
+            MetadataOutcome::Unloadable(LoadRefusal::Unrestorable),
+            Some(Saved),
+            (0, 0)
+        ),
+        "a kept row of a malformed pair is refused at the conversion"
+    );
+    assert_eq!(
+        ended(&malformed, &[malformed[0].key]),
+        open(1, 1),
+        "a row of a malformed pair whose key the coverage holds is omitted as a sound covered row is"
+    );
+    assert_eq!(
+        ended(&unpaired, &[]),
+        open(1, 1),
+        "a row of the incarnation 0 with the absent pair is omitted as a sound row of that pair is"
+    );
+    assert_eq!(
+        ended(&unissued, &[]).0,
+        MetadataOutcome::Unloadable(LoadRefusal::Slot),
+        "a kept row of the incarnation 0 with a present pair is refused at the install"
+    );
+    assert_eq!(
+        ended(&written, &[]),
+        open(2, 0),
+        "control: the rows as their writer made them open"
+    );
+}
+
+fn two_units_usable() -> Storage<TestPlatform> {
+    storage_with(|volume| {
+        let payload =
+            (volume.raw_bytes / super::super::super::IO_UNIT) as u64 - volume.metadata_units;
+        volume.reserve_units = payload - 2;
+    })
+}
+
+#[test]
+fn a_load_past_the_unit_capacity_waits_for_the_clock_and_a_trusted_reading_opens_it_or_refuses_its_units()
+ {
+    use super::super::super::extent::ExtentLocator;
+    use super::super::super::portable::scripted::{ScriptedClock, TEST_EARLIEST};
+    use super::super::super::recovery::LoadCause::{Clock, Limit};
+    let (store, alive, _) = written(3);
+    let units = alive.iter().flat_map(|entry| &entry.extents);
+    let units = units.map(|&bits| ExtentLocator::from_bits(bits).len_units());
+    assert!(
+        units.eq([1, 1, 1])
+            && (alive.iter())
+                .all(|entry| entry.lifetime_ms > 0 && entry.deadline_ns > TEST_EARLIEST),
+        "premise: three entries of one unit each, whose pairs outlive the fixture's reading: {alive:?}"
+    );
+    let mut lapsed = alive.clone();
+    (lapsed[0].deadline_ns, lapsed[0].lifetime_ms) = (TEST_EARLIEST - 1, 1_000);
+    let ended = |entries: &[CaptureEntry], untrusted: bool| {
+        relaunch_in(
+            two_units_usable,
+            &store,
+            &[],
+            |storage, _| handed(storage, entries.to_vec()),
+            |storage, volume, control| {
+                if untrusted {
+                    volume.clock = super::super::clock::Clock::new(ScriptedClock::untrusted());
+                }
+                let before = pristine(storage);
+                settle(volume, control);
+                let outcome = volume.metadata_outcome();
+                if outcome != MetadataOutcome::Open {
+                    refused(storage, volume, control, (outcome, before));
+                }
+                let warm = volume.recovery_record().warm;
+                (
+                    outcome,
+                    warm.cause,
+                    volume.recovery.warm_droppable(),
+                    (warm.installed, warm.omitted),
+                )
+            },
+        )
+    };
+    let held = (
+        MetadataOutcome::Unloadable(LoadRefusal::Unrestorable),
+        Some(Clock),
+        false,
+        (0, 0),
+    );
+    assert_eq!(
+        (ended(&alive, true), ended(&lapsed, true)),
+        (held, held),
+        "under a refused clock each load, which holds a present pair, is held for the clock"
+    );
+    assert_eq!(
+        ended(&alive, false),
+        (
+            MetadataOutcome::Unloadable(LoadRefusal::Units),
+            Some(Limit),
+            true,
+            (0, 0)
+        ),
+        "under a trusted reading three restored units pass the two usable ones, ahead of any table write"
+    );
+    assert_eq!(
+        ended(&lapsed, false),
+        (MetadataOutcome::Open, None, false, (2, 1)),
+        "under a trusted reading that omits the lapsed entry the two restored units fill the two usable ones"
+    );
+}
+
 /// A load of no destination and a load whose every entry the coverage covers each commit an empty restored set: the
 /// volume opens with no resident slot and pristine units, and replay of zero rows reaches `Live`.
 #[test]
@@ -4788,9 +4931,9 @@ fn each_refusal_the_stage_chooses_records_its_cause_and_the_reason_prints_it() {
             (1, 0, 1),
         ),
         (
-            "a final-set units verdict beside a failed read and a suffix past its region",
+            "a final-set limit verdict beside a failed read and a suffix past its region",
             |load| {
-                (load.verdict, load.cause) = (Err(LoadRefusal::Units), Some(Limit));
+                (load.verdict, load.cause) = (Err(LoadRefusal::Entries), Some(Limit));
                 load.mark_final_set();
                 (load.suffix.unread, load.suffix.missed) = (vec![4, 2], 1);
                 load.suffix.overlong = 1;

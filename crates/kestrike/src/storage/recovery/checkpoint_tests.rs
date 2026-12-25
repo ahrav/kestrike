@@ -2220,7 +2220,7 @@ fn the_first_damage_is_the_lowest_failed_unit_in_any_arrival_order() {
 /// count is a damage hole of its suffix, so the load keeps the checkpoint's entries and does not install.
 #[test]
 fn stale_write_outranks_a_base_refusal_which_outranks_a_union_refusal() {
-    use super::LoadRefusal::{Entries, Overlap, StaleWrite, Units};
+    use super::LoadRefusal::{Entries, Overlap, StaleWrite};
     let crc = Crc32c::detect();
     let ours = encode(crc, checkpoint(5), &entries(60), u32::MAX).unwrap();
     let longer = encode(crc, checkpoint(5), &entries(100), u32::MAX).unwrap();
@@ -2261,7 +2261,7 @@ fn stale_write_outranks_a_base_refusal_which_outranks_a_union_refusal() {
     assert_eq!(
         load_under(full, &ours, false, 500).verdict,
         Err(Entries),
-        "Entries before Units"
+        "the final set's Entries"
     );
     assert_eq!(
         load(&overlapped, true, 500).verdict,
@@ -2280,8 +2280,8 @@ fn stale_write_outranks_a_base_refusal_which_outranks_a_union_refusal() {
     );
     assert_eq!(
         load(&ours, false, 500).verdict,
-        Err(Units),
-        "the suffix's units pass the capacity"
+        Ok(()),
+        "the decode holds the final set to the entry cap alone"
     );
     let past = load(&ours, false, 1 << 11);
     assert_eq!(past.verdict, Ok(()), "the misfit insert is a hole");

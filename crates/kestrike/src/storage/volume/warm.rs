@@ -1248,9 +1248,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         // Entries in unread suffix blocks can change the final set's counts, so a final-set refusal reads `Unreadable`
         // when `suffix.missed > 0`.
         let refused = match load.verdict {
-            Err(LoadRefusal::Entries | LoadRefusal::Units)
-                if load.refused_by_final_set() && suffix.missed > 0 =>
-            {
+            Err(LoadRefusal::Entries) if load.refused_by_final_set() && suffix.missed > 0 => {
                 Some((LoadRefusal::Unreadable, overlong))
             }
             Err(refusal) => Some((refusal, load.cause)),
@@ -1711,9 +1709,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// publication. The bitmap is the attempt's own, so no gate is held.
     fn mark(&mut self) {
         let cpus = self.storage.recovery.cpus;
+        let reserve = (self.storage.live_pool()).map_or(0, |pool| pool.image.reserve_units);
         let Some(warm) = self.metadata.warm.as_mut() else {
             return;
         };
+        if warm.units as u64 > warm.split.payload_units.saturating_sub(reserve) {
+            return self.refuse(LoadRefusal::Units, Some(LoadCause::Limit), None);
+        }
         let mut routed = vec![0; warm.destinations];
         for piece in &warm.converted {
             routed[piece.destination] += piece.placed.len() + piece.late.len();
