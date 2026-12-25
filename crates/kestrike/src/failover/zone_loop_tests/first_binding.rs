@@ -95,12 +95,16 @@ fn recording(step: &Step, number: u32) -> bool {
 
 /// Whether `survey` plans shard `number` as `Reserved` with no blocker, no in-flight unit and no `RecordAttach`.
 pub(super) fn parked(survey: &Survey, number: u32) -> bool {
+    parked_under(survey, number, None)
+}
+
+pub(super) fn parked_under(survey: &Survey, number: u32, blocker: Option<Blocker>) -> bool {
     let plan = survey.plan();
     let row = plan.shards.iter().find(|row| row.shard == shard(number));
     let reserved = row.is_some_and(|row| {
         let phase = EnrollPhase::Reserved;
         matches!(row.state, ShardState::Enrolling { phase: held, .. } if held == phase)
-            && row.blocker.is_none()
+            && row.blocker == blocker
             && row.unit == Unit::Absent
     });
     reserved && !plan.steps.iter().any(|step| recording(step, number))

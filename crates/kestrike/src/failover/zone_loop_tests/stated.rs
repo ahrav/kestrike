@@ -597,7 +597,12 @@ fn a_reserved_host_whose_first_report_contradicts_its_row_reads_row_mismatch_on_
     let before = cell.volume(1);
     for _ in 0..30 {
         let (survey, outcomes) = cell.tick();
-        assert!(parked(&survey, 1), "{:?}", survey.plan().shards);
+        let unopened = Some(Blocker::NoEligibleHost);
+        assert!(
+            parked_under(&survey, 1, unopened),
+            "{:?}",
+            survey.plan().shards
+        );
         let record = Step::RecordAttach {
             shard: shard(1),
             host: candidate,
@@ -618,7 +623,7 @@ fn a_reserved_host_whose_first_report_contradicts_its_row_reads_row_mismatch_on_
 
 /// The scene of the `Alone` form above: the owner's entry binds no instance, its row names a stray instance and
 /// its report states the instance that the listing shows and that the gone entry of `earlier` binds.
-fn stated_alone() -> (Cell, Host, Host, InstanceId, InstanceId) {
+fn stated_alone(kind: EventKind) -> (Cell, Host, Host, InstanceId, InstanceId) {
     let mut cell = Cell::new(6, 1);
     let owner = cell.shard(1).owner;
     let own = instance(owner.get());
@@ -629,7 +634,7 @@ fn stated_alone() -> (Cell, Host, Host, InstanceId, InstanceId) {
         let seq = held.push(EventKind::Attach, earlier, ERA).unwrap();
         let entry = held.events.iter_mut().find(|event| event.seq == seq);
         let entry = entry.unwrap();
-        (entry.kind, entry.instance) = (EventKind::Gone, Some(own));
+        (entry.kind, entry.instance) = (kind, Some(own));
     });
     name(&mut cell, owner, stray);
     cell.fixture.stated.insert(owner.get(), own);
@@ -645,8 +650,8 @@ fn stated_alone() -> (Cell, Host, Host, InstanceId, InstanceId) {
 #[test]
 fn a_host_s_last_statement_holds_a_detach_behind_its_fresh_window_until_another_or_its_retirement()
 {
-    let held_through_silence = || {
-        let (mut cell, owner, earlier, own, stray) = stated_alone();
+    let held_through_silence = |kind: EventKind| {
+        let (mut cell, owner, earlier, own, stray) = stated_alone(kind);
         for _ in 0..3 {
             cell.tick();
         }
@@ -666,17 +671,22 @@ fn a_host_s_last_statement_holds_a_detach_behind_its_fresh_window_until_another_
         assert!(!detaches(&cell).contains(&own));
         (cell, owner, own, stray)
     };
-    let (mut cell, owner, own, stray) = held_through_silence();
-    cell.silent.clear();
-    cell.fixture.stated.insert(owner.get(), stray);
-    cell.run_until(40, |cell| detaches(cell).contains(&own));
-    assert!(detaches(&cell).contains(&own), "another statement");
+    for kind in [EventKind::Gone, EventKind::Ended] {
+        let (mut cell, owner, own, stray) = held_through_silence(kind);
+        cell.silent.clear();
+        cell.fixture.stated.insert(owner.get(), stray);
+        cell.run_until(40, |cell| detaches(cell).contains(&own));
+        assert!(
+            detaches(&cell).contains(&own),
+            "{kind:?}: another statement"
+        );
 
-    let (mut cell, owner, own, _) = held_through_silence();
-    let retired = crate::failover::zone_loop::directory::DirectoryState::Retired;
-    cell.list(owner, retired);
-    cell.run_until(40, |cell| detaches(cell).contains(&own));
-    assert!(detaches(&cell).contains(&own), "the retirement");
+        let (mut cell, owner, own, _) = held_through_silence(kind);
+        let retired = crate::failover::zone_loop::directory::DirectoryState::Retired;
+        cell.list(owner, retired);
+        cell.run_until(40, |cell| detaches(cell).contains(&own));
+        assert!(detaches(&cell).contains(&own), "{kind:?}: the retirement");
+    }
 }
 
 /// BIND-STATED at the standby's attach request. A slot's host has its attach entry, bound to its row's instance,
@@ -711,4 +721,47 @@ fn a_recorded_standby_whose_report_contradicts_its_row_takes_no_attach_request()
     cell.run_until(80, |cell| cell.shard(1).standby.is_some());
     assert!(requested(&cell));
     assert_eq!(cell.shard(1).standby, Some(candidate));
+}
+
+/// DETACH-AFTER-DROP at the detach step's own read. A survey plans the `Detach` of an ended entry while a host
+/// with no entry in the record states the entry's instance, which holds nothing. With the record as surveyed,
+/// the step sends the detach. Where the stating host's live attach is recorded behind the survey, the step's
+/// own read of the record meets the hold: it waits `Moved` and sends no detach. A step that asks its witness
+/// with no statement sends the detach in both.
+#[test]
+fn a_planned_detach_meets_the_statement_of_a_host_that_went_live_behind_its_survey() {
+    let actuated = |live_behind: bool| {
+        let mut cell = Cell::new(6, 1);
+        let owner = cell.shard(1).owner;
+        let own = instance(owner.get());
+        let stray = run_stray(&mut cell);
+        let mut others = (1..=6).map(host).filter(|host| *host != owner);
+        let [earlier, stating] = [(); 2].map(|()| others.next().unwrap());
+        rebind(&cell, owner, None);
+        plant_volume(&cell, 1, |held| {
+            let seq = held.push(EventKind::Attach, earlier, ERA).unwrap();
+            let entry = held.events.iter_mut().find(|event| event.seq == seq);
+            let entry = entry.unwrap();
+            (entry.kind, entry.instance) = (EventKind::Ended, Some(own));
+        });
+        name(&mut cell, owner, stray);
+        cell.fixture.stated.insert(stating.get(), own);
+        let detach = Step::Detach {
+            shard: shard(1),
+            host: earlier,
+        };
+        let survey = cell.planned(|step| *step == detach);
+        if live_behind {
+            plant_volume(&cell, 1, |held| {
+                held.push(EventKind::Attach, stating, ERA).unwrap();
+            });
+        }
+        let outcomes = cell.actuate(&survey);
+        let mut steps = outcomes.iter().filter(|outcome| outcome.step == detach);
+        let verdict = steps.next().map(|outcome| outcome.verdict);
+        (verdict, detaches(&cell).contains(&own))
+    };
+    assert_eq!(actuated(false), (Some(Verdict::Advance), true));
+    let moved = Some(Verdict::Wait(Reason::Moved));
+    assert_eq!(actuated(true), (moved, false));
 }

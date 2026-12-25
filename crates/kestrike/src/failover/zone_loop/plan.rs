@@ -1871,14 +1871,11 @@ impl<'a> Zone<'a> {
             {
                 // The host `choose` passes over for a new attach takes no attach record.
                 (EnrollPhase::Reserved, Some(Blocker::NoEligibleHost), None)
-            } else if self.disowned(host) {
-                parked.set(Some(Parked::Stated));
-                (EnrollPhase::Reserved, None, None)
-            } else if (self.unlisted(records, host))
-                .inspect(|&cause| parked.set(Some(cause)))
-                .is_some()
-            {
-                (EnrollPhase::Reserved, None, None)
+            } else if let Some(cause) = self.unlisted(records, host) {
+                parked.set(Some(cause));
+                let stated = cause == Parked::Stated && self.disowned(host);
+                let blocker = stated.then_some(Blocker::NoEligibleHost);
+                (EnrollPhase::Reserved, blocker, None)
             } else {
                 let step = Step::RecordAttach {
                     shard,
@@ -1889,8 +1886,9 @@ impl<'a> Zone<'a> {
             };
             let held = self.holds_device(host, records);
             // SLOT-HOST: an entry host that replaces the named standby takes each step only while `choose` accepts it.
+            let disowned = parked.get().is_some() && self.disowned(host);
             let refused = displaced
-                .filter(|&named| named == host)
+                .filter(|&named| named == host && !disowned)
                 .and_then(|_| {
                     self.choose(records, need, Some(host), &Tally::default())
                         .err()

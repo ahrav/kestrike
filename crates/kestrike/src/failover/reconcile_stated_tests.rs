@@ -464,11 +464,25 @@ fn a_host_that_states_another_instance_than_its_row_holds_no_relisted_instance_t
 #[test]
 fn a_live_host_s_statement_of_an_entry_s_instance_holds_its_detach_whatever_the_rows_name() {
     let active = record().active;
-    let (earlier, third, absent) = (SPARE + 5, SPARE + 1, SPARE + 2);
+    let (earlier, third, absent, left) = (SPARE + 5, SPARE + 1, SPARE + 2, SPARE + 3);
     let (own, other) = (owner_peer()[0].instance, id(OLDER));
     let scene = |kind: EventKind| {
+        use crate::failover::records::RecordedPair;
         let mut held = stored_volume(&activated(), active);
         held.push(EventKind::Attach, host(third), ERA);
+        held.push(EventKind::Attach, host(left), ERA);
+        held.events.last_mut().unwrap().kind = EventKind::Ended;
+        let paired = held.push(EventKind::Attach, host(earlier), ERA).unwrap();
+        let pair = crate::failover::evidence::Pair {
+            key: held.attach_key(host(earlier)).unwrap(),
+            ..crate::failover::evidence_tests::pair(0x33, 3, 3)
+        };
+        held.pairs.push(RecordedPair {
+            host: host(earlier),
+            attach: paired,
+            pair,
+        });
+        held.push(EventKind::Detach, host(earlier), ERA);
         held.push(EventKind::Attach, host(earlier), ERA);
         let entry = held.events.last_mut().unwrap();
         (entry.kind, entry.instance) = (kind, Some(own));
@@ -476,6 +490,8 @@ fn a_live_host_s_statement_of_an_entry_s_instance_holds_its_detach_whatever_the_
         assert_eq!(bound(&held, OWNER), None);
         assert_eq!(bound(&held, third), None);
         assert!(held.latest(host(absent)).is_none());
+        assert!(held.records_pair_of(host(earlier)));
+        assert!(held.live(host(left)).is_none() && !held.records_pair_of(host(left)));
         (seeded_with(held), seq)
     };
     let exchanged = [peer(OWNER, other), peer(third, own)];
@@ -503,7 +519,18 @@ fn a_live_host_s_statement_of_an_entry_s_instance_holds_its_detach_whatever_the_
     assert_eq!(relisted(&alone, &[]), free);
     assert_eq!(relisted(&alone, &[peer(OWNER, own)]), held_back);
     assert_eq!(relisted(&alone, &[peer(absent, own)]), free);
+    assert_eq!(relisted(&alone, &[peer(left, own)]), free);
     assert_eq!(relisted(&alone, &[peer(earlier, own)]), free);
+    let split = |rows: &[Peer], fresh: &[Peer], last: &[Peer]| {
+        let record = shard_held(&store);
+        let witness =
+            reconciler(&store).relisted(&record, active, host(earlier), rows, fresh, last);
+        witness.map(|witness| (witness.seq(), witness.instance()))
+    };
+    assert_eq!(split(&alone, &[], &[peer(OWNER, own)]), held_back);
+    assert_eq!(split(&alone, &[peer(OWNER, own)], &[]), free);
+    assert_eq!(split(&exchanged, &[], &[peer(third, other)]), held_back);
+    assert_eq!(split(&exchanged, &[peer(third, other)], &[]), free);
 
     let (store, seq) = scene(EventKind::Ended);
     let free = Ok((seq, own));
@@ -515,6 +542,7 @@ fn a_live_host_s_statement_of_an_entry_s_instance_holds_its_detach_whatever_the_
     assert_eq!(detachable(&alone, &[]), free);
     assert_eq!(detachable(&alone, &[peer(OWNER, own)]), held_back);
     assert_eq!(detachable(&alone, &[peer(absent, own)]), free);
+    assert_eq!(detachable(&alone, &[peer(left, own)]), free);
     assert_eq!(detachable(&alone, &[peer(earlier, own)]), free);
     assert_eq!(detachable(&exchanged, &[]), held_back);
     assert_eq!(detachable(&exchanged, &[peer(third, other)]), held_back);

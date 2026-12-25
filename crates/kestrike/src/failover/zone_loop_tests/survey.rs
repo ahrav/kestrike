@@ -6826,6 +6826,60 @@ fn a_displacing_slot_host_that_choose_accepts_again_waits_for_its_unit() {
     });
 }
 
+/// BIND-STATED at a slot host that displaces a live named standby (SLOT-HOST). Host 12 holds the slot with no
+/// live attach while the record names host 13 standby. With no statement the plan gives the slot its attach
+/// record. Where the slot host's report states another instance than its row, the plan holds that record in
+/// `Plan::mismatched` and the shard's row reads `NoEligibleHost`. Where the listing refuses the record as well,
+/// showing an instance that nothing accounts for beside the owner's unbound entry, the plan holds the record in
+/// `Plan::parked` with no blocker, as the record's writer refuses the listing first. A plan that asks
+/// `Zone::choose` of that host again drops the held record and reads the blocker with no line, and a plan that
+/// asks the statement ahead of the listing names the mismatch in the last form.
+#[test]
+fn a_displacing_slot_host_whose_report_contradicts_its_row_keeps_its_mismatched_record() {
+    let scene = returning_slot(records(1, OWNER, Some(13), volume_record()));
+    let record = Step::RecordAttach {
+        shard: shard(1),
+        host: host(12),
+        target: Target::of(&scene.shards[0].record),
+    };
+    let planned = |stated: Option<crate::failover::attachments::InstanceId>| {
+        let mut observation = scene.observation();
+        let view = observation.zone.as_mut().ok().unwrap();
+        let slot = view
+            .hosts
+            .iter_mut()
+            .find(|view| view.entry.host == host(12));
+        slot.unwrap().stated = stated;
+        plan_with(&observation, &bounds_with(|_| {}))
+    };
+    let open = planned(None);
+    assert!(open.steps.contains(&record), "{:?}", open.steps);
+    assert_eq!(open.mismatched, []);
+    let held = planned(Some(instance(99)));
+    assert!(!held.steps.contains(&record), "{:?}", held.steps);
+    assert_eq!(held.mismatched, [record]);
+    assert_eq!(state_of(&held, 1).1, Some(Blocker::NoEligibleHost));
+
+    let mut scene = returning_slot(records(1, OWNER, Some(13), volume_record()));
+    let owner = scene.shards[0].active.live(host(OWNER)).unwrap();
+    let entry = (scene.shards[0].active.events.iter_mut()).find(|entry| entry.seq == owner);
+    entry.unwrap().instance = None;
+    scene.volumes[0].attachments = vec![instance(77).as_str().to_owned()];
+    let mut observation = scene.observation();
+    let view = observation.zone.as_mut().ok().unwrap();
+    let slot = view
+        .hosts
+        .iter_mut()
+        .find(|view| view.entry.host == host(12));
+    slot.unwrap().stated = Some(instance(99));
+    let both = plan_with(&observation, &bounds_with(|_| {}));
+    assert_eq!(
+        (&both.parked[..], &both.mismatched[..]),
+        (&[record][..], &[][..])
+    );
+    assert_eq!(state_of(&both, 1).1, None);
+}
+
 #[test]
 fn unknown_active_volume_health_plans_no_enrollment_step() {
     let mut scene = Scene::standby_needs(1);

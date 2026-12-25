@@ -615,8 +615,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let named = record.spare == Some((volume, attacher));
         let disowned = misstated(&stated(&tick.view.hosts), attacher, instance);
         if disowned && !named {
-            self.telemetry.events.failed(ReconcileError::RowMismatch);
-            let alarm = Verdict::Alarm(Reason::RowMismatch);
+            let alarm = self.mismatched();
             return (
                 self.ahead_of_fence(gate, tick, (shard, records), alarm),
                 None,
@@ -1423,8 +1422,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 if sighted && let Err(verdict) = self.bar(gate, tick, &witness, overdue, None) {
                     return (verdict, None);
                 }
-                self.telemetry.events.failed(ReconcileError::RowMismatch);
-                return (Verdict::Alarm(Reason::RowMismatch), None);
+                return (self.mismatched(), None);
             }
             Fenced::Settled {
                 first,

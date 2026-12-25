@@ -450,10 +450,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 let ended = (self.reconciler)
                     .end_deposed(gate, &witness, lookup, &peers, surveyed, &stated);
                 ended.map_err(|error| match error {
-                    ReconcileError::RowMismatch => {
-                        self.telemetry.events.failed(error);
-                        Verdict::Alarm(Reason::RowMismatch)
-                    }
+                    ReconcileError::RowMismatch => self.mismatched(),
                     ReconcileError::RowUnlisted => {
                         self.telemetry.events.failed(error);
                         Verdict::Alarm(Reason::Binding)
@@ -518,10 +515,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 self.telemetry.events.failed(ReconcileError::RowUnlisted);
                 (Verdict::Alarm(Reason::Binding), None)
             }
-            Err(ReconcileError::RowMismatch) => {
-                self.telemetry.events.failed(ReconcileError::RowMismatch);
-                (Verdict::Alarm(Reason::RowMismatch), None)
-            }
+            Err(ReconcileError::RowMismatch) => (self.mismatched(), None),
             Err(error) => (self.failed(error), None),
         }
     }
@@ -979,9 +973,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
     }
 
-    /// `unlisted` checks the fence deadline for `host`'s ended entry while the listing of the shard's active volume is
-    /// unread. It uses the clock of the fence's steps ([`Self::fencing`]) and returns `Alarm(Fence)` from the deadline
-    /// on.
     pub(super) fn unlisted(&mut self, tick: &Tick<'_>, step: Step) -> bool {
         let (Step::ReleaseAttach { shard, host } | Step::Detach { shard, host }) = step else {
             return false;
@@ -1085,8 +1076,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
             Err(ReconcileError::RowMismatch) => {
                 self.clean.remove(&(volume, seq));
-                self.telemetry.events.failed(ReconcileError::RowMismatch);
-                (Verdict::Alarm(Reason::RowMismatch), None)
+                (self.mismatched(), None)
             }
             Err(error) => (self.failed(error), None),
         }

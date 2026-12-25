@@ -24,6 +24,7 @@ use crate::storage::store::{
 use super::super::actuate::{Cell, plant_record, reconciler_client, shard, stored};
 use super::super::directory::instance;
 use super::super::observe::{S, in_use};
+use super::super::reclaim::rebind;
 use super::super::turns::replace_of;
 use super::super::world::{Event, World};
 use super::{FLIP_TICKS, Lost, flipped, lost_zone, named, record_of};
@@ -2715,15 +2716,6 @@ fn the_mark_binds_the_owner_s_looked_up_instance_and_the_retirement_ends_that_en
     );
 }
 
-/// The displaced owner's live entry with its instance taken out, as a record of the older form holds it.
-fn unbound_owner(cell: &Cell, lost: &Lost) {
-    plant_record(cell, lost.active, |held| {
-        let seq = held.live(lost.owner).expect("the owner's live attach");
-        let entry = held.events.iter_mut().find(|entry| entry.seq == seq);
-        entry.unwrap().instance = None;
-    });
-}
-
 /// BIND-STATED at the loss fence's witness. The displaced owner's live entry binds no instance, so the witness
 /// looks its instance up in the caller's rows and binds it for the fence's detaches and the flip's mark. A fresh
 /// report that gives the owner another instance, or gives the row's instance to another host, refuses the
@@ -2732,7 +2724,7 @@ fn unbound_owner(cell: &Cell, lost: &Lost) {
 #[test]
 fn a_displacement_takes_no_looked_up_row_that_a_fresh_report_contradicts() {
     let (mut cell, lost) = lost_zone();
-    unbound_owner(&cell, &lost);
+    rebind(&cell, lost.owner, None);
     named(&mut cell);
     let record: ShardRecord = stored(cell.store(), Key::Shard(shard(1)));
     let (target, spare) = (Target::of(&record), record.spare.unwrap());
@@ -2762,7 +2754,7 @@ fn a_displacement_takes_no_looked_up_row_that_a_fresh_report_contradicts() {
 #[test]
 fn the_loss_fence_takes_no_looked_up_instance_that_its_host_s_report_contradicts() {
     let (mut cell, lost) = lost_zone();
-    unbound_owner(&cell, &lost);
+    rebind(&cell, lost.owner, None);
     let (own, stray) = (instance(lost.owner.get()), instance(99));
     cell.fixture.stated.insert(lost.owner.get(), stray);
     named(&mut cell);
@@ -2793,7 +2785,7 @@ fn the_loss_fence_takes_no_looked_up_instance_that_its_host_s_report_contradicts
 /// The scene of the case above at its first refused tick, with the instance that the owner's row names.
 fn refused_fence() -> (Cell, Lost, InstanceId) {
     let (mut cell, lost) = lost_zone();
-    unbound_owner(&cell, &lost);
+    rebind(&cell, lost.owner, None);
     cell.fixture.stated.insert(lost.owner.get(), instance(99));
     named(&mut cell);
     let own = instance(lost.owner.get());
@@ -2944,7 +2936,7 @@ fn a_displacement_refuses_a_contradicted_row_of_a_live_attach_and_binds_no_other
     let (mut cell, lost) = lost_zone();
     let third = unrecorded_hosts(&cell, lost.active)[0];
     unbound_ended(&cell, &lost, third);
-    unbound_owner(&cell, &lost);
+    rebind(&cell, lost.owner, None);
     named(&mut cell);
     let record: ShardRecord = stored(cell.store(), Key::Shard(shard(1)));
     let (target, spare) = (Target::of(&record), record.spare.unwrap());
@@ -2956,7 +2948,12 @@ fn a_displacement_refuses_a_contradicted_row_of_a_live_attach_and_binds_no_other
         instance(99),
     );
     let row = |host: Host, instance: InstanceId| Peer { host, instance };
-    let rows = [row(lost.owner, own), row(third, theirs)];
+    let standby = lost.standby.expect("a named standby");
+    let rows = [
+        row(lost.owner, own),
+        row(third, theirs),
+        row(standby, instance(standby.get())),
+    ];
     let mut read = |stated: &[Peer]| {
         let witness = peer.displacement(&gate, shard(1), target, spare, &rows, stated);
         let bound = |witness: &Displacement, id: InstanceId| witness.bound(id.as_str()).is_some();
@@ -2969,6 +2966,7 @@ fn a_displacement_refuses_a_contradicted_row_of_a_live_attach_and_binds_no_other
         })
     };
     assert_eq!(read(&[]), Ok((true, (true, false))));
+    assert_eq!(read(&[row(standby, stray)]), Ok((true, (true, false))));
     assert_eq!(read(&[row(third, stray)]), Ok((true, (false, true))));
     let contradicting = [row(lost.owner, stray)];
     assert_eq!(read(&contradicting), Err(ReconcileError::RowMismatch));

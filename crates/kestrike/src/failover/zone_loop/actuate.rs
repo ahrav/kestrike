@@ -1155,6 +1155,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         Verdict::Alarm(Reason::Step(ReconcileError::Conflict))
     }
 
+    pub(super) fn mismatched(&mut self) -> Verdict {
+        self.telemetry.events.failed(ReconcileError::RowMismatch);
+        Verdict::Alarm(Reason::RowMismatch)
+    }
+
     fn alarms(&self, view: &ZoneView, shard: Shard) -> bool {
         let Some(held) = records(view, shard) else {
             return false;
@@ -2093,8 +2098,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Err(refused) => return (refused.verdict(), None),
         };
         if misstated(&stated(&view.hosts), host, instance) {
-            self.telemetry.events.failed(ReconcileError::RowMismatch);
-            return (Verdict::Alarm(Reason::RowMismatch), None);
+            return (self.mismatched(), None);
         }
         let listed = effects.attachments(&volume);
         if let Ok(ids) = &listed {

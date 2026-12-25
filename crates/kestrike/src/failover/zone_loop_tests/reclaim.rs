@@ -26,7 +26,7 @@ use super::actuate::{
 use super::config::config_of;
 use super::directory::instance;
 use super::first_binding::{
-    PARKED, bound, holder_poll, name, parked, records_of as recorded, run_stray, slot,
+    PARKED, bound, holder_poll, name, parked, parked_under, records_of as recorded, run_stray, slot,
 };
 use super::observe::{S, START, ZONE, volume};
 use super::slot_host::tight_tick;

@@ -592,10 +592,11 @@ fn a_deposition_and_a_fenced_end_refuse_a_bound_owner_instance_that_another_live
         let store = scene();
         let mut steps = steps(&store);
         let read = witness(&mut steps, &store).unwrap();
-        let before = volume_now(&store);
+        let (before, written) = (volume_now(&store), commits(&store));
         let listing = [own.as_str().to_owned(), shown()[0].clone()];
         let ended = steps.end_deposed(&gate, &read, Some(own), &[], &listing, stated);
-        (ended.err(), volume_now(&store) == before)
+        let unwritten = volume_now(&store) == before && commits(&store) == written;
+        (ended.err(), unwritten)
     };
     let held = Some(ReconcileError::Conflict);
     let cases: [(&str, Peer, Option<ReconcileError>); 5] = [
@@ -616,6 +617,32 @@ fn a_deposition_and_a_fenced_end_refuse_a_bound_owner_instance_that_another_live
         let unwritten = refused.is_some();
         assert_eq!(fenced_end(&[statement]), (refused, unwritten), "{what}");
     }
+}
+
+/// BIND-STATED at the fence's guard of an owner's entry that binds no instance. The rows name the owner's
+/// instance and the standby's report states that same instance. The deposition gives its witness, since the
+/// guard of such an entry reads the rows alone, and the fenced end, which would bind the row, refuses
+/// `RowMismatch` with no write. A guard that reads the statements for this entry too refuses the deposition
+/// `Conflict`, and the plan then names the end with the listing's alarm in place of the mismatch's.
+#[test]
+fn an_unbound_owner_entry_whose_row_the_standby_states_gives_its_deposition_and_refuses_its_end() {
+    let owner = shard_record().owner;
+    let own = instance_of(owner);
+    let gate = StandbyGate::qualified();
+    let store = world();
+    let mut steps = steps(&store);
+    let (rows, stated) = ([row(owner, own)], [row(c_host(), own)]);
+    let entry = volume_now(&store)
+        .latest(owner)
+        .map(|(_, entry)| entry.instance);
+    assert_eq!(entry, Some(None));
+    let target = Target::of(&shard_now(&store));
+    let read = steps.deposition(&gate, shard(), target, c_host(), &rows, &stated);
+    let read = read.expect("the deposition of an unbound owner entry");
+    let (before, written) = (volume_now(&store), commits(&store));
+    let ended = steps.end_deposed(&gate, &read, Some(own), &rows, &shown(), &stated);
+    assert_eq!(ended, Err(ReconcileError::RowMismatch));
+    assert_eq!((volume_now(&store), commits(&store)), (before, written));
 }
 
 /// C's attach resolves its instance through the caller's lookup, and the owner's entry binds C's instance. The
@@ -1058,7 +1085,7 @@ fn a_fenced_end_binds_no_owner_entry_by_a_row_that_a_fresh_report_contradicts() 
             ),
         }
     }
-    // An entry that binds its instance ends as it stands, so its end reads no row and no statement.
+    // `end_deposed` uses the entry's bound instance even when the owner reports a different instance.
     let (store, mut steps, _) = first_witness();
     rewrite_volume(&store, |volume| {
         let entry = volume.events.iter_mut().find(|event| event.host == owner);
