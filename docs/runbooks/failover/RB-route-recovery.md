@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 51 |
+| Revision | 52 |
 | Status | DRAFT |
 | Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `shard-recovering`, `fresh-refused`, `owner-stalled`, `owner-ended-fault`, `metadata-unsupported`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. An owner entry that reads `other-device` or `blank-device` fires no row either; [its section below](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device) routes it. An owner entry with `entries.metadata` `unloadable` that RB-blocker's step 3 sends to the row `load-refused` enters at that row. |
@@ -204,7 +204,7 @@ entry that reads `unsupported` in phase `recovering` or `withdrawn` classes the 
 where the owner's entry decides the class, and `shard-blocked` does not count it there; `metadata-unsupported`
 tickets the entry whatever class the shard reads, a class `blocked` that a hold or a survey state gives included;
 open RB-blocker at step 1 the same way. An entry that reads `unsupported` in phase `starting`, `standby` or
-`closing` classes the shard the same way and fires no row: read by hand on a host report, it opens RB-blocker at
+`closing` classes the shard the same way, and of the rows only `shard-recovering` can count it: it opens RB-blocker at
 step 1 as well.
 
 An entry that reads `entries.metadata` `foreign-format` holds a volume whose whole root another root encoding

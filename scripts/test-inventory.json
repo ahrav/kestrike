@@ -3719,7 +3719,17 @@
             "failover::reconcile_tests::a_gone_entry_that_the_owed_mark_can_shed_admits_an_attach_to_the_last_free_row",
             "failover::zone_loop::tests::fence_waits::a_listing_that_reads_on_every_second_survey_restarts_no_bound",
             "failover::zone_loop::tests::fence_waits::a_survey_that_cannot_read_the_shard_keeps_each_wait_s_clock_and_counts_no_line",
-            "failover::zone_loop::tests::fence_waits::an_end_waits_where_a_listing_of_the_same_tick_holds_an_identifier_that_is_no_instance_id"
+            "failover::zone_loop::tests::fence_waits::an_end_waits_where_a_listing_of_the_same_tick_holds_an_identifier_that_is_no_instance_id",
+            "host::held_shape_key_tests::each_restart_refusal_that_ends_held_hands_over_one_entry_of_one_shape",
+            "host::incarnation::tests::held_sequence::a_standing_refusal_fires_its_page_once_at_every_run_time_and_report_period",
+            "host::incarnation::tests::held_sequence::a_recovery_ends_the_alarm_and_a_new_fault_behind_it_fires_again",
+            "host::incarnation::tests::held_sequence::a_takeover_ends_the_entry_and_the_alarm_fires_once",
+            "host::incarnation::tests::held_sequence::a_held_end_that_an_unwinding_drop_rewrites_hands_over_no_status",
+            "host::incarnation::tests::held_sequence::a_restart_parked_on_a_flip_request_seals_no_entry_and_reads_silent_past_the_grace",
+            "host::incarnation::tests::held_sequence::a_bring_up_held_on_a_refused_warm_load_fires_load_refused_once_through_the_latch",
+            "host::agent_composed_tests::a_sealed_refusal_starts_no_nomination_where_the_successor_serves_twenty_windows_later",
+            "failover::zone_loop::tests::held::a_held_restart_s_sealed_refusal_raises_its_blocker_and_plans_the_steps_of_a_run_with_no_owner_entry",
+            "failover::rollout::tests::rules::a_restart_held_at_a_device_check_grades_a_refused_restart_from_its_sealed_entry_and_halts_the_gate"
           ]
         },
         "inspect_cli": {

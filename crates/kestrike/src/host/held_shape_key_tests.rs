@@ -139,6 +139,7 @@ fn confirmed() -> Vec<(String, Check)> {
             Check::Records(StoreError::Unknown),
         ),
         ("volume.events".to_owned(), Check::Volume(Trigger::Events)),
+        ("named".to_owned(), Check::Named),
     ];
     for (name, refusal) in NOT_SOLE {
         rows.push((format!("not-sole.{name}"), Check::NotSole(refusal)));
@@ -372,13 +373,13 @@ fn each_restart_refusal_that_ends_held_hands_over_one_entry_of_one_shape() {
             .map(|(name, count)| (name.clone(), *count))
             .collect()
     };
-    assert_eq!((held, other, unbuilt), (85, 57, 3));
+    assert_eq!((held, other, unbuilt), (86, 57, 3));
     let shapes = counted(&shapes);
     let expected = [
         ("BumpUnknown", 1),
         ("BumpUnsent", 1),
         ("Lineage", 5),
-        ("Refusal", 75),
+        ("Refusal", 76),
     ];
     assert_eq!(
         shapes,
@@ -390,7 +391,7 @@ fn each_restart_refusal_that_ends_held_hands_over_one_entry_of_one_shape() {
         ("hold-recorded-holder", 5),
         ("hold-store", 41),
         ("none Coverage", 5),
-        ("none RecordedHolder", 16),
+        ("none RecordedHolder", 17),
         ("none Unfenced", 1),
         ("unknown-recovery-write", 4),
     ];

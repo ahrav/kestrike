@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 104 |
+| Revision | 105 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach is retired to the spare through [RB-retirement](RB-retirement.md) exit B, unless [step M1](#step-m1-recognise-the-refusal) holds its request, which is then escalated; every other refusal is escalated, with the volume retained and unchanged. For a held single-reach open that ends `other-device`, `blank-device` or `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the last serving build's `build.digest`. The record's label prints in the `label:` line of `kestrike-record 'shard#<shard>'` ([reading a store record](README.md#reading-a-store-record)), by its state and its format ID in hexadecimal; reading a root's format ID from the device waits for its command (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a held single-reach open whose owner entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held owner entry at the record's tenure on a fresh owner report classes its shard blocked where the shard's state fixes no class and the loop does not read the owner lost (step 1's Action states the order), so `shard-blocked` can ticket it through step 1. One such entry is the exception: the entry of a restart held on a bump that was not sent ([A restart held on a store error](#a-restart-held-on-a-store-error)) gives its shard no class, so the shard reads `silent` unless its state, a lost owner or a successor's entry fixes another class, and `hold-store` is its page. |
@@ -471,7 +471,7 @@ gate still holds, a rerun that bumps from the next `E` leaves the gate no releas
 of the gate made the reading of condition 6 before the committed bump: after this procedure go to
 [RB-handoff](RB-handoff.md#step-4-verify-the-target-serves) step 4, condition 6.
 
-One hold of this section reaches a report through a final status of its own: a restart held on a bump that
+One hold of this section turns its host's health bit by its final status: a restart held on a bump that
 was not sent (`Refusal::Unsent` in `storage/store/contract.rs`; class `refused`, check `bump`, next `hold`). The
 host code builds that incarnation's final status as it does for the unknown bump (`held_status` in
 `host/recover.rs`), the agent latches it, and each report seals its diagnostic entry (`VolumeEntry::held_unsent`
@@ -487,13 +487,14 @@ on a shard it watches an action of, its view reads this entry in the owner's las
 (`observe::ShardRecords::unsent`, read by `owner_hold` in `failover/zone_loop/plan.rs`), and
 the gate halts `restart-refused` ([RB-wave](RB-wave.md#step-5-a-halted-wave)) while the row prints no `RestartHeld`.
 
-Every other hold of this section whose incarnation ended `Exit::Held` leaves the host agent no entry of the shard to seal:
-the host code builds a held incarnation's final status for a restart held after a bump whose reply is
-unknown (`held_status` in `host/recover.rs`; [RB-unknown-write](RB-unknown-write.md)) and for a bring-up held on
-a refused warm load (`held_load_status` there; the row `load-refused` of
-[RB-route-recovery](RB-route-recovery.md)), and for the bump that was not sent of the paragraph above; such a
-hold is none of them, and the process that held has ended. So `hold-store` fires on such a hold only where the owner binary, which does not ship on this tree
-([RB-activation](RB-activation.md)), publishes the refused attempt in a status of its own. Until it does, the
+Every other hold of this section whose incarnation ended `Exit::Held` hands its host a final status
+(`held_status` in `host/recover.rs`), three holds apart: a bump that the store denied, rejected or refused on its
+condition reads class `refused` as the bump that was not sent does, and the host code builds no final status for
+it. The agent latches the status of each other hold and each report seals its entry through the next
+incarnation's `Starting` status, so `hold-store` fires once for a fault that stands across reruns. The agent leaves
+the volume's status row as it stood, so this entry moves no health bit, and the reconciler reads it as the
+owner's entry at the record's tenure: the blocker of its check (`entry_hold` in `failover/zone_loop/plan.rs`)
+and the class `Blocked`. For those three the
 host's reports hold no entry of the shard, as for an owner process that stopped publishing: the host part's
 `producer.missing` counts the volume (`producer-missing`) and the shard's row reads the class its state fixes,
 then `Fresh` where the loop reads the owner's host lost, then the class of a successor owner's own entry at the
@@ -514,7 +515,7 @@ shows the hold once an entry that credits the volume has left the reports, and t
 the record's tenure has left them: an entry that credits no owned role masks nothing in the gauge, and one that
 names no tenure masks nothing in the row.
 
-Step S1's precondition then has no entry to read, and no report names the hold's class. One cause has a source
+For those three holds step S1's precondition has no entry to read, and no report names the hold's class. One cause has a source
 outside the report, the read of the writer principal's denied calls, which is `TBD - BLOCKS EXECUTION`. It shows a
 write of the restart that the store denied, for a bump a denied write under the shard record's key `shard#<shard>`
 (`text` in `storage/store/dynamo.rs`), and that write's class is `refused` (`Refusal::Denied`; `classify`): step
@@ -578,7 +579,8 @@ are the only signal: follow [RB-route-telemetry](RB-route-telemetry.md) from the
 Alarm `suffix-only` (slug `RB-suffix-only`). The shard record names suffixes and no checkpoint. The restart
 refuses before any write with no flip and no recovery hint; every restart and takeover of the record refuses the
 same way, and the shard stays unavailable until an operator rewrites the record or its volume is replaced
-(`Check::SuffixOnly`, `failover/restart.rs`).
+(`Check::SuffixOnly`, `failover/restart.rs`). The row cannot fire yet: the restart parks and publishes
+nothing behind its `Starting` status, so no report holds step X1's entry.
 
 ### Step X1: Confirm the record
 
@@ -628,8 +630,7 @@ The code ends it this way (RECORDED-HOLDER-HOLD in `failover/restart.rs`):
   step of the arm fails; that pages `hold-recorded-holder` when the
   Register, the preempt or Report #2 failed ([RB-hold-device](RB-hold-device.md#the-lineage-arm-refused)), and
   shows as this blocker when the arm was superseded or an observed Report #2 refused; a failed reread of the
-  arm pages `hold-store` only where its entry reaches a report: a hold that ended `Exit::Held` leaves the host's
-  reports none ([the store hold](#a-restart-held-on-a-store-error)). Each refusal of the arm consumed
+  arm pages `hold-store` ([the store hold](#a-restart-held-on-a-store-error)). Each refusal of the arm consumed
   one `E`, and the rerun takes the arm again at the next `E`. Where the host is the target of a planned handoff
   whose action the deploy gate still holds, that consumed `E` leaves the gate no release of the action, unless a
   tick of the gate made the reading of condition 6 before the arm's bump: after this procedure go to
@@ -1568,8 +1569,8 @@ The code tells a volume of another format from a damaged one by the root pair:
   row reads `foreign-format`, `format-mismatch` or `slot-unreadable`. On this tree the serving duties
   publish an owner's entry only once a bring-up reaches `Live` (`host/duties.rs`, `mod status`), and ahead of
   that the host code builds a final status with an entry for five ends alone (`host/recover.rs`): a restart
-  held behind a bump whose reply is unknown or that was refused as unsent (`held_status`; a restart held behind
-  a bump the store refused otherwise hands over no entry), a bring-up held on a refused warm load
+  held at a named check (`held_status`; a restart held behind
+  a bump the store refused other than as unsent hands over no entry), a bring-up held on a refused warm load
   (`held_load_status`), a fresh
   first acquisition that refused with no retirement request and reruns (`fresh_rerun_status`), a bring-up that
   ended on a setup fault (`setup_fault_status`) and a bring-up that held over a root of an unsupported version
@@ -2523,8 +2524,7 @@ shard that runs a smaller bound than an earlier tenure did ([RB-retirement](RB-r
 remedy is the host's setting, and the page stays as it is; name the bound in the escalation. A page that reads
 saturated and also holds entries refuses as `Malformed` whatever the host's bound: it is a damaged page, and its
 remedy is the rewrite of the page that this section states, under the same escalation. A coverage refusal that
-carries a store error pages `hold-store` only where its entry reaches a report: a hold that ended `Exit::Held`
-leaves the host's reports none ([the store hold](#a-restart-held-on-a-store-error)).
+carries a store error and ended `Exit::Held` pages `hold-store` ([the store hold](#a-restart-held-on-a-store-error)).
 
 ## A recovery attempt that runs too long
 
