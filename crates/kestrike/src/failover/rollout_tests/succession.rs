@@ -44,6 +44,7 @@ enum Step {
     Alarm(bool),
     Crowd(bool),
     Removed(u32),
+    Cancelled(usize),
     Wait,
 }
 
@@ -106,6 +107,7 @@ fn step(draw: &mut Draw, crowded: bool) -> Step {
         84..=87 => Step::Alarm(draw.below(2) == 0),
         88..=93 if crowded => Step::Crowd(draw.below(3) != 0),
         94..=95 => Step::Removed(at),
+        96..=97 => Step::Cancelled(row),
         _ => Step::Wait,
     }
 }
@@ -370,6 +372,12 @@ impl Run {
                 false => world.omitted.clear(),
             },
             Step::Removed(at) => return vec![removal(world, at)],
+            Step::Cancelled(row) => {
+                let known = &self.admitted;
+                if let Some(action) = (!known.is_empty()).then(|| known[row % known.len()]) {
+                    resumed_in_place(world, &action, cancel_identity(action.id));
+                }
+            }
             Step::Wait => {}
         }
         Vec::new()
