@@ -20,7 +20,7 @@ use super::super::profile::{
 };
 use super::checks::{IdentityPart, recorded_identity};
 use super::disk::{BETWEEN_RESTART_READS, SpdkAttachError, SpdkConfig, SpdkDisk, attached};
-use super::disk_tests::{Call, SCRIPT, Scripted, calls, facts, namespace_handle};
+use super::disk_tests::{Call, SCRIPT, Scripted, calls, facts, identify_pages, namespace_handle};
 use super::limits::{LimitsError, NamespaceFacts};
 use crate::bind::{DEVICE_LOCKS, DeviceKind, DeviceLock, NvmeBinding};
 use crate::native::{ArenaRegistration, Environment, Watchdog, registration_tests};
@@ -149,26 +149,7 @@ fn script_recorded(bdf: &str, live: &Recorded, sectors: u64) {
         ..live.fields
     };
     let pages = facts_sized(fields, sectors);
-    let controller = *pages.identify.raw().controller();
-    let namespace = *pages.identify.raw().namespace();
-    // SAFETY: both bindings are plain integer, array, bitfield and union fields of exactly `IDENTIFY_LEN` bytes, so
-    // every byte pattern is a valid value, and the reads are unaligned.
-    let (controller, namespace) = unsafe {
-        (
-            Box::new(
-                controller
-                    .as_ptr()
-                    .cast::<spdk_sys::spdk_nvme_ctrlr_data>()
-                    .read_unaligned(),
-            ),
-            Box::new(
-                namespace
-                    .as_ptr()
-                    .cast::<spdk_sys::spdk_nvme_ns_data>()
-                    .read_unaligned(),
-            ),
-        )
-    };
+    let (controller, namespace) = identify_pages(pages.identify.raw());
     let sector_size = 1 << fields.lbads;
     let mut namespace_facts = NamespaceFacts {
         sector_size,
