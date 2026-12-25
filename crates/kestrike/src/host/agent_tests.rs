@@ -80,8 +80,8 @@ pub(super) fn early_credit() -> bool {
 }
 
 /// The plant under which the final held entry of a restart whose bump was not sent, or of a bring-up held on a
-/// refused warm load, credits its owned role in the producer-missing gauge. A held restart's entry stays
-/// uncredited under it.
+/// refused warm load, credits its owned role in the producer-missing gauge. The entry of a restart held after a bump
+/// whose reply is unknown, the shape `VolumeEntry::held_restart` names, stays uncredited under it.
 pub(super) fn held_credit() -> bool {
     HELD_CREDIT.with(Cell::get)
 }
@@ -4698,8 +4698,9 @@ fn the_control_that_credits_a_final_held_entry_fails_the_held_unsent_case() {
     );
 }
 
-/// The plant `held-credit` leaves a held restart's entry uncredited: under it the case of a latched held restart
-/// reads its owned role missing, as it does with no plant armed.
+/// The plant `held-credit` leaves uncredited the entry of a restart held after a bump whose reply is unknown, the
+/// shape `VolumeEntry::held_restart` names: under it the case of a latched held restart reads its owned role
+/// missing, as it does with no plant armed.
 #[test]
 fn the_plant_that_credits_a_final_held_entry_leaves_a_held_restart_s_entry_uncredited() {
     planted(
