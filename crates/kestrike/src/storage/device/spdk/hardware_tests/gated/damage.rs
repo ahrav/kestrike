@@ -13,8 +13,8 @@
 //! - PRODUCT-NAMES: the keys a damage record names are the product's own reading: a journal block's are those of
 //!   the records with a part in it, and a checkpoint unit's are the entries that the slot reader held ahead of the
 //!   write and lacks behind it.
-//! - ACCOUNT-AHEAD-OF-OPEN: a start that was given a kind of damage serves no turn ahead of its account, so its
-//!   accepted open record stands beside the account. A refused open's account follows the refusal.
+//! - ACCOUNT-AHEAD-OF-OPEN: the owner of a start that was given a kind of damage writes its account ahead of the
+//!   start's open record, accepted or refused, and serves no turn ahead of it.
 //! - NAMED-OR-ACCOUNTED: behind a damage record a miss of a filled key passes only where the record names the key
 //!   and no later session filled it, or where the load that lost it was refused and its account holds the refusal's
 //!   code and a damage.
@@ -445,7 +445,7 @@ impl Volume {
 
     /// `opened` opens the kernel's node `namespace` of `host` for reads and writes with direct I/O, following no
     /// link, and admits it only as the volume `serial` ([`is_volume`]).
-    fn opened(host: &Host, namespace: &str, serial: &str) -> Result<Self, String> {
+    pub(super) fn opened(host: &Host, namespace: &str, serial: &str) -> Result<Self, String> {
         let unopened = |error: io::Error| {
             format!(
                 "the node {namespace} does not open: {}",
@@ -559,12 +559,7 @@ fn chosen(
             let range = range.filter(|range| !range.is_empty());
             let range = range.ok_or("no journal block lies at or above the cut and certified")?;
             let lsn = range.start + (range.end - range.start) / 2;
-            let region = delta_blocks(layout);
-            let at = lsn.checked_rem(region);
-            (
-                Place::Block { lsn },
-                at.map(|at| layout.units - region + at),
-            )
+            (Place::Block { lsn }, block_at(layout, lsn))
         }
     };
     let offset = unit.and_then(|unit| unit.checked_mul(UNIT_LEN as u64));
@@ -577,6 +572,13 @@ fn chosen(
     let offset =
         offset.ok_or_else(|| format!("{place:?} lies outside the exercise's {cap} bytes"))?;
     Ok((place, offset))
+}
+
+/// The prefix unit of the journal block `lsn`, in the delta region that ends the prefix; `None` for a layout with no
+/// such region.
+fn block_at(layout: &Layout, lsn: u64) -> Option<u64> {
+    let region = delta_blocks(layout);
+    lsn.checked_rem(region).map(|at| layout.units - region + at)
 }
 
 /// What the product's readers read the volume by: the shard record and the layout the store holds, the storage that
@@ -634,11 +636,8 @@ impl Reads<'_> {
         (suffix, lsn): (&Suffix, u64),
         with: impl FnOnce(Result<Decoded<'_>, BlockHole>) -> T,
     ) -> Result<T, String> {
-        let region = delta_blocks(self.layout);
-        let at = lsn
-            .checked_rem(region)
-            .ok_or("the layout holds no journal block")?;
-        let unit = volume.unit((self.layout.units - region + at) * UNIT_LEN as u64)?;
+        let at = block_at(self.layout, lsn).ok_or("the layout holds no journal block")?;
+        let unit = volume.unit(at * UNIT_LEN as u64)?;
         let block = Block {
             shard: self.record.shard,
             session: suffix.session,
@@ -1011,12 +1010,13 @@ impl Behind {
         (ledger, missed): (&Ledger, &BTreeSet<u64>),
         result: &mut Value,
     ) -> Value {
-        let lost = (filled(ledger).into_iter()).filter(|(key, _)| missed.contains(key));
+        let missed = (filled(ledger).into_iter()).filter(|(key, _)| missed.contains(key));
+        let lost: BTreeSet<u64> = missed.map(|(key, _)| key).collect();
         let named = |key: &u64| {
             let row = ledger.last(*key);
             row.is_some_and(|row| self.names(*key, row.session))
         };
-        let (named, unnamed): (Vec<u64>, Vec<u64>) = lost.map(|(key, _)| key).partition(named);
+        let (named, unnamed): (Vec<u64>, Vec<u64>) = lost.into_iter().partition(named);
         let account = match opening.open {
             Opened::Warm | Opened::Refused => self.account.as_ref(),
             Opened::Cold => self.refused.as_ref(),

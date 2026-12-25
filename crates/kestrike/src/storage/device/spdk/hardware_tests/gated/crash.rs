@@ -1,6 +1,7 @@
 //! The four commands of a crash with device writes outstanding on the gated owner. `fill` sends the cycle's pattern
 //! to the instant its start was armed with, `kill` ends the owner's unit by SIGKILL, `reuse` refills behind the
-//! next start until the recorded ranges are covered, and `check` judges the cycle.
+//! next start until the recorded ranges are covered, and `check` judges the cycle. A fifth command stands here for
+//! the cycles that [`damage`] covers: the case `damage` enters that module, which holds its code and its rule.
 //!
 //! Invariants:
 //!
@@ -82,6 +83,10 @@
 //!   the two counts of missed fills differ.
 //!   The cycle also yields no result if a start that stopped cleanly before the latest interruption
 //!   shares its session with another accepted open of the cycle: every row of that session binds the recovery.
+//! - DAMAGE-FIRST: a cycle with a damage record below the judged start, or whose judged start was given a kind of
+//!   damage, is judged by [`Behind::ruled`] in the place of the crash's rules. It is no result where no damage
+//!   record stands, where the judged start stands behind an interrupted one, and where a reuse record of the
+//!   cycle is not read; `check:1` and `check:2` stand ahead of these three as they do of the crash's.
 
 macro_rules! unit_test {
     ($($test:tt)*) => { $crate::command_unit_test! { $($test)* } };
@@ -2404,7 +2409,8 @@ fn binding(interrupted: &[Interrupted], opens: &[(u64, u64)]) -> Vec<(u64, u64)>
 /// that check judged, which [`checking`] keeps with the lock that check read it under. `judged` opens the
 /// ledger no second time: its one look at the ledger's file, [`ledger_named`], reads the presence of the
 /// ledger's name alone, and no byte of whatever stands under it. It publishes nothing:
-/// [`checking`] publishes the report it returns.
+/// [`checking`] publishes the report it returns. A cycle that [`Behind::read`] claims takes that module's rule and
+/// none of those below: its report holds the member `damage` and none of the crash's members but `no_result`.
 ///
 /// It returns `None` where the cycle's last start stands behind no interruption (no earlier accepted open, or
 /// one whose tenure ended in a clean stop), was given no instant, and the listing of the cycle's reuse records

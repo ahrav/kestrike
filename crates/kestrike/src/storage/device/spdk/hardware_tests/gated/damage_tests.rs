@@ -8,9 +8,11 @@ use std::sync::atomic::AtomicBool;
 
 use serde_json::{Value, json};
 
+use super::super::cell::binding::Host;
 use super::super::cell::channel::Call;
-use super::super::cell::commands::{self, Seen, own_euid};
+use super::super::cell::commands::{self, Seen, last_open, own_euid};
 use super::super::cell::exercise::{Exercise, record_name};
+use super::super::cell::ledger::Book;
 use super::super::cell::measure::{Stopped, clock_us};
 use super::super::cell::ops::{Class, Op, key_bytes};
 use super::super::cell::owner::{Opened, Shape};
@@ -296,4 +298,219 @@ fn damaged_as(laid: &mut Laid, (kind, row): (Kind, &str), ordinal: u64, path: &P
     let name = record_name("damage", ordinal);
     std::fs::remove_file(laid.cycle.dir().join(name)).unwrap();
     record
+}
+
+#[test]
+fn damage_leaves_the_volume_and_the_records_as_they_stood_at_each_refusal() {
+    let words = |word: &'static str| {
+        move |name: &str| (name == "KESTRIKE_CELL_INSTANT").then(|| word.into())
+    };
+    for word in ["", "streaming", "suffix-write", "checkpoint-unit"] {
+        assert_eq!(damage_command(&words(word)), 2, "{word:?} is no kind");
+    }
+    assert_eq!(damage_command(&|_| None), 2, "no word");
+    let mut laid = Laid::small();
+    let plain = Given::default();
+    let exercise = laid.cycle.exercise.clone();
+    let (_, filled) = laid.start((1, &plain), |_| fill(&exercise, &plain));
+    assert_eq!(filled.0, 0);
+    let refused = |laid: &mut Laid, last: &[u8], kind, units: &mut dyn Units, why: &str| {
+        let path = laid.volume(last);
+        let ahead = laid.bytes(&path);
+        let (exit, out) = laid.damage(&path, (kind, MARKER), units);
+        assert_eq!((exit, out.as_str()), (1, ""), "{why}");
+        assert!(laid.bytes(&path) == ahead, "{why}: the volume changed");
+    };
+    let good = marker(MARKER);
+    let (unit, block) = (Kind::UnitHeader, Kind::BlockHeader);
+    let mut live = Lingering {
+        ran: vec![Vec::new()],
+        ..idle()
+    };
+    refused(&mut laid, &good, block, &mut live, "an active unit");
+    refused(&mut laid, &good, unit, &mut idle(), "unit 0 alone is named");
+    let mut trailing = good.clone();
+    trailing[IO_UNIT - 1] = b'x';
+    let unnamed = b"CELL-MARKER 1\n{\"cell\":\"cell-a\",\"slot\":3}";
+    let headless = &good["CELL-MARKER 1\n".len()..];
+    let blocks: [(&[u8], &str); 5] = [
+        (&[0; IO_UNIT], "no marker"),
+        (&marker("another"), "another marker"),
+        (&trailing, "bytes behind the object"),
+        (unnamed, "an object with no marker"),
+        (headless, "no first line"),
+    ];
+    for (last, why) in blocks {
+        refused(&mut laid, last, block, &mut idle(), why);
+    }
+    assert_eq!(laid.record(1), None, "no refusal leaves a record");
+    // A unit that already fails its reader: the run ahead damaged it, and its record is gone.
+    let path = laid.volume(&good);
+    assert_eq!(laid.damage(&path, (block, MARKER), &mut idle()).0, 0);
+    laid.land(&path);
+    refused(
+        &mut laid,
+        &good,
+        block,
+        &mut idle(),
+        "a second run behind one start",
+    );
+    let name = laid.cycle.dir().join(record_name("damage", 1));
+    std::fs::remove_file(name).unwrap();
+    refused(
+        &mut laid,
+        &good,
+        block,
+        &mut idle(),
+        "a block that fails its reader",
+    );
+    assert_eq!(laid.record(1), None);
+}
+
+/// `ruled` holds the `RESULT` of a `check` that exits 0 to `ok`, the kind of its open and its reason code.
+fn ruled((exit, out): (i32, String), (ok, open): (bool, &str), code: &str) {
+    let result = tagged(&out, "RESULT").unwrap_or_default();
+    let read = (exit, &result["ok"], &result["open"], &result["reason_code"]);
+    assert_eq!(read, (0, &json!(ok), &json!(open), &json!(code)), "{out}");
+}
+
+#[test]
+fn a_damaged_data_unit_gives_a_warm_open_whose_misses_pass_named_and_fail_unnamed() {
+    let mut laid = Laid::wide();
+    let given = given(Kind::UnitHeader);
+    let exercise = laid.cycle.exercise.clone();
+    // The word arms no hold: the fill ends as one with no instant does. Ahead of the damage a check is no result.
+    let (_, (filled, unmade)) =
+        laid.start((1, &given), |_| (fill(&exercise, &given), check(&exercise)));
+    assert_eq!(filled, (0, String::new()));
+    assert_eq!(unmade, (1, String::new()), "a kind and no damage record");
+    let why = laid.cycle.report(1)["no_result"].clone();
+    assert!(why.as_str().unwrap().contains("no damage record"), "{why}");
+    assert_eq!(laid.start((2, &given), |_| ()).0.open, Opened::Warm);
+    let kept = laid.account(2);
+    let counts = kept.counts.expect("the counts of an accepted open");
+    assert_eq!(
+        (counts.installed, counts.failed_units, &kept.first),
+        (44, 0, &None)
+    );
+    let path = laid.volume(&marker(MARKER));
+    assert_eq!(
+        laid.damage(&path, (Kind::UnitHeader, MARKER), &mut idle())
+            .0,
+        0
+    );
+    laid.land(&path);
+    let record = laid.record(2).unwrap();
+    let name = laid.cycle.dir().join(record_name("damage", 2));
+    let served = *(laid.filled().iter())
+        .find(|key| !record.keys.contains(key))
+        .unwrap();
+    let (third, ()) = laid.start((3, &given), |_| {
+        ruled(check(&exercise), (true, "warm"), "opened warm");
+        let mut fewer = record.clone();
+        fewer.keys.remove(0);
+        std::fs::write(&name, line(&fewer)).unwrap();
+        ruled(check(&exercise), (false, "warm"), UNACCOUNTED);
+        std::fs::write(&name, line(&record)).unwrap();
+        ruled(check_changed(&exercise, served), (false, "warm"), "check:1");
+        ruled(check(&exercise), (true, "warm"), "opened warm");
+        let records = |kind| exercise.base.state.join(record_name(kind, 2));
+        std::fs::rename(records("end"), records("ended")).unwrap();
+        assert_eq!(
+            check(&exercise),
+            (1, String::new()),
+            "behind an interrupted start"
+        );
+        std::fs::rename(records("ended"), records("end")).unwrap();
+        ruled(check(&exercise), (true, "warm"), "opened warm");
+    });
+    assert_eq!(third.open, Opened::Warm);
+    let report = laid.cycle.report(3)["damage"].clone();
+    let (named, unnamed) = (json!(record.keys), json!([]));
+    assert_eq!((&report["named"], &report["unnamed"]), (&named, &unnamed));
+    assert_eq!(report["open"], "warm");
+    let lost = laid.account(3);
+    let counts = lost.counts.unwrap();
+    assert_eq!((counts.installed, counts.failed_units), (41, 1));
+    let first = json!({"unit": 2, "row": "unit-header"});
+    assert_eq!(serde_json::to_value(&lost.first).unwrap(), first);
+    assert_eq!((lost.refusal, lost.cause), (None, None));
+    // A fill of a named key that a later session acknowledged is no loss of the damage.
+    let refilled = laid.start((4, &given), |_| {
+        let session = last_open(&exercise, &exercise.snapshot().unwrap())
+            .unwrap()
+            .1
+            .session;
+        let (ledger, mut book) = Book::open(&exercise.base.state, &exercise.header())
+            .unwrap()
+            .unwrap();
+        let row = *ledger.last(record.keys[0]).unwrap();
+        book.append(Op::Fill, row.key, row.version, session.unwrap())
+            .unwrap();
+        drop(book);
+        ruled(check(&exercise), (false, "warm"), UNACCOUNTED);
+    });
+    assert_eq!(refilled.0.open, Opened::Warm);
+}
+
+#[test]
+fn a_damaged_journal_block_gives_a_refused_open_and_a_cold_one_that_its_account_covers() {
+    let mut laid = Laid::small();
+    let given = given(Kind::BlockChunk);
+    let exercise = laid.cycle.exercise.clone();
+    let (_, filled) = laid.start((1, &given), |_| fill(&exercise, &given));
+    assert_eq!(filled.0, 0);
+    let path = laid.volume(&marker(MARKER));
+    assert_eq!(
+        laid.damage(&path, (Kind::BlockChunk, MARKER), &mut idle())
+            .0,
+        0
+    );
+    laid.land(&path);
+    let (second, ()) = laid.start((2, &given), |_| ());
+    assert_eq!(second.open, Opened::Refused, "{second:?}");
+    let account = laid.account(2);
+    let counts = account.counts.expect("the counts of a refused load");
+    assert_eq!((counts.installed, counts.suffix_damage), (0, 1));
+    let code = "LoadRefusal::StaleWrite cause=Saved";
+    let stated = [&account.refusal, &account.cause, &account.fallback].map(Option::as_deref);
+    assert_eq!(stated, [Some(code), Some("Saved"), Some("dropped")]);
+    ruled(check(&exercise), (true, "refused"), code);
+    assert_eq!(laid.cycle.report(2)["damage"]["fallback"], "dropped");
+    // The fall back dropped the checkpoint and its suffix, so no unit of either kind is left to damage.
+    let path = laid.volume(&marker(MARKER));
+    for kind in [Kind::UnitChunk, Kind::BlockChunk] {
+        let refused = laid.damage(&path, (kind, MARKER), &mut idle());
+        assert_eq!(refused, (1, String::new()), "{kind:?}");
+    }
+    let name = laid.cycle.dir().join(record_name("account", 2));
+    let mut uncounted = account.clone();
+    uncounted.counts = None;
+    std::fs::write(&name, line(&uncounted)).unwrap();
+    ruled(check(&exercise), (false, "refused"), UNACCOUNTED);
+    let (third, ()) = laid.start((3, &given), |_| {
+        ruled(check(&exercise), (false, "cold"), UNACCOUNTED);
+        std::fs::write(&name, line(&account)).unwrap();
+        ruled(check(&exercise), (true, "cold"), "opened cold");
+    });
+    assert_eq!(third.open, Opened::Cold);
+}
+
+#[test]
+fn damage_opens_no_file_but_the_volume_s_block_node() {
+    let scratch = Scratch::new();
+    let mappings = crate::bind::mappings_tests::sample(None);
+    let root = scratch.path().join("host");
+    let host = Host::rooted(&root, &mappings.instance, &mappings.boot);
+    std::fs::create_dir_all(host.dev()).unwrap();
+    let refused = |why: &str| {
+        let opened = Volume::opened(&host, "nvme1n1", "vol0").err().unwrap();
+        assert!(opened.contains(why), "{opened}");
+    };
+    refused("NotFound");
+    std::fs::write(host.dev().join("target"), [7; IO_UNIT]).unwrap();
+    std::os::unix::fs::symlink(host.dev().join("target"), host.dev().join("nvme1n1")).unwrap();
+    refused("errno 40");
+    std::fs::rename(host.dev().join("target"), host.dev().join("nvme1n1")).unwrap();
+    refused("no block device");
 }
