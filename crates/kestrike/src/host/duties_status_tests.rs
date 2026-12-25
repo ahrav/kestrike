@@ -772,6 +772,120 @@ fn a_status_behind_a_committed_publish_counts_the_metadata_commands_that_ended()
     }
 }
 
+/// A metadata command that ends failed counts in `io` as one that ended. A capturing tenure answers no request. The
+/// device holds the first command of a capture pass and then ends it as failed. The status behind that end
+/// carries one more in `io` than the status over the held command, while the volume's report counts one failed
+/// metadata command more and no further command done, and its `pending` no longer carries the command.
+#[test]
+fn a_metadata_command_that_ends_failed_counts_in_io_as_one_that_ended() {
+    let statuses = crate::host::serve::tests::inline(|| {
+        staged_over(warm_volume_certified(0), |mut stage| {
+            let link = leaked();
+            let duties = capture_duties_under(&stage, policy_every(1_000_000));
+            let mut duties = duties.linked(Linked {
+                status_us: ROUND_US,
+                ..linked(link)
+            });
+            let script = |rounds: &Rounds<'_>, turned: &[Turned]| {
+                let Some(last) = turned.last() else {
+                    return;
+                };
+                if !rounds.frozen.get() {
+                    let failed = last.report.metadata_failed > 0;
+                    rounds
+                        .frozen
+                        .set(!failed && last.status.phase == Phase::Serving);
+                } else if outstanding(&last.report) > 0 {
+                    let held = rounds.control.held()[0].token;
+                    let failed = Fault::Status(DeviceStatus::Kernel(-5));
+                    rounds.control.fault(held, failed);
+                    rounds.frozen.set(false);
+                }
+            };
+            let enough = |turned: &[Turned]| {
+                (turned.last()).is_some_and(|last| last.report.metadata_failed > 0)
+            };
+            turned(&mut stage, &mut duties, link, script, enough)
+        })
+    });
+    let [.., held, failed] = statuses.as_slice() else {
+        panic!("a status over the held command and one behind its end: {statuses:?}");
+    };
+    assert_eq!(
+        (outstanding(&held.report), held.status.pending),
+        (1, 1),
+        "the device held one metadata command: {held:?}"
+    );
+    assert_eq!(
+        (failed.report.metadata_failed, failed.report.metadata_done),
+        (held.report.metadata_failed + 1, held.report.metadata_done),
+        "the held command ended failed, and no other command ended: {held:?} then {failed:?}"
+    );
+    assert_eq!(
+        (failed.status.io, failed.status.pending),
+        (held.status.io + 1, 0),
+        "a metadata command that ends failed counts as one that ended: {held:?} then {failed:?}"
+    );
+}
+
+/// A payload write that ends counts in `io`. A tenure FILLs on every turn once its open settled and answers no
+/// request, so payload writes end at its volume beside the metadata commands of its suffix. Each status of the
+/// tenure, one a turn, carries in `io` every payload and metadata command the same turn's report counts as ended,
+/// the ended writes among them, and in `pending` every one the report counts at the device.
+#[test]
+fn a_status_of_a_filling_tenure_counts_each_payload_write_that_ended() {
+    use super::step_tests::{Churn, step_duties};
+    const WRITES: u64 = 4;
+    let statuses = staged_over(warm_volume_certified(1), |mut stage| {
+        let link = leaked();
+        let mut duties = step_duties(&stage, None).linked(Linked {
+            status_us: ROUND_US,
+            ..linked(link)
+        });
+        let storage = stage.storage;
+        let mut churn = Churn::new();
+        let mut statuses = Vec::new();
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                let exit = duties.turn(owner, now);
+                let status = link.status.take().expect("each turn publishes a status");
+                let report = owner.volume_report();
+                statuses.push((status, report, owner.census().live()));
+                if exit.is_some() {
+                    return exit;
+                }
+                if report.writes_done >= WRITES {
+                    return Some(Exit::Stopped);
+                }
+                if matches!(duties.open(), Open::Opened | Open::Stopped) {
+                    churn.step(owner, storage, now);
+                }
+                None
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        statuses
+    });
+    let (_, last, _) = statuses.last().expect("a status of the tenure");
+    assert!(
+        last.writes_done >= WRITES && last.writes_failed == 0,
+        "payload writes ended at the volume, and none failed: {last:?}"
+    );
+    assert_eq!(
+        last.reads_done + last.reads_failed,
+        0,
+        "no payload read ended: {last:?}"
+    );
+    for (status, report, live) in &statuses {
+        assert_eq!(
+            (status.io, status.pending),
+            (ended(report), outstanding(report) + u64::from(*live)),
+            "the status counts each ended command and each one at the device: {status:?} {report:?}"
+        );
+    }
+}
+
 /// A reservation command moves neither count while the table holds it attached. An idle tenure publishes a status
 /// each turn with no request live,
 /// and its one command at the device is the serving machine's Report. Between two statuses the device accepted one
