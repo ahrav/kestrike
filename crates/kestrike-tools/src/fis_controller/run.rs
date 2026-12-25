@@ -12,11 +12,13 @@
 //!    --role <lane role> --episode <episode> --observer <dir> --artifacts <dir> --custody <dir>
 //!    --manifest <hardware manifest>`, each directory as given.
 //! 5. The launch identity: the lane's profile and role, the episode, the checkout's revision and the
-//!    facts of the mappings file `KESTRIKE_MAPPINGS` names, which the launch reads once, behind the
-//!    revision's `git`. The run stores the identity where the facts' `volume` equals every volume of
-//!    the contract. Behind any other read, one that gives no facts among them, it records the target
-//!    check's `unexpected targets` refusal as `INVALID` and ends ahead of step 6 with the identity
-//!    unset.
+//!    facts of the mappings file `KESTRIKE_MAPPINGS` names. The launch reads the file anew, behind
+//!    the revision's `git`, through `mapped_facts`: one bounded read whose two passes agree gives
+//!    the target check's verdict on the record and the facts of the same bytes. The run stores the
+//!    identity where the read and the record pass and the facts' `volume` equals every volume of
+//!    the contract. It records a refused read or record with the check's own sentence, and a
+//!    volume of another ID with the check's `unexpected targets` refusal, each as `INVALID`, and
+//!    ends ahead of step 6 with the identity unset.
 //! 6. The frontier: the observer log's highest ordinal, or 0, read before the case starts, so every
 //!    event the new case appends lies past it and a `ready` event an earlier run left lies behind it.
 //! 7. The case's start through [`start`]: both streams to `fis-<episode>.case.log` under the resolved
@@ -70,6 +72,7 @@ use super::deadline::{now, start};
 use super::episode::{Episode, Invocation, Stopped, field, lane, linked};
 use super::error::Error;
 use super::failure::{Failure, SystemError, observer_failure};
+use super::mappings::mapped_facts;
 use super::marker::Moment;
 use super::replies::{acknowledged, ask};
 use super::seam::{Case, Launch, Seam};
@@ -81,7 +84,7 @@ use super::whole::{episode_file, is_symlink, make_directory};
 use crate::environ;
 use crate::fixtures::close;
 use crate::hardware_host::{
-    Clocks, EventError, ObserverError, RevisionError, git_revision_until, mappings_facts, past,
+    Clocks, EventError, ObserverError, RevisionError, git_revision_until, past,
 };
 use crate::host_stop::{Files, Record};
 use crate::json::{self, Integer, Object, Value};
@@ -109,8 +112,8 @@ impl<C: Case> Episode<'_, C> {
     /// that fails, a profile whose `ready_seconds` or `duration_seconds` is absent or no number, the
     /// revision's `git`, the case's start or a look at its end, a `--lane` the shell cannot split,
     /// the case log's open or close, and the marker's write. A mappings file that cannot be read is
-    /// a refusal recorded in the section: the target check's at its read, and `unexpected targets`
-    /// at the launch's own read, which leaves the launch identity unset.
+    /// a refusal recorded in the section with the read's own sentence, at the target check's read
+    /// and at the launch's, which leaves the launch identity unset.
     ///
     /// `run` returns [`Failure::Unreadable`] for a lane `role` that is no string when it builds
     /// the case's words, after it removes the marks and splits `--lane`, and before it starts the
@@ -212,13 +215,17 @@ impl<C: Case> Episode<'_, C> {
     /// the case's start and the run's deadline; returns the frontier, or none where step 5 recorded
     /// its refusal.
     ///
-    /// Step 5 holds the `volume` of the facts it reads for the launch identity to the contract's
-    /// volumes, through [`unexpected_targets`], ahead of the identity's store. The first target
-    /// check read the file earlier, and a release and a bind of another volume between the two reads
-    /// would start the case on a volume outside the contract. A read that gives no facts, or facts
-    /// with no `volume`, is refused as a volume of another ID is: the binder's release removes the
-    /// file, and the lane reads the path again by itself behind its start. The refusal goes through
-    /// [`Episode::fail`], so a signal that stands returns the interruption in its place.
+    /// Step 5 reads the mappings file anew through [`mapped_facts`], so its verdict is of the file
+    /// as it stands behind the first target check's describe and the revision's `git`. That check
+    /// read the file earlier, and a release and a bind between the two reads, of another volume or
+    /// of a local device under the contract's volume, would start the case on a device outside the
+    /// contract. The one read gives the check's verdict on the record and the facts of the same
+    /// bytes, so the launch refuses whatever the check's read or its record rule refuses, with the
+    /// check's sentence, and takes facts only of bytes that rule passed. It then holds the `volume`
+    /// of those facts to the contract's volumes, through [`unexpected_targets`], and stores that
+    /// same object as the identity's `mappings`. Each refusal stands ahead of the identity's store,
+    /// the frontier's read and the case's start. It goes through [`Episode::fail`], so a signal
+    /// that stands returns the interruption in its place.
     fn launch<S: Seam<Case = C>>(
         &mut self,
         seam: &mut S,
@@ -250,9 +257,8 @@ impl<C: Case> Episode<'_, C> {
             remove_mark(mark)?;
         }
         let argv = case_words(&invocation, &lane_profile, profile)?;
-        let mappings = environ::get(invocation.environ, "KESTRIKE_MAPPINGS")
-            .cloned()
-            .unwrap_or_default();
+        let mappings =
+            environ::get(invocation.environ, "KESTRIKE_MAPPINGS").map(OsString::as_os_str);
         let mut identity = Object::new();
         identity.insert("profile", Value::String(lane_profile));
         identity.insert("role", Value::String(lane_role));
@@ -261,19 +267,22 @@ impl<C: Case> Episode<'_, C> {
             .map_err(Failure::Interrupted)?
             .map_err(revision_failure)?;
         identity.insert("revision", Value::String(Text::from(revision)));
-        let facts = mappings_facts(&mappings).map_or(Value::Null, Value::Object);
-        let volume = if let Value::Object(facts) = &facts
-            && let Some(Value::String(volume)) = facts.get("volume")
-        {
-            Some(volume)
-        } else {
-            None
+        let facts = match mapped_facts(mappings) {
+            Ok(facts) => facts,
+            Err(rejected) => {
+                self.fail(record, Verdict::Invalid, rejected.sentence().clone(), None)?;
+                return Ok(None);
+            }
+        };
+        let volume = match facts.get("volume") {
+            Some(Value::String(volume)) => Some(volume),
+            _ => None,
         };
         if let Some(reason) = unexpected_targets(self.operator.volumes(), volume) {
             self.fail(record, Verdict::Invalid, reason, None)?;
             return Ok(None);
         }
-        identity.insert("mappings", facts);
+        identity.insert("mappings", Value::Object(facts));
         self.launch_identity = Some(Value::Object(identity));
         let frontier = self.frontier(seam, record)?;
         let log = self.open_case_log(files)?;
