@@ -470,7 +470,7 @@ pub struct Sources<'r, S: Store, L: WatermarkLog, R, K> {
 /// [`Restart::run`]: crate::failover::restart::Restart::run
 /// [`Fresh::run`]: crate::failover::fresh::Fresh::run
 pub fn recover<'a, P, D, C, S, L, R, K>(
-    _gate: &HostGate,
+    gate: &HostGate,
     (role, reached): (Role, Reached),
     (inputs, peers): (&Inputs, &[Peer]),
     sources: Sources<'_, S, L, R, K>,
@@ -548,39 +548,37 @@ where
                 })
         }),
         (Role::Restart, None) => contain(|| {
-            inputs::restart(inputs, peers)
-                .run(client, &*local, &mut fencer)
-                .map(|restarted| serving(inputs, serving_clock(), restarted))
-                .map_err(|refused| {
-                    let class = RecoveryRefusal::from(&refused);
-                    let cause = Cause::Restart(refused.check.clone());
-                    (restart_exit(&refused), Some((class, cause)))
-                })
+            let refused = match inputs::restart(inputs, peers).run(client, &*local, &mut fencer) {
+                Ok(restarted) => return Ok(serving(inputs, serving_clock(), restarted)),
+                Err(refused) => refused,
+            };
+            let class = RecoveryRefusal::from(&refused);
+            if refused.check == Check::Unheld && gate.resumes() {
+                let fresh = inputs::fresh(inputs);
+                let resumed = fresh.resume(client, plane, local, &mut fencer, refusals);
+                if let Ok(result) = resumed {
+                    recovery.refuse(class);
+                    recovery.start(RecoveryKind::Fresh, now_us);
+                    bumped = true;
+                    return result
+                        .map(|activated| activated_by(inputs, serving_clock(), activated))
+                        .map_err(|refused| fresh_end(&refused, inputs.holder().volume));
+                }
+            }
+            let cause = Cause::Restart(refused.check.clone());
+            Err((restart_exit(&refused), Some((class, cause))))
         }),
         (Role::Fresh, None) => contain(|| {
             inputs::fresh(inputs)
                 .run(client, plane, local, &mut fencer, refusals)
-                .map(|activated| {
-                    let (authority, fencing) =
-                        ServingAuthority::activated(inputs.bounds(), serving_clock(), activated);
-                    Taken {
-                        authority,
-                        fencing,
-                        lineage: false,
-                        enrolled: None,
-                        named: None,
-                    }
-                })
+                .map(|activated| activated_by(inputs, serving_clock(), activated))
                 .map_err(|refused| {
                     // A refusal with no flip target takes the bump's state from its check: the fence's
                     // refusals that park follow the acknowledged bump and carry no target, and the page cap
                     // that the record checks refuse parks ahead of the bump.
                     let restarts = refused.check.restarts();
                     bumped = refused.flip.map_or(restarts, |flip| flip.attempts > 0);
-                    let class = RecoveryRefusal::from(&refused);
-                    let cause = Cause::Fresh(refused.check.clone());
-                    let exit = fresh_exit(&refused, inputs.holder().volume);
-                    (exit, Some((class, cause)))
+                    fresh_end(&refused, inputs.holder().volume)
                 })
         }),
         (Role::Retired, _) => Ok(Err((Exit::Retired, None))),
@@ -1564,6 +1562,27 @@ fn serving(inputs: &Inputs, clock: Box<dyn ServingClock>, restarted: restart::Re
         enrolled: None,
         named,
     }
+}
+
+fn activated_by(
+    inputs: &Inputs,
+    clock: Box<dyn ServingClock>,
+    activated: fresh::Activated,
+) -> Taken {
+    let (authority, fencing) = ServingAuthority::activated(inputs.bounds(), clock, activated);
+    Taken {
+        authority,
+        fencing,
+        lineage: false,
+        enrolled: None,
+        named: None,
+    }
+}
+
+fn fresh_end(refused: &fresh::Refused, volume: VolumeId) -> Unacquired {
+    let class = RecoveryRefusal::from(refused);
+    let cause = Cause::Fresh(refused.check.clone());
+    (fresh_exit(refused, volume), Some((class, cause)))
 }
 
 /// How a coverage refusal ends either sequence's incarnation.

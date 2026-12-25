@@ -36,6 +36,9 @@ use crate::storage::{
     DeviceStatus, Fenced, FillPublishError, IO_UNIT, MetadataOutcome, WorkBudget,
 };
 
+#[path = "first_end_resume_tests.rs"]
+mod resume;
+
 /// The unwind payload of a process exit.
 struct Exited;
 

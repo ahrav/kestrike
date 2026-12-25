@@ -8,6 +8,7 @@ use super::record_step::{RecordStep, SCRIPT, Script};
 use crate::failover::admission::AdmissionError;
 use crate::failover::detect::host::Revalidated;
 use crate::failover::evidence::{Pair, RESERVATION_CONFLICT, Registrant};
+use crate::failover::fresh::resume::Hold;
 use crate::failover::fresh::tests::{
     fresh_of, holder, local_record, plane, shard_now, shard_record, store, volume_record,
 };
@@ -32,6 +33,9 @@ use crate::storage::store::{
 };
 use crate::storage::store_tests::{client, shard};
 use crate::storage::{DeviceStatus, Fenced, LineagePreempt, SelfPreempt};
+
+#[path = "refusal_marker_resume_tests.rs"]
+mod resume;
 
 struct Exited;
 
@@ -127,7 +131,10 @@ impl Store for Wire {
             }
             if self.shard_writes == 2 {
                 match self.confirm.take() {
-                    Some(Answer::Refuse(refusal)) => return Outcome::NotCommitted(refusal),
+                    Some(Answer::Refuse(refusal)) => {
+                        self.life.cut();
+                        return Outcome::NotCommitted(refusal);
+                    }
                     Some(Answer::Unknown) => return Outcome::Unknown,
                     Some(Answer::Garble) => raw(&self.inner, |_| vec![0; 3]),
                     Some(Answer::Name) => raw(&self.inner, |record| named(record, 0).encode()),
@@ -450,6 +457,8 @@ enum End {
     Exited,
     Activated,
     Restarted,
+    /// The restart refused `Unheld` and `Fresh::resume` activated behind it.
+    Resumed,
     Fresh(Refused),
     Restart(restart::Refused),
 }
@@ -500,6 +509,8 @@ struct Ran {
     end: End,
     trace: Vec<String>,
     late: usize,
+    /// The admission term that refused the resume behind a restart that refused `Unheld`.
+    hold: Option<Hold>,
 }
 
 impl World {
@@ -536,6 +547,7 @@ impl World {
             cntlid: 1,
             faults: start.faults,
         };
+        let mut hold = None;
         let end = match read {
             Ok(Role::Fresh) => {
                 let run = guarded(|| {
@@ -556,12 +568,31 @@ impl World {
             }
             Ok(Role::Restart) => {
                 let restart = restart::tests::restart_of(shard(), holder());
-                let run = guarded(|| restart.run(&mut client, &desk, &mut plug).map(drop));
-                match run {
-                    None => End::Exited,
-                    Some(Ok(())) => End::Restarted,
-                    Some(Err(refused)) => End::Restart(refused),
-                }
+                let run = guarded(|| {
+                    let refused = match restart.run(&mut client, &desk, &mut plug) {
+                        Ok(_) => return End::Restarted,
+                        Err(refused) => refused,
+                    };
+                    if refused.check != restart::Check::Unheld {
+                        return End::Restart(refused);
+                    }
+                    let resumed = fresh_of(shard(), holder()).resume(
+                        &mut client,
+                        &mut plane(),
+                        &mut desk,
+                        &mut plug,
+                        &mut Refusals::default(),
+                    );
+                    match resumed {
+                        Ok(Ok(_)) => End::Resumed,
+                        Ok(Err(refused)) => End::Fresh(refused),
+                        Err(term) => {
+                            hold = Some(term);
+                            End::Restart(refused)
+                        }
+                    }
+                });
+                run.unwrap_or(End::Exited)
             }
             other => panic!("the role read gave {other:?}"),
         };
@@ -569,6 +600,7 @@ impl World {
             end,
             trace: life.trace.borrow().clone(),
             late: life.late.get(),
+            hold,
         }
     }
 
@@ -720,19 +752,18 @@ fn a_first_acquisition_whose_process_exits_leaves_no_marker_and_the_second_start
                     assert_eq!(world.attempts(), 1, "{name}");
                 }
                 "store shard" | "device host id" | "device register" if behind <= 5 => {
-                    let End::Restart(refused) = &second.end else {
-                        panic!("{name}: {:?}", second.end);
-                    };
-                    assert_eq!(
-                        (
-                            refused.check.clone(),
-                            refused.flip,
-                            refused.recovery.map(|target| target.attempts)
-                        ),
-                        (restart::Check::Unheld, None, Some(1)),
-                        "{name}"
+                    assert!(
+                        matches!(second.end, End::Resumed),
+                        "{name}: {:?}",
+                        second.end
                     );
-                    assert_eq!(world.attempts(), 1, "{name}");
+                    let registers = usize::from(EFFECTS[behind - 1] != "device register");
+                    let mut resumed = vec!["device start", "device ready", "device host id"];
+                    resumed.extend(["device report", "device report", "store shard"]);
+                    resumed.extend(&["device register"][..registers]);
+                    resumed.extend(&EFFECTS[5..]);
+                    assert_eq!(second.trace, resumed, "{name}");
+                    assert_eq!(world.attempts(), 2, "{name}");
                 }
                 _ => {
                     assert!(

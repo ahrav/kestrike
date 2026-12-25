@@ -155,6 +155,7 @@ enum Check {
     Owner(Target, Pair, Option<u32>),
     Spare,
     Fresh,
+    Resume,
 }
 
 impl Check {
@@ -162,14 +163,14 @@ impl Check {
     fn held(self) -> Role {
         match self {
             Self::Spare => Role::Spare,
-            Self::Owner(..) | Self::Fresh => Role::Active,
+            Self::Owner(..) | Self::Fresh | Self::Resume => Role::Active,
         }
     }
 
     fn standbys<'a>(self, reads: &Reads<'a>) -> Option<&'a [Peer]> {
         match self {
             Self::Owner(..) => Some(reads.peers),
-            Self::Spare | Self::Fresh => None,
+            Self::Spare | Self::Fresh | Self::Resume => None,
         }
     }
 }
@@ -340,6 +341,12 @@ pub fn fresh(holder: &Holder, reads: &Reads<'_>) -> Verdict {
     judge(holder, Check::Fresh, Ok(()), reads)
 }
 
+/// `resumed` requires the shard record to name the holder owner of its active volume at `E > 0`; [`fresh`] requires
+/// the same at `E = 0`.
+pub(crate) fn resumed(holder: &Holder, reads: &Reads<'_>) -> Verdict {
+    judge(holder, Check::Resume, Ok(()), reads)
+}
+
 /// A deposition first, then the first trigger in the order listing, Report, volume record. A spare or fresh check
 /// takes its target from the shard record, so a check without the shard record is unobserved.
 #[inline(always)]
@@ -391,7 +398,7 @@ fn judge(holder: &Holder, kind: Check, report: Result<(), NotSole>, reads: &Read
     let standbys = kind.standbys(reads);
     let own = match kind {
         Check::Owner(_, own, attach) => Some((own, attach)),
-        Check::Spare | Check::Fresh => None,
+        Check::Spare | Check::Fresh | Check::Resume => None,
     };
     let seen = |found: Option<Contradiction>, none: Seen| match found {
         None => none,
@@ -433,6 +440,7 @@ fn names(kind: Check, holder: &Holder, shard: &ShardRecord) -> bool {
             .spare
             .is_some_and(|(volume, host)| volume == holder.volume && host == holder.host),
         Check::Fresh => shard.attempts == 0 && active(),
+        Check::Resume => shard.attempts > 0 && active(),
     }
 }
 

@@ -216,6 +216,7 @@ pub(crate) struct Card {
     pub(crate) write_status: Option<DeviceStatus>,
     pub(crate) report_override: Option<Vec<u8>>,
     pub(crate) on: Option<OnCommand>,
+    pub(crate) landing: Option<(&'static str, Pair)>,
     /// The pair the activation-unit write and read must carry: [`own`] by default, or with `None` the pair last registered.
     pub(crate) own: Option<Pair>,
     registered: Option<Pair>,
@@ -240,6 +241,7 @@ impl Card {
             write_status: None,
             report_override: None,
             on: None,
+            landing: None,
             own: Some(own()),
             registered: None,
         }
@@ -249,6 +251,15 @@ impl Card {
         self.log.borrow_mut().push(name);
         if self.on.as_ref().is_some_and(|(at, _)| *at == name) {
             (self.on.take().unwrap().1)();
+        }
+        if let Some((_, pair)) = self.landing.take_if(|(at, _)| *at == name) {
+            if self.entries.iter().all(|entry| entry.pair != pair) {
+                self.entries.push(registrant(pair, 1, false));
+            }
+            for entry in &mut self.entries {
+                entry.holder = entry.pair == pair;
+            }
+            self.rtype = 2;
         }
         let stopped = self.stop_at.is_some_and(|at| self.log.borrow().len() > at);
         if stopped || self.fail == Some(name) {
@@ -3247,3 +3258,6 @@ fn a_fresh_acquisition_refuses_a_volume_whose_record_names_another_shard_before_
         );
     }
 }
+
+#[path = "fresh_resume_tests.rs"]
+pub(crate) mod resume;

@@ -312,6 +312,24 @@ pub struct Activated {
 }
 
 impl Activated {
+    fn of(
+        session: Session,
+        fenced: Fenced,
+        fencing: Fencing,
+        volume: &VolumeRecord,
+        host: crate::failover::records::Host,
+    ) -> Self {
+        Self {
+            recorded: volume.recorded_pairs(),
+            ended: volume.ended_attach_pairs().copied().collect(),
+            attach: volume.pinned_attach(host, fenced.own()),
+            layout: volume.layout,
+            session,
+            fenced,
+            fencing,
+        }
+    }
+
     pub fn session(&self) -> &Session {
         &self.session
     }
@@ -498,6 +516,28 @@ impl Fresh {
         device
             .register(own)
             .map_err(|failed| refuse(Check::Register(failed)))?;
+        let fenced = self.boundary(device, own, own_target)?;
+        let tenure = (&session, own_target, &committed);
+        let fencing = self.served(client, local, device, &fenced, tenure, record)?;
+        Ok(Activated::of(
+            session,
+            fenced,
+            fencing,
+            enrolled.value(),
+            self.holder.host,
+        ))
+    }
+
+    fn boundary(
+        &self,
+        device: &mut impl Device,
+        own: Pair,
+        own_target: Target,
+    ) -> Result<Fenced, Refused> {
+        let refuse = |check| Refused {
+            check,
+            flip: Some(own_target),
+        };
         device
             .acquire(own)
             .map_err(|failed| refuse(Check::Acquire(failed)))?;
@@ -512,24 +552,25 @@ impl Fresh {
             };
             self.limits.registrants() as usize
         ];
-        let fenced = parse(self.limits, &bytes, &mut entries)
+        parse(self.limits, &bytes, &mut entries)
             .and_then(|report| Fenced::fresh(&report, own, &self.bounds))
-            .map_err(|refusal| refuse(Check::NotSole(refusal)))?;
-        let fencing = self
-            .serve_from(client, device, &fenced, &session, own_target, &committed)
+            .map_err(|refusal| refuse(Check::NotSole(refusal)))
+    }
+
+    fn served<S: Store, L: WatermarkLog>(
+        &self,
+        client: &mut Client<S, L>,
+        local: &mut impl LocalRecords,
+        device: &mut impl Device,
+        fenced: &Fenced,
+        (session, own_target, committed): (&Session, Target, &Read<ShardRecord>),
+        record: &LocalRecord,
+    ) -> Result<Fencing, Refused> {
+        self.serve_from(client, device, fenced, session, own_target, committed)
             .map_err(|refused| match refused.flip {
                 Some(_) => retained(local, record, refused),
                 None => refused,
-            })?;
-        Ok(Activated {
-            session,
-            fenced,
-            fencing,
-            recorded: enrolled.value().recorded_pairs(),
-            ended: enrolled.value().ended_attach_pairs().copied().collect(),
-            attach: enrolled.value().pinned_attach(self.holder.host, own),
-            layout: enrolled.value().layout,
-        })
+            })
     }
 
     fn serve_from<S: Store, L: WatermarkLog>(
@@ -736,6 +777,9 @@ fn retained(local: &mut impl LocalRecords, record: &LocalRecord, refused: Refuse
 fn ends_tenure(status: DeviceStatus) -> bool {
     status.deposes() || ControllerEvent::of_status(status).is_some()
 }
+
+#[path = "fresh_resume.rs"]
+pub(crate) mod resume;
 
 #[cfg(test)]
 #[path = "fresh_tests.rs"]

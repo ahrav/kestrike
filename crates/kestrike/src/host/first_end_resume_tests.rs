@@ -1,0 +1,354 @@
+use std::num::NonZeroU16;
+
+use super::super::exit::Refusal;
+use super::super::incarnation::Opening;
+use super::super::recover::Recovery;
+use super::*;
+use crate::failover::records::{CoveragePage, ShardRecord};
+use crate::failover::report::{RecoveryKind, RecoveryOutcome};
+use crate::failover::restart::Check;
+use crate::storage::store::Key;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Behind {
+    Bump,
+    HostId,
+    Register,
+}
+
+const SPANS: [Behind; 3] = [Behind::Bump, Behind::HostId, Behind::Register];
+
+struct Ending<'f, F> {
+    device: &'f mut F,
+    behind: Behind,
+}
+
+impl<F: fresh::Device> fresh::Device for Ending<'_, F> {
+    fn set_host_id(&mut self, exhid: Exhid) -> Result<(), Failed> {
+        if self.behind == Behind::Bump {
+            resume_unwind(Box::new(Exited));
+        }
+        self.device.set_host_id(exhid)
+    }
+
+    fn register(&mut self, own: Pair) -> Result<(), Failed> {
+        if self.behind == Behind::HostId {
+            resume_unwind(Box::new(Exited));
+        }
+        self.device.register(own)
+    }
+
+    fn acquire(&mut self, _: Pair) -> Result<(), Failed> {
+        resume_unwind(Box::new(Exited))
+    }
+
+    fn report(&mut self) -> Result<Vec<u8>, Failed> {
+        unreachable!("the first start ends ahead of its Acquire")
+    }
+
+    fn write(&mut self, _: &Fenced, _: u64, _: &[u8; RECORD_LEN]) -> Result<(), Failed> {
+        unreachable!("the first start ends ahead of its Acquire")
+    }
+
+    fn read(&mut self, _: &Fenced, _: u64) -> Result<Vec<u8>, Failed> {
+        unreachable!("the first start ends ahead of its Acquire")
+    }
+}
+
+fn record_of(pages: u16) -> ShardRecord {
+    ShardRecord {
+        pages: NonZeroU16::new(pages).unwrap(),
+        ..fresh_tests::shard_record(0)
+    }
+}
+
+fn first_start_ending(behind: Behind, pages: u16) -> Volume {
+    let volume = Volume {
+        setup: owner_setup(),
+        store: fresh_tests::store(record_of(pages), fresh_tests::volume_record()),
+        registry: shared_table(Vec::new()),
+        media: media(MEDIA),
+        activation: [0; RECORD_LEN],
+    };
+    let own = fresh_tests::own();
+    let (disk, control) = host_over(&volume.registry, &volume.media, own);
+    let arena = arena_with(16, 9);
+    let clock = Driving::new(&control, []);
+    let mut fencer = fencer_of(disk, own, &arena, &clock);
+    let run = catch_unwind(AssertUnwindSafe(|| {
+        fresh_tests::fresh_of(shard(), fresh_tests::holder())
+            .run(
+                &mut client(&volume.store),
+                &mut fresh_tests::plane(),
+                &mut owner_records(&volume.setup),
+                &mut Ending {
+                    device: &mut fencer,
+                    behind,
+                },
+                &mut Refusals::default(),
+            )
+            .map(drop)
+    }));
+    match run {
+        Err(payload) if payload.is::<Exited>() => {}
+        Err(payload) => resume_unwind(payload),
+        Ok(returned) => panic!("{behind:?}: the first start returned {returned:?}"),
+    }
+    let connected = !matches!(fencer.release(), Release::Unconnected);
+    assert_eq!(connected, behind != Behind::Bump, "{behind:?}");
+    let registered: &[&str] = match behind {
+        Behind::Register => &["register"],
+        Behind::Bump | Behind::HostId => &[],
+    };
+    assert_eq!(
+        (
+            fresh_tests::shard_now(&volume.store).attempts,
+            commands(&volume.registry),
+            volume.registry.borrow().medium,
+        ),
+        (1, registered.to_vec(), 0),
+        "{behind:?}: the bump committed and no Acquire was issued"
+    );
+    let record = fresh_tests::local_record();
+    assert_eq!(
+        (
+            marker_path(&volume.setup, &record).exists(),
+            owner_records(&volume.setup).local(),
+        ),
+        (false, Ok(record)),
+        "{behind:?}"
+    );
+    volume
+}
+
+fn fence_of(volume: &Volume, page: u16) -> u64 {
+    let read = client(&volume.store).read::<CoveragePage>(Key::Page(shard(), page));
+    read.unwrap().value().fence
+}
+
+fn resumed_start<R>(
+    volume: &Volume,
+    behind: Behind,
+    body: impl for<'w> FnOnce(Result<Stage<'w>, Short>) -> R,
+) -> R {
+    let holder = fresh_tests::holder();
+    assert_eq!(
+        role(&mut client(&volume.store), shard(), &holder),
+        Ok(Role::Restart),
+        "{behind:?}"
+    );
+    let (store, setup, registry) = (volume.store.clone(), &volume.setup, volume.registry.clone());
+    let issued = commands(&registry).len();
+    staged_reading_by(
+        (volume.registry.clone(), fresh_tests::own(), true),
+        (volume.store.clone(), Rc::clone(&volume.media)),
+        (|| storage(1), 0, TRUSTED),
+        move |disk, arena, fencing_clock, serving| {
+            let mut attempts = RecoveryStatus::NO_ATTEMPT;
+            let recovery = recover(
+                &HostGate::qualified(),
+                (Role::Restart, reached_over(&store)),
+                (&inputs(), &[]),
+                Sources {
+                    client: &mut client(&store),
+                    local: &mut owner_records(setup),
+                    plane: &mut fresh_tests::plane(),
+                    refusals: &mut Refusals::default(),
+                },
+                fencer_of(disk, fresh_tests::own(), arena, fencing_clock),
+                serving,
+                (&mut attempts, 0),
+            );
+            let tenure = super::super::recover_tests::tenure(recovery);
+            let register: &[&str] = match behind {
+                Behind::Register => &[],
+                Behind::Bump | Behind::HostId => &["register"],
+            };
+            let mut expected = vec!["report", "report"];
+            expected.extend(register);
+            expected.extend(["acquire", "report"]);
+            assert_eq!(commands(&registry)[issued..], expected, "{behind:?}");
+            let part = attempts.recovery(0);
+            assert_eq!(
+                (part.kind, part.outcome),
+                (Some(RecoveryKind::Fresh), Some(RecoveryOutcome::Completed)),
+                "{behind:?}: the attempt that completed is the fresh acquisition's"
+            );
+            assert!(tenure.warm().is_none(), "{behind:?}: no warm source");
+            assert!(!tenure.opens_warm(), "{behind:?}");
+            assert!(tenure.named().is_none(), "{behind:?}");
+            let (generation, epoch) = tenure.session();
+            assert_eq!(
+                epoch.get(),
+                4,
+                "{behind:?}: the session of the resume's own bump"
+            );
+            assert_eq!(
+                Opening::accepted(&tenure, Role::Restart),
+                Opening::Cold(generation, epoch),
+                "{behind:?}"
+            );
+            tenure
+        },
+        body,
+    )
+}
+
+fn opens_and_serves(pages: u16) {
+    for behind in SPANS {
+        let volume = first_start_ending(behind, pages);
+        let served = resumed_start(&volume, behind, |staged| {
+            let stage = staged.unwrap_or_else(|short| panic!("{behind:?}: {short:?}"));
+            serve_one_fill(stage, None)
+        });
+        assert_eq!(
+            served,
+            Served {
+                exit: Exit::Stopped,
+                fill: (Ok(()), 0),
+                filled: Some(Fetched::Complete),
+                bytes: content(1, 0x5c),
+                unfilled: Some(Fetched::Missing),
+            },
+            "{behind:?}, {pages} pages"
+        );
+        let record = fresh_tests::shard_now(&volume.store);
+        assert_eq!(record.attempts, 2, "{behind:?}, {pages} pages");
+        let session = (record.generation.get() << 32) | 4;
+        for page in 0..pages {
+            assert_eq!(fence_of(&volume, page), session, "{behind:?}: page {page}");
+        }
+        let record = fresh_tests::local_record();
+        assert!(!marker_path(&volume.setup, &record).exists(), "{behind:?}");
+    }
+}
+
+#[test]
+fn a_first_start_that_ended_between_its_bump_and_its_acquire_opens_and_serves_at_the_next_start() {
+    opens_and_serves(2);
+}
+
+#[test]
+fn a_first_start_that_ended_between_its_bump_and_its_acquire_opens_at_32_coverage_pages() {
+    opens_and_serves(32);
+}
+
+fn requests(volume: &Volume) -> Vec<u64> {
+    let store = volume.store.0.borrow();
+    let pages = (0..2).map(|page| Key::Page(shard(), page));
+    [
+        Key::Shard(shard()),
+        Key::Volume(fresh_tests::holder().volume),
+    ]
+    .into_iter()
+    .chain(pages)
+    .map(|key| store.requests(&key))
+    .collect()
+}
+
+#[test]
+fn a_serving_gate_parks_unheld_with_the_refusal_the_status_and_the_store_requests_of_a_bare_restart()
+ {
+    use crate::failover::report::{RecoveryCheck, RecoveryNext};
+    for behind in SPANS {
+        let twin = first_start_ending(behind, 2);
+        let (disk, control) = host_over(&twin.registry, &twin.media, fresh_tests::own());
+        let arena = arena_with(16, 9);
+        let clock = Driving::new(&control, []);
+        let bare = crate::failover::restart::tests::restart_of(shard(), fresh_tests::holder())
+            .run(
+                &mut client(&twin.store),
+                &owner_records(&twin.setup),
+                &mut fencer_of(disk, fresh_tests::own(), &arena, &clock),
+            )
+            .unwrap_err();
+        assert_eq!(bare.check, Check::Unheld, "{behind:?}");
+
+        let volume = first_start_ending(behind, 2);
+        let own = fresh_tests::own();
+        let (disk, control) = host_over(&volume.registry, &volume.media, own);
+        let arena = arena_with(16, 9);
+        let clock = Driving::new(&control, []);
+        let mut attempts = RecoveryStatus::NO_ATTEMPT;
+        let recovery = recover(
+            &HostGate::serving(),
+            (Role::Restart, reached_over(&volume.store)),
+            (&inputs(), &[]),
+            Sources {
+                client: &mut client(&volume.store),
+                local: &mut owner_records(&volume.setup),
+                plane: &mut fresh_tests::plane(),
+                refusals: &mut Refusals::default(),
+            },
+            fencer_of(disk, own, &arena, &clock),
+            Box::new(crate::storage::gate_fixture::ZeroClock),
+            (&mut attempts, 0),
+        );
+        let Recovery::Ended(ended) = recovery else {
+            panic!("{behind:?}: a serving gate resumed");
+        };
+        let parked = Exit::Refused(Refusal::Restart(Check::Unheld));
+        assert_eq!(ended.exit, parked, "{behind:?}");
+        assert_eq!(
+            ended.cause,
+            Some(super::super::cause::Cause::Restart(Check::Unheld)),
+            "{behind:?}"
+        );
+        assert_eq!(
+            super::super::recover_tests::class_of(ended.refusal),
+            Some((RecoveryCheck::Unheld, RecoveryNext::Hold)),
+            "{behind:?}"
+        );
+        let part = attempts.recovery(0);
+        assert_eq!(
+            (part.kind, part.outcome, part.check),
+            (
+                Some(RecoveryKind::Restart),
+                Some(RecoveryOutcome::Refused),
+                Some(RecoveryCheck::Unheld)
+            ),
+            "{behind:?}"
+        );
+        let run = (7, super::super::link::Incarnation::new(1).unwrap());
+        let key = (&fresh_tests::holder(), shard(), run);
+        let status = super::super::recover::unheld_status(key, &ended.exit, &attempts);
+        assert!(
+            status.is_some(),
+            "{behind:?}: the park publishes its parked status"
+        );
+        assert_eq!(
+            (commands(&volume.registry), requests(&volume)),
+            (commands(&twin.registry), requests(&twin)),
+            "{behind:?}: the device commands and the store requests are the bare restart's"
+        );
+        assert_eq!(
+            fresh_tests::shard_now(&volume.store).attempts,
+            1,
+            "{behind:?}"
+        );
+        assert_eq!(fence_of(&volume, 0), 0, "{behind:?}");
+        drop(ended);
+    }
+}
+
+#[test]
+fn bytes_another_attachment_left_while_nobody_held_reach_no_read_of_the_resumed_tenure() {
+    let volume = first_start_ending(Behind::Register, 2);
+    let unit = IO_UNIT as u64;
+    let laid = (FILL_UNIT * unit) as usize..((FILL_UNIT + 8) * unit) as usize;
+    volume.media.borrow_mut()[laid.clone()].fill(0xa5);
+    let served = resumed_start(&volume, Behind::Register, |staged| {
+        let stage = staged.unwrap_or_else(|short| panic!("{short:?}"));
+        serve_one_fill(stage, None)
+    });
+    assert_eq!(
+        served,
+        Served {
+            exit: Exit::Stopped,
+            fill: (Ok(()), 0),
+            filled: Some(Fetched::Complete),
+            bytes: content(1, 0x5c),
+            unfilled: Some(Fetched::Missing),
+        }
+    );
+}
