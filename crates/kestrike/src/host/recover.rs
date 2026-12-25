@@ -1089,9 +1089,7 @@ where
                     Err(StandbyRefusal::Write(_)) => unsettled.set(true),
                     Err(_) => {}
                 }
-                if volume.enrolled(holder.host).is_none() {
-                    return None;
-                }
+                volume.enrolled(holder.host)?;
                 Ok((role, volume, shard))
             }
             read => read,

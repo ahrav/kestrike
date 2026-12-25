@@ -521,7 +521,6 @@ pub struct Context<'a> {
     pub overdue: &'a BTreeSet<(VolumeId, u32)>,
     /// `ZoneLoop::silent` supplies the survey's silent shards.
     pub silent: &'a BTreeSet<Shard>,
-    pub silenced: &'a BTreeSet<Shard>,
     /// The census slots that held an in-flight unit behind the loop's last survey that read a census: the slots
     /// that survey counted and those the loop reserved behind it (UNITS). Empty for a loop that has read no
     /// census.
@@ -957,7 +956,6 @@ struct Zone<'a> {
     stuck: &'a BTreeSet<(VolumeId, u32)>,
     overdue: &'a BTreeSet<(VolumeId, u32)>,
     silent: &'a BTreeSet<Shard>,
-    silenced: &'a BTreeSet<Shard>,
     units: &'a [(Shard, Host, Target)],
     withheld: &'a BTreeSet<Shard>,
     unissued: &'a Unissued,
@@ -1038,7 +1036,6 @@ impl<'a> Zone<'a> {
             stuck: context.stuck,
             overdue: context.overdue,
             silent: context.silent,
-            silenced: context.silenced,
             units: context.units,
             withheld: context.withheld,
             unissued: context.unissued,
@@ -3841,7 +3838,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let stuck = self.stuck(&observation, now_us);
         let overdue = self.overdue(&observation, now_us);
         let silent = self.silent(&observation, now_us);
-        let silenced = self.silenced();
         let withheld = super::deploy::held(self.deploy.as_ref(), &observation);
         let moving = self.moving();
         let lapsed = self.lapsed(observation.zone.as_ref().ok(), started_us, now_us);
@@ -3901,7 +3897,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             stuck: &stuck,
             overdue: &overdue,
             silent: &silent,
-            silenced: &silenced,
             units: &memory.units,
             withheld: &withheld,
             unissued: &self.unissued,

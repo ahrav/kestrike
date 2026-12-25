@@ -50,7 +50,6 @@ pub(crate) struct Run {
     enrolled: (u32, Pair),
     since_us: u64,
     stood_us: u64,
-    silenced: bool,
 }
 
 #[cfg(test)]
@@ -170,7 +169,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 enrolled,
                 since_us,
                 stood_us: now_us,
-                silenced: past || run.is_some_and(|run| run.silenced),
             };
             runs.insert(held.shard, stood);
             if past {
@@ -183,10 +181,5 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     pub(super) fn forget_runs(&mut self, host: Host) {
         let names = |run: &Run| run.owner == host || run.standby == host;
         self.survey.named.retain(|_, run| !names(run));
-    }
-
-    pub(super) fn silenced(&self) -> BTreeSet<Shard> {
-        let silenced = (self.survey.named.iter()).filter(|(_, run)| run.silenced);
-        silenced.map(|(shard, _)| *shard).collect()
     }
 }
