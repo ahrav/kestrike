@@ -3228,9 +3228,10 @@ fn a_first_line_of_neither_form_prints_no_line() {
         ),
         (driver[2].clone(), "line 1 is no JSON object"),
         (" ".repeat(65_537), "line 1 is longer than 65536 bytes"),
-        // Three spellings of the hit gate's header that the command's first reading refuses,
-        // two of which the hit gate judge's own parse takes: a byte order mark ahead of the
-        // object, a member that stands twice, and a whole number above 2^64 - 1.
+        // Three spellings of the hit gate's header that the command's first reading refuses
+        // and the hit gate judge's own parse takes: a byte order mark ahead of the object, a
+        // member that stands twice, and a whole number above 2^64 - 1. The judge's binder
+        // takes a header in the first two and refuses the third as a malformed field.
         (format!("\u{feff}{}", gate()[0]), "line 1 is no JSON object"),
         (
             gate()[0].replace("\"slots\":2", "\"slots\":2,\"slots\":2"),
