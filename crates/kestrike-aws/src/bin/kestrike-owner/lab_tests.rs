@@ -1077,7 +1077,8 @@ fn invoked_with(
         out: &mut out,
         err: &mut err,
     };
-    let status = lab.invoked(words.iter().map(OsString::from));
+    let words: Vec<OsString> = words.iter().map(OsString::from).collect();
+    let status = lab.invoked(&words);
     let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("text");
     (status, text(out), text(err))
 }
