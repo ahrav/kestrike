@@ -150,7 +150,7 @@ fn field<'l>(line: &'l str, field: &str) -> &'l str {
 }
 
 /// Waits for `reached` to return a value, up to [`REACHED`].
-fn until<T>(what: &str, mut reached: impl FnMut() -> Option<T>) -> T {
+pub(super) fn until<T>(what: &str, mut reached: impl FnMut() -> Option<T>) -> T {
     let bound = Instant::now() + REACHED;
     loop {
         if let Some(value) = reached() {

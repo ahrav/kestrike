@@ -7,6 +7,8 @@
 //!
 //! - [`supervise`] is the loop (`shell`): the core's events and outputs, the record's lines, the stop.
 //! - `child` is one child: its launch, the hook ahead of its exec, and the lines of its standard output.
+//! - [`frames`] is the status pipe between a child and its supervisor: one status of the link codec a frame,
+//!   the two sides of the pipe and the relay of an owner's status cell.
 //! - `record` is the two record files of the state directory, the supervisor's record and the open file,
 //!   and the one table of the exit labels' words ([`LABELS`]).
 //! - `reader` reads the record's newest start and newest end from its bytes ([`read`], [`newest`]).
@@ -20,6 +22,7 @@
 //! to end and to call no more, is the text of [`supervise`].
 
 mod child;
+pub mod frames;
 mod reader;
 #[cfg(test)]
 mod reader_tests;
