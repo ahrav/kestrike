@@ -6,18 +6,18 @@ const H0: u64 = 1001;
 const H5: u64 = 1006;
 const S3: u32 = hosts::HANDED as u32 + 1;
 
-fn played(config: &Config, draining: &[u64], held: &[(u64, Option<u64>)]) -> Report {
+fn played(config: &Config, draining: &[u64], held: Option<(u64, Option<u64>)>) -> Report {
     refuse_armed_controls();
     let mut draws = Draws::record(config.root);
     let mut fleet = Fleet::seeded(config, &mut draws, WAIT_ROUNDS).expect("a seeded fleet");
     fleet.draining = draining.to_vec();
-    fleet.held = held.to_vec();
+    fleet.zone_hold = held;
     fleet.alarms.scripted = true;
     let _guards = super::guards(config);
     fleet.play_script(draws).expect("a run inside the limits")
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 struct Published {
     gate: (String, String),
     operator: bool,
@@ -28,14 +28,19 @@ struct Published {
 fn published(report: &Report) -> Vec<Published> {
     let (inputs, refused) = alarms::inputs(&report.alarm_log);
     assert_eq!(refused, 0, "the readers accept every sealed record");
+    let unsealable = report.alarm_log.unsealable;
+    assert_eq!(unsealable, 0, "the writers seal every record");
     let text = |value: &serde_json::Value| value.as_str().expect("a label").to_owned();
     let mut statuses = Vec::new();
     for input in &inputs {
         let Input::Record { source, view, .. } = input else {
             continue;
         };
-        let zones = view["zones"].as_array().into_iter().flatten();
-        for zone in zones.filter(|zone| *source == "status" && zone["zone"] == 1) {
+        if *source != "status" {
+            continue;
+        }
+        let zones = view["zones"].as_array().expect("a status's zones");
+        for zone in zones.iter().filter(|zone| zone["zone"] == 1) {
             let rows = zone["rows"].as_array().expect("the exception rows");
             statuses.push(Published {
                 gate: (text(&zone["gate"]["state"]), text(&zone["gate"]["reason"])),
@@ -76,7 +81,10 @@ fn handed_record(report: &Report) -> (u64, Option<u64>) {
 fn a_handoff_from_a_draining_host_is_refused_under_the_operator_s_hold_and_admitted_once_it_clears()
 {
     for root in [1, 2, 3] {
-        let report = played(&Config::planned_handoff(root), &[H0], &[(5, Some(150))]);
+        let config = Config::planned_handoff(root);
+        let report = played(&config, &[H0], Some((5, Some(150))));
+        let plain = played(&config, &[H0], None);
+        assert_eq!(report.credit(), plain.credit(), "root {root}");
         let log = &report.waves;
         assert_eq!(log.admitted, [(150, 1, H0, S3)], "root {root}");
         let held = (log.states.iter()).any(|(round, zone, state, reason)| {
@@ -103,15 +111,17 @@ fn a_handoff_from_a_draining_host_is_refused_under_the_operator_s_hold_and_admit
 #[test]
 fn a_wave_admits_no_restart_under_the_operator_s_hold_and_runs_to_done_once_it_clears() {
     let plain = run_shared(&Config::wave(1)).expect("a run inside the limits");
-    let held = played(&Config::wave(1), &[], &[(5, Some(200))]);
+    let held = played(&Config::wave(1), &[], Some((5, Some(200))));
     assert_eq!(held.credit(), Verdict::Pass, "{}", held.summary());
-    let restarts = |report: &Report| -> Vec<(u16, u64, u32)> {
-        let admitted = report.waves.admitted.iter();
-        admitted
-            .map(|&(_, zone, host, shard)| (zone, host, shard))
-            .collect()
+    let restarts = |report: &Report, zone: u16| -> Vec<(u64, u32)> {
+        let admitted = (report.waves.admitted.iter()).filter(|(_, of, ..)| *of == zone);
+        admitted.map(|&(_, _, host, shard)| (host, shard)).collect()
     };
-    assert_eq!(restarts(&held), restarts(&plain));
+    for zone in [1, 2] {
+        assert!(!restarts(&plain, zone).is_empty(), "zone {zone}");
+        assert_eq!(restarts(&held, zone), restarts(&plain, zone), "zone {zone}");
+    }
+    assert_eq!(held.waves.admitted.len(), plain.waves.admitted.len());
     let rounds = |report: &Report| -> Vec<u64> {
         (report.waves.admitted.iter())
             .map(|&(round, ..)| round)
@@ -137,7 +147,8 @@ fn a_wave_admits_no_restart_under_the_operator_s_hold_and_runs_to_done_once_it_c
 
 #[test]
 fn a_hold_set_behind_a_sent_handoff_leaves_its_shard_without_a_standby_and_the_status_names_it() {
-    let report = played(&Config::planned_handoff(1), &[H0], &[(23, Some(300))]);
+    let report = played(&Config::planned_handoff(1), &[H0], Some((23, Some(300))));
+    assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
     let [transfer] = report.waves.transfers[..] else {
         panic!("one admitted transfer: {:?}", report.waves);
     };
@@ -159,7 +170,8 @@ fn a_hold_set_behind_a_sent_handoff_leaves_its_shard_without_a_standby_and_the_s
     assert!(standby.is_some_and(|host| host != H0), "{standby:?}");
     assert_eq!(last_state(&report, 1), Some((State::Idle, Some("NoWave"))));
 
-    let kept = played(&Config::planned_handoff(1), &[H0], &[(23, None)]);
+    let kept = played(&Config::planned_handoff(1), &[H0], Some((23, None)));
+    assert_eq!(kept.credit().rule(), Some(oracles::UNSETTLED));
     assert_eq!(handed_record(&kept), (H5, None));
     let halted = Some((State::Halted, Some("ProgressUnverified")));
     assert_eq!(last_state(&kept, 1), halted);
@@ -172,7 +184,7 @@ fn a_hold_set_behind_a_sent_handoff_leaves_its_shard_without_a_standby_and_the_s
 #[test]
 fn a_zone_whose_hosts_stop_and_return_under_the_operator_s_hold_restarts_each_shard_in_place() {
     let plain = run_shared(&Config::zone_loss(1)).expect("a run inside the limits");
-    let held = played(&Config::zone_loss(1), &[], &[(1, None)]);
+    let held = played(&Config::zone_loss(1), &[], Some((1, None)));
     assert_eq!(held.credit(), Verdict::Pass, "{}", held.summary());
     let recovered = |report: &Report| -> Vec<Vec<(u64, crate::oracle::Tenure)>> {
         let of = |shard: &ShardReport| {

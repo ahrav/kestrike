@@ -107,7 +107,7 @@ fn step(draw: &mut Draw, crowded: bool) -> Step {
         84..=87 => Step::Alarm(draw.below(2) == 0),
         88..=93 if crowded => Step::Crowd(draw.below(3) != 0),
         94..=95 => Step::Removed(at),
-        96..=97 => Step::Hold(draw.below(2) == 0),
+        96..=99 => Step::Hold(draw.below(2) == 0),
         _ => Step::Wait,
     }
 }

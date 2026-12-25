@@ -1393,7 +1393,7 @@ fn a_wave_restart_a_delivery_and_a_retry_beside_a_standing_move_read_store_on_a_
 #[test]
 fn a_standing_move_lists_the_refusal_that_a_first_host_move_reads_on_the_latest_tick() {
     type Spoil = fn(&mut World);
-    let cases: [(&str, Spoil, Reason); 8] = [
+    let cases: [(&str, Spoil, Reason); 9] = [
         (
             "shard 2's owner reports an active roll, which puts its host in flight",
             |world| world.entry(2).roll_active = Some(true),
@@ -1432,6 +1432,11 @@ fn a_standing_move_lists_the_refusal_that_a_first_host_move_reads_on_the_latest_
             "a failed listing",
             |world| world.inputs.control_plane = false,
             Reason::ControlPlane,
+        ),
+        (
+            "the operator's zone hold",
+            |world| world.inputs.operator = true,
+            Reason::OperatorHold,
         ),
         (
             "a designation of this tick",

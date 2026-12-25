@@ -4557,6 +4557,31 @@ fn a_first_copy_the_operator_s_hold_withholds_past_the_progress_bound_halts_unti
 }
 
 #[test]
+fn a_due_resend_waits_under_the_operator_s_hold_and_leaves_on_the_tick_that_reads_it_clear() {
+    for answer in [Delivery::Unknown, Delivery::Delivered] {
+        let mut zone = Zone::new();
+        zone.open(100);
+        zone.rebuild(Vec::new());
+        zone.fixture.world.deliveries.extend([answer; 4]);
+        zone.fixture.zone.command(zone.handoff(7)).unwrap();
+        zone.step();
+        assert_eq!(zone.decided(Vec::new()).0, 1, "{answer:?}");
+        zone.hold(true);
+        let held = (1, vec![], State::Held, Some(Reason::OperatorHold));
+        for _ in 0..4 {
+            assert_eq!(zone.decided(Vec::new()), held, "{answer:?}");
+        }
+        zone.hold(false);
+        assert_eq!(zone.decided(Vec::new()).0, 2, "{answer:?}");
+        let [first, second] = zone.requests()[..] else {
+            panic!("two copies: {answer:?}");
+        };
+        assert_eq!(first.operation, second.operation, "{answer:?}");
+        assert!(first.sequence < second.sequence, "{answer:?}");
+    }
+}
+
+#[test]
 fn a_wave_under_the_operator_s_hold_sends_the_owner_no_restart_while_its_standby_s_host_is_lost_inside_the_hold()
  {
     let mut zone = Zone::new();
@@ -4632,16 +4657,8 @@ fn the_status_names_the_operator_s_hold_and_the_zone_host_hold_apart_and_each_al
 /// delivery returns `Unknown`, with a 10 s tick, a 20 s resend interval and a progress bound of 60 s. A failed
 /// instance listing holds the gate on the first `held` of those ticks.
 fn delayed(held: usize) -> Vec<(usize, State, Option<Reason>)> {
-    let mut zone = Zone::new();
-    let gate = StandbyGate::qualified();
-    let bounds = Bounds::new(1, 1, 10 * S, 60 * S, 300 * S, 30 * S, 0).unwrap();
-    let opened = (zone.fixture.zone).open_served(&gate, bounds, deadline(), 100);
-    assert_eq!(opened, Ok(()));
-    zone.rebuild(Vec::new());
+    let mut zone = admitted_under_a_short_bound();
     zone.fixture.world.deliveries.push_back(Delivery::Unknown);
-    zone.fixture.zone.command(zone.handoff(7)).unwrap();
-    zone.step();
-    assert_eq!(zone.unreleased(), 1);
     let mut ticks = Vec::new();
     for tick in 0..8 {
         zone.fixture.world.faults.instances = tick < held;

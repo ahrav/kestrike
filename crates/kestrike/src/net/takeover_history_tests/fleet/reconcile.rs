@@ -1545,7 +1545,6 @@ impl Fleet<'_> {
     /// The fleet's directory of `zone`: each member host with its placement and its state, `Retired` for a host the
     /// run retired, `Draining` for a host a case names ([`Fleet::draining`]) and `Active` for every other. The
     /// listing's version rises once, with the run's retirement, and no change of the named draining hosts raises it.
-    /// When `host_start > 0`, `Fleet::directory` measures the spans of `Fleet::held` in rounds since `host_start`.
     pub(super) fn directory(&self, zone: Zone) -> Directory<ReconcilerProjection> {
         let state = |host: u64| {
             if self.recon.retired.contains(&host) {
@@ -1587,10 +1586,10 @@ impl Fleet<'_> {
             .collect();
         let round = self.round.saturating_sub(self.host_start);
         let (mut edges, mut zone_hold) = (0, false);
-        for &(from, until) in (self.held.iter()).filter(|_| self.host_start > 0) {
+        if let Some((from, until)) = self.zone_hold {
             let (began, ended) = (from <= round, until.is_some_and(|until| until <= round));
-            edges += u64::from(began) + u64::from(ended);
-            zone_hold |= began && !ended;
+            edges = u64::from(began) + u64::from(ended);
+            zone_hold = began && !ended;
         }
         let listing = Listing {
             version: 1 + u64::from(!self.recon.retired.is_empty()) + edges,
