@@ -453,17 +453,16 @@ fn a_successor_that_is_lost_leaves_the_row_naming_the_silent_standby() {
 }
 
 /// The silent standby's host reports a device-failure hold on the shard's volume, so DEVICE-HOLD-GUARD starts no
-/// successor in a zone with hosts to take one. A plan that reads the guard's `NoCandidate` there leaves the
-/// row without the silent standby.
+/// successor despite available hosts, and the row carries `Blocker::DeviceFailureHold`.
 #[test]
-fn a_device_failure_hold_beside_the_silent_standby_starts_no_successor_and_the_row_names_the_standby()
- {
+fn a_device_failure_hold_beside_the_silent_standby_starts_no_successor_and_the_row_names_the_hold()
+{
     use crate::failover::report::Phase;
     let mut cell = designated(6);
     let silent = cell.shard(1).standby.unwrap();
     let mut held = cell.fixture.waits(silent.get()).remove(0);
     held.phase = Some(Phase::Held);
-    let silenced = (ShardState::StandbySilent, NAMES_SILENT);
+    let guarded = (ShardState::NoCandidate, Some(Blocker::DeviceFailureHold));
     for at in 0..20 {
         let survey = cell.survey_of(|number| match number == silent.get() {
             true => vec![held],
@@ -471,7 +470,7 @@ fn a_device_failure_hold_beside_the_silent_standby_starts_no_successor_and_the_r
         });
         cell.actuate(&survey);
         cell.after_actuate();
-        let expected = if at < 10 { PROTECTED } else { silenced };
+        let expected = if at < 10 { PROTECTED } else { guarded };
         assert_eq!(state_of(survey.plan(), 1), expected, "tick {at}");
         let slot = census_of(cell.store()).and_then(|census| census.slot(shard(1)));
         assert_eq!(

@@ -445,6 +445,9 @@ impl ShardPlan {
     /// SILENT-STANDBY: the row of a shard whose named standby is silent carries `Blocker::StandbySilent`, and
     /// reads `StandbySilent` where no host holds or takes the census slot.
     fn name_silent(&mut self) {
+        if self.blocker == Some(Blocker::DeviceFailureHold) {
+            return;
+        }
         self.blocker = Some(Blocker::StandbySilent);
         if !matches!(self.state, ShardState::Enrolling { .. }) {
             (self.state, self.closed) = (ShardState::StandbySilent, None);
@@ -1635,14 +1638,10 @@ impl<'a> Zone<'a> {
         if need == Need::Standby && self.verdict(record.owner) != HostEvidence::Live {
             return done(ShardState::OwnerUnknown, Some(Blocker::OwnerNotReady));
         }
-        let silent = self.silent(records);
         if need == Need::Standby && self.device_guard(records, owner) {
-            let mut held = done(ShardState::NoCandidate, Some(Blocker::DeviceFailureHold));
-            if let Some(standby) = silent {
-                self.name_silent(&mut held.0, standby);
-            }
-            return held;
+            return done(ShardState::NoCandidate, Some(Blocker::DeviceFailureHold));
         }
+        let silent = self.silent(records);
         let (state, blocker, work, closed) = match self.enroll(records, need, ends) {
             (state, blocker, Work::InFlight(..) | Work::Start(_), closed)
                 if judged.health.is_none() =>
