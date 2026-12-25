@@ -418,7 +418,9 @@ On Linux the stand-in writer of `crates/kestrike-tools/tests/stand_in/` carries 
 working directory is the staging directory's descriptor under `/proc/self/fd`, which needs procfs
 at `/proc`. The standard library then starts the writer through `posix_spawn` where the C library
 gives that call a working directory, as a dynamically linked glibc from 2.29 does, and forks
-elsewhere; on both paths the writer enters the directory the stage holds open.
+elsewhere; on both paths the writer enters the directory the stage holds open. On every other
+target the writer starts through a `pre_exec` hook that calls `fchdir` on the directory's descriptor,
+and the standard library forks for it.
 
 A unit test file runs in the library's test executable, a second executable beside `tools`. On Linux
 outside Miri, each process of that executable, a role that a case starts again included, arranges
@@ -496,7 +498,6 @@ starts the host's `rustc` where `PATH` holds one, and prints one line and return
 scratch directory, which the child finds because that directory is its whole PATH or stands ahead of the
 host's PATH, or because the case names the stand-in to the tool by its whole path.
 A case that starts a program it wrote writes it through `stand_in` (`crates/kestrike-tools/tests/stand_in/mod.rs`), since a file the test process wrote can be busy at its start.
-On Linux the install starts its writer with no `pre_exec` hook and with the staging directory's entry under `/proc/self/fd` as the writer's working directory, so the standard library can start the writer without a `fork`: the install needs a procfs at `/proc`, and a writer started so runs no fork handler, so the watcher of the library's test executable holds no record of it. On every other target the writer starts through a `pre_exec` hook that calls `fchdir` on the directory's descriptor, and the standard library forks for it.
 The guest binder cases use the tracked `crates/kestrike-tools/tests/guest_binder/qemu` stand-in, which trusts the case's state directory and starts `/bin/bash`, `/usr/bin/stat`, `/usr/bin/head`, `/usr/bin/tr`, `/usr/bin/iconv` and `/usr/bin/sleep` by their whole paths. The run needs `git`, which a case starts from the host's `PATH` on a scratch tree the
 case makes; some cases also ask `git` about the checkout itself and write no tracked file there, as
 `crates/kestrike-tools/src/hook_tests.rs`, `crates/kestrike-tools/src/rust_tokens_tests.rs` and
