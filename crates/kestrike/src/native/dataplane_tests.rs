@@ -157,6 +157,11 @@ fn enable(host: &Host, bdf: &str) {
     function_files(&host.pci(bdf), LIVE, None);
 }
 
+/// The opener of a row whose function the stop does not open: it fails the case where the stop calls it.
+fn unopened(_: &Host, bdf: &str) -> io::Result<Command> {
+    panic!("the stop opened the function at {bdf}")
+}
+
 /// Writes the scratch host's mount table with one mount more, at the attribute `entry` of its function at `bdf`. A case calls it behind [`bound`], which writes the plain table.
 fn cover(host: &Host, bdf: &str, entry: &str) {
     let line = format!("tmpfs /sys/bus/pci/devices/{bdf}/{entry} tmpfs rw 0 0\n");
@@ -255,7 +260,7 @@ fn the_stop_of_the_allowed_functions_writes_one_only_where_the_start_is_shown_to
 ///
 /// - On `vfio-pci`, and on no driver with its `config` standing: the stop opens it, and its bus mastering, enabled as a probe leaves it, reads clear.
 /// - On the kernel's own driver: no write, and the stop is proven.
-/// - On each of the two UIO drivers: no open and no write, and the stop is unproven.
+/// - On each of the two UIO drivers: no open and no write, and the stop is unproven. Those two rows' opener fails the case where the stop calls it.
 /// - On no driver with no function at the address: nothing to write, and the stop is proven. On no driver with its entry standing and no `config`: the open fails, and the stop is unproven.
 /// - Under a mount table that cannot be read, on `vfio-pci` and on the kernel's driver alike: no write, and the stop is unproven.
 /// - On `vfio-pci` and on no driver alike, through the judged open, which refuses the scratch host's ordinary files: no write, and the stop is unproven. Those two rows' opener fails the case where the judged open succeeds.
@@ -288,19 +293,12 @@ fn the_stop_of_the_allowed_functions_clears_one_on_vfio_pci_or_on_no_driver_and_
         (Some(VFIO), live, true, file_backed, Ok(()), Some(QUIET)),
         (None, live, true, file_backed, Ok(()), Some(QUIET)),
         (Some("ena"), live, true, file_backed, Ok(()), live),
-        (
-            Some("igb_uio"),
-            live,
-            true,
-            file_backed,
-            Err(Unproven),
-            live,
-        ),
+        (Some("igb_uio"), live, true, unopened, Err(Unproven), live),
         (
             Some("uio_pci_generic"),
             live,
             true,
-            file_backed,
+            unopened,
             Err(Unproven),
             live,
         ),

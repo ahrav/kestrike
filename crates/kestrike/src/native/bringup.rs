@@ -232,7 +232,8 @@ pub enum ReleaseStage {
     /// clears the bus mastering of each that the start is shown to control,
     /// and each clear's read-back is that function's proof; one with no
     /// control shown takes no write and passes only where its bus mastering
-    /// reads off.
+    /// reads off. A function on a UIO driver makes the stop unproven, with
+    /// nothing opened.
     PortStop,
     ReceivePool,
     HeaderPool,
@@ -368,7 +369,8 @@ pub enum Cause<E> {
     /// the start claimed no function and attached no port, the stop of a
     /// function the environment
     /// was allowed gave no proof: its clear failed or did not read back, it
-    /// did not open, its driver could not be read, the bind module
+    /// did not open, its driver could not be read, it stands on a UIO
+    /// driver, which the stop does not open, the bind module
     /// refused its recorded address or its `config` path, or the start was
     /// not shown to control it and its bus mastering read on or could not
     /// be read. It may
@@ -702,7 +704,9 @@ pub(crate) trait Stages<P: Platform> {
     /// read-back, and reads one it is not, writing nothing. The network
     /// function's control is a port of the ENA driver that `env` holds at
     /// the recorded address, read here; the controller's is `controller`,
-    /// the caller's stage's word that it holds its device claim of it. The
+    /// the caller's stage's word that it holds its device claim of it. A
+    /// function on a UIO driver makes the stop unproven, with nothing
+    /// opened. The
     /// release calls it for no start
     /// whose stages hold a claim ([`claims`](Self::claims)): a claiming
     /// start is allowed its network function alone, and that function's

@@ -504,9 +504,10 @@ pub(crate) fn stop_allowed(
             Some(Some(driver)) if driver != VFIO => None,
             Some(None) if absent(&config) => None,
             Some(_) => {
-                let held = match interface == Some(bdf) {
-                    true => controls(&port(bdf)),
-                    false => controller,
+                let held = if interface == Some(bdf) {
+                    controls(&port(bdf))
+                } else {
+                    controller
                 };
                 Some(open(host, bdf).map(|command| (command, held)))
             }

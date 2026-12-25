@@ -112,7 +112,8 @@
 //!   or, for a start that claimed nothing and is refused behind its
 //!   environment with no port attached, through its stop of the allowed
 //!   functions, which writes a function only where the start is shown to
-//!   control it and reads it where not; the environment's finish reaches no network function. For
+//!   control it and reads it where not; the environment's finish reaches
+//!   no network function. For
 //!   a port that a refused attach left open, the driver's close, where the
 //!   environment's exit handler runs it at an exit through the C library's
 //!   exit, frees those queues. It is no verified clear of bus mastering,
