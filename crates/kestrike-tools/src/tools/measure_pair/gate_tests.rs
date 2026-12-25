@@ -12,8 +12,8 @@ use std::fs;
 use super::super::fixtures::{
     self, Desk, SEED, WORKLOAD, flying, gate, gate_of, latencies, member, text, with, workload,
 };
-use super::{LARGE, read, told};
-use crate::heap::limited;
+use super::{LARGE, Request, read, told};
+use crate::heap::{asked, limited};
 use crate::hit_gate::{self, HEADER_KEYS, NOMINAL, Refusal};
 use crate::measure::workload::Workload;
 use crate::text::Text;
@@ -178,6 +178,32 @@ fn a_reservation_refused_for_the_header_or_for_a_line_is_told_by_what_no_memory_
         let refused = read_under(usize::MAX, lines);
         assert_eq!(refused, Err(unlimited.to_owned()), "with the limit lifted");
     }
+}
+
+/// The case uses the bytes requested to parse the fixture as its baseline.
+/// Above baseline, [`read`] requests enough bytes for at least one row reservation but fewer
+/// than two.
+/// Releasing the file buffer early leaves cumulative requested bytes unchanged.
+#[test]
+fn the_reader_asks_for_one_reservation_of_its_rows() {
+    let lines = gate();
+    let what = Text::from("a sample");
+    let parsed: usize = lines
+        .iter()
+        .map(|line| {
+            let (value, bytes) = asked(|| hit_gate::parse(line.as_bytes(), &what));
+            assert!(value.is_ok(), "{line}");
+            bytes
+        })
+        .sum();
+    let rows = (lines.len() - 1) * size_of::<Request>();
+    let (bytes, workload) = (text(&lines).into_bytes(), workload());
+    let (taken, bytes) = asked(|| read(bytes, &workload).map(|run| run.requests.len()));
+    assert_eq!(taken, Ok(3200));
+    assert!(
+        (parsed + rows..parsed + 2 * rows).contains(&bytes),
+        "{bytes} bytes asked, {parsed} of them by the parse, and {rows} reserve the rows once"
+    );
 }
 
 /// Each refusal of the hit gate's form has a file that differs from the fixture in that one
