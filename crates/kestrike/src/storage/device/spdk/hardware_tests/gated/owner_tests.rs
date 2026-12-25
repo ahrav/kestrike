@@ -485,7 +485,7 @@ fn an_empty_store_opens_fresh_and_its_clean_stop_opens_warm_with_one_stop_a_tenu
     let (start, open) = at_open.borrow()[0].clone();
     assert_eq!(
         start["first_publish"]["cause"], "cold-open",
-        "the open made the cold tenure's first pass due"
+        "the word of a start whose store named no checkpoint"
     );
     assert_eq!(
         (&open["open"], &open["reason_code"]),
@@ -529,7 +529,7 @@ fn an_empty_store_opens_fresh_and_its_clean_stop_opens_warm_with_one_stop_a_tenu
     );
     assert_eq!(
         start["first_publish"]["cause"], "time-ceiling",
-        "the warm tenure owes no publication at its open"
+        "the word of a start that loaded a named checkpoint"
     );
     assert_eq!(
         (&open["open"], &open["reason_code"]),
