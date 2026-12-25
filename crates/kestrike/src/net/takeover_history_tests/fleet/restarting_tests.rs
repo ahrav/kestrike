@@ -4092,11 +4092,28 @@ fn a_restart_held_on_an_unknown_bump_is_taken_over_by_its_standby_at_the_record_
         .collect();
     assert_eq!(held, [(12, unknown)]);
     // The bump committed, and the plant leaves shard 3 on its boot tenure alone, at the bumped attempt 6, as it leaves
-    // shard 6.
+    // shard 6: each period of H1004, shard 3's standby, names the record ahead of the bump, at attempt 5, reads the
+    // bumped record and ends `Stopped` with no write and no command.
     let shard = shard_of(&planted, 3);
     assert_eq!(shard.blockers, ["Bump"]);
     assert_eq!(tenures(&shard), [(10, 1001)]);
     assert_eq!(shard.attempts, 6);
+    assert_eq!(shard.standby.get(), 1004);
+    let periods: BTreeSet<_> = (planted.hosts.takeovers.iter())
+        .filter(|period| period.shard == 3)
+        .map(|period| {
+            let consumed = period.consumed.expect("the period's own row");
+            let named = consumed.nomination.3.attempts;
+            let read = consumed.read.map(|read| read.attempts);
+            let ended = (period.refused.as_deref(), &period.commands[..]);
+            (period.host, ended, named, read, consumed.wrote.is_some())
+        })
+        .collect();
+    let stopped = (Some("Stopped"), &[][..]);
+    assert_eq!(
+        periods,
+        BTreeSet::from([(1004, stopped, 5, Some(6), false)])
+    );
     println!("fleet: scheduled unknown-bump standby-takeover root 6: pass");
 }
 
