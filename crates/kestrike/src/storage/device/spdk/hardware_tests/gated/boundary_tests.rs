@@ -20,8 +20,8 @@ use super::super::cell::rules::{Arm, Composition, Event, OPENED_WARM, Opening};
 use super::super::cell::state;
 use super::super::cell::tools::sha256_of;
 use super::boundary::{
-    ASKED, CODE, COPY, DETACHED, FORMER, LISTED, Listening, SESSION, SUCCESSOR, dated, marking,
-    probing, refusing, standby_refused,
+    ASKED, CODE, COPY, DETACHED, FORMER, LISTED, Listening, SESSION, SUCCESSOR, VOLUME,
+    asked_standby, dated, marking, probing, refusing, standby_refused,
 };
 use super::commands_tests::{FIRST_BOOT, based};
 use super::owner_tests::SEED;
@@ -35,6 +35,7 @@ const B: &str = "i-0fedcba9876543210";
 const OPENED: u64 = (2 << 32) + 2;
 const TAKEN: u64 = (2 << 32) + 4;
 const WRITTEN: u64 = 1_798_106_370;
+const MARKED: u64 = WRITTEN + 635;
 
 struct Former {
     setup: Setup,
@@ -44,12 +45,16 @@ struct Former {
 
 impl Former {
     fn new() -> Self {
+        Self::seeded(SEED)
+    }
+
+    fn seeded(seed: u64) -> Self {
         INSTANCE.set(Some(A.to_owned()));
         let setup = owner_setup();
         let exercise = Exercise {
             base: based(&setup.state),
             workload: Path::new(env!("CARGO_MANIFEST_DIR")).join(FIXTURE),
-            seed: SEED,
+            seed,
             keys: KEYS,
             event: Event::Plain,
             arm: Arm::Event,
@@ -97,7 +102,7 @@ impl Former {
             "seeded": ["shard-0"],
             "played": ["attachment-listing"],
             "first_publish": {"cause": "time-ceiling", "turn_us": 7},
-            "seed": SEED,
+            "seed": seed,
             "keys": KEYS,
         });
         publish(&record_name("gated", 1), format!("{gated}\n"));
@@ -133,7 +138,10 @@ impl Former {
     fn mark(&self, words: &HashMap<String, OsString>) -> (i32, String) {
         let mut out = Vec::new();
         let var = |name: &str| words.get(name).cloned();
-        let exit = marking(&var, &self.exercise, own_euid(), &mut out);
+        let now = UNIX_EPOCH + Duration::from_secs(MARKED);
+        let listening = |_: &Path| Ok(true);
+        let seen = (now, &listening as Listening<'_>);
+        let exit = marking(&var, &self.exercise, own_euid(), seen, &mut out);
         (exit, String::from_utf8(out).unwrap())
     }
 }
@@ -174,6 +182,9 @@ fn marked(former: &Former, last: Option<(u64, u64)>, invalidated: Vec<(u64, u64)
                 "2026-12-24T10:05:00Z".to_owned(),
                 "2026-12-24T10:10:00Z".to_owned(),
             ],
+            marked: "2026-12-24T10:10:05Z".to_owned(),
+            listened: true,
+            ledger: None,
         },
         replies: Vec::new(),
         silent: None,
@@ -245,6 +256,7 @@ fn mark_refuses_a_fill_under_way_a_held_lifecycle_lock_and_each_word_outside_its
     refused(&swapped, "a former that is another host than this one");
     for (name, value, what) in [
         (FORMER, B, "one cell as the former and the successor"),
+        (SUCCESSOR, A, "this host as the former and the successor"),
         (SUCCESSOR, "host-b", "a successor that is no instance ID"),
         (
             DETACHED,
@@ -371,6 +383,11 @@ impl<'p> Probe<'p> {
     }
 }
 
+fn closed(former: &Former) -> (u64, String) {
+    let bytes = std::fs::read(former.dir().join(LEDGER)).unwrap();
+    (bytes.len() as u64, sha256_of(&bytes))
+}
+
 fn marked_whole() -> (Former, String) {
     let former = Former::new();
     former.filled(former.acts.acts().len());
@@ -432,14 +449,47 @@ fn probe_asks_the_former_owner_for_one_fill_and_one_get_of_an_acknowledged_key_a
             [fill, get],
             "one fill, one get, no invalidation"
         );
-        let expected = Record {
+        let mut expected = Record {
             successor: (B.to_owned(), Some(TAKEN)),
             replies: vec![(Op::Fill, outcomes[0]), (Op::Get, outcomes[1])],
             ..Record::parse(&line).unwrap()
         };
+        *expected.ledger_mut() = Some(closed(&former));
         assert_eq!(Record::parse(&probed), Ok(expected), "{replies:?}");
         assert_eq!((probe.looks.get(), probe.connects.get()), (1, 1));
     }
+}
+
+#[test]
+fn probe_over_a_cut_fill_asks_for_a_key_whose_last_line_is_a_fill() {
+    let former = (1..64)
+        .map(Former::seeded)
+        .find(|former| former.acts.fate(0) == Fate::Twice)
+        .expect("a seed whose first key is filled twice");
+    let fills = KEYS as usize;
+    let gone = former.acts.acts()[fills];
+    assert_eq!(
+        (gone.op, gone.key),
+        (Op::Invalidate, 0),
+        "the fill is cut behind the invalidation of its first key, ahead of that key's second fill"
+    );
+    former.filled(fills + 1);
+    assert_eq!(former.mark(&words(&[])).0, 0);
+    let mut owner = Owner::answering([Replied::Error, Replied::Error].map(Ok));
+    let probe = Probe::over(&former, &[true]);
+    let (exit, _) = probe.run(&TAKEN.to_string(), Ok(&mut owner));
+    assert_eq!(exit, 0);
+    let class = former.acts.class(1);
+    let asked = [(Op::Fill, 1), (Op::Get, 0)].map(|(op, version)| Request {
+        op,
+        key: 1,
+        version,
+        class,
+    });
+    assert_eq!(
+        owner.asked, asked,
+        "the second key, at its one fill's version: the first was invalidated ahead of the cut"
+    );
 }
 
 #[test]
@@ -448,7 +498,17 @@ fn probe_states_which_silence_it_saw_and_leaves_the_record_behind_any_other_fail
     let ended = || Err("the channel ended".to_owned());
     type Replies = Vec<Result<Replied, String>>;
     type Row<'r> = (&'r str, &'r [bool], Option<Replies>, &'r [Outcome], Silent);
-    let rows: [Row<'_>; 5] = [
+    let rows: [Row<'_>; 6] = [
+        (
+            "an acknowledged fill behind which the get's reply is outside the channel's form",
+            &[true, true],
+            Some(vec![
+                Ok(Replied::Acked),
+                Err("the reply's outcome \"odd\"".to_owned()),
+            ]),
+            &[Outcome::Acked],
+            Silent::Unanswered,
+        ),
         ("nobody listens", &[false, false], None, &[], Silent::Ended),
         (
             "a listening owner that answers nothing",
@@ -485,7 +545,7 @@ fn probe_states_which_silence_it_saw_and_leaves_the_record_behind_any_other_fail
         let mut owner = Owner::answering(replies.unwrap_or_default());
         let probe = Probe::over(&former, listens);
         let (exit, _) = probe.run(&TAKEN.to_string(), Ok(&mut owner));
-        let expected = Record {
+        let mut expected = Record {
             successor: (B.to_owned(), Some(TAKEN)),
             replies: outcomes
                 .iter()
@@ -494,6 +554,7 @@ fn probe_states_which_silence_it_saw_and_leaves_the_record_behind_any_other_fail
             silent: Some(silent),
             ..Record::parse(&line).unwrap()
         };
+        *expected.ledger_mut() = Some(closed(&former));
         let probed = former.record().unwrap();
         assert_eq!((exit, Record::parse(&probed)), (0, Ok(expected)), "{what}");
         assert_eq!(probe.connects.get(), u32::from(asks), "{what}");
@@ -578,49 +639,64 @@ fn probe_refuses_a_session_at_or_below_the_former_s_a_missing_or_probed_record_a
 }
 
 const ASKED_AT: &str = "2026-12-24T10:00:00Z";
+const ATTACHED: &str = "vol-0123456789abcdef0";
 
-/// `alone` is a former owner of the fixture composition whose state directory holds the soak store its own draw
-/// makes over a mappings record of `kind`, with the tenancy that keeps that store. Under `DeviceKind::Hdd` the
-/// shard record is of `Attached` reach.
-fn alone(kind: crate::bind::DeviceKind) -> (Former, crate::soak::Tenancy) {
+/// `alone` is a former owner of the fixture composition under an open of `open`, whose state directory holds
+/// the soak store its own draw makes over a mappings record of `kind`, with the tenancy that keeps that
+/// store. Under `DeviceKind::Hdd` the shard record is of `Attached` reach.
+fn alone(kind: crate::bind::DeviceKind, open: Opened) -> (Former, crate::soak::Tenancy) {
     let mut former = Former::new();
     let (base, dir) = (&former.exercise.base, former.setup.state.as_path());
     let opened = OpenRecord {
-        open: Opened::Cold,
+        open,
         reason_code: "Open".to_owned(),
         reason: None,
         generation: Some(OPENED >> 32),
         session: Some(OPENED),
-        owner_file: false,
+        owner_file: open == Opened::Warm,
         fallback: false,
         unproven: false,
         stop: None,
         cut: None,
     };
-    let open = open_record(base, 1, &opened);
-    state::publish(dir, &record_name("open", 1), open.as_bytes()).unwrap();
+    let line = open_record(base, 1, &opened);
+    state::publish(dir, &record_name("open", 1), line.as_bytes()).unwrap();
     std::fs::remove_file(dir.join(record_name("gated", 1))).unwrap();
-    let mut mappings = crate::bind::mappings_tests::sample(None);
-    mappings.nvme.as_mut().unwrap().kind = kind;
-    mappings.write(&dir.join("mappings")).unwrap();
+    mapped(&former, kind);
     let own = crate::storage::gate_fixture::own();
     let _labelled = crate::storage::device::assume_label(kind);
     let tenancy = crate::soak::tenancy(&mut former.setup.lock, own);
     (former, tenancy)
 }
 
+fn one_host() -> (Former, crate::soak::Tenancy) {
+    alone(crate::bind::DeviceKind::Hdd, Opened::Cold)
+}
+
+/// `mapped` writes the state directory's mappings record with the sample volume under `kind`.
+fn mapped(former: &Former, kind: crate::bind::DeviceKind) {
+    let mut mappings = crate::bind::mappings_tests::sample(None);
+    mappings.nvme.as_mut().unwrap().kind = kind;
+    mappings.write(&former.dir().join("mappings")).unwrap();
+}
+
 fn refusal_words(more: &[(&str, &str)]) -> HashMap<String, OsString> {
-    let given = [(SUCCESSOR, B), (ASKED, ASKED_AT), (CODE, "VolumeInUse")];
+    let given = [
+        (SUCCESSOR, B),
+        (ASKED, ASKED_AT),
+        (CODE, "VolumeInUse"),
+        (VOLUME, ATTACHED),
+    ];
     (given.iter().chain(more))
         .map(|(name, value)| (format!("KESTRIKE_CELL_{name}"), OsString::from(value)))
         .collect()
 }
 
-fn refuse(
+fn refuse_through<C: Call>(
     former: &Former,
     words: &HashMap<String, OsString>,
     listens: &[bool],
-    owner: &mut Owner,
+    owner: C,
 ) -> (i32, String) {
     let looks = Cell::new(0);
     let listening = |_: &Path| {
@@ -634,6 +710,15 @@ fn refuse(
     let seams = (&listening as Listening<'_>, connect);
     let exit = refusing(&var, &former.exercise, own_euid(), seams, &mut out);
     (exit, String::from_utf8(out).unwrap())
+}
+
+fn refuse(
+    former: &Former,
+    words: &HashMap<String, OsString>,
+    listens: &[bool],
+    owner: &mut Owner,
+) -> (i32, String) {
+    refuse_through(former, words, listens, owner)
 }
 
 type Stood = (String, Vec<u8>, [i64; 4]);
@@ -672,16 +757,12 @@ fn copies(former: &Former) -> Vec<String> {
     entries.filter_map(named).collect()
 }
 
-/// The key `refused` asks for is the first whose last ledger line is a fill, at that line's version.
+/// The case asks for the first ledger row that is a fill and its key's last row: the lowest key the pattern
+/// fills once, at version 1, or the lowest it fills twice, at version 2, where it fills none once.
 fn asked_key(former: &Former) -> (u64, u64) {
-    let key = (0..KEYS)
-        .find(|key| former.acts.fate(*key) != Fate::Invalidated)
-        .unwrap();
-    let version = match former.acts.fate(key) {
-        Fate::Twice => 2,
-        _ => 1,
-    };
-    (key, version)
+    let lowest = |fate: Fate| (0..KEYS).find(|&key| former.acts.fate(key) == fate);
+    let once = lowest(Fate::Once).map(|key| (key, 1));
+    once.or(lowest(Fate::Twice).map(|key| (key, 2))).unwrap()
 }
 
 fn held(former: &Former, (key, version): (u64, u64)) -> Replied {
@@ -702,45 +783,70 @@ fn ledger_lines(former: &Former) -> Vec<(Op, u64, u64, u64)> {
         .collect()
 }
 
-#[test]
-fn refused_records_both_refusals_and_the_owner_s_acknowledged_fill_and_hit_over_a_store_it_leaves_as_it_stood()
- {
-    let (former, _tenancy) = alone(crate::bind::DeviceKind::Hdd);
+/// `refused_record` is the record the case leaves over the whole pattern, behind `replies`, with a laid
+/// volume record.
+fn refused_record(former: &Former, replies: &[(Op, Outcome)]) -> Record {
+    use super::super::cell::boundary::Probe as Named;
     let acts = former.acts.acts();
-    former.filled(acts.len());
+    let last = (acts.len() as u64 - 1, acts.last().unwrap().key);
+    let (key, version) = asked_key(former);
+    let acked = replies.first() == Some(&(Op::Fill, Outcome::Acked));
+    Record {
+        invalidated: Vec::new(),
+        excluded: Excluded::Refused {
+            asked: ASKED_AT.to_owned(),
+            volume: ATTACHED.to_owned(),
+            laid: true,
+            probe: Named {
+                key,
+                version,
+                seq: acked.then_some(last.0 + 1),
+            },
+        },
+        replies: replies.to_vec(),
+        ..marked(former, Some(last), Vec::new())
+    }
+}
+
+#[test]
+fn refused_records_both_refusals_the_volume_and_the_probed_line_over_a_store_it_leaves_as_it_stood()
+ {
+    let (former, _tenancy) = one_host();
+    former.filled(former.acts.acts().len());
     let (key, version) = asked_key(&former);
     let (before, lines) = (stored(&former), ledger_lines(&former));
     assert!(before.len() >= 3, "the store's records: {before:?}");
-    let mut owner = Owner::answering([Ok(Replied::Acked), Ok(held(&former, (key, version)))]);
+    let hit = || Ok(held(&former, (key, version)));
+    let mut owner = Owner::answering([hit(), Ok(Replied::Acked), hit()]);
     let (exit, out) = refuse(&former, &refusal_words(&[]), &[true], &mut owner);
     let line = former.record().expect("the boundary record");
     assert_eq!((exit, out), (0, format!("\nBOUNDARY {line}")));
-    let last = (acts.len() as u64 - 1, acts.last().unwrap().key);
-    let expected = Record {
-        excluded: Excluded::Refused {
-            asked: ASKED_AT.to_owned(),
-        },
-        replies: vec![(Op::Fill, Outcome::Acked), (Op::Get, Outcome::Hit)],
-        ..marked(&former, Some(last), invalidated(&former))
-    };
-    assert_eq!(Record::parse(&line), Ok(expected));
+    let served = [(Op::Fill, Outcome::Acked), (Op::Get, Outcome::Hit)];
+    assert_eq!(Record::parse(&line), Ok(refused_record(&former, &served)));
+    let seq = lines.len();
     for member in [
-        r#""excluded_by":"refused""#,
-        r#""store":"one-host""#,
-        r#""refusals":{"product":"SingleReach","provider":{"at":"2026-12-24T10:00:00Z","code":"VolumeInUse"}}"#,
-        r#""successor":{"cell":"i-0fedcba9876543210","session":null}"#,
+        r#""excluded_by":"refused""#.to_owned(),
+        r#""store":"one-host""#.to_owned(),
+        r#""limits":["store-copied","provider-answer-stated","volume-record-laid"]"#.to_owned(),
+        format!(r#""probe":{{"key":{key},"seq":{seq},"version":{version}}}"#),
+        concat!(
+            r#""refusals":{"product":"SingleReach","provider":{"at":"2026-12-24T10:00:00Z","#,
+            r#""code":"VolumeInUse","volume":"vol-0123456789abcdef0"}}"#
+        )
+        .to_owned(),
+        r#""successor":{"cell":"i-0fedcba9876543210","session":null}"#.to_owned(),
     ] {
-        assert!(line.contains(member), "{member}: {line}");
+        assert!(line.contains(&member), "{member}: {line}");
     }
+    assert!(!line.contains("invalidated"), "{line}");
     let class = former.acts.class(key);
-    let (fill, get) = (Op::Fill, Op::Get);
-    let asked = [(fill, version), (get, 0)].map(|(op, version)| Request {
+    let asked = [(Op::Get, 0), (Op::Fill, version), (Op::Get, 0)].map(|(op, version)| Request {
         op,
         key,
         version,
         class,
     });
-    assert_eq!(owner.asked, asked, "one fill and one get of the key");
+    assert_eq!(owner.asked, asked, "a get, then one fill and one get");
     let mut filled = lines;
     filled.push((Op::Fill, key, version, OPENED));
     assert_eq!(ledger_lines(&former), filled, "the ledger holds the fill");
@@ -756,8 +862,9 @@ fn refused_records_both_refusals_and_the_owner_s_acknowledged_fill_and_hit_over_
 }
 
 #[test]
-fn refused_takes_the_provider_s_code_volume_in_use_alone_and_refuses_each_word_outside_its_form() {
-    let (former, _tenancy) = alone(crate::bind::DeviceKind::Hdd);
+fn refused_takes_the_code_volume_in_use_and_the_attached_volume_alone_and_refuses_each_other_word()
+ {
+    let (former, _tenancy) = one_host();
     former.filled(former.acts.acts().len());
     let before = (stored(&former), ledger_lines(&former));
     let refused = |words: &HashMap<String, OsString>, what: &str| {
@@ -769,21 +876,19 @@ fn refused_takes_the_provider_s_code_volume_in_use_alone_and_refuses_each_word_o
         assert_eq!(copies(&former), Vec::<String>::new(), "{what}");
     };
     for (name, value, what) in [
-        (
-            CODE,
-            "InvalidVolume.NotFound",
-            "another code of the provider",
-        ),
+        (CODE, "InvalidVolume.NotFound", "another code of the provider"),
         (CODE, "IncorrectState", "a code of another refusal"),
         (CODE, "volumeinuse", "the code in another case"),
         (CODE, "", "an empty code"),
         (SUCCESSOR, A, "this host as the successor"),
         (SUCCESSOR, "host-b", "a successor that is no instance ID"),
         (ASKED, "2026-12-24 10:00:00", "an instant in another form"),
+        (VOLUME, "vol-0fedcba9876543210", "another volume than the mappings record's"),
+        (VOLUME, "vol0123456789abcdef0", "the volume's serial"),
     ] {
         refused(&refusal_words(&[(name, value)]), what);
     }
-    for name in [SUCCESSOR, ASKED, CODE] {
+    for name in [SUCCESSOR, ASKED, CODE, VOLUME] {
         let mut without = refusal_words(&[]);
         without.remove(&format!("KESTRIKE_CELL_{name}"));
         refused(&without, name);
@@ -797,26 +902,58 @@ fn refused_takes_the_provider_s_code_volume_in_use_alone_and_refuses_each_word_o
         "a command that holds the lifecycle lock",
     );
     drop(locked);
+    mapped(&former, crate::bind::DeviceKind::Ebs);
+    refused(&refusal_words(&[]), "a mappings record of shared reach");
+    std::fs::remove_file(former.dir().join("mappings")).unwrap();
+    refused(&refusal_words(&[]), "no mappings record");
 
-    let (unfilled, _tenancy) = alone(crate::bind::DeviceKind::Hdd);
+    let (unfilled, _tenancy) = one_host();
     let mut owner = Owner::answering([]);
     let (exit, _) = refuse(&unfilled, &refusal_words(&[]), &[true], &mut owner);
     assert_eq!((exit, owner.asked.len()), (2, 0), "no fill to ask for");
     assert_eq!((unfilled.record(), copies(&unfilled).len()), (None, 0));
 }
 
+/// Over the copy of a one-host store the product's answer follows the store's records: `Store(Absent)` while
+/// the copy holds no volume record, and `SingleReach` behind the laid one. An answer taken from the reach
+/// alone gives the second in both.
+#[test]
+fn the_product_is_asked_over_the_copy_and_answers_by_the_copy_s_records() {
+    use crate::failover::reconcile::ReconcileError;
+    use crate::storage::store::StoreError;
+    let (attached, _tenancy) = one_host();
+    let before = stored(&attached);
+    let words = (B, ATTACHED);
+    let bare = asked_standby(attached.dir(), words, false).unwrap();
+    let absent = Err(ReconcileError::Store(StoreError::Absent));
+    assert_eq!((bare.answer, bare.laid), (absent, false));
+    let laid = asked_standby(attached.dir(), words, true).unwrap();
+    assert_eq!(
+        (laid.answer, laid.laid),
+        (Err(ReconcileError::SingleReach), true)
+    );
+    assert_eq!(standby_refused(attached.dir(), words), Ok(true));
+    let other = asked_standby(attached.dir(), (B, "vol-0fedcba9876543210"), true);
+    assert_eq!(
+        other.map(drop),
+        Err(format!(
+            "the copy's shard record names the active volume {ATTACHED}, and the refused attach names vol-0fedcba9876543210"
+        ))
+    );
+    assert_eq!(stored(&attached), before);
+    assert_eq!(copies(&attached), Vec::<String>::new());
+}
+
 #[test]
 fn refused_fails_and_records_nothing_where_the_product_takes_the_standby_or_refuses_it_for_another_cause()
  {
-    let (attached, _tenancy) = alone(crate::bind::DeviceKind::Hdd);
-    assert_eq!(standby_refused(attached.dir(), B), Ok(()));
-    assert_eq!(copies(&attached), Vec::<String>::new());
-
-    let (shared, _tenancy) = alone(crate::bind::DeviceKind::Ebs);
+    let (shared, _tenancy) = alone(crate::bind::DeviceKind::Ebs, Opened::Cold);
     shared.filled(shared.acts.acts().len());
+    mapped(&shared, crate::bind::DeviceKind::Hdd);
     let before = (stored(&shared), ledger_lines(&shared));
+    let words = (B, ATTACHED);
     let cause = format!("the product refused the standby of {B} for another cause: Conflict");
-    assert_eq!(standby_refused(shared.dir(), B), Err(cause));
+    assert_eq!(standby_refused(shared.dir(), words), Err(cause));
     let mut owner = Owner::answering([]);
     let (exit, out) = refuse(&shared, &refusal_words(&[]), &[true], &mut owner);
     assert_eq!((exit, out.as_str()), (1, ""), "a store of shared reach");
@@ -828,7 +965,7 @@ fn refused_fails_and_records_nothing_where_the_product_takes_the_standby_or_refu
     std::fs::create_dir(&taken).unwrap();
     std::fs::write(taken.join("kept"), b"another writer's").unwrap();
     assert_eq!(
-        standby_refused(shared.dir(), B),
+        standby_refused(shared.dir(), words),
         Err("the copy of the store: AlreadyExists".to_owned())
     );
     assert_eq!(
@@ -839,7 +976,7 @@ fn refused_fails_and_records_nothing_where_the_product_takes_the_standby_or_refu
 
     let unstored = Former::new();
     assert_eq!(
-        standby_refused(unstored.dir(), B),
+        standby_refused(unstored.dir(), words),
         Err("the copy of the store: NotFound".to_owned())
     );
     assert_eq!(copies(&unstored), Vec::<String>::new());
@@ -847,7 +984,7 @@ fn refused_fails_and_records_nothing_where_the_product_takes_the_standby_or_refu
 
 #[test]
 fn the_product_takes_the_standby_over_the_store_of_a_tenure_of_shared_reach_and_the_case_names_it()
-{
+ {
     use super::owner_tests::{Doubled, Run, rig, shape, tenured_by};
     use crate::storage::owner_fixture::TestPlatform;
     let setup = owner_setup();
@@ -858,7 +995,70 @@ fn the_product_takes_the_standby_over_the_store_of_a_tenure_of_shared_reach_and_
     assert_eq!(tenured.open, Opened::Cold, "{}", tenured.code);
     let taken =
         format!("the product took the standby of {B}: the store's shard record is of shared reach");
-    assert_eq!(standby_refused(&setup.state, B), Err(taken));
+    assert_eq!(standby_refused(&setup.state, (B, ATTACHED)), Err(taken));
+    let asked = asked_standby(&setup.state, (B, ATTACHED), true).unwrap();
+    assert!(!asked.laid, "the tenure's store holds its volume record");
+}
+
+/// The case reads the key ahead of its fill and writes no record where the owner does not hold it: a fill of
+/// the same version behind such a read would put the bytes back and hide the loss.
+#[test]
+fn refused_reads_the_key_ahead_of_its_fill_and_leaves_no_record_where_the_owner_lost_it() {
+    let lost = |open: Opened, first: &dyn Fn(&Former) -> Replied, what: &str| {
+        let (former, _tenancy) = alone(crate::bind::DeviceKind::Hdd, open);
+        former.filled(former.acts.acts().len());
+        let before = (stored(&former), ledger_lines(&former));
+        let mut owner = Owner::answering([Ok(first(&former))]);
+        let (exit, out) = refuse(&former, &refusal_words(&[]), &[true], &mut owner);
+        assert_eq!((exit, out.as_str()), (1, ""), "{what}");
+        let asked: Vec<Op> = owner.asked.iter().map(|request| request.op).collect();
+        assert_eq!(asked, [Op::Get], "{what}: one get and no fill");
+        assert_eq!(former.record(), None, "{what}");
+        assert_eq!((stored(&former), ledger_lines(&former)), before, "{what}");
+        assert_eq!(copies(&former), Vec::<String>::new(), "{what}");
+    };
+    let flipped = |former: &Former| {
+        let (key, version) = asked_key(former);
+        let mut bytes = former.acts.content(key, version);
+        bytes[0] ^= 1;
+        Replied::Hit {
+            version: 0,
+            bytes,
+            at_us: None,
+            judged_error: false,
+        }
+    };
+    lost(Opened::Cold, &flipped, "a hit of other bytes");
+    lost(Opened::Warm, &flipped, "a hit of other bytes behind a warm open");
+    lost(Opened::Warm, &|_| Replied::Miss, "a miss behind a warm open");
+    lost(Opened::Cold, &|_| Replied::Error, "an error");
+    lost(Opened::Cold, &|_| Replied::Refused, "a refusal");
+
+    let (former, _tenancy) = one_host();
+    former.filled(former.acts.acts().len());
+    let mut owner = Owner {
+        session: TAKEN,
+        ..Owner::answering([Ok(held(&former, asked_key(&former)))])
+    };
+    let (exit, _) = refuse(&former, &refusal_words(&[]), &[true], &mut owner);
+    assert_eq!((exit, former.record()), (1, None), "another session");
+    let mut owner = Owner::answering([]);
+    let (exit, _) = refuse(&former, &refusal_words(&[]), &[false], &mut owner);
+    assert_eq!((exit, former.record()), (1, None), "nobody listens");
+    assert_eq!(owner.asked.len(), 0);
+
+    let (former, _tenancy) = one_host();
+    former.filled(former.acts.acts().len());
+    let hit = Ok(held(&former, asked_key(&former)));
+    let mut owner = Owner::answering([Ok(Replied::Miss), Ok(Replied::Acked), hit]);
+    let (exit, _) = refuse(&former, &refusal_words(&[]), &[true], &mut owner);
+    let served = [(Op::Fill, Outcome::Acked), (Op::Get, Outcome::Hit)];
+    let record = former.record().map(|line| Record::parse(&line));
+    assert_eq!(
+        (exit, record),
+        (0, Some(Ok(refused_record(&former, &served)))),
+        "a miss behind a cold open, which the fill then puts back"
+    );
 }
 
 struct Answered {
@@ -867,12 +1067,11 @@ struct Answered {
     listens: &'static [bool],
     outcomes: Vec<(Op, Outcome)>,
     silent: Option<Silent>,
-    filled: bool,
 }
 
 #[test]
 fn refused_records_each_reply_of_the_owner_and_which_silence_it_saw() {
-    let (pattern, _tenancy) = alone(crate::bind::DeviceKind::Hdd);
+    let (pattern, _tenancy) = one_host();
     let (key, version) = asked_key(&pattern);
     let mut flipped = pattern.acts.content(key, version);
     flipped[0] ^= 1;
@@ -890,7 +1089,6 @@ fn refused_records_each_reply_of_the_owner_and_which_silence_it_saw() {
             listens: &[true],
             outcomes: vec![(Op::Fill, Outcome::Error), (Op::Get, Outcome::Miss)],
             silent: None,
-            filled: false,
         },
         Answered {
             what: "a get answered with a miss",
@@ -898,7 +1096,6 @@ fn refused_records_each_reply_of_the_owner_and_which_silence_it_saw() {
             listens: &[true],
             outcomes: vec![(Op::Fill, Outcome::Acked), (Op::Get, Outcome::Miss)],
             silent: None,
-            filled: true,
         },
         Answered {
             what: "a hit of other bytes than the fill's",
@@ -906,15 +1103,6 @@ fn refused_records_each_reply_of_the_owner_and_which_silence_it_saw() {
             listens: &[true],
             outcomes: vec![(Op::Fill, Outcome::Acked), (Op::Get, Outcome::Mismatched)],
             silent: None,
-            filled: true,
-        },
-        Answered {
-            what: "nobody listens",
-            replies: vec![],
-            listens: &[false, false],
-            outcomes: vec![],
-            silent: Some(Silent::Ended),
-            filled: false,
         },
         Answered {
             what: "an owner that stops answering behind its acknowledgment",
@@ -922,48 +1110,236 @@ fn refused_records_each_reply_of_the_owner_and_which_silence_it_saw() {
             listens: &[true, true],
             outcomes: vec![(Op::Fill, Outcome::Acked)],
             silent: Some(Silent::Unanswered),
-            filled: true,
         },
     ];
     drop(pattern);
     for row in rows {
         let what = row.what;
-        let (former, _tenancy) = alone(crate::bind::DeviceKind::Hdd);
+        let (former, _tenancy) = one_host();
         former.filled(former.acts.acts().len());
         let mut lines = ledger_lines(&former);
-        let mut owner = Owner::answering(row.replies);
+        let mut replies = vec![Ok(held(&former, (key, version)))];
+        replies.extend(row.replies);
+        let mut owner = Owner::answering(replies);
         let (exit, _) = refuse(&former, &refusal_words(&[]), row.listens, &mut owner);
-        let record = Record::parse(&former.record().expect(what)).unwrap();
-        assert_eq!(exit, 0, "{what}");
-        assert_eq!(
-            (record.replies, record.silent),
-            (row.outcomes, row.silent),
-            "{what}"
-        );
-        if row.filled {
+        let record = Record::parse(&former.record().expect(what));
+        let expected = Record {
+            silent: row.silent,
+            ..refused_record(&former, &row.outcomes)
+        };
+        assert_eq!((exit, record), (0, Ok(expected)), "{what}");
+        if row.outcomes.first() == Some(&(Op::Fill, Outcome::Acked)) {
             lines.push((Op::Fill, key, version, OPENED));
         }
         assert_eq!(ledger_lines(&former), lines, "{what}");
     }
+}
 
-    let (former, _tenancy) = alone(crate::bind::DeviceKind::Hdd);
-    former.filled(former.acts.acts().len());
-    let lines = ledger_lines(&former);
-    let mut owner = Owner {
-        session: TAKEN,
-        ..Owner::answering([Ok(Replied::Acked)])
+/// `Sessions` answers each request in turn under the session beside its reply.
+struct Sessions(VecDeque<(u64, Replied)>);
+
+impl Call for &mut Sessions {
+    fn call(&mut self, _: Request) -> Result<Reply, String> {
+        let (session, replied) = self.0.pop_front().expect("a reply for each ask");
+        Ok(Reply { session, replied })
+    }
+}
+
+#[test]
+fn refused_ends_with_1_on_a_reply_of_another_session_and_keeps_the_fill_it_wrote() {
+    for (sessions, filled, what) in [
+        ([OPENED, TAKEN, OPENED], false, "the acknowledgment"),
+        ([OPENED, OPENED, TAKEN], true, "the hit behind the fill"),
+    ] {
+        let (former, _tenancy) = one_host();
+        former.filled(former.acts.acts().len());
+        let (key, version) = asked_key(&former);
+        let mut lines = ledger_lines(&former);
+        let hit = || held(&former, (key, version));
+        let replies = [hit(), Replied::Acked, hit()];
+        let mut owner = Sessions(sessions.into_iter().zip(replies).collect());
+        let (exit, out) = refuse_through(&former, &refusal_words(&[]), &[true], &mut owner);
+        assert_eq!((exit, out.as_str()), (1, ""), "{what}");
+        let lodged = Record::parse(&former.record().unwrap()).unwrap();
+        assert_eq!(lodged, refused_record(&former, &[]), "{what}");
+        if filled {
+            lines.push((Op::Fill, key, version, OPENED));
+        }
+        assert_eq!(ledger_lines(&former), lines, "{what}");
+    }
+}
+
+/// `Holding` is an owner that holds each key at a version: it acknowledges a fill and takes its version, and
+/// answers a get with the pattern's bytes at the held version.
+struct Holding<'f> {
+    former: &'f Former,
+    held: HashMap<u64, u64>,
+}
+
+impl<'f> Holding<'f> {
+    fn of(former: &'f Former) -> Self {
+        let held = (0..KEYS).filter_map(|key| match former.acts.fate(key) {
+            Fate::Once => Some((key, 1)),
+            Fate::Twice => Some((key, 2)),
+            Fate::Invalidated => None,
+        });
+        Self {
+            former,
+            held: held.collect(),
+        }
+    }
+}
+
+impl Call for &mut Holding<'_> {
+    fn call(&mut self, request: Request) -> Result<Reply, String> {
+        let replied = match request.op {
+            Op::Fill => {
+                self.held.insert(request.key, request.version);
+                Replied::Acked
+            }
+            Op::Invalidate => {
+                self.held.remove(&request.key);
+                Replied::Acked
+            }
+            Op::Get => match self.held.get(&request.key) {
+                Some(&version) => Replied::Hit {
+                    version,
+                    bytes: self.former.acts.content(request.key, version),
+                    at_us: None,
+                    judged_error: false,
+                },
+                None => Replied::Miss,
+            },
+        };
+        Ok(Reply {
+            session: OPENED,
+            replied,
+        })
+    }
+}
+
+/// `checked` runs the cell's `check` of a successor over the state directory of `former` with the record at
+/// `given`, and returns its exit and `RESULT`'s `ok` and `reason_code`.
+fn checked(former: &Former, given: &Path, owner: &mut Holding<'_>) -> (i32, Option<(bool, String)>) {
+    let exercise = Exercise {
+        event: Event::Successor,
+        boundary: Some(given.to_owned()),
+        ..former.exercise.clone()
     };
-    let (exit, out) = refuse(&former, &refusal_words(&[]), &[true], &mut owner);
+    let seen = commands::Seen {
+        boot: Some(FIRST_BOOT.to_owned()),
+        host_time: true,
+    };
+    let listening = |_: &Path| -> Result<bool, String> { Ok(true) };
+    let connect = |_: &Exercise, _: &Pattern, _: &Opening| Ok::<_, String>(owner);
+    let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
+    let seams = (listening, connect);
+    let publisher = None::<commands::Publish<'_>>;
+    let exit = commands::checked(&exercise, &seen, seams, &mut clock, &mut out, publisher);
+    let out = String::from_utf8(out).unwrap();
+    let result = out.lines().find_map(|line| line.strip_prefix("RESULT "));
+    let result = result.map(|line| {
+        let value: serde_json::Value = serde_json::from_str(line).unwrap();
+        let reason = value["reason_code"].as_str().unwrap().to_owned();
+        (value["ok"].as_bool().unwrap(), reason)
+    });
+    (exit, result)
+}
+
+/// The record the case writes is the record `check` passes: one owner answers the case and then the check.
+#[test]
+fn the_record_the_case_leaves_passes_the_check_of_the_same_owner_and_no_other_record_does() {
+    let (former, _tenancy) = one_host();
+    former.filled(former.acts.acts().len());
+    let workload = former.exercise.snapshot().unwrap();
+    let (pattern, _) = commands::patterned(&former.exercise, &workload).unwrap();
+    state::publish(former.dir(), "cell-pattern", pattern.as_bytes()).unwrap();
+    let mut owner = Holding::of(&former);
+    let (exit, _) = refuse_through(&former, &refusal_words(&[]), &[true], &mut owner);
+    let line = former.record().expect("the boundary record");
+    assert_eq!(exit, 0, "{line}");
+    let outside = crate::scratch::own_dir(former.dir().parent().unwrap(), "given", 0o700);
+    let given = outside.join("boundary");
+    std::fs::write(&given, &line).unwrap();
+    let passed = Some((true, "Open".to_owned()));
+    assert_eq!(checked(&former, &given, &mut owner), (0, passed));
+
+    let earlier = line.replacen(ASKED_AT, "2026-12-24T09:00:00Z", 1);
+    assert!(Record::parse(&earlier).is_ok(), "{earlier}");
+    std::fs::write(&given, &earlier).unwrap();
     assert_eq!(
-        (exit, out.as_str()),
-        (1, ""),
-        "an acknowledgment of another session"
+        checked(&former, &given, &mut owner),
+        (2, None),
+        "another record than the one the case left"
     );
-    let lodged = Record::parse(&former.record().unwrap()).unwrap();
-    assert_eq!((lodged.replies, lodged.silent), (vec![], None));
+    std::fs::write(&given, &line).unwrap();
+    std::fs::remove_file(former.dir().join(record_name("boundary", 1))).unwrap();
     assert_eq!(
-        ledger_lines(&former),
-        lines,
-        "no line of that acknowledgment"
+        checked(&former, &given, &mut owner),
+        (2, None),
+        "a state directory that holds no record"
     );
+    std::fs::remove_dir_all(&outside).unwrap();
+}
+
+#[test]
+fn probe_takes_no_record_of_a_refused_successor() {
+    for whole in [false, true] {
+        let (former, _tenancy) = one_host();
+        former.filled(former.acts.acts().len());
+        let hit = || Ok(held(&former, asked_key(&former)));
+        let odd = Err("the reply's outcome \"odd\"".to_owned());
+        let replies = match whole {
+            true => vec![hit(), Ok(Replied::Acked), hit()],
+            false => vec![hit(), odd],
+        };
+        let mut owner = Owner::answering(replies);
+        let (exit, _) = refuse(&former, &refusal_words(&[]), &[true], &mut owner);
+        assert_eq!(exit, i32::from(!whole), "the record as the case left it");
+        let (record, lines) = (former.record(), ledger_lines(&former));
+        assert!(record.is_some(), "whole: {whole}");
+        let mut asked = Owner::answering([]);
+        let probe = Probe::over(&former, &[true]);
+        let (exit, out) = probe.run(&TAKEN.to_string(), Ok(&mut asked));
+        assert_eq!((exit, out.as_str()), (2, ""), "whole: {whole}");
+        assert_eq!((probe.looks.get(), asked.asked.len()), (0, 0), "no ask");
+        assert_eq!((former.record(), ledger_lines(&former)), (record, lines));
+    }
+}
+
+/// The copy's directory is held by its descriptor: where another directory takes its name behind its
+/// creation, the copy, the lock and the removal stay in the held one, and the directory at the name keeps
+/// its entries.
+#[test]
+fn a_directory_that_takes_the_copy_s_name_behind_its_creation_gets_no_entry_and_is_not_removed() {
+    let (former, _tenancy) = one_host();
+    let aside = former.dir().join("moved-copy");
+    let swapped = aside.clone();
+    super::boundary::MADE.set(Some(Box::new(move |made: &Path| {
+        std::fs::rename(made, &swapped).unwrap();
+        std::fs::create_dir(made).unwrap();
+        std::fs::write(made.join("kept"), b"another writer's").unwrap();
+    })));
+    let asked = asked_standby(former.dir(), (B, ATTACHED), true).unwrap();
+    assert_eq!(
+        asked.answer,
+        Err(crate::failover::reconcile::ReconcileError::SingleReach)
+    );
+    let taken = former.dir().join(format!("{COPY}.{}", std::process::id()));
+    let entries: Vec<_> = std::fs::read_dir(&taken)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(entries, ["kept"], "no lock and no store at the name");
+    assert_eq!(
+        std::fs::read(taken.join("kept")).unwrap(),
+        b"another writer's"
+    );
+    assert_eq!(
+        std::fs::read_dir(&aside).unwrap().count(),
+        0,
+        "the held directory is emptied where it stands"
+    );
+    std::fs::remove_dir_all(&taken).unwrap();
+    std::fs::remove_dir(&aside).unwrap();
 }

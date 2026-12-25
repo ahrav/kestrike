@@ -266,12 +266,12 @@ makes ahead of `fill` and `check`. In `cell/binding.rs` it returns the serial of
 `cell/binding_start.rs`, whose record holds no kind, it is `recorded_serial`. The `ebs` owner's preflight reads
 through `recorded_serial` in both forms.
 
-Beside it stands the function `single_reach`, the read of the mappings record that `cell/boundary.rs` makes
-ahead of a check of a refused successor. In `cell/binding.rs` it returns whether the recorded volume's kind and
-PCI pair map to a reach that one host alone holds, as the kind `hdd` on the EBS controller does. In
-`cell/binding_start.rs`, whose record holds no kind, it returns false for each record that `recorded_serial`
-reads, so a check in the start tree refuses the record of a refused successor with exit 2. Both forms refuse a
-state directory that holds no mappings record.
+Beside it stands the function `attached_volume`, the read of the mappings record that `cell/boundary.rs` makes
+ahead of a check of a refused successor. In `cell/binding.rs` it returns the recorded volume ID where the
+record's kind and PCI pair map to attached reach, as the kind `hdd` on the EBS controller does, and none for
+every other record it reads, a format 3 record among them. In `cell/binding_start.rs`, whose record holds no
+kind, it returns none for each record that `recorded_serial` reads, so a check in the start tree refuses the
+record of a refused successor with exit 2. Both forms refuse a state directory that holds no mappings record.
 
 ## The install tick
 

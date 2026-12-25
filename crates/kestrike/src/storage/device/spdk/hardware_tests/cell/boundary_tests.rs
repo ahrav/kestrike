@@ -3,7 +3,9 @@ use std::ffi::OsString;
 
 use serde_json::{Value, json};
 
-use super::boundary::{Excluded, Last, Record, Silent, UNMARKED, celled, given, instant};
+use super::boundary::{
+    Excluded, Last, Probe, Record, Silent, UNMARKED, celled, given, instant,
+};
 use super::exercise::{Exercise, GATED_SUCCESSOR};
 use super::ops::{Op, Outcome};
 use super::rules::{Composition, Event};
@@ -15,7 +17,9 @@ pub(crate) const PROBED: &str = concat!(
     r#""former":{"cell":"i-0123456789abcdef0","session":8589934594},"#,
     r#""invalidated":[[3,1]],"#,
     r#""last_acknowledged":{"at":"2026-12-24T09:59:30Z","key":7,"seq":31},"last_seq":31,"#,
-    r#""limits":["store-carried","zone-loop-played","one-store-writer"],"#,
+    r#""ledger":{"bytes":2048,"sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},"#,
+    r#""limits":["store-carried","zone-loop-played","one-store-writer","no-invalidation-asked","no-write-ruled-out"],"#,
+    r#""listened":true,"marked":"2026-12-24T10:10:05Z","#,
     r#""replies":[["fill","refused"],["get","miss"]],"run":"made-run-1","store":"carried","#,
     r#""successor":{"cell":"i-0fedcba9876543210","session":12884901890}}"#,
     "\n"
@@ -39,6 +43,12 @@ pub(crate) fn probed() -> Record {
                 "2026-12-24T10:05:00Z".to_owned(),
                 "2026-12-24T10:10:00Z".to_owned(),
             ],
+            marked: "2026-12-24T10:10:05Z".to_owned(),
+            listened: true,
+            ledger: Some((
+                2048,
+                "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".to_owned(),
+            )),
         },
         replies: vec![(Op::Fill, Outcome::Refused), (Op::Get, Outcome::Miss)],
         silent: None,
@@ -55,11 +65,12 @@ fn changed(change: impl FnOnce(&mut Value)) -> Result<Record, String> {
 fn the_record_reads_from_its_canonical_line_and_writes_that_line() {
     assert_eq!(Record::parse(PROBED), Ok(probed()));
     assert_eq!(probed().line(), PROBED);
-    let marked = Record {
+    let mut marked = Record {
         successor: (probed().successor.0, None),
         replies: Vec::new(),
         ..probed()
     };
+    *marked.ledger_mut() = None;
     assert_eq!(Record::parse(&marked.line()), Ok(marked.clone()));
     assert!(marked.line().contains(r#""session":null"#));
     for silent in [Silent::Ended, Silent::Unanswered] {
@@ -131,7 +142,10 @@ fn a_line_that_is_not_the_canonical_text_of_the_record_s_members_is_refused() {
         "invalidated",
         "last_acknowledged",
         "last_seq",
+        "ledger",
         "limits",
+        "listened",
+        "marked",
         "replies",
         "run",
         "store",
@@ -209,6 +223,11 @@ fn a_member_outside_its_form_is_refused() {
         json!(["2026-12-24T10:10:00Z", "2026-12-24T10:05:00Z"]),
         rise,
     );
+    refused("marked", json!("the mark"), "marked");
+    refused("ledger", json!(null), "ledger");
+    refused("ledger", json!({"bytes": 2048, "sha256": "e3b0"}), "ledger");
+    refused("ledger", json!({"bytes": "2048"}), "ledger");
+    refused("listened", json!("true"), "listened");
     refused("last_seq", json!(30), "last_seq");
     refused("last_seq", json!(null), "last_seq");
     refused("last_seq", json!("31"), "last_seq");
@@ -282,6 +301,7 @@ fn the_replies_are_the_fill_s_and_then_the_get_s_and_a_probed_record_with_fewer_
     let unprobed = |change: &dyn Fn(&mut Value)| {
         changed(|value| {
             value["successor"]["session"] = json!(null);
+            value["ledger"] = json!(null);
             value["replies"] = json!([]);
             change(value);
         })
@@ -332,8 +352,6 @@ fn an_instant_is_whole_seconds_of_utc_in_one_form_and_a_cell_is_an_instance_id()
     ] {
         assert!(!instant(text), "{text}");
     }
-    assert!("2026-12-24T09:59:59Z" < "2026-12-24T10:00:00Z");
-    assert!("2026-12-31T23:59:59Z" < "2027-01-01T00:00:00Z");
     for cell in ["i-0123456789abcdef0", "i-01234567"] {
         assert!(celled(cell), "{cell}");
     }
@@ -447,11 +465,11 @@ fn the_boundary_s_word_is_read_with_the_event_successor_alone() {
 pub(crate) const REFUSED: &str = concat!(
     r#"{"cycle":4,"excluded_by":"refused","#,
     r#""former":{"cell":"i-0123456789abcdef0","session":8589934594},"#,
-    r#""invalidated":[[3,1]],"#,
     r#""last_acknowledged":{"at":"2026-12-24T09:59:30Z","key":7,"seq":31},"last_seq":31,"#,
     r#""limits":["store-copied","provider-answer-stated","volume-record-laid"],"#,
-    r#""refusals":{"product":"SingleReach","#,
-    r#""provider":{"at":"2026-12-24T10:00:00Z","code":"VolumeInUse"}},"#,
+    r#""probe":{"key":5,"seq":32,"version":1},"#,
+    r#""refusals":{"product":"SingleReach","provider":{"at":"2026-12-24T10:00:00Z","#,
+    r#""code":"VolumeInUse","volume":"vol-0123456789abcdef0"}},"#,
     r#""replies":[["fill","acked"],["get","hit"]],"run":"made-run-1","store":"one-host","#,
     r#""successor":{"cell":"i-0fedcba9876543210","session":null}}"#,
     "\n"
@@ -460,12 +478,28 @@ pub(crate) const REFUSED: &str = concat!(
 pub(crate) fn refused() -> Record {
     Record {
         successor: (probed().successor.0, None),
+        invalidated: Vec::new(),
         excluded: Excluded::Refused {
             asked: "2026-12-24T10:00:00Z".to_owned(),
+            volume: "vol-0123456789abcdef0".to_owned(),
+            laid: true,
+            probe: Probe {
+                key: 5,
+                version: 1,
+                seq: Some(32),
+            },
         },
         replies: vec![(Op::Fill, Outcome::Acked), (Op::Get, Outcome::Hit)],
         ..probed()
     }
+}
+
+/// `unfilled` is `record` with no line of the probe's fill, as ahead of the fill's acknowledgment.
+fn unfilled(mut record: Record) -> Record {
+    if let Excluded::Refused { probe, .. } = &mut record.excluded {
+        probe.seq = None;
+    }
+    record
 }
 
 fn refused_with(change: impl FnOnce(&mut Value)) -> Result<Record, String> {
@@ -478,29 +512,39 @@ fn refused_with(change: impl FnOnce(&mut Value)) -> Result<Record, String> {
 fn a_refused_successor_s_record_reads_from_its_canonical_line_and_writes_that_line() {
     assert_eq!(Record::parse(REFUSED), Ok(refused()));
     assert_eq!(refused().line(), REFUSED);
+    assert!(!REFUSED.contains("invalidated"));
     assert!(!refused().taken_over());
     assert!(probed().taken_over());
-    let lodged = Record {
+    let lodged = unfilled(Record {
         replies: Vec::new(),
         ..refused()
+    });
+    assert!(lodged.line().contains(r#""probe":{"key":5,"seq":null,"version":1}"#));
+    assert_eq!(Record::parse(&lodged.line()), Ok(lodged.clone()));
+    let ended = Record {
+        silent: Some(Silent::Ended),
+        ..lodged
     };
-    assert_eq!(Record::parse(&lodged.line()), Ok(lodged));
-    for (replies, silent) in [
-        (vec![], Silent::Ended),
-        (vec![(Op::Fill, Outcome::Acked)], Silent::Unanswered),
-    ] {
-        let silenced = Record {
-            replies,
-            silent: Some(silent),
-            ..refused()
-        };
-        assert_eq!(Record::parse(&silenced.line()), Ok(silenced));
+    assert_eq!(Record::parse(&ended.line()), Ok(ended));
+    let stalled = Record {
+        replies: vec![(Op::Fill, Outcome::Acked)],
+        silent: Some(Silent::Unanswered),
+        ..refused()
+    };
+    assert_eq!(Record::parse(&stalled.line()), Ok(stalled));
+    let mut unlaid = refused();
+    if let Excluded::Refused { laid, .. } = &mut unlaid.excluded {
+        *laid = false;
     }
+    let two = r#""limits":["store-copied","provider-answer-stated"],"#;
+    assert!(unlaid.line().contains(two), "{}", unlaid.line());
+    assert_eq!(Record::parse(&unlaid.line()), Ok(unlaid));
 }
 
 #[test]
-fn a_refused_successor_s_record_holds_both_refusals_no_successor_session_and_no_takeover_member() {
-    let refusals = "refusals: the provider's code VolumeInUse with its instant, and the product's variant SingleReach";
+fn a_refused_successor_s_record_holds_both_refusals_its_volume_its_probe_and_no_successor_session()
+ {
+    let refusals = "refusals: the provider's code VolumeInUse with its instant and its volume, and the product's variant SingleReach";
     let named = |read: Result<Record, String>, what: &str, case: &str| {
         assert_eq!(read, Err(format!("the boundary record's {what}")), "{case}");
     };
@@ -521,13 +565,16 @@ fn a_refused_successor_s_record_holds_both_refusals_no_successor_session_and_no_
         let read = refused_with(|value| value["refusals"]["product"] = variant);
         named(read, refusals, case);
     }
+    for (volume, case) in [
+        (json!("vol-XYZ"), "a volume outside its form"),
+        (json!("i-0123456789abcdef0"), "an instance in the volume's place"),
+        (json!(null), "no volume"),
+    ] {
+        let read = refused_with(|value| value["refusals"]["provider"]["volume"] = volume);
+        named(read, refusals, case);
+    }
     let unprovided = refused_with(|value| {
-        drop(
-            value["refusals"]
-                .as_object_mut()
-                .unwrap()
-                .remove("provider"),
-        );
+        drop(value["refusals"].as_object_mut().unwrap().remove("provider"));
     });
     named(unprovided, refusals, "no provider's refusal");
     let unproduced = refused_with(|value| {
@@ -550,6 +597,8 @@ fn a_refused_successor_s_record_holds_both_refusals_no_successor_session_and_no_
     let members = "members";
     let detached = refused_with(|value| value["detached"] = json!("2026-12-24T10:00:00Z"));
     named(detached, members, "a detach beside the refusals");
+    let invalidated = refused_with(|value| value["invalidated"] = json!([[3, 1]]));
+    named(invalidated, members, "the invalidations of a takeover's record");
     let unrefused = refused_with(|value| {
         drop(value.as_object_mut().unwrap().remove("refusals"));
     });
@@ -559,8 +608,16 @@ fn a_refused_successor_s_record_holds_both_refusals_no_successor_session_and_no_
     named(carried, fixed, "a carried store beside a refusal");
     let listed = refused_with(|value| value["excluded_by"] = json!("listing"));
     named(listed, fixed, "a listing beside one host's store");
+    let one = refused_with(|value| value["limits"] = json!(["store-copied"]));
+    named(one, fixed, "one limit");
     let limits = refused_with(|value| {
-        value["limits"] = json!(["store-carried", "zone-loop-played", "one-store-writer"]);
+        value["limits"] = json!([
+            "store-carried",
+            "zone-loop-played",
+            "one-store-writer",
+            "no-invalidation-asked",
+            "no-write-ruled-out"
+        ]);
     });
     named(limits, fixed, "a takeover's limits");
     let relisted = changed(|value| {
@@ -572,10 +629,32 @@ fn a_refused_successor_s_record_holds_both_refusals_no_successor_session_and_no_
     });
     named(relisted, fixed, "a refusal's limits on a takeover's record");
 
-    let worded =
-        "silent: it stands where a probed record holds fewer than two replies, and nowhere else";
+    let placed = "probe: its seq is the line behind last_seq where the fill was acknowledged, and null elsewhere";
+    let far = refused_with(|value| value["probe"]["seq"] = json!(40));
+    named(far, placed, "a line that is not the one behind last_seq");
+    let at = refused_with(|value| value["probe"]["seq"] = json!(31));
+    named(at, placed, "the marked line itself");
+    let unplaced = refused_with(|value| value["probe"]["seq"] = json!(null));
+    named(unplaced, placed, "an acknowledged fill with no line");
+    let unfilled = refused_with(|value| value["replies"] = json!([["fill", "error"], ["get", "hit"]]));
+    named(unfilled, placed, "a line with no acknowledged fill");
+    let unmarked = refused_with(|value| {
+        value["last_seq"] = json!(null);
+        value["last_acknowledged"] = json!(null);
+        value["probe"]["seq"] = json!(null);
+        value["replies"] = json!([]);
+    });
+    named(unmarked, placed, "a record that marks no line");
+    let worded = refused_with(|value| value["probe"]["key"] = json!("5"));
+    named(worded, "probe", "a key that is no number");
+    let short = refused_with(|value| {
+        drop(value["probe"].as_object_mut().unwrap().remove("version"));
+    });
+    named(short, "probe", "no version");
+
+    let silent = "silent: it stands where a probed record holds fewer than two replies, and nowhere else";
     let one = refused_with(|value| value["replies"] = json!([["fill", "acked"]]));
-    named(one, worded, "one reply and no word");
+    named(one, silent, "one reply and no word");
     let both = refused_with(|value| value["silent"] = json!("ended"));
-    named(both, worded, "two replies and a word");
+    named(both, silent, "two replies and a word");
 }

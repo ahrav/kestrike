@@ -1505,7 +1505,6 @@ fn the_result_s_members_are_the_members_of_the_cell_s_check() {
         clean: true,
         event: Event::Plain,
         peer: None,
-        boundary: None,
         start_us: None,
     };
     let cell = check(&scene, (ledger, &mut book), None, &mut || None).unwrap();

@@ -681,7 +681,6 @@ fn cell_result() -> Value {
         clean: false,
         event: Event::Plain,
         peer: None,
-        boundary: None,
         start_us: None,
     };
     check(&scene, (ledger, &mut book), None, &mut || None).unwrap()

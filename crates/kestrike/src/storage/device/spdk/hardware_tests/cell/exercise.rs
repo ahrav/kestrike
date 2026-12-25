@@ -216,32 +216,48 @@ Optional:
                              earlier accepted open of this cell in the cycle. Behind the record rule 6
                              judges the former owner: it reads check:6 where a reply is an
                              acknowledgment, a hit or a mismatched read, where the peer's ledger holds a
-                             line behind last_seq, and where the record states silent. The record states
+                             line behind last_seq, where the record's last acknowledgment bears an instant
+                             behind the second listing's, and check:6-silent where the record states silent,
+                             which shows no reply and no acknowledgment. The record states
                              the store as carried: rule 2 then holds a hit to the former's lines at or
                              below last_seq ahead of the cell's own, and at the open that took the store
                              over rule 3 owes a warm open and a hit of each key whose last such line is
                              a fill, and check refills no key. Behind CLOCK check prints one line
                              INVALIDATED for each invalidation the former acknowledged at or below
                              last_seq: its key, its version and this cell's answer, miss, later or
-                             stale. fill reads the record's form, run and cycle alone.
+                             stale. Beside them RESULT carries the member inherited: owed, the count of
+                             keys whose last line at or below last_seq is a fill and that this cell's
+                             ledger names in no line, hit, how many of them answered a hit, and missed
+                             and excused, the others by number, excused where the key is that of the
+                             former's first unrecorded act. A check behind this cell's own fill owes
+                             none, so the first check alone shows what the former acknowledged; the
+                             report's missed_fills counts the missed and excused keys too. fill reads
+                             the record's form, run and cycle alone, and exits 2 on a record of the
+                             second form.
                              The record has a second form, which the gated case refused leaves on the
-                             owner's host of a volume that one host alone reaches: excluded_by reads
-                             refused and store reads one-host, refusals holds the provider's error
-                             code VolumeInUse with the instant the attach was asked and the product's
-                             variant SingleReach, the successor's session is null, and the record
-                             holds neither the detach nor the listings. check takes it with the event
-                             successor and no peer, on the owner's own cell, and exits 2 where it is
-                             given beside a peer, names another run, cycle or former cell than this
-                             cell's and this host, a successor session, another code or another
-                             variant, or holds no reply and no word silent; where the state
-                             directory's mappings record states a volume of shared reach or none
-                             stands; behind a gated open; and where a record of the first form is
-                             given with no peer. Behind it rule 6 judges the owner's service: it reads
-                             check:6 unless the two replies are an acknowledged fill and a hit, the
-                             judged open stands under the record's former session, and the ledger's
-                             first line behind last_seq is a fill under that session. Rules 1 to 3
-                             judge the owner as a check with no event does, and check prints no line
-                             INVALIDATED
+                             owner's host of a volume of attached reach: excluded_by reads refused and
+                             store reads one-host; refusals holds the provider's error code VolumeInUse
+                             with the instant the attach was asked and the volume, and the product's
+                             variant SingleReach; probe names the key and the version of the fill the
+                             case asked for and the seq of the ledger line it appended behind the
+                             acknowledgment, or null; the successor's session is null; and the record
+                             holds neither the detach, the listings nor the invalidations. check takes
+                             it with the event successor and no peer, on the owner's own cell, and
+                             exits 2 where it is given beside a peer, is another text than
+                             cell-boundary.<ordinal> of the last start in the state directory, names
+                             another run, cycle or former cell than this cell's and this host, a
+                             successor session, another code or another variant, or holds no reply and
+                             no word silent; where the state directory's mappings record names another
+                             volume, states no volume of attached reach or does not stand; behind a
+                             gated open; and where a record of the first form is given with no peer.
+                             Behind it rule 6 judges the owner's service: it reads check:6 unless the
+                             two replies are an acknowledged fill and a hit, the judged open stands
+                             under the record's former session, the ledger holds at the probe's seq a
+                             fill of the probe's key and version under that session, and no ledger
+                             line stands under a later session; a record that states silent reads
+                             check:6-silent. While the ledger lacks the probe's line check refills no
+                             key. Rules 1 to 3 judge the owner as a check with no event does, and
+                             check prints no line INVALIDATED
   KESTRIKE_ALLOW_NO_IOMMU=1  on a host with no guest IOMMU. Behind a stop that exits 1 there, reboot the
                              host before the next bind.
 Set by start for the owner alone:
@@ -361,7 +377,7 @@ open, end, tenure, took or ready record above the last start; the last start's s
 record, an open record of the last start with no tenure record, and a warm or cold open with no ready record;
 and, where the last open names no owner file, a record of an earlier start. check exits 2 too behind a warm
 or cold open with no pattern record, which it reads ahead of the end record; a check that is given the takeover
-boundary takes the seed and the key count from the peer's ledger, so it judges a successor ahead of that cell's
+boundary holds the peer's ledger to the cell's seed and key count and judges a successor ahead of that cell's
 own fill, with no pattern record and no ledger. fill and check exit 2 too where the
 pattern record that they read ahead of the ledger cannot be read or names another workload, seed or key count.
 stop exits 0 in three cases, each with the device released before the limit:
@@ -1483,7 +1499,6 @@ pub(crate) struct Scene<'c> {
     pub(crate) clean: bool,
     pub(crate) event: Event,
     pub(crate) peer: Option<Peer<'c>>,
-    pub(crate) boundary: Option<Boundary<'c>>,
     pub(crate) start_us: Option<u64>,
 }
 
@@ -1563,7 +1578,8 @@ pub(crate) fn judged(
     call: Option<&mut dyn Call>,
     clock: &mut dyn FnMut() -> Option<u64>,
 ) -> Result<(Value, u64), String> {
-    judged_under(scene, held, call, clock, Arm::Event).map(|(result, missed, _)| (result, missed))
+    judged_under(scene, None, held, call, clock, Arm::Event)
+        .map(|(result, missed, _)| (result, missed))
 }
 
 pub(crate) type Judgment = (Value, u64, Vec<(u64, u64, Stood)>);
@@ -1572,13 +1588,14 @@ pub(crate) type Judgment = (Value, u64, Vec<(u64, u64, Stood)>);
 /// of `Composition::Cache` whose checkpoint note is unread.
 pub(crate) fn judged_under(
     scene: &Scene<'_>,
+    boundary: Option<Boundary<'_>>,
     (mut ledger, book): (Ledger, &mut Book),
     call: Option<&mut dyn Call>,
     clock: &mut dyn FnMut() -> Option<u64>,
     arm: Arm,
 ) -> Result<Judgment, String> {
     let (pattern, open) = (scene.pattern, scene.open);
-    let given = (scene.peer.is_some(), scene.boundary.is_some());
+    let given = (scene.peer.is_some(), boundary.is_some());
     super::boundary::given(open.composition, scene.event, given)?;
     if open.unread() {
         return Err(UNREAD.to_owned());
@@ -1591,10 +1608,11 @@ pub(crate) fn judged_under(
         answers: &[],
         event: scene.event,
         peer: scene.peer,
-        boundary: scene.boundary,
+        boundary,
     };
     history.history_under(arm)?;
     let admitted = history.admitted();
+    let witnessed = boundary.is_none_or(|boundary| boundary.witnessed(&ledger));
     let keys = usize::try_from(pattern.keys).map_err(|_| "the pattern's keys")?;
     let mut fills = vec![None::<u64>; keys];
     for line in &ledger.lines {
@@ -1661,7 +1679,7 @@ pub(crate) fn judged_under(
             unanswered = (0..keys).filter(|&key| missed(key)).count() as u64;
         }
         let tail = ledger.lines.last().map(|line| line.session);
-        let own = (open.session).filter(|own| admitted && rises(tail, *own));
+        let own = (open.session).filter(|own| admitted && witnessed && rises(tail, *own));
         let missed: Vec<(u64, u64)> = (0..pattern.keys)
             .filter(|&key| own.is_some() && answers[key as usize] == Answer::Miss)
             .filter_map(|key| Some((key, fills[key as usize]?)))
@@ -1693,7 +1711,7 @@ pub(crate) fn judged_under(
         answers: &answers,
         event: scene.event,
         peer: scene.peer,
-        boundary: scene.boundary,
+        boundary,
     };
     let failed = case.verdict_under(arm)?;
     let timed = open.open == Opened::Warm || admitted;
@@ -1713,6 +1731,18 @@ pub(crate) fn judged_under(
     });
     if let Some(order) = case.order().filter(|_| failed.is_none()) {
         result["order"] = order.word().into();
+    }
+    if let Some(inherited) = case.inherited_under(arm)? {
+        if !scene.clean {
+            let missed = inherited.missed.len() + inherited.excused.len();
+            unanswered = unanswered.saturating_add(missed as u64);
+        }
+        result["inherited"] = json!({
+            "owed": inherited.owed,
+            "hit": inherited.hit,
+            "missed": inherited.missed,
+            "excused": inherited.excused,
+        });
     }
     Ok((result, unanswered, case.invalidated()))
 }

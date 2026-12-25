@@ -21267,13 +21267,12 @@ fn a_gated_open_whose_start_s_record_is_unread_is_refused_ahead_of_any_request()
             clean: false,
             event: Event::Plain,
             peer: None,
-            boundary: None,
             start_us: None,
         };
         let mut call = mem;
         let mut clock = || Some(3_000_000);
         let held = (ledger, &mut book);
-        judged_under(&scene, held, Some(&mut call), &mut clock, Arm::Event)
+        judged_under(&scene, None, held, Some(&mut call), &mut clock, Arm::Event)
     };
     assert_eq!(
         judged(&parsed, &mut mem),
@@ -22226,13 +22225,13 @@ fn judged_under_refuses_a_gated_scene_with_the_event_successor_or_a_peer_ahead_o
             clean: false,
             event,
             peer,
-            boundary: None,
             start_us: None,
         };
         let mut call = mem;
         let mut clock = || Some(3_000_000);
         judged_under(
             &scene,
+            None,
             (ledger, &mut book),
             Some(&mut call),
             &mut clock,
