@@ -29,7 +29,7 @@
 //! the run, and the words that [`asked`] refuses, by their form, by the job's fit to a module
 //! and by a value that names an absolute path, stand ahead of the command's reading of the
 //! place: no place is known then and no file is touched, so a receipt of an earlier run
-//! stays. Every other refusal stands behind the place, which the run has cleared by then,
+//! stays. A refusal behind that reading finds the place cleared,
 //! also where the words alone decide it: words other than the row's own judge, a job no arm
 //! serves, exact tests for an arm that judges records alone, and a ledger or a project file
 //! whose path the tree's reader refuses. A receipt's `key` is equal across two runs of one build of the verifier that each
