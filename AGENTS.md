@@ -402,7 +402,14 @@ rows in the same change. The cases of
 `crates/kestrike-reconciler/src/cli_tests.rs` and
 `crates/kestrike-reconciler/src/state_tests.rs` read the unit as well, and
 `crates/kestrike-tools/tests/readiness_words/tables/RB-census.json` pins one
-line of it. When you change
+line of it. When you change the owner supervisor's unit file
+`crates/kestrike-aws/kestrike-owner@.service`, update
+`docs/runbooks/failover/RB-activation.md` in the same change and raise its
+revision, with the rows of the word table
+`crates/kestrike-tools/tests/readiness_words/tables/owner-unit.json`, which
+holds the unit's lines beside the sentences of that runbook's step 1 that
+quote them; the cases of `crates/kestrike-aws/tests/owner_service.rs` read
+the unit as well. When you change
 `scripts/bind-holders.sh`, update `docs/runbooks/failover/RB-bind-volume.md`
 in the same change and raise its revision: step 2 of that runbook is the
 script's run and states what the script prints and how it exits, and no check
