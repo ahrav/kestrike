@@ -293,6 +293,7 @@ fn checked_out(
     // The diff step writes `info/attributes`, and a repository made from no template holds no `info`.
     directory(&checkout.join(".git/info"));
     repository.run(&checkout, &remote, &[&repository.top]);
+    crate::pre_push_checks::push::unpacked(&checkout);
     let fetch = ["fetch", "-q", "--depth=1", "origin", head];
     repository.run(&checkout, &fetch, &[]);
     let detach = ["checkout", "-q", "--detach", "FETCH_HEAD"];

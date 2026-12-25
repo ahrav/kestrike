@@ -44,7 +44,7 @@ use crate::storage::{
 };
 
 #[path = "duties_power_cut_tests.rs"]
-pub(super) mod power_cut_tests;
+pub(crate) mod power_cut_tests;
 
 /// `NEVER` puts the time ceiling beyond the test duration, so only a due publication starts a capture pass.
 pub(crate) const NEVER: u64 = 1 << 60;
@@ -182,8 +182,8 @@ fn step_duties_every<'w>(
 }
 
 /// [`step_duties`] whose lane reaches the stage's store through `store`, with a step period of `step_us`.
-pub(super) fn step_duties_on<'w, S: crate::storage::store::Store>(
-    stage: &Stage<'w>,
+pub(super) fn step_duties_on<'w, S: crate::storage::store::Store, D: crate::storage::Disk>(
+    stage: &Stage<'w, D>,
     store: S,
     policy: Option<CapturePolicy>,
     step_us: u64,

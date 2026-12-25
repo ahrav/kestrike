@@ -427,13 +427,14 @@ impl Repository {
 
     fn run(&self, args: &[&str]) -> Output {
         let mut git = git_command(&self.top, &self.environment, every);
-        git.args([
-            "-c",
-            "commit.gpgsign=false",
-            "-c",
-            "core.hooksPath=/dev/null",
-        ])
-        .args(args);
+        crate::git_support::unmaintained(&mut git)
+            .args([
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+            ])
+            .args(args);
         crate::restart::bounded(git, LIMIT)
     }
 
