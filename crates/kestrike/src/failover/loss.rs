@@ -381,7 +381,25 @@ pub(crate) const RECEIPT_WRITE_MAX: u16 = RECEIPT_VERSION;
 
 #[cfg(test)]
 thread_local! {
-    pub(crate) static MARK_WRITER: core::cell::Cell<bool> = const { core::cell::Cell::new(true) };
+    static MARK_WRITER: core::cell::Cell<bool> = const { core::cell::Cell::new(true) };
+}
+
+#[cfg(test)]
+pub(crate) struct WriterHeld;
+
+#[cfg(test)]
+impl WriterHeld {
+    pub(crate) fn set() -> Self {
+        MARK_WRITER.set(false);
+        Self
+    }
+}
+
+#[cfg(test)]
+impl Drop for WriterHeld {
+    fn drop(&mut self) {
+        MARK_WRITER.set(true);
+    }
 }
 
 pub(crate) fn marks_written() -> bool {
