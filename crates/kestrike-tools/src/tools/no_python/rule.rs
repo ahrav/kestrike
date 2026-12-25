@@ -419,10 +419,12 @@ pub fn matched(
 /// The pieces are read once, from the last to the first, and a piece that opens a group
 /// takes the entry of the piece behind its group, so no group is walked for a second
 /// constant. A `=` read while a `)` waits for the `(` of its group is kept where the piece
-/// behind it is a literal for which `named` holds and a `;` follows that, and the `(` of
+/// behind it is a literal for which `named` holds and a `;` follows that, both ahead of
+/// the nearest such `)`, and the `(` of
 /// a call finds the end of the search inside its group among the `=` kept. So `named` is
 /// called once at the most for a piece, whatever groups stand around a value or between
-/// it and the `(` of a call. `kind` is called once for each piece and, for a `{` and for
+/// it and the `(` of a call, and `named` and `kind` are asked about no piece behind such a
+/// `)` or behind the last piece. `kind` is called once for each piece and, for a `{` and for
 /// a `(` that a `)` closes, for up to two pieces ahead of it as well, and for the second
 /// piece behind a `=` whose literal `named` holds for: three times the count of the
 /// pieces at the most.
@@ -459,10 +461,12 @@ pub fn valued(
         // that opens the group of a macro's call does.
         let mut called = || index >= 2 && kind(index - 1) == b'!' && kind(index - 2) == b'a';
         next = match piece {
-            // A `)` that waits stands behind this `=`, and behind a literal that follows the
-            // `=`, so both pieces asked about are pieces of the source.
+            // The literal and the `;` asked about stand ahead of the nearest `)` that waits,
+            // and so among the pieces: a `=` with fewer than two pieces ahead of that `)`
+            // asks nothing.
             b'=' => {
-                if !rounds.is_empty() && named(index + 1) && kind(index + 2) == b';' {
+                let inside = rounds.last().is_some_and(|close| index + 2 < *close);
+                if inside && named(index + 1) && kind(index + 2) == b';' {
                     kept(&mut values, index, room)?;
                 }
                 index

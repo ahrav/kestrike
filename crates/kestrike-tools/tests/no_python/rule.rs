@@ -2617,6 +2617,10 @@ fn the_matching_of_brackets_asks_for_each_piece_a_bounded_number_of_times() {
 /// value takes the room of three lists of 32 indexes and has no result with a byte less,
 /// which a reader that keeps the `=` in a list it charges to nothing passes. And a `=`
 /// that no `)` stands behind asks nothing: a reader that asks at every `=` asks once.
+/// A `=` directly ahead of the `)` that waits asks nothing either. In the last list a call
+/// holds a `=` alone, `named` holds for every piece and `kind` fails behind the last one: a
+/// reader that asks about the two pieces behind each such `=` asks `named` about the `)`
+/// and `kind` about a piece that the list has not.
 #[test]
 fn the_search_for_a_constant_s_value_asks_for_each_piece_a_bounded_number_of_times() {
     let within = |kinds: &[u8], mut room: usize| {
@@ -2682,6 +2686,9 @@ fn the_search_for_a_constant_s_value_asks_for_each_piece_a_bounded_number_of_tim
     assert_eq!(stops, [3, 3, 3, 3, 2, 7, 7]);
     assert_eq!(within(b"a!(=p;)", room - 1), None);
     assert_eq!(valuing(b"a:=p"), (vec![2, 2, 2, 4], 4, 0));
+    let alone = b"a!(=)";
+    let stops = valued(5, |index| alone[index], |_| true, &mut { usize::MAX });
+    assert_eq!(stops, Some(vec![5, 5, 5, 3, 5]));
 }
 
 /// A source of declarations whose square bracket never closes has its verdict. The source
