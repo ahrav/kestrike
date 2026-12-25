@@ -11712,10 +11712,7 @@ fn a_kept_invalidated_waits_on_its_own_peer_s_ring_and_leaves_with_its_own_peer_
         );
         let kept = scene.owner.kept_invalidated().iter();
         let kept: Vec<u64> = kept.map(|(asker, _)| asker.request).collect();
-        assert!(
-            !kept.is_empty(),
-            "peer 0's answers outlast the replacement"
-        );
+        assert!(!kept.is_empty(), "peer 0's answers outlast the replacement");
         assert_eq!(
             kept,
             asked[0][asked[0].len() - kept.len()..],
@@ -11728,13 +11725,13 @@ fn a_kept_invalidated_waits_on_its_own_peer_s_ring_and_leaves_with_its_own_peer_
     });
 }
 
-/// A pair still held when its asker's session ends leaves no kept answer, at reply rings of one. Two INVALIDATEs of each peer stand held, peer 0's first, while peer 1's session is replaced, or while every session ends with no successor; where it was replaced, peer 1's new session then sends a fifth INVALIDATE. One page write acknowledges them all and no pair stays held. A ring takes each peer's first INVALIDATED, and the send round discards those of an ended session by their epoch. Of the refused answers the owner keeps those of an active session alone, each read by its own asker: peer 0's and the new session's where peer 1 was replaced, and none where every session ended. No answer of an ended session holds a place or reaches peer 1, which receives the INVALIDATED of its new session's request where it has one. The write and the polls behind it count no dropped reply: the refused answer of an ended session is dropped uncounted.
+/// A pair still held when its asker's session ends leaves no kept answer, at reply rings of one. Two INVALIDATEs of each peer stand held, peer 0's first, while peer 1's session is replaced, or while every session ends with no successor; where it was replaced ahead of the write, peer 1's new session then sends a fifth INVALIDATE. One page write acknowledges them all and no pair stays held. In a third row the write is begun first and peer 1's session is replaced while it is in flight, as a write that runs across polls meets it, and the write's reply is applied behind the replacement. A ring takes each peer's first INVALIDATED, and the send round discards those of an ended session by their epoch. Of the refused answers the owner keeps those of an active session alone, each read by its own asker as the reply is applied: peer 0's and the new session's where peer 1 was replaced, and none where every session ended. No answer of an ended session holds a place or reaches peer 1, which receives the INVALIDATED of its new session's request where it has one. The write and the polls behind it count no dropped reply: the refused answer of an ended session is dropped uncounted.
 #[test]
 fn an_invalidated_of_a_session_that_ended_while_its_pair_was_held_is_not_kept() {
     use super::owner_drain_tests::invalidated;
-    use crate::storage::page_coverage::page_of;
+    use crate::storage::page_coverage::{Cover, page_of};
     use crate::storage::store_tests::record;
-    for replaced in [true, false] {
+    for row in ["replaced", "no successor", "replaced in flight"] {
         scene_with(ONE_REPLY_RING, &PRINCIPALS, |mut scene| {
             let store = crate::storage::store_tests::seeded_under(scene.owner.tenure());
             let (fencing, mut client) = fenced_coverage(&store, scene.owner.tenure());
@@ -11754,36 +11751,53 @@ fn an_invalidated_of_a_session_that_ended_while_its_pair_was_held_is_not_kept() 
             for (peer, slot) in [(0, 1), (0, 2), (1, 3), (1, 4)] {
                 ask(&mut scene, peer, slot);
             }
-            let (live, reached) = if replaced {
-                scene.reopen(1);
-                ask(&mut scene, 1, 5);
-                let kept = vec![(PeerId(0), request(2, 1)), (PeerId(1), request(5, 1))];
-                (kept, vec![request(5, 1)])
-            } else {
-                scene.owner.end_sessions();
-                (Vec::new(), Vec::new())
+            // In the third row the write carries the four pairs before the session changes.
+            let begun = (row == "replaced in flight")
+                .then(|| scene.owner.cover_begin(None, 0).unwrap().expect("a write"));
+            let (live, reached) = match row {
+                "replaced" => {
+                    scene.reopen(1);
+                    ask(&mut scene, 1, 5);
+                    let kept = vec![(PeerId(0), request(2, 1)), (PeerId(1), request(5, 1))];
+                    (kept, vec![request(5, 1)])
+                }
+                "replaced in flight" => {
+                    scene.reopen(1);
+                    (vec![(PeerId(0), request(2, 1))], Vec::new())
+                }
+                _ => {
+                    scene.owner.end_sessions();
+                    (Vec::new(), Vec::new())
+                }
             };
             let dropped = scene.owner.serve_report().dropped_replies;
             let mut acknowledged = Vec::new();
-            scene
-                .owner
-                .cover_pending(&mut client, &mut acknowledged, 0)
-                .unwrap();
+            match begun {
+                Some(write) => {
+                    let reply = write.run(&mut client);
+                    let ended = scene.owner.cover_end(reply, &mut acknowledged, 0);
+                    assert!(matches!(ended, Ok(Cover::Done)), "{row}: {ended:?}");
+                }
+                None => scene
+                    .owner
+                    .cover_pending(&mut client, &mut acknowledged, 0)
+                    .unwrap(),
+            }
             assert_eq!(
                 acknowledged.len(),
                 4 + reached.len(),
-                "one write covers each"
+                "{row}: one write covers each"
             );
-            assert_eq!(scene.owner.held_invalidations(), 0, "replaced: {replaced}");
+            assert_eq!(scene.owner.held_invalidations(), 0, "{row}");
             let kept = scene.owner.kept_invalidated().iter();
             let kept: Vec<_> = kept.map(|(asker, _)| (asker.peer, asker.request)).collect();
-            assert_eq!(kept, live, "replaced: {replaced}");
+            assert_eq!(kept, live, "{row}");
             scene.turns(4);
-            assert_eq!(invalidated(&mut scene), reached, "replaced: {replaced}");
+            assert_eq!(invalidated(&mut scene), reached, "{row}");
             assert_eq!(
                 scene.owner.serve_report().dropped_replies,
                 dropped,
-                "no refused INVALIDATED counts as dropped, an ended session's among them: replaced: {replaced}"
+                "{row}: no refused INVALIDATED counts as dropped, an ended session's among them"
             );
         });
     }
