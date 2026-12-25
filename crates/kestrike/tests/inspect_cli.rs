@@ -995,17 +995,16 @@ fn bind_record_reads_a_directory_with_no_record_and_refuses_an_argument_outside_
 }
 
 mod format_words {
-    use std::ffi::{CString, OsStr};
+    use std::ffi::OsStr;
     use std::fs;
-    use std::os::unix::ffi::OsStrExt;
     use std::path::Path;
     use std::process::{Command, Stdio};
-    use std::time::{Duration, Instant};
 
     use kestrike::failover::rollout::{Family, FormatSet};
     use kestrike::version::{Declared, SET_BYTES};
     use sha2::Digest;
 
+    use super::clock_probe::{ended, fifo};
     use super::{inspect, scratch, status, version};
 
     const CENSUS: &str = "family=Census reads=1-1 writes=1-1\n";
@@ -1086,7 +1085,9 @@ mod format_words {
     fn format_compare_ends_0_for_two_sets_that_each_read_every_version_the_other_writes() {
         let dir = scratch("format-compatible");
         let wide = plain().replace(CENSUS, "family=Census reads=1-2 writes=1-1\n");
-        let ahead = plain().replace(CENSUS, "family=Census reads=1-2 writes=2-2\n");
+        let ahead = (plain().replace(CENSUS, "family=Census reads=1-2 writes=2-2\n"))
+            .replace(&"ab".repeat(32), &"cd".repeat(32));
+        assert_ne!(wide.lines().nth(1), ahead.lines().nth(1));
         let own = String::from_utf8(inspect(&["format-set".as_ref()]).stdout).unwrap();
         for (present, target) in [(&wide, &ahead), (&ahead, &wide), (&own, &own)] {
             assert_eq!(
@@ -1109,7 +1110,8 @@ mod format_words {
         };
         assert_eq!(compared(&dir, &old, &new), said("PresentReads"));
         assert_eq!(compared(&dir, &new, &old), said("TargetReads"));
-        let both = new.replace(PROBE, "family=Probe reads=2-2 writes=2-2\n");
+        let both = (new.replace(PROBE, "family=Probe reads=2-2 writes=2-2\n"))
+            .replace(&"ab".repeat(32), &"cd".repeat(32));
         let mut lines: Vec<&str> = both.lines().collect();
         lines[2..].reverse();
         assert_eq!(lines[2], "family=AttachmentEra reads=1-1 writes=1-1");
@@ -1177,37 +1179,23 @@ mod format_words {
         fs::write(&long, vec![b'a'; usize::try_from(SET_BYTES).unwrap() + 1]).unwrap();
         let outside = dir.join("outside.set");
         fs::write(&outside, b"format-set=1\n\xff\n").unwrap();
-        let fifo = dir.join("fifo.set");
-        let c_path = CString::new(fifo.as_os_str().as_bytes()).unwrap();
-        // SAFETY: `c_path` is a NUL-terminated string that outlives the call.
-        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+        let pipe = dir.join("fifo.set");
+        fifo(&pipe);
         for (path, said) in [
             (&absent, "No such file or directory (os error 2)"),
             (&dir, "not a regular file"),
-            (&fifo, "not a regular file"),
+            (&pipe, "not a regular file"),
             (&long, "longer than 65536 bytes"),
             (&outside, "invalid utf-8 sequence of 1 bytes from index 13"),
         ] {
             for (name, present, target) in [("--present", path, &whole), ("--target", &whole, path)]
             {
-                let mut child = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
+                let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"));
+                command
                     .env_clear()
                     .args(words(present, target))
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .spawn()
-                    .unwrap();
-                let deadline = Instant::now() + Duration::from_secs(10);
-                while child.try_wait().unwrap().is_none() {
-                    if Instant::now() >= deadline {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        panic!("{name} {path:?}: the word still ran after ten seconds");
-                    }
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-                let output = child.wait_with_output().unwrap();
+                    .stdin(Stdio::null());
+                let output = ended(command).unwrap();
                 assert_eq!(
                     String::from_utf8_lossy(&output.stderr),
                     refusal(name, path, said)
@@ -1228,6 +1216,10 @@ mod format_words {
             ),
             (
                 &["format-compare", "--target", "a"],
+                "--present and --target are required",
+            ),
+            (
+                &["format-compare", "--present", "a"],
                 "--present and --target are required",
             ),
             (
@@ -1256,10 +1248,19 @@ mod format_words {
         let dir = scratch("format-full");
         let whole = dir.join("whole.set");
         fs::write(&whole, plain()).unwrap();
-        let compare = words(&whole, &whole);
+        let ahead = dir.join("ahead.set");
+        fs::write(
+            &ahead,
+            plain().replace(CENSUS, "family=Census reads=2-2 writes=2-2\n"),
+        )
+        .unwrap();
+        let refused = inspect(&words(&whole, &ahead));
+        assert_eq!(status(&refused), Some(1), "premise: the pair is refused");
+        let (compare, refuse) = (words(&whole, &whole), words(&whole, &ahead));
         for (word, args) in [
             ("format-set", &["format-set".as_ref()][..]),
             ("format-compare", &compare[..]),
+            ("format-compare", &refuse[..]),
         ] {
             let full = fs::OpenOptions::new()
                 .write(true)
@@ -1275,9 +1276,52 @@ mod format_words {
                 String::from_utf8_lossy(&output.stderr),
                 format!(
                     "kestrike-inspect: {word}: writing the answer: No space left on device (os error 28)\n"
+                ),
+                "{args:?}"
+            );
+            assert_eq!(status(&output), Some(2), "{args:?}");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_answer_at_the_file_size_limit_ends_2_and_not_by_the_limit_s_signal() {
+        use std::os::unix::process::ExitStatusExt;
+        let dir = scratch("format-limit");
+        let whole = dir.join("whole.set");
+        fs::write(&whole, plain()).unwrap();
+        let answer = dir.join("answer");
+        let limited = |script: &str, words: &[&OsStr]| {
+            Command::new("/bin/sh")
+                .env_clear()
+                .current_dir(&dir)
+                .args(["-c", script, "sh"])
+                .args(words)
+                .stdout(fs::File::create(&answer).unwrap())
+                .output()
+                .unwrap()
+        };
+        let premise = limited("ulimit -f 0; echo answer", &[]);
+        assert_eq!(
+            premise.status.signal(),
+            Some(libc::SIGXFSZ),
+            "premise: a write at the limit ends a process by the limit's signal: {premise:?}"
+        );
+        let inspector = OsStr::new(env!("CARGO_BIN_EXE_kestrike-inspect"));
+        let compare = words(&whole, &whole);
+        for (word, args) in [
+            ("format-set", &["format-set".as_ref()][..]),
+            ("format-compare", &compare[..]),
+        ] {
+            let output = limited("ulimit -f 0; exec \"$@\"", &[&[inspector], args].concat());
+            assert_eq!(
+                String::from_utf8_lossy(&output.stderr),
+                format!(
+                    "kestrike-inspect: {word}: writing the answer: File too large (os error 27)\n"
                 )
             );
             assert_eq!(status(&output), Some(2), "{word}");
+            assert_eq!(fs::read(&answer).unwrap(), b"", "{word}");
         }
         let _ = fs::remove_dir_all(&dir);
     }
@@ -2048,7 +2092,7 @@ mod clock_probe {
     }
 
     /// Makes a FIFO at `path`, which no process opens for writing.
-    fn fifo(path: &Path) {
+    pub(super) fn fifo(path: &Path) {
         let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
         // SAFETY: `c_path` is a NUL-terminated string that outlives the call.
         let made = unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) };
@@ -2074,7 +2118,7 @@ mod clock_probe {
     /// killed and the case fails, so an open that waits for a pipe's writer fails its case and does not hold the
     /// suite. The run is not held to the directory's listing, which reads each entry's bytes and would wait at a
     /// pipe itself. The error is that of a child that did not start.
-    fn ended(mut command: Command) -> std::io::Result<Output> {
+    pub(super) fn ended(mut command: Command) -> std::io::Result<Output> {
         use std::process::Stdio;
         use std::time::{Duration, Instant};
 
@@ -2087,7 +2131,7 @@ mod clock_probe {
             if Instant::now() >= deadline {
                 let _ = child.kill();
                 let _ = child.wait();
-                panic!("the probe waited at a pipe: {command:?}");
+                panic!("the command waited at a pipe: {command:?}");
             }
             std::thread::sleep(Duration::from_millis(20));
         }

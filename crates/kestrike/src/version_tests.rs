@@ -156,10 +156,31 @@ fn the_set_text_names_the_form_the_digest_and_each_family_once_and_reads_back_to
         Some("executable-sha256=000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
     );
     let named: Vec<&str> = lines.map(|line| line.split(' ').next().unwrap()).collect();
-    let families: Vec<String> = (Family::ALL.iter())
-        .map(|family| format!("family={family:?}"))
-        .collect();
+    let families = [
+        "family=ShardRecord",
+        "family=VolumeRecord",
+        "family=CoveragePage",
+        "family=Census",
+        "family=Receipt",
+        "family=HostRecord",
+        "family=Activation",
+        "family=RecordHeader",
+        "family=RecoveryBlock",
+        "family=CheckpointUnit",
+        "family=Watermark",
+        "family=Assignment",
+        "family=Frame",
+        "family=ClockContract",
+        "family=Mappings",
+        "family=Link",
+        "family=Report",
+        "family=Request",
+        "family=Heartbeat",
+        "family=Probe",
+        "family=AttachmentEra",
+    ];
     assert_eq!(named, families);
+    assert_eq!(families.len(), Family::COUNT);
     let set = FormatSet::current();
     assert_eq!(Declared::read(&text), Ok(Declared { digest, set }));
 }
@@ -269,10 +290,13 @@ fn a_text_outside_the_form_is_refused_with_the_line_or_the_family_it_fails_on() 
 #[test]
 fn a_source_is_taken_whole_up_to_the_bound_and_refused_beyond_it_or_outside_utf_8() {
     let bound = usize::try_from(SET_BYTES).unwrap();
-    let long = vec![b'a'; bound + 1];
+    let long = vec![b'a'; bound + 2];
     let fits = Declared::text(&long[..bound]).unwrap();
     assert_eq!(fits.map(|text| text.len()), Some(bound));
-    assert_eq!(Declared::text(&long[..]).unwrap(), None);
+    assert_eq!(Declared::text(&long[..=bound]).unwrap(), None);
+    let mut source = &long[..];
+    assert_eq!(Declared::text(&mut source).unwrap(), None);
+    assert_eq!(source.len(), 1);
     let outside = Declared::text(&b"format-set=1\n\xff"[..]).unwrap_err();
     assert_eq!(outside.kind(), std::io::ErrorKind::InvalidData);
 }

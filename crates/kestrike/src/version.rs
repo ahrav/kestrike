@@ -16,7 +16,7 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::os::fd::AsFd as _;
 
-use crate::bind::Host;
+use crate::bind::{Host, canonical_number};
 use crate::failover::rollout::{Family, FormatRefusal, FormatSet, Versions};
 use crate::storage::device::connect::file_size_signal_blocked;
 
@@ -213,16 +213,10 @@ impl std::fmt::Display for SetRefusal {
     }
 }
 
-fn number(text: &str) -> Option<u32> {
-    let plain = text.bytes().all(|byte| byte.is_ascii_digit());
-    (plain && (text == "0" || !text.starts_with('0')))
-        .then(|| text.parse().ok())
-        .flatten()
-}
-
 fn range(text: &str) -> Option<(u32, u32)> {
     let (low, high) = text.split_once('-')?;
-    Some((number(low)?, number(high)?))
+    let bound = |text: &str| canonical_number(text.as_bytes());
+    Some((bound(low)?, bound(high)?))
 }
 
 fn row(line: &str) -> Option<(&str, Versions)> {
