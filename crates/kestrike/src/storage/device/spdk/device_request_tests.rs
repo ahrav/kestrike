@@ -16,9 +16,15 @@ use super::disk_tests::{
 };
 use super::stop_tests::unproven_registers;
 use crate::native::{ArenaRegistration, Environment, registration_tests};
-use crate::storage::ControllerEvent;
 use crate::storage::device::disk::RefusalReason;
 use crate::storage::device::status::DeviceStatus;
+use crate::storage::owner_fixture::{TestPlatform, heap_storage_on};
+use crate::storage::volume_fixture::{TICK, close_and_release, facts_for, open_polled, pools_with};
+use crate::storage::writable_tests::{bytes, reserve};
+use crate::storage::{
+    ControllerEvent, FillPublishError, ReadRefusal, Readiness, ReservationLimits, ServingAuthority,
+    Volume, WorkBudget, WritableFill,
+};
 
 const LEN: u32 = 4096;
 const PICKS: usize = PICKS_PER_REMOVAL_READ as usize;
@@ -829,4 +835,143 @@ fn a_canary_whose_pick_unwinds_keeps_the_buffer_of_its_accepted_read_out_of_the_
         before + 1,
         "the controller may still write the buffer, so the unwind keeps it out of its pool"
     );
+}
+
+const METADATA: usize = 40;
+
+fn written<'s, 'a>(
+    volume: &mut Volume<'s, 'a, TestPlatform, SpdkDisk<'a, Scripted>>,
+    key: [u8; 32],
+    payload: &[u8],
+) -> WritableFill<'s, 'a, TestPlatform> {
+    let body = payload.len() - METADATA;
+    let mut fill = reserve(volume.storage(), &key, METADATA, body).expect("a fill");
+    let (mut taken, mut out) = (0, Vec::with_capacity(8));
+    for _ in 0..64 {
+        let progress = fill.progress(volume);
+        assert!(!progress.failed, "every write succeeds");
+        if progress.is_ready() {
+            return fill;
+        }
+        let mut budget = WorkBudget::with_io(0, usize::MAX, usize::MAX);
+        if let Ok(count) = fill.receive(volume, &payload[taken..], &mut budget) {
+            taken += count;
+        }
+        volume.poll_storage(0, &mut out);
+    }
+    panic!(
+        "the fill's writes stay unfinished: {taken} of {} bytes taken, {:?}",
+        payload.len(),
+        fill.progress(volume)
+    );
+}
+
+#[test]
+fn a_device_request_ends_serving_and_publication_ahead_of_the_controller_s_release() {
+    const ADDRESS: &str = "scripted:device-request-volume";
+    const BUFFER: u32 = 16384;
+    let (env, arena) = (
+        Environment::detached(),
+        pools_with(
+            TestPlatform::heap(4096),
+            (16, BUFFER),
+            (5, BUFFER),
+            BUFFER,
+            2,
+        ),
+    );
+    let mut registration = registration_tests::ready(&env, &arena);
+    let storage = heap_storage_on(512 << 10, 3 * 16384);
+    SCRIPT.take();
+    let mut disk = SpdkDisk::<Scripted>::scripted_leased(ADDRESS, limits(8), &mut registration);
+    let probe = arena.acquire(PoolKind::ReadResponse).unwrap();
+    disk.mark_verified(probe.range(BUFFER).unwrap());
+    drop(probe);
+    let geometry = disk.geometry();
+    disk.set_facts(facts_for(geometry.capacity, geometry.max_transfer));
+    let mut volume = Volume::attach(
+        &storage,
+        &arena,
+        disk,
+        crate::storage::portable::scripted::ScriptedClock::trusted(),
+        ServingAuthority::fixture_limits(ReservationLimits::new(2, 2, 10, 10).unwrap()),
+        8,
+        TICK,
+        &mut EngineBudget::new(1 << 24),
+    )
+    .map_err(|(error, _)| error)
+    .unwrap();
+    open_polled(&mut volume, 64);
+    let mut budget = WorkBudget::new(1 << 16);
+    let published = written(&mut volume, [8; 32], &bytes(METADATA + 16384, 1))
+        .publish(&mut volume, u64::MAX, 4, &mut budget)
+        .expect("published");
+    let written = written(&mut volume, [9; 32], &bytes(METADATA + 16384, 2));
+    assert_eq!(
+        (volume.is_lost(), volume.readiness()),
+        (false, Readiness::Live),
+        "premise: the volume serves"
+    );
+
+    request();
+    let mut out = Vec::with_capacity(8);
+    let mut polls = 0;
+    while volume.table_mut().driver().controller_event().is_none() {
+        assert!(
+            polls < PICKS_PER_REMOVAL_READ,
+            "the volume's driver reads the request within one count of picks"
+        );
+        volume.poll_storage(0, &mut out);
+        polls += 1;
+    }
+    assert_eq!(
+        volume.readiness(),
+        Readiness::Withheld,
+        "the poll that read the request withheld service"
+    );
+    assert_eq!(
+        volume.table_mut().driver().controller_event(),
+        Some(ControllerEvent::DeviceRequest),
+        "the driver's event names the request"
+    );
+    assert!(volume.is_lost(), "the volume reads the loss");
+    let Err(refused) = volume.read(published, u64::MAX) else {
+        panic!("a lost volume starts no read");
+    };
+    assert_eq!(refused.refusal, ReadRefusal::Lost);
+    drop(refused);
+    assert_eq!(
+        written.publish(&mut volume, u64::MAX, 4, &mut budget).err(),
+        Some(FillPublishError::Lost),
+        "a lost volume publishes no record"
+    );
+    let stop_calls = [Call::Disconnect, Call::Free, Call::Detach];
+    assert!(
+        attached().contains(ADDRESS) && !calls().iter().any(|call| stop_calls.contains(call)),
+        "serving and publication ended with the controller attached and enabled: {:?}",
+        calls()
+    );
+
+    let ended = calls().len();
+    let (_, disk) = close_and_release(
+        volume,
+        |polls| polls < 64,
+        |volume| {
+            volume.poll_storage(0, &mut out);
+            out.clear();
+        },
+    );
+    stop(disk, registration);
+    assert_eq!(
+        calls()[ended..].to_vec(),
+        [
+            Call::Disconnect,
+            Call::Admin,
+            Call::Registers,
+            Call::Free,
+            Call::Detach
+        ],
+        "the stop proves the disable and the detach closes the device"
+    );
+    assert!(!attached().contains(ADDRESS));
 }
