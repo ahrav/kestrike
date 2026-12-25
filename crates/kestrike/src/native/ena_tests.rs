@@ -13,9 +13,9 @@ use super::burst::{Port, PortCounts};
 use super::dataplane::{StopFailure, stop_port_watched};
 use super::dma::DmaPolicy;
 use super::ena::{
-    CAUSE_TURNS, Cadence, EnaConfig, EnaPort, Llq, Lookup, MTU, PortClaim, PortError, RESET_CAUSES,
-    Written, all_found, counted, each_found, errno_of, holds_frame, llq, on_reset, qualify,
-    received, reset_due, resolved, rx_ring_for, uncertain,
+    CAUSE_TURNS, Cadence, EnaConfig, EnaPort, Llq, Lookup, MTU, PortClaim, PortError, PortReading,
+    RESET_CAUSES, Written, all_found, counted, each_found, errno_of, holds_frame, llq, on_reset,
+    qualify, received, reset_due, resolved, rx_ring_for, uncertain,
 };
 use super::env::Environment;
 use super::mempool::{PacketMempool, Role};
@@ -584,7 +584,7 @@ fn a_configured_or_stopped_port_answers_a_transmit_cleanup_with_zero() {
     }
 }
 
-/// An existing claim makes `attach` return `State` before the port lookup would return `Identity` for this BDF.
+/// An existing claim makes `attach` return `State` before the port lookup would return `Identity` for this BDF. The attach hands out what its own reading of the port shows: no port where the lookup finds none, and nothing where it refused ahead of its reading.
 #[test]
 fn attach_refuses_an_address_a_live_port_holds() {
     // Concurrent tests must leave this BDF free so a competing claim cannot mask the expected `Identity` error.
@@ -596,23 +596,37 @@ fn attach_refuses_an_address_a_live_port_holds() {
         mac: [0; 6],
         rx_buffers: 0,
     };
-    let mut attach =
-        || EnaPort::attach(&env, &mut registration, &host, BDF, config, Arc::new(Quiet)).map(drop);
+    let mut attach = |read: &mut PortReading| {
+        let quiet = Arc::new(Quiet);
+        EnaPort::attach(&env, &mut registration, &host, BDF, config, quiet, read).map(drop)
+    };
+    let mut read = PortReading::Failed;
     assert_eq!(
-        attach(),
+        attach(&mut read),
         Err(PortError::Identity),
         "the lookup finds no port"
     );
     assert_eq!(
-        attach(),
+        read,
+        PortReading::Absent,
+        "a lookup that finds no port reads as no port at the address"
+    );
+    assert_eq!(
+        attach(&mut read),
         Err(PortError::Identity),
         "a failed attach ends its claim"
     );
     let held = PortClaim::take(BDF).expect("the address is free");
+    let mut unread = PortReading::Failed;
     assert_eq!(
-        attach(),
+        attach(&mut unread),
         Err(PortError::State),
         "a claimed address is refused"
+    );
+    assert_eq!(
+        unread,
+        PortReading::Failed,
+        "a refusal ahead of the reading leaves the reading as it stood"
     );
     assert!(
         PortClaim::take(BDF).is_none(),
@@ -620,7 +634,7 @@ fn attach_refuses_an_address_a_live_port_holds() {
     );
     drop(held);
     assert_eq!(
-        attach(),
+        attach(&mut read),
         Err(PortError::Identity),
         "a dropped claim frees the address"
     );

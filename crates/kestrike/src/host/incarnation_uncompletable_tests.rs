@@ -265,7 +265,8 @@ fn control_an_owner_that_publishes_nothing_and_parks_nowhere_reads_its_host_unhe
 
 /// The rule of the two grounds reaches no other park with no served tenure: a restart parked on a record that
 /// names suffixes and no checkpoint publishes nothing behind its `Starting` status, so its host reads
-/// unhealthy past the restart grace and its agent nominates nobody. The case of the unheld park, which reads the
+/// unhealthy past the restart grace and its agent nominates nobody. The case of a park behind a host-local
+/// refusal, which reads the
 /// same, stands with the driver's cases.
 #[test]
 fn a_restart_parked_on_a_suffix_only_record_still_reads_its_host_unhealthy_past_the_grace() {
@@ -326,15 +327,6 @@ fn parked_on(ground: Ground, age_us: u64) -> Status {
         ..early(Phase::Parked, Label::Refused)
     };
     final_of(entry, None)
-}
-
-/// The parked status of run 2 with the label `refused` and no entry, which a park takes for another shard's name.
-fn parked_bare() -> Status {
-    let (shard, volume) = (inputs().shard(), inputs().holder().volume);
-    Status {
-        ended: Some(Label::Refused),
-        ..Status::idle(shard, volume, run(2), Phase::Parked)
-    }
 }
 
 /// The park of a restart refused on either ground publishes the entry of its refusal, and a report seals it.
@@ -539,29 +531,30 @@ fn a_record_repaired_at_the_same_owner_and_epoch_ends_the_park_and_the_next_inca
 }
 
 /// What becomes of another shard's name on the volume's record in one row of the case below, behind its landing
-/// in the caller's stop.
+/// in the caller's stop, and of the shard record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Name {
     /// The name stays for the park's life.
     Stays,
-    /// The name leaves in the first call of the park.
+    /// The name leaves in the first call of the park, over the shard record as it was refused.
     Leaves,
     /// The name stays, and the shard record is repaired in the first call of the park.
     StaysOverRepair,
+    /// The name leaves in the first call of the park, and the shard record is repaired in that call.
+    LeavesOverRepair,
 }
 
-/// The park over such a record is judged for another shard's name as a park that began with no parked status
-/// is, and its wake
-/// reads no pair that carries the name. The name lands on the volume's record in the caller's stop, between the
-/// refusal and the park's first role read, so that read returns it: the park takes the parked status of the name
-/// rule, with the label `refused` and no entry, in the place of the status it began with, and each call of the
-/// park finds that status in the cell. While the name stays the park goes on to its stop, also where the shard
-/// record is repaired meanwhile: a pair that carries the name reads as a retired role, which is no read of the
-/// restart role over a record both checks pass. Once the name leaves, the park's next role read ends it
-/// `Rerun::RoleChanged` and the park hands back no status.
+/// The park over such a record judges no role read for another shard's name: it keeps the status of its refusal
+/// where the name comes and goes, and its wake reads no pair that carries the name. The name lands on the
+/// volume's record in the caller's stop, between the refusal and the park's first role read, so that read returns
+/// it. Each call of the park finds the refusal's status in the cell, with its entry, under the name and behind
+/// it. While the name stays the park goes on to its stop, also where the shard record is repaired meanwhile: a
+/// pair that carries the name reads as a retired role, which is no read of the restart role over a record both
+/// checks pass. Where the name leaves over the record as it was refused the park goes on as well. Where the name
+/// leaves and the record is repaired, the park's next role read ends it `Rerun::RoleChanged` and the park hands
+/// back no status.
 #[test]
-fn the_park_over_such_a_record_takes_another_shard_s_name_at_its_first_read_and_wakes_on_no_read_of_it()
- {
+fn the_park_over_such_a_record_keeps_the_status_of_its_refusal_under_another_shard_s_name() {
     let (shard, holder) = (inputs().shard(), *inputs().holder());
     let another = crate::net::ownership::Shard::new(shard.get() + 1).unwrap();
     let volume = Key::Volume(holder.volume);
@@ -569,10 +562,12 @@ fn the_park_over_such_a_record_takes_another_shard_s_name_at_its_first_read_and_
     let rows = [
         (Ground::Named, Name::Stays, &Exit::Stopped, 4),
         (Ground::PageCap, Name::Stays, &Exit::Stopped, 4),
-        (Ground::Named, Name::Leaves, &changed, 2),
-        (Ground::PageCap, Name::Leaves, &changed, 2),
+        (Ground::Named, Name::Leaves, &Exit::Stopped, 4),
+        (Ground::PageCap, Name::Leaves, &Exit::Stopped, 4),
         (Ground::Named, Name::StaysOverRepair, &Exit::Stopped, 4),
         (Ground::PageCap, Name::StaysOverRepair, &Exit::Stopped, 4),
+        (Ground::Named, Name::LeavesOverRepair, &changed, 2),
+        (Ground::PageCap, Name::LeavesOverRepair, &changed, 2),
     ];
     for (ground, name, left, calls) in rows {
         let row = (ground, name);
@@ -591,16 +586,15 @@ fn the_park_over_such_a_record_takes_another_shard_s_name_at_its_first_read_and_
             if found.borrow().len() > 1 {
                 return;
             }
-            match name {
-                Name::Stays => {}
-                Name::Leaves => {
-                    let leaves = |named| VolumeRecord {
-                        shard: original,
-                        ..named
-                    };
-                    crate::host::duties::tests::rewrite::<VolumeRecord>(&behind, volume, leaves);
-                }
-                Name::StaysOverRepair => ground.repair(&behind),
+            if matches!(name, Name::StaysOverRepair | Name::LeavesOverRepair) {
+                ground.repair(&behind);
+            }
+            if matches!(name, Name::Leaves | Name::LeavesOverRepair) {
+                let leaves = |named| VolumeRecord {
+                    shard: original,
+                    ..named
+                };
+                crate::host::duties::tests::rewrite::<VolumeRecord>(&behind, volume, leaves);
             }
         };
         let drive = Drive {
@@ -619,7 +613,7 @@ fn the_park_over_such_a_record_takes_another_shard_s_name_at_its_first_read_and_
         );
         assert_eq!(
             found.take(),
-            vec![Some(parked_bare()); calls],
+            vec![Some(parked_on(ground, 100)); calls],
             "{row:?}: what each call of the park found in the cell"
         );
         assert!(
@@ -627,58 +621,4 @@ fn the_park_over_such_a_record_takes_another_shard_s_name_at_its_first_read_and_
             "{row:?}: no status comes back unpublished, and the cell holds none behind the park"
         );
     }
-}
-
-/// The park that takes another shard's name in the place of the status it began with counts the cell's
-/// acceptance anew, so what it hands back states whether the cell took the name's status. The cell takes the
-/// status of the refusal as the park begins. The
-/// link side holds the cell from the park's first role read on, which returns the name, so the cell takes no
-/// publication of the name's status, and the stop is set in the first call of the park. The park hands the
-/// name's status back as one the cell did not take, for its caller to hand over. A park that kept the first
-/// status's acceptance would hand it back as taken, and its caller would hand nothing over. The park reads no
-/// field of its statuses, and this read returns the retired role, so the named ground stands for both.
-#[test]
-fn the_park_hands_the_name_s_status_back_unpublished_where_the_cell_took_the_refusal_s_alone() {
-    use crate::storage::store::sim::{Point as At, hooked};
-    let (shard, holder) = (inputs().shard(), *inputs().holder());
-    let another = crate::net::ownership::Shard::new(shard.get() + 1).unwrap();
-    let world = uncompletable(Ground::Named);
-    name_lands(&world.store, holder.volume, another);
-    let link: &'static Link = Box::leak(Box::default());
-    let holds = move || std::mem::forget(link.status.hold());
-    let store = hooked(
-        &world.store,
-        Key::Volume(holder.volume),
-        At::AfterRead,
-        holds,
-    );
-    let mut client = Client::open(store, MemLog::default()).unwrap();
-    let stop = AtomicBool::new(false);
-    let restart_that_wakes = (super::super::Parking::Restart, true);
-    let (left, published) = super::super::parked(
-        &HostGate::qualified(),
-        (
-            &inputs(),
-            &link.status,
-            Some(parked_on(Ground::Named, 100)),
-            Some(parked_bare()),
-        ),
-        restart_that_wakes,
-        &mut client,
-        &stop,
-        |_| {
-            stop.store(true, Ordering::Release);
-            true
-        },
-    );
-    assert!(
-        link.status.waiting(),
-        "the cell took the refusal's status as the park began"
-    );
-    assert_eq!(left, Exit::Stopped);
-    assert_eq!(
-        published,
-        Some((parked_bare(), false)),
-        "the status the park hands back, and whether the cell took it"
-    );
 }

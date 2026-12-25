@@ -534,7 +534,7 @@ fn a_probe_of_the_output_s_kind_that_stalls_ends_the_line_at_its_bound_and_no_by
     assert_eq!(drained(reader), b"");
 }
 
-struct Masked(std::sync::mpsc::Sender<[bool; 2]>);
+struct Masked(std::sync::mpsc::Sender<[bool; 3]>);
 
 impl Write for Masked {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
@@ -543,7 +543,8 @@ impl Write for Masked {
         let blocked = unsafe {
             let mut held: libc::sigset_t = std::mem::zeroed();
             libc::pthread_sigmask(libc::SIG_BLOCK, std::ptr::null(), &mut held);
-            [libc::SIGXFSZ, libc::SIGTTOU].map(|signal| libc::sigismember(&held, signal) == 1)
+            [libc::SIGXFSZ, libc::SIGPIPE, libc::SIGTTOU]
+                .map(|signal| libc::sigismember(&held, signal) == 1)
         };
         self.0.send(blocked).unwrap();
         Ok(bytes.len())
@@ -565,5 +566,9 @@ fn the_output_thread_blocks_the_signals_that_would_end_or_stop_the_process_at_a_
     let (masks, seen) = std::sync::mpsc::channel();
     let mut out = Threaded::new(Masked(masks), SETTLED).unwrap();
     out.print("record\n".to_owned()).unwrap();
-    assert_eq!(seen.try_recv(), Ok([true, true]), "(SIGXFSZ, SIGTTOU)");
+    assert_eq!(
+        seen.try_recv(),
+        Ok([true, true, true]),
+        "(SIGXFSZ, SIGPIPE, SIGTTOU)"
+    );
 }
