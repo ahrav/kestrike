@@ -12,7 +12,7 @@
 //! - Every INVALIDATED the engine admitted reaches a turn's match: the engine keeps 64 of them between two reads and drops the next, a turn reads all it kept once, behind its one receive, and a build refuses a client whose one receive could bring more than the engine keeps.
 //! - ONLY THE POLICY OPENS: the driver calls the engine's `session` and `abandon_opening` nowhere but for an action of `policy::decide`, whose record it keeps for each peer. A turn gives the policy what its poll showed, then what each operation's ending and each refusal showed, an invalidate's refusal only in a turn that offers it, and the passed time last, so what the poll read is weighed ahead of a deadline of the same turn. An abandonment takes the engine's state from `Opening` to `Failed`, never from or to `Active`, so it shows no activation and hides none. The READY that replaces a session ends what the session before it held unsettled: the engine fails its gets and ends its puts `Unknown`, or `NotStarted` where no send call was offered a frame of one, and, under CONFIRM UNCHALLENGED, the turn whose poll takes that READY ends `Failed` each invalidate sent before it that is still pending behind that turn's step and its acknowledgments: one at or past its deadline ends `Expired` there, a cancelled one `Cancelled`, and one an INVALIDATED of that poll names `Acknowledged`. An invalidate no engine call had sent is not ended: that turn offers it under the new session. A session whose send sequence is spent shows the policy its end as the `NoSession` refusal of the next offer, and the session that refusal opens is the later activation its invalidates then meet where its READY comes ahead of their deadline.
 //!
-//! An operation waits in its entry until a turn's engine call admits it. The engine's `RequestPressure` and `ReceivePressure` leave it waiting at its endpoint, and behind such a refusal the turn offers that endpoint's engine no later request the same refusal would meet, as the `stops` module states: no later get behind a get refused for receive room, and no later get or put behind a get or a put refused for a request slot. Such a request keeps its place in submit order and is offered in a later turn, and the first waiting request is offered in every turn; a refusal for `NoSession` or `Unrouted` passes it to the next endpoint of its slot and, past the slot's last endpoint, ends it [`Outcome::OwnerUnavailable`]; a get or a put that such a refusal meets at the endpoint where it waited for room is first offered, once, to an earlier endpoint of its slot that now holds the slot's route; one still waiting at its deadline never starts. An invalidate is not offered while a sent invalidate of its key and interval is pending, until the slot's route has moved from that one's endpoint to another endpoint of the slot: the owner holds one asker for a key and an interval under a session and answers the INVALIDATE of the highest sequence alone, so of two such invalidates out at once the earlier would never be acknowledged. The driver sends them one behind the other, each in the turn that ends the one before it, and each gets its own INVALIDATED. The route has moved from an endpoint once that endpoint no longer holds it and another endpoint of the slot does, as the router reads it: a route bound to one tenure is bound to none below it again, so the next one is never sent under the pending one's session, whose endpoint refuses it with nothing sent where the walk reaches it, the endpoint that holds the route is offered it under another owner's session, and no INVALIDATED of the pending one is admitted any more. The pending one stays with its endpoint and ends by its deadline, a cancel or that endpoint's next activating READY.
+//! An operation waits in its entry until a turn's engine call admits it. The engine's `RequestPressure` and `ReceivePressure` leave it waiting at its endpoint. Behind such a refusal the turn offers that endpoint's engine no later request it could not admit for want of the same room, as the `stops` module states: no later get behind a get refused for receive room, and no later get or put behind a get or a put refused for a request slot, until a signal shown to the session policy or an offered INVALIDATE lifts the stops. A request so held keeps its place in submit order, is refused by no engine in that turn and counts under no cause, and a later turn offers it where it still waits and no stop of that turn holds it back. A turn begins with no stop, so no stop holds back the first waiting request. A refusal for `NoSession` or `Unrouted` passes the operation it refused to the next endpoint of its slot and, past the slot's last endpoint, ends it [`Outcome::OwnerUnavailable`]; a get or a put that such a refusal meets at the endpoint where it waited for room is first offered, once, to an earlier endpoint of its slot that now holds the slot's route; one still waiting at its deadline never starts. An invalidate is not offered while a sent invalidate of its key and interval is pending, until the slot's route has moved from that one's endpoint to another endpoint of the slot: the owner holds one asker for a key and an interval under a session and answers the INVALIDATE of the highest sequence alone, so of two such invalidates out at once the earlier would never be acknowledged. The driver sends them one behind the other, each in the turn that ends the one before it, and each gets its own INVALIDATED. The route has moved from an endpoint once that endpoint no longer holds it and another endpoint of the slot does, as the router reads it: a route bound to one tenure is bound to none below it again, so the next one is never sent under the pending one's session, whose endpoint refuses it with nothing sent where the walk reaches it, the endpoint that holds the route is offered it under another owner's session, and no INVALIDATED of the pending one is admitted any more. The pending one stays with its endpoint and ends by its deadline, a cancel or that endpoint's next activating READY.
 //!
 //! # Sessions
 //!
@@ -153,7 +153,7 @@ pub struct Driver<'m, D> {
     waiting: VecDeque<u32>,
     /// The entries whose invalidates an engine call sent and that have no terminal yet, by key and interval: an invalidate joins in the offer that sends it and leaves at its ending, by its INVALIDATED, its deadline, a cancel or the next activation the driver sees at its own endpoint. A waiting invalidate of a key and interval is sent only once `Router::moved_from` reads the route as moved from the endpoint of each one held here; the limit of one for each endpoint of a slot rests on that read.
     invalidates: Invalidates,
-    /// Each endpoint's stops of the offers' pass under way: behind a get or a put its engine refused for room, the pass offers that engine no later request the same refusal would meet.
+    /// Each endpoint's stops of the offers' pass under way: behind a get or a put its engine refused for room, the pass offers that engine no later request it could not admit for want of that room, until a lift.
     stops: Stops,
     /// The gets an engine refused at admission, a get once a cause, which [`Counters::refusals`] gives.
     refusals: AdmissionRefusals,
@@ -480,7 +480,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
                                 Signal::Unrouted
                             } else {
                                 operation.stand_at(place, endpoint);
-                                // THE STOP SKIPS THE ENGINE'S CALL ALONE: the engine would refuse the operation as it refused the one that set the stop, so it waits at this endpoint as that refusal would leave it, uncounted. The walk reached this place as it does with no stop, so an operation of an unserved slot still ends above.
+                                // THE STOP SKIPS THE ENGINE'S CALL ALONE: the engine could not admit the operation, for want of the room it refused the request that set the stop, so the operation waits at this endpoint as a refusal would leave it, refused by no engine and counted under no cause. The walk reached this place as it does with no stop, so an operation of an unserved slot still ends above.
                                 let held = |&room| self.stops.stands(endpoint, room);
                                 if operation.rooms().iter().any(held) {
                                     break true;
@@ -512,12 +512,13 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
                             place = earlier.unwrap_or(place.max(saved) + 1);
                         }
                     };
-                    // AN UNSENT INVALIDATE LIFTS EVERY STOP: its refusal may have ended its session, and the requests the session held with it.
-                    if operation.unsent() {
-                        unsent = true;
+                    // AN OFFERED INVALIDATE LIFTS EVERY STOP. One the transport took ran the caller's transport inside this pass, which may have dropped a lease that an earlier client of its release board handed out, and so returned receive boxes; one left unsent may have ended its session, and the requests the session held with it.
+                    let (left, taken) = (operation.unsent(), operation.invalidation().is_some());
+                    unsent |= left;
+                    sent |= taken;
+                    if left || taken {
                         self.stops.lift();
                     }
-                    sent |= operation.invalidation().is_some();
                     waits
                 })
         });
@@ -637,6 +638,12 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
     #[cfg(test)]
     pub(super) fn client(&self) -> &Client<'m, Port<'m, D>> {
         &self.clients[0]
+    }
+
+    /// The engine client of `endpoint`, for a test's reading of that endpoint's own counts.
+    #[cfg(test)]
+    pub(super) fn client_of(&self, endpoint: usize) -> &Client<'m, Port<'m, D>> {
+        &self.clients[endpoint]
     }
 
     /// The engine client of endpoint 0, for a test that spends its session's send sequence.

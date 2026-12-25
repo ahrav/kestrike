@@ -536,7 +536,7 @@ fn the_two_slot_history() {
             "the keys slot 1's owner was asked"
         );
         assert_eq!(scene.driver.counters().strangers, 0);
-        // The counters are summed over both clients: each endpoint completed two gets, and endpoint 1's client alone refused the dark slot's get, once, for no session.
+        // The fetch counters are summed over both clients: each endpoint completed two gets. The refusal is the driver's count of the dark slot's one get, which endpoint 1's client refused for no session.
         let counters = scene.driver.counters();
         assert_eq!(
             (
@@ -544,7 +544,7 @@ fn the_two_slot_history() {
                 counters.refusals.no_session
             ),
             (4, 1),
-            "the gets completed and refused over both clients"
+            "the gets completed over both clients, and the one get refused"
         );
     });
 }
@@ -721,14 +721,67 @@ fn a_get_that_both_endpoints_of_its_slot_refuse_for_no_session_counts_once() {
             "premise: the walk passed both endpoints, each of which refused the get"
         );
         assert_eq!(
-            scene.driver.client().refusals().no_session,
-            1,
-            "premise: endpoint 0's own client counted its refused offer"
+            [0, 1].map(|at| scene.driver.client_of(at).refusals().no_session),
+            [1, 1],
+            "premise: each endpoint's own client counted its one refused offer"
         );
         assert_eq!(
             scene.driver.counters().refusals.no_session,
             1,
             "the one get, once for no session"
+        );
+    });
+}
+
+/// A get refused for one cause, then for another, then for the first again counts once under each. Slot 0 lists endpoint 1 ahead of endpoint 0. No owner stands at endpoint 1; endpoint 0's owner serves and then takes no turn, and four gets hold every request its engine admits. A fifth get passes endpoint 1, whose client refuses it for no session, and waits at endpoint 0, whose engine refuses it for receive room in that turn and in the next. Endpoint 0's session is then ended as a spent send sequence ends it: the next turn has endpoint 0's client refuse the get for no session, and past the slot's last endpoint it ends `OwnerUnavailable`. Each client counts its own refused offer for no session, and the driver counts the get once for no session and once for receive room. A mark that is set in the place of added forgets the first cause at the second, and the driver counts the get twice for no session.
+#[test]
+fn a_get_refused_for_a_cause_again_behind_another_cause_counts_once_under_each() {
+    owners(0x570D, &one_slot(&[1, 0]), 2, 1, |mut scene| {
+        scene.launch(0, (SHARDS[0], 1, 0));
+        scene.until(400, "endpoint 0's owner serves", |scene| scene.serves(0));
+        scene.cells[0].silent = true;
+        let held: [OperationId; 4] =
+            std::array::from_fn(|_| scene.submit(key(100), Request::Get, &[], 400_000));
+        scene.round();
+        assert!(
+            (held.iter()).all(|id| scene.driver.admitted_us(*id).is_some()),
+            "premise: endpoint 0's engine admitted four gets"
+        );
+        // The clients' own refused offers for no session at endpoint 1 and at endpoint 0 and for receive room at endpoint 0, then the driver's refused gets for no session and for receive room.
+        let refused = |scene: &Owners<'_>| {
+            let (first, second) = (scene.driver.client_of(1), scene.driver.client_of(0));
+            let counted = scene.driver.counters().refusals;
+            [
+                first.refusals().no_session,
+                second.refusals().no_session,
+                second.refusals().receive_pressure,
+                counted.no_session,
+                counted.receive_pressure,
+            ]
+        };
+        let before = refused(&scene);
+        let since = |scene: &Owners<'_>| {
+            let now = refused(scene);
+            std::array::from_fn::<u64, 5, _>(|at| now[at] - before[at])
+        };
+        let get = scene.submit(key(100), Request::Get, &[], 400_000);
+        scene.round();
+        scene.round();
+        assert_eq!(
+            (scene.driver.admitted_us(get), since(&scene)),
+            (None, [1, 0, 2, 1, 1]),
+            "premise: endpoint 1 refused the get for no session, and endpoint 0 for receive room in two turns"
+        );
+        spend_the_session_of_endpoint_0(&mut scene);
+        let ended = scene.end(get, 1);
+        assert_eq!(
+            (ended.outcome, ended.admitted_us),
+            (Outcome::OwnerUnavailable, None)
+        );
+        assert_eq!(
+            since(&scene),
+            [1, 1, 2, 1, 1],
+            "endpoint 0 refused the get for no session as well, and the driver counts it once under each cause"
         );
     });
 }
@@ -1953,7 +2006,7 @@ fn a_put_that_waits_at_a_later_endpoint_is_begun_once_at_the_earlier_one_that_to
     the_waiting_request_revisits(true);
 }
 
-/// A revisit that finds no room keeps the request at the earlier endpoint. The table holds ten operations. Slot 0 lists endpoints 0 and 1, endpoint 0 is dark and endpoint 1's engine holds no room, as [`the_later_endpoint_holds_no_room`] leaves it. Five more gets, the last of a key of its own, wait at endpoint 1. An owner of the second tenure starts at endpoint 0, and in the turn its READY raises the route each of the five is refused by endpoint 1's client for no route, once, and offered to endpoint 0: the first four are admitted, which is every request endpoint 0's engine holds, and the fifth finds no room. It waits at endpoint 0, with no admission and no frame of its key on either link, and is admitted there once room returns: it ends `Missing` by endpoint 0 under one request field, and the clients' refusals for no route count five over the whole history, one for each get and none for the turns the fifth waited. A revisit that leaves the request at the later endpoint has endpoint 1's client refuse it again in each of those turns.
+/// A revisit that finds no room keeps the request at the earlier endpoint. The table holds ten operations. Slot 0 lists endpoints 0 and 1, endpoint 0 is dark and endpoint 1's engine holds no room, as [`the_later_endpoint_holds_no_room`] leaves it. Five more gets, the last of a key of its own, wait at endpoint 1. An owner of the second tenure starts at endpoint 0, and in the turn its READY raises the route each of the five is refused by endpoint 1's client for no route, once, and offered to endpoint 0: the first four are admitted, which is every request endpoint 0's engine holds, and the fifth finds no room. It waits at endpoint 0, with no admission and no frame of its key on either link, and is admitted there once room returns: it ends `Missing` by endpoint 0 under one request field, and endpoint 1's own client counts five refused offers for no route over the whole history, one for each get and none for the turns the fifth waited, beside the driver's count of the five gets. A revisit that leaves the request at the later endpoint has endpoint 1's client refuse it again in each of those turns, which the driver's count, a get once a cause, does not show.
 #[test]
 fn a_revisit_that_finds_no_room_waits_at_the_earlier_endpoint_and_is_admitted_there() {
     owners_of(10, 0x6E03, &a_pair_and_one()[..1], 2, 2, |mut scene| {
@@ -1963,7 +2016,14 @@ fn a_revisit_that_finds_no_room_waits_at_the_earlier_endpoint_and_is_admitted_th
             scene.submit(key(first), Request::Get, &[], 400_000)
         });
         scene.round();
-        let refused = scene.driver.counters().refusals.unrouted;
+        // The driver's count holds a get once for a cause, so the refusals of one get at one endpoint are read from that endpoint's own client.
+        let refusals = |scene: &Owners<'_>| {
+            [
+                scene.driver.client_of(1).refusals().unrouted,
+                scene.driver.counters().refusals.unrouted,
+            ]
+        };
+        let refused = refusals(&scene);
         scene.launch(0, (SHARDS[0], 2, 0));
         scene.until(2_000, "the earlier endpoint's READY", |scene| {
             scene.serves(0)
@@ -2003,10 +2063,11 @@ fn a_revisit_that_finds_no_room_waits_at_the_earlier_endpoint_and_is_admitted_th
             [(1, 0), (0, 0)],
             "the request fields of the get that found no room"
         );
+        let behind = refusals(&scene);
         assert_eq!(
-            scene.driver.counters().refusals.unrouted - refused,
-            5,
-            "the refusals for no route behind the takeover"
+            [behind[0] - refused[0], behind[1] - refused[1]],
+            [5, 5],
+            "endpoint 1's refused offers for no route behind the takeover, and the driver's refused gets"
         );
     });
 }

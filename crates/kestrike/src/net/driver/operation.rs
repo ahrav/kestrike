@@ -352,7 +352,7 @@ pub(super) struct Operation {
     slot: u32,
     /// The place in the slot's endpoint list the operation stands at: the endpoint it is offered to next or, once admitted, the one whose client holds its engine request. It rises, so no endpoint is offered the operation behind a later one, but for THE WAITING REQUEST'S REVISIT of the router's module, which stands a waiting get or put at an earlier endpoint that took its slot; an admitted operation's place stands.
     place: u32,
-    /// The endpoint at `place`, whose client every engine call of the operation goes to; endpoint 0 until the first offer, while the engine holds nothing of it.
+    /// The endpoint at `place`, whose client every engine call of the operation goes to; endpoint 0 until a turn first stands the operation at an endpoint of its slot, whether that turn offers it there or a stop holds it back, so the endpoint says nothing of an offer made. An endpoint under its slot's fault is passed over and the operation is not stood there.
     endpoint: u32,
     deadline_us: u64,
     intended_us: u64,

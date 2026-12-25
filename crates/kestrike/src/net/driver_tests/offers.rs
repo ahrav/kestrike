@@ -7,8 +7,8 @@ use crate::net::datagram::PeerId;
 use crate::net::driver::{OperationId, Outcome, Request, Taken};
 use crate::net::frame::Status;
 use crate::net::owner_tests::{key, payload};
-use crate::storage::CacheVersion;
 
+use super::sessions::put_of;
 use super::{ROUND_US, SIZES, Scene, Sizes, WIDE, scene_sized, slot_zero};
 
 /// The wait of every request of these cases, 4,000 rounds: no deadline comes inside a case.
@@ -71,16 +71,6 @@ fn finish(scene: &mut Scene<'_, '_>, pending: impl IntoIterator<Item = Operation
         );
     }
     scene.drain();
-}
-
-/// A put of `body` with no metadata, at the first cache version.
-fn put_of(body: &[u8]) -> Request {
-    Request::Put {
-        version: CacheVersion(1),
-        metadata_len: 0,
-        body_len: body.len() as u32,
-        ttl_ms: 60_000,
-    }
 }
 
 /// Sixty-four gets wait behind `holders` gets that hold the engine's room under `request_slots` request slots. One turn offers them, and a second turn is taken at that turn's instant, so nothing ended and no room returned between the two. Returns what the second turn added to the engine client's own counts of refused get calls.
@@ -168,11 +158,11 @@ fn gets_are_admitted_in_submit_order_as_room_returns_each_in_the_turn_that_ends_
 /// A put behind a get refused for receive room is offered in that turn and admitted: a put reserves no receive box. The client holds 40 request slots, and four gets in flight hold its 16 receive boxes. A fifth get, a put and a sixth get are submitted in that order: the turn behind them leaves both gets waiting and admits the put. A stop that held every request behind a refusal for receive room leaves the put waiting too.
 #[test]
 fn a_put_behind_a_get_refused_for_receive_room_is_admitted_in_that_turn() {
-    let body = payload(300, 5);
+    let (asked, body) = put_of(300, 5);
     scene_sized(0x0D4, slot_zero, &[], WIDE, |mut scene| {
         let held = hold_room(&mut scene, 4);
         let fifth = scene.submit(key(1), Request::Get, &[], WAIT_US);
-        let put = scene.submit(key(2), put_of(&body), &body, WAIT_US);
+        let put = scene.submit(key(2), asked, &body, WAIT_US);
         let sixth = scene.submit(key(1), Request::Get, &[], WAIT_US);
         let now = scene.now();
         scene.round();
@@ -284,7 +274,7 @@ fn a_get_behind_an_unsent_invalidate_that_ended_the_session_is_refused_in_that_t
 /// Behind a put refused for a request slot a turn offers the engine no get. Two gets in flight hold both request slots and leave eight receive boxes free. A put and three gets are submitted in that order, and two turns pass: the put, the first that waits, is offered in each and stays unadmitted, and no get is offered behind it, so the engine's own counts of refused get calls stand as they stood and the driver counts no get. The caller then cancels the put: the next turn ends it and offers the first of the three gets, which the engine refuses for a slot, once in its own count and once in the driver's. A turn that offers each get behind the refused put has the engine refuse three get calls in each of the two turns.
 #[test]
 fn behind_a_put_refused_for_a_request_slot_a_turn_offers_the_engine_no_get() {
-    let body = payload(300, 5);
+    let (asked, body) = put_of(300, 5);
     let sizes = Sizes {
         entries: 6,
         request_slots: Some(2),
@@ -299,7 +289,7 @@ fn behind_a_put_refused_for_a_request_slot_a_turn_offers_the_engine_no_get() {
                 since(gets_refused(scene), before[1]),
             ]
         };
-        let put = scene.submit(key(2), put_of(&body), &body, WAIT_US);
+        let put = scene.submit(key(2), asked, &body, WAIT_US);
         let gets: Vec<_> = (0..3)
             .map(|_| scene.submit(key(1), Request::Get, &[], WAIT_US))
             .collect();
@@ -455,5 +445,88 @@ fn a_new_operation_in_a_counted_operation_s_entry_is_counted_anew() {
             "each of the two gets, once"
         );
         finish(&mut scene, held.into_iter().chain([second]));
+    });
+}
+
+/// The entry of `id` in the driver's table, read from the handle's `Debug` text, which names it.
+fn entry_of(id: OperationId) -> u32 {
+    let text = format!("{id:?}");
+    let named = text
+        .split("entry: ")
+        .nth(1)
+        .and_then(|rest| rest.split(',').next());
+    named
+        .and_then(|entry| entry.parse().ok())
+        .expect("the handle's text names its entry")
+}
+
+/// Submit order stands where it differs from the order of the table's entries. Four gets in flight hold the engine's room in a table of six entries. A placeholder get and then the older get wait. The caller cancels the placeholder and takes its terminal, and the newer get takes the entry that freed, the table's only free one, below the older get's. The caller then cancels one get in flight, and the turn that retires its engine request returns the room of one get. In the first turn that admits either waiting get the older one is admitted and the newer still waits. A pass that offered the waiting requests in the order of their entries admits the newer.
+#[test]
+fn the_older_get_is_admitted_first_where_a_newer_one_stands_in_a_lower_entry() {
+    scene_sized(0x0DC, slot_zero, &[], SIZES, |mut scene| {
+        let mut held = hold_room(&mut scene, 4);
+        let placeholder = scene.submit(key(1), Request::Get, &[], WAIT_US);
+        let older = scene.submit(key(1), Request::Get, &[], WAIT_US);
+        scene.round();
+        assert!(scene.cancel(placeholder));
+        assert_eq!(scene.end(placeholder, 1).outcome, Outcome::Cancelled);
+        let newer = scene.submit(key(1), Request::Get, &[], WAIT_US);
+        assert!(
+            entry_of(newer) < entry_of(older),
+            "premise: the newer get stands in a lower entry than the older: {newer:?} and {older:?}"
+        );
+        let freed = held.remove(0);
+        assert!(scene.cancel(freed));
+        assert_eq!(scene.end(freed, 1).outcome, Outcome::Cancelled);
+        let admitted =
+            |scene: &Scene<'_, '_>| [older, newer].map(|id| scene.driver.admitted_us(id).is_some());
+        for _ in 0..8 {
+            if admitted(&scene) != [false, false] {
+                break;
+            }
+            scene.round();
+        }
+        assert_eq!(
+            admitted(&scene),
+            [true, false],
+            "the first turn that admits a waiting get admits the older one and leaves the newer waiting"
+        );
+        finish(&mut scene, held.into_iter().chain([older, newer]));
+    });
+}
+
+/// A get behind an INVALIDATE that the transport took is offered in that turn: an offered INVALIDATE lifts the stops, since its send runs the caller's transport. Four gets in flight hold the engine's room. A get, an invalidate of another key and a second get are submitted in that order. The turn behind them has the engine refuse the first get for receive room, which sets the stop; the INVALIDATE leaves; and the second get, offered behind it, is refused for receive room as the first was. The engine's own count reads two refused offers in that turn and the driver's two gets. A pass that lifts nothing behind a taken INVALIDATE keeps the second get from the engine, and each count reads one.
+#[test]
+fn a_get_behind_an_invalidate_the_transport_took_is_offered_in_that_turn() {
+    let sizes = Sizes {
+        entries: 7,
+        ..SIZES
+    };
+    scene_sized(0x0DB, slot_zero, &[], sizes, |mut scene| {
+        let held = hold_room(&mut scene, 4);
+        let before = [offers_refused(&scene), gets_refused(&scene)];
+        let first = scene.submit(key(1), Request::Get, &[], WAIT_US);
+        let asked = Request::Invalidate { low: 0, high: 9 };
+        let invalidate = scene.submit(key(3), asked, &[], WAIT_US);
+        let second = scene.submit(key(1), Request::Get, &[], WAIT_US);
+        let now = scene.now();
+        scene.round();
+        assert_eq!(
+            [first, invalidate, second].map(|id| scene.driver.admitted_us(id)),
+            [None, Some(now), None],
+            "premise: the transport took the INVALIDATE in that turn, and both gets wait"
+        );
+        assert_eq!(
+            [
+                since(offers_refused(&scene), before[0]),
+                since(gets_refused(&scene), before[1]),
+            ],
+            [[0, 2, 0, 0]; 2],
+            "the engine's refused get calls and the driver's refused gets in the turn of the taken INVALIDATE"
+        );
+        finish(
+            &mut scene,
+            held.into_iter().chain([first, invalidate, second]),
+        );
     });
 }
