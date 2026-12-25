@@ -20,8 +20,8 @@ use crate::storage::{IO_UNIT, WorkBudget};
 /// misses' fills twice, for a second span.
 ///
 /// The plan holds a journal block for each fill beside the suffix bounds' margins, a checkpoint slot for each of 128
-/// passes, a pool slot for each key and for two objects of each PUT in flight, and payload for every object. Its
-/// storage carries no sequence arena and runs the maintenance that the owner's turn asks of it. The duties run
+/// passes, and payload for every object. Its storage holds a pool slot for each key, two for each PUT in flight and a
+/// spare, carries no sequence arena, and runs the maintenance that the owner's turn asks of it. The duties run
 /// captures under its policy, which admits a full pool. Its endpoint admits eight PUTs or eight GETs of one client at
 /// once.
 #[test]
@@ -49,11 +49,6 @@ fn the_workload_s_population_is_planned_with_no_sequence_arena_under_a_policy_th
     assert_eq!(plan.layout.slots, PASSES);
     // Two reserved steps of 64 blocks with a margin of 32 each, and 64 uncertified blocks.
     assert!(delta_blocks(&plan.layout) >= fills + 256);
-    let entries = plan.layout.entries as usize;
-    assert!(entries as u64 >= shape.keys + 2 * 8);
-    let policy = plan.policy(0).unwrap();
-    let admitted = policy.n_max().min(policy.side_cap().entries);
-    assert!(admitted >= entries, "{admitted} of {entries} pool slots");
     // The classes' mean of 68,291.5 bytes, and two units an object for its header and its last unit's rest.
     let payload = shape.payload(&plan.layout).unwrap() as u64;
     assert!(payload / shape.keys >= 68_292 + 2 * IO_UNIT as u64);
@@ -62,6 +57,12 @@ fn the_workload_s_population_is_planned_with_no_sequence_arena_under_a_policy_th
     assert!(config.peer_requests > 8 && config.peer_get_reserve > 0);
 
     let storage = plan.storage().unwrap();
+    let slots = storage.pool().records().len();
+    assert!(slots as u64 > shape.keys + 2 * 8, "{slots} pool slots");
+    let policy = plan.policy(0).unwrap();
+    let admitted = policy.n_max().min(policy.slot_bound());
+    let admitted = admitted.min(policy.side_cap().entries);
+    assert!(admitted >= slots, "{admitted} of {slots} pool slots");
     assert!(!storage.has_sequence_arena());
     let maintained = storage.maintain(&mut WorkBudget::new(config.maintain_work));
     assert!(maintained.is_ok(), "{maintained:?}");

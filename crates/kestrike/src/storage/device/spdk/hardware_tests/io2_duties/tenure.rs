@@ -224,14 +224,16 @@ fn seed<S: Store, L: WatermarkLog>(
 }
 
 /// Runs one tenure of `plan` over `rig` until `stop` is set or an exit of its own ends it, and returns the exit
-/// behind the driver's stop. The store is the soak's file store under the state directory that `local`'s lock holds,
-/// whose client the lane thread can own. Each serving turn calls `watch` behind the duties' turn, on this thread.
+/// behind the driver's stop. A refused lane or capture policy ends it at its first turn as an [`Exit::Fault`], so a
+/// tenure that served to its stop is one that returns [`Exit::Stopped`]. The store is the soak's file store under the
+/// state directory that `local`'s lock holds, whose client the lane thread can own. Each serving turn calls `watch`
+/// behind the duties' turn, on this thread.
 ///
 /// # Errors
 ///
 /// The cut names the refused step. One from the connect on, a refused recovery or bring-up among them, reads
 /// unproven, with what it held left to the rig: the tenure makes no second try and no cold fallback. A driver whose
-/// stop fails gives the rig's cut.
+/// stop fails reads unproven too, with the rig's words.
 pub(super) fn tenure<'a, R, W>(
     rig: &mut R,
     adapter: &W,
@@ -274,8 +276,7 @@ where
         platform: &storage.platform,
         last: Cell::new(0),
     };
-    // The owner reads its transport closed once the near end drops, so that end stands to the tenure's end.
-    let (_near, transport, _) = crate::net::link::network(64, 8384, 21, [Default::default(); 2]);
+    let (_, transport, _) = crate::net::link::network(64, 8384, 21, [Default::default(); 2]);
     let barred = Cell::new(None);
     let connect = || {
         let pair = adapter.pair();
@@ -350,7 +351,7 @@ where
         None,
         || {
             let now = turns.now();
-            // The withdrawal ends a bring-up that would wait for a device or a store without end.
+            // The withdrawal ends a bring-up that would wait for a device without end.
             if now - started > PATIENCE_US {
                 storage.withdraw();
             }
@@ -403,7 +404,8 @@ where
             Served::Ended { exit, shutdown } => rig
                 .borrow_mut()
                 .stop_driver(adapter.unwrap(shutdown.disk))
-                .map(|()| exit),
+                .map(|()| exit)
+                .map_err(|cut| Cut::unproven(cut.what)),
             Served::Kept { ending, kept } => {
                 let what = format!("shutdown: {ending:?} {:?}", kept.1);
                 rig.borrow_mut().contain(kept);

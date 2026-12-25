@@ -35,17 +35,17 @@ const PACED_UNIT_NS: u64 = 100_000;
 
 #[derive(Debug, Clone)]
 pub(super) struct Plan {
-    pub(super) shape: Shape,
+    shape: Shape,
     /// The volume record's layout. Its entries are the pool's slots.
     pub(super) layout: Layout,
 }
 
 impl Plan {
     /// Plans a tenure of `shape` that acknowledges at most `fills` fills and publishes at most `passes` checkpoints.
-    /// Passes run from the first serving turn, so both counts take in the load ahead of a measured span. The pool
-    /// holds a slot for each key, one for each PUT in flight and one for the object that PUT replaces, and a spare.
-    /// The journal holds one block for each fill, since the log may seal a block behind every record, and the margins
-    /// of the suffix bounds.
+    /// Passes run from the first serving turn, so both counts take in the load ahead of a measured span, and an
+    /// eviction or an expiry counts with the fills. The pool holds a slot for each key, one for each PUT in flight and
+    /// one for the object that PUT replaces, and a spare. The journal holds one block for each fill, since the log may
+    /// seal a block behind every record, and the margins of the suffix bounds.
     ///
     /// # Errors
     ///
@@ -116,7 +116,7 @@ impl Plan {
         };
         let refused = |error| format!("storage config: {error:?}");
         let bare = config.validate().map_err(refused)?;
-        let in_flight = u64::from(shape.concurrency) * bare.largest_geometry().units(0);
+        let in_flight = u64::from(shape.concurrency) * bare.largest_geometry().total_units();
         config.volume.maintenance = Some(VolumeWatermarks {
             low_units: config.volume.reserve_units + 2 * in_flight,
             min_free_slots: 1,
