@@ -3947,25 +3947,24 @@ fn the_build_starts_configure_and_make_under_its_kept_variables_whatever_its_cal
     assert_eq!(kept, names);
 }
 
-/// The stand-in `make` exports each variable of its command line to its recipe, as GNU Make does,
-/// and its `install` recipe does what the `pip install` of the pinned SPDK's Python package does
-/// with a distribution `spdk` the host's Python already holds: it removes that distribution's
-/// file unless `PIP_IGNORE_INSTALLED` reads `1`.
+/// Behind [`HONORING_MAKE`], which ends every call but `install`, the stand-in exports each
+/// variable of its command line to its recipe, as GNU Make does, and does what the `pip install`
+/// of the pinned SPDK's Python package does with a distribution `spdk` the host's Python already
+/// holds: it removes that distribution's file unless `PIP_IGNORE_INSTALLED` reads `1`.
 const UNINSTALLING_MAKE: &str = "for word; do case $word in *=*) export \"$word\" ;; esac; done\n\
-    [ \"${1:-}\" != install ] || [ \"${PIP_IGNORE_INSTALLED-}\" = 1 ] || rm -f \"$TMPDIR/words/earlier/bin/spdk-cli\"\n";
+    [ \"${PIP_IGNORE_INSTALLED-}\" = 1 ] || rm -f \"$TMPDIR/words/earlier/bin/spdk-cli\"\n";
 
-/// `make install` writes into the build's stage alone: a file of an earlier install's Python
-/// package, which pip would remove ahead of its own install, stands behind the build, whatever
-/// the caller exports for pip. A caller's `PIP_IGNORE_INSTALLED` reaches no start of the build.
+/// A file of an earlier install's Python package, which pip would remove ahead of its own
+/// install, stands behind the build, also where the caller exports `PIP_IGNORE_INSTALLED=0`.
 #[test]
 fn the_build_s_install_leaves_the_python_package_of_an_earlier_install_as_it_stands() {
     let tree = Tree::new("install-earlier-package");
     let root = &tree.0;
     let stub = root.join("stub");
     std::fs::create_dir(&stub).unwrap();
-    let make = std::format!("{UNINSTALLING_MAKE}{HONORING_MAKE}");
+    let make = std::format!("{HONORING_MAKE}{UNINSTALLING_MAKE}");
     build_stubs(&stub, HONORING_CONFIGURE, &make);
-    for (case, exported) in [("unset", None), ("refused", Some(OsStr::new("0")))] {
+    for (case, exported) in [("unset", None), ("caller-0", Some(OsStr::new("0")))] {
         let dir = root.join(case);
         let program = dir.join("earlier/bin/spdk-cli");
         std::fs::create_dir_all(program.parent().unwrap()).unwrap();
