@@ -37,8 +37,8 @@ reconciler unit or edit its configuration or the directory file run on this tree
 and approvals. A lab build is no production path: `HostGate::lab` and `StandbyGate::lab` compile only under the
 lab cfg `kestrike_lab`, which no manifest, Cargo configuration, workflow or unit file sets, so a constructor
 compiled only under that cfg is no production constructor. The binary `kestrike-owner` holds its refusal alone
-in a default build, so it is no shipped owner process or supervisor. Under the lab cfg it answers two words,
-`init` and `reset`, which construct no gate and reach no owner process, device or reconciler write: `init`
+in a default build, so it is no shipped owner process or supervisor. Under the lab cfg it answers three words,
+`init`, `reset` and `run`, which construct no gate and reach no owner process, device or reconciler write. `run` judges its command line, the configuration that line names and that configuration's key file, and ends there: it builds no start value, takes no lock and starts no owner. `init`
 writes a lab host's principal key file, its host key and an assignment the host signs itself, through a signer
 that compiles for tests and under the lab cfg alone, and `reset` empties a volume's
 store records, their watermark and its local records and seeds nothing. `reset` runs at the start of a lab
