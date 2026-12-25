@@ -2549,17 +2549,19 @@ fn a_fresh_refusal_on_an_untenured_entry_in_another_phase_or_none_is_a_refused_r
 /// A fresh refusal is exempt on no entry that names a tenure. A restart of host 1 on shard 1 completes: the
 /// record stands one attempt above the admitted count and names a checkpoint of its tenure, and host 1's entry
 /// stands at the record's tenure, serving, with a served count of 10, so the tick grades `Healthy` and would release
-/// the restart. The same entry with the kind `fresh` and the outcome `refused` states a refused recovery at the
-/// record's tenure, which no early end's entry does (EARLY-END in `host::recover`): it grades `RestartRefused`
-/// ahead of basic evidence, the gate halts on it, and the restart keeps its slot.
+/// the restart. The entry reads the phase `starting`, the one phase in which an untenured fresh refusal is exempt, so
+/// its tenure alone denies the exemption. The same entry with the kind `fresh` and the outcome `refused` states a
+/// refused recovery at the record's tenure, which no early end's entry does (EARLY-END in `host::recover`): it grades
+/// `RestartRefused` ahead of basic evidence, the gate halts on it, and the restart keeps its slot.
 #[test]
 fn a_fresh_refusal_on_an_entry_at_the_record_s_tenure_is_a_refused_restart_and_keeps_the_slot() {
-    use crate::failover::report::RecoveryKind;
+    use crate::failover::report::{Phase, RecoveryKind};
     let mut world = solo();
     let mut gate = super::gate();
     let restart = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]).admitted[0];
     world.later(20);
     world.complete(&restart);
+    world.entry(1).phase = Some(Phase::Starting);
     let record = world.records[&shard(1)];
     let entry = *world.entry(1);
     assert_eq!(
