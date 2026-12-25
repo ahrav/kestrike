@@ -1568,21 +1568,26 @@ fn reporting_status(shard: u32) -> Status {
     }
 }
 
-/// The outputs of two turns of an agent that holds [`MAX_ENTRIES`] + 1 shards: the first syncs only shard
-/// [`MAX_ENTRIES`] + 1 and the second, one report period later, syncs shards 1 to [`MAX_ENTRIES`] while the dropped
-/// role's process keeps publishing. Each turn receives the dropped role's status first, so its row stays fresh and
-/// leads the agent's table.
-fn listed_then_unlisted_turns() -> (Outputs, Outputs) {
+/// An agent whose detector takes [`MAX_ENTRIES`] + 1 shards.
+fn wide_agent() -> Agent {
     let mut wide = bounds();
     wide.shards = MAX_ENTRIES + 1;
-    let mut agent = Agent::new(
+    Agent::new(
         &HostGate::qualified(),
         (host(OWN), BOOT, 500),
         wide,
         keys(host(OWN), &[host(11)]),
         reporting(host(OWN), REPORT_US),
     )
-    .unwrap();
+    .unwrap()
+}
+
+/// The outputs of two turns of an agent that holds [`MAX_ENTRIES`] + 1 shards: the first syncs only shard
+/// [`MAX_ENTRIES`] + 1 and the second, one report period later, syncs shards 1 to [`MAX_ENTRIES`] while the dropped
+/// role's process keeps publishing. Each turn receives the dropped role's status first, so its row stays fresh and
+/// leads the agent's table.
+fn listed_then_unlisted_turns() -> (Outputs, Outputs) {
+    let mut agent = wide_agent();
     let placement = placement();
     let unlisted = MAX_ENTRIES as u32 + 1;
     let turn = |agent: &mut Agent, now, shards: std::ops::RangeInclusive<u32>| {
@@ -6288,4 +6293,146 @@ fn a_collided_load_s_latched_entry_is_its_volume_s_one_entry_beside_a_fresh_row(
             "silence dates from the standby's status"
         );
     }
+}
+
+/// The shards whose entries `entries` holds, in shard order.
+fn shards_held(entries: &[VolumeEntry]) -> Vec<u32> {
+    let mut shards: Vec<u32> = entries.iter().map(|entry| entry.shard.get()).collect();
+    shards.sort_unstable();
+    shards
+}
+
+/// The report behind a final status that latches at the entry cap: the shards it holds and the entry of the latched
+/// volume. An agent before its first sync holds a fresh row for each of shards 1 to [`MAX_ENTRIES`] + 1, in that
+/// order and in one pass, each with an entry that seals, so its report holds shards 1 to [`MAX_ENTRIES`] and leaves
+/// the last row's entry out. The next incarnation of shard 5's volume then hands over the final status `last`
+/// builds, which latches, and the agent seals the report read here in the turn that takes it.
+fn full_report_behind(last: fn(&ShardRecord, Run) -> Status) -> (Vec<u32>, Option<VolumeEntry>) {
+    let cut = MAX_ENTRIES as u32 + 1;
+    let rows: Vec<Status> = (1..=cut).map(reporting_status).collect();
+    let mut agent = wide_agent();
+    let full = sealed_entries(&mut agent, 0, &rows, None);
+    assert_eq!(shards_held(&full), (1..cut).collect::<Vec<_>>());
+    let held = last(&record(5, OWN, None), run(rows[4].pid + 1));
+    let entries = sealed_entries(&mut agent, REPORT_US, &[held], None);
+    let own = entries.iter().find(|entry| entry.volume == held.volume);
+    (shards_held(&entries), own.copied())
+}
+
+/// A latch costs its volume no place that its fresh row holds. The final status of a hold on a collided load takes
+/// no row, and its volume's fresh row holds a place among the first [`MAX_ENTRIES`] rows that seal: the report
+/// behind the latch holds the volume, with the final entry, and leaves out the row it left out before. A seal that
+/// chains the latch behind the rows of its pass seals that last row's entry and none of the latched volume.
+#[test]
+fn a_collided_load_s_latch_keeps_its_volume_s_place_in_a_full_report() {
+    let (shards, own) = full_report_behind(collided_load_final);
+    assert_eq!(
+        shards,
+        (1..=MAX_ENTRIES as u32).collect::<Vec<_>>(),
+        "the latched volume, and not the row the cap left out"
+    );
+    assert!(
+        own.is_some_and(|entry| entry.held_unrefused_load()),
+        "{own:?}"
+    );
+}
+
+/// A held restart's final status takes its volume's row, and while that row is fresh its latch stands at the row's
+/// place: the report of the turn that takes the status holds the volume, with the final entry, and leaves out the
+/// row the cap left out before. A seal that chains the latch behind the rows of its pass seals that last row's
+/// entry and none of the latched volume.
+#[test]
+fn a_held_restart_s_latch_keeps_its_fresh_row_s_place_in_a_full_report() {
+    let (shards, own) = full_report_behind(held_final);
+    assert_eq!(
+        shards,
+        (1..=MAX_ENTRIES as u32).collect::<Vec<_>>(),
+        "the latched volume, and not the row the cap left out"
+    );
+    assert!(own.is_some_and(|entry| entry.held_restart()), "{own:?}");
+}
+
+/// A latch that adds a listing costs no other volume a place. [`MAX_ENTRIES`] - 1 listed rows seal, the listed role
+/// of shard [`MAX_ENTRIES`] holds a fresh row that seals no entry, and one unlisted row seals, so the report holds
+/// [`MAX_ENTRIES`] entries, the unlisted row's among them. The listed volume then takes the final status of a hold
+/// on a collided load, which latches and takes no row: the next report holds the same volumes and no entry of the
+/// latched one, and the latch's entry seals once a listed row has gone stale and left a place free. The row that
+/// seals no entry carries none, or carries one that does not encode. A seal that puts the latch at the place of a
+/// row that seals no entry, or behind the rows of the listed pass, seals the latch's entry in the full report and
+/// leaves the unlisted row's out.
+#[test]
+fn a_latch_that_adds_a_listing_takes_no_other_volume_s_place_in_a_full_report() {
+    use crate::failover::report::ClockClass;
+    use crate::storage::LoadCause;
+    let latched = MAX_ENTRIES as u32;
+    let unlisted = latched + 1;
+    let records: Vec<ShardRecord> = (1..=latched)
+        .map(|shard| record(shard, OWN, Some(11)))
+        .collect();
+    let role = &records[latched as usize - 1];
+    let serving = reporting_status(latched);
+    let unencodable = Status {
+        entry: serving.entry.map(|entry| VolumeEntry {
+            load_cause: Some(LoadCause::Clock),
+            clock_class: Some(ClockClass::Contract),
+            ..entry
+        }),
+        ..serving
+    };
+    let starting = Status::idle(role.shard, role.active, serving.run(), Phase::Starting);
+    let forms = [
+        ("no entry", starting),
+        ("an entry that does not encode", unencodable),
+    ];
+    for (name, row) in forms {
+        let sealing = (1..latched).chain([unlisted]).map(reporting_status);
+        let rows: Vec<Status> = sealing.clone().chain([row]).collect();
+        let mut agent = wide_agent();
+        let before = sealed_entries(&mut agent, 0, &rows, Some(&records));
+        let kept: Vec<u32> = (1..latched).chain([unlisted]).collect();
+        assert_eq!(shards_held(&before), kept, "{name}: the row seals none");
+        let last = collided_load_final(role, row.run());
+        let full = sealed_entries(&mut agent, REPORT_US, &[last], None);
+        assert_eq!(shards_held(&full), kept, "{name}: the latch takes no place");
+        let fewer: Vec<Status> = sealing.skip(1).collect();
+        let free = sealed_entries(&mut agent, STALE_US + REPORT_US, &fewer, None);
+        let own = free.iter().find(|entry| entry.volume == role.active);
+        assert_eq!(
+            shards_held(&free),
+            (2..=unlisted).collect::<Vec<_>>(),
+            "{name}"
+        );
+        assert!(
+            own.is_some_and(|entry| entry.held_unrefused_load()),
+            "{name}: {own:?}"
+        );
+    }
+}
+
+/// A latch whose final status took its volume's row keeps its pass once that row is stale. [`MAX_ENTRIES`] - 1
+/// listed rows and one unlisted row stay fresh, and the listed role of shard [`MAX_ENTRIES`] holds the row of a held
+/// restart's final status, which latches. Read past the freshness bound behind that row's receipt, the report holds
+/// the listed rows' entries and the latch's final entry and leaves the unlisted row's out: the latch stands behind
+/// the rows of the listed pass and ahead of every unlisted row.
+#[test]
+fn a_held_restart_s_latch_keeps_its_listed_pass_once_its_row_is_stale() {
+    let latched = MAX_ENTRIES as u32;
+    let unlisted = latched + 1;
+    let records: Vec<ShardRecord> = (1..=latched)
+        .map(|shard| record(shard, OWN, Some(11)))
+        .collect();
+    let held = held_final(&records[latched as usize - 1], run(latched));
+    let fresh: Vec<Status> = (1..latched)
+        .chain([unlisted])
+        .map(reporting_status)
+        .collect();
+    let rows: Vec<Status> = fresh.iter().copied().chain([held]).collect();
+    let mut agent = wide_agent();
+    sync_at(&mut agent, 0, &records, &rows);
+    let entries = sealed_entries(&mut agent, STALE_US + REPORT_US, &fresh, None);
+    assert_eq!(
+        shards_held(&entries),
+        (1..=latched).collect::<Vec<_>>(),
+        "the listed latch, and not the unlisted row"
+    );
 }

@@ -90,7 +90,7 @@
 //!   over no final status. A take that the final status's publication refuses returns nothing, as a take refused
 //!   by any publication, and the caller's next take gives what waits. While that latch stands, a fresh row of its
 //!   volume seals no entry, so the latched entry is the volume's one entry in each report unless the report's
-//!   entry cap leaves it out, as it is behind every other final held status: the report's codec refuses a second
+//!   entry cap leaves it out: the report's codec refuses a second
 //!   entry of one volume, and the writer would seal no report that held both.
 //! - INCARNATION-ORDER: the agent keeps, for each volume, the greatest [`Incarnation`] of a status it took, for as
 //!   long as it runs, and drops every later-received status of a lower incarnation before the replay checks: it
@@ -677,19 +677,12 @@ impl Agent {
         let standing = move |held: &&Status| {
             !planted || (agent.fresh(now)).any(|status| status.volume == held.volume)
         };
-        // A latch stands beside a fresh row of its volume only for a hold on a collided or metadata-failed load,
-        // whose final status took no row. The latched entry is then the volume's one entry: the report's codec
-        // refuses a second entry of one volume, so the row's own entry is left out.
-        let latched =
-            |status: &&Status| self.latched.iter().any(|held| held.volume == status.volume);
-        let sealed = || {
-            (self.fresh(now).filter(|status| !Self::final_held(status)))
-                .filter(|status| !latched(status))
-                .chain(self.latched.iter().filter(standing))
-        };
-        let entries: Vec<VolumeEntry> = (sealed().filter(listed))
-            .chain(sealed().filter(|status| !listed(status)))
-            .filter_map(|status| {
+        // A volume gives a report one candidate, since the report's codec refuses a second entry of one volume, and
+        // a latched volume's candidate is its latch. The first `MAX_ENTRIES` candidates that seal are the report's.
+        let entries: Vec<VolumeEntry> = {
+            // What a candidate seals: its status's own entry with the status's phase and exit label, where that
+            // entry encodes.
+            let seals = |status: &Status| {
                 let mut own = Self::own_entry(status)?;
                 if own.waiting_takeover() {
                     let received = self.statuses.iter().find(|kept| kept.status == *status);
@@ -703,9 +696,45 @@ impl Agent {
                     ..own
                 };
                 entry.encode().is_ok().then_some(entry)
-            })
-            .take(MAX_ENTRIES)
-            .collect();
+            };
+            // A latch stands at the place of its volume's fresh row where that row is the latch's own status, or is
+            // no final held status and seals an entry. The latch then costs its volume no place that the row holds,
+            // and a row that seals no entry gives its latch no place.
+            let stands_at = |row: &Status, held: &Status| {
+                row == held || (!Self::final_held(row) && seals(row).is_some())
+            };
+            let placed = |held: &&Status| {
+                (self.fresh(now)).any(|row| row.volume == held.volume && stands_at(row, held))
+            };
+            // A latch with no such row stands behind the rows of its own pass where its final status took the
+            // volume's row, which has gone stale. The latch of a hold on a collided or metadata-failed load took no
+            // row: it adds a listing and stands behind the candidates of both passes, so it costs no other volume a
+            // place.
+            let keeps_pass = |held: &&Status| !Self::unrefused_hold(held);
+            let placeless = |first: bool, keeps: bool| {
+                (self.latched.iter()).filter(move |held| {
+                    listed(held) == first
+                        && keeps_pass(held) == keeps
+                        && standing(held)
+                        && !placed(held)
+                })
+            };
+            let pass = |first: bool| {
+                (self.fresh(now).filter(move |row| listed(row) == first))
+                    .filter_map(|row| {
+                        match (self.latched.iter()).find(|held| held.volume == row.volume) {
+                            Some(held) => stands_at(row, held).then_some(held),
+                            None => (!Self::final_held(row)).then_some(row),
+                        }
+                    })
+                    .chain(placeless(first, true))
+            };
+            (pass(true).chain(pass(false)))
+                .chain(placeless(true, false).chain(placeless(false, false)))
+                .filter_map(seals)
+                .take(MAX_ENTRIES)
+                .collect()
+        };
         // A waiting process's entry and a final held entry, a held restart's or a held load's, whose process has ended,
         // produce no owned role's entry. Neither does the final entry of an incarnation that ended ahead of serving
         // (EARLY-END in `recover`), whose process has ended too: an entry with no tenure whose phase is none of
