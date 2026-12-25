@@ -1984,24 +1984,36 @@ run and raises nothing more while that run lasts: until the count rises, the ten
 the row's filter or with no count ends it. So a stall that starts in a run behind an idle diagnosis opens no
 second ticket: step T1 keeps the first one open and repeats its reads.
 
-An owner whose transport is closed is no stalled owner of this section: it leaves that state by a rerun. The
-serving turn whose receive returns the transport closed ends the incarnation as a rerun of the kind
-`PortClosed` (`ended` in `host/serve.rs`, in the row behind a lost device's; the owner's flag is
-`transport_closed` in `net/owner.rs`), and the entry the next incarnation publishes for the shard reads
-`entries.ended` `rerun`. The report's label is one for every rerun and carries no kind, so the entry does not
-tell the loss of the port from the loss of the volume's device, which ends a serving tenure with the same
-label. The kind in the exit text of the incarnation that ended tells the two losses apart (`Rerun` in
-`host/exit.rs`). `PortClosed` is the loss of the owner's port, with the volume's device kept: the port's repair
-is a network repair, outside this repository, so escalate to `{escalation_network}` with the host and the exit
-text, as [step N2](#step-n2-repair-the-network) escalates; the next incarnation runs its sequence from step 1
-over a transport built anew. `ControllerEvent` is the loss of the volume's device: the next incarnation derives
-its role from the records and, as owner, runs the restart from its step 1, so return to step 2 on the next
-report, where a restart that holds at a device step reads its check and step 3 opens
-[RB-hold-device](RB-hold-device.md#a-device-hold); a volume that the loop reads lost pages `volume-lost`
-through the device guide `RB-route-device`. A text that names another kind tells nothing of either loss. The
-command that shows an incarnation's exit text reads `TBD - BLOCKS EXECUTION`, as in step 2, and no production
-binary prints that text: where the text is unread, record the entry and escalate to `{escalation_owner}` with
-it.
+An owner whose transport is closed is no stalled owner of this section: its serving turn names an exit. On a
+serving turn whose receive returns the transport closed, `ended` in `host/serve.rs` names a rerun of the kind
+`PortClosed`, in the row behind a poisoned owner's and a lost device's (the owner's flag is `transport_closed`
+in `net/owner.rs`); a turn that unwinds ends `Unwound` whatever it read. An owner whose admission is closed
+makes no receive, so a tenure that the duties of a planned transfer closed before its port closed names no
+such exit and ends by its transfer's rows. The turn that names the exit ends the tenure's serving, and the
+incarnation ends once its teardown returns the owner's parts (`serve` and `teardown` in `host/serve.rs`).
+Behind a link left lost while the port's device holds a live request's transmit, the closed owner stays
+blocked and the teardown returns no parts: the process publishes nothing more, its last status stays as that
+turn published it, `serving` for an authority that stands, and a silence longer than `RESTART_GRACE_US` (60 s)
+behind it turns the health bit false (`healthy` in `host/agent.rs`), as
+[step T2](#step-t2-stop-the-stalled-owner-process) states for a stop. Each status of the next incarnation
+carries the label of this end until that incarnation ends itself: its `starting` status carries it with no
+entry, and an entry of the shard that it publishes while it serves reads `entries.ended` `rerun`. An
+incarnation that reads another role, or that ends ahead of serving, publishes no such entry. The report's
+label is one for every rerun and carries no kind, so the entry does not tell the loss of the port from the
+loss of the volume's device, which ends a serving tenure with the same label. The kind in the exit text of the
+incarnation that ended tells the two losses apart (`Rerun` in `host/exit.rs`). It is the first row of `ended`
+that held on that turn, so `ControllerEvent` does not show that the port stood. `PortClosed` shows that the
+owner's receive read its port's link down or lost, on a turn that read no loss of the volume's device: the
+kind names no cause, and the port's repair is outside this repository, so escalate to `{escalation_network}`
+with the host and the exit text, as [step N2](#step-n2-repair-the-network) escalates; the next incarnation's
+caller builds its transport anew. `ControllerEvent` is the loss of the volume's device: the next incarnation
+derives its role from the records and, as owner, runs the restart from its step 1, so return to step 2 on the
+next report. [RB-hold-device](RB-hold-device.md#a-device-hold) states what a restart that holds at a device
+step publishes on this tree, and a volume that the loop reads lost counts in the zone's `volume-lost` row,
+which pages on the zone's count through the device guide `RB-route-device`. A text that names another kind
+tells nothing of either loss. The command that shows an incarnation's exit text reads
+`TBD - BLOCKS EXECUTION`, as in step 2, and no production binary prints that text: where the text is unread,
+record the entry and escalate to `{escalation_owner}` with it.
 
 ### Step T1: Confirm the stall
 
