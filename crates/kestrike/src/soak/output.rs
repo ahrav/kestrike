@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use kept_threads::Kept;
 
 use crate::bind::OwnerLockShare;
-use crate::storage::device::connect::file_size_signal_blocked;
+use crate::native::write_signals_blocked;
 
 pub(super) static WRITERS: Kept<()> = Kept::new();
 
@@ -217,20 +217,13 @@ pub(super) trait Sink {
     fn print(&mut self, record: String) -> std::io::Result<()>;
 }
 
-/// One output thread owns `writer` and drops it on exit. With `SIGXFSZ` blocked on that thread, a write that would
-/// extend a file already at its size limit can return `EFBIG`.
+/// One output thread owns `writer` and drops it on exit. The output thread blocks `SIGXFSZ`, `SIGPIPE` and
+/// `SIGTTOU` before its first write and keeps them blocked until exit.
 pub(super) struct Threaded {
     records: Option<std::sync::mpsc::Sender<(String, Instant)>>,
     written: std::sync::mpsc::Receiver<std::io::Result<bool>>,
     patience: Duration,
     writer: Option<std::thread::JoinHandle<()>>,
-}
-
-fn terminal_stop_blocked() -> bool {
-    let signal = crate::net::serving::only(libc::SIGTTOU);
-    // SAFETY: `signal` is an initialized set, a null old mask is valid, and `pthread_sigmask` changes the mask of
-    // the calling thread alone.
-    unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &signal, std::ptr::null_mut()) == 0 }
 }
 
 impl Threaded {
@@ -240,13 +233,13 @@ impl Threaded {
         let writer = std::thread::Builder::new()
             .name("soak-output".to_owned())
             .spawn(move || {
-                let blocked = file_size_signal_blocked() && terminal_stop_blocked();
+                let blocked = write_signals_blocked();
                 for (record, until) in queued {
                     let result = if blocked {
                         delivered(&mut writer, record.as_bytes(), until)
                     } else {
                         Err(std::io::Error::other(
-                            "the output thread could not block SIGXFSZ and SIGTTOU",
+                            "the output thread could not block SIGXFSZ, SIGPIPE and SIGTTOU",
                         ))
                     };
                     if ended.send(result).is_err() {

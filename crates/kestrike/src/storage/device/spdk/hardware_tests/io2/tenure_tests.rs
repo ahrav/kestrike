@@ -13,7 +13,7 @@ use super::super::cell::commands::{own_euid, within};
 use super::super::cell::ops::{
     Class, Op, Ops, Outcome, Request, STAGED_LIMIT, TRIES, budget, key_bytes,
 };
-use super::super::cell::owner::{CellRig, Cut, Opened, Refused};
+use super::super::cell::owner::{CellRig, Cut, Opened, Refused, Shape};
 use super::super::cell::phases::Plan;
 use super::super::cell::samples::{FILE_LIMIT, Samples};
 use super::super::cell::shape::Planner;
@@ -157,10 +157,10 @@ impl Drop for Dir {
 /// The plan of the golden tape: eight objects of the large class, three gets a second.
 pub(super) fn plan() -> Plan {
     Plan {
-        shape: cell_form::shape(
-            64 * 1024 * 1024,
-            8 + 9,
-            vec![
+        shape: Shape {
+            bytes: 64 * 1024 * 1024,
+            keys: 8 + 9,
+            classes: vec![
                 Class {
                     metadata: 64,
                     body: 4096,
@@ -170,8 +170,10 @@ pub(super) fn plan() -> Plan {
                     body: 1024 * 1024,
                 },
             ],
-            2,
-        ),
+            concurrency: 2,
+            record: None,
+            cpus: None,
+        },
         run: "made-run-1".to_owned(),
         population: 8,
         rate: 3,

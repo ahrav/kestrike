@@ -6943,7 +6943,7 @@ fn a_keeper_of_cell_unit_s_trees_that_hands_elsewhere_or_leaves_its_list_is_a_pr
     assert_eq!(
         found[0],
         format!(
-            "the modules of {CELL_MODULE} that define their own unit_test! are ['binding/kinds.rs', 'commands.rs', 'measure.rs', 'merge.rs', 'state_tests.rs'], not ['binding/kinds.rs', 'commands.rs', 'measure.rs', 'merge.rs']"
+            "the modules of {CELL_MODULE} that define their own unit_test! are ['binding/kinds.rs', 'commands.rs', 'measure.rs', 'merge.rs', 'plan_tests/composed/measure.rs', 'state_tests.rs'], not ['binding/kinds.rs', 'commands.rs', 'measure.rs', 'merge.rs', 'plan_tests/composed/measure.rs']"
         )
     );
     assert_eq!(
@@ -7720,6 +7720,53 @@ fn a_root_macro_of_cell_unit_in_a_file_of_the_io2_trees_is_a_problem() {
     fs::write(&beside, format!("{source}\ncrate::cell_unit_test! {{}}\n"))
         .expect("the source is written");
     assert_eq!(rule(&scratch, super::laid_roots), [""; 0]);
+}
+
+#[test]
+fn the_laid_directories_are_the_modules_of_the_baseline_executor_s_kinds() {
+    use crate::rust_tokens::{Kind, LiteralKind};
+    let path = top().join("crates/kestrike-tools/src/tools/baseline_executor/kind.rs");
+    let text = fs::read_to_string(&path).expect("the kinds' source reads");
+    let tokens = super::tokens_of(&path, &text).expect("the kinds' source lexes");
+    let mut modules = Vec::new();
+    for window in tokens.entries().windows(3) {
+        let [field, colon, value] = window else {
+            continue;
+        };
+        let named = matches!(field.kind(), Kind::Ident { .. }) && &text[field.range()] == "module";
+        let assigned = matches!(colon.kind(), Kind::Punct) && &text[colon.range()] == ":";
+        let Kind::Literal {
+            kind: LiteralKind::Str,
+            content: Some(content),
+        } = value.kind()
+        else {
+            continue;
+        };
+        if named && assigned {
+            modules.push(text[content.clone()].to_owned());
+        }
+    }
+    assert!(
+        !modules.is_empty(),
+        "premise: a kind of the baseline executor names its module"
+    );
+    let laid: Vec<String> = (super::LAID.iter())
+        .map(|tree| format!("crates/kestrike/src/{tree}"))
+        .collect();
+    assert_eq!(
+        laid, modules,
+        "each kind's module of the baseline executor, which it lays over the start tree, is a laid \
+         directory of the rule, and the rule lists no other"
+    );
+    let reasons: Vec<&str> = (super::LAID_TREES.iter())
+        .filter(|(trees, _)| trees.iter().eq(super::LAID.iter()))
+        .map(|(_, reason)| *reason)
+        .collect();
+    assert_eq!(
+        reasons,
+        ["!, which the start tree its module is laid over does not define"],
+        "the laid directories stand in one row of the rule's table, beside the start tree's reason"
+    );
 }
 
 const FAILOVER_UNIT_TESTS: [&str; 5] =
