@@ -2297,9 +2297,9 @@ fn a_runtime_whose_owner_is_silent_reads_its_one_row_with_no_session() {
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
 
-/// A row holds the turn that changed it. The owner takes no turn until the polling thread waits at the shut gate; then the thread is let through one turn at a time until its transport hands in the owner's READY, and the row is read directly behind that turn, with no turn between: it reads admitted, active and under the declared shard.
+/// A row holds the turn that changed it. The owner takes no turn until the polling thread waits at the shut gate; then the thread is let through one turn at a time until the client took the owner's READY, as [`taken_between`] reads it, and the row is read directly behind that turn, with no turn between: it reads admitted, active and under the declared shard. The wait ends where the client took a READY and not where a READY's frame came in: a frame that answers an opening the session policy abandoned behind a late turn activates no session, and the client opens again by itself.
 ///
-/// The case rejects a polling side that hands the report its rows where the driver's word reads false in place of true, which writes the READY's row in the idle turn behind it, and one that reads the rows ahead of the turn's polls. It does not reject a word asked ahead of the driver's turn: the turn ahead of the READY's took the CHALLENGE and so set the word.
+/// The case rejects a polling side that hands the report its rows where the driver's word reads false in place of true, which writes the READY's row in the idle turn behind it, and one that reads the rows ahead of the turn's polls. It does not reject a word asked ahead of the driver's turn: the turn ahead of the READY's took the CHALLENGE and so set the word. [`a_row_reads_each_change_of_a_silent_owner_s_endpoint_behind_a_turn_that_changed_none`] rejects that.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -2312,13 +2312,50 @@ fn a_row_reads_the_owner_s_ready_directly_behind_the_turn_that_took_it() {
     gate.passed(2);
     let _shut = gate.stall();
     gate.silent.store(false, Ordering::SeqCst);
+    let handle = runtime.handle();
+    // The session and not the frame: a READY that came in may answer an opening the session policy abandoned.
+    taken_between(&handle, announced(), || gate.step());
+    // The polling thread waits at the shut gate behind the turn whose poll took the READY.
+    admitted_row(&handle, gate.readies.load(Ordering::SeqCst));
+    gate.open();
+    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+}
+
+/// A row holds the turn that changed it, also where the turn ahead of it changed none. Beside an owner that takes no turn the polling thread is held at the shut gate and let through one turn at a time, and behind each turn the row a read of the handle gives equals the driver's row of that turn, which the serving loop notes apart from the turn's report. The case goes on until the row has changed twice directly behind a turn that left it as it stood: beside a silent owner a turn changes the row where an opening ends and where the session policy opens again, and the turns between, which resend a HELLO or wait out the backoff, accept nothing, drop nothing and leave the session's state as they found it, so they set no word. A change behind a turn that changed the row itself is read too and not counted.
+///
+/// The case rejects a polling side that asks the driver's word ahead of the driver's turn: the turn that changes the row behind a turn that set no word then hands its report no rows, and the read gives the row of the turn before.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_row_reads_each_change_of_a_silent_owner_s_endpoint_behind_a_turn_that_changed_none() {
+    let gate: Arc<Gate> = Arc::default();
+    gate.silent.store(true, Ordering::SeqCst);
+    let runtime = link_start(link_config(), None, &gate, Custody::Lent).expect("the link starts");
+    gate.passed(2);
+    let _shut = gate.stall();
+    let handle = runtime.handle();
+    let noted = || handle.peer().expect("a turn of the serving loop finished");
     let began = Instant::now();
-    while gate.readies.load(Ordering::SeqCst) == 0 {
-        assert!(began.elapsed() < PROMPT, "the owner's READY comes in");
+    // The driver's row behind the last turn, whether that turn left the row as it found it, and the changes read directly behind such a turn.
+    let (mut last, mut kept, mut changes) = (noted(), false, 0);
+    while changes < 2 {
+        assert!(
+            began.elapsed() < PROMPT,
+            "the row changes twice behind a turn that changed none: {changes} so far, at {last:?}"
+        );
         gate.step();
+        let row = noted();
+        assert_eq!(
+            one_row(&handle),
+            row,
+            "the row a read gives behind the turn against the driver's row of that turn"
+        );
+        changes += usize::from(kept && row != last);
+        (kept, last) = (row == last, row);
     }
-    // The polling thread waits at the shut gate behind the turn whose receive handed in the READY.
-    admitted_row(&runtime.handle(), gate.readies.load(Ordering::SeqCst));
+    assert_eq!(gate.readies.load(Ordering::SeqCst), 0);
     gate.open();
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
