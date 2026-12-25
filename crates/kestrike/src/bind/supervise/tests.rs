@@ -821,55 +821,63 @@ fn a_second_supervisor_of_one_state_directory_is_refused_ahead_of_its_first_chil
 /// as a record with more than one link, with that second name's file left as it stood. The record then
 /// opens over a regular file that stands. An open by the record's path that follows no final link refuses
 /// the first two as well and waits on the FIFO for a reader, and a record that took a file with a second
-/// name would append its lines to the file both names link.
+/// name would append its lines to the file both names link. The case runs in a fresh process under its
+/// deadline, so an open that waited on the FIFO would fail it there.
 #[test]
 fn the_record_s_name_opens_as_a_regular_file_of_the_state_directory_alone() {
-    let stage = Stage::new("supervise-entry");
-    let volume = VolumeId::new("vol-0a").unwrap();
-    let named = stage.state.join(RECORD_NAME);
-    let elsewhere = stage.dir.join("elsewhere");
-    fs::write(&elsewhere, b"kept\n").unwrap();
-    let told = |opened: std::io::Result<Option<Record>>| match opened {
-        Ok(Some(_)) => "opened".to_owned(),
-        Ok(None) => "held".to_owned(),
-        Err(error) => match error.raw_os_error() {
-            Some(code) => format!("errno {code}"),
-            None => format!("{:?}", error.kind()),
+    exact_child::run(
+        "bind::supervise::tests::the_record_s_name_opens_as_a_regular_file_of_the_state_directory_alone",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-entry");
+            let volume = VolumeId::new("vol-0a").unwrap();
+            let named = stage.state.join(RECORD_NAME);
+            let elsewhere = stage.dir.join("elsewhere");
+            fs::write(&elsewhere, b"kept\n").unwrap();
+            let told = |opened: std::io::Result<Option<Record>>| match opened {
+                Ok(Some(_)) => "opened".to_owned(),
+                Ok(None) => "held".to_owned(),
+                Err(error) => match error.raw_os_error() {
+                    Some(code) => format!("errno {code}"),
+                    None => format!("{:?}", error.kind()),
+                },
+            };
+            std::os::unix::fs::symlink(&elsewhere, &named).unwrap();
+            let link = told(Record::open(&stage.state, volume));
+            fs::remove_file(&named).unwrap();
+            fs::create_dir(&named).unwrap();
+            let directory = told(Record::open(&stage.state, volume));
+            fs::remove_dir(&named).unwrap();
+            make_fifo(&named);
+            let fifo = told(Record::open(&stage.state, volume));
+            fs::remove_file(&named).unwrap();
+            fs::hard_link(&elsewhere, &named).unwrap();
+            let linked =
+                Record::open(&stage.state, volume).expect_err("a record with a second name");
+            assert_eq!(linked.kind(), io::ErrorKind::InvalidData, "{linked}");
+            assert!(
+                linked.to_string().contains("more than one link"),
+                "{linked}"
+            );
+            fs::remove_file(&named).unwrap();
+            fs::write(&named, b"").unwrap();
+            let regular = told(Record::open(&stage.state, volume));
+            assert_eq!(
+                [link, directory, fifo, regular],
+                [
+                    format!("errno {}", libc::ELOOP),
+                    format!("errno {}", libc::EISDIR),
+                    "InvalidData".to_owned(),
+                    "opened".to_owned(),
+                ],
+                "(a link, a directory, a FIFO, a regular file) at the record's name"
+            );
+            assert_eq!(
+                fs::read(&elsewhere).unwrap(),
+                b"kept\n",
+                "the file a link and a second name led to"
+            );
         },
-    };
-    std::os::unix::fs::symlink(&elsewhere, &named).unwrap();
-    let link = told(Record::open(&stage.state, volume));
-    fs::remove_file(&named).unwrap();
-    fs::create_dir(&named).unwrap();
-    let directory = told(Record::open(&stage.state, volume));
-    fs::remove_dir(&named).unwrap();
-    make_fifo(&named);
-    let fifo = told(Record::open(&stage.state, volume));
-    fs::remove_file(&named).unwrap();
-    fs::hard_link(&elsewhere, &named).unwrap();
-    let linked = Record::open(&stage.state, volume).expect_err("a record with a second name");
-    assert_eq!(linked.kind(), io::ErrorKind::InvalidData, "{linked}");
-    assert!(
-        linked.to_string().contains("more than one link"),
-        "{linked}"
-    );
-    fs::remove_file(&named).unwrap();
-    fs::write(&named, b"").unwrap();
-    let regular = told(Record::open(&stage.state, volume));
-    assert_eq!(
-        [link, directory, fifo, regular],
-        [
-            format!("errno {}", libc::ELOOP),
-            format!("errno {}", libc::EISDIR),
-            "InvalidData".to_owned(),
-            "opened".to_owned(),
-        ],
-        "(a link, a directory, a FIFO, a regular file) at the record's name"
-    );
-    assert_eq!(
-        fs::read(&elsewhere).unwrap(),
-        b"kept\n",
-        "the file a link and a second name led to"
     );
 }
 
@@ -959,20 +967,29 @@ fn a_record_appends_behind_the_lines_that_stand_and_writes_into_the_directory_it
 /// The part here is an `end` line cut two bytes short, which reads as a whole line under another label of
 /// the table, `retire` for `retired`; its last byte tells it from one. A record that opened as if its file
 /// ended in a whole line would write the new line onto the part, and one that closed the part by a line
-/// feed alone would leave it as a whole line.
+/// feed alone would leave it as a whole line. The case runs in a fresh process, as each case that holds the
+/// supervisor's lock does.
 #[test]
 fn a_record_opened_behind_a_part_of_a_line_writes_its_next_line_on_a_line_of_its_own() {
-    let stage = Stage::new("supervise-tail");
-    let volume = VolumeId::new("vol-0a").unwrap();
-    let named = stage.state.join(RECORD_NAME);
-    let part = "end volume=vol-0a incarnation=1 at_us=5 exit=3 label=retire";
-    fs::write(&named, part).unwrap();
-    let mut record = record_of(&stage, volume);
-    let second = Incarnation::new(2).unwrap();
-    record.line(second, 7, b"the next run's line").unwrap();
-    assert_eq!(
-        fs::read_to_string(&named).unwrap(),
-        format!("{part}\r\nline volume=vol-0a incarnation=2 at_us=7 text=the next run's line\n")
+    exact_child::run(
+        "bind::supervise::tests::a_record_opened_behind_a_part_of_a_line_writes_its_next_line_on_a_line_of_its_own",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-tail");
+            let volume = VolumeId::new("vol-0a").unwrap();
+            let named = stage.state.join(RECORD_NAME);
+            let part = "end volume=vol-0a incarnation=1 at_us=5 exit=3 label=retire";
+            fs::write(&named, part).unwrap();
+            let mut record = record_of(&stage, volume);
+            let second = Incarnation::new(2).unwrap();
+            record.line(second, 7, b"the next run's line").unwrap();
+            assert_eq!(
+                fs::read_to_string(&named).unwrap(),
+                format!(
+                    "{part}\r\nline volume=vol-0a incarnation=2 at_us=7 text=the next run's line\n"
+                )
+            );
+        },
     );
 }
 
