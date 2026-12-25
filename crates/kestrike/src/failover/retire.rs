@@ -101,11 +101,14 @@ pub enum Role {
     Spare,
 }
 
-/// A request that the reconciler retire `volume`, which the record of `shard` held in `role` at `target`. `shard`
-/// is the shard the request was issued for: the shard the owner's poll serves, the shard of the record that a
-/// spare or fresh check read its target from, the shard of a start sequence that refused
-/// (`Refused::retirement`), and the shard whose replacement the zone loop rejects or abandons. Its trigger always
-/// retires ([`Trigger::retires`]).
+/// A request that the reconciler retire `volume` for `shard` at `target`. `role` is the retirement the request
+/// asks for, the flip off an active volume or the retirement of a spare, and no statement of what the shard
+/// record held: [`Retirement::admit`] decides whether the record names the volume in that role at `target`, and
+/// the zone loop issues a request of the spare role also for a replacement that it created and that no shard
+/// record has named. `shard` is the shard the request was issued for: the shard the owner's poll serves, the
+/// shard of the record that a spare or fresh check read its target from, the shard of a start sequence that
+/// refused (`Refused::retirement`), and the shard whose replacement the zone loop rejects or abandons. Its trigger
+/// always retires ([`Trigger::retires`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Retirement {
     pub shard: Shard,
@@ -146,7 +149,8 @@ pub enum Stale {
 }
 
 impl Retirement {
-    /// The request of `shard`'s holder to retire `volume` on `trigger`, or `None` when `trigger` shows no evidence.
+    /// The request, issued for `shard`, to retire `volume` in `role` on `trigger`, or `None` when `trigger` shows
+    /// no evidence.
     pub fn new(
         shard: Shard,
         volume: VolumeId,

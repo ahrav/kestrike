@@ -1,4 +1,4 @@
-//! A retirement request names the shard whose holder issued it, and a step of another shard refuses it
+//! A retirement request names the shard it was issued for, and a step of another shard refuses it
 //! (STALE-REQUEST-REFUSED in `failover::retire`).
 //!
 //! Two shard records equal in generation, owner and attempts name one active volume and one spare, the pair a

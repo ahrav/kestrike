@@ -26,7 +26,7 @@ session counters, a retained refusal, a root pair whose whole root another encod
 record, a reservation of another type, or a count the recorded pairs cannot account for (`failover/restart.rs`;
 `Cause::requests_flip` in `failover/serving.rs`). The process parks with the volume retained, and no automatic
 step serves the request: the volume, its generation and its records stay as they are (`host/exit.rs`, D11,
-HOST-LOSS-KEEPS-VOLUME). The reconciler admits a request only for the shard whose holder issued it, and only
+HOST-LOSS-KEEPS-VOLUME). The reconciler admits a request only for the shard it was issued for, and only
 while that shard's record still holds its `(g, owner, E)`, or `E + 1` for a request a recovering tenure raised
 after its bump (STALE-REQUEST-REFUSED in `failover/retire.rs`). A request carries its issuing shard: the
 admission, the flip and the spare retirement of another shard refuse it `Stale` before any write, also where the
