@@ -1350,14 +1350,16 @@ object's absence is accounted to it.
   "insertion while a pass is in flight makes the pass unpublishable. The member's step lies above the pass's";
   `Capture::left`:
   "an unrecorded member of the snapshot makes the pass unpublishable. A recorded removal lies at or above the").
-  The pass ends unpublished with the publication still due, and the retry starts no earlier than one view
-  period behind that end, one more behind each refused start, whatever the ceiling: under a ceiling that is
-  due at the open and shorter than one view period, the retry starts later than the ceiling alone would place
-  it. A start that a planned exit asks for inside that
+  The pass ends unpublished with the publication still due, and the retry starts at the earlier of two times:
+  one view period behind that end, and the turn at which the policy's time ceiling next comes due. So under a
+  ceiling shorter than one view period the retry starts where the ceiling alone would place it, and under a
+  longer one it waits the view period. A refused start between them waits one view period more, and a start
+  that a planned exit asks for inside that
   time waits behind the same bound
   (`crates/kestrike/src/host/duties_capture.rs`, `Duties::finish`:
   "A pass that started while a publication was due and ended with it still due, its Publish refused or never"
-  "submitted, holds the next start one view period, as a refused start does; a publication that came due while";
+  "submitted, holds the next start one view period, as a refused start does; a publication that came due while"
+  and the sentence of its documentation on a read that names no checkpoint;
   `Duties::start`:
   "shard record, and the set is on the owner thread. A refused start waits one view period. A halted tenure";
   in its body: "let due = now >= capture.start_at").
@@ -1384,9 +1386,10 @@ object's absence is accounted to it.
   "hold withdraws that requirement and leaves one that"). Where a pass at the open that no change releases
   reaches its proof, the log refuses the same way each fill published from that proof
   until the open behind a committed Publish. The tree gives a
-  floor for the retry's start and no upper bound. With `e` the turn time at which the released pass ends and
-  `s` the turn time at which the retry starts, `s >= e + v` for the view period `v`, plus one view period for
-  each refused start between them (`crates/kestrike/src/host/duties_capture.rs`, `Duties::finish`, in its body:
+  floor for the retry's start and no upper bound. With `e` the turn time at which the released pass ends,
+  `s` the turn time at which the retry starts, `v` the view period and `c` the turn time at which the policy's
+  time ceiling next comes due, `s >= min(e + v, c)`, and each refused start between them sets the floor one view
+  period behind its own turn (`crates/kestrike/src/host/duties_capture.rs`, `Duties::finish`, in its body:
   "capture.start_at = capture.start_at.max(now.saturating_add(view_us));"; `Duties::start`, in its body:
   "capture.start_at = now.saturating_add(view_us);"). A view period is at most half the withholding window,
   `v <= 5,000,000 / 2 = 2,500,000` microseconds (`crates/kestrike/src/host/duties.rs`, `VIEW_US`:
@@ -1417,8 +1420,8 @@ object's absence is accounted to it.
   asserts that no publication is due ahead of the open's settle, that the first pass starts on the turn the
   open settles and that the retry starts one view period or more behind the released pass's end, and it counts
   the fills refused `History` behind the retry's start and the span they fall in, on a scripted clock and a
-  simulated device; a second test holds the same start and the same wait of the retry under a time ceiling
-  that is due at the open and shorter than one view period
+  simulated device; a second test holds the same start under a time ceiling that is due at the open and
+  shorter than one view period, and that the retry there starts at the ceiling
   (`crates/kestrike/src/host/duties_capture_tests.rs`, the cases
   `a_cold_tenure_under_fills_starts_its_first_pass_when_its_open_settles` and
-  `a_cold_open_under_a_time_ceiling_already_due_serves_the_owed_publication_and_holds_its_retry`).
+  `a_cold_open_under_a_time_ceiling_already_due_serves_the_owed_publication_and_retries_at_the_ceiling`).

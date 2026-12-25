@@ -2082,7 +2082,8 @@ fn placed_by(duties: &CaptureDuties<'_>, ceiling: bool) -> &'static str {
 /// turn ahead of it: its first capture pass starts on the turn the open settles, and the owner's entry reads the
 /// publication owed on each turn from that one until the first Publish settles. The tenure FILLs from that turn
 /// on. Its first FILL commits unrecorded and releases the pass. The retry starts no earlier than one view period
-/// behind the released pass's end and holds the log required and closed over what the tenure stored by then. The
+/// behind the released pass's end, ahead of the policy's time ceiling of two view periods, and holds the log
+/// required and closed over what the tenure stored by then. The
 /// log refuses each FILL `History` from the retry's start until the open that runs again behind the retry's
 /// Publish opens it: nine FILLs, the first 3,300 and the last 4,900 microseconds behind the open. The policy's
 /// time ceiling places no pass of this history. The serving runs its encodes on the test's own thread.
@@ -2156,9 +2157,10 @@ fn a_cold_tenure_under_fills_starts_its_first_pass_when_its_open_settles() {
         );
         let (ended, retried) = (ends[0], starts[1].1);
         assert!(
-            retried >= ended + VIEW_US && refused[0] >= retried,
-            "the retry starts one view period or more behind the released pass's end, and each refusal follows \
-             that start: the pass ended at {ended}, the retry started at {retried}, refusals at {refused:?}"
+            retried >= ended + VIEW_US && retried < 2 * VIEW_US && refused[0] >= retried,
+            "under a ceiling of two view periods the retry starts one view period or more behind the released \
+             pass's end and ahead of the ceiling, and each refusal follows that start: the pass ended at {ended}, \
+             the retry started at {retried}, refusals at {refused:?}"
         );
         assert_eq!(
             (refused.len(), span),
@@ -2179,13 +2181,16 @@ fn a_cold_tenure_under_fills_starts_its_first_pass_when_its_open_settles() {
 /// sets the first publication due all the same: the pass that starts on that turn serves it, where the ceiling
 /// alone would start a pass that serves none, and the owner's entry reads the publication owed on each turn until
 /// the first Publish settles. The tenure FILLs from the open on. Its first FILL releases the pass, which ends
-/// unpublished, and the retry serves the owed publication as well and starts one view period or more behind the
-/// released pass's end, later than the ceiling alone would place it.
+/// unpublished ahead of the next ceiling, and the retry serves the owed publication as well and starts when the
+/// ceiling is next due, one ceiling behind the first start: where the ceiling alone would place it, and ahead of
+/// one view period behind the released pass's end.
 #[test]
-fn a_cold_open_under_a_time_ceiling_already_due_serves_the_owed_publication_and_holds_its_retry() {
+fn a_cold_open_under_a_time_ceiling_already_due_serves_the_owed_publication_and_retries_at_the_ceiling()
+ {
     use super::step_tests::{fill, idle, tick_fills};
+    const CEILING_US: u64 = 1_000;
     staged_fresh(fresh_store(), |mut stage| {
-        let mut duties = capture_duties_under(&stage, policy_every(1_000_000));
+        let mut duties = capture_duties_under(&stage, policy_every(CEILING_US * 1_000));
         let storage = stage.storage;
         let mut filling: Filling<'_> = None;
         let mut n = 9;
@@ -2254,9 +2259,15 @@ fn a_cold_open_under_a_time_ceiling_already_due_serves_the_owed_publication_and_
             "the first pass ends unpublished, and its retry serves the owed publication: {starts:?}"
         );
         assert!(
-            retried >= ended + VIEW_US,
-            "the retry starts one view period or more behind the released pass's end: the pass ended at {ended} \
-             and the retry started at {retried}"
+            ended < opened_at + CEILING_US && CEILING_US < VIEW_US,
+            "premise: the released pass ends ahead of the next ceiling, which is shorter than one view period: \
+             the pass ended at {ended} behind an open at {opened_at}"
+        );
+        assert_eq!(
+            retried,
+            opened_at + CEILING_US,
+            "the retry starts when the time ceiling is next due, one ceiling behind the first start, and waits \
+             no view period behind the released pass's end at {ended}"
         );
     });
 }

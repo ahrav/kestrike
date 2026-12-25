@@ -1302,9 +1302,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 }
                 // A cold tenure owes its first publication from its open: its record names no checkpoint, so its log
                 // stays closed until a Publish commits, and a pass that starts now captures what little the tenure
-                // stored. Where a FILL releases that pass, its retry waits one view period (`Duties::finish`),
-                // whatever the policy's time ceiling. A record that names one, a warm tenure's or one behind a
-                // committed Publish, owes nothing.
+                // stored. Where a FILL releases that pass, its retry starts at the earlier of one view period and
+                // the policy's time ceiling (`Duties::finish`). A record that names one, a warm tenure's or one
+                // behind a committed Publish, owes nothing.
                 if next == Open::Opened
                     && !named
                     && let Some(capture) = self.capture.as_mut()
