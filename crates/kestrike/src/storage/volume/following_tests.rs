@@ -33,6 +33,9 @@ const PACE: u64 = 30_000;
 
 const BUFFERS: u32 = 12;
 
+/// A sample of the platform's monotonic clock, in nanoseconds.
+const SAMPLE: u64 = 7_000_000_000;
+
 #[derive(Clone, Copy)]
 struct Memory {
     short_after_short: u64,
@@ -138,6 +141,8 @@ struct Scene<'s, 'a> {
     control: SimControl,
     memory: Memory,
     now: u64,
+    /// When `still` is set, the scene continues to tick the device but passes 0 to `poll_storage`.
+    still: bool,
     after_long: bool,
     delayed: u64,
     grants: bool,
@@ -164,6 +169,7 @@ impl<'s, 'a> Scene<'s, 'a> {
             control,
             memory,
             now: 0,
+            still: false,
             after_long: false,
             delayed: 0,
             grants: true,
@@ -197,7 +203,8 @@ impl<'s, 'a> Scene<'s, 'a> {
     fn poll(&mut self) -> super::TickReport {
         self.control.advance_to(self.now);
         self.control.tick(64);
-        let report = self.volume.poll_storage(self.now, &mut self.events);
+        let clock = if self.still { 0 } else { self.now };
+        let report = self.volume.poll_storage(clock, &mut self.events);
         self.collect();
         self.delay_accepted();
         report
@@ -1010,7 +1017,16 @@ fn one_out<'s, 'a>(
     storage: &'s Storage<TestPlatform>,
     arena: &'a BufferArena<TestPlatform>,
 ) -> (Scene<'s, 'a>, Stream) {
+    one_out_under(storage, arena, false)
+}
+
+fn one_out_under<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a BufferArena<TestPlatform>,
+    still: bool,
+) -> (Scene<'s, 'a>, Stream) {
     let mut scene = Scene::new(storage, arena, Row::NetworkHdd, MEMORY, FOLLOWING);
+    scene.still = still;
     let stream = Stream::placed(&scene);
     scene.get(&stream.small);
     scene.run_to(4_000);
@@ -1036,6 +1052,7 @@ fn a_close_waits_for_the_following_reads_alone_and_asks_no_driver_stop() {
             _ => three_out(&storage, &arena),
         };
         assert_eq!(scene.volume.read_free, 4 - out, "premise: {out} out");
+        storage.platform.ticks(&[Some(SAMPLE)]);
         scene.control.set_quiesce(QuiesceMode::Reset);
         let Scene {
             volume,
@@ -1073,30 +1090,30 @@ fn a_close_waits_for_the_following_reads_alone_and_asks_no_driver_stop() {
 }
 
 #[test]
-fn a_following_read_that_never_returns_meets_the_driver_s_stop_a_second_behind_the_first_close() {
+fn a_following_read_that_never_returns_meets_the_driver_s_stop_250_ms_behind_the_first_close() {
     let storage = storage(4, 4);
     let arena = arena_sized(BUFFERS, FOLLOWING, 4);
-    let (mut scene, _stream) = one_out(&storage, &arena);
+    let (mut scene, _stream) = one_out_under(&storage, &arena, true);
     let held = scene.control.held();
     scene.control.hold(held[0].token);
     scene.control.set_quiesce(QuiesceMode::Reset);
     let waiting = QuiesceProgress::Draining { outstanding: 1 };
-    assert_eq!(
-        scene.volume.close(),
-        waiting,
-        "the first close, at tick 4,000"
-    );
-    for now in [500_000, 1_003_999] {
-        scene.volume.poll_storage(now, &mut scene.events);
-        assert_eq!(scene.volume.close(), waiting, "at tick {now}");
+    for behind in [0, 100_000_000, 249_999_999] {
+        storage.platform.ticks(&[Some(SAMPLE + behind)]);
+        assert_eq!(
+            scene.volume.close(),
+            waiting,
+            "under a poll clock of 0, {behind} ns behind the first close by the platform's clock"
+        );
+        scene.volume.poll_storage(0, &mut scene.events);
     }
-    scene.volume.poll_storage(1_004_000, &mut scene.events);
+    storage.platform.ticks(&[Some(SAMPLE + 250_000_000)]);
     assert_eq!(
         scene.volume.close(),
         QuiesceProgress::Quiesced(Quiesced::DeviceStopped),
-        "1,000,000 ticks behind the first close"
+        "250,000,000 ns behind the first close"
     );
-    scene.volume.poll_storage(1_004_000, &mut scene.events);
+    scene.volume.poll_storage(0, &mut scene.events);
     assert!(scene.events.is_empty(), "{:?}", scene.events);
     assert_eq!(
         (
@@ -1110,11 +1127,149 @@ fn a_following_read_that_never_returns_meets_the_driver_s_stop_a_second_behind_t
 }
 
 #[test]
+fn a_close_with_no_platform_sample_asks_the_driver_s_stop_at_once() {
+    for waited in [false, true] {
+        let storage = storage(4, 4);
+        let arena = arena_sized(BUFFERS, FOLLOWING, 4);
+        let (mut scene, _stream) = one_out(&storage, &arena);
+        let held = scene.control.held();
+        scene.control.hold(held[0].token);
+        scene.control.set_quiesce(QuiesceMode::Reset);
+        if waited {
+            storage.platform.ticks(&[Some(SAMPLE)]);
+            let waiting = QuiesceProgress::Draining { outstanding: 1 };
+            assert_eq!(scene.volume.close(), waiting, "premise: a close that waits");
+        }
+        storage.platform.ticks(&[None]);
+        assert_eq!(
+            scene.volume.close(),
+            QuiesceProgress::Quiesced(Quiesced::DeviceStopped),
+            "a close with no sample, behind a close that waited: {waited}"
+        );
+    }
+}
+
+#[test]
+fn a_close_behind_the_first_driver_s_stop_goes_on_with_the_stop() {
+    let storage = storage(4, 4);
+    let arena = arena_sized(BUFFERS, FOLLOWING, 4);
+    let (mut scene, stream) = one_out(&storage, &arena);
+    storage.platform.ticks(&[Some(SAMPLE)]);
+    scene.get(&stream.large);
+    assert_eq!(scene.control.outstanding(), 2, "premise: two commands out");
+    scene.control.advance_to(11_000);
+    scene.control.tick(64);
+    scene.control.set_quiesce(QuiesceMode::AllReturned);
+    assert_eq!(
+        scene.volume.close(),
+        QuiesceProgress::Draining { outstanding: 1 },
+        "the first close takes the client's read and the driver's stop answers Pending"
+    );
+    scene.now = 11_000;
+    scene.poll();
+    assert_eq!(
+        (scene.finished.len(), scene.volume.read_free),
+        (2, 3),
+        "premise: the client's read ended and the following read is the one command out"
+    );
+    scene
+        .control
+        .set_quiesce(QuiesceMode::Failed(Some(-libc::EIO)));
+    assert_eq!(
+        scene.volume.close(),
+        QuiesceProgress::Unproven {
+            outstanding: 1,
+            code: Some(-libc::EIO)
+        },
+        "the second close asks the driver's stop again"
+    );
+    scene.poll();
+    scene.control.set_quiesce(QuiesceMode::Reset);
+    assert_eq!(
+        scene.volume.close(),
+        QuiesceProgress::Quiesced(Quiesced::DeviceStopped),
+        "the third close asks it once more, behind Unproven"
+    );
+    scene.volume.poll_storage(11_000, &mut scene.events);
+    assert_eq!(scene.volume.release().ok(), Some(Quiesced::DeviceStopped));
+    assert_eq!(free_read_buffers(&arena), (BUFFERS, 0));
+}
+
+#[test]
+fn a_close_behind_one_failed_following_read_waits_for_the_two_others() {
+    let storage = storage(4, 4);
+    let arena = arena_sized(BUFFERS, FOLLOWING, 4);
+    let (mut scene, _stream) = three_out(&storage, &arena);
+    let out: Vec<_> = (scene.control.held().into_iter())
+        .filter(|held| held.len == FOLLOWING)
+        .collect();
+    let failure = Fault::Status(DeviceStatus::Kernel(-libc::EIO));
+    scene.control.fault(out[1].token, failure);
+    scene.control.hold(out[0].token);
+    scene.control.hold(out[2].token);
+    scene.run_to(60_000);
+    let report = scene.volume.report();
+    assert_eq!(
+        (
+            report.following_failed,
+            report.following_ended,
+            scene.control.outstanding(),
+            scene.volume.read_free
+        ),
+        (1, 1, 2, 2),
+        "premise: one following read failed and two are out"
+    );
+    storage.platform.ticks(&[Some(SAMPLE)]);
+    scene.control.set_quiesce(QuiesceMode::Reset);
+    assert_eq!(
+        scene.volume.close(),
+        QuiesceProgress::Draining { outstanding: 2 },
+        "the close waits for the two following reads still out"
+    );
+    scene.control.release(out[0].token);
+    scene.control.release(out[2].token);
+    let Scene {
+        volume,
+        control,
+        mut events,
+        now,
+        ..
+    } = scene;
+    let (proof, _disk) = close_and_release(
+        volume,
+        |polls| polls < 8,
+        |volume| {
+            control.tick(64);
+            volume.poll_storage(now, &mut events);
+        },
+    );
+    assert_eq!(proof, Quiesced::AllReturned);
+    assert!(events.is_empty(), "{events:?}");
+    assert_eq!(free_read_buffers(&arena), (BUFFERS, 0));
+}
+
+#[test]
+fn the_report_counts_a_following_read_as_ended_from_its_terminal_on() {
+    let storage = storage(4, 4);
+    let arena = arena_sized(BUFFERS, FOLLOWING, 4);
+    let (mut scene, _stream) = one_out(&storage, &arena);
+    let counts = |scene: &Scene<'_, '_>| {
+        let report = scene.volume.report();
+        let table = scene.volume.table.report();
+        (report.following_sent, report.following_ended, table.pending)
+    };
+    assert_eq!(counts(&scene), (1, 0, 1), "one following read out");
+    scene.settle();
+    assert_eq!(counts(&scene), (1, 1, 0), "behind its end");
+}
+
+#[test]
 fn a_close_beside_a_client_s_read_or_a_write_asks_the_driver_s_stop_at_once() {
     for write in [false, true] {
         let storage = storage(4, 4);
         let arena = arena_sized(BUFFERS, FOLLOWING, 4);
         let (mut scene, stream) = one_out(&storage, &arena);
+        storage.platform.ticks(&[Some(SAMPLE)]);
         let reservation = write.then(|| {
             let (reservation, set) = write_set(&storage, &mut scene.volume, 1);
             let buffer = arena
@@ -1156,6 +1311,7 @@ fn a_lost_device_is_read_at_the_next_poll_with_three_following_reads_outstanding
     let refused = scene.volume.read_raw(&stream.small.read, u64::MAX);
     assert_eq!(refused, Err(ReadRefusal::Lost));
     assert_eq!(scene.volume.read_free, 1, "the loss frees no read command");
+    storage.platform.ticks(&[Some(SAMPLE)]);
     scene.control.set_quiesce(QuiesceMode::Reset);
     assert_eq!(
         scene.volume.close(),
@@ -1186,7 +1342,6 @@ fn a_failed_following_read_is_counted_and_ends_the_following_reads_of_the_tenure
     let failure = Fault::Status(DeviceStatus::Kernel(-libc::EIO));
     scene.control.fault(out[1].token, failure);
     scene.settle();
-    assert!(scene.volume.following.is_none());
     assert_eq!(
         scene.volume.read_free, 4,
         "the three commands left the share"
@@ -1203,7 +1358,14 @@ fn a_failed_following_read_is_counted_and_ends_the_following_reads_of_the_tenure
         );
     }
     let report = scene.volume.report();
-    assert_eq!((report.following_sent, report.following_failed), (3, 1));
+    assert_eq!(
+        (
+            report.following_sent,
+            report.following_failed,
+            report.following_ended
+        ),
+        (3, 1, 3)
+    );
     assert_eq!((report.reads_submitted, report.reads_failed), (6, 0));
     assert_eq!(free_read_buffers(&arena), (BUFFERS, 0));
 }
