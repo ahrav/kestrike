@@ -309,7 +309,7 @@ impl<'t> ExtentAllocator<'t> {
         }
         debug_assert_eq!(placeable, sum, "the caller's sum matches the runs");
         self.root.placeable = placeable;
-        self.root.census = Census::of(counts, long, self.demanded());
+        self.root.census = Census::of(counts, long, self.census_charge());
         self.summarize_end(open);
         self.fill_end(&filling);
         self.debug_check_placeable();

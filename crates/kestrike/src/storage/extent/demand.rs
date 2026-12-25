@@ -8,19 +8,19 @@
 //!
 //! - Census: after every call of the allocator, entry `t` of the census counts the maximal free runs of exactly `t` units for `0 < t < TREES`, entry 0 the runs of at least [`TREES`] units, and `long_units` the units of the runs entry 0 counts, whichever runs the index dropped.
 //! - Demand: with a window of `W > 0` reservations, the demanded charge is the largest unit count a reservation named, among the reservations of the current window and of the window before it, capped at `c`; a reservation counts once its lengths and its budget passed their checks, whether it was then placed or refused. With no window, before a window's first reservation, and on a volume whose `c` is [`TREES`] units or more, the demanded charge is `c`.
-//! - Stock: after every call the census's stock is the sum of [`priced`] over the maximal free runs at the demanded charge `d`: a run below [`TREES`] units counts its largest multiple of `d`, and a longer run, whose length the census does not hold, counts `d - 1` units less than its length. The stock is therefore at most the sum of each run's largest multiple of `d`, and below it by at most `d - 1` units for each run of at least [`TREES`] units. [`ExtentAllocator::stock`], which the headroom reads, is the placeable count at `d == c` and below it the larger of the placeable count and the census's stock, so a volume never reads shorter under a window than with none.
+//! - Stock: under a window, after every call the census's stock is the sum of [`priced`] over the maximal free runs at the demanded charge `d`: a run below [`TREES`] units counts its largest multiple of `d`, and a longer run, whose length the census does not hold, counts `d - 1` units less than its length. The stock is therefore at most the sum of each run's largest multiple of `d`, and below it by at most `d - 1` units for each run of at least [`TREES`] units. [`ExtentAllocator::stock`], which the headroom reads, is the placeable count at `d == c` and below it the larger of the placeable count and the census's stock, so a volume never reads shorter under a window than with none. With no window the census prices no run and its stock is zero.
 //!
 //! A reservation larger than the demanded charge can find no run while the stock reads full: it is refused `NoFit`, as a reservation on a fragmented volume is, and it raises the demanded charge for its window and the next.
-//! The census and the window stand in the root record: a reservation or a return moves at most three counts and prices as many runs, and a reservation that changes the demanded charge sums the census again, at most [`TREES`] steps over the root record, which count no visit.
+//! The census and the window stand in the root record: a reservation or a return moves at most three counts and, under a window, prices as many runs, and a reservation that changes the demanded charge sums the census again, at most [`TREES`] steps over the root record, which count no visit.
 
 use super::allocator::ExtentAllocator;
 use super::index::TREES;
 use super::plan;
 
-/// What a maximal free run of `len` units adds to the stock at the charge `d`: its largest multiple of `d` below [`TREES`] units, `len - (d - 1)` from there on, and nothing at a charge of [`TREES`] units or more, which no stock is read at.
+/// What a maximal free run of `len` units adds to the stock at the charge `d`: its largest multiple of `d` below [`TREES`] units, `len - (d - 1)` from there on, and nothing at no charge, zero, and at a charge of [`TREES`] units or more, where no reader takes the census's stock.
 #[inline(always)]
 fn priced(len: u64, d: u64) -> u64 {
-    if d >= TREES as u64 {
+    if d == 0 || d >= TREES as u64 {
         0
     } else if len < TREES as u64 {
         plan::placeable(len, d)
@@ -37,7 +37,7 @@ pub(crate) struct Census {
     lengths: [u64; TREES],
     /// The units of the runs entry 0 counts.
     long_units: u64,
-    /// The charge the stock is priced at, positive.
+    /// The charge the stock is priced at, or zero for a census that prices no run.
     charge: u64,
     /// The sum of [`priced`] over the runs at `charge`.
     stock: u64,
@@ -48,7 +48,7 @@ impl Default for Census {
         Self {
             lengths: [0; TREES],
             long_units: 0,
-            charge: 1,
+            charge: 0,
             stock: 0,
         }
     }
@@ -98,7 +98,7 @@ impl Census {
         self.stock -= priced(len, self.charge);
     }
 
-    /// Prices the stock at `charge`, positive: a changed charge sums the census again, one step for each length from the charge to [`TREES`].
+    /// Prices the stock at `charge`, or prices no run at zero: a changed charge sums the census again, one step for each length from the charge to [`TREES`].
     #[inline(always)]
     pub(super) fn price(&mut self, charge: u64) {
         if charge != self.charge {
@@ -110,7 +110,7 @@ impl Census {
     /// The sum of [`priced`] over the counted runs at the census's charge.
     fn whole(&self) -> u64 {
         let d = self.charge;
-        if d >= TREES as u64 {
+        if d == 0 || d >= TREES as u64 {
             return 0;
         }
         let short: u64 = (d..TREES as u64)
@@ -170,6 +170,12 @@ impl Demand {
             asked => u64::from(asked).min(c),
         }
     }
+
+    /// Whether a window is set.
+    #[inline(always)]
+    pub(super) fn windowed(&self) -> bool {
+        self.window != 0
+    }
 }
 
 impl ExtentAllocator<'_> {
@@ -186,10 +192,20 @@ impl ExtentAllocator<'_> {
         self.reprice();
     }
 
-    /// Prices the census's stock at the demanded charge.
+    /// Prices the census's stock at the charge its readers take it at.
     #[inline(always)]
     pub(super) fn reprice(&mut self) {
-        self.root.census.price(self.demanded());
+        self.root.census.price(self.census_charge());
+    }
+
+    /// The charge the census is priced at: the demanded charge under a window, and none, zero, with no window, where the stock is the placeable count and a reservation or a return prices no run.
+    #[inline(always)]
+    pub(super) fn census_charge(&self) -> u64 {
+        if self.root.demand.windowed() {
+            self.demanded()
+        } else {
+            0
+        }
     }
 
     /// The demanded charge: the largest extent a reservation of the current window or of the one before it named, at most the full-extent charge, or that charge with no window.
@@ -212,13 +228,13 @@ impl ExtentAllocator<'_> {
     /// Asserts the census and stock invariants against `free`, the bitmap's maximal free runs.
     pub(super) fn census_check(&self, free: &[(u64, u64)]) {
         let d = self.demanded();
-        let mut census = Census::of(&[0; TREES], 0, d);
+        let mut census = Census::of(&[0; TREES], 0, self.census_charge());
         for &(_, len) in free {
             census.add(len);
         }
         assert_eq!(
             self.root.census, census,
-            "the census counts every maximal free run by its length, priced at the demanded charge"
+            "the census counts every maximal free run by its length, priced at the charge its readers take it at"
         );
         let whole: u64 = free.iter().map(|&(_, len)| len - len % d).sum();
         let long = free.iter().filter(|run| run.1 >= TREES as u64).count() as u64;
