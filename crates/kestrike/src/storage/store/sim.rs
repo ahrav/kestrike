@@ -873,6 +873,12 @@ impl MemLog {
     pub(crate) fn held(&self) -> Watermark {
         self.mark.borrow().clone()
     }
+
+    /// Holds `mark` in the place of the held watermark, whatever `fail` reads: the restore of a watermark
+    /// [`MemLog::held`] returned earlier.
+    pub(crate) fn hold(&self, mark: Watermark) {
+        *self.mark.borrow_mut() = mark;
+    }
 }
 
 impl WatermarkLog for MemLog {
@@ -929,6 +935,7 @@ impl WatermarkLog for Journal {
 /// A store as the long-running reconciler's principal reaches it under the deployed table policy: it writes shard and
 /// volume records, standby censuses and replacement receipts and no coverage page, neither a create nor a replacement,
 /// so it can write neither page entries nor fences nor a page's version.
+#[derive(Clone)]
 pub(crate) struct AsReconciler<S>(pub(crate) S);
 
 impl<S: Store> Store for AsReconciler<S> {

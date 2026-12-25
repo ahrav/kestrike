@@ -2177,6 +2177,7 @@ fn take_retention(bytes: &[u8; RETENTION]) -> Result<Option<Retention>, ReportEr
 /// writer host and boot, the sequence, the seal time, a part count and a zero byte, then the body, then the tag over
 /// a 16-byte domain label and every byte before it (WRITER-SEQUENCE).
 #[derive(Debug)]
+#[cfg_attr(test, derive(Clone))]
 pub(crate) struct Envelope {
     id: WriterId,
     period_us: NonZeroU64,
@@ -2279,6 +2280,10 @@ impl Envelope {
 }
 
 /// Seals one host's reports under its report key, at most one per period, with sequences from 1.
+///
+/// A writer has a copy in test builds alone, where a fixture saves and restores a host's writer; a copy seals the
+/// sequences its original seals, under the same boot.
+#[cfg_attr(test, derive(Clone))]
 pub struct Writer {
     key: ReportKey,
     envelope: Envelope,
@@ -2436,6 +2441,7 @@ impl Writer {
 
 /// Accepts reports, keeping for each host up to [`BOOTS`] boots with their sequence and seal-time high-waters.
 #[derive(Debug, Default)]
+#[cfg_attr(test, derive(Clone))]
 pub struct Reader {
     seen: BTreeMap<Host, Vec<KeptBoot>>,
 }

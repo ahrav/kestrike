@@ -135,6 +135,7 @@ use crate::storage::store::{Alarm, Store, WatermarkLog};
 pub const COMMANDS_MAX: usize = 64;
 
 #[derive(Debug)]
+#[cfg_attr(test, derive(Clone))]
 pub struct Deploy {
     gate: Gate,
     started_s: u32,

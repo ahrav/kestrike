@@ -129,6 +129,7 @@ pub(super) type Faults = Rc<RefCell<Crash>>;
 pub(super) type Hook = Rc<RefCell<Option<(Key, Box<dyn FnOnce()>)>>>;
 pub(super) type After = Rc<RefCell<Option<(Key, Box<dyn FnOnce()>)>>>;
 
+#[derive(Clone)]
 pub(super) struct Probe {
     inner: Recording<AsReconciler<Shared>>,
     store: Shared,
@@ -360,6 +361,145 @@ pub(super) struct Cell {
     /// census entry displaces at the record's generation and owner and its attempt or an earlier one, with none of its
     /// enrollment steps (the planted control of SLOT-HOST). `survey` returns the plan as the planner made it.
     pub(super) slot_host: bool,
+}
+
+/// What a [`Cell`] holds by value at one instant, for [`Cell::restore`]: the fixture, the loop, the planted crash
+/// and the cell's own counts and switches.
+pub(super) struct Saved {
+    fixture: super::observe::Saved,
+    zone: Loop,
+    sites: Vec<Site>,
+    at: Option<(usize, Arm)>,
+    dead: bool,
+    survives: bool,
+    unread: Option<Key>,
+    unwritten: Vec<Key>,
+    breaks: Vec<String>,
+    silent: Vec<u64>,
+    now_us: u64,
+    restarts: usize,
+    drops: bool,
+    unenrolled: Vec<u64>,
+    ends: bool,
+    withholds: bool,
+    slot_host: bool,
+}
+
+impl Cell {
+    /// The cell as it stands between two rounds, for [`Cell::restore`]. Both name every field of the cell and of
+    /// its crash, so a field added to either does not compile until each says what it does with it.
+    ///
+    /// The saved loop is a copy of the cell's that shares its handles: the store, the world's log, the early
+    /// entries, the crash and the callbacks. `restore` puts the saved contents back behind those handles, so the
+    /// copy reads what the loop read at the save. The copy shares the loop's watermark log as well, which a loop
+    /// reads at its open alone and whose record `restore` leaves as the later rounds wrote it.
+    ///
+    /// # Panics
+    ///
+    /// Where a callback waits in the crash, the hook or the after-hook: a boxed callback has no copy.
+    pub(super) fn save(&self) -> Saved {
+        let Self {
+            fixture,
+            bounds: _,
+            zone,
+            faults,
+            hook,
+            after,
+            breaks,
+            silent,
+            now_us,
+            restarts,
+            drops,
+            unenrolled,
+            ends,
+            withholds,
+            slot_host,
+        } = self;
+        let crash = faults.borrow();
+        let Crash {
+            sites,
+            at,
+            dead,
+            survives,
+            unread,
+            before,
+            unwritten,
+        } = &*crash;
+        assert!(
+            before.is_none() && hook.borrow().is_none() && after.borrow().is_none(),
+            "a callback waits at the save"
+        );
+        Saved {
+            fixture: fixture.save(),
+            zone: zone.clone(),
+            sites: sites.clone(),
+            at: *at,
+            dead: *dead,
+            survives: *survives,
+            unread: *unread,
+            unwritten: unwritten.clone(),
+            breaks: breaks.clone(),
+            silent: silent.clone(),
+            now_us: *now_us,
+            restarts: *restarts,
+            drops: *drops,
+            unenrolled: unenrolled.clone(),
+            ends: *ends,
+            withholds: *withholds,
+            slot_host: *slot_host,
+        }
+    }
+
+    /// Puts back what [`Cell::save`] took, and drops a callback that waits.
+    pub(super) fn restore(&mut self, saved: &Saved) {
+        let Self {
+            fixture,
+            bounds: _,
+            zone,
+            faults,
+            hook,
+            after,
+            breaks,
+            silent,
+            now_us,
+            restarts,
+            drops,
+            unenrolled,
+            ends,
+            withholds,
+            slot_host,
+        } = self;
+        fixture.restore(&saved.fixture);
+        *zone = saved.zone.clone();
+        let mut crash = faults.borrow_mut();
+        let Crash {
+            sites,
+            at,
+            dead,
+            survives,
+            unread,
+            before,
+            unwritten,
+        } = &mut *crash;
+        sites.clone_from(&saved.sites);
+        *at = saved.at;
+        *dead = saved.dead;
+        *survives = saved.survives;
+        *unread = saved.unread;
+        *before = None;
+        unwritten.clone_from(&saved.unwritten);
+        *hook.borrow_mut() = None;
+        *after.borrow_mut() = None;
+        breaks.clone_from(&saved.breaks);
+        silent.clone_from(&saved.silent);
+        *now_us = saved.now_us;
+        *restarts = saved.restarts;
+        *drops = saved.drops;
+        unenrolled.clone_from(&saved.unenrolled);
+        *ends = saved.ends;
+        *withholds = saved.withholds;
+        *slot_host = saved.slot_host;
+    }
 }
 
 impl Cell {

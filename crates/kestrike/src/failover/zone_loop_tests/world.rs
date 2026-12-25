@@ -49,7 +49,7 @@ impl ControlPlane for EnrollmentCheck<'_> {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct Faults {
     pub(crate) reports: BTreeSet<Host>,
     pub(crate) instances: bool,
@@ -107,6 +107,83 @@ pub(crate) struct World {
     pub(crate) requests: Vec<(Host, [u8; REQUEST_LEN])>,
     /// The replies of the next deliveries, oldest first; a delivery past the queue reads `Delivered`.
     pub(crate) deliveries: std::collections::VecDeque<Delivery>,
+}
+
+/// What a [`World`] holds by value at one instant, its request log's events included. The zone and the store's handle
+/// stay with the world: no call changes the zone, and the store's holder saves what the store holds.
+pub(crate) struct Saved {
+    instances: Vec<Instance>,
+    volumes: Vec<ListedVolume>,
+    reports: BTreeMap<Host, Vec<u8>>,
+    faults: Faults,
+    log: Vec<Event>,
+    enrollments: Vec<(usize, Host, VolumeId)>,
+    breaks: Vec<String>,
+    provider: Provisioner,
+    requests: Vec<(Host, [u8; REQUEST_LEN])>,
+    deliveries: VecDeque<Delivery>,
+}
+
+impl World {
+    /// The world as it stands, for [`World::restore`]. Both name every field, so a field added to the world does not
+    /// compile until each says what it does with it.
+    pub(crate) fn save(&self) -> Saved {
+        let Self {
+            zone: _,
+            instances,
+            volumes,
+            reports,
+            faults,
+            log,
+            enrollments,
+            store: _,
+            breaks,
+            provider,
+            requests,
+            deliveries,
+        } = self;
+        Saved {
+            instances: instances.clone(),
+            volumes: volumes.clone(),
+            reports: reports.clone(),
+            faults: faults.clone(),
+            log: log.borrow().clone(),
+            enrollments: enrollments.clone(),
+            breaks: breaks.clone(),
+            provider: provider.clone(),
+            requests: requests.clone(),
+            deliveries: deliveries.clone(),
+        }
+    }
+
+    /// Puts back what [`World::save`] took. The log keeps its handle, which every loop's store shares, and takes
+    /// the saved events.
+    pub(crate) fn restore(&mut self, saved: &Saved) {
+        let Self {
+            zone: _,
+            instances,
+            volumes,
+            reports,
+            faults,
+            log,
+            enrollments,
+            store: _,
+            breaks,
+            provider,
+            requests,
+            deliveries,
+        } = self;
+        instances.clone_from(&saved.instances);
+        volumes.clone_from(&saved.volumes);
+        reports.clone_from(&saved.reports);
+        faults.clone_from(&saved.faults);
+        log.borrow_mut().clone_from(&saved.log);
+        enrollments.clone_from(&saved.enrollments);
+        breaks.clone_from(&saved.breaks);
+        provider.clone_from(&saved.provider);
+        requests.clone_from(&saved.requests);
+        deliveries.clone_from(&saved.deliveries);
+    }
 }
 
 impl RequestSink for World {
@@ -479,7 +556,7 @@ impl Attacher for World {
 /// `layouts`. `settles` logs the token and layout of each settling read. The next `unread` settling reads return `Unread`. While `refuses` holds an error, each later settling read returns it. After a readable query, `settle` returns the
 /// sole volume in `created` matching the token, `None` for zero matches, or `Ambiguous` for two or more
 /// matches. `reads` counts the settling reads.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(crate) struct Provisioner {
     pub(crate) created: Vec<(String, VolumeId)>,
     pub(crate) layouts: Vec<(String, Layout)>,
@@ -561,6 +638,7 @@ impl Provider for Provisioner {
 }
 
 /// A store that logs every request's key before it forwards the request.
+#[derive(Clone)]
 pub(crate) struct Recording<S> {
     pub(crate) inner: S,
     pub(crate) log: Log,

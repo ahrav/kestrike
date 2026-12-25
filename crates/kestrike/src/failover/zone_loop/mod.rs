@@ -51,6 +51,7 @@ pub mod sources;
 pub mod status;
 
 /// `ZoneLoop` retains one zone's observations across ticks.
+#[cfg_attr(test, derive(Clone))]
 pub struct ZoneLoop<S, L> {
     reconciler: Reconciler<S, L>,
     bounds: ZoneBounds,

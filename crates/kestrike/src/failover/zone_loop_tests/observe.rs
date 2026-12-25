@@ -31,8 +31,8 @@ use crate::failover::zone_loop::observe::{
 };
 use crate::failover::zone_loop::sources::{Unreachable, VolumeSource};
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
-use crate::storage::store::sim::{Arm, AsProvisioner, AsReconciler, MemLog, Shared};
-use crate::storage::store::{Client, Key, StoreError};
+use crate::storage::store::sim::{Arm, AsProvisioner, AsReconciler, MemLog, Shared, SimStore};
+use crate::storage::store::{Client, Key, StoreError, Watermark};
 use crate::storage::store_tests::record;
 
 use super::config::{REPORT_PERIOD_US, bounds};
@@ -125,6 +125,95 @@ pub(crate) struct Fixture {
     pub(crate) suspects: BTreeMap<u64, u64>,
     writers: BTreeMap<u64, Writer>,
     elapsed: u64,
+}
+
+/// What a [`Fixture`] holds by value at one instant: the store's contents, the world, the early entries, its loop
+/// and the watermark of its log. The handles that loops share (the store, the world's log, the early entries)
+/// stay as they are, and [`Fixture::restore`] puts the saved contents back behind them.
+pub(crate) struct Saved {
+    store: SimStore,
+    world: super::world::Saved,
+    early: Vec<String>,
+    zone: Loop,
+    mark: Watermark,
+    fail: bool,
+    unwind: bool,
+    listing: Option<Listing>,
+    headroom: Headroom,
+    digests: BTreeMap<u64, [u8; 32]>,
+    suspects: BTreeMap<u64, u64>,
+    writers: BTreeMap<u64, Writer>,
+    elapsed: u64,
+}
+
+impl Fixture {
+    /// The fixture as it stands, for [`Fixture::restore`]. Both name every field, so a field added to the fixture
+    /// does not compile until each says what it does with it.
+    pub(crate) fn save(&self) -> Saved {
+        let Self {
+            store,
+            world,
+            early,
+            zone,
+            log,
+            hosts: _,
+            shards: _,
+            listing,
+            headroom,
+            digests,
+            suspects,
+            writers,
+            elapsed,
+        } = self;
+        Saved {
+            store: store.0.borrow().clone(),
+            world: world.save(),
+            early: early.borrow().clone(),
+            zone: zone.clone(),
+            mark: log.held(),
+            fail: log.fail.get(),
+            unwind: log.unwind.get(),
+            listing: listing.clone(),
+            headroom: *headroom,
+            digests: digests.clone(),
+            suspects: suspects.clone(),
+            writers: writers.clone(),
+            elapsed: *elapsed,
+        }
+    }
+
+    /// Puts back what [`Fixture::save`] took. The saved loop is a copy that shares the fixture's handles, so it
+    /// reads the restored store, log and watermark.
+    pub(crate) fn restore(&mut self, saved: &Saved) {
+        let Self {
+            store,
+            world,
+            early,
+            zone,
+            log,
+            hosts: _,
+            shards: _,
+            listing,
+            headroom,
+            digests,
+            suspects,
+            writers,
+            elapsed,
+        } = self;
+        store.0.borrow_mut().clone_from(&saved.store);
+        world.restore(&saved.world);
+        early.borrow_mut().clone_from(&saved.early);
+        *zone = saved.zone.clone();
+        log.hold(saved.mark.clone());
+        log.fail.set(saved.fail);
+        log.unwind.set(saved.unwind);
+        listing.clone_from(&saved.listing);
+        *headroom = saved.headroom;
+        digests.clone_from(&saved.digests);
+        suspects.clone_from(&saved.suspects);
+        writers.clone_from(&saved.writers);
+        *elapsed = saved.elapsed;
+    }
 }
 
 impl Fixture {

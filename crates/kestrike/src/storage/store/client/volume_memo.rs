@@ -25,6 +25,7 @@
 use crate::failover::records::{CodecError, Record, VolumeRecord};
 
 /// The stored bytes of one volume record and the value they decode to (KEPT-IS-DECODED).
+#[cfg_attr(test, derive(Clone))]
 struct Kept {
     bytes: Vec<u8>,
     value: VolumeRecord,
@@ -32,6 +33,7 @@ struct Kept {
 
 /// A client's volume memo; the default is empty.
 #[derive(Default)]
+#[cfg_attr(test, derive(Clone))]
 pub(super) struct VolumeMemo(Option<Box<Kept>>);
 
 impl VolumeMemo {

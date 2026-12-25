@@ -15,6 +15,13 @@
 //! [`no_history_of_four_events_over_two_shards_counts_more_units_than_the_limit`] holds every history of four
 //! [`Event`]s to U at a limit of 1. The tests behind it are single histories written out: a slot that gave its
 //! unit away and reads whole again beside another start, once for each way a slot's reading turns back.
+//!
+//! The histories form a tree: two that start with the same events share the scene behind them. [`walk`] runs each
+//! event of the tree once. It saves the scene where histories part ([`Scene::save`]) and restores it ahead of each
+//! further event, so a history's last ten ticks start from the scene its own events leave.
+//! [`a_walked_history_reads_and_leaves_what_its_run_from_a_fresh_scene_does`] holds the walk to the runs it
+//! stands for: each history of two events, run from a scene of its own, reads the plans and leaves the records the
+//! walk reads and leaves for it.
 
 use std::collections::BTreeSet;
 
@@ -470,16 +477,111 @@ impl Scene {
     }
 }
 
-/// Runs `history` from the scene of [`Scene::new`] and ten ticks more, and returns the first break of U.
-fn run(history: &[Event]) -> Result<(), String> {
-    let mut scene = Scene::new();
-    for &event in history {
-        scene.apply(event)?;
+/// A scene as it stands between two ticks, for [`Scene::restore`].
+struct Stand {
+    cell: super::actuate::Saved,
+    last: BTreeSet<u32>,
+    flags: Flags,
+}
+
+impl Scene {
+    fn save(&self) -> Stand {
+        let Self {
+            cell: Held { cell, last },
+            standby: _,
+            flags,
+        } = self;
+        Stand {
+            cell: cell.save(),
+            last: last.clone(),
+            flags: *flags,
+        }
     }
+
+    fn restore(&mut self, stand: &Stand) {
+        let Self {
+            cell: Held { cell, last },
+            standby: _,
+            flags,
+        } = self;
+        cell.restore(&stand.cell);
+        last.clone_from(&stand.last);
+        *flags = stand.flags;
+    }
+}
+
+/// The ten ticks behind a history's last event, each held to U and its survey given to `seen`; the first break
+/// of U ends them.
+fn settle(scene: &mut Scene, mut seen: impl FnMut(&Survey)) -> Result<(), String> {
     for _ in 0..10 {
-        scene.tick()?;
+        seen(&scene.tick()?);
     }
     Ok(())
+}
+
+/// What the ten ticks of [`settle`] read and leave: each tick's plan, the first break of U where one ends them,
+/// then the records, the census, the clock and the count of the requests the world's log holds.
+fn trace(scene: &mut Scene) -> Vec<String> {
+    let mut lines = Vec::new();
+    if let Err(broken) = settle(scene, |survey| lines.push(format!("{:?}", survey.plan()))) {
+        lines.push(broken);
+    }
+    let held = scene.cell.snapshot();
+    let requests = scene.cell.fixture.world.events().len();
+    let (records, census, now_us) = (held.shards, held.census, scene.cell.now_us);
+    lines.push(format!("{records:?} {census:?} {now_us} {requests}"));
+    lines
+}
+
+/// The trace of `history` run from the scene of [`Scene::new`]: every event from a scene of its own.
+fn fresh(history: &[Event]) -> Vec<String> {
+    let mut scene = Scene::new();
+    for &event in history {
+        if let Err(broken) = scene.apply(event) {
+            return vec![broken];
+        }
+    }
+    trace(&mut scene)
+}
+
+/// Gives `leaf` every history of `left` more events behind `history`, in the order of [`histories`], with the
+/// scene that stands behind the history's events, or with the first break of U among them.
+///
+/// `scene` stands behind `history`. The walk saves the scene where histories part and restores it ahead of each
+/// event but the first, so the events and ticks of a shared start run once for the histories that share it. A
+/// history whose event breaks U ends there, as its run from a fresh scene ends, and every history behind that
+/// event gets the same break. `leaf` may move the scene it is given, and the walk leaves `scene` moved.
+fn walk(
+    scene: &mut Scene,
+    history: &mut Vec<Event>,
+    left: usize,
+    leaf: &mut impl FnMut(&[Event], Result<&mut Scene, String>),
+) {
+    if left == 0 {
+        return leaf(history, Ok(scene));
+    }
+    let stand = scene.save();
+    let mut moved = false;
+    for event in EVENTS {
+        if !stand.flags.admits(event) {
+            continue;
+        }
+        if std::mem::replace(&mut moved, true) {
+            scene.restore(&stand);
+        }
+        history.push(event);
+        match scene.apply(event) {
+            Ok(()) => walk(scene, history, left - 1, leaf),
+            Err(broken) => {
+                let mut behind = Vec::new();
+                histories(history, stand.flags.after(event), left - 1, &mut behind);
+                for ended in &behind {
+                    leaf(ended, Err(broken.clone()));
+                }
+            }
+        }
+        history.pop();
+    }
 }
 
 /// U over every history of four events on two shards at a limit of 1. An event that would change nothing where
@@ -492,12 +594,19 @@ fn no_history_of_four_events_over_two_shards_counts_more_units_than_the_limit() 
     let holds = |history: &&Vec<Event>| history.contains(&Event::Holds);
     assert!(all.iter().filter(restarts).count() > 1000);
     assert!(all.iter().filter(holds).count() > 1000);
-    let mut broken = Vec::new();
-    for history in &all {
-        if let Err(first) = run(history) {
-            broken.push((history.clone(), first));
-        }
-    }
+    let (mut walked, mut broken) = (Vec::new(), Vec::new());
+    walk(
+        &mut Scene::new(),
+        &mut Vec::new(),
+        4,
+        &mut |history, stood| {
+            walked.push(history.to_vec());
+            if let Err(first) = stood.and_then(|scene| settle(scene, |_| ())) {
+                broken.push((history.to_vec(), first));
+            }
+        },
+    );
+    assert!(walked == all, "the walk gives every history, in order");
     let shown = &broken[..broken.len().min(12)];
     assert!(
         broken.is_empty(),
@@ -505,6 +614,28 @@ fn no_history_of_four_events_over_two_shards_counts_more_units_than_the_limit() 
         broken.len(),
         all.len()
     );
+}
+
+/// The walk's control: every history of two events reads and leaves, behind the walk's saves and restores, what its
+/// run from a fresh scene does. A restore that left out a part of the scene an event or a tick moves would hand
+/// the next history that part as the one before left it.
+#[test]
+fn a_walked_history_reads_and_leaves_what_its_run_from_a_fresh_scene_does() {
+    let mut all = Vec::new();
+    histories(&mut Vec::new(), Flags::default(), 2, &mut all);
+    assert!(all.len() > 90, "{} histories", all.len());
+    let mut walked = Vec::new();
+    walk(
+        &mut Scene::new(),
+        &mut Vec::new(),
+        2,
+        &mut |history, stood| {
+            let left = stood.map_or_else(|broken| vec![broken], trace);
+            assert_eq!(left, fresh(history), "{history:?}");
+            walked.push(history.to_vec());
+        },
+    );
+    assert!(walked == all, "the walk gives every history, in order");
 }
 
 fn attaches(survey: &Survey, number: u32) -> bool {

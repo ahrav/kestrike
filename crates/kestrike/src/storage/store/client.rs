@@ -714,6 +714,7 @@ impl Tracked for Receipt {
 ///     let _ = Client::<S, L>::bump;
 /// }
 /// ```
+#[cfg_attr(test, derive(Clone))]
 pub struct Client<S, L> {
     store: S,
     log: L,

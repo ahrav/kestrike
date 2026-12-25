@@ -759,6 +759,7 @@ pub enum Supersession {
 /// (RETIRE-UNDER-NAMED-SHARD), and the retirement steps, for one short of active, only once that shard's receipt
 /// does not read issued (RETIRE-AFTER-ISSUED-CREATE); the flip writes only where neither volume record it reads
 /// names another shard (NAME-UNDER-NAMED-SHARD).
+#[cfg_attr(test, derive(Clone))]
 pub struct Reconciler<S, L> {
     client: Client<S, L>,
     /// `Census::decode_like` uses this census, retained from an earlier read or write, as its decoding memo.
