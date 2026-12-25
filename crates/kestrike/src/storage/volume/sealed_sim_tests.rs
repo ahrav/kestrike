@@ -1830,6 +1830,66 @@ fn the_scan_advances_for_an_invalid_candidate_alone_and_every_other_result_ends_
     }
 }
 
+#[test]
+fn a_scan_whose_candidates_ran_out_ends_by_its_pair_its_label_and_its_bootstrap() {
+    use super::super::recovery::Labeled;
+    use super::metadata::{ScanEnd, scan_end};
+    let blank = (Some(invalid_probe()), Some(invalid_probe()));
+    let own = (Some(valid_probe()), Some(valid_probe()));
+    let refused = |outcome| ScanEnd::Refused(outcome);
+    let rows = [
+        (
+            "a blank pair under a committed label",
+            &blank,
+            Labeled::Committed(FORMAT),
+            refused(MetadataOutcome::BlankDevice),
+        ),
+        (
+            "a blank pair under a pending label",
+            &blank,
+            Labeled::Pending(FORMAT),
+            refused(MetadataOutcome::OtherDevice),
+        ),
+        (
+            "a blank pair under no label",
+            &blank,
+            Labeled::Unlabeled,
+            refused(MetadataOutcome::OtherDevice),
+        ),
+        (
+            "the label's own pair",
+            &own,
+            Labeled::Committed(FORMAT),
+            ScanEnd::Rooted,
+        ),
+        (
+            "a blank pair under the shared label",
+            &blank,
+            Labeled::Shared,
+            ScanEnd::Rooted,
+        ),
+    ];
+    for (case, pair, label, warm) in rows {
+        assert_eq!(
+            scan_end(pair, label, false, true),
+            warm,
+            "{case}: a warm bootstrap ends by its gate"
+        );
+        assert_eq!(
+            scan_end(pair, label, false, false),
+            ScanEnd::Decide,
+            "{case}: a cold bootstrap decides the pair, which is no warm pass"
+        );
+        for kind in [false, true] {
+            assert_eq!(
+                scan_end(pair, label, true, kind),
+                ScanEnd::Confirm,
+                "{case}: the cold-root reads confirm, warm {kind}"
+            );
+        }
+    }
+}
+
 fn valid_probe() -> Result<(FormatId, Root), Undecodable> {
     Ok((
         FORMAT,

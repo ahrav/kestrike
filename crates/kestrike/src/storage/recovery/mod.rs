@@ -191,7 +191,7 @@ pub(crate) use root::{
     decide_under, elsewhere, encode_in, probe, warm_gate_under,
 };
 #[cfg(test)]
-pub(crate) use root::{decode, decode_written, encode};
+pub(crate) use root::{PROBES, decode, decode_written, encode};
 pub use session::{Session, SessionRefusal};
 
 /// The volume reports attach-bootstrap progress, bootstrap refusal, or terminal metadata failure ([`MetadataFailed`](Self::MetadataFailed)).
