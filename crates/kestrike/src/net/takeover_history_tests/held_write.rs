@@ -22,21 +22,21 @@
 //! owner is never stepped behind D's fence, so the world's reservation script ends no command of it: the lost write
 //! ends with the drop of the owner's volume and device.
 //!
-//! A fourth arm, `Failed`, runs beside `Completed` in tests of its own ([`failed_beside_its_sibling`]). It states the
-//! property of the obligation record
-//! `a-takeover-reads-the-same-checkpoint-and-journal-behind-a-write-that-failed-ahead-of-the-owners-kill`. It holds
-//! the picked write as the held arms do and serves the held rounds, and then the device ends the write in an I/O
-//! error that moves no byte. The owner takes that status, runs until its device is quiet and is then killed. The
+//! A fourth arm, `Failed`, runs beside `Completed` in tests of its own ([`failed_beside_its_sibling`]). Its property
+//! is the one the obligation record
+//! `a-takeover-reads-the-same-checkpoint-and-journal-behind-a-write-that-failed-ahead-of-the-owners-kill` states. It
+//! holds the picked write as the held arms do and serves the held rounds, and then the device ends the write in an
+//! I/O error that moves no byte. The owner takes that status, runs until its device is quiet and is then killed. The
 //! volume writes a failed journal block again with the same bytes, inside its retry budget, and the recovery reads
 //! the block whole. A failed checkpoint unit ends its one command as failed, and the test's pass driver, which
 //! stages no failed unit again, ends there. A failed payload unit fails its fill for good. The unit of either keeps
 //! its earlier bytes, and the recovery reads what it reads behind `Completed`, save the fill.
 //!
 //! A pick says only where the hold falls ([`Pick`]): which write of the kind is the picked one, and how many rounds
-//! the owner serves ahead of it. A root draws one pick for each kind, and the table runs once each of the 40 picks a
-//! root can reach: 16 of the journal kind, the one block of the fills or the second of two under 0 to 7 rounds, 16
-//! of the checkpoint kind, the first or the second unit of the stage under the same rounds, and 8 of the payload
-//! kind, whose fill is one write. The world takes no root.
+//! the owner serves ahead of it. A root draws one pick for each kind, and each of the two tables runs once each of
+//! the 40 picks a root can reach: 16 of the journal kind, the one block of the fills or the second of two under 0 to
+//! 7 rounds, 16 of the checkpoint kind, the first or the second unit of the stage under the same rounds, and 8 of
+//! the payload kind, whose fill is one write. The world takes no root.
 //!
 //! The judgment. In a held arm, when the owner's last round has ended, the owner counts the picked write as not
 //! ended: the journal block is not durable, the checkpoint unit's write has returned no result, and the fill is not
@@ -81,7 +81,7 @@ const HELD_ROUNDS: u64 = 8;
 const BLOCKS: usize = 2;
 /// The units the checkpoint history's stage holds; the picked write is the write of one of them.
 const UNITS: usize = 2;
-/// The bound below which a pick's rounds lie: a root draws its rounds under it, and the table states each count
+/// The bound below which a pick's rounds lie: a root draws its rounds under it, and each table states each count
 /// under it.
 const ROUNDS: u64 = 8;
 /// The roots the seeded test pins, which the long-run worker case runs beside roots 1 to 16: each lies above 16,
@@ -100,7 +100,7 @@ enum Kind {
     Payload,
 }
 
-/// How the picked write ends at the owner's kill.
+/// How the picked write stands at the owner's kill.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Arm {
     /// No hold: the write ends written and the device is quiet at the kill.
@@ -118,7 +118,7 @@ enum Arm {
 }
 
 /// Where the hold falls: the draw that picks the write among its kind's writes, and the rounds the owner serves
-/// ahead of the picked write's operation. A root draws one pick for each kind ([`Pick::of`]); the table states each
+/// ahead of the picked write's operation. A root draws one pick for each kind ([`Pick::of`]); each table states each
 /// pick a root can reach, a write of 0 or 1 for what a root's draw comes to among two writes.
 #[derive(Clone, Copy, Debug)]
 struct Pick {
@@ -475,9 +475,9 @@ fn slot_units() -> Range<u32> {
 /// The pass driver. The owner starts a capture pass, walks its membership and stages the cut as a checkpoint in a
 /// free slot, then writes and reads back the stage's units one command at a time, as the serving duties' pass does.
 /// The picked write is the write of the unit `pick` draws; a held arm ends at it, with no result of that write for
-/// the owner to take, `Failed` takes the result `UnitDone::Failed` and ends once the device is quiet, and the
-/// sibling ends with every unit read back equal. Every arm ends ahead of the Publish. Returns the picked unit's
-/// device unit.
+/// the owner to take, `Failed` takes the result `UnitDone::Failed`, behind which the duties' pass would stage the
+/// unit again inside its retries, and ends once the device is quiet, and the sibling ends with every unit read back
+/// equal. Every arm ends ahead of the Publish. Returns the picked unit's device unit.
 fn checkpoint(world: &mut World, serving: &mut Serving<'_>, arm: Arm, pick: Pick) -> u32 {
     let storage = serving.storage;
     let tenure = serving.tenure;
