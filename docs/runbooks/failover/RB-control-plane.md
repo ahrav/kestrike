@@ -578,11 +578,14 @@
   print the second before it. The two change times show nothing of the path above the name, as in the
   comparison with the start: a parent directory that was replaced behind the run, or a link put into a
   component, leads the same path to another file whose two changes read old. So read the resolution of the
-  path with them, by that comparison's two commands, `sudo namei -l -- {config}` and
-  `sudo stat -c '%Z' --` on each parent directory of the path, and hold `{config}` to have changed after the
+  path as well, behind the two change times, by that comparison's two commands, `sudo namei -l -- {config}`
+  and `sudo stat -c '%Z' --` on each parent directory of the path: read behind the change times, the
+  parents' changes also show a directory that was put back between the two readings. Hold `{config}` to
+  have changed after the
   run as well where a component is a symbolic link, the name included, where a parent directory's change
-  reads at or above that reading less 1, where one of these readings fails, and where the host's records do
-  not rule out a mount made over a component since that reading. A file that its group
+  reads at or above that reading less 1, where one of these readings fails, where a change is one that a
+  file server stamped and so no reading of the host's clock, and where the host's records do
+  not rule out a mount made over a component, or taken off one, since that reading. A file that its group
   or others could read was open to them: the report that step 3's case of a readable key file owes goes to
   `{escalation_security}` and `{key_custodian}`, with the owner and mode as found. The `stat` shows the file
   as it stands at that read, and the run's line keeps no mode. Where the line reads
