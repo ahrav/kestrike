@@ -224,7 +224,9 @@ const ENGINE_BUDGET: usize = 1 << 28;
 const SHAPE: AttachShape = AttachShape::EBS;
 /// The length of a maintenance buffer and of a packet receive buffer, a multiple of the record's chunk length.
 const BUFFER_BYTES: u32 = 16_384;
-/// Request slots of the owner's table: a session's four for each of two peers.
+/// Request slots of the owner's table: a session's four for each of two peers. Two limits of the storage's
+/// configuration follow the count: its lease credits, twice the slots and 16 more, 32, and the rights one
+/// object's holders take, one more than the slots, 9.
 const REQUESTS: u32 = 8;
 /// Fill records of an index shard: a PUT takes one at its BEGIN, and maintenance returns it behind the fill. The
 /// volume's attach asks a receive-write buffer for each record and one more, so the eight receive-write buffers
