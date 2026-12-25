@@ -4581,6 +4581,29 @@ fn a_slot_s_failure_leaves_with_the_shard_s_active_volume() {
     assert_eq!(failed(&scene, wait_us + 2), 0);
 }
 
+#[test]
+fn a_reservation_at_a_new_target_starts_the_slot_s_clock_again() {
+    let enrolled = lineage(&[(host(12), c_pair())]);
+    let mut scene = Scene::new(vec![records(1, OWNER, None, enrolled)]);
+    scene.shards[0].active.volume = volume(1);
+    let at_attempt = |attempts: u32| {
+        let record = ShardRecord {
+            attempts,
+            ..shard_record(1, OWNER, None)
+        };
+        census_of(&[(record, 12)])
+    };
+    scene.census = at_attempt(1);
+    let mut cell = super::actuate::Cell::new(6, 1);
+    let stuck_us = cell.bounds.config().attach_stuck_us;
+    let mut failed =
+        |scene: &Scene, at_us| cell.zone.slots(&scene.observation(), START + at_us).len();
+    assert_eq!([0, stuck_us].map(|at_us| failed(&scene, at_us)), [0, 0]);
+    scene.census = at_attempt(2);
+    let again = [stuck_us + 1, 2 * stuck_us + 1, 2 * stuck_us + 2];
+    assert_eq!(again.map(|at_us| failed(&scene, at_us)), [0, 0, 1]);
+}
+
 /// MOVE-EXCLUDED, for the capacity end. Shard 1's volume is full and its current census entry names host 12, which
 /// holds no attach of it. With host 12 outside a move the plan ends the third host's attach for host 12's new
 /// attach, also while another host stands under a move. With host 12 under a known move, and with the moves

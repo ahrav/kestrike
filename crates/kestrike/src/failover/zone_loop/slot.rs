@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::failover::records::{Host, Reach, VolumeId};
+use crate::failover::retire::Target;
 use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::actuate::{Reason, Verdict};
 use crate::failover::zone_loop::evidence::{HostEvidence, waits_on};
@@ -23,6 +24,7 @@ pub(crate) enum Reached {
 struct Clock {
     host: Host,
     volume: VolumeId,
+    attempt: (Option<Target>, Option<u32>),
     reached: Reached,
     since_us: u64,
     unready: bool,
@@ -137,6 +139,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 continue;
             };
             let (record, volume) = (&records.record, &records.active);
+            let target = census.slot(record.shard).map(|entry| entry.target);
+            let attempt = (target, volume.live(host));
             let shown = |seq: u32| {
                 let instance = volume.event(seq).and_then(|event| event.instance)?;
                 let listing = view.listing(volume.volume)?;
@@ -152,11 +156,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 Some(_) => Reached::Enrolled,
             };
             let kept = (clocks.get(&held.shard).copied())
-                .filter(|clock| (clock.host, clock.volume) == (host, record.active))
+                .filter(|clock| {
+                    (clock.host, clock.volume, clock.attempt) == (host, record.active, attempt)
+                })
                 .filter(|clock| reached <= clock.reached);
             let mut clock = kept.unwrap_or(Clock {
                 host,
                 volume: record.active,
+                attempt,
                 reached,
                 since_us: now_us,
                 unready: false,
