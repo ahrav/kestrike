@@ -110,7 +110,7 @@ use std::num::NonZeroU32;
 use crate::failover::planned::{Kind, PlannedRequest, Sequence, encode};
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::Host;
-use crate::failover::report::HostReport;
+use crate::failover::report::{ExitStatus, HostReport};
 use crate::failover::rollout::grade::target;
 use crate::failover::rollout::{
     Action, ActionKind, Bounds, Command, Gate, HostFact, Inputs, Kept, Members, MoveId,
@@ -124,8 +124,8 @@ use crate::failover::zone_loop::directory::{DirectoryState, MAX_HOSTS};
 use crate::failover::zone_loop::evidence::{HostEvidence, loss_run};
 use crate::failover::zone_loop::observe::{Observation, ZoneView, debtor};
 use crate::failover::zone_loop::plan::{
-    Moves, Plan, Step, Survey, complete_loss, created, inert, need_of, next_generation, owner_hold,
-    pending,
+    Moves, Plan, Step, Survey, complete_loss, created, displaced, inert, need_of, next_generation,
+    owner_hold, pending,
 };
 use crate::failover::zone_loop::replace::admits;
 use crate::failover::zone_loop::sources::{Delivery, RequestSink};
@@ -241,15 +241,23 @@ impl Deploy {
 }
 
 fn answered(view: &ZoneView, action: &Action) -> bool {
+    exit_of(view, action).is_some()
+}
+
+fn exiting(view: &ZoneView, action: &Action) -> bool {
+    exit_of(view, action).is_some_and(|status| !matches!(status, ExitStatus::Resumed(_)))
+}
+
+fn exit_of(view: &ZoneView, action: &Action) -> Option<ExitStatus> {
     let (shard, ..) = action.shard;
     let report = (view.hosts.iter())
         .find(|host| host.entry.host == action.host)
-        .and_then(|host| host.report.as_deref());
-    report.is_some_and(|report| {
-        (report.entries.iter()).any(|entry| {
-            entry.shard == shard && entry.exit.is_some_and(|exit| exit.operation == action.id)
-        })
-    })
+        .and_then(|host| host.report.as_deref())?;
+    let exits = (report.entries.iter())
+        .filter(|entry| entry.shard == shard)
+        .filter_map(|entry| entry.exit);
+    let mut named = exits.filter(|exit| exit.operation == action.id);
+    named.next().map(|exit| exit.status)
 }
 
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
@@ -768,9 +776,12 @@ pub(super) fn held(deploy: Option<&Deploy>, observation: &Observation) -> BTreeS
                 && record.generation == generation
                 && record.attempts == attempts;
             let need = need_of(records, lost);
-            let undelivered = need == Some(Need::Standby)
-                && reads(action.host, HostEvidence::Live)
-                && !answered(view, action);
+            let slot = (view.census.as_ref().ok()).and_then(|census| census.slot(shard));
+            let live = |host| reads(host, HostEvidence::Live);
+            let unserved = need == Some(Need::Standby)
+                || target(action).is_some_and(|to| record.standby != Some(to))
+                || displaced(records, slot, live).is_some();
+            let undelivered = unserved && live(action.host) && !exiting(view, action);
             (standing && need != Some(Need::Fresh) && !undelivered).then_some(shard)
         })
         .collect()

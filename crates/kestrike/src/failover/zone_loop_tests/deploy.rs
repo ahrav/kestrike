@@ -593,6 +593,72 @@ fn an_exit_the_owner_reports_ahead_of_the_designation_holds_the_shard_again() {
 }
 
 #[test]
+fn a_transfer_whose_target_the_record_no_longer_names_holds_the_shard_only_over_an_exit_in_progress()
+ {
+    use std::collections::BTreeSet;
+    let mut zone = Zone::new();
+    zone.open(100);
+    zone.rebuild(Vec::new());
+    zone.fixture.zone.command(zone.handoff(7)).unwrap();
+    zone.step();
+    assert_eq!(zone.unreleased(), 1);
+    let shard = zone.record().shard;
+    super::survey::designate_attached(&mut zone.fixture, 1, host(BYSTANDER));
+    assert_eq!(zone.record().standby, Some(host(BYSTANDER)));
+    let survey = zone.step();
+    assert_eq!(held_on(&zone, &survey), BTreeSet::new());
+    zone.exit = Some(ExitOperation::new([7; 16]).unwrap());
+    let survey = zone.step();
+    assert_eq!(held_on(&zone, &survey), BTreeSet::from([shard]));
+    zone.exit_status = ExitStatus::Resumed(Resume::Standby);
+    let survey = zone.step();
+    assert_eq!(
+        held_on(&zone, &survey),
+        BTreeSet::new(),
+        "an exit that resumed in place holds nothing"
+    );
+    assert_eq!((zone.unreleased(), zone.requests().len()), (1, 0));
+}
+
+#[test]
+fn a_target_that_reads_live_again_behind_another_host_s_reservation_leaves_the_shard_to_the_plan() {
+    use std::collections::BTreeSet;
+    let mut zone = Zone::new();
+    zone.open(100);
+    zone.rebuild(Vec::new());
+    zone.fixture.zone.command(zone.handoff(7)).unwrap();
+    zone.step();
+    let shard = zone.record().shard;
+    read_lost(&mut zone, TARGET);
+    let reserved = |zone: &Zone| {
+        let census = super::actuate::census_of(&zone.fixture.store)?;
+        Some(census.slot(shard)?.host)
+    };
+    let mut ticks = 0;
+    while reserved(&zone).is_none() {
+        zone.step();
+        ticks += 1;
+        assert!(ticks < 30, "the plan reserves another host");
+    }
+    assert_ne!(reserved(&zone), Some(host(TARGET)));
+    zone.instance_state(TARGET, InstanceState::Running);
+    zone.silent.retain(|&number| number != TARGET);
+    let live = crate::failover::zone_loop::evidence::HostEvidence::Live;
+    let back = (0..12).map(|_| zone.step()).find(|survey| {
+        let view = survey.observation().zone.as_ref().unwrap();
+        let mut hosts = view.hosts.iter();
+        hosts.any(|view| view.entry.host == host(TARGET) && view.verdict == live)
+    });
+    let back = back.expect("the target reads live again");
+    assert_eq!(zone.record().standby, Some(host(TARGET)));
+    assert_eq!(held_on(&zone, &back), BTreeSet::new());
+    zone.exit = Some(ExitOperation::new([7; 16]).unwrap());
+    let survey = zone.step();
+    assert_eq!(held_on(&zone, &survey), BTreeSet::from([shard]));
+    assert_eq!(zone.unreleased(), 1);
+}
+
+#[test]
 fn the_zone_status_carries_no_gate_until_the_phase_opens() {
     let mut zone = Zone::new();
     let closed = zone.step();
@@ -2719,6 +2785,11 @@ fn actuate_refuses_a_survey_taken_before_a_successful_rebuild_of_the_gate() {
     let refused = cell.zone.actuate(&gate, &planned, cell.now_us, world);
     assert_eq!(refused.err(), Some(Discard::Superseded));
     assert_eq!(stored(&cell), before);
+    let unanswered = surveyed_over(&mut cell, None);
+    assert!(
+        reserves(&unanswered),
+        "a restored transfer whose owner reports no exit leaves its lost target's shard to the plan"
+    );
     let exiting = Exit {
         operation: row.id,
         status: ExitStatus::Received,
@@ -4294,19 +4365,28 @@ fn an_unreleased_transfer_whose_owner_and_target_both_read_lost_holds_no_shard()
         "a live owner's transfer holds its shard while the owner reports its exit and its target reads lost"
     );
     zone.exit = None;
+    let survey = zone.step();
+    assert_eq!(held_on(&zone, &survey), BTreeSet::new());
     zone.silent.push(OWNER);
-    let unread = (0..12).map(|_| zone.step()).find(|survey| {
+    let owner_of = |survey: &Survey| {
         let view = survey.observation().zone.as_ref().unwrap();
-        let owner = view
-            .hosts
-            .iter()
-            .find(|view| view.entry.host == host(OWNER));
-        owner.unwrap().verdict == crate::failover::zone_loop::evidence::HostEvidence::Unknown
-    });
+        let mut hosts = view.hosts.iter();
+        hosts.find(|view| view.entry.host == host(OWNER)).cloned()
+    };
+    let unknown = crate::failover::zone_loop::evidence::HostEvidence::Unknown;
+    let unread = (0..12)
+        .map(|_| zone.step())
+        .find(|survey| owner_of(survey).unwrap().verdict == unknown)
+        .expect("the silent owner reads unknown");
+    let last = owner_of(&unread)
+        .unwrap()
+        .report
+        .expect("the owner's last report");
+    assert!(last.entries.iter().all(|entry| entry.exit.is_none()));
     assert_eq!(
-        held_on(&zone, &unread.expect("the silent owner reads unknown")),
+        held_on(&zone, &unread),
         BTreeSet::from([record.shard]),
-        "an owner that reads unknown shows no report to judge, so its transfer holds the shard"
+        "the last report of an owner that reads unknown cannot show what it took since"
     );
     zone.silent.retain(|&number| number != OWNER);
     zone.step();
@@ -4398,6 +4478,17 @@ fn an_unreleased_transfer_whose_owner_reads_lost_beside_an_unenrolled_target_hol
         BTreeSet::new(),
         "a live owner that reports no exit of the transfer leaves its shard to the plan"
     );
+    for _ in 0..12 {
+        zone.step();
+    }
+    let census = super::actuate::census_of(&zone.fixture.store).unwrap();
+    let reserved = census.slot(record.shard).map(|slot| slot.host);
+    assert_eq!(
+        reserved,
+        Some(host(TARGET)),
+        "the live, unenrolled target stays the one host the plan reserves"
+    );
+    assert_eq!(zone.record().standby, Some(host(TARGET)));
     zone.exit = Some(ExitOperation::new([7; 16]).unwrap());
     let survey = zone.step();
     assert_eq!(

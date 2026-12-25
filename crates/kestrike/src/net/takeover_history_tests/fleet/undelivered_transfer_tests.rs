@@ -7,7 +7,8 @@ const HANDED_SHARD: u32 = 3;
 const TARGET: u64 = 1006;
 
 #[test]
-fn a_target_lost_in_the_round_of_its_transfer_s_admission_leaves_the_shard_another_standby() {
+fn a_target_lost_behind_its_transfer_s_admission_and_ahead_of_the_first_copy_leaves_the_shard_another_standby()
+ {
     for root in 1..=8 {
         LOST_AT_ADMISSION.set(true);
         let report = run(&Config::handoff_fault(root, HandoffFault::TargetDies));
@@ -34,6 +35,10 @@ fn a_target_lost_in_the_round_of_its_transfer_s_admission_leaves_the_shard_anoth
         assert_eq!((state, reason.as_deref()), halted, "root {root}");
         assert!(report.hosts.takeovers.is_empty(), "root {root}");
         assert_eq!(report.verdicts.one_owner, Verdict::Pass, "root {root}");
+        let failed: Vec<&Verdict> = report.failures().collect();
+        assert!(failed.is_empty(), "root {root}: {failed:?}");
+        let released = report.waves.released.len();
+        assert_eq!(released, 0, "root {root}: the action stays unreleased");
         assert_eq!(
             report.verdicts.settles,
             Verdict::Pass,
