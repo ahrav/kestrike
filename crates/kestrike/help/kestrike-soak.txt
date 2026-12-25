@@ -186,8 +186,8 @@ seconds that its run line sets.
 
 The receipt grows by one cut line a window and is neither capped nor
 rotated. In a test build over the simulated device, three runs of 10
-seconds wrote 21.8 to 21.9 kB a second (764 to 767 lines a run, of 280 to
-308 bytes with the line feed): 79 MB an hour and 1.9 GB a day at that rate.
+seconds wrote 22.4 to 22.5 kB a second (557 to 558 lines a run, of 280 to
+525 bytes with the line feed): 81 MB an hour and 1.9 GB a day at that rate.
 A line grows with the digits of its window number and of the identities it
 lists. No run on a device has measured the rate there. Give the receipt's
 file system room for the run's windows times a line's length. From the
