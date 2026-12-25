@@ -14157,6 +14157,47 @@ fn a_shared_instance_yields_no_detach_witness() {
     );
 }
 
+#[test]
+fn a_gone_mark_refuses_an_instance_a_live_host_holds_through_the_lookup() {
+    use crate::failover::attachments::Peer;
+    let gate = StandbyGate::qualified();
+    let active = record().active;
+    let ended = standby_world(&[SPARE], &[SPARE]);
+    let seq = latest_seq(&ended, SPARE);
+    let end = reconciler(&ended).end_attach(&gate, sid(), active, host(SPARE), seq);
+    end.unwrap();
+    drop_ended_pair(&ended, SPARE);
+    let mut held = stored_volume(&ended, active);
+    let own = held.live(host(OWNER)).unwrap();
+    let entry = held.events.iter_mut().find(|entry| entry.seq == own);
+    entry.unwrap().instance = None;
+    let store = seeded_with(held.clone());
+    let witness = reconciler(&store)
+        .detachable(&shard_held(&store), active, host(SPARE), &[])
+        .unwrap();
+    let clean = owner_listing();
+    let listings = [400, 700].map(|at| Listing {
+        at,
+        instances: &clean,
+    });
+    let mark = |peers: &[Peer]| {
+        let newest = || Err(crate::failover::attachments::Unlisted);
+        let record = shard_held(&store);
+        reconciler(&store)
+            .release_attach(&gate, &record, &witness, &listings, SETTLE, peers, newest)
+    };
+    let row = |of: u64| Peer {
+        host: host(of),
+        instance: witness.instance(),
+    };
+    assert_eq!(mark(&[row(OWNER)]), Err(ReconcileError::Conflict));
+    assert_eq!(stored_volume(&store, active), held);
+    assert_eq!(mark(&[row(SPARE)]), Ok(()), "the host's own row");
+    let latest = stored_volume(&store, active);
+    let latest = latest.latest(host(SPARE)).map(|(_, event)| event.kind);
+    assert_eq!(latest, Some(EventKind::Gone));
+}
+
 /// DETACH-RELISTED: a host whose latest entry is gone and binds an instance no attach or ended entry binds yields a
 /// `Relisted` witness. Control: the same gone entry while a live entry, or another host's ended entry, binds its
 /// instance yields none, and so does a latest entry that is ended, live or absent.

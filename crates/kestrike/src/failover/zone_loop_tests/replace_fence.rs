@@ -1907,6 +1907,7 @@ enum Pending {
     None,
     Next,
     Current,
+    Unread,
 }
 
 /// SPARE-CLOSES-ATTACH: a spare the shard record names closes the active volume to an attach request only while
@@ -1920,7 +1921,12 @@ fn a_spare_the_receipt_records_as_created_holds_an_attach_request_of_the_active_
     use super::super::turns::{sent, two_attaches_requesting};
     use crate::failover::loss::{Decision, Health, Receipt, Request, decide};
     use crate::failover::zone_loop::plan::Step;
-    for pending in [Pending::None, Pending::Next, Pending::Current] {
+    for pending in [
+        Pending::None,
+        Pending::Next,
+        Pending::Current,
+        Pending::Unread,
+    ] {
         let (mut cell, _, standby) = two_attaches_requesting();
         let survey = cell.survey();
         let spare = super::own_spare_of(&cell);
@@ -1950,6 +1956,9 @@ fn a_spare_the_receipt_records_as_created_holds_an_attach_request_of_the_active_
             let stored = reconciler_client(cell.store()).create(key, receipt);
             assert!(stored.is_ok(), "{pending:?}");
         }
+        if pending == Pending::Unread {
+            cell.faults.borrow_mut().unread = Some(Key::Replacement(shard(1)));
+        }
         let from = cell.fixture.world.events().len();
         let outcomes = cell.actuate(&survey);
         let attach = outcomes.iter().find(
@@ -1962,6 +1971,7 @@ fn a_spare_the_receipt_records_as_created_holds_an_attach_request_of_the_active_
         let other = (cell.shard(2).active, instance(other.get()));
         let (requests, waits) = match pending {
             Pending::Next => (vec![other], Some(Verdict::Wait(Reason::Moved))),
+            Pending::Unread => (vec![other], Some(Verdict::Wait(Reason::Store))),
             Pending::None | Pending::Current => (vec![own, other], Some(Verdict::Advance)),
         };
         let mut sent_now = attach_requests(&cell, from);
@@ -1970,7 +1980,7 @@ fn a_spare_the_receipt_records_as_created_holds_an_attach_request_of_the_active_
         requests.sort_by_key(|&(volume, instance)| (volume.as_str().to_owned(), instance));
         assert_eq!(sent_now, requests, "{pending:?}: {outcomes:?}");
         assert_eq!(verdict, waits, "{pending:?}");
-        let own_sent = usize::from(pending != Pending::Next);
+        let own_sent = usize::from(matches!(pending, Pending::None | Pending::Current));
         assert_eq!(sent(&outcomes, 1), own_sent, "{pending:?}");
         assert_eq!(sent(&outcomes, 2), 1, "{pending:?}: shard 2 names no spare");
     }
