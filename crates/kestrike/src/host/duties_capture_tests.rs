@@ -172,7 +172,7 @@ fn served_after_restart(volume: (Shared, Media), keys: &[u8]) -> Vec<(u8, Fetche
 }
 
 /// [`served_after_restart`] over the reservation table `registry` and the storage `make` builds.
-fn served_after_restart_on(
+pub(crate) fn served_after_restart_on(
     volume: (Shared, Media),
     registry: Control,
     make: fn() -> Storage<TestPlatform>,
@@ -2903,7 +2903,7 @@ fn a_walk_counts_the_kept_units_against_the_capture_budget() {
                 match walk_turn(storage, held, counter, cut) {
                     Walked::More(more) => cut = more,
                     Walked::Done(done, input) => break Ok((done.len(), input)),
-                    Walked::Abandoned(..) => break Err(()),
+                    Walked::Abandoned { .. } => break Err(()),
                 }
             };
             storage.finish_capture(&mut policy, counter).unwrap();
