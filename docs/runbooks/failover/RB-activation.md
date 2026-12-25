@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 71 |
+| Revision | 72 |
 | Status | DRAFT |
 | Outcome | Every condition of activation that no code enforces is confirmed and recorded before the change that opens the production gate or a production gate of a sealed kind (step 9), that ships or enables an owner process or its supervisor under a gate an earlier change opened, that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened, that ships or enables a production build that seals a host report under a gate an earlier change opened, or that gives an ungated pairing write a caller outside the zone loop's actuation (step 8), ships; or the gate stays closed and no such owner process, supervisor, service, transport, report-sealing build or caller ships, or is wired or enabled. Behind step 13's signature, a change of an input that step 12's retake rule names ships once step 12 is taken again and step 13 is signed again, or no owner process starts, restarts or takes over a shard warm on a host it bears on. On an open gate, whether or not such a change is proposed, step 11's per-release entry passes for a release and its send, its `Resume` or its move of a host outside the gate goes on at the step of RB-wave or RB-rollback that asked for the entry; or the entry records why it failed and RB-wave or RB-rollback withholds the send, the `Resume` or the move at that step. Ahead of the install of a reconciler executable at the path its unit starts, where no record of step 11's status reader entry covers that file for the zone, the entry shows the evaluator's reader for the schema that executable seals, or records the check as waived, and the install goes on; or the entry records why it failed and that executable is kept from that path. The entry holds no start. |
 | Applies to / excludes | A change that gives one of `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process or its supervisor, or lets the reconciler service actuate, alone or with the others; a change that ships or enables an owner process or its supervisor under a gate an earlier change opened; a change that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened; a change that ships or enables a production build that seals a host report under a gate an earlier change opened; a change that opens a production gate of a sealed kind (step 9); and a change that gives an ungated pairing write a caller outside the zone loop's actuation, an operator's retire command among them. Behind step 13's signature it applies also to a change of an input that step 12's retake rule names, on a host that runs an owner process or on which a supervisor can start one; such a change enters at step 12 where no clause ahead of this sentence admits it, and a change that one of them admits runs from step 1. The ungated pairing writes are the four that take no gate and take a volume and a shard from their caller as separate inputs: `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` and `Reconciler::create_shard` (step 8). On an open gate it applies also to a release sent through [RB-wave](RB-wave.md) step 2 or [RB-rollback](RB-rollback.md) step 2, to an installed release ahead of its `Resume` (RB-wave step 6, RB-rollback step 3) and to one ahead of a move of a host outside the gate (RB-wave step 3, RB-rollback step 3), whether or not such a change is proposed: that release takes step 11's per-release entry alone. On a closed gate as on an open one it applies also to the install of a reconciler executable at the path its unit starts, where no record of step 11's status reader entry covers that file for the zone, an install, an upgrade or a rollback of the reconciler service alone and one that a change which enters at step 12 brings among them: that install takes step 11's status reader entry alone, and a start of the file that stands at that path takes none. Excludes the readiness gates of `verification/readiness/failover.json`, which `bash scripts/tool.sh readiness judge --inputs F` judges through `judge` of `crates/kestrike-tools/src/readiness/receipt.rs`. Excludes also a constructor of `HostGate` or `StandbyGate` that compiles only under the lab cfg `kestrike_lab`, which is no production constructor, and a binary whose default build holds its refusal alone, which is no shipped owner process or supervisor. The exclusion of a build made with the lab cfg holds under three conditions. A setter of the cfg built it: on this tree that is the lab step of the `workspace` lane alone, and a lab run of the hardware sweep becomes a setter when a role's lab build names the owner binary's package with a target directory of its own. Every artifact of the build stays on the test host that built it and runs there alone. None is shipped, released or enabled as a production artifact. A build made with the lab cfg that does not meet all three, or is not known to meet them, is moved, released and run nowhere. Step 13 decides the change that would open a default build, and it waives none of the three for a lab build. The change that makes such a constructor, or such a binary's serving path, compile in a default build gives a gate a production constructor or ships an owner process: this procedure applies to it, and step 13 decides it. |
@@ -44,8 +44,10 @@ that compiles for tests and under the lab cfg alone, and `reset` empties a volum
 store records, their watermark and its local records, empties in place the supervisor's record and the open
 file of the state directory where they stand, and seeds nothing. `supervise` opens no device and starts `run`
 as its child: it is the owner's supervisor on this tree, a parent process that starts the next incarnation
-behind an end of its child (step 1 states its policy, the two ends no start follows and its unit's settings). `status` reads the
-supervisor's record and opens no device. `reset` runs at the start of a lab
+behind an end of its child (step 1 states its policy, the two ends no start follows and its unit's settings). `status` prints, from the
+supervisor's record, the newest start with its latest phase, the newest end with the withdrawal label of the
+last tenure that withdrew ahead of it, and the lines of another tag that the newest start's child printed,
+and opens no device. `reset` runs at the start of a lab
 cycle alone: a restart and a takeover run no `reset`. It neither wipes nor reads the volume, and the store's
 sessions start again behind it. The wipe of a volume ahead of a lab cycle is its operator's precondition, and
 no code checks it: the refusal of a bootstrap over roots that hold a session at or above the store's next one
@@ -199,45 +201,45 @@ the deployment runs on AArch64.
 
 | What the mark waits for | Step | Line | The read, proof or condition |
 | --- | --- | --- | --- |
-| Steps 7, 9 and 10's conditions | Step 7 | 619 | a bound on a planned request in transit, or an absolute expiry its owner checks at receipt |
-| Steps 7, 9 and 10's conditions | Step 9 | 816 | a store client that keeps its observed checkpoint presence across its own restart |
-| Steps 7, 9 and 10's conditions | Step 9 | 865 | the bound of a recovery adopted against its measured figure with its margin |
-| Steps 7, 9 and 10's conditions | Step 10 | 920 | the stated rollout of a change of the report schema |
-| Step 7's entry read | Step 7 | 629 | the read that shows an owner entry's status published after the bound |
-| Step 7's entry read | Step 7 | 638 | the read of the send the bound counts from |
+| Steps 7, 9 and 10's conditions | Step 7 | 635 | a bound on a planned request in transit, or an absolute expiry its owner checks at receipt |
+| Steps 7, 9 and 10's conditions | Step 9 | 832 | a store client that keeps its observed checkpoint presence across its own restart |
+| Steps 7, 9 and 10's conditions | Step 9 | 881 | the bound of a recovery adopted against its measured figure with its margin |
+| Steps 7, 9 and 10's conditions | Step 10 | 936 | the stated rollout of a change of the report schema |
+| Step 7's entry read | Step 7 | 645 | the read that shows an owner entry's status published after the bound |
+| Step 7's entry read | Step 7 | 654 | the read of the send the bound counts from |
 | Step 11's launch records | Required access | 12 | the access to each listed host's launch record |
-| Step 11's launch records | Step 11 | 970 | the read of a host's launch record |
+| Step 11's launch records | Step 11 | 986 | the read of a host's launch record |
 | Step 11's format sets | Required access | 12 | the release descriptor, the executables and the command that prints the sets, with their access |
-| Step 11's format sets | Step 11 | 1132 | the read of a release's listed sets and of a build's declared set |
+| Step 11's format sets | Step 11 | 1148 | the read of a release's listed sets and of a build's declared set |
 | Step 11's reconciler builds | Required access | 12 | the reconciler's builds and sets, and the read of a report-sealing build's revision, with their access |
-| Step 11's reconciler builds | Step 11 | 973 | the read of each zone's reconciler build and the set it declares |
-| Step 11's reconciler builds | Step 11 | 1039 | the read of the reconciler's running build, its executables and their sets |
-| Step 11's gate and controller evidence | Step 11 | 1164 | the evidence that each send carries the builds this step read |
-| Step 11's gate and controller evidence | Step 11 | 1191 | the controller's evidence that a sent descriptor equals, in every field, the descriptor the gate installed |
-| Step 11's gate and controller evidence | Step 11 | 1218 | the controller's evidence of a restart's target, and the read of a restarted owner's executable |
-| Step 11's gate and controller evidence | Step 11 | 1226 | the evidence that the checked builds hold through the tick that decides the queued command |
-| Step 11's gate and controller evidence | Step 11 | 1228 | the evidence that the shard record read holds until the sending step's hold ends |
-| Step 11's gate and controller evidence | Step 11 | 1235 | the evidence that the shard record read holds until a move has ended |
-| Step 11's executables | Step 11 | 1177 | the read that binds a deployed build's digest to its source revision |
-| Step 11's executables | Step 11 | 1061 | the read of the evaluator's readers for the status schema an executable seals |
-| Step 11's descriptor reads | Step 11 | 1239 | the reads of the descriptor, the comparison record and the deployment evidence |
-| Step 12's digest revisions | Step 12 | 1352 | the read that binds an executable's digest to its source revision (checks 12.1 and 12.14) |
-| Step 12's time source | Step 12 | 1523 | the read of a host's time source and its leap-second policy (check 12.6) |
+| Step 11's reconciler builds | Step 11 | 989 | the read of each zone's reconciler build and the set it declares |
+| Step 11's reconciler builds | Step 11 | 1055 | the read of the reconciler's running build, its executables and their sets |
+| Step 11's gate and controller evidence | Step 11 | 1180 | the evidence that each send carries the builds this step read |
+| Step 11's gate and controller evidence | Step 11 | 1207 | the controller's evidence that a sent descriptor equals, in every field, the descriptor the gate installed |
+| Step 11's gate and controller evidence | Step 11 | 1234 | the controller's evidence of a restart's target, and the read of a restarted owner's executable |
+| Step 11's gate and controller evidence | Step 11 | 1242 | the evidence that the checked builds hold through the tick that decides the queued command |
+| Step 11's gate and controller evidence | Step 11 | 1244 | the evidence that the shard record read holds until the sending step's hold ends |
+| Step 11's gate and controller evidence | Step 11 | 1251 | the evidence that the shard record read holds until a move has ended |
+| Step 11's executables | Step 11 | 1193 | the read that binds a deployed build's digest to its source revision |
+| Step 11's executables | Step 11 | 1077 | the read of the evaluator's readers for the status schema an executable seals |
+| Step 11's descriptor reads | Step 11 | 1255 | the reads of the descriptor, the comparison record and the deployment evidence |
+| Step 12's digest revisions | Step 12 | 1368 | the read that binds an executable's digest to its source revision (checks 12.1 and 12.14) |
+| Step 12's time source | Step 12 | 1539 | the read of a host's time source and its leap-second policy (check 12.6) |
 | Step 12's clock contract | Required access | 12 | the access to step 12's reads on each host (its architecture and daemon, the writer's reading, each executable's revision and repair, the segment's evidence, the bounds' sources and the preflight's reads) and to their reread at step 13's signature; checks 12.1 to 12.3 and 12.7 to 12.14 wait on it as well |
 | Step 12's clock contract | Required access | 12 | the access to each owner reader's reading, the read of the objects the paths resolve to, each host's time source, the contract records across the lineage and the maintainers' decision (checks 12.2 to 12.9) |
-| Step 12's clock contract | Step 12 | 1516 | the read of the contract's record across the lineage (check 12.5) |
-| Step 12's clock contract | Step 12 | 1517 | the read of that record for the writers' time namespaces (check 12.5) |
-| Step 12's clock contract | Step 12 | 1538 | the read of the maintainers' decision on the rate-error bound (check 12.7) |
-| Step 12's clock contract | Step 12 | 1551 | the read of a source for a daemon's declared values (check 12.8) |
-| Step 12's clock contract | Step 12 | 1565 | the read of a source for a host's suspends (check 12.9) |
-| Step 12's preflight reads | Step 12 | 1468 | the read of the objects the probe's paths and an owner's paths resolve to (check 12.2) |
-| Step 12's preflight reads | Step 12 | 1481 | the read of an owner reader's own reading (check 12.3) |
+| Step 12's clock contract | Step 12 | 1532 | the read of the contract's record across the lineage (check 12.5) |
+| Step 12's clock contract | Step 12 | 1533 | the read of that record for the writers' time namespaces (check 12.5) |
+| Step 12's clock contract | Step 12 | 1554 | the read of the maintainers' decision on the rate-error bound (check 12.7) |
+| Step 12's clock contract | Step 12 | 1567 | the read of a source for a daemon's declared values (check 12.8) |
+| Step 12's clock contract | Step 12 | 1581 | the read of a source for a host's suspends (check 12.9) |
+| Step 12's preflight reads | Step 12 | 1484 | the read of the objects the probe's paths and an owner's paths resolve to (check 12.2) |
+| Step 12's preflight reads | Step 12 | 1497 | the read of an owner reader's own reading (check 12.3) |
 | Step 12's owner hosts | Required access | 12 | the access to the read of the hosts that run or can start an owner process |
-| Step 12's owner hosts | Step 12 | 1577 | the read of the hosts that run or can start an owner process (check 12.10) |
-| Step 12's segment evidence | Step 12 | 1592 | the evidence that binds the segment's path and the marker device (check 12.11) |
-| Step 12's architecture condition | Step 12 | 1606 | a reader that trusts a reading on AArch64 (check 12.12) |
-| Step 12's architecture condition | Step 12 | 1628 | a reading of the daemon's writer in machine order on x86-64 (check 12.13) |
-| Step 12's architecture condition | Step 12 | 1638 | the commit of a reader that refuses a read spanning a daemon restart (check 12.14) |
+| Step 12's owner hosts | Step 12 | 1593 | the read of the hosts that run or can start an owner process (check 12.10) |
+| Step 12's segment evidence | Step 12 | 1608 | the evidence that binds the segment's path and the marker device (check 12.11) |
+| Step 12's architecture condition | Step 12 | 1622 | a reader that trusts a reading on AArch64 (check 12.12) |
+| Step 12's architecture condition | Step 12 | 1644 | a reading of the daemon's writer in machine order on x86-64 (check 12.13) |
+| Step 12's architecture condition | Step 12 | 1654 | the commit of a reader that refuses a read spanning a daemon restart (check 12.14) |
 
 ### Step 1: The supervisor backs off and keeps retrying
 
@@ -282,9 +284,23 @@ the deployment runs on AArch64.
     child `run` and reads each end through the child's process descriptor. Its policy is the core's backoff of
     1 s, which doubles to 8 s, with no retry limit, and it states 42 s for the time an incarnation runs behind
     its last status and 10 s for a start up to its first status, a sum at the 60 s of the grace; both are
-    working values until a run on hardware records the times. The shell gives the core no status event, so the
-    core counts each end as one that did not serve, and the backoff stands at the cap from the fourth end of a
-    supervision on. Without a core dump the 42 s derive from the status period (`STATUS_US` of
+    working values until a run on hardware records the times. The supervisor gives each `run` the write end
+    of a status pipe, by its number on that child's command line, and such a `run` writes each status it
+    publishes there as one frame of the link codec, its `Starting` status first; a `run` that no supervisor
+    started publishes no status in its tenure. The supervisor publishes each status of the running child to
+    the volume's status cell, which no host agent on this tree reads, writes the child's first status and
+    each change of its phase to its record, and steps the core with it: behind an incarnation that published
+    `Serving` the backoff starts over at 1 s, and behind one that did not it doubles. Behind an end by exit
+    status it hands the child's newest status over to that cell, in three tries at the most, published or
+    abandoned ahead of the next start, only where the cell refused that status when it came and its phase is
+    `Held`, `Closing` or `Parked`: it publishes no status twice, and none of a phase behind which the agent
+    counts an owner's silence for a process that has ended. A status of another phase that the cell refused
+    is dropped with its child, a final status the owner built under such a phase among them. The next start
+    carries the end's exit label, which the exit status names whatever the child's last status says. Behind
+    a death by signal the supervisor hands nothing over, the cell keeps the status it held, and the next
+    start carries no label. A `run` on this tree ends at its device claim, ahead of its first status, so the
+    supervisor counts each end as one that did not serve, and its backoff stands at the cap from the fourth
+    end of a supervision on. Without a core dump the 42 s derive from the status period (`STATUS_US` of
     `host/duties_status.rs`, 1 s) and the unit's stop time (`TimeoutStopSec=40`), 41 s together. A core dump's
     collector, where one runs under the unit's core limit of 1 byte, adds a term of its own to the
     supervisor's wait for a child's end: whether a dump is written or collected under that limit on a host of
