@@ -4638,7 +4638,7 @@ fn hold_tick_as(cell: &mut Actuated, edit: impl Fn(&mut VolumeEntry)) -> HoldTic
     let outcome = cell.zone.deployed().unwrap();
     HoldTick {
         row: (row.state, row.blocker),
-        due: crate::failover::zone_loop::plan::hold_due(records),
+        due: crate::failover::zone_loop::plan::hold_due(records, false),
         held: receipt(cell, 1).map(|receipt| receipt.held),
         gate: (outcome.state, outcome.reason),
     }
@@ -4672,6 +4672,41 @@ fn the_gate_halts_on_the_tick_that_latches_a_replacing_shard_s_correlated_hold()
         (latched.row, latched.due, latched.held),
         (replacing, true, Some(true)),
         "the survey reads the shard replacing and the actuation latches its hold"
+    );
+    assert_eq!(
+        latched.gate,
+        (State::Halted, Some(Reason::ReplacementHeld)),
+        "the deploy phase of the tick that latched the hold"
+    );
+}
+
+#[test]
+fn the_gate_halts_on_the_tick_that_latches_a_hold_due_on_kept_loss_evidence_alone() {
+    use super::world::Event;
+    let mut cell = lost_under_a_wave();
+    let owner = cell.shard(1).owner;
+    let sent = |cell: &Actuated| {
+        let events = cell.fixture.world.events();
+        let of = |event: &Event| matches!(event, Event::Detach(at, _) if *at == volume(1));
+        events.iter().any(of)
+    };
+    for _ in 0..80 {
+        if sent(&cell) {
+            break;
+        }
+        assert_ne!(hold_tick(&mut cell, false).gate.0, State::Halted);
+    }
+    assert!(sent(&cell), "the loss fence detaches {owner:?}");
+    cell.fixture.world.volume(volume(1), in_use());
+    let kept = hold_tick(&mut cell, false);
+    assert_eq!((kept.due, kept.held), (false, Some(false)));
+    assert_ne!(kept.gate.0, State::Halted, "{:?}", kept.gate);
+    cell.fixture.world.volume(volume(2), warning());
+    let latched = hold_tick(&mut cell, false);
+    assert_eq!(
+        (latched.due, latched.held),
+        (false, Some(true)),
+        "the survey reads no loss and the kept evidence makes the hold due"
     );
     assert_eq!(
         latched.gate,
@@ -6185,7 +6220,7 @@ fn a_reopen_under_bounds_that_a_halted_gate_s_state_does_not_fit_is_refused_and_
     };
     let gate = StandbyGate::qualified();
     let (mut zone, _) = reporting_old();
-    let widened = (zone.fixture.zone).open_served(&gate, bounds(2, 2, 0), deadline(), 101);
+    let widened = (zone.fixture.zone).open_served(&gate, bounds(2, 3, 0), deadline(), 101);
     assert_eq!(
         widened,
         Ok(()),
@@ -6205,7 +6240,7 @@ fn a_reopen_under_bounds_that_a_halted_gate_s_state_does_not_fit_is_refused_and_
     let standing = zone.survey();
     let abandon = Command::Abandon { id: restart.id };
     zone.fixture.zone.command(abandon).unwrap();
-    let refusals = [bounds(2, 2, 1), bounds(1, 2, 0), bounds(2, 1, 0)]
+    let refusals = [bounds(2, 3, 1), bounds(1, 3, 0), bounds(2, 2, 0)]
         .map(|to| (zone.fixture.zone).open_served(&gate, to, deadline(), 102));
     assert_eq!(
         refusals,
@@ -6226,13 +6261,13 @@ fn a_reopen_under_bounds_that_a_halted_gate_s_state_does_not_fit_is_refused_and_
         (vec![Decision::Accepted], 0),
         "the survey taken ahead of the refusal is actuated, and the gate decides the queued abandon"
     );
-    let lower = (zone.fixture.zone).open_served(&gate, bounds(1, 2, 0), deadline(), 102);
+    let lower = (zone.fixture.zone).open_served(&gate, bounds(1, 3, 0), deadline(), 102);
     assert_eq!(
         lower,
         Err(OpenRefusal::Unfit(Reason::HostCap)),
         "a host cap below the gate's own is refused over its unsettled wave"
     );
-    let own = (zone.fixture.zone).open_served(&gate, bounds(2, 2, 0), deadline(), 102);
+    let own = (zone.fixture.zone).open_served(&gate, bounds(2, 3, 0), deadline(), 102);
     let reopened = zone.fixture.zone.gate().unwrap();
     assert_eq!(
         (own, reopened.rebuilt(), reopened.halt()),

@@ -335,7 +335,9 @@ pub struct Eni {
 /// main-table IPv4 routes. The capture admits only the module's restoration
 /// domain. A bind compares two captures with `same_configuration`, which
 /// ignores the order of addresses and routes. Release replays a record as it
-/// stands, whatever the admission rule a later binder applies.
+/// stands, whatever the admission rule a later binder applies: that holds for
+/// the captured addresses and routes, and not for a record that the mappings
+/// read refuses, which no release replays.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NetState {
     /// The device's MTU, as the kernel reports it.
@@ -565,7 +567,9 @@ pub enum EniError {
     Duplicate,
     /// The ENI is the instance's primary interface.
     Primary,
-    /// A metadata or device attribute is missing or malformed, or the MAC is not permanent.
+    /// A metadata or device attribute is missing or malformed, the MAC is not permanent, or the listed
+    /// address lies outside the listed subnet or names no one station: the unspecified address, a loopback
+    /// or a multicast address, or the limited broadcast address.
     Attribute(&'static str),
     /// The device is not on `ena`, or its PCI ID is not one the pinned driver supports.
     NotEna,
@@ -686,6 +690,20 @@ pub(crate) fn parse_cidr(text: &str) -> Option<(Ipv4Addr, u8)> {
 fn in_subnet(cidr: (Ipv4Addr, u8), ip: Ipv4Addr) -> bool {
     let mask = u32::MAX << (32 - cidr.1);
     u32::from(ip) & mask == u32::from(cidr.0)
+}
+
+/// Whether `ip` is an address the dedicated ENI can hold in subnet `cidr`: one inside the subnet that names
+/// one station. It is not the unspecified address or a loopback one, which name no host on the network, nor a
+/// multicast one or the limited broadcast address `255.255.255.255`, which name a group of them.
+/// The ENI resolver and the mappings reader both hold the ENI's address to this function. It does not refuse
+/// an address for being its subnet's network or broadcast address: the limited broadcast address is refused
+/// as itself and not as a subnet's last address. It compares `ip` with no address the
+/// ENI's device carries. `cidr` is a subnet [`parse_cidr`] admits, whose prefix keeps the subnet test's shift
+/// below 32: both callers pass that function's result.
+pub(super) fn valid_eni_ipv4(cidr: (Ipv4Addr, u8), ip: Ipv4Addr) -> bool {
+    let one_station =
+        !(ip.is_unspecified() || ip.is_loopback() || ip.is_multicast() || ip.is_broadcast());
+    in_subnet(cidr, ip) && one_station
 }
 
 /// The address `ip` is reached through from subnet `cidr`: itself inside the subnet, the subnet's router outside it.
@@ -967,7 +985,7 @@ impl Host {
         if device_number == 0 && network_card == 0 {
             return Err(EniError::Primary);
         }
-        // The dedicated ENI carries exactly one address, in its own subnet.
+        // The dedicated ENI carries exactly one address, one it can hold in its own subnet.
         let addresses = field(2)?;
         let mut addresses = addresses
             .lines()
@@ -980,7 +998,7 @@ impl Host {
         .ok_or(EniError::Attribute("local-ipv4s"))?;
         let subnet = field(3)?;
         let cidr = parse_cidr(&field(4)?).ok_or(EniError::Attribute("subnet-ipv4-cidr-block"))?;
-        if !in_subnet(cidr, ipv4) {
+        if !valid_eni_ipv4(cidr, ipv4) {
             return Err(EniError::Attribute("local-ipv4s"));
         }
         let (netdev, ran, bdf) = match (devices, located) {
@@ -3177,10 +3195,22 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 /// restores otherwise than a host with no such route:
 ///
 /// - A route another device gains between this read and a route's command:
-///   the command can still fail on it, or write over it. Two releases at
-///   once of two devices that record one route with no address behind it,
-///   such as one gateway route, can each read before the other writes, and
-///   the later replace then writes over the earlier one's route.
+///   the command can still fail on it, or write over it. A release or a
+///   rollback of another owner makes no route read and runs no route
+///   command in that gap:
+///   each replay holds the host's route-step lock
+///   from ahead of this read to behind its last route command, and each
+///   `ip` that writes its routes holds the lock's open file to its exit
+///   (`RouteStepLock` in `lock.rs`). Its address batch runs ahead of that
+///   lock, so a prefix route the kernel derives from one of its addresses
+///   can be such a gained route. Where a replace writes over it and that
+///   owner's record holds the route, that owner's own route step, which
+///   follows this one, reads its recorded route as missing beside another
+///   device's and appends it. Where its record holds no such route, as a
+///   capture admits, no command of that owner puts the route back: a
+///   recorded route through a gateway that only the derived route reached
+///   then fails at its command, with the record kept, and where no
+///   recorded route needs it the derived route stays off the host.
 /// - A route that stood through the whole read and that its listing left
 ///   out. The kernel answers a listing in several replies once the routes
 ///   pass one reply's size, holds no lock between two replies and marks no

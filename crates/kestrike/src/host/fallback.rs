@@ -117,9 +117,8 @@ impl Fallback {
     fn uncommitted(&self) -> bool {
         match self {
             Self::Held(_) | Self::Kept => true,
-            Self::Refused(StoreError::Unknown | StoreError::Log | StoreError::Regression(_))
-            | Self::Dropped(_) => false,
-            Self::Refused(_) => true,
+            Self::Dropped(_) => false,
+            Self::Refused(error) => !error.may_commit(),
         }
     }
 }

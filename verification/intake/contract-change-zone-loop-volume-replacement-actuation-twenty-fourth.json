@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-volume-replacement-actuation-twenty-fourth",
+  "kind": "contract-change",
+  "changed": "The invariant of zone-loop-volume-replacement-actuation states the window of the detach behind the barrier: the barrier's recheck reads the receipt and then the shard record, so a hold or a same-volume takeover that commits ahead of its last shard read refuses the detach, and a same-volume takeover that commits behind that read and ahead of the effect of the provider's DetachVolume, which names the volume and the instance alone, has its new owner's device detached, with no wall-clock bound on the window, the new owner serving no byte behind its device's loss, the former owner quiet, the shard record and the acknowledged invalidations standing, and the two costs that follow; the closure is a takeover that refuses while a loss attempt's barrier stands on its shard, and the actuating gate stays closed outside tests and the lab until it lands. The record had every hold or same-volume takeover that commits after the witness's reads refuse the barrier's write-back with no detach behind it.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-volume-replacement-actuation",
+    "reason": "The invariant states the change in the clauses \"ahead of the last shard read of the barrier's recheck\" and \"a same-volume takeover that commits behind that last shard read and ahead of the effect of the provider's DetachVolume\". failover::zone_loop::tests::replace::barrier::a_same_volume_takeover_inside_the_barrier_s_recheck_takes_no_detach commits a real same-volume takeover at the recheck's receipt read and asserts no detach in that step and no detach of the new tenure's instance behind it; it fails with the receipt read behind the shard read. net::takeover_history_tests::stale_owner::a_successor_whose_device_a_loss_fence_detaches_behind_its_takeover_surfaces_no_byte fails the successor's device behind its takeover and asserts no byte surfaced, the shard record kept, the former owner quiet and every coverage page at the successor's fence."
+  }
+}
