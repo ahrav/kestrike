@@ -1093,8 +1093,8 @@ const STARTED: Duration = Duration::from_secs(600);
 /// expiry, the stalled step's 500 ms timeout runs from that observation. The stand-in sleeps an
 /// hour, so that no start beside other cases outlasts it, and the case requires the run to return
 /// within four seconds of that observation: the stalled step's start stands ahead of the
-/// observation, and the run starts nothing behind it. The four seconds hold the stop and the end of
-/// the capture's thread.
+/// observation, and the run starts nothing behind it. The four seconds hold that 500 ms timeout,
+/// the stop and, for `tla2sany.SANY` alone, the end of the capture's thread.
 #[test]
 fn a_java_deadline_retains_only_the_files_reached_before_it() {
     for stalled in [None, Some("tla2sany.SANY"), Some("tlc2.TLC")] {
