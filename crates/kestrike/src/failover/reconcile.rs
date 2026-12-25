@@ -290,10 +290,10 @@
 //!   [`ReconcileError::ForeignVolume`]: an entry of such a volume may be the attach of a host that the other
 //!   shard's record names owner or standby. One entry has an exit there, the attach of the shard's own candidate,
 //!   which can never enroll on such a volume: the steps that take a zone (`end_attach_bound`, `detachable`,
-//!   `relisted`, and `release_attach` through its witness) act on an entry of a host that holds no pair in the
-//!   record, the host that the zone's census lists on the shard's slot and not on the named shard's, where the
-//!   named shard's record names that host in no role, neither owner, standby nor holder of its spare
-//!   (`Reconciler::entry_exits`). A fenced
+//!   `relisted`, and `release_attach` through its witness) act on an entry that binds its instance, of a host that
+//!   holds no pair in the record, the host that the zone's census lists on the shard's slot and not on the named
+//!   shard's, where the named shard's record names that host in no role, neither owner, standby nor holder of its
+//!   spare (`Reconciler::entry_exits`). A fenced
 //!   end takes no such entry.
 //! - FLIP-ONCE-PER-TENURE: `Reconciler::flip` flips the shard from the `(g, owner, E)` its caller names, and
 //!   [`Reconciler::flip_for`] writes each flip over a read its request admits, rereading after a lost version
@@ -1629,7 +1629,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// Where the volume's record names another shard than `shard`, the step ends one entry alone: that of the
     /// shard's own candidate, as `Reconciler::entry_exits` proves it over the census of `zone`, the caller's zone.
     /// A candidate can never enroll on such a volume, so without this exit its entry would hold one of the volume's
-    /// attach places for as long as the name stands.
+    /// attach places for as long as the name stands. That exit takes an entry that binds its instance alone, so an
+    /// end under another shard's name binds nothing and consults neither `rows` nor `listing`.
     ///
     /// # Errors
     ///
@@ -2341,12 +2342,14 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// that names another shard passes for one entry alone, the exit of the shard's own candidate, which three
     /// tests prove:
     ///
-    /// - `held` holds no pair of the host, on its latest entry or on an earlier one, and holds an entry of it. A
-    ///   standby's attach that holds its enrolled pair, and an owner's once the owner enrolled, are refused here,
-    ///   whatever the two reads below return: the step's write stands on the version of `held`, and these reads
-    ///   stand on none. A pair that an earlier entry of the host still pins is refused as well: the detach of the
-    ///   later entry's instance would leave that pair recorded. An owner's or a standby's attach that holds no pair
-    ///   passes this test and is refused by the two below.
+    /// - `held` holds no pair of the host, on its latest entry or on an earlier one, and the host's latest entry
+    ///   binds an instance. A standby's attach that holds its enrolled pair, and an owner's once the owner
+    ///   enrolled, are refused here, whatever the two reads below return: the step's write stands on the version of
+    ///   `held`, and these reads stand on none. A pair that an earlier entry of the host still pins is refused as
+    ///   well: the detach of the later entry's instance would leave that pair recorded. An entry that binds no
+    ///   instance has no exit: its end would bind the instance of the directory's row for the host, and the exit
+    ///   holds no evidence of its own for that row. An owner's or a standby's attach that binds its instance and
+    ///   holds no pair passes this test and is refused by the two below.
     /// - The census of `zone`, read here, lists `shard`'s slot on `host`, and lists the slot of the shard `held`
     ///   names on another host or not at all ([`exit_slot`]). An attach entry names a host and no shard, so the
     ///   census is what shows the entry as the attach this shard's enrollment recorded, and shows, as of this
@@ -2357,9 +2360,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// # Errors
     ///
     /// The store client's errors; [`ReconcileError::ForeignVolume`] for every other entry of such a record: one
-    /// of a host that holds a pair or no entry, under an absent census, a slot of `shard` on another host or none,
-    /// or the named shard's slot on `host`, and under a record of the named shard that is absent or names `host` in
-    /// a role.
+    /// of a host that holds a pair, an entry that binds no instance, a host with no entry, under an absent census,
+    /// a slot of `shard` on another host or none, or the named shard's slot on `host`, and under a record of the
+    /// named shard that is absent or names `host` in a role.
     fn entry_exits(
         &mut self,
         zone: Zone,
@@ -2371,7 +2374,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             return Ok(());
         };
         let paired = held.pairs.iter().any(|recorded| recorded.host == host);
-        if paired || held.latest_entry(host).is_none() {
+        let binds = |(_, entry): (u32, &AttachmentEvent)| entry.instance.is_some();
+        if paired || !held.latest_entry(host).is_some_and(binds) {
             return Err(ReconcileError::ForeignVolume);
         }
         let census = match self.client.read_census(Key::Standbys(zone), &self.census) {

@@ -15125,6 +15125,8 @@ enum Beside {
     /// The candidate's latest entry pins no pair, and an earlier entry of the candidate, ended with no instance,
     /// still pins the pair the candidate enrolled under it.
     EarlierPair,
+    /// The candidate's entry binds no instance.
+    Unbound,
 }
 
 /// Writes what `row` holds beside the candidate's entry: the zone's census and the record of the shard after
@@ -15185,9 +15187,11 @@ fn stand_beside(store: &Shared, row: Beside) {
 /// listings, and `relisted` gives the witness of the gone entry. In every other row each step refuses
 /// `ForeignVolume` and writes nothing: with no census, with the shard's slot on another host, with the other
 /// shard's slot on the host as well, with the other shard's record naming the host standby, owner or holder of
-/// its spare, with no record of the other shard, with a pair pinned to the entry, and with a pair pinned to an
-/// earlier entry of the host, which the detach of the later entry's instance would leave recorded. `end_attach`,
-/// which takes no zone, refuses the live entry in the row of the exit too.
+/// its spare, with no record of the other shard, with a pair pinned to the entry, with a pair pinned to an
+/// earlier entry of the host, which the detach of the later entry's instance would leave recorded, and over an
+/// entry that binds no instance, whose end would take its instance from the directory's row for the host: the
+/// end step is handed that row and a listing under which it binds such an entry of a volume the shard's own
+/// record names. `end_attach`, which takes no zone, refuses the live entry in the row of the exit too.
 #[test]
 fn under_another_shard_s_name_the_steps_on_an_attach_entry_act_for_the_shard_s_own_candidate_alone()
 {
@@ -15203,6 +15207,24 @@ fn under_another_shard_s_name_the_steps_on_an_attach_entry_act_for_the_shard_s_o
         |store: &Shared| (stored_volume(store, active).latest(third)).map(|(_, event)| event.kind);
     let written = |store: &Shared| commits(store, Key::Volume(active));
     let foreign: Result<(), ReconcileError> = Err(ReconcileError::ForeignVolume);
+    let peers = [crate::failover::attachments::Peer {
+        host: third,
+        instance: crate::failover::sim::instance_of_host(third),
+    }];
+    // The listing the end step is handed: the host's instance, which the row above accounts for.
+    let shown = [peers[0].instance.as_str().to_owned()];
+    // Stores `held` as the active volume's record by a write that asks no successor rule.
+    let plant = |store: &Shared, held: VolumeRecord| {
+        use crate::storage::store::{Store, Tracked, Write};
+        let key = Key::Volume(active);
+        let item = store.0.borrow().current(&key).cloned().unwrap();
+        let write = Write::Exact {
+            expect: item.version,
+            value: held.encoded(&key).unwrap(),
+        };
+        let written = store.clone().write(&key, &write);
+        assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
+    };
     // The world of one row with the third host's entry in `state`, the other shard's name on the volume record,
     // and the commits of that record.
     let world = |row: Beside, state: EventKind| {
@@ -15214,8 +15236,6 @@ fn under_another_shard_s_name_the_steps_on_an_attach_entry_act_for_the_shard_s_o
         if row == Beside::EarlierPair {
             // The enrolled entry turns into an ended one that binds no instance, which takes no detach and no
             // gone mark and so keeps its pair, and a later entry of the host binds the instance.
-            use crate::storage::store::{Store, Tracked, Write};
-            let key = Key::Volume(active);
             let mut held = stored_volume(&store, active);
             let (earlier, era) = held
                 .latest(third)
@@ -15229,13 +15249,7 @@ fn under_another_shard_s_name_the_steps_on_an_attach_entry_act_for_the_shard_s_o
                     event.kind = EventKind::Ended;
                 }
             }
-            let item = store.0.borrow().current(&key).cloned().unwrap();
-            let write = Write::Exact {
-                expect: item.version,
-                value: held.encoded(&key).unwrap(),
-            };
-            let written = store.clone().write(&key, &write);
-            assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
+            plant(&store, held);
             let held = stored_volume(&store, active);
             assert!(held.pinned(third, earlier).is_some());
             assert_eq!(held.pinned(third, later), None);
@@ -15246,6 +15260,12 @@ fn under_another_shard_s_name_the_steps_on_an_attach_entry_act_for_the_shard_s_o
         }
         if state == EventKind::Gone {
             detach_and_release(&store, SPARE);
+        }
+        if row == Beside::Unbound {
+            let mut held = stored_volume(&store, active);
+            let latest = held.events.iter_mut().rfind(|event| event.host == third);
+            latest.unwrap().instance = None;
+            plant(&store, held);
         }
         stand_beside(&store, row);
         name_the_active_volume(&store, another_shard());
@@ -15264,6 +15284,7 @@ fn under_another_shard_s_name_the_steps_on_an_attach_entry_act_for_the_shard_s_o
         Beside::OtherAbsent,
         Beside::Pinned,
         Beside::EarlierPair,
+        Beside::Unbound,
     ];
     for row in rows {
         let exits = row == Beside::Exit;
@@ -15276,8 +15297,16 @@ fn under_another_shard_s_name_the_steps_on_an_attach_entry_act_for_the_shard_s_o
             "{row:?}: the end that takes no zone"
         );
         let end = |store: &Shared| {
-            let ended =
-                reconciler(store).end_attach_bound(gate, ZONE, sid(), active, third, seq, &[], &[]);
+            let ended = reconciler(store).end_attach_bound(
+                gate,
+                ZONE,
+                sid(),
+                active,
+                third,
+                seq,
+                &peers,
+                &shown,
+            );
             ended.map(drop)
         };
         let (ended, state, commits_after) = match exits {

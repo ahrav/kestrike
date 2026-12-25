@@ -2004,12 +2004,14 @@ fn the_exit_under_another_shard_s_name_keeps_the_shard_s_census_slot_until_the_c
 /// What keeps an entry from the exit under HOLD-UNDER-NAMED-SHARD, each in a row of the scene above with one
 /// thing changed before the name lands: the other shard's record names the candidate standby, or owner; the
 /// other shard's census slot stands on the candidate too; the candidate's entry holds an enrolled pair, as an
-/// owner's and a standby's attach does. A row is judged through the ticks in which its change still stands at the
-/// tick's start and at its end, thirty at the most and the first at the least: the loop is free to move the
-/// other shard's slot or standby on, and the exit then opens. In those ticks no end, no detach and no gone mark
-/// of the candidate's entry runs, the entry stays live, and the provider takes no detach request for the
-/// candidate's instance on that volume. With `ends` set, each survey's plan takes an `End` of the candidate's
-/// entry before it runs, as a plan that asks the exit of no name would hold it: the planted control.
+/// owner's and a standby's attach does; the candidate's entry binds no instance, so its end would take one from
+/// the directory's row for the host, which the fixture's directory lists. A row is judged through the ticks in
+/// which its change still stands at the tick's start and at its end, thirty at the most and the first at the
+/// least: the loop is free to move the other shard's slot or standby on, and the exit then opens. In those ticks
+/// no end, no detach and no gone mark of the candidate's entry runs, the entry stays live, and the provider takes
+/// no detach request for the candidate's instance on that volume. With `ends` set, each survey's plan takes an
+/// `End` of the candidate's entry before it runs, as a plan that asks the exit of no name would hold it: the
+/// planted control.
 fn the_exit_leaves_an_entry_the_other_shard_names_or_that_holds_a_pair(ends: bool) {
     let standby = |cell: &Cell, candidate: Host| {
         plant_shard(cell, 2, |record| record.standby = Some(candidate));
@@ -2042,7 +2044,21 @@ fn the_exit_leaves_an_entry_the_other_shard_names_or_that_holds_a_pair(ends: boo
         slot.is_some_and(|slot| slot.host == candidate)
     };
     let paired = |cell: &Cell, candidate: Host| cell.volume(1).enrolled(candidate).is_some();
-    let rows: [(&str, Change<'_>, Stands<'_>); 4] = [
+    let unbind = |cell: &Cell, candidate: Host| {
+        plant_volume(cell, 1, |held| {
+            let entry = held
+                .events
+                .iter_mut()
+                .rfind(|event| event.host == candidate);
+            entry.unwrap().instance = None;
+        });
+    };
+    let unbound = |cell: &Cell, candidate: Host| {
+        let held = cell.volume(1);
+        held.latest(candidate)
+            .is_some_and(|(_, event)| event.instance.is_none())
+    };
+    let rows: [(&str, Change<'_>, Stands<'_>); 5] = [
         (
             "the other shard's record names it standby",
             &standby,
@@ -2051,6 +2067,7 @@ fn the_exit_leaves_an_entry_the_other_shard_names_or_that_holds_a_pair(ends: boo
         ("the other shard's record names it owner", &owner, &owned),
         ("the other shard's slot stands on it", &slot, &slotted),
         ("the entry holds an enrolled pair", &enrolled, &paired),
+        ("the entry binds no instance", &unbind, &unbound),
     ];
     for (row, change, stands) in rows {
         let (mut cell, candidate, _) = candidate_under_another_shard_s_name(change);

@@ -1965,9 +1965,10 @@ impl<'a> Zone<'a> {
     ///
     /// HOLD-UNDER-NAMED-SHARD (`failover::flip`): over an active volume whose record names another shard the plan
     /// ends one attach at most, that of the shard's own candidate (`Zone::exits`), and ends it at the first survey
-    /// that shows the name: the candidate can never enroll there, so its entry waits for nothing. Its end is
-    /// decided as a stuck entry's is (`Zone::ends_stuck`), since it may bind no instance. Every other entry there
-    /// may be the attach of a host that the other shard's record names owner or standby, and
+    /// that shows the name: the candidate can never enroll there, so its entry waits for nothing. The exit takes
+    /// an entry that binds its instance alone, so that end leaves the entry's instance as it stands and has none
+    /// to bind from the directory; a candidate's entry that binds no instance takes no end here. Every other entry
+    /// there may be the attach of a host that the other shard's record names owner or standby, and
     /// `Reconciler::end_attach_bound` refuses it `ForeignVolume`.
     fn ends(&mut self, records: &ShardRecords) -> Vec<Host> {
         if foreign(&records.active, records.record.shard) {
@@ -1977,8 +1978,7 @@ impl<'a> Zone<'a> {
                     && reclaimable(&records.record, host)
                     && self.exits(records, host)
             });
-            let ends = candidate.filter(|&host| self.ends_stuck(records, host));
-            return ends.into_iter().collect();
+            return candidate.into_iter().collect();
         }
         (records.active.live_attaches())
             .filter(|&(_, host)| reclaimable(&records.record, host))
@@ -1990,17 +1990,19 @@ impl<'a> Zone<'a> {
     /// The exit under HOLD-UNDER-NAMED-SHARD, as the survey shows it: whether the plan holds the end, the detach
     /// and the gone mark of `host`'s attach entry of `records`' active volume while that volume's record names
     /// another shard. It holds them for the shard's own candidate alone, by the three tests of
-    /// `Reconciler::entry_exits`, which each of those steps repeats on its own reads: the record holds an entry of
-    /// `host` and no pair of it; the census lists the shard's slot on `host` and the named shard's slot on another
-    /// host or not at all (`exit_slot`); and the named shard's record, which this survey read, names `host` in no
-    /// role (`exit_unnamed`). A named shard that the view does not hold, whose read failed or that has no record
-    /// gives no exit: the plan holds no step that the reconciler would refuse on a record the survey could not show.
+    /// `Reconciler::entry_exits`, which each of those steps repeats on its own reads: the record holds no pair of
+    /// `host` and the host's latest entry binds an instance; the census lists the shard's slot on `host` and the
+    /// named shard's slot on another host or not at all (`exit_slot`); and the named shard's record, which this
+    /// survey read, names `host` in no role (`exit_unnamed`). A named shard that the view does not hold, whose
+    /// read failed or that has no record gives no exit: the plan holds no step that the reconciler would refuse on
+    /// a record the survey could not show.
     fn exits(&self, records: &ShardRecords, host: Host) -> bool {
         let (record, volume) = (&records.record, &records.active);
         let Some(named) = volume.shard.filter(|&named| named != record.shard) else {
             return false;
         };
         let paired = volume.pairs.iter().any(|recorded| recorded.host == host);
+        let binds = |(_, entry): (u32, &AttachmentEvent)| entry.instance.is_some();
         let unnamed = || {
             let found = self.ordered.binary_search_by_key(&named, |held| held.shard);
             let other = self.ordered[found.ok()?].records.as_ref().ok()?.as_ref()?;
@@ -2008,7 +2010,7 @@ impl<'a> Zone<'a> {
         };
         exit_slot(self.census, record.shard, named, host)
             && !paired
-            && volume.latest_entry(host).is_some()
+            && volume.latest_entry(host).is_some_and(binds)
             && unnamed() == Some(true)
     }
 
@@ -2024,12 +2026,11 @@ impl<'a> Zone<'a> {
             || (self.stuck(records, host) && self.ends_stuck(records, host))
     }
 
-    /// END-BINDS: decides the end of `host`'s stuck entry, once a plan, and of the candidate's entry under another
-    /// shard's name (`Zone::ends`), which is decided the same way. Returns whether its end has an instance
+    /// END-BINDS: decides the end of `host`'s stuck entry, once a plan. Returns whether its end has an instance
     /// to bind (`Zone::binds`); where it has none, the entry's `End` joins the refused list, so every entry
     /// `Zone::ends` leaves out for that reason is one `Zone::refused` names, and no other. The function stands
-    /// outside `Zone::ended` and is marked cold: it runs only for a stuck entry and for that candidate's, and its
-    /// instructions stay out of the path of every other attach.
+    /// outside `Zone::ended` and is marked cold: it runs only for a stuck entry, and its instructions stay out of
+    /// the path of every other attach.
     #[cold]
     #[inline(never)]
     fn ends_stuck(&mut self, records: &ShardRecords, host: Host) -> bool {
@@ -2764,16 +2765,14 @@ impl<'a> Zone<'a> {
     /// HOLD-UNDER-NAMED-SHARD: a host whose entry is on the exit of `Zone::exits` keeps the census entry from the
     /// plan that ends the attach entry until that entry reads gone. The exit's detach and its gone mark prove
     /// the entry by the shard's slot on the host, so a slot released behind the end would leave the ended entry
-    /// and its attachment with no step.
+    /// and its attachment with no step. The exit takes an entry that binds its instance alone, so the hold stands
+    /// for such an entry alone, live or ended: an entry that binds no instance takes no step of the exit, and the
+    /// ordinary rule decides its host's census entry.
     fn releasing(&self, records: &ShardRecords) -> bool {
         let active = &records.active;
         let exiting = |host| {
             let ended = |(_, entry): (u32, &AttachmentEvent)| entry.kind == EventKind::Ended;
-            let ends = || {
-                active.live(host).is_some()
-                    && reclaimable(&records.record, host)
-                    && self.binds(active, host)
-            };
+            let ends = || active.live(host).is_some() && reclaimable(&records.record, host);
             self.exits(records, host) && (active.latest_entry(host).is_some_and(ended) || ends())
         };
         let stays =
