@@ -393,17 +393,71 @@ fn a_lay_replaces_no_entry_and_links_nothing_behind_a_failed_step() {
     }
 }
 
-/// CREATE-ONLY: a lay whose directory sync fails behind its link reports that sync and removes the mark it
-/// linked, so the start it refuses, which took no device, leaves no mark that would refuse the boot's later
-/// starts. A lay that leaves its mark behind the failed sync fails it.
+/// CREATE-ONLY: a lay whose directory sync fails behind its link, or whose directory cannot be opened for that
+/// sync, reports that sync and removes the mark it linked by a removal's own steps (a look, a rename aside, a
+/// look there and a synced unlink), so the start it refuses, which took no device, leaves no mark that would
+/// refuse the boot's later starts. Where another writer's file reaches the name at the failing sync, the
+/// cleanup's look finds it and it stands, by its inode, and refuses the boot's next admission. Where the
+/// cleanup fails too, the lay still reports its own sync: a cleanup that cannot rename the mark aside leaves
+/// it at its name, which refuses the next admission, and one that cannot unlink it leaves it at the process's
+/// name, where no admission reads it. A lay that leaves its mark behind the failed sync fails it, and so do a
+/// cleanup that unlinks the mark's name with no look or with no sync, and a lay that reports its cleanup's
+/// error in the place of its sync's.
 #[test]
 fn a_lay_whose_directory_sync_fails_removes_the_mark_it_linked() {
     let state = State::new();
+    for (failed, ahead) in [
+        (RecordStep::DirectorySync, 6),
+        (RecordStep::DirectoryOpen, 5),
+    ] {
+        let script = [(failed, Scripted::Errno(libc::ENOSPC))];
+        let (laid, reached) = scripted_run(&script, |_| {}, || state.lock.lay_boot_mark(BOOT));
+        assert_eq!(told(laid), "directory sync: StorageFull", "{failed:?}");
+        assert_eq!(
+            steps(&reached),
+            [&LAY[..ahead], &REMOVAL[..]].concat(),
+            "{failed:?}"
+        );
+        assert_eq!(state.entries(), [], "{failed:?}");
+        assert_eq!(told(state.lock.admit_boot(Some(BOOT))), "ok", "{failed:?}");
+    }
+
+    let other = Another::new(&state);
+    let arriving = other.arriving(RecordStep::DirectorySync, 1, state.mark());
     let script = [(RecordStep::DirectorySync, Scripted::Errno(libc::ENOSPC))];
-    let (laid, _) = scripted_run(&script, |_| {}, || state.lock.lay_boot_mark(BOOT));
+    let (laid, reached) = scripted_run(&script, arriving, || state.lock.lay_boot_mark(BOOT));
     assert_eq!(told(laid), "directory sync: StorageFull");
-    assert_eq!(state.entries(), []);
-    assert_eq!(told(state.lock.admit_boot(Some(BOOT))), "ok");
+    assert_eq!(
+        steps(&reached),
+        [&LAY[..6], &REMOVAL[..1]].concat(),
+        "the cleanup looks at the name and no more"
+    );
+    assert_eq!(state.entries(), other.alone(), "the other writer's file");
+    assert_eq!(told(state.lock.admit_boot(Some(BOOT))), "Current");
+    fs::remove_file(state.mark()).unwrap();
+
+    let set_aside = format!("{MARK}.{}.aside", std::process::id());
+    for (failed, stands, next) in [
+        (RecordStep::Rename, MARK, "Current"),
+        (RecordStep::Unlink, set_aside.as_str(), "ok"),
+    ] {
+        let script = [
+            (RecordStep::DirectorySync, Scripted::Errno(libc::ENOSPC)),
+            (failed, Scripted::Errno(libc::EACCES)),
+        ];
+        let (laid, _) = scripted_run(&script, |_| {}, || state.lock.lay_boot_mark(BOOT));
+        assert_eq!(told(laid), "directory sync: StorageFull", "{failed:?}");
+        let entries: Vec<_> = (state.entries().into_iter())
+            .map(|(name, _, bytes)| (name, bytes))
+            .collect();
+        assert_eq!(
+            entries,
+            [(stands.to_owned(), Some(BOOT.as_bytes().to_vec()))],
+            "{failed:?}"
+        );
+        assert_eq!(told(state.lock.admit_boot(Some(BOOT))), next, "{failed:?}");
+        fs::remove_file(state.dir.join(stands)).unwrap();
+    }
 }
 
 /// CREATE-ONLY behind the directory's sync: a lay answers that the mark stands only where the name still links
