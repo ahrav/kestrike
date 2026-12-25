@@ -14,8 +14,10 @@
 //! counts twice for each of the scenario's runs, and an item the judge cannot read gives one reason for
 //! the line. Where one digests line stands, the lane's own process and each of the two fresh processes
 //! report one digest row for each scenario the row's members name and one for the drawn cycles, on the
-//! root the line names, and each fresh process's row holds the value of the lane's own; the digests
-//! line credits nothing without those rows.
+//! root the line names, and each fresh process's row holds the value of the lane's own, whose credit is
+//! the one its scenario requires: the `credit` of the scenario's entry in the `hostile` table, and
+//! `pass` for a scenario without an entry and for the drawn cycles. The digests line credits nothing
+//! without those rows.
 //!
 //! The judge returns [`Error::Fault`] for a line that holds a lone surrogate before it reads the row. It
 //! reads the row's `judged` table before it matches any run line, reads each other member where a line
@@ -67,7 +69,8 @@ static FLEET_DIGESTS: LazyLock<Regex> = LazyLock::new(|| {
 /// The value holds the form the worker writes it in to its last code point: the run's credit word,
 /// which is `pass`, `FAIL [rule] at place`, `inconclusive [why]` or `unrun [why]` and holds no
 /// semicolon, as on a run line, then `; digest ` and the 64 lower-case hexadecimal digits of the
-/// report's hash.
+/// report's hash. The form admits each credit word the worker writes; [`digest_reasons`] holds a
+/// row's credit to the one its scenario requires.
 static FLEET_DIGEST: LazyLock<Regex> = LazyLock::new(|| {
     compiled(concat!(
         r"\Afleet: (?:process ([0-9]{1,9}) )?scenario-digest ([a-z0-9-]+) root ([0-9]{1,9}): ",
@@ -163,10 +166,11 @@ pub(super) fn digits(group: &str) -> u32 {
 /// string or object; a group other than an object or without `scenarios`; `scenarios` that do not
 /// iterate or that name a list or an object; a group without `verdicts` or `situations`, or with
 /// `situations` other than a list of strings, where its `scenarios` hold an item; a `hostile` table
-/// other than an object where a hostile line reads it, or without a length where the count line reads
-/// it; and a hostile entry other than an object or null, without a member its line reads, or with
-/// `situations` other than a list of strings where its line reads them; and `members` that are absent
-/// or no list of strings where one digests line stands.
+/// other than an object where a hostile line or a digest row of the lane's process reads it, or
+/// without a length where the count line reads it; and a hostile entry other than an object or null,
+/// without a member its line or its digest row reads, or with `situations` other than a list of
+/// strings where its line reads them; and `members` that are absent or no list of strings where one
+/// digests line stands.
 pub fn judge_fleet_scenarios(row: &Value, lines: &[Text]) -> Result<Vec<Text>, Error> {
     if let Some(at) = lines.iter().position(|line| line.to_str().is_none()) {
         return Err(Error::Fault(Text::from(format!(
@@ -271,14 +275,20 @@ pub fn judge_fleet_scenarios(row: &Value, lines: &[Text]) -> Result<Vec<Text>, E
 /// neither held as a process's row nor compared. For the root the digests line names, the lane's process
 /// and each of the two fresh processes report one row for each scenario the row's `members` name and
 /// one for the drawn cycles, and no other; each fresh process's row holds the value of the lane's own;
-/// and the digests line counts those rows of one process. The reasons stand in this order: the rows
-/// outside the form, the rows under another label, the digests line's count, then for the lane's
-/// process and each fresh process its missing and repeated rows, in the members' order, and its rows
-/// outside the membership, then each fresh process's values that differ.
+/// the lane's own row carries the credit its scenario requires, which is the `credit` of the
+/// scenario's entry in the row's `hostile` table, and `pass` for a scenario without an entry and for
+/// the drawn cycles; and the digests line counts those rows of one process. The reasons stand in this
+/// order: the rows outside the form, the rows under another label, the digests line's count, then for
+/// the lane's process and each fresh process its missing and repeated rows, in the members' order, and
+/// its rows outside the membership, then the lane's rows of another credit than the required one, in
+/// the members' order, then each fresh process's values that differ.
 ///
 /// # Errors
 ///
-/// [`Error::Fault`] for `members` that are absent or no list of strings, where one digests line stands.
+/// [`Error::Fault`] for `members` that are absent or no list of strings, where one digests line stands,
+/// and, as for a hostile run line, where the lane's process holds one digest row of a scenario the
+/// members name: for a `hostile` table that is absent or no object, and for the scenario's entry where
+/// it is neither an object nor null or lacks `credit`.
 fn digest_reasons(row: &Value, lines: &[Text], reasons: &mut Vec<Text>) -> Result<(), Error> {
     fn scalar(line: &Text) -> &str {
         line.to_str().expect("each line passed the surrogate check")
@@ -388,6 +398,39 @@ fn digest_reasons(row: &Value, lines: &[Text], reasons: &mut Vec<Text>) -> Resul
             )));
         }
     }
+    // A fresh process's row is held to the value of the lane's own below, so the credit of the lane's
+    // row is the credit of each row that passes that comparison.
+    let pass = Value::String(Text::from("pass"));
+    for name in &wanted {
+        let Some([own]) = held.get(&(None, *name)).map(Vec::as_slice) else {
+            continue;
+        };
+        let shown = String::from_utf8_lossy(name);
+        let entry = match shown.as_ref() {
+            FLEET_CYCLES => None,
+            scenario => hostile_entry(row, scenario)?,
+        };
+        let required = match entry {
+            Some(entry) => member(entry, "credit", Entry(&shown))?,
+            None => &pass,
+        };
+        let (credit, _) = own
+            .split_once(';')
+            .expect("a held value holds its credit word ahead of `; digest `");
+        if !is(required, credit) {
+            reasons.push(text!(
+                holder(None),
+                " reports credit ",
+                credit,
+                " for ",
+                shown.as_ref(),
+                " root ",
+                root.to_string(),
+                ", the row requires ",
+                python::str_of(required)
+            ));
+        }
+    }
     for label in FLEET_PROCESSES.map(Some) {
         for name in &wanted {
             let (Some([expected]), Some([reported])) = (
@@ -474,7 +517,6 @@ fn hostile_reason<'a>(
     verdicts: &str,
 ) -> Result<(Option<Text>, Option<&'a [Value]>), Error> {
     let owner = Entry(name);
-    let is = |value: &Value, text: &str| matches!(value, Value::String(found) if *found == text);
     let want = match want {
         Some(want)
             if is(member(want, "profile", &owner)?, profile)
@@ -645,6 +687,11 @@ fn situation_names(situations: &Value, owner: impl fmt::Display) -> Result<&[Val
             Some(other),
         )),
     }
+}
+
+/// `is` holds for a `value` that is the string `text`.
+fn is(value: &Value, text: &str) -> bool {
+    matches!(value, Value::String(found) if *found == text)
 }
 
 fn hostile_entry<'a>(row: &'a Value, name: &str) -> Result<Option<&'a Object>, Error> {

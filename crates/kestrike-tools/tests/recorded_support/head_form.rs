@@ -20,9 +20,11 @@ const MOST_NAMED: usize = 9;
 /// the first name for the rest, which is what the recorded passing run's situations line counts.
 ///
 /// The recorded lines hold the digests line and no digest row. Ahead of each digests line the rule
-/// writes, with one value, the digest row of each scenario the row's members name and of the drawn
+/// writes, with one digest, the digest row of each scenario the row's members name and of the drawn
 /// cycles on root 1: as the lane's own process prints it, and under the label of each of the two fresh
-/// processes. Every other line stays as it is.
+/// processes. A row carries the credit the judge holds it to, as the selector's sample run writes it:
+/// the `credit` of the scenario's entry in the row's `hostile` table where that is a string, and
+/// `pass` for every other scenario and for the drawn cycles. Every other line stays as it is.
 ///
 /// A case's edits stand in the recording's form, so the cases write the edited row and lines. A row
 /// without a situations witness takes the one name `situation`. What the rule cannot name stays as it
@@ -93,7 +95,7 @@ pub(crate) fn head_form(row: &Value, lines: &[Text]) -> (Value, Vec<Text>) {
         }
         head.insert("hostile", Value::Object(hostile));
     }
-    let mut scenarios: Vec<&str> = Vec::new();
+    let mut scenarios: Vec<(&str, &str)> = Vec::new();
     if let Some(Value::Array(members)) = recorded.get("members") {
         for member in members {
             let Value::String(member) = member else {
@@ -105,20 +107,31 @@ pub(crate) fn head_form(row: &Value, lines: &[Text]) -> (Value, Vec<Text>) {
             let scenario = member
                 .rsplit_once(" root ")
                 .map_or(member, |(name, _)| name);
-            if !scenarios.contains(&scenario) {
-                scenarios.push(scenario);
+            if scenarios.iter().any(|(held, _)| *held == scenario) {
+                continue;
             }
+            let credit = match recorded.get("hostile") {
+                Some(Value::Object(entries)) => match entries.get(scenario) {
+                    Some(Value::Object(entry)) => match entry.get("credit") {
+                        Some(Value::String(credit)) => credit.to_str(),
+                        _ => None,
+                    },
+                    _ => None,
+                },
+                _ => None,
+            };
+            scenarios.push((scenario, credit.unwrap_or("pass")));
         }
-        scenarios.push("cycles");
+        scenarios.push(("cycles", "pass"));
     }
     let (closing, digest) = (Text::from(DIGESTS), "5a".repeat(32));
     let mut written = Vec::with_capacity(lines.len());
     for line in lines {
         if line.ends_with(&closing) {
             for label in ["", "process 1 ", "process 2 "] {
-                written.extend(scenarios.iter().map(|scenario| {
+                written.extend(scenarios.iter().map(|(scenario, credit)| {
                     Text::from(format!(
-                        "fleet: {label}scenario-digest {scenario} root 1: pass; digest {digest}"
+                        "fleet: {label}scenario-digest {scenario} root 1: {credit}; digest {digest}"
                     ))
                 }));
             }

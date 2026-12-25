@@ -831,7 +831,11 @@ another scenario or root, or outside the form blocks the row. A digest row
 holds its form to its end: its value is the run's credit word as the worker
 writes it, `; digest ` and the 64 lower-case hexadecimal digits of the
 report's hash, and a row with another value is outside the form, so three
-equal rows of a scenario that hold no digest block the row. A
+equal rows of a scenario that hold no digest block the row. The lane's own
+row carries the credit its scenario requires, the `credit` of the scenario's
+entry in the `hostile` table and `pass` for a scenario without an entry and
+for the drawn cycles, so three equal rows that report a failed or an
+incomplete run block the row as well. A
 scenario line or a cycles root line outside the form
 the judge reads blocks its row. The cycles' census is credited only when it reads both
 required sites covered and lists no gap, as the row's census witness states; the named counts of

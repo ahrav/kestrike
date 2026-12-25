@@ -259,13 +259,18 @@ fn a_name_that_a_scenario_names_twice_leaves_its_sample_run_uncredited() {
     );
 }
 
-/// The digest row of `name` on root 1 under `label`: `process 1 ` and `process 2 ` name the two fresh
-/// processes, and the empty label gives the expected row.
-fn digest_row(label: &str, name: &str) -> Text {
+/// The digest row of `name` on root 1 under `label` in `credit`: `process 1 ` and `process 2 ` name the
+/// two fresh processes, and the empty label gives the row of the lane's own process.
+fn credited_row(label: &str, name: &str, credit: &str) -> Text {
     Text::from(format!(
-        "fleet: {label}scenario-digest {name} root 1: pass; digest {}",
+        "fleet: {label}scenario-digest {name} root 1: {credit}; digest {}",
         "5a".repeat(32)
     ))
+}
+
+/// [`credited_row`] of a scenario that requires `pass`.
+fn digest_row(label: &str, name: &str) -> Text {
+    credited_row(label, name, "pass")
 }
 
 #[test]
@@ -290,8 +295,17 @@ fn a_process_s_dropped_digest_row_of_impaired_reread_is_refused_under_an_unchang
         }
     }
     names.push("cycles".to_owned());
+    // Each row holds the credit its scenario requires: its hostile entry's, and `pass` without one.
+    let credit = |name: &str| match super::at(&row, &["hostile", name, "credit"]) {
+        Some(Value::String(credit)) => credit.to_string(),
+        _ => "pass".to_owned(),
+    };
     for label in ["", "process 1 ", "process 2 "] {
-        lines.extend(names.iter().map(|name| digest_row(label, name)));
+        lines.extend(
+            names
+                .iter()
+                .map(|name| credited_row(label, name, &credit(name))),
+        );
     }
     assert_eq!(reasons(&row, &lines), Vec::<String>::new());
     let dropped = digest_row("process 2 ", "impaired-reread");
@@ -491,17 +505,17 @@ fn a_digest_row_outside_the_membership_or_the_form_and_a_miscounting_digests_lin
     );
 }
 
-/// `valued` is the sample run with the value of the three digest rows of `stall`, the lane's own and
+/// `valued` is the sample run with the value of the three digest rows of `name`, the lane's own and
 /// those of both fresh processes, replaced by `value`. It replaces the values and adds no row, so the
 /// names, the digests line and its count stand as the sample has them.
-fn valued(value: &str) -> Vec<String> {
+fn valued(name: &str, value: &str) -> Vec<String> {
     sampled(|lines| {
         for label in ["", "process 1 ", "process 2 "] {
-            let row = digest_row(label, "stall");
-            let at = lines.iter().position(|line| *line == row);
-            lines[at.expect("the row of stall")] = Text::from(format!(
-                "fleet: {label}scenario-digest stall root 1: {value}"
-            ));
+            let start = format!("fleet: {label}scenario-digest {name} root 1: ");
+            let at = lines
+                .iter()
+                .position(|line| line.starts_with(&Text::from(start.as_str())));
+            lines[at.expect("the row of the scenario")] = Text::from(format!("{start}{value}"));
         }
     })
 }
@@ -511,7 +525,7 @@ fn three_equal_values_of_one_scenario_that_hold_no_digest_are_rows_outside_the_f
     // The worker writes a digest row's value as its run's credit word, `; digest ` and the 64
     // lower-case hexadecimal digits of the report's hash (`digest_line` of the fleet's catalog), and
     // the credit word is one of four (`Verdict::word`): `pass`, `FAIL [rule] at place`,
-    // `inconclusive [why]` and `unrun [why]`.
+    // `inconclusive [why]` and `unrun [why]`. `stall` is a legal scenario, whose rows require `pass`.
     let hash = "5a".repeat(32);
     let outside = [
         "pass".to_owned(),
@@ -528,7 +542,7 @@ fn three_equal_values_of_one_scenario_that_hold_no_digest_are_rows_outside_the_f
     ];
     for value in outside {
         assert_eq!(
-            valued(&value),
+            valued("stall", &value),
             [
                 "3 digest rows are outside the row's form",
                 "the lane's process reports no digest row of stall root 1",
@@ -538,14 +552,87 @@ fn three_equal_values_of_one_scenario_that_hold_no_digest_are_rows_outside_the_f
             "{value}"
         );
     }
-    let written = [
-        format!("pass; digest {}", "0f".repeat(32)),
-        format!("FAIL [a rule that failed] at 1 requests; digest {hash}"),
-        format!("inconclusive [a reason]; digest {hash}"),
-        format!("unrun [a hostile profile earns no credit]; digest {hash}"),
+    let written = format!("pass; digest {}", "0f".repeat(32));
+    assert_eq!(valued("stall", &written), Vec::<String>::new());
+}
+
+/// A judge that compares the three values of a scenario with one another and not their credit with
+/// the one the scenario requires credits three equal rows that report a failed or an incomplete run.
+/// Each value here stands inside the row's form and is written alike into the lane's own row and into
+/// both fresh processes' rows. `stall` is a legal scenario; `foreign` holds an entry of the row's
+/// `hostile` table, whose `credit` is the failure below; `cycles` names the drawn cycles, which have
+/// no run line.
+#[test]
+fn three_equal_rows_of_a_scenario_are_credited_in_the_credit_it_requires_and_in_no_other() {
+    let hash = "0f".repeat(32);
+    let flip = "FAIL [a recovery requested a flip with no volume lost] at 1 requests";
+    for (name, credit) in [("stall", "pass"), ("foreign", flip), ("cycles", "pass")] {
+        assert_eq!(
+            valued(name, &format!("{credit}; digest {hash}")),
+            Vec::<String>::new(),
+            "{name}"
+        );
+    }
+    let refused = [
+        (
+            "stall",
+            "FAIL [a rule that failed] at 1 requests",
+            "the lane's process reports credit FAIL [a rule that failed] at 1 requests for stall root 1, the row requires pass",
+        ),
+        (
+            "stall",
+            "inconclusive [a reason]",
+            "the lane's process reports credit inconclusive [a reason] for stall root 1, the row requires pass",
+        ),
+        (
+            "stall",
+            "unrun [a hostile profile earns no credit]",
+            "the lane's process reports credit unrun [a hostile profile earns no credit] for stall root 1, the row requires pass",
+        ),
+        (
+            "foreign",
+            "pass",
+            "the lane's process reports credit pass for foreign root 1, the row requires FAIL [a recovery requested a flip with no volume lost] at 1 requests",
+        ),
+        (
+            "foreign",
+            "FAIL [a recovery requested a flip with no volume lost] at 2 requests",
+            "the lane's process reports credit FAIL [a recovery requested a flip with no volume lost] at 2 requests for foreign root 1, the row requires FAIL [a recovery requested a flip with no volume lost] at 1 requests",
+        ),
+        (
+            "cycles",
+            "unrun [a hostile profile earns no credit]",
+            "the lane's process reports credit unrun [a hostile profile earns no credit] for cycles root 1, the row requires pass",
+        ),
     ];
-    for value in written {
-        assert_eq!(valued(&value), Vec::<String>::new(), "{value}");
+    for (name, credit, reason) in refused {
+        assert_eq!(
+            valued(name, &format!("{credit}; digest {hash}")),
+            [reason],
+            "{name} in {credit}"
+        );
+    }
+    // The digest row of `foreign` reads the entry where no run line of `foreign` did, and an entry
+    // without `credit` is the fault it is for a run line.
+    let (mut row, mut lines) = fleet_sample();
+    let run = Text::from("fleet: scenario foreign root ");
+    lines.retain(|line| !line.starts_with(&run));
+    let Value::Object(object) = &mut row else {
+        panic!("the row is an object");
+    };
+    let Some(Value::Object(hostile)) = object.get_mut("hostile") else {
+        panic!("the hostile table");
+    };
+    let Some(Value::Object(foreign)) = hostile.get_mut("foreign") else {
+        panic!("the foreign entry");
+    };
+    foreign.remove("credit");
+    match crate::selector::judge_fleet_scenarios(&row, &lines) {
+        Err(crate::selector::Error::Fault(sentence)) => assert_eq!(
+            sentence.to_string(),
+            "the judge cannot read `credit` of the hostile entry foreign: it is absent"
+        ),
+        other => panic!("a fault, not {other:?}"),
     }
 }
 
