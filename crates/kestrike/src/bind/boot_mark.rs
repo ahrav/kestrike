@@ -10,13 +10,12 @@
 //! Invariants:
 //!
 //! - ONE-RECORD: the mark is the record the measurement cell's commands lodge and read under the same name.
-//!   [`MarkedBoot::of`] judges its bytes for an owner's admission and for the cell's checks of a stale mark,
-//!   which reach it through the cell's binding file. So an owner's start and the cell's start, measure and
-//!   stop read one record to learn that a driver of an earlier process may still reach the device. Two other
-//!   judgments of the same bytes stand, and a change of the rule reaches them too: the one the cell's binding
-//!   file holds for a tree whose bind module judges no mark, and the one of the performance contract's check
-//!   crate, which builds on the standard library alone. The cell's install compares a mark with the boot's id
-//!   byte for byte.
+//!   [`MarkedBoot::of`] judges its bytes for an owner's admission. So an owner's start and the cell's start,
+//!   measure and stop read one record to learn that a driver of an earlier process may still reach the
+//!   device. Two other judgments of the same bytes stand, and a change of the rule reaches them too: the
+//!   cell's own check of a stale mark, which the file of its measure command holds, and the one of the
+//!   performance contract's check crate, which builds on the standard library alone. The cell's install
+//!   compares a mark with the boot's id byte for byte.
 //! - REFUSED-BY-BOOT: [`OwnerLock::admit_boot`] refuses a mark that holds the running boot's id, a mark that
 //!   holds no boot's id, and any mark where the running boot's id is no boot's id or was not read. A mark that
 //!   holds the well-formed id of another boot is stale, and the admission removes it: the rule takes the end

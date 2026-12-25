@@ -27,7 +27,7 @@ kind's receipt" states.
 Two files of the executor may name an item of the crate's `bind` module, and no other does: `cell/binding.rs`, the
 binding file's head form, and `cell/binding/kinds.rs`, the other kinds' file that the line `mod kinds;` of
 `cell/binding.rs` declares and the line `pub(crate) use kinds::kinds_subcommand;` beside it re-exports from. `cell/binding.rs` names the owner lock, the host's roots, the mappings record, the
-controller, the bind request, the manifest, the binder and the judgment of a custody mark's bytes. `cell/binding_start.rs` holds the same items against the
+controller, the bind request, the manifest and the binder. `cell/binding_start.rs` holds the same items against the
 bind module of the start commit and holds no `mod kinds;` line. No `mod` line names it, so the tree of this commit
 compiles `cell/binding.rs` with the other kinds' file and leaves `cell/binding_start.rs` as text, and the start tree,
 where `cell/binding_start.rs` stands in the place of `cell/binding.rs`, leaves the other kinds' file as text.
@@ -72,7 +72,6 @@ commit lacks, and the rigs' other files call each of them through it. The two fo
 | `payload_written` | the volume report's payload write commands and the members they carried | the payload write commands twice, since each of the start commit's payload commands carries one member |
 | `warm_reads_peak` | the most slot and suffix reads a warm open held outstanding at once, as the volume's recovery report counts them; the open record of a warm open prints it | `None`: the recovery report of the start commit counts no reads outstanding, and the open record of a warm open leaves the member out, which the record's reader takes |
 | `retire_code`, `gated_returned` | the gated owner's reason code of an open that ended `Exit::Retire` behind a sequence's refused check, and whether a reason code is one that the gated owner records for a start behind a later owner, with `WAITS` and `ended_code`, the two other items those codes are built from | `false` for every code, and no other of the four items: the start form runs the fixture owner alone, whose code rule 5 compares in `cell/rules.rs` |
-| `MarkedBoot` | the bind module's judgment of the bytes a custody mark holds, which an owner's start makes of the same record: the mark's boot is the running one, an earlier one, no boot's id, or an earlier one beside a running boot's id of no form | the form's own judgment, with the same four standings in the same order, over its `boot_id`: the start commit's bind module judges no mark |
 
 The start form therefore runs no record-window pause and no shard-record read. The measure command attaches a
 cell of `ebs` alone, in both forms: the head form's device rig refuses a mapping of another kind at its admission
