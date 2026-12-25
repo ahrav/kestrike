@@ -193,9 +193,12 @@
 //!   publication a start writes no line on the error stream, and its one
 //!   line on the output stream there, the ready line of a `serve`, goes
 //!   out with its flush on a helper thread that the start waits on for at
-//!   most `TOLD`. A line that did not go out whole in that time leaves
+//!   most `TOLD`. A line that did not go out whole in that time, by the
+//!   clock of the helper thread that wrote it, leaves
 //!   ready unreported: the start tells the service manager nothing, waits
-//!   for no stop and stops its runtime. The notify behind a line that went out
+//!   for no stop and stops its runtime. A line that went out in that time
+//!   and whose result the starter's wait did not take leaves ready
+//!   unreported the same way. The notify behind a line that went out
 //!   waits at most `TOLD` too, so the two waits keep the starter from
 //!   its service of the request words, or from the stop of its runtime, for at most twice
 //!   `TOLD` behind the ready record's publication. Behind the end
@@ -1624,36 +1627,62 @@ impl Streams {
     }
 }
 
-/// Runs `job` on a helper thread and waits at most `bound` for what it
-/// returns. A job that has not returned by then is left running and is
-/// never joined: it keeps what it was given, and the process's exit ends
-/// it. `None` for such a job, for one that unwound and for one whose
-/// thread could not start.
-fn within<T: Send + 'static>(
+/// The step of the lines' helper: runs `job` and sends what it returned on
+/// `done` only where the job returned no later than `until` by the clock
+/// of the thread that ran it, read once `job` has returned. What a job
+/// returned past `until` is dropped here and nothing is sent.
+pub(crate) fn answered<T>(until: Instant, job: impl FnOnce() -> T, done: &mpsc::SyncSender<T>) {
+    let returned = job();
+    if Instant::now() <= until {
+        // The waiting thread may have gone on: its end of the channel is closed then.
+        let _ = done.send(returned);
+    }
+}
+
+/// Runs `job` on a helper thread and waits for what it returns, with one
+/// deadline for both threads: `bound` from where this is entered, so the
+/// helper thread's start counts against it. The helper sends what its job
+/// returned only where the job returned by that deadline on the helper's
+/// own clock ([`answered`]), and this thread waits for what is left of
+/// the bound where its wait begins. So a result counts only where the job
+/// returned inside `bound` by the clock of the thread that ran it,
+/// however late this thread comes to take it. A job that has not returned
+/// by the deadline is left running and is never joined: it keeps what it
+/// was given, and the process's exit ends it. `None` for such a job, for
+/// one that returned past the deadline, for one whose result this
+/// thread's wait did not take and for one that unwound. `None` as well
+/// where the helper thread could not start and for a `bound` past the
+/// clock's range: the job is not run then, and it is dropped here.
+pub(crate) fn within<T: Send + 'static>(
     bound: Duration,
     job: impl FnOnce() -> T + Send + 'static,
 ) -> Option<T> {
+    let until = Instant::now().checked_add(bound)?;
     let (done, returned) = mpsc::sync_channel(1);
     let helper = std::thread::Builder::new().name(format!("{PROGRAM}-lines"));
-    let job = move || {
-        // The waiting thread may have gone on: its end of the channel is closed then.
-        let _ = done.send(job());
-    };
     // The thread's handle is dropped unjoined.
-    helper.spawn(job).ok()?;
-    returned.recv_timeout(bound).ok()
+    helper.spawn(move || answered(until, job, &done)).ok()?;
+    let left = until.saturating_duration_since(Instant::now());
+    returned.recv_timeout(left).ok()
 }
 
 /// Writes `line`, which ends with its line feed, to the stream `slot`
 /// holds and flushes it, on a helper thread that the caller waits on for
-/// at most `bound`. The stream is back in `slot` once the helper is done
-/// with it; `slot` stays empty while the helper still holds it.
+/// at most `bound`. The stream is back in `slot` where [`within`] gave a
+/// result: the write and the flush returned inside `bound` by the helper
+/// thread's clock, and the caller's wait took what they returned, an
+/// error included. Otherwise `slot` stays empty and the stream does not
+/// come back: it is dropped once its write or its flush has returned or
+/// unwound, and at once, with nothing written, where no helper thread
+/// started.
 ///
 /// # Errors
 ///
 /// The error of a write or a flush the stream refused, `WriteZero` for a
-/// stream that took only part of the line, and `TimedOut` where the line
-/// and its flush did not return inside `bound` or `slot` held no stream.
+/// stream that took only part of the line, and `TimedOut` where [`within`]
+/// gave no result or `slot` held no stream. `TimedOut` does not show that
+/// the line is missing from the stream: a line can go out whole in time
+/// and its result still miss the caller's wait.
 fn printed(slot: &mut Option<Stream>, line: String, bound: Duration) -> std::io::Result<()> {
     let late = || {
         let late = "no helper thread wrote the whole line in time";
@@ -2045,8 +2074,9 @@ fn unready(error: impl std::fmt::Display) -> Unserved {
 /// writes none itself while that thread holds the port. The ready line
 /// and its flush run on a helper thread, which the starter waits on for
 /// at most [`TOLD`]; only the starter tells the service manager, and only
-/// behind a line that went out whole. A line that did not, and a socket
-/// of the request words that could not be bound ahead of it, is the error of
+/// behind a line that went out whole in that time. A line that did not, a
+/// line whose result the starter's wait did not take, and a socket
+/// of the request words that could not be bound ahead of it, each is the error of
 /// a ready that went unreported: no notify, no service and no wait for a stop, the
 /// runtime stopped and an end record that reads `ready=false`. A service
 /// whose listener fails behind a ready that was reported ends the start
@@ -2056,8 +2086,8 @@ fn unready(error: impl std::fmt::Display) -> Unserved {
 /// record published ahead of the line is no proof that the line went
 /// out. The last lines run on one helper thread
 /// behind the end record's publication, as a best effort the starter
-/// waits on for at most [`SAID`]: a stream the ready line's helper still
-/// holds gets no end line, a helper that has not returned is left behind
+/// waits on for at most [`SAID`]: a stream the ready line's helper did
+/// not give back gets no end line, a helper that has not returned is left behind
 /// unjoined, and a line no reader took changes no status. The
 /// environment's native log, which the polling thread's stages kept for
 /// this, goes out first among them, line by line.
@@ -2101,7 +2131,7 @@ pub(crate) fn guarded<P: Platform, S: Stages<P>>(
         mappings,
     };
     let Streams { out, err } = streams;
-    // The output stream, and `None` while the ready line's helper holds it.
+    // The output stream, and `None` behind a ready line whose helper did not give it back.
     let mut out = Some(out);
     // The requests of a loaded stop, with the connection that awaits their reply.
     let mut loaded = None;

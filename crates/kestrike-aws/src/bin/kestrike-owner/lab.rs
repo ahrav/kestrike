@@ -35,8 +35,8 @@
 //!   executable and the format set the build declares, on standard output. It loads no configuration, takes
 //!   no lock and writes no file.
 //!
-//! Every other invocation is left to the binary's refusal, as a default build answers it: no serving word
-//! stands in this module.
+//! Every other invocation is left to the binary's entry, which hands the word `run` to its own module and
+//! answers the rest with the refusal, as a default build does: no serving word stands in this module.
 //!
 //! The statuses, one table: [`DONE`] for a command that ran to its end, [`REFUSED`] for a command line of
 //! `init` or `reset` that is not one of the two forms above and for a configuration that the loader refuses or
@@ -53,7 +53,6 @@
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::Path;
-use std::process::ExitCode;
 
 use kestrike::bind::{Host, Imds, Metadata, OwnerLock};
 use kestrike::failover::identity::is_az;
@@ -102,9 +101,10 @@ pub(crate) struct Lab<'a> {
     pub(crate) err: &'a mut dyn Write,
 }
 
-/// The process's own invocation: the status of `init` or `reset`, or `None` for an invocation whose first word
-/// is neither, which the binary refuses. The binary answers `build` through [`build`], ahead of this call.
-pub(crate) fn invoked() -> Option<ExitCode> {
+/// The process's own invocation, whose words behind its name are `words`: the status of `init` or `reset`,
+/// or `None` where the first word is neither, which the binary refuses or its word `run` answers. The binary
+/// answers `build` through [`build`], ahead of this call.
+pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
     let host = Host::system();
     let (mut out, mut err) = (io::stdout().lock(), io::stderr().lock());
     let mut lab = Lab {
@@ -114,7 +114,7 @@ pub(crate) fn invoked() -> Option<ExitCode> {
         out: &mut out,
         err: &mut err,
     };
-    lab.invoked(std::env::args_os().skip(1)).map(ExitCode::from)
+    lab.invoked(words)
 }
 
 /// Two digests of a patch set as one text, the JSON object `{"install":H,"commit":H}` with no space and
@@ -149,8 +149,7 @@ pub(crate) fn build(
 impl Lab<'_> {
     /// The status of the subcommand `words` name, or `None` where their first word is neither `init` nor
     /// `reset`.
-    pub(crate) fn invoked(&mut self, words: impl Iterator<Item = OsString>) -> Option<u8> {
-        let words: Vec<OsString> = words.collect();
+    pub(crate) fn invoked(&mut self, words: &[OsString]) -> Option<u8> {
         let (command, rest) = words.split_first()?;
         let run: fn(&mut Self, &Path) -> u8 = match command.to_str()? {
             "init" => Self::init,

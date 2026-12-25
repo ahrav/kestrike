@@ -1767,7 +1767,8 @@ fn leaving(lane: &str) -> Vec<&str> {
 /// package with `-p`; the flags deny warnings and carry `lse` on
 /// aarch64; the test command selects the binaries, so the step runs no doctest. The lane prints the step's marker
 /// and flags ahead of it and requires the passing line of each case of `LAB_CASES`, which are the `#[test]`
-/// functions of the binary's lab cases in their file's order. The script's text holds the cfg's name once, in
+/// functions of the binary's lab cases and, behind them, of the cases of its word `run`, each file's in its
+/// order: a case of either file that the list lacks fails here. The script's text holds the cfg's name once, in
 /// the flags of that step, and the marker's name once, where the step assigns it; the case reads the script's
 /// text and no value the shell could assemble. The lane case of the lab guard stands behind the step, and
 /// `the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three_refused_builds` holds it.
@@ -1846,12 +1847,20 @@ fn the_lab_step_sets_the_lab_cfg_in_three_commands_and_requires_each_lab_case_an
         .as_str()
         .split_whitespace()
         .collect();
-    let cases = read("crates/kestrike-aws/src/bin/kestrike-owner/lab_tests.rs");
-    let declared: Vec<String> = find_all(&format!(r"(?m)^#\[test\]\nfn ({WORD}+)\("), &cases)
-        .into_iter()
-        .map(|case| format!("lab_tests::{case}"))
-        .collect();
-    assert!(!declared.is_empty(), "{cases}");
+    let owner = "crates/kestrike-aws/src/bin/kestrike-owner";
+    let declared: Vec<String> = [
+        ("lab_tests", "lab_tests.rs"),
+        ("run::tests", "run/tests.rs"),
+    ]
+    .into_iter()
+    .flat_map(|(module, file)| {
+        let cases = read(&format!("{owner}/{file}"));
+        let declared = find_all(&format!(r"(?m)^#\[test\]\nfn ({WORD}+)\("), &cases);
+        assert!(!declared.is_empty(), "{cases}");
+        let named = declared.iter().map(|case| format!("{module}::{case}"));
+        named.collect::<Vec<String>>()
+    })
+    .collect();
     assert_eq!(listed, declared);
     // Each entry of LAB_DOC_CASES names a source and the module path of an item of it, and requires as many
     // passing lines as that source holds `compile_fail` blocks.
@@ -1906,18 +1915,18 @@ fn the_lab_step_sets_the_lab_cfg_in_three_commands_and_requires_each_lab_case_an
 /// step's flags and the marker's name from the step's marker, and with those names its two texts are the words
 /// of the owner binary's lab line and the message the gate's file holds for `env!` and for the assertion,
 /// inside the guard's item.
-/// The owner binary's file holds one `main` and one lab line, and its `main`, the file's last item, opens under
-/// the lab cfg with one statement that takes the file size limit's signal as a write's error, the call of
-/// `kestrike::soak::limits_as_errors` with its result dropped, which reads and writes nothing, so that the
-/// line's write at that limit fails as a write and no signal ends the start. Behind that statement stands the
-/// one write, under the lab cfg, of the lab line whole, its words, the pair the lab module renders from the
-/// kernel crate's item and the line feed in one buffer, and the default build's two statements behind it, by
-/// its text: a `main` that hands the line to standard error in pieces, as a formatting write does on that
-/// unbuffered stream, fails here, and so does a `main` with any other statement ahead of the write.
-/// Between that write and those two statements `main` holds one block, under the lab cfg: the match on the
-/// first word, whose arm on `build` calls the lab module's `build` and whose other arm calls its `invoked`,
-/// which answers `init` and `reset`. The literal below holds that block as well, so a default build compiles
-/// no read of an argument and no word.
+/// The owner binary's file holds one `main`, its last item, and one lab line. Under the lab cfg `main` calls its
+/// `answered` with the process's words, ahead of the default build's two statements, and the literal below
+/// holds `main` whole, so a default build's `main` reads no argument and calls no `answered`. `answered`, which
+/// answers the four lab words `init`, `reset`, `build` and `run`, opens with the
+/// setting of the write signals and, behind it, the one write of the lab line whole, its words, the pair the
+/// lab module renders from the kernel crate's item and the line feed in one buffer, by its text: an `answered`
+/// that hands the line to standard error in pieces, as a formatting write does on that unbuffered stream,
+/// fails here, and so does one that writes the line ahead of the signals' setting. Behind that write the
+/// literal holds `answered` to its end: the return where a signal's action could not be set, and the match on
+/// the first word, whose arm on `build` calls the lab module's `build` with the words behind it and whose
+/// other arm calls the lab module's `invoked`, which answers `init` and `reset`, and behind it the `invoked`
+/// of the module `run`.
 #[test]
 fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three_refused_builds() {
     let script = read(LANE_SCRIPT);
@@ -1965,26 +1974,32 @@ fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three
         )),
         "{line}"
     );
-    let whole = concat!(
-        "fn main() -> ExitCode {\n",
-        "    #[cfg(kestrike_lab)]\n",
-        "    let _ = kestrike::soak::limits_as_errors();\n",
-        "    #[cfg(kestrike_lab)]\n",
+    let first = concat!(
+        "fn answered(words: &[std::ffi::OsString]) -> Option<u8> {\n",
+        "    let signals = kestrike::native::ignore_write_signals();\n",
         "    let _ = std::io::stderr()\n",
         "        .lock()\n",
         "        .write_all(format!(\"{LAB}{}\\n\", lab::pair(kestrike::native::PATCHES)).as_bytes());\n",
+        "    if let Err(error) = signals {\n",
+        "        let line = format!(\"kestrike-owner: the write signals: {error}\");\n",
+        "        let _ = writeln!(std::io::stderr().lock(), \"{line}\");\n",
+        "        return Some(lab::FAILED);\n",
+        "    }\n",
+        "    match words.first().and_then(|word| word.to_str()) {\n",
+        "        Some(\"build\") => lab::build(\n",
+        "            words.iter().skip(1).cloned(),\n",
+        "            kestrike::failover::rollout::print::word,\n",
+        "        ),\n",
+        "        _ => lab::invoked(words).or_else(|| run::invoked(words)),\n",
+        "    }\n",
+        "}\n",
+    );
+    assert!(main.contains(first), "{main}");
+    let whole = concat!(
+        "fn main() -> ExitCode {\n",
         "    #[cfg(kestrike_lab)]\n",
-        "    {\n",
-        "        let mut words = std::env::args_os().skip(1);\n",
-        "        let answered = match words.next().as_deref().and_then(std::ffi::OsStr::to_str) {\n",
-        "            Some(\"build\") => {\n",
-        "                lab::build(words, kestrike::failover::rollout::print::word).map(ExitCode::from)\n",
-        "            }\n",
-        "            _ => lab::invoked(),\n",
-        "        };\n",
-        "        if let Some(status) = answered {\n",
-        "            return status;\n",
-        "        }\n",
+        "    if let Some(status) = answered(&std::env::args_os().skip(1).collect::<Vec<_>>()) {\n",
+        "        return ExitCode::from(status);\n",
         "    }\n",
         "    let _ = writeln!(std::io::stderr().lock(), \"{REFUSAL}\");\n",
         "    ExitCode::from(2)\n",
@@ -1994,9 +2009,10 @@ fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three
     assert_eq!(
         (
             main.matches("fn main(").count(),
-            main.matches("const LAB").count()
+            main.matches("const LAB").count(),
+            main.matches("{LAB}").count()
         ),
-        (1, 1),
+        (1, 1, 1),
         "{main}"
     );
     let message = named(&matched(r#"\n  lab_guard="([^"\n]+)"\n"#, case)[1]);
