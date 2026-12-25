@@ -1461,8 +1461,8 @@ fn a_complete_placement_refused_for_budget_at_each_revalidation_step_returns_its
 /// What a shard hold claims for its fill.
 #[derive(Debug, PartialEq)]
 struct HoldClaims {
-    /// Every lease credit in use, a registered lookup's among them. A storage
-    /// with one fill and no lookup counts the fill's alone.
+    /// Every lease credit in use, a registered lookup's among them. The fixture
+    /// is fresh, so none but its one fill can hold a credit.
     credits: usize,
     /// The place that each fill record's place word names.
     places: Vec<Option<Claimed>>,
@@ -1475,9 +1475,9 @@ fn with_place_words<R>(storage: &Storage<TestPlatform>, with: impl FnOnce(&mut [
     let table = storage.fill_table(SHARD).unwrap();
     let _held = gate(storage).try_lock().expect("the shard gate is free");
     // SAFETY: `fill_table` returned `table`, so the storage is live and
-    // `table` is one of its root image's fill tables; `_held` holds that
-    // table's shard gate until `with` returns, so the `&mut`s formed here are
-    // the only references into the keys, fingerprints and place words.
+    // `table` is one of its root image's fill tables; `SHARD` is shard zero,
+    // whose gate `_held` holds until `with` returns, so the `&mut`s formed
+    // here are the only references into the keys, fingerprints and place words.
     with(unsafe { storage.fill_hold(table) }.places)
 }
 
@@ -1510,15 +1510,15 @@ fn refuse_hold_closed(storage: &Storage<TestPlatform>) -> HoldClaims {
     );
     storage.close();
     assert!(storage.is_closed(), "premise: the admission is closed");
-    let mut spent = budget();
+    let taken = super::probe::counts().gate_taken;
     assert_eq!(
-        placing.reserve_storage(TRIES, &mut spent).err(),
+        placing.reserve_storage(TRIES, &mut budget()).err(),
         Some(super::FillReserveError::Closed),
         "premise: the closed storage refuses the hold"
     );
     assert!(
-        spent.counters().coordination_attempts >= 1,
-        "premise: the hold tried the shard gate ahead of its refusal"
+        super::probe::counts().gate_taken > taken,
+        "premise: the hold took the shard gate ahead of its refusal"
     );
     ahead
 }
@@ -1563,8 +1563,8 @@ fn a_complete_placement_refused_closed_takes_no_credit_and_names_no_place() {
 
 /// Two credits, a place word that names a pair and one additional-key claim,
 /// each written by hand behind the refusal, are what a hold that claims ahead
-/// of its check leaves beside its pending pair. Each write adds the name of
-/// its own reading and no other, and the judgment names all three.
+/// of its check leaves beside its pending pair. Each write moves its own
+/// reading and no other, and the judgment names all three.
 #[test]
 #[should_panic(
     expected = "the refused hold moved the credit count, a place word, the shard's reserved count:"
@@ -1574,18 +1574,19 @@ fn negative_control_claims_left_behind_a_refused_hold_fail_by_the_name_of_each_r
     let storage = storage();
     let ahead = refuse_hold_closed(&storage);
     storage.leases().reserved.fetch_add(2, Relaxed);
-    assert_eq!(
-        moved_claims(&ahead, &hold_claims(&storage)),
-        ["the credit count"]
-    );
+    let credited = hold_claims(&storage);
+    assert_eq!(moved_claims(&ahead, &credited), ["the credit count"]);
     let named = Claimed { bucket: 0, pair: 0 };
     with_place_words(&storage, |words| words[0] = named.word());
-    assert_eq!(
-        moved_claims(&ahead, &hold_claims(&storage)),
-        ["the credit count", "a place word"]
-    );
+    let placed = hold_claims(&storage);
+    assert_eq!(moved_claims(&credited, &placed), ["a place word"]);
     shard_control(&storage).reserved.fetch_add(1, Relaxed);
-    judge_refused_hold(&ahead, &hold_claims(&storage));
+    let counted = hold_claims(&storage);
+    assert_eq!(
+        moved_claims(&placed, &counted),
+        ["the shard's reserved count"]
+    );
+    judge_refused_hold(&ahead, &counted);
 }
 
 /// Aborting a placement with extents placed refunds the unplaced charge at
