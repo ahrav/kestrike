@@ -7326,8 +7326,8 @@ fn a_start_files_an_input_behind_a_kept_repeat_and_one_between_two() {
 }
 
 #[test]
-fn a_drain_syncs_the_file_system_once_for_each_repeat_it_keeps() {
-    session!(case, plan, worker, session);
+fn a_drain_offers_each_kept_repeat_once_and_the_next_start_offers_it_again() {
+    session!(case, plan, worker, session, locked);
     two_changed_inputs(&session);
     let files = [
         ("crash-0", "the input"),
@@ -7345,11 +7345,23 @@ fn a_drain_syncs_the_file_system_once_for_each_repeat_it_keeps() {
     let (first, reached) = crate::store::fixture::traced(|_| {}, drain);
     let first = first.unwrap().unwrap();
     assert_eq!((first.key.as_str(), first.kept), ("a claim", true));
-    let syncs = reached
-        .iter()
-        .filter(|step| **step == crate::step::Step::Sync);
-    assert_eq!(syncs.count(), 2);
+    let syncs = |reached: Vec<crate::step::Step>| {
+        let syncs = reached
+            .into_iter()
+            .filter(|step| *step == crate::step::Step::Sync);
+        syncs.count()
+    };
+    assert_eq!(syncs(reached), 2, "one for each kept repeat");
     assert_eq!(names(&artifacts), files.map(|(file, _)| file));
+    drop(session);
+    let next = opened(&plan, &worker, PEN, &locked).unwrap();
+    let (offered, reached) = crate::store::fixture::traced(|_| {}, || next.leftover(None));
+    offered.unwrap();
+    assert_eq!(syncs(reached), 2, "one for each kept repeat of the start");
+    assert_eq!(names(&artifacts), files.map(|(file, _)| file));
+    for key in ["a claim", AT_FIRST] {
+        assert_eq!(count(&plan.root, key), Some(1), "{key}");
+    }
 }
 
 #[test]
