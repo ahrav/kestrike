@@ -1264,13 +1264,14 @@ fn a_confirm_that_landed_unseen_or_lands_late_leaves_one_owner_under_a_bump_of_i
     for competing in [false, true] {
         let name = format!("landed unseen, competing owner: {competing}");
         let mut world = World::over(new_shard());
+        let bumped = bumped_target(&world.store);
         let fail = world.log.fail.clone();
         let unseen = Start::default().planting(2, Box::new(move || fail.set(true)));
         unknown_confirm(&mut world, unseen, StoreError::Log, &name);
         assert_eq!(
-            world.commits(),
-            created + 2,
-            "{name}: the store holds the bump and the Confirm"
+            (world.commits(), own_target(&world.store)),
+            (created + 2, bumped),
+            "{name}: the store holds the Confirm one version above the bump, under the bumped tenure"
         );
         world.log.fail.set(false);
         if competing {
