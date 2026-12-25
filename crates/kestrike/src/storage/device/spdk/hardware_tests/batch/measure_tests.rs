@@ -897,9 +897,10 @@ fn frame_refusal() -> String {
         .to_owned()
 }
 
-/// The frame holds the directory of its tenure's lock to the one the command's admission lock held, whose numbers the command hands it. Another private directory, furnished as a cell's, takes the state directory's path between the admission, whose lock the cell's bind drops, and the binder's lock, which is taken by that path's name and so holds the other directory. The frame refuses the tenure in the cell's words, behind the environment's end and ahead of the custody mark: it reaches no custody mark and no run, and every entry of both directories stands as it stood behind the admission. With no such move the frame passes the check and ends at its shape's sizing, ahead of its run.
+/// The frame holds its tenure to the directory that the command's admission lock held, whose numbers the command hands it. Another private directory, furnished as a cell's, takes the state directory's path between the admission, whose lock the cell's bind drops, and the tenure. The frame reads at that path another directory than the admitted one and refuses the tenure in the cell's words ahead of its lock, with no environment started: it reaches no custody mark and no run, and every entry of both directories stands as it stood behind the admission. The directory of this case already has its lock file, with the mode an acquisition gives it, and holds no staging record, so an acquisition would change none of its entries: the expected refusal, which carries no environment's end, is what tells the refusal ahead of the lock from one behind it here. With no such move the frame passes the check and ends at its shape's sizing, ahead of its run.
 #[test]
-fn a_tenure_whose_lock_holds_another_directory_than_the_admission_s_is_refused_ahead_of_any_act() {
+fn a_tenure_whose_state_path_another_directory_took_behind_the_admission_is_refused_ahead_of_its_lock()
+ {
     let found = tenured(None, None, Taken::Ahead);
     assert_eq!(found.ended, Err(Untenured::refused(frame_refusal())));
     assert!(!found.ran, "no run in the other directory");
@@ -911,7 +912,7 @@ fn a_tenure_whose_lock_holds_another_directory_than_the_admission_s_is_refused_a
     assert_eq!(found.other.1, found.other.0, "the other directory");
 }
 
-/// A run behind the admission, over the simulated rig, by the steps the command takes: the admission's lock, the cell's [`Claim`] made through it, the lock's drop, the tenure's lock by the state path's name, and the two checks of that lock against the claim, the frame's, which is the cell's `tenure_dir`, and the publication's, which is the cell's `resealed`. Where the other directory took the state path between the two locks, the frame's check refuses in the cell's words, `resealed` gives no lock and leaves the tenure's in custody, no run is sent and every entry of both directories stands as it stood. With no move both checks pass: the frame's state path is the directory the lock holds, the run over the simulated rig in that directory is whole, and behind it `resealed` gives the tenure's lock.
+/// The two checks that hold a tenure's lock to the claim, with a run over the simulated rig between them: the frame's, which is the cell's `tenure_dir`, and the publication's, which is the cell's `resealed`. The case takes the admission's lock, makes the cell's [`Claim`] through it and drops the lock, as the command does. It takes the tenure's lock itself, by the state path's name, so that the lock can hold another directory; the frame takes it through a descriptor of the admitted one. Where the other directory took the state path between the two locks, the frame's check refuses in the cell's words, `resealed` gives no lock and leaves the tenure's in custody, and no run is sent. Every entry of both directories then stands as it stood: each already had its lock file and no staging record, so the lock that the case takes changes none. With no move both checks pass: the frame's state path is the directory the lock holds, the run over the simulated rig in that directory is whole, and behind it `resealed` gives the tenure's lock.
 #[test]
 fn a_run_behind_the_admission_is_whole_in_the_admitted_directory_and_cut_where_another_took_its_path()
  {

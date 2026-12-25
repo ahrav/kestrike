@@ -91,16 +91,19 @@ lock, ahead of the device's read and of the admission's removal of an abandoned 
 The second stands behind the admission, ahead of the retirement of an earlier run's record and of the removal of
 cell-record and cell-samples. Neither reads a byte again, and neither stands ahead of the sweep of its staging
 names that the owner lock's acquisition runs. The command
-keeps the directory of its admission open to its end, and holds to that directory's device and inode the
-directory of the tenure's lock, which is taken by the state path's name, and of the lock it publishes under.
+keeps the directory of its admission open to its end. It takes the tenure's lock through a descriptor of the
+directory it finds at the state path, only where that directory has the admitted one's device and inode, and holds
+to the same device and inode the directory of that lock and of the lock it publishes under.
 Where no tenure's lock is still held behind the release, it takes the lock it publishes under through the
 directory it keeps open, and publishes only where the state path still names that directory. Under either lock
 it publishes only where cell-identity, cell-identity.tmp, cell-record and cell-samples each name the entry, or
 no entry, that they named behind the removal of cell-record and cell-samples: where another writer has put an
 entry at one of the four or taken one away since, the command exits 1 and no record is published. Where another
-directory took the state path behind the admission, the tenure is refused
-behind its lock, in the words of the cell's measure command, ahead of the frame's custody mark and of every act
-of the run in that directory, the command exits 1, and no record is published there. Two limits
+directory took the state path ahead of the tenure, the tenure is refused
+ahead of its lock, in the words of the cell's measure command, with no act of the tenure in that directory, the
+command exits 1, and no record is published there. The bind ahead of the tenure and the release behind it each
+take the owner lock by the state path's name: where another directory stands there, either can make a lock file
+in it and sweep its staging names. Two limits
 remain: a manifest that is replaced and put back between two of the walks is not seen, and a file that another
 writer moves into the held directory between a walk and the removal behind it is not seen.
 Optional: KESTRIKE_ALLOW_NO_IOMMU=1 on a host with no guest IOMMU, as the cell's measure command reads it.
