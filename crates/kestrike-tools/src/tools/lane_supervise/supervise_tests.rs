@@ -2503,7 +2503,7 @@ fn a_status_that_was_not_stated_gives_the_code_of_an_unread_exit() {
     }
 }
 
-/// `BOUND` sets the deadline for end-file operations in these tests.
+/// `BOUND` gives end-file workers time to start under load in tests that exercise deadline expiry.
 const BOUND: Duration = Duration::from_secs(5);
 
 const STALL: Duration = Duration::from_secs(90);
@@ -2679,6 +2679,7 @@ fn a_read_of_an_end_file_keeps_to_the_opened_file_and_its_first_bytes_and_refuse
 
 fn closed(
     command: &[&str],
+    bound: Duration,
     close: fn(File) -> io::Result<()>,
     line: &str,
 ) -> (u8, Vec<String>, (Duration, Duration), String) {
@@ -2694,7 +2695,7 @@ fn closed(
     let command = words(command);
     let request = Request {
         end: Some(&end),
-        stated: BOUND,
+        stated: bound,
         ..requested(Duration::from_secs(30), "30", &command)
     };
     let code = supervised(&request, &kernel, &Interrupt::new());
@@ -2750,6 +2751,7 @@ fn a_bounded_read_returns_the_line_of_a_later_read_and_its_last_text_at_the_boun
 fn a_close_of_the_end_file_that_outlasts_the_write_s_bound_gives_the_code_of_an_unread_exit() {
     let (code, lines, spans, stated) = closed(
         &["sh", "-c", "exit 5"],
+        BOUND,
         |file| {
             thread::sleep(STALL);
             drop(file);
@@ -2772,6 +2774,7 @@ fn a_close_of_the_end_file_that_outlasts_the_write_s_bound_gives_the_code_of_an_
 fn a_close_of_the_end_file_that_fails_gives_the_code_of_an_unread_exit() {
     let (code, lines, _, stated) = closed(
         &["sh", "-c", "exit 5"],
+        super::STATED,
         |_| Err(io::Error::from_raw_os_error(libc::EIO)),
         "exit 5\n",
     );
@@ -2975,6 +2978,7 @@ fn unclosed(lines: &[String], error: &str) -> bool {
 fn a_close_of_an_end_file_with_no_line_that_outlasts_its_bound_gives_the_code_of_an_unread_exit() {
     let (code, lines, spans, stated) = closed(
         &[ABSENT],
+        BOUND,
         |file| {
             thread::sleep(STALL);
             drop(file);
@@ -2993,11 +2997,12 @@ fn a_close_of_an_end_file_with_no_line_that_outlasts_its_bound_gives_the_code_of
 
 #[test]
 fn a_close_of_an_end_file_with_no_line_keeps_the_run_s_code_and_its_failure_gives_an_unread_exit() {
-    let (code, lines, _, stated) = closed(&[ABSENT], Kernel::REAL.close, "");
+    let (code, lines, _, stated) = closed(&[ABSENT], super::STATED, Kernel::REAL.close, "");
     assert_eq!((code, lines.len()), (127, 1), "{lines:?}");
     assert_eq!(stated, "");
     let (code, lines, _, stated) = closed(
         &[ABSENT],
+        super::STATED,
         |_| Err(io::Error::from_raw_os_error(libc::EIO)),
         "",
     );
@@ -3013,14 +3018,21 @@ fn a_close_of_an_end_file_with_no_line_keeps_the_run_s_code_and_its_failure_give
 /// assertion.
 #[test]
 fn a_create_of_the_end_file_that_outlasts_its_bound_starts_no_command() {
+    static RELEASED: AtomicBool = AtomicBool::new(false);
+    static CREATED: AtomicBool = AtomicBool::new(false);
     let scratch = Scratch::new("lane-supervise");
     let (end, mark) = (scratch.0.join("end"), scratch.0.join("ran"));
     let (lines, prepared) = (RefCell::new(Vec::new()), Cell::new(false));
     let kernel = Kernel {
         prepare: &|_| prepared.set(true),
         create: |path| {
-            thread::sleep(STALL);
-            File::create_new(path)
+            let held = Instant::now();
+            while !RELEASED.load(Ordering::SeqCst) && held.elapsed() < STALL {
+                thread::sleep(Duration::from_millis(1));
+            }
+            let file = File::create_new(path);
+            CREATED.store(file.is_ok(), Ordering::SeqCst);
+            file
         },
         say: &|line| lines.borrow_mut().push(line),
         ..Kernel::REAL
@@ -3040,12 +3052,20 @@ fn a_create_of_the_end_file_that_outlasts_its_bound_starts_no_command() {
     let began = Instant::now();
     let code = supervised(&request, &kernel, &Interrupt::new());
     let took = began.elapsed();
+    RELEASED.store(true, Ordering::SeqCst);
+    let released = Instant::now();
+    while !CREATED.load(Ordering::SeqCst) && released.elapsed() < HANG {
+        thread::sleep(Duration::from_millis(1));
+    }
     let said = format!(
         "deadline: the end file {} of sh was not created: the call did not return within 5s; sh is not started",
         end.display()
     );
     assert_eq!((code, lines.into_inner()), (UNREAD, vec![said]));
     assert!(at_the_bound((Duration::ZERO, took)), "{took:?}");
+    let created = CREATED.load(Ordering::SeqCst);
+    assert!(created, "the scripted create outlives the case");
+    assert_eq!(end_text(&end), "", "the late create's file");
     assert!(!prepared.get(), "the run prepared a launch");
     assert!(!mark.exists(), "the command's program ran");
 }
