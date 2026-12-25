@@ -3570,7 +3570,7 @@ fn the_shipped_attach_names_the_metadata_read_that_failed_and_leaves_no_controll
             Err(std::io::ErrorKind::TimedOut.into())
         }
     }
-    let bdf = "0000:5c:1e.0";
+    let bdf = "0000:5c:1f.3";
     let setup = recorded_serving_attach(bdf);
     let nvme = setup.lock.mappings().unwrap().nvme.unwrap();
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
