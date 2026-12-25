@@ -133,6 +133,10 @@ pub enum AttachReply {
     Unknown,
 }
 
+pub trait LoopClock {
+    fn read_us(&mut self) -> Option<u64>;
+}
+
 /// The loop relies on the provider to create at most one attachment per volume and instance pair across repeated or
 /// concurrent requests. For an attached pair, the provider returns `AlreadyListed` or `Accepted`. The client reports
 /// `Unknown` when the outcome is uncertain, including after a timeout.
@@ -147,8 +151,7 @@ pub trait Attacher {
 
 /// The witness a detach request takes: an ended entry the record leaves unpaired ([`Detachable`]), a gone entry whose
 /// instance falls outside the volume record's attach and ended bindings ([`Relisted`]), a displaced instance
-/// ([`DisplacedInstance`]), the owner's ended entry under the takeover fence ([`DeposedInstance`]), or an instance
-/// that [`Leftover`] identifies.
+/// ([`DisplacedInstance`]), [`DeposedInstance`], or an instance that [`Leftover`] identifies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Witness<'a> {
     Ended(&'a Detachable),

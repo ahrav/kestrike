@@ -195,6 +195,29 @@ fn an_isolated_loss_flips_once_to_one_verified_replacement() {
     assert_eq!(events.creates[at(CREATES, Create::Created)], 1);
 }
 
+#[test]
+fn a_flip_s_fence_detaches_an_unbound_entry_by_the_row_of_a_host_in_another_zone() {
+    let (mut cell, lost) = lost_zone();
+    let elsewhere = lost.standby.unwrap();
+    let own = super::directory::instance(elsewhere.get());
+    plant_volume(&cell, 1, |held| {
+        let seq = held.live(elsewhere).unwrap();
+        let entry = held.events.iter_mut().find(|entry| entry.seq == seq);
+        entry.unwrap().instance = None;
+    });
+    let listing = cell.fixture.listing.as_mut().unwrap();
+    let mut rows = listing.hosts.iter_mut();
+    let row = rows.find(|row| row.host == elsewhere).unwrap();
+    row.placement.zone = crate::failover::standbys::Zone(2);
+    cell.restart();
+    let outcomes = cell.run_until(FLIP_TICKS, |cell| flipped(cell, &lost));
+    let foreign = |outcome: &&Outcome| outcome.verdict == Verdict::Alarm(Reason::Foreign);
+    assert_eq!(outcomes.iter().find(foreign), None);
+    let event = Event::Detach(lost.active, own);
+    assert!(cell.fixture.world.events().contains(&event));
+    replaced_once(&cell, &lost, false).unwrap();
+}
+
 /// IDEMPOTENT-PROVISIONING under a crash: the loop's store client or provider fails at each of the replacement's effects in turn,
 /// as a lost reply that committed, one that did not and a plain pass. In one run the process restarts and a second
 /// loop runs beside it; in the other the same loop survives the fault. Each run ends in one generation advance and
@@ -5000,8 +5023,15 @@ fn a_debt_ends_when_its_receipt_is_no_longer_pending() {
     assert_eq!(replace_hosts(&cell.survey()), [(3, Some(owner))]);
 }
 
-#[test]
-fn a_debt_ends_on_the_second_of_two_listings_a_settle_time_apart_that_omit_the_host_s_instance() {
+/// Surveys `one_slot_recorded`'s zone, its first replacement requested, through the listings that end a debt by
+/// absence, once `omit` has taken the replacement's attachment to its host from the listing. A failed listing
+/// counts for neither of the two listings: failed listings for longer than the settle time start no pair, and one
+/// at the settle time completes none. A whole listing inside the settle time ends no debt. Returns the `Replace`
+/// hosts of the survey at the second listing, a settle time behind the first, and the hosts of a survey whose
+/// debt ended.
+fn second_listing_behind(
+    omit: impl FnOnce(&mut Cell, VolumeId, Host),
+) -> [Vec<(u32, Option<Host>)>; 2] {
     let OneSlot {
         mut cell,
         owner,
@@ -5013,8 +5043,7 @@ fn a_debt_ends_on_the_second_of_two_listings_a_settle_time_apart_that_omit_the_h
     let free = [(1, Some(owner)), (3, Some(owner))];
     let settle_us = cell.bounds.config().detach_settle_us;
     assert_eq!(replace_hosts(&cell.survey()), held, "attached");
-    let instance = super::directory::instance(owner.get());
-    cell.fixture.world.detach(first, instance);
+    omit(&mut cell, first, owner);
     cell.fixture.world.faults.volumes = true;
     for round in 0..settle_us / TICK + 2 {
         cell.now_us += TICK;
@@ -5044,7 +5073,29 @@ fn a_debt_ends_on_the_second_of_two_listings_a_settle_time_apart_that_omit_the_h
         "a failed second listing"
     );
     cell.fixture.world.faults.volumes = false;
-    assert_eq!(replace_hosts(&cell.survey()), free, "the second listing");
+    [replace_hosts(&cell.survey()), free.to_vec()]
+}
+
+#[test]
+fn a_debt_ends_on_the_second_of_two_listings_a_settle_time_apart_that_omit_the_host_s_instance() {
+    let [second, free] = second_listing_behind(|cell, volume, owner| {
+        let instance = super::directory::instance(owner.get());
+        cell.fixture.world.detach(volume, instance);
+    });
+    assert_eq!(second, free, "the second listing");
+}
+
+/// A whole listing with no row of a debt's volume shows the attachment absent, as a row of the volume without the
+/// host's instance does: the second of two such listings a settle time apart ends the debt, and a failed listing
+/// counts for neither of the two. So the debt ends where the volume source gives a whole listing for replies that
+/// hold no row of the volume, and stands where the source gives no listing for them.
+#[test]
+fn a_debt_ends_on_the_second_of_two_whole_listings_a_settle_time_apart_with_no_row_of_its_volume() {
+    let [second, free] = second_listing_behind(|cell, volume, _| {
+        let rows = &mut cell.fixture.world.volumes;
+        rows.retain(|row| row.volume != volume);
+    });
+    assert_eq!(second, free, "two whole listings with no row of the volume");
 }
 
 #[test]

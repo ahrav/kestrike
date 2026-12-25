@@ -22,7 +22,7 @@ use super::left::{
     assert_failed_provision_spared, assert_own_file, assert_own_summary_replaced,
     assert_stop_keeps_an_entry_it_cannot_unlink,
     assert_stop_sends_no_byte_to_a_fifo_it_cannot_unlink, assert_stopped_in_the_lock_digest,
-    inert_rm, path_without_rm, stopped_in_the_lock_digest,
+    bound_by_the_mode, inert_rm, path_without_rm, stopped_in_the_lock_digest,
 };
 use crate::chaos_receipt_replay::defaulted;
 use crate::fis_support::process::Running;
@@ -1080,7 +1080,7 @@ fn a_link_made_at_a_log_name_while_the_kani_lane_runs_is_not_written_through() {
                 .lane
                 .path(&format!("home/.cache/kestrike-kani/{KANI}/bin/cargo-kani")),
             "#!/usr/bin/env bash\n\
-             [ -e \"$STUB_DONE\" ] || { : > \"$STUB_DONE\"; ln -s \"$STUB_KEPT\" \"$STUB_LINK\"; }\n\
+             [ -e \"$STUB_DONE\" ] || { ln -s \"$STUB_KEPT\" \"$STUB_LINK\" && : > \"$STUB_DONE\"; }\n\
              echo 'Kani Rust Verifier 0.68.0 (cargo plugin)'\necho 'CBMC 6.11.0'\n",
         );
         let path =
@@ -1194,7 +1194,7 @@ fn a_kani_provision_that_fails_writes_through_no_link_made_at_the_lane_s_own_sum
     fs::remove_file(&complete).unwrap_or_else(|error| panic!("{}: {error}", complete.display()));
     executable(
         &fixture.lane.bin().join("cargo"),
-        "#!/usr/bin/env bash\n: > \"$STUB_DONE\"\nln -s \"$STUB_KEPT\" \"$STUB_LINK\"\nexit 7\n",
+        "#!/usr/bin/env bash\nln -s \"$STUB_KEPT\" \"$STUB_LINK\" && : > \"$STUB_DONE\"\nexit 7\n",
     );
     let (kept, done, summary) = (
         fixture.lane.path("outside.md"),
@@ -1305,12 +1305,16 @@ fn an_earlier_judgment_that_the_kani_lane_cannot_unlink_ends_the_run_at_its_refu
     made(&report.join("kept"));
     let step = fixture.run("pr", &[]);
     assert_eq!(step.code, Some(1), "{step:?}");
-    assert!(step.stderr.contains("report.json"), "{step:?}");
     let failure = fixture.lane.read("evidence/failure.txt");
     assert!(
-        failure.starts_with("rust-lane.sh failed at line ")
-            && failure.contains("rm -f -- \"$EVIDENCE/report.json\""),
+        failure.starts_with("the lane could not unlink an earlier run's records in the evidence")
+            && failure.contains("report.json"),
         "{failure}"
+    );
+    assert_eq!(
+        (step.stdout.as_str(), step.stderr.as_str()),
+        (format!("::error::{failure}").as_str(), ""),
+        "{step:?}"
     );
     assert!(report.join("kept").is_dir(), "{step:?}");
     assert_eq!(fixture.ran(), Vec::<Vec<String>>::new(), "{step:?}");
@@ -1409,20 +1413,8 @@ fn a_kani_run_with_nocaseglob_inherited_keeps_the_files_whose_names_differ_in_ca
     );
 }
 
-fn root_ignores_the_mode() -> bool {
-    // SAFETY: `geteuid` takes no argument and cannot fail.
-    let root = unsafe { libc::geteuid() } == 0;
-    if root {
-        eprintln!("skipped: uid 0 changes the entries of a directory of mode 0500");
-    }
-    root
-}
-
 #[test]
 fn a_stop_keeps_a_link_at_exit_txt_that_it_cannot_unlink_and_writes_no_143() {
-    if root_ignores_the_mode() {
-        return;
-    }
     for kind in [Left::Symbolic, Left::Hard, Left::Dangling] {
         let fixture = BatchLane::new();
         let command = fixture.command("pr", &[]);
@@ -1438,9 +1430,6 @@ fn a_stop_keeps_a_link_at_exit_txt_that_it_cannot_unlink_and_writes_no_143() {
 /// With `noclobber`, Bash waits for a reader when opening a FIFO for writing.
 #[test]
 fn a_stop_keeps_a_fifo_at_exit_txt_that_it_cannot_unlink_and_ends_without_a_write() {
-    if root_ignores_the_mode() {
-        return;
-    }
     let fixture = BatchLane::new();
     let command = fixture.command("pr", &[]);
     assert_stop_keeps_an_entry_it_cannot_unlink(
@@ -1453,9 +1442,6 @@ fn a_stop_keeps_a_fifo_at_exit_txt_that_it_cannot_unlink_and_ends_without_a_writ
 
 #[test]
 fn a_stop_that_cannot_unlink_a_fifo_at_exit_txt_sends_its_reader_no_byte() {
-    if root_ignores_the_mode() {
-        return;
-    }
     let fixture = BatchLane::new();
     let command = fixture.command("pr", &[]);
     assert_stop_sends_no_byte_to_a_fifo_it_cannot_unlink(&fixture.lane, &fixture.evidence, command);
@@ -1463,12 +1449,10 @@ fn a_stop_that_cannot_unlink_a_fifo_at_exit_txt_sends_its_reader_no_byte() {
 
 #[test]
 fn a_stop_that_cannot_create_exit_txt_stops_the_lane_s_command_and_exits_143() {
-    if root_ignores_the_mode() {
-        return;
-    }
     let fixture = BatchLane::new();
     let mut command = fixture.command("pr", &[("STUB_HANG", &fixture.pr[0][0])]);
     defaulted(&mut command, &[libc::SIGTERM]);
+    bound_by_the_mode(&mut command);
     let child = fixture.lane.start(command);
     wait_for_batch(&fixture, &child);
     let exit = fixture.evidence.join("exit.txt");
@@ -1538,9 +1522,6 @@ fn a_stop_with_standard_error_closed_exits_143_and_writes_no_failure_txt() {
 
 #[test]
 fn a_stop_during_the_provision_writes_143_through_no_link_at_exit_txt_it_cannot_unlink() {
-    if root_ignores_the_mode() {
-        return;
-    }
     let fixture = BatchLane::new();
     let complete = fixture
         .lane
@@ -1552,6 +1533,7 @@ fn a_stop_during_the_provision_writes_143_through_no_link_at_exit_txt_it_cannot_
     );
     let mut command = fixture.command("pr", &[]);
     defaulted(&mut command, &[libc::SIGTERM]);
+    bound_by_the_mode(&mut command);
     let child = fixture.lane.start(command);
     wait_for_batch(&fixture, &child);
     let (kept, exit) = (

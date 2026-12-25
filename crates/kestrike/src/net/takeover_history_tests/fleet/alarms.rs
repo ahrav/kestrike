@@ -398,8 +398,8 @@ const ZONE_LOST: &[&str] = &[
 /// attach ended ([`Scenario::HandoffEnded`]) parks the
 /// target, which publishes no status while it parks, so its host's reports list no entry for that process
 /// (`producer-missing`); the zone loop counts the owner with no live attach lost and needs a fresh host
-/// (`need-fresh`), and the shard has no live owner until the designated host takes it over once the parked host's
-/// health bit drops (`shard-silent`). The record names the parked target owner while its attach entry is ended
+/// (`need-fresh`), and the shard stays silent until the designated host takes it over at the mark of the target's
+/// ended attach (`shard-silent`). The record names the parked target owner while its attach entry is ended
 /// (`owner-attach-ended`). The transfer runs while the loop's warm-up still holds the zone host hold over hosts it has
 /// not yet read; `fresh-held-zone-host` takes warm-up as a hold guard, so the fresh need that waits there fires no
 /// row of that hold.
@@ -571,6 +571,7 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
             "no-standby-past-target",
         ],
         HandoffEnded => &[
+            "fence-overdue",
             "need-fresh",
             "owner-attach-ended",
             "producer-missing",

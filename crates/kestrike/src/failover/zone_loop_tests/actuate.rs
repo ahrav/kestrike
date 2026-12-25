@@ -29,7 +29,8 @@ use crate::failover::zone_loop::directory::{Color, DirectoryState, ShardEntry};
 use crate::failover::zone_loop::evidence::InstanceState;
 use crate::failover::zone_loop::plan::{Step, Survey};
 use crate::failover::zone_loop::sources::{
-    AttachRefusal, AttachReply, Attacher, Delivery, DetachReply, Elapsed, RequestSink, Witness,
+    AttachRefusal, AttachReply, Attacher, Delivery, DetachReply, Elapsed, LoopClock, RequestSink,
+    Witness,
 };
 use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::net::ownership::Shard;
@@ -310,6 +311,12 @@ impl RequestSink for Calls<'_> {
     }
 }
 
+impl LoopClock for Calls<'_> {
+    fn read_us(&mut self) -> Option<u64> {
+        self.world.read_us()
+    }
+}
+
 impl Attacher for Calls<'_> {
     fn attach(&mut self, volume: VolumeId, instance: InstanceId) -> AttachReply {
         self.taken.call();
@@ -456,6 +463,7 @@ impl Cell {
             }
         }
         fixture.world.store = Some(fixture.store.clone());
+        fixture.owners_serve = true;
         let faults = Faults::default();
         let hook = Hook::default();
         let after = After::default();
@@ -847,7 +855,7 @@ pub(super) fn plan_breaks(survey: &Survey) -> Vec<String> {
     let mut breaks = Vec::new();
     if let Ok(view) = &survey.observation().zone {
         for step in &survey.plan().steps {
-            let (Step::End { shard, host }
+            let (Step::End { shard, host, .. }
             | Step::Detach { shard, host }
             | Step::ReleaseAttach { shard, host }) = *step
             else {
@@ -1288,7 +1296,9 @@ fn a_refused_attach_retries_the_same_host_with_backoff_until_the_stuck_bound_mov
 
 /// One round of [`Cell::tick`] through [`ZoneLoop::tick`] in place of the bare survey: the round's status part, which
 /// counts the events of the rounds before it, and its outcomes.
-fn status_round(cell: &mut Cell) -> (crate::failover::report::status::ZonePart, Vec<Outcome>) {
+pub(super) fn status_round(
+    cell: &mut Cell,
+) -> (crate::failover::report::status::ZonePart, Vec<Outcome>) {
     let tick = super::slot_host::part_tick(cell);
     let outcomes = cell.actuate(&tick.survey);
     cell.after_actuate();

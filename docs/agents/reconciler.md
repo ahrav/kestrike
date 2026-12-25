@@ -58,6 +58,23 @@ kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candid
   staging entry beside such a `watermark` stays in place for that build, which
   opens the directory with it, and only an entry that build keeps as well is
   moved aside.
+  An entry at `watermark.displaced` beside such a `watermark` stays in place
+  for that build as well: this build cannot show what that `watermark` holds,
+  so the comparison below is made under the build that wrote it.
+  A crash inside the conversion of a `watermark` of the third format, or a
+  file another party put at `watermark` while the conversion ran, can leave
+  an entry at `watermark.displaced`. No open reads or removes it, and an open
+  whose conversion finds it refuses with a line that names it. With the
+  service stopped, the operator compares it with `watermark` and moves it
+  aside by hand only where `watermark` is the file the service last wrote
+  and holds every mark the service raised. Where that is not shown, since a
+  file another party put at `watermark` can stand there with the
+  conversion's file beside it, the operator keeps both files, leaves the
+  service stopped and escalates. Step W1 of
+  [RB-store-degraded](../runbooks/failover/RB-store-degraded.md), under
+  "A lost watermark file", applies only where it is established apart from
+  this entry that the service did not last write `watermark`: that the file
+  was lost or replaced.
 - `run` validates the same files, takes the state directory's lock, loads
   the recorded watermark before it sends any request, opens the store
   client over it and starts a
@@ -744,6 +761,17 @@ The end of an unbound entry is refused in two cases (`end_refused`):
    binds the instance and the listing shows it: the listed attachment is
    then that host's, which the loop detaches again.
 
+The takeover fence's end of a displaced host's unbound entry
+(`Reconciler::end_deposed`) asks case 2 alone, of the instance its caller's
+lookup names for that host, on the volume record it reads and the listing
+it is given. It returns `RowUnlisted` and writes nothing. The plan asks the
+same function of the survey's record (`Zone::fences`) and names that end in
+`Plan::refused`, and the loop reads `Alarm(Binding)` on it either way.
+That end asks case 2 of the unbound standby's row as well
+(`reconcile::standby_listed`). An instance that case 2 gives another host is
+not the standby's: the end returns `Stale` while the listing shows the
+instance it would end, and the plan keeps the end back.
+
 Where another attach or ended entry already binds the row's instance, the end
 returns `Conflict` and writes nothing, as it did before the listing's check,
 and the plan refuses that end by the same line.
@@ -949,6 +977,10 @@ the first, the next publish of a tick whose seal succeeded removes the
 second, and the next open of the directory, by `init` or by `run`, removes
 the third or refuses the directory with exit 4, as [Commands](#commands)
 states for every open. A start reads neither of the first two.
+A run that ends inside the conversion of a `watermark` of the third format
+can leave `watermark.displaced`: no open reads or removes it, the conversion
+of a later open refuses over it with exit 4, and the paragraph under
+[Commands](#commands) states when the operator may move it aside.
 
 The service writes `watermark` in place, and a write in place changes the
 bytes under every hard link of the file. `run` therefore refuses a
@@ -1038,7 +1070,8 @@ Each tick replaces two files in the state directory, each by a rename,
 and then prints one line of `key=value` fields: `tick`, `zone`,
 `shards`, `states` and `blockers` (each name with its shard count, or
 `-`), `census` (`-` when unread), `cap`, `inflight` (`unread` when the
-census was unread), `holds` (the holds that apply),
+census was unread), `owed` (the count of abandons the loop owes, a number
+on every tick), `holds` (the holds that apply),
 `complete` (the sources that answered in full) and `client` (`Admitted`,
 or `ClientWithdrawn(<alarm>)`). A line reports that its tick's publish
 completed; it is no handle on the files. The two paths always hold the
@@ -1075,7 +1108,7 @@ neither the state directory nor the reconciler key.
 
 The files:
 
-- `status.json`, `"format": 5`: the tick's `ZoneStatus`. Per zone: `zone`
+- `status.json`, `"format": 6`: the tick's `ZoneStatus`. Per zone: `zone`
   (the zone's number), `tick`,
   `started_us` (the run's first tick), `observed_us` (the tick's start)
   and `ended_us` (the tick's end, read after its survey and seal) on the
@@ -1084,7 +1117,9 @@ The files:
   `directory_version` (the directory the tick admitted, `null` when it
   admitted none), `census` (the census length, `null` when unread), `cap`,
   `cap_below`, `inflight` (the in-flight count, `null` when the census was
-  unread), `holds`, `verdicts` (`live`, `lost`, `conflict` and `unknown`
+  unread), `owed` (the count of abandons the zone loop owes when the tick's
+  survey runs, as the paragraph on the count below states), `holds`,
+  `verdicts` (`live`, `lost`, `conflict` and `unknown`
   host counts, `null` when the tick admitted no directory and so formed no
   host verdicts), `complete`, `unnamed_volumes` (the count of listed
   volumes that read impaired or lost, hold a record short of retired and
@@ -1142,9 +1177,10 @@ The files:
   tag: it is a copy for a person who reads `status.json`, and a verifier
   accepts `status.sealed` alone. A document carries `part` from format 5
   on. Three states meet a reader of `part`:
-  - Between a start of a build that writes format 5 and that run's first
-    publish, the document in the state directory is the last one the
-    earlier build wrote, of a lower format and with no `part`. A reader
+  - Between a start of a build that writes format 5 or above and that
+    run's first publish, the document in the state directory is the last
+    one an earlier run wrote. A document that a build of a format below 5
+    wrote holds no `part`. A reader
     that requires `part` refuses it by its `format` and reads the next
     tick's document.
   - A tick whose seal failed removes `status.sealed` and still writes
@@ -1152,6 +1188,28 @@ The files:
   - A tick that admitted no directory, or that read no zone listing,
     writes the part that tick built: the flags of the sources it left
     unread read false, and the gauges it could not form read `null`.
+
+  The count `owed`: an abandon is the retirement of a created replacement
+  volume that the loop decided, followed by the write that moves the
+  shard's replacement receipt to its next attempt. The loop keeps one
+  entry for each abandon it decided in its process memory, at most 64,
+  from the write it spends on the abandon until the receipt's write
+  commits or the entry ends in one of the other ways that ABANDON-OWED
+  states (`OWED_MAX`, both in
+  `crates/kestrike/src/failover/zone_loop/replace.rs`). `owed` is the
+  number of those entries when the tick's survey runs
+  (`ZoneStatus::owed`). The loop adds and ends an entry at an actuation
+  alone, so the member is a number on every tick: a tick whose directory
+  or store read failed prints the entries the loop held ahead of that
+  survey, and that number is no read of the store. A new run of the
+  service starts with no entry and counts from 0. This service runs the
+  survey alone and actuates no step, so every document it writes prints
+  `"owed": 0` and every status line `owed=0`; a count above 0 comes from a
+  loop that runs the gated actuation. The count stands in `status.json`
+  and the status line alone: `status.sealed` and its schema hold no such
+  field, and no alarm row reads it. A document carries `owed` from format
+  6 on, and a reader that requires it refuses a document of a lower
+  format by its `format`.
 - `status.sealed`: the tick's reconciler status, sealed under the key the
   status key file derives and named for the configured `writer`, in the
   layout `crates/kestrike/src/failover/report/status_contract.json`
@@ -1469,7 +1527,7 @@ further page:
 | `<action> answered HTTP <status> with no error code` | A reply of another status whose body holds no EC2 error code of at most 64 letters, digits and periods. |
 | `<action> answered HTTP 200 with a reply the listing cannot use` | The body is no one document of the action, holds no set of items, or carries a continuation token that is malformed or already followed. |
 | `<action> holds a further page behind the page bound of <pages>` | The `pages` stop: the action needs more pages than the `pages` the command loaded. |
-| `item <n> of <action> is a row the listing cannot read, or one that differs from an earlier row of its volume or instance` | The `<n>`th row of the action's replies, counted from 1 across its pages: a volume ID, a state, a status, a size or a tag set outside the forms the listing reads, or a second row that names the volume in another form. |
+| `item <n> of <action> is a row the listing cannot read, or one that differs from an earlier row of its volume or instance` | The `<n>`th row of the action's replies, counted from 1 across its pages: a volume ID, a state, a status, a size or a tag set outside the forms the listing reads, in a volume row or a volume status row a zone field that is present and is not the configured zone's name, or a second row that names the volume in another form. |
 
 `<action>` is `DescribeVolumes` or `DescribeVolumeStatus`, `<time>` is the
 time from the start of that page's request, and `<kind>` is the operating
