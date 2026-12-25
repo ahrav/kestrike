@@ -268,8 +268,8 @@ the deployment runs on AArch64.
     accepts that effect. A supervisor sized so that the backoff plus the start time alone stay below the grace
     can pass it by the first term. The change names which status each end leaves last, and the longest time an
     incarnation can run behind that status: on this tree the serving duties publish a tenure's last status in
-    the phase its authority holds, the wait of a standby or unnamed host publishes `Standby` behind its role reads (`stand_by` in `host/recover.rs`), and each incarnation publishes a
-    `Starting` status ahead of its role read: `begin` publishes it (`host/incarnation.rs`), and `incarnate` of
+    the phase its authority holds, the wait of a standby publishes `Standby` behind its role reads (`stand_by` in `host/recover.rs`; `incarnate` runs that wait for a standby role alone and returns an unnamed role to its caller), and each incarnation that reads its role publishes a
+    `Starting` status ahead of that read: `begin` publishes it (`host/incarnation.rs`), and `incarnate` of
     the same file is the one caller of `begin` outside test code. Both take a `HostGate`, and a default build compiles no constructor of one (`host/gate.rs`): test builds construct it, and so does a build under the lab cfg, which
     no shipped binary is. So no default build calls `incarnate`, and no shipped binary publishes a `Starting` status, a parked
     one or a held final one. A held end is outside the bound: the agent reads the
@@ -438,25 +438,25 @@ the deployment runs on AArch64.
   survey state of the shard classes it `blocked`
   ([RB-blocker](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). An entry that reads
   `unsupported` in phase `starting`, `standby` or `closing` would class the shard the same way, and no row reads
-  it. The host code builds such an entry in phase `closing`, for a bring-up that held over a root of an unsupported version with its authority closed (`unsupported_status` in `host/recover.rs`), and it is none of the five: a change whose build can publish
-  one names a row or a monitor for it, or the gate stays closed. A park ahead of a served tenure is one more such state, and none of the five. Through `incarnate` (`host/incarnation.rs`) it offers no owner entry, since it publishes nothing behind its `Starting` status or offers a parked status with no entry, in each of these cases: a restart that parks on a refusal other than the want of a holder, or on its request to retire; a fresh acquisition that parks on a refusal or on its request; a restart or a fresh role over a record of single reach; a retired role; and a bring-up short of `Live` that parks on its request. No report entry shows such a silent park and no row of the alarm catalog opens a procedure on it, so the gate stays closed until a row or a named monitor stands for each silent park the change's build can run. The one park ahead of a served tenure that a row reads is that of a restart refused for want of a holder: behind a proven stop its parked status carries an owner entry, and `hold-no-holder` pages on the first report that carries it ([RB-blocker](RB-blocker.md#a-restart-that-finds-nobody-holding)). Of the five rows, `owner-stalled` reads an
+  it. The host code builds an entry of that label in phase `closing`, for a bring-up that held over a root of an unsupported version with its authority closed (`unsupported_status` in `host/recover.rs`); that entry names no tenure, so it joins no shard of the zone and sets no class. It is none of the five: a change whose build can publish
+  one names a row or a monitor for it, or the gate stays closed. A park ahead of a served tenure is one more such state, and none of the five. Through `incarnate` (`host/incarnation.rs`) it offers no owner entry, since it publishes nothing behind its `Starting` status or offers a parked status with no entry, in each of these cases: a restart that parks on a refusal other than the want of a holder, or on its request to retire; a fresh acquisition that parks on a refusal or on its request; a restart or a fresh role over a record of single reach; a retired role; and a bring-up short of `Live` that parks on its request. No report entry shows such a silent park and no row of the alarm catalog opens a procedure on it, so the gate stays closed until a row or a named monitor stands for each silent park the change's build can run. The one park ahead of a served tenure that a row reads is that of a restart refused for want of a holder: behind a proven stop its parked status carries an owner entry, and `hold-no-holder` pages on a report that carries it ([RB-blocker](RB-blocker.md#a-restart-that-finds-nobody-holding)). Of the five rows, `owner-stalled` reads an
   entry that code of this tree publishes: the serving duties publish a serving owner's entry, and the host agent
   seals it. Three rows, `retirement-parked-fresh`, `fresh-refused` and `metadata-unsupported`, read an entry
-  that no default build publishes and seals. A fresh acquisition's park publishes its exit's
-  label with no entry, so the first row has no entry of that park to read. The host code builds the entries of the other two and hands each over in a final status:
+  that no default build publishes and seals. A fresh acquisition's park on its request to retire offers a parked status with its exit's
+  label and no entry, so the first row has no entry of that park to read. The host code builds the entries of the other two and hands each over in a final status:
   a fresh refusal that reruns hands over its recovery part (`fresh_rerun_status` in `host/recover.rs`), and a bring-up that held over a root of an unsupported version hands over that label (`unsupported_status`).
   Both go through `incarnate`, which no default build calls (step 1). None of the three fires in a deployment until a build seals its
   entry. The fifth row's entry is published in two cases. A bring-up that ends on a setup fault hands over a final status whose entry reads the label in phase `starting` (`setup_fault_status` in `host/recover.rs`), through `incarnate` as well. And the next incarnation carries its
-  predecessor's exit label on every status, the serving duties publish it and the host agent seals it, so
-  `owner-ended-fault`, which reads the label and no phase, fires on the first report that carries the entry of a
-  successor that serves behind a faulted incarnation. The row reads no tenure: it fires once on a run of
+  predecessor's exit label on its `Starting` status and on each status of its serving duties, and the host agent seals the duties' entry, so
+  `owner-ended-fault`, which reads the label and no phase, fires on the first report of a run that carries the label, in the faulted incarnation's own entry or in the entry of a
+  successor that serves behind it. The row reads no tenure: it fires once on a run of
   consecutive reports of the host whose owner entry for the shard and the volume reads the label, fires again
   behind a report that omits the entry or carries it under another role or with another exit label or none, and
   raises nothing more for a second successor whose entry reads the label on the next report, which continues the
   run ([RB-blocker](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A firing on a serving
   successor's entry reports a fault a rerun cured. A bring-up that keeps
-  faulting at a setup step hands over its own entry at each incarnation, through `incarnate`, which no default build calls, and that state keeps the gate closed until a build
-  seals that entry. A row opens its procedure only where the alarm evaluator the deployment runs evaluates it.
+  faulting hands over its own entry at each incarnation only where it faults at a setup step, through `incarnate`, which no default build calls, and a fault past its setup hands over none. Either state keeps the gate closed until a build
+  seals an entry for it. A row opens its procedure only where the alarm evaluator the deployment runs evaluates it.
   `owner-stalled` is the one row under the condition `flat`, which a reader of the catalog's conditions as they
   stood before it does not hold, and the catalog's `version` reads 1 with and without the condition, so the
   version tells no such reader apart. Confirm that the evaluator the deployment runs loads the catalog the change
