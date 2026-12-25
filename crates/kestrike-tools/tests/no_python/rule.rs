@@ -2293,6 +2293,15 @@ fn a_literal_whose_text_opens_with_a_script_line_of_an_interpreter_is_taken() {
         r##"    plant(b"#! /usr/bin/env PYTHON3\n");"##,
         // An escape is read as the byte it spells, so the tab stands on the first line.
         r##"    plant("#!/bin/sh\t-- python");"##,
+        // A quote that a backslash takes closes no literal, and a backslash that a backslash
+        // takes opens no escape of a line feed: the first line goes on behind either.
+        r##"    plant("#!/bin/sh -c \"python3 tool\"");"##,
+        r##"    plant("#!/opt/tools\\nightly/python");"##,
+        // In a raw literal a backslash and an `n` are two bytes of the first line.
+        r##"    plant(r"#!/bin/sh\n -- python");"##,
+        // A script line of another program hides no script line of an interpreter that opens
+        // a second literal of the same source line.
+        r##"    plant("#!/bin/sh\n", "#!/usr/bin/python");"##,
     ] {
         assert_eq!(invoked(line), [line], "{line}");
     }
@@ -2729,6 +2738,33 @@ fn a_source_whose_pieces_pass_the_limit_has_no_list_of_starting_lines() {
     assert_eq!(invokes(source, pieces), None);
     assert_eq!(invokes(source, pieces - 1), None);
     assert_eq!(invokes(b"fn run() {}\n", 8), Some(Vec::new()));
+}
+
+/// The search ahead of the cutting reads, of a text that opens with `#!`, the bytes that spell
+/// its first line and no byte behind them. Each source of the table holds the letters behind
+/// that line alone: behind an escape of a line feed, or behind the quote that closes the
+/// literal. No form can hold there, so the source is not cut into its pieces and has an empty
+/// list under a limit that holds no piece. A source whose first line holds the letters is cut,
+/// and has no list under that limit. A search that reads such a text to the end of its source
+/// line cuts each source of the table and gives no list for it.
+#[test]
+fn a_source_that_holds_the_letters_behind_a_script_s_first_line_alone_is_not_cut() {
+    for source in [
+        "const GUARD: &str = \"#!/bin/sh\\n: > \\\"$0.python-started\\\"\\nexit 126\\n\";\n",
+        "    plant(\"#!/bin/sh\\n/opt/scratch/python3 \\\"$@\\\"\\n\");\n",
+        "    plant(\"#!\\npython3 tool\");\n",
+        "    plant(\"#!/bin/sh\", python);\n",
+        "    plant(\"#!/bin/sh\"); // python\n",
+        "    plant(\"#!/bin/sh\\n\", \"#!/bin/bash\", python);\n",
+    ] {
+        assert_eq!(invokes(source.as_bytes(), 8), Some(Vec::new()), "{source}");
+    }
+    for source in [
+        "    plant(\"#!/usr/bin/python3\");\n",
+        "    plant(\"#!/bin/sh\\n\", \"#!/usr/bin/python\");\n",
+    ] {
+        assert_eq!(invokes(source.as_bytes(), 8), None, "{source}");
+    }
 }
 
 /// A finding of a line is charged to the room it is given, with each byte it copies: seven more

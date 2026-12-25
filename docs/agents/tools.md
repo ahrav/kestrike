@@ -2117,16 +2117,19 @@ its comments among them, spell the name directly behind a `/`, or directly behin
 that holds the word `Command`, in each case with or without a backslash at a line's end between the
 two; every other source is held whole and read no further for that class. For the two forms of a
 literal's text the rule cuts a source, and reads a literal's bytes, only where the
-text, as the source spells it, holds the letters in a place a form may hold them: on the source
-line on which a text that opens with `#!` begins, with each line that a backslash at a line's end
-carries it on to, or as the name behind a
+text, as the source spells it, holds the letters in a place a form may hold them: in the bytes
+that spell the first line of a text that opens with `#!`, or as the name behind a
 `/`, white space or the escape of a tab, with the text's end, a byte that ends a word or a backslash
 behind it, and with `exec` or `env` ahead of it on the same line of the source or on a line that a
-backslash carries on to it, past lines of white space alone. The search ahead of the cutting reads
-the source's bytes as they stand, its comments and its code among them, and reads a text that
-opens with `#!` to the end of its source line, past an escaped line feed and a closing quote. So a
-source whose bytes hold the letters in no such place is not cut into its pieces for the two forms,
-and one that holds them there in a comment alone, or behind a script's first line, is cut, within
+backslash carries on to it, past lines of white space alone. In a literal with escapes the bytes
+of a first line end ahead of the first escape of a line feed, of the quote that closes the
+literal and of a line feed that no backslash takes, and go on past a backslash at a line's end
+and the white space behind it; in a raw literal they are the source line on which the text
+begins, with each line that a backslash at a line's end would carry it on to. The search ahead of
+the cutting reads the source's bytes as they stand, its comments and its code among them. So a
+source whose bytes hold the letters in no such place, as one that holds them behind a script's
+first line alone, is not cut into its pieces for the two forms, and one that holds them
+there in a comment alone is cut, within
 the limit on one source's pieces and lists, though no form can hold. The verdict on a literal is
 that of its own bytes.
 

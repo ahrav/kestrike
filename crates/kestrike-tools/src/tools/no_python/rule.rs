@@ -1114,11 +1114,31 @@ fn carries(line: &[u8]) -> bool {
     line.strip_suffix(b"\r").unwrap_or(line).ends_with(b"\\")
 }
 
-/// `opening` returns the first line of `text` as the source spells it, with its line feed and
-/// with each line that a backslash at a line's end carries it on to: the line behind such a
-/// backslash and, ahead of that line, each line of white space alone, which the backslash takes
-/// as well.
-fn opening(text: &[u8]) -> &[u8] {
+/// `opening` returns the bytes in which the source spells the first line of `text`, the text of
+/// a string literal or the bytes of a source from a literal's first byte on. In a literal with
+/// escapes, as `escapes` tells, the first line ends ahead of the first escape of a line feed,
+/// of the first quote that no backslash takes, which closes the literal, and of the first line
+/// feed that no backslash takes. A backslash at a line's end takes the line feed and the white
+/// space behind it, lines of white space alone among it, and the first line goes on behind
+/// them. In a raw literal the bytes are the first line of `text` with its line feed and with
+/// each line that a backslash at a line's end would carry it on to: the line behind such a
+/// backslash and, ahead of that line, each line of white space alone.
+fn opening(text: &[u8], escapes: bool) -> &[u8] {
+    if escapes {
+        let mut at = 0;
+        while let Some(&byte) = text.get(at) {
+            match (byte, text.get(at + 1)) {
+                (b'"' | b'\n', _) | (b'\\', Some(b'n')) => break,
+                (b'\\', Some(b'\n' | b'\r')) => {
+                    let blank = |byte: &&u8| byte.is_ascii_whitespace();
+                    at += 1 + text[at + 1..].iter().take_while(blank).count();
+                }
+                (b'\\', _) => at += 2,
+                _ => at += 1,
+            }
+        }
+        return &text[..at.min(text.len())];
+    }
     let (mut end, mut carried) = (0, false);
     for line in text.split_inclusive(|&byte| byte == b'\n') {
         end += line.len();
@@ -1132,10 +1152,11 @@ fn opening(text: &[u8]) -> &[u8] {
     &text[..end]
 }
 
-/// `heads` tells whether `text` opens with `#!` and holds `python` in any ASCII case on its
-/// [`opening`] line.
-fn heads(text: &[u8]) -> bool {
-    text.starts_with(b"#!") && lettered(opening(text))
+/// `heads` tells whether `text`, the text of a string literal in which a backslash escapes as
+/// `escapes` tells, opens with `#!` and holds `python` in any ASCII case in the bytes that spell
+/// its first line, by [`opening`].
+fn heads(text: &[u8], escapes: bool) -> bool {
+    text.starts_with(b"#!") && lettered(opening(text, escapes))
 }
 
 /// `words` tells whether `text` spells the interpreter's name where the word behind an `exec`
@@ -1237,15 +1258,18 @@ fn calls(ahead: &[u8]) -> bool {
 /// for which the memory is refused, the memory for the copy of a literal's text among it.
 pub fn invokes(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
     // A source whose bytes pass neither test holds no literal that passes one, which spares
-    // each build the cutting of nearly every source. The bytes ahead of `clear` stand on an
-    // opening line that holds no letters, so a `#!` among them opens none that does.
+    // each build the cutting of nearly every source. The bytes ahead of `clear` spell a first
+    // line that holds no letters, and the search goes on behind them: a literal that opens
+    // behind that line on the same source line is read by its own first line.
     let mut clear = 0;
     let opens = |at: usize| {
         let quoted = at >= clear && at > 0 && held[at - 1] == b'"';
         if !(quoted && held[at..].starts_with(b"#!")) {
             return false;
         }
-        let line = opening(&held[at..]);
+        // The quote of a raw literal stands behind its `r` or behind its `#` marks.
+        let escapes = !(at > 1 && matches!(held[at - 2], b'r' | b'#'));
+        let line = opening(&held[at..], escapes);
         clear = at + line.len();
         lettered(line)
     };
@@ -1266,7 +1290,7 @@ pub fn invokes(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
         let Piece::Text(text, escapes) = *piece else {
             continue;
         };
-        let (headed, worded) = (heads(text), words(text));
+        let (headed, worded) = (heads(text, escapes), words(text));
         if !(headed || worded) {
             continue;
         }
