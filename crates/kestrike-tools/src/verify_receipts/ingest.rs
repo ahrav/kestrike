@@ -281,17 +281,22 @@ impl Artifact {
     }
 
     /// `of` reads a document of [`ingest`]. A `scan` member decides ahead of `refused`,
-    /// `refused` ahead of `unread`, and `unread` ahead of the receipt. A document of any other
-    /// shape, and a receipt that fails [`receipt_shape_gap`], is a refused artifact whose reason
-    /// opens with `what`, so a receipt `of` returns holds a text `job`, a `ci` that is an object
-    /// of texts and nulls where it has one, and a list of texts where it has `executed`.
+    /// `refused` ahead of `unread`, and `unread` ahead of the receipt. A `scan` member and an
+    /// `unread` member each count only where the member is true: where one of them decides and
+    /// holds any other value, the document is refused as one of no shape and no later member
+    /// is read. A document of any other shape, and a receipt that fails [`receipt_shape_gap`],
+    /// is a refused artifact whose reason opens with `what`, so a receipt `of` returns holds a
+    /// text `job`, a `ci` that is an object of texts and nulls where it has one, and a list of
+    /// texts where it has `executed`.
     pub fn of(what: &Text, document: Value) -> Self {
         let unread = || Self::unmarked(text!(what, " returned no artifact document"));
         let Value::Object(mut document) = document else {
             return unread();
         };
-        if document.get("scan").is_some() {
-            return Self::Scan;
+        match document.get("scan") {
+            Some(Value::Bool(true)) => return Self::Scan,
+            Some(_) => return unread(),
+            None => {}
         }
         if let Some(reason) = document.remove("refused") {
             let barrier = document.get("barrier").is_some_and(python::truthy);
@@ -300,8 +305,10 @@ impl Artifact {
                 _ => unread(),
             };
         }
-        if document.get("unread").is_some() {
-            return Self::Unread;
+        match document.get("unread") {
+            Some(Value::Bool(true)) => return Self::Unread,
+            Some(_) => return unread(),
+            None => {}
         }
         let Some(receipt) = document.remove("receipt") else {
             return unread();
