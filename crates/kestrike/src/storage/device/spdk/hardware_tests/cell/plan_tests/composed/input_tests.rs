@@ -294,3 +294,26 @@ fn the_split_takes_and_refuses_each_file_of_the_members_fixtures_as_their_list_s
     assert_eq!(listed, files, "the list names each file once, in order");
     assert!(listed.len() >= 16);
 }
+
+#[test]
+fn the_input_check_holds_the_dry_charge_with_the_invalidation_history_inside_the_budget() {
+    use super::cell::shape::{Arena, charged};
+    let parsed = || Composed::parse(WORKLOAD.as_bytes()).unwrap();
+    let plan = parsed().workload.plan("run", 1 << 30, u64::MAX);
+    assert_eq!(plan.population, 8);
+    let dry = charged(&plan.shape, Arena::Cell).unwrap();
+    let history = 8 * 48;
+    let with = |attach_budget: usize| {
+        let mut composed = parsed();
+        composed.member.attach_budget = attach_budget;
+        (composed.member.room(8), composed.held(&plan))
+    };
+    assert_eq!(with(dry + history), (Some(dry), Ok(())));
+    let (room, held) = with(dry + history - 1);
+    assert_eq!(room, Some(dry - 1));
+    let refused = held.unwrap_err();
+    assert!(refused.ends_with(": Envelope"), "{refused}");
+    let short = "KESTRIKE_CELL_WORKLOAD: composition.attach_budget_bytes: the invalidation history of 8 keys at 48 bytes a key exceeds the budget of 383 bytes";
+    assert_eq!(with(history - 1), (None, Err(short.to_owned())));
+    assert_eq!(parsed().member.room(u64::MAX), None);
+}

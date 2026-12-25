@@ -566,7 +566,15 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
     ) -> Result<(), Cut> {
         let plan = self.plan;
         match self.member {
-            Some(member) => self.over(&mut Composed::over(rig, &plan.shape, member), stretch),
+            Some(member) => {
+                let loaded = u64::try_from(self.tape.load().len()).unwrap_or(u64::MAX);
+                let attach_budget = member.room(loaded).unwrap_or(0);
+                let member = Member {
+                    attach_budget,
+                    ..member
+                };
+                self.over(&mut Composed::over(rig, &plan.shape, member), stretch)
+            }
             None => self.over(rig, stretch),
         }
     }

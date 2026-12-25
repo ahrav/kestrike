@@ -49,9 +49,11 @@ its tape, its samples, its record and cell-composed.
 Each tenure's storage holds the volume's watermarks: one free slot, retired_units as the retired allowance, and
 a low mark of the reserve plus rates.concurrency times the largest object's units plus retired_units. The plan
 is refused where retired_units is below those units or the low mark is above the units an empty payload can
-place. Each attach takes attach_budget_bytes as its budget: the input check holds the dry charge to it, and the
-clean stop ahead of the restart holds the warm envelope to it. The input check holds sizes.population_objects
-to the largest count whose weighted mean charge fits a tenure's payload less its reserve.
+place. Each attach takes as its budget attach_budget_bytes less the invalidation history, 48 bytes of coverage
+for each key of sizes.population_objects: the input check holds the dry charge to it, and the clean stop ahead
+of the restart holds the warm envelope to it. A history above attach_budget_bytes is refused. The input check
+holds sizes.population_objects to the largest count whose weighted mean charge fits a tenure's payload less its
+reserve.
 Each open makes two storages: the one the cell's open plans, which stays unused, and the one with the
 watermarks, which the tenure attaches and which stays mapped to the process's end. The second is made ahead of
 the session draw. A run makes three of them, and four where the restart falls back to a cold open.

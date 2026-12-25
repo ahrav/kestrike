@@ -7,6 +7,7 @@ use super::cell::tools::sha256_of;
 use super::plan::watermarked;
 use super::tape::Taped;
 use crate::storage::layout::ObjectGeometry;
+use crate::storage::page_coverage::ENTRY_LEN;
 
 pub(super) const MEMBER: &str = "composition";
 const RETIRED_UNITS_MAX: u64 = u32::MAX as u64;
@@ -23,6 +24,14 @@ pub(super) struct Member {
     pub(super) invalidate_share: Share,
     pub(super) replace_share: Share,
     pub(super) attach_budget: usize,
+}
+
+impl Member {
+    /// Invalidation history consumes one `ENTRY_LEN`-byte coverage entry per key. `room` returns the remaining `attach_budget`, or `None` if the history exceeds it.
+    pub(super) fn room(&self, population: u64) -> Option<usize> {
+        let history = usize::try_from(population).ok()?.checked_mul(ENTRY_LEN)?;
+        self.attach_budget.checked_sub(history)
+    }
 }
 
 fn portion(field: &Field<'_>) -> Result<Share, String> {
@@ -204,7 +213,13 @@ impl Composed {
                 need.div_ceil(weights.max(1))
             )));
         }
-        shape::held(&plan.shape, self.member.attach_budget, Arena::Cell)
+        let room = self.member.room(plan.population).ok_or_else(|| {
+            named(format!(
+                "composition.attach_budget_bytes: the invalidation history of {} keys at {ENTRY_LEN} bytes a key exceeds the budget of {} bytes",
+                plan.population, self.member.attach_budget
+            ))
+        })?;
+        shape::held(&plan.shape, room, Arena::Cell)
     }
 
     pub(super) fn sized(&self, plan: &Plan, tape: &Taped) -> Result<Plan, String> {

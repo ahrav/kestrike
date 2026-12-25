@@ -115,7 +115,7 @@ fn the_usage_text_names_the_case_s_path_the_member_s_keys_and_the_budget_s_range
         "invalidate_share",
         "replace_share",
         "attach_budget_bytes (a power of two from 268435456 to\n4294967296)",
-        "Each attach takes attach_budget_bytes as its budget",
+        "Each attach takes as its budget attach_budget_bytes less the invalidation history, 48 bytes of coverage\nfor each key of sizes.population_objects",
         "refuses a set KESTRIKE_CELL_STEP",
     ] {
         assert!(USAGE.contains(stated), "{stated}");

@@ -518,3 +518,27 @@ fn the_fixture_s_run_writes_the_samples_and_the_composed_text_of_the_golden_file
     assert_eq!(composed, GOLDEN_COMPOSED);
     assert_eq!(samples, GOLDEN_SAMPLES);
 }
+
+#[test]
+fn a_run_s_attaches_are_charged_against_the_budget_less_the_invalidation_history() {
+    use super::input_tests::{TAPE, WORKLOAD};
+    let composed = Composed::parse(WORKLOAD.as_bytes()).unwrap();
+    let tape = Taped::read(TAPE, Some(composed.workload.tape_rows())).unwrap();
+    let plan = (composed.workload).plan("made-run-1", FULL_BYTES, 3_600_000_000);
+    let plan = composed.sized(&plan, &tape).unwrap();
+    let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
+    let mut rig = Sim::shaped(&arena, &plan.shape);
+    let mut now = FIRST_US;
+    let given = Given {
+        plan: &plan,
+        tape: &tape,
+        member: Some(composed.member),
+    };
+    let ran = five_phases(&mut rig, Scratch::new().path(), &given, || {
+        now += STEP_US;
+        Some(now)
+    });
+    assert_eq!(ran.cell.cut, None);
+    assert_eq!(composed.member.attach_budget, 268_435_456);
+    assert_eq!(rig.budget, 268_435_456 - 8 * 48);
+}
