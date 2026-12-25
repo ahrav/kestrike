@@ -233,6 +233,35 @@ fn two_sizings_of_an_equal_layout_hold_an_equal_slot_count() {
     assert_eq!((small.1, large.1), (1200, 1200));
 }
 
+/// The delta region holds a block for each of four changes a key between its floor and its ceiling, and three
+/// more for every sizing: the slots end one unit past a multiple of the root's four and the blocks asked are a
+/// multiple of four, so the root's unit rounds each prefix up by three. The figures are by hand, for objects of
+/// 1 KiB, which take two entries a key:
+///
+/// - 6 keys ask 24 blocks and take the floor's 256: 12 entries, a slot of 2 units, four slots to unit 17, 273
+///   with the region, 276 rounded, so 259 blocks.
+/// - 65 keys ask 260, the first count above the floor: 130 entries, a slot of 5 units, slots to 29, 289, 292, so
+///   263.
+/// - 100 keys ask 400: 200 entries, a slot of 6 units, slots to 33, 433, 436, so 403.
+/// - 255 keys ask 1,020, the last count under the ceiling: 510 entries, a slot of 14 units, slots to 65, 1,085,
+///   1,088, so 1,023.
+/// - 257 keys ask 1,028 and take the ceiling's 1,024: 514 entries, a slot of 14 units, slots to 65, 1,089, 1,092,
+///   so 1,027.
+#[test]
+fn the_delta_region_holds_four_blocks_a_key_between_its_floor_and_its_ceiling() {
+    let blocks = |keys_max| {
+        let config = Config {
+            keys_max,
+            object_bytes: 1 << 10,
+            ..configured()
+        };
+        let plan = planned(&config).expect("the sizing plans");
+        delta_blocks(&plan.layout())
+    };
+    let sized = [6, 65, 100, 255, 257].map(blocks);
+    assert_eq!(sized, [259, 263, 403, 1_023, 1_027]);
+}
+
 /// The refusal of `config`'s plan: its keys and its words.
 #[track_caller]
 fn refusal(config: &Config) -> (Vec<&'static str>, String) {
