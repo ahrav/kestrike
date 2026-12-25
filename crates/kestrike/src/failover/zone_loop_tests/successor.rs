@@ -956,6 +956,86 @@ fn a_live_rival_reserved_behind_the_survey_keeps_the_slot_from_a_silent_standby_
     assert_eq!(held, (Some(rival), Some(silent)));
 }
 
+/// One round in which `holds` seals a device-failure hold of shard 1 on its active volume.
+fn held_round(cell: &mut Cell, holds: Host) -> Option<Host> {
+    let record = cell.shard(1);
+    let generation = record.generation.get();
+    let mut held = super::observe::entry(record.active.as_str(), 1, generation, record.attempts);
+    held.tenure = None;
+    held.role = Some(RecordedRole::Unrecorded);
+    held.phase = Some(crate::failover::report::Phase::Held);
+    let survey = cell.survey_of(|number| match number == holds.get() {
+        true => vec![held],
+        false => Vec::new(),
+    });
+    cell.actuate(&survey);
+    cell.after_actuate();
+    slot_host(cell, 1)
+}
+
+fn hold_zone(cell: &mut Cell, held: bool) {
+    let mut listing = cell.fixture.listing.clone().unwrap();
+    listing.version += 1;
+    listing.zone_hold = held;
+    cell.fixture.listing = Some(listing);
+}
+
+#[test]
+fn a_slot_whose_host_holds_on_a_device_fault_fails_at_the_bound_and_another_host_takes_the_role() {
+    for paused in [0, 100] {
+        let mut cell = Cell::new(6, 1);
+        cell.run_until(20, |cell| slot_host(cell, 1).is_some());
+        let held = slot_host(&cell, 1).unwrap();
+        let mut moved = None;
+        for at in 0..300 {
+            if paused > 0 && (at == 0 || at == paused) {
+                hold_zone(&mut cell, at == 0);
+            }
+            if held_round(&mut cell, held) != Some(held) {
+                moved = Some(at);
+                break;
+            }
+        }
+        // 900 s at ticks of 10 s: the ninety-first survey behind the one that starts the clock, and behind the
+        // last survey under the operator hold.
+        assert_eq!(moved, Some(paused.max(1) - 1 + 91), "{paused}");
+        for _ in 0..10 {
+            held_round(&mut cell, held);
+        }
+        let named = cell.shard(1).standby;
+        assert!(named.is_some_and(|host| host != held), "{named:?}");
+    }
+}
+
+#[test]
+fn a_replaced_standby_with_no_process_takes_no_role_back_behind_a_lost_successor() {
+    for hosts in [6, 9] {
+        let (mut cell, first, successor) = succeeding(hosts);
+        cell.run_until(20, |cell| cell.shard(1).standby == Some(successor));
+        cell.lose(successor.get());
+        let mut last = None;
+        for at in 0..40 {
+            let (survey, named, slot) = tick(&mut cell);
+            let steps = kinds(&survey);
+            let role = |step: &(&str, Host)| step.0 == "reserve" || step.0 == "designate";
+            let taken = steps.iter().any(|step| step.1 == first && role(step));
+            assert!(!taken, "{hosts}: tick {at}: {steps:?}");
+            assert!(
+                named != Some(first) && slot != Some(first),
+                "{hosts}: tick {at}"
+            );
+            last = Some(state_of(survey.plan(), 1));
+        }
+        let named = cell.shard(1).standby;
+        // The cell of six hosts places a standby on the two hosts alone.
+        let placed = (ShardState::NoCandidate, Some(Blocker::Placement));
+        match hosts {
+            6 => assert_eq!((last, named), (Some(placed), Some(successor))),
+            _ => assert!(named.is_some_and(|host| host != successor), "{named:?}"),
+        }
+    }
+}
+
 mod kept_attach;
 mod run_ends;
 mod share;

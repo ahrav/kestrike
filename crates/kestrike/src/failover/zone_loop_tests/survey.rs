@@ -4528,6 +4528,28 @@ fn a_full_volume_ends_the_unbound_attach_of_a_successor_that_failed_its_slot() {
     assert_eq!(ends(&plan), [12], "{:?}", state_of(&plan, 1));
 }
 
+#[test]
+fn a_slot_whose_designation_waits_past_the_bound_fails_on_one_survey_and_returns_to_its_waiting_host()
+ {
+    let displaced = lineage(&[(host(12), c_pair())]);
+    let mut scene = Scene::new(vec![records(1, OWNER, Some(13), displaced)]);
+    scene.shards[0].active.volume = volume(1);
+    scene.census = census_of(&[(shard_record(1, OWNER, None), 12)]);
+    let waiting = wait_entry(1, volume(1));
+    scene.reports.get_mut(&12).unwrap().entries.push(waiting);
+    let mut cell = super::actuate::Cell::new(6, 1);
+    let bound_us = cell.bounds.config().attach_stuck_us;
+    let mut failed = |at_us: u64| {
+        let failed = cell.zone.slots(&scene.observation(), START + at_us);
+        failed.into_iter().collect::<Vec<_>>()
+    };
+    let slot = vec![(shard(1), host(12))];
+    let read = [0, bound_us, bound_us + 1, bound_us + 2].map(&mut failed);
+    assert_eq!(read, [vec![], vec![], slot.clone(), vec![]]);
+    let again = [2 * bound_us + 2, 2 * bound_us + 3].map(&mut failed);
+    assert_eq!(again, [vec![], slot]);
+}
+
 /// MOVE-EXCLUDED, for the capacity end. Shard 1's volume is full and its current census entry names host 12, which
 /// holds no attach of it. With host 12 outside a move the plan ends the third host's attach for host 12's new
 /// attach, also while another host stands under a move. With host 12 under a known move, and with the moves
