@@ -1,5 +1,5 @@
 use crate::failover::reconcile::Reconciler;
-use crate::failover::report::{Phase, RecordedRole, VolumeEntry};
+use crate::failover::report::{Health, Phase, RecordedRole, VolumeEntry};
 use crate::failover::sim::host;
 use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::failover::zone_loop::{Tick, ZoneLoop};
@@ -586,8 +586,8 @@ fn an_owner_that_reads_unhealthy_on_one_survey_ends_the_run() {
     fixture.stopped.insert((3, 1));
     for at in 0..=17 {
         match at {
-            6 => assert!(fixture.unhealthy.insert(2)),
-            _ => drop(fixture.unhealthy.remove(&2)),
+            6 => assert!(fixture.health.insert(2, Health::Unhealthy).is_none()),
+            _ => drop(fixture.health.remove(&2)),
         }
         let seen = tick(&mut fixture, &[], NAMED + at * 10 * S);
         let silent = seen.survey.silent().len();

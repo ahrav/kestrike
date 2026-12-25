@@ -914,6 +914,15 @@ impl Recovery {
         attempts: None,
         age_us: None,
     };
+
+    /// The recovery part of the entry a waiting process publishes while its check of the host-local record refuses.
+    pub const LOCAL_REFUSED: Self = Self {
+        kind: Some(RecoveryKind::Takeover),
+        outcome: Some(RecoveryOutcome::Refused),
+        check: Some(RecoveryCheck::Local),
+        next: Some(RecoveryNext::Stop),
+        ..Self::UNAVAILABLE
+    };
 }
 
 impl RecoveryTimes {
@@ -1533,6 +1542,16 @@ impl VolumeEntry {
     /// one such entry, so [`VolumeEntry::held_load`] and the host agent admit an entry only where this holds.
     pub fn classed(&self) -> bool {
         (self.load_cause == Some(LoadCause::Clock)) == self.clock_class.is_some()
+    }
+
+    /// Whether this is the entry a waiting process publishes while its check of the host-local record refuses
+    /// (`standing` in `host::recover`): role `Unrecorded`, unset tenure and serving state, and
+    /// [`Recovery::LOCAL_REFUSED`].
+    pub fn local_refused(&self) -> bool {
+        self.role == Some(RecordedRole::Unrecorded)
+            && self.tenure.is_none()
+            && self.serving.is_none()
+            && self.recovery == Recovery::LOCAL_REFUSED
     }
 
     /// Returns `true` when `tenure` identifies a waiting standby's takeover target (WAITING-TARGET).

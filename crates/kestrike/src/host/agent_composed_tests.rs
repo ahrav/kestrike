@@ -297,6 +297,7 @@ fn succeed_beside(
     standby.waiting.set(true);
     let standby = RefCell::new(standby);
     let mut attempts = RecoveryStatus::NO_ATTEMPT;
+    attempts.confirm(c_pair());
     staged_by(
         (registry.clone(), c_pair(), false),
         (store.clone(), media.clone()),

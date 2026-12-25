@@ -3618,3 +3618,231 @@ fn a_deposed_owner_that_is_its_shards_one_candidate_is_named_standby_once_its_en
     );
     assert_eq!(report.alarms(), Verdict::Pass);
 }
+
+fn standby_silent_counts(report: &Report) -> Vec<u64> {
+    use crate::failover::report::alarm_tests::Input;
+    let (inputs, refused) = alarms::inputs(&report.alarm_log);
+    assert_eq!(refused, 0, "a sealed record the production readers refuse");
+    let mut counts: Vec<u64> = Vec::new();
+    for input in &inputs {
+        let Input::Record { source, view, .. } = input else {
+            continue;
+        };
+        let count = view["zones"][0]["blockers"][alarms::CAUSED].as_u64();
+        if let Some(count) = count.filter(|_| *source == "status")
+            && counts.last() != Some(&count)
+        {
+            counts.push(count);
+        }
+    }
+    counts
+}
+
+fn silent_runs(report: &Report) -> Vec<(u32, u64, Option<u64>)> {
+    let silent = (report.recon.runs.iter()).filter(|run| run.1 == Blocker::StandbySilent);
+    silent
+        .map(|&(shard, _, from, until)| (shard, from, until))
+        .collect()
+}
+
+#[test]
+fn two_hosts_that_stand_for_each_other_and_each_hold_a_shard_yield_their_roles_and_both_shards_are_taken_over()
+ {
+    let report = passing(&Config::held_ring(1));
+    assert_eq!(hosts::expected(&report), Verdict::Pass);
+    assert_eq!(report.alarms(), Verdict::Pass);
+    let [(first, h0), (second, h3)] = hosts::RING;
+    let held: Vec<(u64, u32)> = (report.hosts.held.iter())
+        .map(|&(_, host, shard)| (host, shard))
+        .collect();
+    assert_eq!(held, [(h0, first), (h3, second)]);
+    let runs = silent_runs(&report);
+    let named = |shard: u32| {
+        let designated = (report.recon.designations.iter())
+            .find(|designation| designation.shard == shard)
+            .expect("the shard's successor");
+        (designated.host, designated.round)
+    };
+    let yielded: Vec<u32> = runs.iter().map(|&(shard, ..)| shard).collect();
+    assert_eq!(yielded, [first, 2, second], "the shards that name H3 or H0");
+    for &(shard, from, until) in &runs {
+        let (successor, round) = named(shard);
+        assert!(
+            ![h0, h3].contains(&successor)
+                && from < round
+                && until == Some(round + reconcile::TICK_ROUNDS),
+            "shard {shard}: the blocker stands from round {from} to {until:?}, and host {successor} is named \
+             in round {round}"
+        );
+    }
+    let moved = |shard: u32| {
+        let mut acquired = (report.hosts.takeovers.iter())
+            .filter(|attempt| attempt.shard == shard && attempt.refused.is_none());
+        let attempt = acquired.next().expect("the shard's takeover");
+        (attempt.host, attempt.round)
+    };
+    for shard in [first, second] {
+        let ((successor, round), (owner, taken)) = (named(shard), moved(shard));
+        assert!(
+            owner == successor && round < taken && taken <= hosts::RING_ROUNDS,
+            "shard {shard}: host {successor} is named in round {round}, and host {owner} takes the shard over \
+             in round {taken}"
+        );
+    }
+    assert_eq!(standby_silent_counts(&report), [0, 3, 0]);
+}
+
+#[test]
+fn control_a_successor_s_unnamed_wait_whose_fencer_holds_a_device_ends_fault_and_enrolls_nothing() {
+    let [(first, _), (second, _)] = hosts::RING;
+    let cell = first as usize - 1;
+    let report = run(&Config::held_ring(1).hostile(Plant::WaitDevice, cell as u32));
+    let report = report.expect("a run inside the limits");
+    assert!(report.planted);
+    let unmodeled = &report.shards[cell].unmodeled_waits;
+    assert!(
+        !unmodeled.is_empty() && (unmodeled.iter()).all(|wait| wait.starts_with("Unnamed Fault(")),
+        "{unmodeled:?}"
+    );
+    let named: Vec<u32> = (report.recon.designations.iter())
+        .map(|designation| designation.shard)
+        .collect();
+    assert!(
+        !named.contains(&first) && named.contains(&second),
+        "{named:?}"
+    );
+    let moved: Vec<u32> = (taken(&report).iter()).map(|&(shard, _)| shard).collect();
+    assert!(
+        !moved.contains(&first) && moved.contains(&second),
+        "{moved:?}"
+    );
+}
+
+#[test]
+fn a_successor_that_enrolls_ahead_of_its_attachment_is_named_behind_it_and_takes_its_shard_over() {
+    let [(first, _), (second, _)] = hosts::RING;
+    let ahead = owners::Ahead::run(first as usize - 1);
+    let report = run(&Config::held_ring(1));
+    let enrolled = owners::Ahead::enrolled();
+    drop(ahead);
+    let report = report.expect("a run inside the limits");
+    assert_eq!(
+        report.credit(),
+        Verdict::Pass,
+        "{}",
+        report.lines().join("\n")
+    );
+    assert_eq!(hosts::expected(&report), Verdict::Pass);
+    let named = (report.recon.designations.iter())
+        .find(|designation| designation.shard == first)
+        .expect("the shard's successor");
+    let successor = named.host;
+    let enrolled = (enrolled.iter())
+        .find(|(_, host)| *host == successor)
+        .map(|(round, _)| *round);
+    let enrolled =
+        enrolled.expect("the successor's pair committed while the double listed no attachment");
+    let attach = |outcome: &&reconcile::Stepped| {
+        outcome.verdict == StepVerdict::Advance
+            && matches!(outcome.step, Step::Attach { shard, host, .. }
+                if shard.get() == first && host.get() == successor)
+    };
+    let requested = report.recon.outcomes.iter().find(attach);
+    let requested = requested.expect("the successor's attach request").round;
+    assert!(
+        enrolled < requested && requested < named.round,
+        "host {successor} enrolls in round {enrolled}, its attach is requested in round {requested} and it is \
+         named in round {}",
+        named.round
+    );
+    let moved = |shard: u32| {
+        let mut acquired = (report.hosts.takeovers.iter())
+            .filter(|attempt| attempt.shard == shard && attempt.refused.is_none());
+        let attempt = acquired.next().expect("the shard's takeover");
+        (attempt.host, attempt.round)
+    };
+    let (owner, taken) = moved(first);
+    assert!(
+        owner == successor && named.round < taken && taken <= hosts::RING_ROUNDS,
+        "host {owner} takes shard {first} over in round {taken}"
+    );
+    assert!(moved(second).1 <= hosts::RING_ROUNDS);
+}
+
+#[test]
+fn control_a_successor_named_ahead_of_its_attachment_gets_no_attach_request_and_takes_nothing_over()
+{
+    use crate::failover::zone_loop::plan::ENROLLED_READS_ATTACHED;
+    let [(first, h0), _] = hosts::RING;
+    let ahead = owners::Ahead::run(first as usize - 1);
+    ENROLLED_READS_ATTACHED.set(true);
+    let report = run(&Config::held_ring(1));
+    ENROLLED_READS_ATTACHED.set(false);
+    drop(ahead);
+    let report = report.expect("a run inside the limits");
+    let named = (report.recon.designations.iter())
+        .find(|designation| designation.shard == first)
+        .expect("the shard's successor");
+    let successor = named.host;
+    let requested = report.recon.outcomes.iter().any(|outcome| {
+        matches!(outcome.step, Step::Attach { shard, host, .. }
+            if shard.get() == first && host.get() == successor)
+    });
+    assert!(!requested, "host {successor}'s attach is requested");
+    let last = last_records(&report)[first as usize - 1];
+    assert_eq!(
+        (last.owner.get(), last.standby.map(Host::get)),
+        (h0, Some(successor)),
+        "the record names the unattached host standby to the end of the run"
+    );
+    let attempts = (report.hosts.takeovers.iter()).filter(|attempt| attempt.shard == first);
+    let attempts: Vec<_> = attempts.collect();
+    let wrote =
+        |attempt: &&hosts::Attempt| attempt.consumed.is_some_and(|read| read.wrote.is_some());
+    assert!(
+        !attempts.is_empty()
+            && attempts
+                .iter()
+                .all(|attempt| attempt.host == successor && attempt.refused.is_some())
+            && !attempts.iter().any(wrote),
+        "{attempts:?}"
+    );
+    assert_eq!(hosts::expected(&report), Verdict::Unrun(hosts::RING_MOVED));
+    assert_eq!(report.credit().rule(), Some(oracles::UNSETTLED));
+    let extra = "missing [] extra [\"fence-overdue\"]";
+    assert_eq!(
+        report.alarms(),
+        Verdict::Fail(alarms::ALARM_SET, extra.to_owned())
+    );
+}
+
+#[test]
+fn control_without_the_unhealthy_count_two_holding_hosts_keep_their_roles_and_neither_shard_is_taken_over()
+ {
+    use crate::failover::zone_loop::UNCOUNTED;
+    UNCOUNTED.set(true);
+    let report = run(&Config::held_ring(1));
+    UNCOUNTED.set(false);
+    let report = report.expect("a run inside the limits");
+    assert_eq!(hosts::expected(&report), Verdict::Unrun(hosts::RING_MOVED));
+    assert_eq!(report.credit().rule(), Some(oracles::UNSETTLED));
+    let [(first, h0), (second, h3)] = hosts::RING;
+    let held: Vec<(u64, u32)> = (report.hosts.held.iter())
+        .map(|&(_, host, shard)| (host, shard))
+        .collect();
+    assert_eq!(held, [(h0, first), (h3, second)]);
+    let moved = taken(&report);
+    assert!(
+        moved
+            .iter()
+            .all(|&(shard, _)| shard != first && shard != second),
+        "{moved:?}"
+    );
+    assert_eq!(silent_runs(&report), []);
+    assert_eq!(standby_silent_counts(&report), [0]);
+    let missing = "missing [\"standby-silent\"] extra []";
+    assert_eq!(
+        report.alarms(),
+        Verdict::Fail(alarms::ALARM_SET, missing.to_owned())
+    );
+}

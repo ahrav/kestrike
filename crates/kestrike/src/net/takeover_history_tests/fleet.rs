@@ -1016,6 +1016,10 @@ impl Config {
         Self::repair(root, Scenario::StandbySilent)
     }
 
+    pub(crate) fn held_ring(root: u64) -> Self {
+        Self::repair(root, Scenario::HeldRing)
+    }
+
     pub(crate) fn double_loss(root: u64) -> Self {
         Self::repair(root, Scenario::DoubleLoss)
     }
@@ -3008,7 +3012,7 @@ struct Cell {
     /// `host::recover::standing` built from that period's role read. A named standby's wait and an unnamed host's
     /// wait of one cell each keep their own.
     published: std::cell::RefCell<Vec<(Host, crate::host::link::Status)>>,
-    /// Whether the last view period of a wait of the cell (`owners::stand_by`, `owners::unnamed`) published a
+    /// Whether the last view period of a wait of the cell (`owners::stand_by`) published a
     /// status to its period's status cell.
     period_published: std::cell::Cell<bool>,
     /// What the cell's supervisors and the incarnations of its owner processes did, in order
@@ -4009,6 +4013,7 @@ struct Fleet<'c> {
         u64,
     )>,
     retries: std::collections::BTreeSet<(usize, usize)>,
+    roleless: std::collections::BTreeSet<(usize, usize)>,
     /// Per probe request, by requester, suspect and issue time, whether a reply read ALIVE and whether one read DEAD.
     readings: std::collections::BTreeMap<(u64, u64, u64), (bool, bool)>,
     /// Each host's prepared probe key, by host, which the fleet opens probe replies under.
@@ -4420,6 +4425,7 @@ impl<'c> Fleet<'c> {
             takeover_blockers: Vec::new(),
             nominated: VecDeque::new(),
             retries: std::collections::BTreeSet::new(),
+            roleless: std::collections::BTreeSet::new(),
             readings: std::collections::BTreeMap::new(),
             probe_keys: std::collections::BTreeMap::new(),
             beat_keys: std::collections::BTreeMap::new(),

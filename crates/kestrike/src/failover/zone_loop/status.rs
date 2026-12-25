@@ -93,7 +93,7 @@ pub enum EnrollPhase {
     Recorded,
     /// The listing shows the attachment; the host has not enrolled its pair.
     Attached,
-    /// The volume record enrolls the host's pair; the shard record does not name it standby.
+    /// The volume record enrolls the host's pair and the listing shows its attachment; the shard record does not name it standby.
     Enrolled,
 }
 
@@ -130,6 +130,7 @@ pub enum ShardState {
     /// entry for the shard and the active volume (SILENT-STANDBY in `zone_loop::silent`). No host holds or takes
     /// the shard's census slot in its place, and the standby stays named.
     StandbySilent,
+    StandbyUnhealthy,
     /// The owner's host reads unknown or in conflict while the shard needs a standby.
     OwnerUnknown,
     VolumeImpaired,
@@ -172,6 +173,7 @@ impl ShardState {
             | Self::Closed
             | Self::StandbyUnknown
             | Self::StandbySilent
+            | Self::StandbyUnhealthy
             | Self::OwnerUnknown => None,
         }
     }
@@ -223,10 +225,8 @@ pub enum Blocker {
     /// record's tenure or one attempt below it (HELD-RESTART-MATCH in `observe`), so the shard is unserved until the
     /// owner's next incarnation restarts and serves, a standby takes it over or an operator acts.
     RestartHeld,
-    /// The named standby's host reads live, and no report of it that the loop accepted inside the bound holds the
-    /// standby's wait entry for the shard and its active volume (SILENT-STANDBY in `zone_loop::silent`), so no
-    /// process on that host waits to take a nomination for the shard. The row carries it through the enrollment
-    /// of a successor, until the record names another standby.
+    /// `ZoneLoop::silent` returned the shard for the survey. The row carries it through the enrollment of a
+    /// successor, until the record names another standby.
     StandbySilent,
 }
 

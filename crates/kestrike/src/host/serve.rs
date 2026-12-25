@@ -1357,9 +1357,7 @@ fn clock_line(
 /// returns once the period passed, reads `stop`, and rereads its role with [`role`](super::recover::role). A read
 /// of `waiting` or of a retired role keeps the park. A restart or fresh role other than `waiting` ends it with
 /// [`Rerun::RoleChanged`], and so does every standby or unnamed role: the next incarnation's role read names
-/// that role, and [`stand_by`](super::recover::stand_by) holds the work of those two roles, inside the next
-/// incarnation for a standby role (`incarnation::standby`) and in its caller's hands for an unnamed one
-/// ([`Recovery::Waits`](super::recover::Recovery::Waits)). A set `stop` ends the park
+/// that role. A set `stop` ends the park
 /// with [`Exit::Stopped`], and a role read that unwinds ends it with [`Rerun::Unwound`] ([`wait_with`]).
 ///
 /// If a role read fails and the client remains usable, the park waits until the next period to retry. A failed

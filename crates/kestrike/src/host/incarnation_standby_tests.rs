@@ -6,7 +6,9 @@
 
 use super::*;
 use crate::failover::detect::host::Revalidated;
-use crate::failover::report::{Recovery as Part, RecoveryCheck, RecoveryNext, RecoveryOutcome};
+use crate::failover::report::{
+    RecordedRole, Recovery as Part, RecoveryCheck, RecoveryNext, RecoveryOutcome,
+};
 use crate::failover::restart::tests::{store, volume_id};
 use crate::failover::takeover::tests::{
     d_host, designate, fence_owner, fence_page_zero, holder_on, shard_record, taken, volume_now,
@@ -80,10 +82,8 @@ impl Store for Noting<'_> {
 
 /// What one call of [`begin`] left for a host of the takeover fixtures.
 struct Left {
-    /// The role of the call's tenure or end, or the role that waits.
+    /// The role of the call's tenure or end.
     role: Option<Role>,
-    /// Whether the call returned that its role waits.
-    waits: bool,
     exit: Option<Exit>,
     /// The target of the tenure the call returned.
     tenure: Option<Target>,
@@ -124,6 +124,10 @@ fn begun(
     })
 }
 
+thread_local! {
+    static STARTS: Cell<bool> = const { Cell::new(false) };
+}
+
 /// [`begun`] under a script that answers each call of the period signal itself. The wait is told a window of
 /// one status period, so each call of the signal is bounded by half of one, and the step that persists the
 /// local record answers `local` as the record it made durable.
@@ -160,6 +164,11 @@ fn paced(
     let mut plane = fresh_tests::plane();
     let (mut refusals, mut status) = (Refusals::default(), RecoveryStatus::NO_ATTEMPT);
     let holder = holder_on(volume_id(), host, instance_of(host));
+    if !STARTS.get()
+        && let Some(recorded) = volume_now(records).enrolled(host)
+    {
+        status.confirm(recorded);
+    }
     let inputs =
         Inputs::new(shard(), holder, bounds_of(limits()), limits(), 4).expect("the inputs");
     let announce = Announce {
@@ -209,7 +218,6 @@ fn paced(
     );
     let mut left = Left {
         role: None,
-        waits: false,
         exit: None,
         tenure: None,
         cause: None,
@@ -226,10 +234,6 @@ fn paced(
         Begun::Tenure { tenure, role } => {
             left.role = Some(role);
             left.tenure = Some(tenure.target());
-        }
-        Begun::Waits(role) => {
-            left.role = Some(role);
-            left.waits = true;
         }
         Begun::Ended(ended) => {
             let ended = *ended;
@@ -290,10 +294,7 @@ fn a_standby_s_begin_waits_out_its_view_periods_and_takes_over_at_a_nomination_o
     let named = Role::Standby {
         target: Target::of(&shard_record()),
     };
-    assert_eq!(
-        (left.role, left.exit.as_ref(), left.waits),
-        (Some(named), None, false)
-    );
+    assert_eq!((left.role, left.exit.as_ref()), (Some(named), None));
     assert_eq!(shard_now(&records), taken(&shard_record(), c_host()));
     assert_eq!(left.tenure, Some(Target::of(&shard_now(&records))));
     assert_eq!(
@@ -377,7 +378,7 @@ fn a_nomination_of_another_target_is_refused_and_the_standby_s_wait_goes_on_to_i
         (left.device, left.connected_at, left.parking),
         (Some("unconnected"), None, None)
     );
-    assert!(left.tenure.is_none() && !left.waits);
+    assert!(left.tenure.is_none());
     assert_eq!(left.periods.len(), 4, "the wait went on behind the refusal");
     assert!(
         left.calls.iter().all(|(write, _)| !write),
@@ -398,38 +399,233 @@ fn a_nomination_of_another_target_is_refused_and_the_standby_s_wait_goes_on_to_i
     assert_eq!(left.recovery, refused);
 }
 
-/// A role read that names the host in no role returns that the role waits. `begin` reaches no branch for it:
-/// it calls no signal of a wait, runs no connect and issues the role read's two requests alone, behind its
-/// `Starting` status.
+/// `entry_on` samples the standing entry and leaves the published status available to `take`.
+fn entry_on(link: &Link) -> Option<(Option<RecordedRole>, Option<bool>)> {
+    let held = link.status.hold();
+    let entry = held.as_ref().and_then(|status| status.entry.as_ref());
+    entry.map(|entry| (entry.role, entry.named))
+}
+
 #[test]
-fn an_unnamed_role_s_begin_returns_that_it_waits_with_no_view_period_and_no_connect() {
+fn an_unnamed_role_s_begin_waits_and_takes_over_in_the_same_call_once_the_record_names_it_standby()
+{
     let records = store(shard_record(), with_c());
-    rewrite(&records, |record| ShardRecord {
-        standby: None,
-        ..record
-    });
+    designate(&records, None);
     let registry = own_holds();
-    let (link, now) = (Link::default(), Cell::new(0));
+    let (link, now) = (Link::default(), Cell::new(999));
+    let mut entries = Vec::new();
     let left = begun(
         (c_host(), c_record()),
         (&records, &registry),
         &link,
         &now,
-        &mut |_, _, _| panic!("an unnamed role waits out no view period inside begin"),
+        &mut |period, link, _| {
+            entries.push(entry_on(link));
+            match period {
+                2 => designate(&records, Some(c_host())),
+                3 => {
+                    fence_owner(&records);
+                    assert!(link.inbox.deliver(Inbound::Nominate(witness_of(&records))));
+                }
+                _ => {}
+            }
+        },
     );
-    assert_eq!((left.role, left.waits), (Some(Role::Unnamed), true));
-    assert!(left.exit.is_none() && left.tenure.is_none());
-    assert_eq!((left.periods.len(), left.connected_at), (0, None));
-    assert!(left.persists.is_empty());
-    assert_eq!(left.calls, two_reads());
+    assert_eq!(
+        (left.role, left.exit.as_ref()),
+        (Some(Role::Unnamed), None),
+        "the tenure returns under the role of begin's role read"
+    );
+    assert_eq!(shard_now(&records), taken(&shard_record(), c_host()));
+    assert_eq!(left.tenure, Some(Target::of(&shard_now(&records))));
     assert_eq!(
         left.first_read,
         held(Phase::Starting),
         "Starting stands ahead of the first store read"
     );
-    assert!(commands(&registry).is_empty());
-    let starting = link.status.take().map(|status| status.phase);
-    assert_eq!(starting, Some(Phase::Starting));
+    assert_eq!(
+        left.periods,
+        [
+            (2, held(Phase::Starting)),
+            (4, held(Phase::Standby)),
+            (6, held(Phase::Standby))
+        ],
+        "one Starting status, then the wait's statuses under the same run, a role read a period"
+    );
+    let waiting = |named| Some((Some(RecordedRole::Standby), Some(named)));
+    assert_eq!(
+        entries,
+        [None, waiting(false), waiting(true)],
+        "the standing entry reads named once the record names the host standby"
+    );
+    let cas = (left.calls.iter()).position(|call| *call == (true, Key::Shard(shard())));
+    let cas = cas.expect("the takeover's compare-and-swap");
+    assert!(
+        left.connected_at.is_some_and(|at| at > cas),
+        "the connect follows the takeover's write: {:?} against {cas}",
+        left.connected_at
+    );
+    assert_eq!(commands(&registry), ["report", "lineage", "report"]);
+    assert!(
+        left.persists.is_empty(),
+        "an enrolled host persists nothing"
+    );
+    assert_eq!(
+        (
+            left.recovery.kind,
+            left.recovery.outcome,
+            left.recovery.attempts
+        ),
+        (
+            Some(RecoveryKind::Takeover),
+            Some(RecoveryOutcome::Completed),
+            Some(1)
+        )
+    );
+}
+
+/// When `latest(d_host())` returns `None`, `begin` reads `Role::Unnamed`. Each of the two view periods reads
+/// the role once and publishes an `Unrecorded` entry. The stop request ends the wait with `Exit::Stopped` and
+/// `Release::Unconnected`.
+#[test]
+fn an_unnamed_host_with_no_attach_entry_waits_on_its_role_reads_alone_until_its_stop() {
+    let records = store(shard_record(), with_c());
+    fence_page_zero(&records);
+    assert!(volume_now(&records).latest(d_host()).is_none(), "premise");
+    let registry = own_holds();
+    let (link, now) = (Link::default(), Cell::new(0));
+    let mut entries = Vec::new();
+    let left = begun(
+        (d_host(), d_record()),
+        (&records, &registry),
+        &link,
+        &now,
+        &mut |period, link, stop| {
+            entries.push(entry_on(link));
+            stop.store(period == 3, Ordering::Release);
+        },
+    );
+    assert_eq!(
+        (left.role, left.exit, left.cause),
+        (
+            Some(Role::Unnamed),
+            Some(Exit::Stopped),
+            Some(Cause::Exit(Exit::Stopped))
+        )
+    );
+    assert_eq!(
+        (left.device, left.connected_at, left.parking),
+        (Some("unconnected"), None, None)
+    );
+    assert_eq!(
+        left.calls,
+        two_reads().repeat(3),
+        "begin's role read and one role read in each of two view periods"
+    );
+    assert!(left.persists.is_empty() && commands(&registry).is_empty());
+    let unrecorded = Some((Some(RecordedRole::Unrecorded), Some(false)));
+    assert_eq!(entries, [None, unrecorded, unrecorded]);
+}
+
+fn close(records: &Shared, host: Host, kind: EventKind) {
+    rewrite_volume(records, |volume| {
+        let (seq, _) = volume.latest(host).expect("the host's entry");
+        let entry = volume.events.iter_mut().find(|event| event.seq == seq);
+        entry.expect("the entry").kind = kind;
+    });
+}
+
+/// A wait enrolls only a live attach on an active volume. Once D's entry reads `Ended` or `Gone`, or its
+/// volume reads `Retired`, each view period issues `two_reads()` alone and publishes `Unrecorded`.
+#[test]
+fn an_unnamed_host_whose_attach_ended_or_whose_volume_left_the_active_state_enrolls_nothing_again()
+{
+    type Change = fn(u32, &Shared);
+    let rows: [(&str, Change); 3] = [
+        ("an ended attach", |period, records| {
+            if period == 3 {
+                close(records, d_host(), EventKind::Ended);
+            }
+        }),
+        ("a gone attach", |period, records| match period {
+            3 => close(records, d_host(), EventKind::Ended),
+            4 => rewrite_volume(records, |volume| {
+                volume.pairs.retain(|pair| pair.host != d_host());
+            }),
+            5 => close(records, d_host(), EventKind::Gone),
+            _ => {}
+        }),
+        ("a retired volume", |period, records| {
+            if period == 3 {
+                rewrite_volume(records, |volume| volume.state = VolumeState::Retired);
+            }
+        }),
+    ];
+    for (row, change) in rows {
+        let records = store(shard_record(), with_c());
+        fence_page_zero(&records);
+        record_d(&records);
+        let registry = own_holds();
+        let (link, now) = (Link::default(), Cell::new(0));
+        let mut entries = Vec::new();
+        let left = begun(
+            (d_host(), d_record()),
+            (&records, &registry),
+            &link,
+            &now,
+            &mut |period, link, stop| {
+                entries.push(entry_on(link).map(|(role, _)| role));
+                change(period, &records);
+                stop.store(period == 7, Ordering::Release);
+            },
+        );
+        assert_eq!(
+            (left.role, left.exit),
+            (Some(Role::Unnamed), Some(Exit::Stopped)),
+            "{row}"
+        );
+        assert_eq!(
+            left.persists,
+            [d_record().pair().key],
+            "{row}: the one persist of the first view period"
+        );
+        let writes: Vec<_> = (left.calls.iter()).filter(|(write, _)| *write).collect();
+        assert_eq!(
+            writes,
+            [
+                &(true, Key::Volume(volume_id())),
+                &(true, Key::Shard(shard()))
+            ],
+            "{row}: the one enrollment of the first view period, with its write-back"
+        );
+        let changed = left.periods[2].0;
+        assert_eq!(
+            left.calls[changed..],
+            two_reads().repeat(4),
+            "{row}: one role read in each view period from the third on, and no other request"
+        );
+        let role = |role| Some(Some(role));
+        let unrecorded = role(RecordedRole::Unrecorded);
+        assert_eq!(
+            entries,
+            [
+                None,
+                unrecorded,
+                role(RecordedRole::Standby),
+                unrecorded,
+                unrecorded,
+                unrecorded,
+                unrecorded,
+            ],
+            "{row}: Starting, the enrolling period's entry, the enrolled host's, then none of a wait"
+        );
+        assert_eq!(
+            (left.device, left.connected_at, left.parking),
+            (Some("unconnected"), None, None),
+            "{row}"
+        );
+        assert!(commands(&registry).is_empty(), "{row}");
+    }
 }
 
 /// A stop request while a standby waits ends its incarnation `Exit::Stopped` at the next view period: one role
@@ -461,6 +657,54 @@ fn a_stop_while_a_standby_waits_ends_its_begin_stopped_with_no_device() {
         left.recovery, unmarked,
         "a wait that runs no takeover marks none"
     );
+}
+
+#[test]
+fn a_process_whose_begin_starts_over_its_enrolled_pair_confirms_it_in_its_first_view_period() {
+    use crate::failover::takeover::tests::{b_host, fence_page_zero, stored_b, with_c_and_b};
+    use crate::storage::store::Key;
+    let b_record = || stored_b().0.expect("B's local record");
+    for (role, host, local) in [
+        ("standby", c_host(), c_record()),
+        ("unnamed", b_host(), b_record()),
+    ] {
+        let records = store(shard_record(), with_c_and_b());
+        fence_page_zero(&records);
+        let registry = own_holds();
+        let (link, now) = (Link::default(), Cell::new(0));
+        let key = local.pair().key;
+        STARTS.set(true);
+        let left = begun(
+            (host, local),
+            (&records, &registry),
+            &link,
+            &now,
+            &mut |period, _, stop| stop.store(period == 3, Ordering::Release),
+        );
+        STARTS.set(false);
+        assert_eq!(left.exit, Some(Exit::Stopped), "{role}");
+        let confirming = [
+            (false, Key::Volume(volume_id())),
+            (false, Key::Shard(shard())),
+            (false, Key::Page(shard(), 0)),
+            (true, Key::Shard(shard())),
+            (false, Key::Page(shard(), 0)),
+        ];
+        let calls = [
+            two_reads().as_slice(),
+            &two_reads(),
+            &confirming,
+            &two_reads(),
+        ]
+        .concat();
+        assert_eq!(left.calls, calls, "{role}");
+        assert_eq!(left.persists, [key], "{role}");
+        assert_eq!(
+            (left.device, left.connected_at),
+            (Some("unconnected"), None)
+        );
+        assert!(commands(&registry).is_empty(), "{role}");
+    }
 }
 
 /// A role read of the wait that names the host owner ends the incarnation `Rerun(RoleChanged)`. The standby's
@@ -508,10 +752,19 @@ fn a_role_change_while_a_standby_waits_ends_its_begin_with_no_sequence_of_the_ne
 /// connected.
 #[test]
 fn a_named_standby_attached_with_no_pair_enrolls_through_the_branch_and_waits_on() {
+    enrolls_through_the_branch(Some(d_host()));
+}
+
+#[test]
+fn an_unnamed_host_attached_with_no_pair_enrolls_through_the_branch_and_waits_on() {
+    enrolls_through_the_branch(None);
+}
+
+fn enrolls_through_the_branch(standby: Option<Host>) {
     let records = store(shard_record(), with_c());
     fence_page_zero(&records);
     record_d(&records);
-    designate(&records, Some(d_host()));
+    designate(&records, standby);
     let registry = own_holds();
     let (link, now) = (Link::default(), Cell::new(0));
     let left = begun(
@@ -659,33 +912,49 @@ fn a_standby_through_the_driver_waits_in_the_caller_s_park_and_ends_stopped_with
 /// line, with no stop, no park and no sequence of the new role, and the transport and the client returned.
 #[test]
 fn a_role_change_while_a_standby_waits_through_the_driver_ends_with_its_transport_and_no_stop() {
-    let (world, link) = (World::standby(), Link::default());
-    let mut owned = || rewrite(&world.store, |record| taken(&record, c_host()));
-    let drive = Drive {
-        holder: c_holder(),
-        park: &mut owned,
-        ..Drive::plain()
-    };
-    let ran = incarnation(&world, &link, drive);
-    let lines: Vec<String> = open_lines(&ran).into_iter().map(str::to_owned).collect();
-    let ending = ran.ending.expect("a standby's wait ends");
-    let changed = Exit::Rerun(Rerun::RoleChanged);
-    assert_eq!((ending.exit.clone(), ending.left), (changed.clone(), None));
-    assert_eq!(ending.open, Opening::Refused(Cause::Exit(changed)));
-    assert_eq!(ran.opened, Some(ending.open));
-    assert_eq!(ran.events, ["park", "told"], "no stop and no park");
-    assert_eq!((ending.stopped, ran.custody), (Stopped::Nothing(()), None));
-    assert!(ending.client.is_some() && ending.unpublished.is_none());
-    assert_eq!(
-        lines,
-        ["open volume=vol-0123456789abcdef0 incarnation=3 refused Exit::Rerun rerun=RoleChanged"]
-    );
-    assert!(commands(&world.registry).is_empty());
-    assert_eq!(
-        shard_now(&world.store).attempts,
-        5,
-        "no bump of the new role"
-    );
+    for named in [true, false] {
+        let (world, link) = (World::standby(), Link::default());
+        if !named {
+            designate(&world.store, None);
+        }
+        let mut owned = || rewrite(&world.store, |record| taken(&record, c_host()));
+        let drive = Drive {
+            holder: c_holder(),
+            park: &mut owned,
+            ..Drive::plain()
+        };
+        let ran = incarnation(&world, &link, drive);
+        let lines: Vec<String> = open_lines(&ran).into_iter().map(str::to_owned).collect();
+        let ending = ran.ending.expect("a wait ends");
+        let changed = Exit::Rerun(Rerun::RoleChanged);
+        assert_eq!(
+            (ending.exit.clone(), ending.left),
+            (changed.clone(), None),
+            "named standby {named}"
+        );
+        assert_eq!(
+            ending.role.map(|role| role == Role::Unnamed),
+            Some(!named),
+            "the role the incarnation read"
+        );
+        assert_eq!(ending.open, Opening::Refused(Cause::Exit(changed)));
+        assert_eq!(ran.opened, Some(ending.open));
+        assert_eq!(ran.events, ["park", "told"], "no stop and no park");
+        assert_eq!((ending.stopped, ran.custody), (Stopped::Nothing(()), None));
+        assert!(ending.client.is_some() && ending.unpublished.is_none());
+        assert_eq!(
+            lines,
+            [
+                "open volume=vol-0123456789abcdef0 incarnation=3 refused Exit::Rerun rerun=RoleChanged"
+            ]
+        );
+        assert!(commands(&world.registry).is_empty());
+        assert_eq!(
+            shard_now(&world.store).attempts,
+            5,
+            "no bump of the new role"
+        );
+    }
 }
 
 /// The rule of a `park` that ends at once: behind it a standby's wait issued the two requests of one role
@@ -852,6 +1121,202 @@ fn a_standby_s_takeover_through_the_driver_opens_warm_and_serves_to_the_stop() {
         (Some(RecoveryKind::Takeover), Some(1)),
         "{recovery:?}"
     );
+}
+
+#[test]
+fn an_unnamed_role_s_takeover_through_the_driver_opens_warm_and_its_park_waits_as_a_restart() {
+    for leaves in [false, true] {
+        let (world, link) = (World::standby(), Link::default());
+        designate(&world.store, None);
+        let retire = Exit::Retire(Target::of(&shard_now(&world.store)));
+        let calls = Cell::new(0_u32);
+        let mut named = || {
+            calls.set(calls.get() + 1);
+            match calls.get() {
+                1 => {
+                    designate(&world.store, Some(c_host()));
+                    fence_owner(&world.store);
+                    let witness = witness_of(&world.store);
+                    assert!(link.inbox.deliver(Inbound::Nominate(witness)));
+                }
+                2 if leaves => rewrite(&world.store, |record| taken(&record, d_host())),
+                _ => {}
+            }
+        };
+        let drive = Drive {
+            exit: Some(retire.clone()),
+            park_periods: 3,
+            ..nominated(&mut named)
+        };
+        let ran = incarnation(&world, &link, drive);
+        let lines: Vec<String> = open_lines(&ran).into_iter().map(str::to_owned).collect();
+        let ending = ran.ending.expect("a takeover's tenure ends");
+        let record = shard_now(&world.store);
+        let (owner, attempts) = if leaves { (d_host(), 6) } else { (c_host(), 5) };
+        assert_eq!(
+            (record.owner, record.standby, record.attempts),
+            (owner, None, attempts)
+        );
+        let Opening::Warm(generation, epoch) = ending.open else {
+            panic!("the open ended {:?}", ending.open);
+        };
+        assert_eq!((generation, epoch.get()), (record.generation, 10));
+        let line = format!(
+            "open volume=vol-0123456789abcdef0 incarnation=3 opened warm tenure={}.10",
+            generation.get()
+        );
+        assert_eq!(lines, [line]);
+        assert_eq!(ran.opened, Some(ending.open.clone()));
+        let (left, periods): (Exit, &[&str]) = match leaves {
+            false => (Exit::Stopped, &["park", "park"]),
+            true => (Exit::Rerun(Rerun::RoleChanged), &["park"]),
+        };
+        assert_eq!(
+            (ending.exit, ending.role, ending.left),
+            (retire, Some(Role::Unnamed), Some(left)),
+            "the record names another owner in the park: {leaves}"
+        );
+        let served = ["park", "told", "turn", "stop", "lane"];
+        assert_eq!(
+            ran.events,
+            [&served[..], periods].concat(),
+            "one view period of the wait, the tenure, then the periods of the park"
+        );
+        assert_eq!(
+            (ending.stopped, ran.custody),
+            (Stopped::Custody(Ok(())), Some(Handed::Driver))
+        );
+    }
+}
+
+#[test]
+fn an_unnamed_role_s_takeover_over_a_record_that_names_no_checkpoint_opens_cold() {
+    let mut world = World::warm(true);
+    let cleared = incarnation(&world, &Link::default(), Drive::plain());
+    assert!(cleared.ending.is_some(), "the owner's restart ends");
+    let before = shard_now(&world.store);
+    assert_eq!(
+        (before.attempts, before.checkpoint),
+        (5, None),
+        "premise: the owner's fallback cleared the checkpoint"
+    );
+    world.standby = true;
+    designate(&world.store, None);
+    let link = Link::default();
+    let calls = Cell::new(0_u32);
+    let mut named = || {
+        calls.set(calls.get() + 1);
+        if calls.get() == 1 {
+            designate(&world.store, Some(c_host()));
+            fence_owner(&world.store);
+            let witness = witness_of(&world.store);
+            assert!(link.inbox.deliver(Inbound::Nominate(witness)));
+        }
+    };
+    let ran = incarnation(&world, &link, nominated(&mut named));
+    let lines: Vec<String> = open_lines(&ran).into_iter().map(str::to_owned).collect();
+    let ending = ran.ending.expect("a takeover's tenure ends");
+    let record = shard_now(&world.store);
+    assert_eq!((record.owner, record.attempts), (c_host(), 6));
+    assert_eq!(ending.role, Some(Role::Unnamed));
+    let Opening::Cold(generation, epoch) = ending.open else {
+        panic!("the open ended {:?}", ending.open);
+    };
+    assert_eq!((generation, epoch.get()), (record.generation, 12));
+    let line = format!(
+        "open volume=vol-0123456789abcdef0 incarnation=3 opened cold tenure={}.12",
+        generation.get()
+    );
+    assert_eq!(lines, [line]);
+    assert_eq!(ran.opened, Some(ending.open));
+}
+
+#[test]
+fn a_supervised_unnamed_host_waits_under_one_start_and_publishes_starting_once() {
+    use crate::host::supervise::{
+        BACKOFF_CAP_US, BACKOFF_US, Core, Event as Supervised, Output, PUBLISH_TRIES, Policy,
+        State as Supervision, Terms, Unpublished,
+    };
+    const S: u64 = 1_000_000;
+    let terms = Terms {
+        backoff_us: BACKOFF_US,
+        cap_us: BACKOFF_CAP_US,
+        run_behind_us: 12 * S,
+        start_us: 40 * S,
+        tries: PUBLISH_TRIES,
+    };
+    let core = RefCell::new(Core::new(Policy::new(terms, None).unwrap(), None));
+    let mut keeper = Unpublished::new();
+    let (world, link) = (World::warm(false), Link::default());
+    rewrite(&world.store, |record| ShardRecord {
+        owner: c_host(),
+        standby: None,
+        ..record
+    });
+    let (now, published) = (Cell::new(5 * S), RefCell::new(Vec::new()));
+    let mut starts = Vec::new();
+    while starts.len() < 8 {
+        let started = core
+            .borrow_mut()
+            .step(Supervised::Tick { now_us: now.get() });
+        let Some(Output::Start {
+            incarnation: numbered,
+            ended,
+        }) = started
+        else {
+            panic!("the tick at the backoff's end answered {started:?}");
+        };
+        starts.push(numbered);
+        let calls = Cell::new(0_u32);
+        let mut supervised = || {
+            let mut core = core.borrow_mut();
+            if let Some(status) = link.status.take() {
+                published
+                    .borrow_mut()
+                    .push((status.phase, status.incarnation));
+                let _ = core.step(Supervised::status(&status));
+            }
+            now.set(now.get() + S);
+            let ticked = core.step(Supervised::Tick { now_us: now.get() });
+            assert_eq!(ticked, None, "a tick while the wait stands");
+            calls.set(calls.get() + 1);
+            if calls.get() == 5 {
+                assert_eq!(core.step(Supervised::Stop), Some(Output::Forward));
+            }
+        };
+        let drive = Drive {
+            run: (7, numbered),
+            ended,
+            park: &mut supervised,
+            park_periods: 5,
+            ..Drive::plain()
+        };
+        let ran = incarnation(&world, &link, drive);
+        let exit = ran.ending.map(|ending| ending.exit);
+        let label = exit.as_ref().map(Label::from);
+        now.set(now.get() + S / 2);
+        let answered = keeper.end(&mut core.borrow_mut(), numbered, now.get(), label, None);
+        match answered {
+            Some(Output::Wake { at_us }) => now.set(at_us),
+            answered => {
+                assert_eq!((answered, exit), (Some(Output::Exit), Some(Exit::Stopped)));
+                break;
+            }
+        }
+    }
+    assert_eq!(starts.len(), 1, "the wait is no end: {starts:?}");
+    let waiting = (Phase::Standby, starts[0]);
+    assert_eq!(
+        published.take(),
+        [
+            (Phase::Starting, starts[0]),
+            waiting,
+            waiting,
+            waiting,
+            waiting
+        ]
+    );
+    assert_eq!(*core.borrow().state(), Supervision::Stopped);
 }
 
 /// FALLBACK-PAIRED on the standby's arm. Through the driver a standby's takeover over the warm volume whose

@@ -1470,8 +1470,7 @@ fn every_refusal_of_the_attach_step_is_a_state_in_which_no_entry_waits_for_its_f
             None => Some(Unrequestable::Unreservable),
             Some(Unrequestable::Unreservable) => Some(Unrequestable::Unattached),
             Some(Unrequestable::Unattached) => Some(Unrequestable::Rebound),
-            Some(Unrequestable::Rebound) => Some(Unrequestable::Enrolled),
-            Some(Unrequestable::Enrolled) => Some(Unrequestable::Unbound),
+            Some(Unrequestable::Rebound) => Some(Unrequestable::Unbound),
             Some(Unrequestable::Unbound) => Some(Unrequestable::Bindings),
             Some(Unrequestable::Bindings) => None,
         }
@@ -1486,6 +1485,21 @@ fn every_refusal_of_the_attach_step_is_a_state_in_which_no_entry_waits_for_its_f
     cell.tick();
     assert!(!cell.zone.sighted.contains_key(&entry));
     assert_eq!(cell.attach_calls(), [(volume(1), own)]);
+
+    // When the listing omits the enrolled entry's instance, the attach step sends an attach request for that instance.
+    let (mut cell, candidate, _, _) = unrequestable_slot_host(|_, _| ());
+    let bounds = *cell.bounds.bounds();
+    plant_volume(&cell, 1, |held| {
+        let pair = Pair {
+            key: held.attach_key(candidate).unwrap(),
+            ..crate::failover::evidence_tests::pair(9, 9, 9)
+        };
+        *held = held.enroll(candidate, pair, &bounds).unwrap().unwrap();
+    });
+    assert!(requestable(&cell.volume(1), shard(1), candidate, own).is_ok());
+    cell.tick();
+    assert_eq!(cell.attach_calls(), [(volume(1), own)]);
+    assert_eq!(cell.shard(1).standby, None);
 
     let mut refusal = behind(None);
     let mut cases = 0;
@@ -1510,17 +1524,6 @@ fn every_refusal_of_the_attach_step_is_a_state_in_which_no_entry_waits_for_its_f
                 rebind(&cell, candidate, Some(instance(99)));
                 true
             }
-            Unrequestable::Enrolled => {
-                let bounds = *cell.bounds.bounds();
-                plant_volume(&cell, 1, |held| {
-                    let pair = Pair {
-                        key: held.attach_key(candidate).unwrap(),
-                        ..crate::failover::evidence_tests::pair(9, 9, 9)
-                    };
-                    *held = held.enroll(candidate, pair, &bounds).unwrap().unwrap();
-                });
-                false
-            }
             Unrequestable::Unbound => {
                 rebind(&cell, candidate, None);
                 true
@@ -1544,7 +1547,7 @@ fn every_refusal_of_the_attach_step_is_a_state_in_which_no_entry_waits_for_its_f
         cases += 1;
         refusal = behind(refusal);
     }
-    assert_eq!(cases, 6);
+    assert_eq!(cases, 5);
 }
 
 /// HOLD-UNDER-NAMED-SHARD at the attach step's last volume read. A slot host holds a recorded, bound, unenrolled
@@ -1926,7 +1929,6 @@ fn a_slot_entry_that_can_take_no_request_is_sighted_on_its_own_slot() {
         Unrequestable::Unreservable,
         Unrequestable::Unattached,
         Unrequestable::Rebound,
-        Unrequestable::Enrolled,
         Unrequestable::Unbound,
         Unrequestable::Bindings,
     ];
@@ -1936,8 +1938,8 @@ fn a_slot_entry_that_can_take_no_request_is_sighted_on_its_own_slot() {
         let own = instance(candidate.get());
         assert!(requestable(&cell.volume(1), shard(1), candidate, own).is_ok());
         match refused {
-            // The record holds no live, unenrolled entry of the host under these two: no entry to sight.
-            Unrequestable::Unattached | Unrequestable::Enrolled => continue,
+            // The record holds no live entry of the host: no entry to sight.
+            Unrequestable::Unattached => continue,
             Unrequestable::Unreservable => unreservable(&cell),
             Unrequestable::Rebound => rebind(&cell, candidate, Some(instance(99))),
             Unrequestable::Unbound => rebind(&cell, candidate, None),
@@ -3312,7 +3314,6 @@ fn the_plan_names_its_refused_ends_by_shard_and_then_by_entry() {
         stuck: &stuck,
         overdue: &none,
         silent: &BTreeSet::new(),
-        silenced: &BTreeSet::new(),
         units: &[],
         withheld: &withheld,
         unissued: &BTreeMap::new(),
@@ -3550,6 +3551,7 @@ fn a_survey_with_no_zone_view_keeps_every_clock() {
     config.attach_stuck_us = 120 * S;
     let stuck_us = config.attach_stuck_us;
     let mut cell = Cell::with(6, 1, true, config.validate().unwrap());
+    cell.fixture.waiting = true;
     cell.run_until(40, |cell| cell.shard(1).standby.is_some());
     let third = record_third(&cell);
     let sighted = cell.now_us;
@@ -4962,6 +4964,7 @@ fn an_unlisted_entry_of_a_host_without_the_slot_ends_at_the_stuck_bound_after_it
     config.attach_stuck_us = 120 * S;
     let stuck_us = config.attach_stuck_us;
     let mut cell = Cell::with(6, 1, true, config.validate().unwrap());
+    cell.fixture.waiting = true;
     cell.run_until(40, |cell| cell.shard(1).standby.is_some());
     let standby = cell.shard(1).standby.unwrap();
     let third = record_third(&cell);

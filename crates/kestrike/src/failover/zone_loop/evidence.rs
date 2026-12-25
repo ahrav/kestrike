@@ -71,7 +71,9 @@ use std::sync::Arc;
 use crate::failover::attachments::{InstanceId, Unlisted};
 use crate::failover::loss::Health;
 use crate::failover::records::{Host, VolumeId};
-use crate::failover::report::{BOOTS, BootAdmission, HostReport, Phase, RecordedRole, VolumeEntry};
+use crate::failover::report::{
+    BOOTS, BootAdmission, Health as HostHealth, HostReport, Phase, RecordedRole, VolumeEntry,
+};
 use crate::failover::zone_loop::config::ZoneBounds;
 use crate::failover::zone_loop::directory::{Directory, DirectoryState, HostEntry};
 use crate::net::ownership::Shard;
@@ -407,6 +409,8 @@ struct Seen {
     // The slot of the current boot: each higher sequence of it stamps an advance.
     current: Option<usize>,
     latest: Option<Arc<HostReport>>,
+    // `unhealthy` counts consecutive promoted reports with unhealthy status from the same boot, ending at `latest`.
+    unhealthy: u32,
     // WAITS-SEEN: per shard and volume, the loop time of the last report taken that holds their wait entry.
     waits: Vec<(Shard, VolumeId, u64)>,
     // WAITS-SEEN: the loop time of the last report recorded.
@@ -442,6 +446,7 @@ impl ReportMemory {
                 boots: [None; BOOTS],
                 current: None,
                 latest: None,
+                unhealthy: 0,
                 waits: Vec::new(),
                 taken_us: None,
                 advanced_us: None,
@@ -471,9 +476,24 @@ impl ReportMemory {
         Self::keep_waits(&mut seen.waits, &report, now_us);
         seen.taken_us = Some(now_us);
         if promoted {
+            let held = seen.latest.as_ref().map(|held| held.writer.boot);
+            let run = match held == Some(report.writer.boot) {
+                true => seen.unhealthy,
+                false => 0,
+            };
+            seen.unhealthy = match report.host.health {
+                Some(HostHealth::Unhealthy) => run.saturating_add(1),
+                Some(HostHealth::Healthy) | None => 0,
+            };
             seen.latest = Some(Arc::new(report));
         }
         seen.read_us = Some(now_us);
+    }
+
+    /// Returns the count of consecutive promoted reports for `host`, ending at [`ReportMemory::latest`], whose
+    /// `health` reads unhealthy. The count starts at 0 with each boot, and an untracked host reads 0.
+    pub(crate) fn unhealthy(&self, host: Host) -> u32 {
+        self.hosts.get(&host).map_or(0, |seen| seen.unhealthy)
     }
 
     /// WAITS-SEEN: stamps `now_us` for the shard and volume of each wait entry `report` holds.

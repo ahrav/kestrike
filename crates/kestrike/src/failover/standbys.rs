@@ -403,7 +403,7 @@ pub(crate) fn lists_standby(candidate: &HostReport, shard: u32, volume: VolumeId
     let listed = |seen: &VolumeEntry| {
         seen.shard.get() == shard
             && seen.volume == volume
-            && seen.role == Some(RecordedRole::Standby)
+            && (seen.role == Some(RecordedRole::Standby) || seen.local_refused())
     };
     candidate.entries.iter().any(listed)
 }

@@ -29,11 +29,14 @@ use crate::failover::report::Health;
 use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::failover::zone_loop::observe::Observation;
+use crate::failover::zone_loop::plan::refuses;
 use crate::net::ownership::Shard;
 use crate::storage::store::{Store, WatermarkLog};
 
 /// Per shard, the current run of surveys on which the evidence of SILENT-STANDBY stands.
 pub(crate) type Named = BTreeMap<Shard, Run>;
+
+pub(crate) const UNHEALTHY_REPORTS: u32 = 3;
 
 /// A shard starts a new run when its standby, active volume, standby's live attach sequence number, or enrolled
 /// `Pair` changes. When a survey leaves the shard's records unread, `silent` judges `owner` and `standby` by that
@@ -47,13 +50,14 @@ pub(crate) struct Run {
     enrolled: (u32, Pair),
     since_us: u64,
     stood_us: u64,
-    silenced: bool,
 }
 
 #[cfg(test)]
 thread_local! {
     /// When `OWNER_UNREAD` is true, SILENT-STANDBY treats the owner as live for every verdict.
     pub(crate) static OWNER_UNREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// When `UNCOUNTED` is true, `refuses(stated, &records.record)` alone determines `yields` in SILENT-STANDBY.
+    pub(crate) static UNCOUNTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
@@ -68,6 +72,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let owner_unread = OWNER_UNREAD.get();
         #[cfg(not(test))]
         let owner_unread = false;
+        #[cfg(test)]
+        let counted = !UNCOUNTED.get();
+        #[cfg(not(test))]
+        let counted = true;
         let fresh_us = self.bounds.fresh_us();
         let reports = &self.reports;
         let unlisted = !observation.complete.instances;
@@ -129,6 +137,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let (holder, volume) = (records.record.owner, records.record.active);
             let named = (holder, standby, volume, enrolled);
             let run = run.filter(|run| (run.owner, run.standby, run.volume, run.enrolled) == named);
+            let live = |host: Host| verdict(host) == Some(HostEvidence::Live);
+            let stated = seen(standby).and_then(|seen| seen.report.as_deref());
+            let yields = (counted && self.reports.unhealthy(standby) >= UNHEALTHY_REPORTS)
+                || refuses(stated, &records.record);
+            if yields && live(holder) && live(standby) {
+                silent.insert(held.shard);
+            }
             let owner = owner_of(holder);
             match (owner, verdict(standby)) {
                 (Some(HostEvidence::Live), Some(HostEvidence::Live)) => {}
@@ -154,7 +169,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 enrolled,
                 since_us,
                 stood_us: now_us,
-                silenced: past || run.is_some_and(|run| run.silenced),
             };
             runs.insert(held.shard, stood);
             if past {
@@ -167,10 +181,5 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     pub(super) fn forget_runs(&mut self, host: Host) {
         let names = |run: &Run| run.owner == host || run.standby == host;
         self.survey.named.retain(|_, run| !names(run));
-    }
-
-    pub(super) fn silenced(&self) -> BTreeSet<Shard> {
-        let silenced = (self.survey.named.iter()).filter(|(_, run)| run.silenced);
-        silenced.map(|(shard, _)| *shard).collect()
     }
 }

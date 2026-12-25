@@ -273,6 +273,7 @@
       "fleet: scheduled alarms-double-loss root 1: pass",
       "fleet: scheduled alarms-quorum-loss root 1: pass",
       "fleet: scheduled alarms-unknown-bump root 1: pass",
+      "fleet: scheduled alarms-held-ring root 1: pass",
       "fleet: scheduled alarms-partition-repair root 1: pass",
       "fleet: scheduled alarms-partition-repair-at root 1: pass",
       "fleet: scheduled alarms-census-full root 1: pass",

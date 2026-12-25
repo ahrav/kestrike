@@ -123,12 +123,15 @@ pub(crate) struct Fixture {
     pub(crate) digests: BTreeMap<u64, [u8; 32]>,
     /// The self-suspicion dwell each host's report names, per host; a host absent from the map names none.
     pub(crate) suspects: BTreeMap<u64, u64>,
+    /// Each entry supplies the keyed host's report health; a missing entry yields `None`.
+    pub(crate) health: BTreeMap<u64, crate::failover::report::Health>,
     /// Whether each report the fixture seals holds its host's wait entries ([`Fixture::waits`]), as the report of a
     /// host whose standby processes run does. A fixture built with [`Fixture::new`] seals none.
     pub(crate) waiting: bool,
     /// The waits that publish nothing, by host number and shard: each is a waiting process that does not run, so
     /// the host's reports hold no wait entry for the shard.
     pub(crate) stopped: std::collections::BTreeSet<(u64, u32)>,
+    pub(crate) refusing: std::collections::BTreeSet<(u64, u32)>,
     pub(crate) unhealthy: std::collections::BTreeSet<u64>,
     pub(crate) owners_serve: bool,
     writers: BTreeMap<u64, Writer>,
@@ -193,8 +196,10 @@ impl Fixture {
             headroom: unavailable_headroom(),
             digests: BTreeMap::new(),
             suspects: BTreeMap::new(),
+            health: BTreeMap::new(),
             waiting: false,
             stopped: std::collections::BTreeSet::new(),
+            refusing: std::collections::BTreeSet::new(),
             unhealthy: std::collections::BTreeSet::new(),
             owners_serve: false,
             writers,
@@ -215,9 +220,7 @@ impl Fixture {
         };
         state.build.digest = self.digests.get(&number).copied();
         state.detector.self_suspect_us = self.suspects.get(&number).copied();
-        if self.unhealthy.contains(&number) {
-            state.health = Some(crate::failover::report::Health::Unhealthy);
-        }
+        state.health = self.health.get(&number).copied();
         self.elapsed += REPORT_PERIOD_US;
         // A host seals one entry a volume: an entry of `entries` stands in place of the wait's for its shard and
         // volume.
@@ -287,6 +290,7 @@ impl Fixture {
                 (&holder, record.shard, run),
                 (volume, &record),
                 None,
+                self.refusing.contains(&(number, shard)),
             );
             entries.push(VolumeEntry {
                 phase: Some(status.phase),

@@ -5474,19 +5474,35 @@ fn a_waiting_entry_carries_its_takeovers_target_as_its_tenure_and_decodes() {
         ..Recovery::UNAVAILABLE
     };
     let run = crate::host::link::tests::run(7);
-    let status = crate::host::recover::standing(
-        (&holder_of(c_host()), record.shard, run),
-        (&with_c(), &record),
-        Some((part, target)),
-    );
-    let waiting = VolumeEntry {
-        phase: Some(status.phase),
-        ..status.entry.unwrap()
+    let sealed = |refused: bool| {
+        let key = (&holder_of(c_host()), record.shard, run);
+        let attempt = Some((part, target));
+        let status = crate::host::recover::standing(key, (&with_c(), &record), attempt, refused);
+        VolumeEntry {
+            phase: Some(status.phase),
+            ..status.entry.unwrap()
+        }
     };
+    let waiting = sealed(false);
     assert_eq!(waiting.phase, Some(Phase::Standby));
     assert!(waiting.waiting_takeover(), "{waiting:?}");
     assert_eq!(waiting.tenure, held_tenure(target));
     assert_eq!(VolumeEntry::decode(&entry_bytes(&waiting)), Ok(waiting));
+    let refusing = sealed(true);
+    let local = Recovery {
+        kind: Some(RecoveryKind::Takeover),
+        outcome: Some(RecoveryOutcome::Refused),
+        check: Some(RecoveryCheck::Local),
+        next: Some(RecoveryNext::Stop),
+        ..Recovery::UNAVAILABLE
+    };
+    assert_eq!(
+        (refusing.role, refusing.named, refusing.tenure),
+        (Some(RecordedRole::Unrecorded), Some(true), None)
+    );
+    assert_eq!(refusing.recovery, local);
+    assert!(!refusing.waiting_takeover(), "{refusing:?}");
+    assert_eq!(VolumeEntry::decode(&entry_bytes(&refusing)), Ok(refusing));
     let unactivated = (waiting.tenure.unwrap().0, ActivatedEpoch::new(0).unwrap());
     let departures = [
         (

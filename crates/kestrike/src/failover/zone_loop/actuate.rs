@@ -244,10 +244,11 @@ use crate::failover::zone_loop::observe::{
 };
 use crate::failover::zone_loop::plan::{
     Plan, Step, Survey, closed_by_takeover, complete_loss, created, displaced, drained,
-    listed_layout, next_generation, peers, pending, unissuable,
+    listed_layout, next_generation, peers, pending, refuses, unissuable,
 };
 use crate::failover::zone_loop::reclaim::{Fresh, seen, serves};
 use crate::failover::zone_loop::replace::{self, Owed, Rejected, Replaced};
+use crate::failover::zone_loop::silent::UNHEALTHY_REPORTS;
 use crate::failover::zone_loop::sources::{
     AttachRefusal, AttachReply, Attacher, LoopClock, RequestSink,
 };
@@ -553,6 +554,11 @@ pub(super) fn lost(view: &ZoneView, host: Host) -> bool {
     found.is_some_and(|held| held.verdict == HostEvidence::Lost)
 }
 
+fn unhealthy(view: &ZoneView, host: Host) -> bool {
+    let found = view.hosts.iter().find(|held| held.entry.host == host);
+    found.is_some_and(|held| held.unhealthy >= UNHEALTHY_REPORTS)
+}
+
 pub(super) fn listing(view: &ZoneView, volume: VolumeId) -> Option<&[String]> {
     view.listing(volume)
 }
@@ -581,8 +587,6 @@ pub(super) enum Unrequestable {
     Unattached,
     /// The host's live entry binds another instance than the directory lists for the host.
     Rebound,
-    /// The host's live entry holds an enrolled pair: the attach landed, and the step advances with no request.
-    Enrolled,
     /// The host's live entry binds no instance.
     Unbound,
     /// The record fails `reconcile::bindings_hold`: another live entry binds no instance, or two attach or ended
@@ -596,14 +600,13 @@ impl Unrequestable {
         match self {
             Self::Unreservable | Self::Unattached => Verdict::Wait(Reason::Moved),
             Self::Rebound | Self::Unbound | Self::Bindings => Verdict::Alarm(Reason::Binding),
-            Self::Enrolled => Verdict::Advance,
         }
     }
 }
 
 /// The attach step's preconditions for a request, as far as the volume record `held` decides them: the record
 /// accepts census reservations of `shard`, the shard the step acts for, so it names no other shard
-/// (HOLD-UNDER-NAMED-SHARD in `failover::flip`), `host` holds a live, unenrolled entry bound to `instance`, the
+/// (HOLD-UNDER-NAMED-SHARD in `failover::flip`), `host` holds a live entry bound to `instance`, the
 /// instance the directory lists for the host, and BIND-AT-ATTACH holds of the whole record. Returns the entry's
 /// sequence number, or the first refusal in the order of [`Unrequestable`].
 pub(super) fn requestable(
@@ -619,9 +622,6 @@ pub(super) fn requestable(
     let bound = held.event(seq).and_then(|event| event.instance);
     if bound.is_some_and(|bound| bound != instance) {
         return Err(Unrequestable::Rebound);
-    }
-    if held.enrolled(host).is_some() {
-        return Err(Unrequestable::Enrolled);
     }
     if bound.is_none() {
         return Err(Unrequestable::Unbound);
@@ -893,14 +893,18 @@ pub(super) struct Tick<'a> {
 impl Tick<'_> {
     /// The loss evidence a reservation or a release of `shard`'s census entry takes for `host`: the host reads
     /// `Lost`, the survey's records of the shard show that it yields the slot (DRAIN-YIELDS, `plan::drained`),
-    /// the survey read it as the shard's silent standby (SILENT-STANDBY), or this call ended its attach of the
-    /// shard's active volume.
+    /// the survey read it as the shard's silent standby (SILENT-STANDBY), it stands at the unhealthy count while the
+    /// record names another standby or none, its held report states a refused check of its host-local record for
+    /// the shard (`plan::refuses`), or this call ended its attach of the shard's active volume.
     fn lost(&self, shard: Shard, host: Host) -> bool {
         let held = records(self.view, shard);
         let yields = held.is_some_and(|held| drained(self.view, held, host));
         let named = held.is_some_and(|held| held.record.standby == Some(host));
         let silent = named && self.silent.contains(&shard);
-        lost(self.view, host) || yields || silent || self.ended.contains(&(shard, host))
+        let unhealthy = !named && unhealthy(self.view, host);
+        let refuses = held.is_some_and(|held| refuses(report(self.view, host), &held.record));
+        let failed = yields || silent || unhealthy || refuses;
+        lost(self.view, host) || failed || self.ended.contains(&(shard, host))
     }
 }
 
@@ -2152,7 +2156,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let (settle_us, stuck_us) = (config.attach_settle_us, config.attach_stuck_us);
         if let Some(requested) = self.requests.get(&(volume, seq)) {
             let waited = now_us.saturating_sub(requested.last_us);
-            let ends = tenure.standby != Some(host);
+            let ends = tenure.standby != Some(host) && read.value().enrolled(host).is_none();
             let window = ends && now_us.saturating_sub(requested.first_us) >= stuck_us;
             if window || waited < requested.wait_us(settle_us, stuck_us) {
                 return (Verdict::Wait(Reason::Settling), None);

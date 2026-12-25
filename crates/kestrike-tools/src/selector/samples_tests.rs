@@ -77,9 +77,9 @@ fn the_fleet_scenario_lines_close_with_the_count_the_situations_and_the_digests(
         .find(|row| super::row_id(row) == "fleet-scenarios")
         .expect("the fleet-scenarios row");
     let lines = scenario_lines(row).expect("the lines build");
-    // The digest rows of 125 scenarios from the lane's process and from each fresh process stand
+    // The digest rows of 126 scenarios from the lane's process and from each fresh process stand
     // between the situations line and the digests line.
-    let (closing, rows) = (lines.len() - 1, 3 * 125);
+    let (closing, rows) = (lines.len() - 1, 3 * 126);
     let tail: Vec<String> = [closing - rows - 2, closing - rows - 1, closing]
         .iter()
         .map(|at| lines[*at].to_string())
@@ -92,7 +92,7 @@ fn the_fleet_scenario_lines_close_with_the_count_the_situations_and_the_digests(
     );
     assert_eq!(
         tail[2],
-        "fleet: 125 scenario digests of root 1 reported alike by two fresh processes"
+        "fleet: 126 scenario digests of root 1 reported alike by two fresh processes"
     );
     let judged =
         crate::selector::judge_fleet_scenarios(row, &lines).expect("the judge reads the row");
@@ -396,13 +396,13 @@ fn the_sample_run_holds_each_process_s_digest_rows_and_the_digests_line_credits_
     assert_eq!(sampled(|_| ()), Vec::<String>::new());
     let row = |line: &Text| line.to_string().contains("scenario-digest ");
     let found = sampled(|lines| lines.retain(|line| !row(line)));
-    assert_eq!(found.len(), 3 * 125, "{found:?}");
+    assert_eq!(found.len(), 3 * 126, "{found:?}");
     assert_eq!(
         found[0],
         "the lane's process reports no digest row of restarts-six root 1"
     );
     assert_eq!(
-        found[3 * 125 - 1],
+        found[3 * 126 - 1],
         "process 2 reports no digest row of cycles root 1"
     );
     let closes = |line: &Text| line.to_string().contains(" scenario digests of root 1 ");
@@ -495,10 +495,10 @@ fn a_digest_row_outside_the_membership_or_the_form_and_a_miscounting_digests_lin
     assert_eq!(
         recount("124"),
         [
-            "the digests line counts 124 scenario digests, the row's members name 125 with the drawn cycles"
+            "the digests line counts 124 scenario digests, the row's members name 126 with the drawn cycles"
         ]
     );
-    let twice = Text::from(format!("fleet: 125{closing}"));
+    let twice = Text::from(format!("fleet: 126{closing}"));
     assert_eq!(
         sampled(|lines| lines.push(twice)),
         ["2 lines close the scenario digests"]

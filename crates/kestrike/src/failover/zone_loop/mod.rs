@@ -50,6 +50,8 @@ pub mod plan;
 mod reclaim;
 pub mod replace;
 mod silent;
+#[cfg(test)]
+pub(crate) use silent::UNCOUNTED;
 pub mod sources;
 pub mod status;
 

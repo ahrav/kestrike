@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-zone-loop-names-standby-silent-for-a-standby-with-no-wait-entry-a-stepped-period-starts-confirmed",
+  "kind": "contract-change",
+  "changed": "One limit of the fleet's scenario in the invariant of zone-loop-names-standby-silent-for-a-standby-with-no-wait-entry. It read: \"and it carries no owed write-back of an enrollment from one stepped period to the next\" It reads: \"and it carries no owed write-back of an enrollment from one stepped period to the next and starts each stepped period from a recovery status that holds the pair the volume record enrolls, so no stepped period makes the confirming call of a process's start\"  host::recover::stand_by now calls the enrollment for a live attach whose recorded pair no call of its process returned (START-CONFIRMS in the record zone-loop-volume-replacement-actuation). The fleet steps a wait one view period a call, so its period confirms the recorded pair on the status it hands the branch (fleet::owners::stand_by), and a stepped period over an enrolled pair sends the role read's two requests, as it did. The host cases and the driver's case of a process that starts hold the call. No case of the fleet changes its rounds, and no case is dropped.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-names-standby-silent-for-a-standby-with-no-wait-entry"
+  }
+}
