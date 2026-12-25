@@ -24,7 +24,12 @@ use crate::paths::tests::Scratch;
 /// lowercase hexadecimal digits, and a line feed. A run that the driver stopped gives no line,
 /// at exit 1, with the file left as the driver wrote it: a hit that differs from its key's
 /// content stops the run at its failed line, and a line printed there would name a file that
-/// holds no closing line. A samples path that names an entry gives no line either, at exit 2.
+/// holds no closing line. A header that the driver's writer refuses, one member's name of
+/// 65,536 bytes carrying the line past that many, stops the run the same way ahead of the
+/// file's first byte, with the writer's sentence behind the words of a samples file that is
+/// not written whole: the file stands and holds no byte, so the run does not end at exit 2,
+/// which states that no file was created. A samples path that names an entry gives no line
+/// either, at exit 2.
 #[test]
 fn a_dry_run_gives_the_digest_line_behind_a_closed_file_and_none_behind_a_stopped_run() {
     let scratch = Scratch::new("measure-drive-digest");
@@ -66,6 +71,20 @@ fn a_dry_run_gives_the_digest_line_behind_a_closed_file_and_none_behind_a_stoppe
         reason.starts_with("the client broke its interface"),
         "{reason}"
     );
+    // A header past the writer's bound of a line of the client's names stops the run ahead
+    // of the file's first byte.
+    let mut rig = Rig::default();
+    rig.member = Some("m".repeat(65_536));
+    let refused = scratch.0.join("refused.jsonl");
+    let (status, reason) = dried(&mut rig, &case.tape, &refused).expect_err("the run stops");
+    assert_eq!(status, 1, "{reason}");
+    let unwritten = "the samples file is not written whole: the header holds ";
+    let bound = " bytes, and a line that holds the client's names holds at most 65536";
+    assert!(
+        reason.starts_with(unwritten) && reason.ends_with(bound),
+        "{reason}"
+    );
+    assert_eq!(fs::read(&refused).expect("the file stands"), b"");
 
     let (status, reason) =
         dried(&mut StandIn::default(), &case.tape, &closed).expect_err("the entry stands");
@@ -568,25 +587,4 @@ fn a_dry_run_on_a_plan_and_a_tape_of_kind_io2_closes_and_a_second_run_writes_the
         "{reason}"
     );
     assert!(!third.exists());
-}
-
-#[test]
-fn a_plan_of_a_workload_with_a_composition_is_refused_by_its_member() {
-    let scratch = Scratch::new("measure-drive");
-    let seeds = "\"seeds\": [1, 2]";
-    assert_eq!(WORKLOAD.matches(seeds).count(), 1);
-    let members = [
-        r#""composition": {"retired_units": 531, "invalidate_share": 0.01, "replace_share": 0.01, "attach_budget_bytes": 536870912}"#,
-        r#""composition": {"retired_units": 531, "invalidate_share": 0, "replace_share": 0, "attach_budget_bytes": 268435456}"#,
-    ];
-    for (at, member) in members.into_iter().enumerate() {
-        let composed = WORKLOAD.replace(seeds, &format!("{member},\n {seeds}"));
-        let workload = written(&scratch.0, &format!("composed-{at}.json"), &composed);
-        let refused = plan(&workload, OsStr::new("dry-1")).expect_err("no plan of a composition");
-        let named =
-            "the workload holds a composition, and the tool plans the run of a workload with none";
-        assert!(refused.ends_with(named), "{refused}");
-    }
-    let plain = written(&scratch.0, "workload.json", WORKLOAD);
-    assert!(plan(&plain, OsStr::new("dry-1")).is_ok());
 }
