@@ -427,10 +427,11 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
      holds this arrival's alarm record or handoff record attached, then run this step. The claim is one write that
      creates the record only where none stands under the key, and a handler sends it one time. Behind a claim that
      finds a record, that `{evidence_store}` refuses for another cause or that has no answer at the Timeout's bound for
-     it, the handler searches again as act 3 does, one time: a claim that finds a record has written none, and a claim
-     refused for another cause or with no answer may have written the record. Where that search answers with one C1
+     it, the handler searches again as act 3 does, one time: a claim refused for another cause or with no answer may
+     have written the record, and the answer that a record stands can answer a second delivery of the one claim.
+     Where that search answers with one C1
      record under the key that can be read, the handler joins it, as a handler does whose first search found one,
-     unless the record is its own claim: behind a claim refused for another cause or with no answer, a record that
+     unless the record is its own claim: behind each of the three answers, a record that
      names this handler with the time of that claim and holds this arrival's record is the handler's own claim, and
      the handler joins nothing and runs this step as the handler that claimed the entry. Any other answer, that none
      stands included, leaves the lookup unread, and the handler takes act 3's branch for it.
@@ -834,7 +835,8 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
   with the entry's key and, where act 3 made no search, each of the search, the three writes and the record's
   version that the
   operator file does not state
-  for `{evidence_store}`; a claim of act 4 that `{evidence_store}` refused for another cause or left with no answer,
+  for `{evidence_store}`; a claim of act 4 that found a record, that `{evidence_store}` refused for another cause or
+  left with no answer,
   with its time and the answer of the search behind it; where a read of the C1 record, ahead of a send or in the
   Precondition's acts 5 to 8, left the record unread, or the bound of a joining handler's wait ended that wait while
   another handler's naming stood, that read or that bound with its time and what it gave, the words that the record
