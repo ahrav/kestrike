@@ -1024,9 +1024,11 @@ fn journal_at_rest(round: &Round<'_, '_>) -> bool {
 /// slots than the plan's storage holds starts none; 2,049 keys of one extent hold two entries each, 4,098. The
 /// policy's bounds are written out for that sizing: a pass of at most the 2,049 keys the index admits, over
 /// the storage's 4,098 slots, with a side list of an entry and a word for each key. An idle tenure's pass
-/// starts at the ceiling and writes the slot's units at 100 microseconds a unit, so the record names the
-/// checkpoint inside the thousand rounds behind the ceiling's 600,000, and no earlier. A tenure that has named
-/// none by then is stopped, and the case fails for the checkpoint it does not name.
+/// starts at the ceiling and walks 41 slots a turn, 50 turns over the lab's slots and 100 over the wider sizing's,
+/// then writes the one unit of its empty checkpoint and publishes it, so the record names the checkpoint inside
+/// the thousand rounds behind the ceiling's 600,000, and no earlier. A tenure that has named none by then is
+/// stopped, and the case fails for the checkpoint it does not name. The policy's pacing, the capture's headroom
+/// and the roll cap are written out as well, and the two members the plan leaves to its caller stand unset.
 #[test]
 fn an_owner_from_the_plan_names_a_checkpoint_one_time_ceiling_behind_its_start() {
     let wide = Config {
@@ -1059,7 +1061,7 @@ fn an_owner_from_the_plan_names_a_checkpoint_one_time_ceiling_behind_its_start()
     }
     let plan = planned(&wide).expect("the configuration plans");
     let serving = plan.serving(Plane(Box::new(fresh_tests::plane())), wide.periods);
-    let (policy, _) = serving.capture.expect("the plan gives a capture policy");
+    let (policy, headroom) = serving.capture.expect("the plan gives a capture policy");
     let bounds = (
         policy.n_max,
         policy.slot_bound,
@@ -1067,7 +1069,16 @@ fn an_owner_from_the_plan_names_a_checkpoint_one_time_ceiling_behind_its_start()
         policy.extent_words,
     );
     assert_eq!(bounds, (2_049, 4_098, 2_049, 2_049));
+    // A pass starts 60 seconds behind the last pass's start and writes a unit each 100 microseconds, one round of
+    // the serve loop, under a headroom of the start's budget's size, 2^30 bytes.
+    let paced = (
+        policy.time_ceiling_ns,
+        policy.paced_unit_ns,
+        headroom.limit(),
+    );
+    assert_eq!(paced, (60_000_000_000, 100_000, 1 << 30));
     assert_eq!(serving.roll.map(|roll| roll.cap_us()), Some(10_000_000));
+    assert!(serving.requests.is_none() && serving.status_us.is_none());
 }
 
 /// A power cut behind an acknowledged PUT on a fresh volume restarts warm on that object. A fresh tenure's
