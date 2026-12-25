@@ -94,6 +94,8 @@ fn version_answers_with_the_build_s_revision_and_the_formats_of_its_commands_ahe
             &["clock-probe", "--scale", asked],
             &["bind-record", "--state-dir", asked],
             &["bind-starts", asked],
+            &["format-set", asked],
+            &["format-compare", "--present", asked],
             &["version", asked],
         ] {
             let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
@@ -990,6 +992,295 @@ fn bind_record_reads_a_directory_with_no_record_and_refuses_an_argument_outside_
         );
     }
     fs::remove_dir(&dir).unwrap();
+}
+
+mod format_words {
+    use std::ffi::{CString, OsStr};
+    use std::fs;
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Path;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    use kestrike::failover::rollout::{Family, FormatSet};
+    use kestrike::version::{Declared, SET_BYTES};
+    use sha2::Digest;
+
+    use super::{inspect, scratch, status, version};
+
+    const CENSUS: &str = "family=Census reads=1-1 writes=1-1\n";
+    const PROBE: &str = "family=Probe reads=1-1 writes=1-1\n";
+    const SET: &str = "give format-set
+  prints format-set=<form>, then executable-sha256= with the SHA-256 of the file this process runs from, the kestrike-inspect executable, then one line for each format family of this build: family=<name> reads=<low>-<high> writes=<low>-<high>
+  the digest is of the kestrike-inspect file alone: a release lists a set under the digest of the executable that seals a host's report
+  exit 0: the set is printed
+  exit 2: an argument, an executable that cannot be read or a set that cannot be written";
+    const COMPARE: &str = "give format-compare --present <file> --target <file>
+  each file holds one set as format-set prints it, and each row is read by its family's name
+  exit 0: compatible: each of the two builds reads every version the other writes, in every family
+  exit 1: incompatible, with the first family that fails: PresentReads where the present build does not read a version the target writes, TargetReads where the target does not read a version the present build writes
+  exit 2: an argument, a file that cannot be read, a file that is no set of this build's form with each family of this build once, or an answer that cannot be written";
+
+    fn plain() -> String {
+        let mut text = format!("format-set=1\nexecutable-sha256={}\n", "ab".repeat(32));
+        for family in Family::ALL {
+            text.push_str(&format!("family={family:?} reads=1-1 writes=1-1\n"));
+        }
+        text
+    }
+
+    fn words<'a>(present: &'a Path, target: &'a Path) -> [&'a OsStr; 5] {
+        [
+            "format-compare".as_ref(),
+            "--present".as_ref(),
+            present.as_os_str(),
+            "--target".as_ref(),
+            target.as_os_str(),
+        ]
+    }
+
+    fn compared(dir: &Path, present: &str, target: &str) -> (Option<i32>, String, String) {
+        let (old, new) = (dir.join("present.set"), dir.join("target.set"));
+        fs::write(&old, present).unwrap();
+        fs::write(&new, target).unwrap();
+        let output = inspect(&words(&old, &new));
+        (
+            status(&output),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    }
+
+    fn refusal(name: &str, path: &Path, said: &str) -> String {
+        format!("kestrike-inspect: format-compare: {name} {path:?}: {said}\n")
+    }
+
+    #[test]
+    fn format_set_prints_the_digest_of_the_inspector_s_file_and_a_row_for_each_family_of_this_build()
+     {
+        let printed = inspect(&["format-set".as_ref()]);
+        assert_eq!(String::from_utf8_lossy(&printed.stderr), "");
+        assert_eq!(status(&printed), Some(0));
+        let file = fs::read(env!("CARGO_BIN_EXE_kestrike-inspect")).unwrap();
+        let digest: [u8; 32] = sha2::Sha256::digest(&file).into();
+        let digits: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+        let mut expected = format!("format-set=1\nexecutable-sha256={digits}\n");
+        for family in Family::ALL {
+            expected.push_str(&version::both(family));
+            expected.push('\n');
+        }
+        let text = String::from_utf8(printed.stdout).unwrap();
+        assert_eq!(text, expected);
+        let set = FormatSet::current();
+        assert_eq!(Declared::read(&text), Ok(Declared { digest, set }));
+        let refused = inspect(&["format-set".as_ref(), "--digest".as_ref()]);
+        assert_eq!(status(&refused), Some(2));
+        assert_eq!(refused.stdout, b"");
+        assert_eq!(
+            String::from_utf8_lossy(&refused.stderr),
+            format!("kestrike-inspect: format-set: unknown argument --digest; {SET}\n")
+        );
+    }
+
+    #[test]
+    fn format_compare_ends_0_for_two_sets_that_each_read_every_version_the_other_writes() {
+        let dir = scratch("format-compatible");
+        let wide = plain().replace(CENSUS, "family=Census reads=1-2 writes=1-1\n");
+        let ahead = plain().replace(CENSUS, "family=Census reads=1-2 writes=2-2\n");
+        let own = String::from_utf8(inspect(&["format-set".as_ref()]).stdout).unwrap();
+        for (present, target) in [(&wide, &ahead), (&ahead, &wide), (&own, &own)] {
+            assert_eq!(
+                compared(&dir, present, target),
+                (Some(0), "compatible\n".to_owned(), String::new())
+            );
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn format_compare_ends_1_with_the_first_family_in_the_build_s_order_and_the_side_that_cannot_read()
+     {
+        let dir = scratch("format-refused");
+        let old = plain();
+        let new = old.replace(CENSUS, "family=Census reads=1-2 writes=2-2\n");
+        let said = |refusal: &str| {
+            let answer = format!("incompatible refusal={refusal}(Census)\n");
+            (Some(1), answer, String::new())
+        };
+        assert_eq!(compared(&dir, &old, &new), said("PresentReads"));
+        assert_eq!(compared(&dir, &new, &old), said("TargetReads"));
+        let both = new.replace(PROBE, "family=Probe reads=2-2 writes=2-2\n");
+        let mut lines: Vec<&str> = both.lines().collect();
+        lines[2..].reverse();
+        assert_eq!(lines[2], "family=AttachmentEra reads=1-1 writes=1-1");
+        assert_eq!(lines[3], "family=Probe reads=2-2 writes=2-2");
+        let reversed = format!("{}\n", lines.join("\n"));
+        assert_eq!(compared(&dir, &old, &reversed), said("PresentReads"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn format_compare_ends_2_and_names_the_family_or_the_line_of_a_file_that_is_no_set_of_this_build()
+     {
+        let dir = scratch("format-malformed");
+        let whole = plain();
+        let census = |row: &str| whole.replace(CENSUS, row);
+        for (text, said) in [
+            (
+                census("family=Status reads=1-1 writes=1-1\n"),
+                "the family \"Status\" is none of this build's",
+            ),
+            (format!("{whole}{CENSUS}"), "the family Census stands twice"),
+            (census(""), "the family Census is missing"),
+            (
+                whole.replacen("format-set=1", "format-set=2", 1),
+                "the first line is \"format-set=2\", where a set of form 1 opens with format-set=1",
+            ),
+            (
+                whole.strip_suffix('\n').unwrap().to_owned(),
+                "the text does not end in a line feed",
+            ),
+            (
+                whole.replacen("=ab", "=AB", 1),
+                "the second line is no executable-sha256= with 64 lowercase hexadecimal digits",
+            ),
+            (
+                census("family=Census reads=1-1 writes=01-1\n"),
+                "line 6 is no family=<name> reads=<low>-<high> writes=<low>-<high>",
+            ),
+            (
+                census("family=Census reads=1-1 writes=1-2\n"),
+                "the rows are no format set: Range(Census)",
+            ),
+        ] {
+            let (present, target) = (dir.join("present.set"), dir.join("target.set"));
+            assert_eq!(
+                compared(&dir, &text, &whole),
+                (Some(2), String::new(), refusal("--present", &present, said))
+            );
+            assert_eq!(
+                compared(&dir, &whole, &text),
+                (Some(2), String::new(), refusal("--target", &target, said))
+            );
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn format_compare_ends_2_for_a_path_that_gives_no_set_s_text_and_waits_for_no_writer_of_a_fifo()
+    {
+        let dir = scratch("format-unread");
+        let whole = dir.join("whole.set");
+        fs::write(&whole, plain()).unwrap();
+        let absent = dir.join("absent.set");
+        let long = dir.join("long.set");
+        fs::write(&long, vec![b'a'; usize::try_from(SET_BYTES).unwrap() + 1]).unwrap();
+        let outside = dir.join("outside.set");
+        fs::write(&outside, b"format-set=1\n\xff\n").unwrap();
+        let fifo = dir.join("fifo.set");
+        let c_path = CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `c_path` is a NUL-terminated string that outlives the call.
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+        for (path, said) in [
+            (&absent, "No such file or directory (os error 2)"),
+            (&dir, "not a regular file"),
+            (&fifo, "not a regular file"),
+            (&long, "longer than 65536 bytes"),
+            (&outside, "invalid utf-8 sequence of 1 bytes from index 13"),
+        ] {
+            for (name, present, target) in [("--present", path, &whole), ("--target", &whole, path)]
+            {
+                let mut child = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
+                    .env_clear()
+                    .args(words(present, target))
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while child.try_wait().unwrap().is_none() {
+                    if Instant::now() >= deadline {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        panic!("{name} {path:?}: the word still ran after ten seconds");
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                let output = child.wait_with_output().unwrap();
+                assert_eq!(
+                    String::from_utf8_lossy(&output.stderr),
+                    refusal(name, path, said)
+                );
+                assert_eq!(status(&output), Some(2), "{name} {path:?}");
+                assert_eq!(output.stdout, b"", "{name} {path:?}");
+            }
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn format_compare_refuses_a_command_line_outside_its_form_with_its_usage() {
+        for (words, said) in [
+            (
+                &["format-compare"][..],
+                "--present and --target are required",
+            ),
+            (
+                &["format-compare", "--target", "a"],
+                "--present and --target are required",
+            ),
+            (
+                &["format-compare", "--present", "a", "--present", "b"],
+                "--present is given twice",
+            ),
+            (
+                &["format-compare", "--present", "a", "--target"],
+                "--target needs a value",
+            ),
+            (&["format-compare", "a", "b"], "unknown argument a"),
+        ] {
+            let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
+            let refused = inspect(&args);
+            assert_eq!(status(&refused), Some(2), "{words:?}");
+            assert_eq!(refused.stdout, b"", "{words:?}");
+            assert_eq!(
+                String::from_utf8_lossy(&refused.stderr),
+                format!("kestrike-inspect: format-compare: {said}; {COMPARE}\n")
+            );
+        }
+    }
+
+    #[test]
+    fn an_answer_that_standard_output_refuses_ends_2_and_names_the_write() {
+        let dir = scratch("format-full");
+        let whole = dir.join("whole.set");
+        fs::write(&whole, plain()).unwrap();
+        let compare = words(&whole, &whole);
+        for (word, args) in [
+            ("format-set", &["format-set".as_ref()][..]),
+            ("format-compare", &compare[..]),
+        ] {
+            let full = fs::OpenOptions::new()
+                .write(true)
+                .open("/dev/full")
+                .expect("premise: /dev/full opens for writing");
+            let output = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
+                .env_clear()
+                .args(args)
+                .stdout(full)
+                .output()
+                .unwrap();
+            assert_eq!(
+                String::from_utf8_lossy(&output.stderr),
+                format!(
+                    "kestrike-inspect: {word}: writing the answer: No space left on device (os error 28)\n"
+                )
+            );
+            assert_eq!(status(&output), Some(2), "{word}");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
 
 /// `kestrike-inspect clock-probe` over a segment and a marker device that each case writes in a scratch

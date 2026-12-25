@@ -4,13 +4,16 @@
 //!     --read-attempts <n> --bracket-limit-ns <n> --max-uncertainty-ns <n> <--wait-ms <n>|--no-wait-bound>
 //! kestrike-inspect bind-record --state-dir <dir> --volume <id> --address <pci> [--eni <id>]
 //! kestrike-inspect bind-starts --ran <seconds> [--span <seconds>]
+//! kestrike-inspect format-set
+//! kestrike-inspect format-compare --present <file> --target <file>
 //! kestrike-inspect --version
 //! ```
 //!
 //! `main` answers `--version` or `-V` anywhere among the arguments through `version::answer` and returns its
 //! status. Otherwise the first argument selects the command. `clock-probe` makes the bounded-clock reader's three preflight
 //! reads, as the `clock_probe` module states them. `bind-record` and `bind-starts` run `bind_words::record` and
-//! `bind_words::starts`. The image scan runs for every other command line.
+//! `bind_words::starts`. `format-set` and `format-compare` run `format_words::set` and `format_words::compare`.
+//! The image scan runs for every other command line.
 //!
 //! The scan covers the whole image by default. Each candidate verifies under
 //! the chunk length its own header states, and its line prints that length:
@@ -657,12 +660,12 @@ mod bind_words {
     const RECORD: &str =
         "give bind-record --state-dir <dir> --volume <id> --address <pci> [--eni <id>]";
 
-    fn refused(word: &str, sentence: &str) -> ExitCode {
+    pub(super) fn refused(word: &str, sentence: &str) -> ExitCode {
         let _ = writeln!(io::stderr(), "kestrike-inspect: {word}: {sentence}");
         ExitCode::from(2)
     }
 
-    fn options<const N: usize>(
+    pub(super) fn options<const N: usize>(
         names: [&str; N],
         mut args: impl Iterator<Item = OsString>,
     ) -> Result<[Option<OsString>; N], String> {
@@ -804,6 +807,107 @@ mod bind_words {
     }
 }
 
+mod format_words {
+    use std::ffi::OsString;
+    use std::fs::{File, OpenOptions};
+    use std::io::{self, Write};
+    use std::os::fd::AsFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::process::ExitCode;
+
+    use kestrike::failover::report::BuildIdentity;
+    use kestrike::failover::rollout::compatible;
+    use kestrike::version::{self, Declared};
+
+    use super::bind_words::{options, refused};
+
+    const SET: &str = "give format-set
+  prints format-set=<form>, then executable-sha256= with the SHA-256 of the file this process runs from, the kestrike-inspect executable, then one line for each format family of this build: family=<name> reads=<low>-<high> writes=<low>-<high>
+  the digest is of the kestrike-inspect file alone: a release lists a set under the digest of the executable that seals a host's report
+  exit 0: the set is printed
+  exit 2: an argument, an executable that cannot be read or a set that cannot be written";
+
+    const COMPARE: &str = "give format-compare --present <file> --target <file>
+  each file holds one set as format-set prints it, and each row is read by its family's name
+  exit 0: compatible: each of the two builds reads every version the other writes, in every family
+  exit 1: incompatible, with the first family that fails: PresentReads where the present build does not read a version the target writes, TargetReads where the target does not read a version the present build writes
+  exit 2: an argument, a file that cannot be read, a file that is no set of this build's form with each family of this build once, or an answer that cannot be written";
+
+    fn put(word: &str, text: &str, status: u8) -> ExitCode {
+        let written = (io::stdout().as_fd().try_clone_to_owned())
+            .map(File::from)
+            .and_then(|mut out| out.write_all(text.as_bytes()));
+        match written {
+            Ok(()) => ExitCode::from(status),
+            Err(error) => refused(word, &format!("writing the answer: {error}")),
+        }
+    }
+
+    pub(super) fn set(mut args: impl Iterator<Item = OsString>) -> ExitCode {
+        if kestrike::soak::limits_as_errors().is_err() {
+            return ExitCode::from(2);
+        }
+        if let Some(arg) = args.next() {
+            let sentence = format!("unknown argument {}; {SET}", arg.display());
+            return refused("format-set", &sentence);
+        }
+        match BuildIdentity::running().digest {
+            Some(digest) => put("format-set", &version::set_text(&digest), 0),
+            None => refused("format-set", "reading /proc/self/exe failed: no set"),
+        }
+    }
+
+    fn read(name: &str, path: &OsString) -> Result<Declared, String> {
+        let refusal = |cause: &dyn std::fmt::Display| format!("{name} {path:?}: {cause}");
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path)
+            .map_err(|error| refusal(&error))?;
+        match file.metadata() {
+            Ok(kind) if kind.is_file() => {}
+            Ok(_) => return Err(refusal(&"not a regular file")),
+            Err(error) => return Err(refusal(&error)),
+        }
+        match Declared::text(file) {
+            Ok(Some(text)) => Declared::read(&text).map_err(|refused| refusal(&refused)),
+            Ok(None) => Err(refusal(&format_args!(
+                "longer than {} bytes",
+                version::SET_BYTES
+            ))),
+            Err(error) => Err(refusal(&error)),
+        }
+    }
+
+    pub(super) fn compare(args: impl Iterator<Item = OsString>) -> ExitCode {
+        let refused = |sentence: String| refused("format-compare", &sentence);
+        if kestrike::soak::limits_as_errors().is_err() {
+            return ExitCode::from(2);
+        }
+        let [present, target] = match options(["--present", "--target"], args) {
+            Ok(values) => values,
+            Err(message) => return refused(format!("{message}; {COMPARE}")),
+        };
+        let (Some(present), Some(target)) = (present, target) else {
+            return refused(format!("--present and --target are required; {COMPARE}"));
+        };
+        let sets = read("--present", &present)
+            .and_then(|present| Ok((present, read("--target", &target)?)));
+        let (present, target) = match sets {
+            Ok(sets) => sets,
+            Err(sentence) => return refused(sentence),
+        };
+        match compatible(&present.set, &target.set) {
+            Ok(()) => put("format-compare", "compatible\n", 0),
+            Err(refusal) => put(
+                "format-compare",
+                &format!("incompatible refusal={refusal:?}\n"),
+                1,
+            ),
+        }
+    }
+}
+
 const SCAN_USAGE: &str = "give --image <path> [--range <start>:<end>]
   the scan reads 4096-byte unit boundaries from the window's start rounded up to one; a candidate is a boundary that starts with the record magic
   a window that starts at 0 and holds the first 32768 bytes has its two root slots read
@@ -840,6 +944,14 @@ fn main() -> ExitCode {
         Some("clock-probe") => {
             args.next();
             clock_probe::run(args)
+        }
+        Some("format-compare") => {
+            args.next();
+            format_words::compare(args)
+        }
+        Some("format-set") => {
+            args.next();
+            format_words::set(args)
         }
         _ => scan(args),
     }
