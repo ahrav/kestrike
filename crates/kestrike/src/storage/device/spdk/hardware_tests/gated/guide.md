@@ -1148,7 +1148,7 @@ The owner then runs the gated tenure with one adapter in front of its driver:
    for the terminal up to the limits' report timeout and sends no second write. A write that still owns its
    command at that timeout leaves its table contained: the stop is unproven and the device stays bound, as
    behind any unproven stop.
-5. **The record.** Behind the driver's stop and the device's hand-back the owner reads the shard record again
+5. **The record.** Behind the driver's stop and the owner's parting the owner reads the shard record again
    and publishes `cell-returned.<ordinal>` once, synced, and only then judges it.
 
 `cell-returned.<ordinal>` is one canonical JSON line with these members: `form`, `run`, `cycle`, `ordinal`,
@@ -1169,11 +1169,14 @@ A record passes where the open reads `refused` with `Exit::Retire restart::Check
 before equals the tenure after; the commands are one Report that ended in success; both counts of `barred` are
 0; the Report names one registrant, the type-2 holder, under an identifier other than `own`'s; `attach` holds
 one start and `own`'s identifier; the gate opened; the write ended with the generic status 0x83; and the
-driver stopped and the device was handed back.
+driver stopped. `handed_back` states whether the owner's own parting handed the device back. A gated start
+stops its unit behind a refused open, and the owner's parting then has no time left: the start's release, or
+the cell's `stop`, hands the device back, as behind any refused gated open. So a record passes with
+`handed_back` false, and the owner's own exit is 1 there.
 
 | Case | Exit 0 | Exit 1 | Exit 2 | Exit 3 |
 | --- | --- | --- | --- | --- |
-| `returned_owner` | its record passes and its end record reads clean | every other end | a refused input | the device served the write |
+| `returned_owner` | its record passes and its own parting handed the device back | every other end | a refused input | the device served the write |
 | `returned_start` | the record of the start it launched reads whole and passes | that start left no whole record, or one that fails | a refused input, as `start` | that record states a served write |
 | `returned_read` | the record passes beside the peer's two records | the record fails | a refused input | the record states a served write |
 

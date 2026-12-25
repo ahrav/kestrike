@@ -1169,7 +1169,8 @@ pub(crate) fn judged(record: &Value, limits: ReservationLimits) -> Result<Verdic
     }
     let gate = members(&top["gate"], &["by", "opened", "why"])?;
     let opened = flag(gate, "opened")?;
-    let (stopped, handed) = (flag(top, "driver_stopped")?, flag(top, "handed_back")?);
+    let stopped = flag(top, "driver_stopped")?;
+    flag(top, "handed_back")?;
     let report = match optional(top, "report") {
         None => None,
         Some(stated) => {
@@ -1255,9 +1256,6 @@ pub(crate) fn judged(record: &Value, limits: ReservationLimits) -> Result<Verdic
     };
     if !stopped {
         faults.push("the driver's stop is unproven".to_owned());
-    }
-    if !handed {
-        faults.push("the device was not handed back".to_owned());
     }
     Ok(Verdict {
         run,

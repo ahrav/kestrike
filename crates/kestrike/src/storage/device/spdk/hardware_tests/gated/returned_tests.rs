@@ -1267,11 +1267,7 @@ fn the_judge_names_each_condition_a_record_misses() {
     let case = returned(Planted::default());
     let limits = super::owner::limits().unwrap();
     type Plant = fn(&mut Value);
-    let rows: [(Plant, &str); 10] = [
-        (
-            |record| record["handed_back"] = json!(false),
-            "the device was not handed back",
-        ),
+    let rows: [(Plant, &str); 9] = [
         (
             |record| record["driver_stopped"] = json!(false),
             "the driver's stop is unproven",
@@ -1321,6 +1317,14 @@ fn the_judge_names_each_condition_a_record_misses() {
             verdict.faults
         );
     }
+    let mut parted_by_the_start = case.record.clone();
+    parted_by_the_start["handed_back"] = json!(false);
+    let verdict = judged(&parted_by_the_start, limits).unwrap();
+    assert_eq!(
+        (verdict.exit(), verdict.faults.len()),
+        (0, 0),
+        "the start hands the device back"
+    );
     let mut unsent = case.record.clone();
     unsent["write"] = Value::Null;
     let verdict = judged(&unsent, limits).unwrap();
