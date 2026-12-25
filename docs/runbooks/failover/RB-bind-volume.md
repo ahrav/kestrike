@@ -1557,17 +1557,20 @@ What the read does not see:
     readings of the processes and behind them. The tool asks that one cause again by itself: where the count of
     device events differs between the two readings and no reading found the volume in use, it makes the whole
     check again from its first reading, over a fresh mount table and with no pause, through four whole checks
-    in all for each of a bind's two checks (`UNUSED_TRIES` in `bind/identity.rs`). A use that a check found
-    prints `kestrike-bind: identity: in-use device=` at once, whatever the count read. Behind the bind, ahead of
+    in all for each of a bind's two checks (`UNUSED_TRIES` in `bind/identity.rs`). A check whose two loop
+    readings read two counts and that found a use ends as `kestrike-bind: identity: in-use device=`, with no
+    check made again. Behind the bind, ahead of
     a refusal's line and beside `bound`, the tool prints
     `kestrike-bind: identity: asked again what=loops count=<n>` on standard error once for each check it made
-    again, where `<n>` counts them through the run, six at the most. So this line behind `asked again` lines
-    means that the count moved inside each of four whole checks: the host was still sending device events
-    through all of them, as it does for a while behind a boot. The tool prints the same line behind one check,
-    with no `asked again` line for it, where a read of the loop devices failed: the host's count of device
+    again, where `<n>` counts them through both of the bind's checks, six at the most; the lines decide
+    nothing and name no cause of a refusal, and `bound` or the refusal's line with the exit status decides.
+    This line behind three or more `asked again` lines can mean that the count moved inside each of four whole
+    checks, as where the host still sends device events behind a boot. The tool prints the same line with no
+    check made again for it where a read of the loop devices failed: the host's count of device
     events was unreadable or moved across every pass over the loop devices, the listing of block devices or a
-    loop device's backing file was unreadable or stood under a mount, or a loop device's backing path read as
-    deleted or named no file that can back one. Under each cause the line is a refusal: the check had no
+    loop device's backing file was unreadable or stood under a mount, a loop device's backing path read as
+    deleted or named no file that can back one, or the kernel's record of a loop device was unreadable or named
+    another node than that path. Under each cause the line is a refusal: the check had no
     answer, the controller is still on `nvme`, and no later step follows it. Run step 2 and this step again,
     and where the refusal stays escalate to `{escalation_owner}` with the output.
   - The tool has printed no line by `{bind_wait}`: it can still be waiting in a reading, with its locks held, and
@@ -1582,8 +1585,10 @@ What the read does not see:
     those rows a check whose three readings each run to their last window takes 122 s on 400 processes with 8,800
     descriptors, 307 s on 1,000 with 70,000 and 522 s on 2,000 with 140,000. The tool makes that check again
     where a device event fell inside it, through four whole checks in all (the item on `what=loops` above), so
-    the fit of a bind whose four checks each run to their last window is four times those times: 488 s, 1,228 s
-    and 2,088 s. A site sets `{bind_wait}` at or above the fit of four checks for the largest table of its
+    the fit of the second check's closing windows, where each of its four checks runs to its last window, is
+    four times those times: 488 s, 1,228 s and 2,088 s. The first check, which makes no closing pass and can be
+    made four times as well, the rounds of each reading and the bind's other steps come on top, and no run timed
+    them. A site sets `{bind_wait}` at or above the fit of four checks for the largest table of its
     hosts, since a shorter wait escalates a bind that can still answer; the fit is no run, no run timed a check
     made again, and the longest refusal timed took 232.7 s. `ls -d /proc/[0-9]* | wc -l` prints the host's count
     of processes, and the first number of `cat /proc/sys/fs/file-nr` its count of open files, which is a lower bound

@@ -410,3 +410,48 @@ fn a_retried_check_whose_request_resolves_to_another_controller_refuses_as_chang
         "a namespace whose size changed beside the uevent of a retried check"
     );
 }
+
+#[test]
+fn a_retried_try_of_the_second_check_makes_its_closing_passes() {
+    let fixture = Rc::new(Fixture::new(4096));
+    let (moved, counted) = (Rc::clone(&fixture), Rc::clone(&fixture));
+    let steps: [Step; 3] = [
+        ("secondCapture", Box::new(|| ())),
+        (SECOND_READING, Box::new(move || send_uevents(&moved, 1))),
+        (
+            NEXT_TRY,
+            Box::new(move || counted.file("proc/stat", "cpu 1 2 3\n")),
+        ),
+    ];
+    assert_eq!(
+        bound(&fixture, steps.into()),
+        refused(
+            BindError::Identity(IdentityError::Unverifiable("rings-unread")),
+            1
+        ),
+        "a retried try that read no count of entered tasks, which a closing pass alone reads"
+    );
+}
+
+#[test]
+fn the_retries_of_both_checks_of_a_bind_add_up() {
+    let bound_across = |each: u32| {
+        let fixture = Rc::new(Fixture::new(4096));
+        let (first, first_read) = second_readings(&fixture, each);
+        let (second, second_read) = second_readings(&fixture, each);
+        let mut steps: VecDeque<Step> = first.into_iter().take(each as usize + 1).collect();
+        steps.push_back(("secondCapture", Box::new(|| ())));
+        steps.extend(second);
+        (bound(&fixture, steps), first_read.get(), second_read.get())
+    };
+    assert_eq!(
+        bound_across(1),
+        (granted(2), 2, 2),
+        "(the bind, the second loop readings of its first check, of its second)"
+    );
+    assert_eq!(
+        bound_across(3),
+        (granted(6), 4, 4),
+        "(the bind, the second loop readings of its first check, of its second)"
+    );
+}
