@@ -2696,8 +2696,10 @@ fn the_process_that_runs_the_chaos_cases_is_arranged_before_main() {
 }
 
 /// The size in bytes of the block the role frees first and of the run of chunks it then holds.
-/// The free of a mapped block of this size raises glibc's trim threshold to twice it in a
-/// process whose threshold no `mallopt` call has set.
+/// On a 64-bit target the free of a mapped block of this size raises glibc's trim threshold to
+/// about twice the block's chunk in a process whose threshold no `mallopt` call has set. On a
+/// 32-bit target glibc raises its thresholds for a mapped chunk of at most 512 KiB, and this
+/// block raises none.
 #[cfg(target_env = "gnu")]
 const RUN: usize = 8 << 20;
 
@@ -2706,15 +2708,19 @@ const RUN: usize = 8 << 20;
 #[cfg(target_env = "gnu")]
 const CHUNK: usize = 64 << 10;
 
-/// `resident` reads the resident size in kilobytes of the process `id` from that process's
-/// `smaps_rollup`, which the kernel sums from the process's page tables at the read. It
-/// returns `None` where the file does not read or holds no such line, as for a process that
-/// has ended.
+/// `anonymous` reads the anonymous memory in kilobytes of the process `id`, resident and swapped,
+/// from one read of that process's `smaps_rollup`, which the kernel sums from the process's page
+/// tables at the read. The sum holds the process's stacks and written data beside its arenas,
+/// and no page of a file. It returns `None` where the file does not read or lacks one of the two
+/// lines, as for a process that has ended.
 #[cfg(target_env = "gnu")]
-fn resident(id: u32) -> Option<usize> {
+fn anonymous(id: u32) -> Option<usize> {
     let rollup = fs::read_to_string(format!("/proc/{id}/smaps_rollup")).ok()?;
-    let size = rollup.lines().find_map(|line| line.strip_prefix("Rss:"))?;
-    size.trim().strip_suffix(" kB")?.parse().ok()
+    let kilobytes = |field: &str| -> Option<usize> {
+        let size = rollup.lines().find_map(|line| line.strip_prefix(field))?;
+        size.trim().strip_suffix(" kB")?.parse().ok()
+    };
+    kilobytes("Anonymous:")?.checked_add(kilobytes("Swap:")?)
 }
 
 /// `role_s_end` gives the exit status of the role `name` on a line of its own and then the
@@ -2761,13 +2767,17 @@ fn a_role_s_failed_summary_stands_quoted_in_the_text_of_its_end() {
 
 /// A process of the test executable returns to the system a run of chunks it frees at the top of
 /// an arena, also behind the free of a large mapped block. The role frees a block of [`RUN`]
-/// bytes and then holds and frees [`RUN`] bytes of chunks; the case reads the role's resident
-/// size from outside the role, ahead of the chunks, with them and behind their free.
+/// bytes and then holds and frees [`RUN`] bytes of chunks; the case reads the role's anonymous
+/// memory from outside the role, ahead of the chunks, with them and behind their free.
 ///
-/// The readings reject a start that makes no `mallopt` call: under glibc's own setting the free
-/// of the block raises the trim threshold to twice the block's size, and the freed chunks stay
-/// resident. The record of [`arranged`], which the case and the role each read, rejects a start
-/// whose call did not take.
+/// The record of [`arranged`], which the case and the role each read ahead of the readings,
+/// rejects a start that makes no `mallopt` call and a start whose call did not take. On a 64-bit
+/// target the readings reject a start whose record reads true while glibc still raises its
+/// thresholds: under glibc's own setting the free of the block raises the trim threshold to
+/// about twice the block's chunk, and the freed chunks stay resident. On a 32-bit target the
+/// block raises no threshold, so there the record alone rejects a start. The readings pin neither
+/// the option nor the value: a call of another option that ends the raise, or a trim threshold
+/// of up to the run's size, passes them.
 #[cfg(target_env = "gnu")]
 #[test]
 fn a_process_started_again_returns_a_freed_run_of_chunks_behind_the_free_of_a_large_block() {
@@ -2775,9 +2785,9 @@ fn a_process_started_again_returns_a_freed_run_of_chunks_behind_the_free_of_a_la
     if started_again(START).is_some() {
         let bench = PathBuf::from(std::env::var_os(BENCH).expect("the role is given its bench"));
         // A mark is one byte written to a file the role opens ahead of its first block, and a
-        // wait is a read of standard input, whose buffer the first wait makes. So the role takes
-        // no memory between the run's last chunk and the last reading, and no block of its own
-        // stands between the freed run and the arena's top.
+        // wait is a read of standard input, whose buffer the first wait makes. So the role's
+        // case takes no memory between the run's last chunk and the last reading, and no block
+        // of its own stands between the freed run and the arena's top.
         let mut marks = File::create_new(bench.join("marks")).expect("the role opens its marks");
         let mut reached = || {
             io::Write::write_all(&mut marks, b".").expect("the role marks its phase");
@@ -2839,7 +2849,7 @@ fn the_role_s_freed_run_read_from_outside() {
             }
             std::thread::sleep(Duration::from_millis(5));
         };
-        let size = reached.then(|| resident(child.id())).flatten();
+        let size = reached.then(|| anonymous(child.id())).flatten();
         let released = input
             .as_mut()
             .is_some_and(|input| io::Write::write_all(input, &[0]).is_ok());
@@ -2858,10 +2868,12 @@ fn the_role_s_freed_run_read_from_outside() {
     assert!(output.status.success(), "{}", role_s_end(NAME, &output));
     start.expect_taken();
     let (before, with, behind) = (sizes[0], sizes[1], sizes[2]);
+    // Half the run on each side: the allocator keeps its top padding and returns a free top in
+    // whole units of its own, which a later C library can make larger than a page.
     assert!(
-        with.saturating_sub(before) >= 6 << 10 && behind.saturating_sub(before) < 2 << 10,
-        "{RUN} bytes of chunks at the top of an arena of the role: {before} kB resident ahead \
-         of them, {with} kB with them and {behind} kB behind their free"
+        with.saturating_sub(before) >= 4 << 10 && behind.saturating_sub(before) < 4 << 10,
+        "{RUN} bytes of chunks at the top of an arena of the role: {before} kB of anonymous \
+         memory ahead of them, {with} kB with them and {behind} kB behind their free"
     );
 }
 
