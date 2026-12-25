@@ -937,7 +937,7 @@ fn started(cycle: &Cycle, host: &Host) -> (i32, Handed) {
 /// A gated start hands its owner's unit both words under the event arm with a named instant and neither under
 /// the control arm or with no instant. It exits 2 ahead of its launch for a word that neither reader of the
 /// instant's variable takes, under either arm, for `root-slot-landed`, and beside a writes record of another
-/// cycle. The unit unsets each name that either reader reads: the crash reader's three, then the arm's.
+/// cycle. The unit unsets all five reader names: the crash reader's three, the arm's and the clock's.
 #[test]
 fn a_gated_start_hands_its_owner_both_words_under_the_event_arm_and_neither_otherwise() {
     let host = Host::system();
@@ -949,6 +949,7 @@ fn a_gated_start_hands_its_owner_both_words_under_the_event_arm_and_neither_othe
     cycle.manifested();
     let mut names = Given::names();
     names.push(Reader::name(ARM));
+    names.push(Reader::name(super::clock::CLOCK));
     let rows = [
         (None, None, Some(None)),
         (Some("event"), None, Some(None)),
@@ -1018,6 +1019,7 @@ fn the_owner_s_unit_sets_both_words_where_the_start_names_an_instant_and_unsets_
             ),
             armed,
             None,
+            super::clock::Provider::Scripted,
         );
         let mut units = lingering();
         let now = Cell::new(0_u64);
