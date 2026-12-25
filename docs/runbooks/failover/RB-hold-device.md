@@ -15,7 +15,7 @@
 | Execution ownership | `{oncall}` executes; `{approver}` observes step F2. Step V4 has no executor or observer until an owner ruling names its decision. |
 | Verification | A hold that ends: the owner entry reads `serving` on a later report, or the shard record names its standby after a takeover; the shard's row in `status.json` no longer reads the blocker `DeviceFailureHold` and shows no `Replacing` state. The owner entry alone does not show it: while a slot host or every remaining candidate holds, the row keeps the blocker beside an owner that serves. A hold on a host other than the owner (step D1's Deviation) that ends: the row no longer reads the blocker `DeviceFailureHold` on a later tick, and no report of the holding host keeps an entry of phase held for the shard and its active volume. An impairment that cleared (step V1): the same active volume reads status `ok` and state `in-use`, as step V1 reads them, no replacement started, and the owner entry reads `serving`. An impaired volume that a flip left behind (step V1's Deviation): the shard record names another active volume at a later generation, and the new owner's entry reads `serving`. A path that ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation: the shard record and the volume record read as before, the owner entry reads as step V1, step V2 or the hold's step read it (its hold; `serving` for an impaired volume whose owner still serves; for a hold on another host or on none, step D1's Deviation, what step D1 read: no entry, an entry short of `serving`, or `serving`), and the escalation or the provider case is recorded. For step D1's Deviation the shard's row also still reads the blocker `DeviceFailureHold`, and the holding host's entry, where one holds, reads as step D1 recorded it. |
 | Escalation | `{escalation_provider}` for the volume; `{escalation_owner}` for the hold. |
-| Entry points | `hold-device` (page), `hold-recorded-holder` (page), the blocker `DeviceFailureHold` and the state `VolumeImpaired` in `status.json`. On this tree no hold at a device check gives `hold-device` or `DeviceFailureHold` an entry to fire on (step D1's Precondition). |
+| Entry points | `hold-device` (page), `hold-recorded-holder` (page), the blocker `DeviceFailureHold` and the state `VolumeImpaired` in `status.json`. On this tree no hold at a device check or of the lineage arm gives `hold-device`, `hold-recorded-holder` or `DeviceFailureHold` an entry to fire on (step D1's Precondition; [the lineage arm refused](#the-lineage-arm-refused)). |
 | Evidence | Report entries, `status.json` rows, the EC2 volume status reply and the provider case id, in `{evidence_store}`. |
 
 The lineage-arm section rests on the restart's lineage arm (`failover/restart.rs`, `Check::Lineage`). The index
@@ -347,7 +347,7 @@ which the host code builds a held incarnation's final status
 binary, which does not ship on this tree ([RB-activation](RB-activation.md)), publishes the refused attempt in a
 status of its own. A plain restart refused on
 a recorded holder (kind `restart`) fires no row: it shows as the blocker `RecordedHolderHold` on the shard's row
-in `status.json` ([RB-blocker](RB-blocker.md#a-recorded-holder-hold)).
+in `status.json` only where its entry reaches a report ([RB-blocker](RB-blocker.md#a-recorded-holder-hold)).
 
 ### Step L1: Read the arm's refusal
 
@@ -388,9 +388,10 @@ A device's registrant table holds at most `owner.registrant_max` registrations (
 that lists no record of the own pair and counts `N_reg` registrants refuses the arm with `Lineage::Full`
 (REGISTER-ROOM in `failover/restart.rs`), with no bump, no Register, no preempt and no session. It reads kind
 `lineage`, check `recorded-holder`, next `hold`. That refusal hands the host agent no final status, so it pages
-`hold-recorded-holder`, and the planner reads the blocker `DeviceFailureHold`, only where the owner binary, which
+`hold-recorded-holder` only where the owner binary, which
 does not ship on this tree ([RB-activation](RB-activation.md)), publishes the refused attempt in a status of its
-own. The check reads the Report #1 sample and reserves no slot. Nothing in the host ends
+own, and the planner reads the blocker `DeviceFailureHold` only where that entry also stands in phase held at the
+record's tenure ([step D1](#step-d1-read-the-hold)). The check reads the Report #1 sample and reserves no slot. Nothing in the host ends
 that hold by itself, since the pair drop and the reclaim need a serving owner past its fencing boundary: it ends
 when the standby takes over. The one removal of a registration under an ended key the code has is the owner's, as
 the sole holder of the reservation on a Report that counts at most `N_reg` (`EndedPreempt::resolve` in

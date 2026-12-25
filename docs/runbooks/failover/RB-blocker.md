@@ -635,8 +635,10 @@ cause; that this incarnation refused on it shows only in its refused `open` line
 ## A recorded-holder hold
 
 A plain restart refused on a recorded holder reads kind `restart`, check `recorded-holder`, next `hold` and fires no
-row; the reconciler shows it as the blocker `RecordedHolderHold` on the shard's row (`zone_loop/plan.rs`). The row that
-tickets a shard that stays blocked this way is `shard-blocked`. A restart refuses `unfenced` in its place for a holder
+row; the reconciler shows it as the blocker `RecordedHolderHold` on the shard's row (`zone_loop/plan.rs`) only where its
+entry reaches a report. The row that tickets a shard that stays blocked this way is `shard-blocked`. Where no entry
+does, the shard reads as a hold with no entry does ([a restart held on a store error](#a-restart-held-on-a-store-error)):
+`producer-missing` counts the volume, and `shard-silent` the shard where its row reads `Silent`. A restart refuses `unfenced` in its place for a holder
 whose latest entry is ended with no mark. That restart ends `Exit::Held` ahead of its bump, and the host publishes no
 entry for it (`held_status` in `host/recover.rs` publishes the hold of an unknown or an unsent bump alone): the shard's
 row names no blocker for it, and the active volume's record shows it, by the second item below.
@@ -653,9 +655,9 @@ The code ends it this way (RECORDED-HOLDER-HOLD in `failover/restart.rs`):
   host agent no final status, so `hold-recorded-holder` pages on it only where the owner binary, which does not
   ship on this tree ([RB-activation](RB-activation.md)), publishes the refused attempt in a status of its own
   ([RB-hold-device](RB-hold-device.md#a-full-registrant-table)). The hold remains only when a
-  step of the arm fails; that pages `hold-recorded-holder`, on the same condition, when the
+  step of the arm fails; on the same condition, that pages `hold-recorded-holder` when the
   Register, the preempt or Report #2 failed ([RB-hold-device](RB-hold-device.md#the-lineage-arm-refused)), and
-  shows as this blocker when the arm was superseded or an observed Report #2 refused; a failed reread of the
+  shows as this blocker when an observed Report #2 refused; a failed reread of the
   arm pages `hold-store` only where its entry reaches a report: a hold that ended `Exit::Held` leaves the host's
   reports none ([the store hold](#a-restart-held-on-a-store-error)). Each refusal of the arm consumed
   one `E`, and the rerun takes the arm again at the next `E`. Where the host is the target of a planned handoff
@@ -832,9 +834,8 @@ successor observation or a planned exit closed the flip first. It ends at its ne
   `entries.ended` reads `deposed`, and a fresh report holds an entry of the shard that reads `serving` at a
   later tenure. Or `entries.ended` reads `rerun` and `entries.recovery.kind` reads `restart` or `lineage`: the
   next incarnation runs the same-host restart, whose first Report judges the holder. The attempt starts as kind
-  `restart`. It reads `lineage` once the restart completed through the lineage arm, or refused at the arm's
-  full-table check, its Register, its preempt, its Report #2 command or a Report #2 it could not read
-  (`RecoveryStatus::lineage` and `refuse` in `failover/report/recovery.rs`). Or `entries.ended` reads
+  `restart`. It reads `lineage` once the restart completed through the lineage arm
+  (`RecoveryStatus::lineage` in `failover/report/recovery.rs`). Or `entries.ended` reads
   `stopped`, which only an entry whose withdrawal reads `planned` reaches: its submitted transfer committed and the
   shard record names another host owner, or a stop request ended the process while that transfer was
   outstanding. Every other withdrawal of this section ends the serving tenure on the turn that takes it, ahead

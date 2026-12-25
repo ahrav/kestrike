@@ -3326,7 +3326,7 @@
   {"case": "the_committed_device_hold_runbook_says_that_no_hold_at_a_device_check_has_an_entry_on_this_tree",
    "document": "docs/runbooks/failover/RB-hold-device.md",
    "region": [{"row": "Entry points"}],
-   "equals": "`hold-device` (page), `hold-recorded-holder` (page), the blocker `DeviceFailureHold` and the state `VolumeImpaired` in `status.json`. On this tree no hold at a device check gives `hold-device` or `DeviceFailureHold` an entry to fire on (step D1's Precondition)."},
+   "equals": "`hold-device` (page), `hold-recorded-holder` (page), the blocker `DeviceFailureHold` and the state `VolumeImpaired` in `status.json`. On this tree no hold at a device check or of the lineage arm gives `hold-device`, `hold-recorded-holder` or `DeviceFailureHold` an entry to fire on (step D1's Precondition; [the lineage arm refused](#the-lineage-arm-refused))."},
   {"case": "the_committed_device_hold_runbook_says_that_no_hold_at_a_device_check_has_an_entry_on_this_tree",
    "document": "docs/runbooks/failover/RB-hold-device.md",
    "region": [{"step": "D1", "field": "Precondition"}],

@@ -588,10 +588,11 @@
   publishes the refused attempt in a status of its own
   ([RB-hold-device](RB-hold-device.md#the-lineage-arm-refused)). A bump of unknown outcome pages
   `unknown-recovery-write` under check `bump` ([RB-unknown-write](RB-unknown-write.md)). A Report #2 that refused
-  on what it shows fires no row and reads as the blocker `RecordedHolderHold`
+  on what it shows fires no row and reads as the blocker `RecordedHolderHold` only where its entry reaches a report
   ([RB-blocker](RB-blocker.md#a-recorded-holder-hold)). A failed reread of the arm is a store hold
   ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)): the client reads every failed read
-  `unavailable`. Where the hold's entry reaches a report the readings below this list apply. A gate rebuilt from
+  `unavailable`. Where the hold's entry reaches a report the readings below this list apply; where none does, the
+  shard reads as [RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error) states for a hold with no entry. A gate rebuilt from
   the controller's log holds neither kept reading for an action it restores (`Gate::rebuild` in
   `failover/rollout/gate.rs`): it releases the action only where it reads condition 2 and condition 6 itself.
   [RB-wave](RB-wave.md) step 7 governs `Abandon`; target ownership and a matching `exited` do not prove
