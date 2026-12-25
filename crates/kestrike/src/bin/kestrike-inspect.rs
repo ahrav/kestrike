@@ -2441,10 +2441,12 @@ mod scan_tests {
     /// the record's line is due at the first read past the stride, the write ahead of that read is refused
     /// and the read is not asked: a scan that dropped that error reads on. With the clock still, the refused
     /// write is the last one, behind every read: a scan that dropped that error ends with a report. Over 300
-    /// records with the clock still, the refused write is a full buffer's, inside a record's line, and no
-    /// read of the last record is asked: a scan that dropped a line's error reads to the end. A scan that
-    /// kept each read it asked as the failed one names a read in each. An output that refuses its first
-    /// write ends the scan ahead of its first read.
+    /// records with the clock still, the refused write is the first of a full buffer, inside a record's line:
+    /// the last read asked is of the first record whose line does not fit 65,536 bytes of lines, counted in
+    /// the whole scan's output. A scan that dropped a line's error reads on, and a scan under a buffer a line
+    /// or more smaller or larger, the writer's default of 8,192 bytes among them, stops at another record. A
+    /// scan that kept each read it asked as the failed one names a read in each. An output that refuses its
+    /// first write ends the scan ahead of its first read.
     #[test]
     fn a_write_that_fails_behind_the_first_line_ends_the_scan_as_a_write() {
         let bytes = record_and_zeros();
@@ -2475,11 +2477,29 @@ mod scan_tests {
 
         let mut unit = BODY.to_vec();
         unit.resize(UNIT, 0);
+        let dense = scan(&unit.repeat(300), Duration::ZERO, None, usize::MAX);
+        assert_eq!(dense.ended, Ok(()));
+        // How many records' lines the buffer holds behind the image's line, which is written by itself.
+        let mut lines = 0;
+        let fit = dense
+            .written
+            .lines()
+            .skip(1)
+            .take_while(|line| {
+                lines += line.len() + 1;
+                line.starts_with("record at ") && lines <= 65_536
+            })
+            .count();
+        assert!(
+            (1..299).contains(&fit),
+            "premise: the lines of 300 records pass 65,536 bytes: those of {fit} fit"
+        );
         let full = scan(&unit.repeat(300), Duration::ZERO, None, 1);
         assert_eq!(full.ended, refused);
-        assert!(
-            full.reads.iter().all(|read| read.0 < 299 * UNIT as u64),
-            "no read of the last record is asked"
+        assert_eq!(
+            full.reads.last().map(|read| read.0 as usize / UNIT),
+            Some(fit),
+            "the last read asked is of the first record whose line does not fit 65,536 bytes"
         );
         assert_eq!(full.written, "image\n");
 
