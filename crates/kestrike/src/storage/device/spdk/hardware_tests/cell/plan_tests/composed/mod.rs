@@ -8,6 +8,7 @@ mod measure_tests;
 mod ops;
 mod ops_tests;
 mod plan;
+mod publish_tests;
 mod rig;
 mod rig_tests;
 mod run;
