@@ -627,38 +627,112 @@ fn lost_telemetry_failed_restoration_partial_injection_and_failed_start_earn_no_
     );
 }
 
-/// During the pre-launch check, the mappings file loses the volume entry, disappears, or lists a
-/// local NVMe device for the same volume; the check after readiness rejects the target as INVALID
-/// before fault injection.
+/// While the first target check describes the volumes, the mappings file changes to list a local
+/// NVMe device under the contract's volume. The launch reads the contract's volume from that record
+/// and starts the case; the check after readiness rejects the record as INVALID before fault
+/// injection.
 #[test]
-fn a_mapping_that_goes_missing_after_the_spawn_is_invalid_and_still_leaves_a_receipt() {
-    for (post, reason) in [
-        (Post::Replace(Vec::new()), "the mappings record no volume"),
-        (Post::Remove, "the mappings file cannot be read"),
-        (
-            Post::Replace(recorded("nvme", "1d0f:cd01").into_bytes()),
-            "the mappings record kind ['nvme'] on ['1d0f:cd01'], which is no EBS volume",
-        ),
-    ] {
-        let mut scene = Scene::new("mapping-gone", "fis-read-latency");
-        let eligible = volume(&[]);
-        scene.replies(vec![describe(
-            Some(crate::fis_support::episode::described(&[eligible])),
+fn a_record_that_turns_local_ahead_of_the_launch_is_refused_behind_readiness() {
+    let mut scene = Scene::new("local-ahead-of-launch", "fis-read-latency");
+    let eligible = volume(&[]);
+    scene.replies(vec![describe(
+        Some(crate::fis_support::episode::described(&[eligible])),
+        1.0,
+    )]);
+    scene.plane.clock.post_at(
+        T0 + 0.5,
+        scene.path("mappings"),
+        Post::Replace(recorded("nvme", "1d0f:cd01").into_bytes()),
+    );
+    scene.ready_at(T0 + 1.5, 1);
+    let ran = scene.run();
+    assert_eq!(ran.stopped, None);
+    let (verdict, first) = ran.verdict();
+    assert_eq!(verdict, "INVALID");
+    let reason = "the mappings record kind ['nvme'] on ['1d0f:cd01'], which is no EBS volume";
+    assert!(first.contains(reason), "{first}");
+    assert_eq!(scene.calls(), [DESCRIBE], "nothing was injected");
+    assert!(ran.started, "the case had started");
+}
+
+/// While the first target check describes the volumes, the mappings file changes to the same record
+/// under another volume, to an empty file, or to no file. The launch holds the volume of the facts
+/// it reads for the launch identity to the contract's volume: each run is INVALID with the target
+/// check's sentence in the section and its status at NOT_STARTED, no start is asked of the plane,
+/// and the episode holds no case, no launch identity and no case log. In the control the file's own
+/// bytes are written again at that moment, and the case starts.
+#[test]
+fn a_mapping_that_changes_ahead_of_the_launch_s_read_is_invalid_and_starts_no_case() {
+    let slow = || {
+        describe(
+            Some(crate::fis_support::episode::described(&[volume(&[])])),
             1.0,
-        )]);
+        )
+    };
+    type Change = fn(String) -> Post;
+    let changes: [(&str, Change); 3] = [
+        ("another volume", |own| {
+            Post::Replace(
+                own.replace(crate::fis_support::VOLUME, "vol-0fedcba9876543210")
+                    .into_bytes(),
+            )
+        }),
+        ("an empty file", |_| Post::Replace(Vec::new())),
+        ("no file", |_| Post::Remove),
+    ];
+    for (change, post) in changes {
+        let mut scene = Scene::new("mapping-changed-ahead-of-launch", "fis-read-latency");
+        let own = fs::read_to_string(scene.path("mappings")).expect("the mappings file reads");
+        scene.replies(vec![slow()]);
         scene
             .plane
             .clock
-            .post_at(T0 + 0.5, scene.path("mappings"), post);
+            .post_at(T0 + 0.5, scene.path("mappings"), post(own));
         scene.ready_at(T0 + 1.5, 1);
         let ran = scene.run();
-        assert_eq!(ran.stopped, None);
-        let (verdict, first) = ran.verdict();
-        assert_eq!(verdict, "INVALID");
-        assert!(first.contains(reason), "{first}");
-        assert_eq!(scene.calls(), [DESCRIBE], "nothing was injected");
-        assert!(ran.started, "the case had started");
+        assert_eq!(ran.stopped, None, "{change}");
+        assert_eq!(
+            ran.verdict(),
+            (
+                "INVALID".to_owned(),
+                "unexpected targets ['vol-0123456789abcdef0']".to_owned()
+            ),
+            "{change}"
+        );
+        assert_eq!(
+            (ran.started, scene.plane.starts.log.len()),
+            (false, 0),
+            "{change}: the episode holds no case and the plane was asked for no start"
+        );
+        assert_eq!(
+            scene.calls(),
+            [DESCRIBE],
+            "{change}: the first check's describe is the only call"
+        );
+        assert_eq!(ran.status(), "NOT_STARTED", "{change}");
+        assert_eq!(ran.launch_identity, None, "{change}");
+        assert_eq!(ran.case_log, None, "{change}");
     }
+    let mut control = Scene::new("mapping-rewritten-ahead-of-launch", "fis-read-latency");
+    let own = fs::read(control.path("mappings")).expect("the mappings file reads");
+    control.replies(vec![slow(), describe(None, 0.0)]);
+    control
+        .plane
+        .clock
+        .post_at(T0 + 0.5, control.path("mappings"), Post::Replace(own));
+    control.ready_at(T0 + 1.5, 1);
+    let ran = control.run();
+    assert_eq!(ran.stopped, None);
+    assert_eq!(
+        (ran.started, control.plane.starts.log.len()),
+        (true, 1),
+        "the unchanged file starts the case, by one start"
+    );
+    assert_eq!(
+        control.calls(),
+        [DESCRIBE, DESCRIBE],
+        "the run passed readiness and its next check got no reply"
+    );
 }
 
 /// Between case start and readiness, the mappings file loses the volume entry, disappears, or lists
