@@ -548,7 +548,10 @@ pub(crate) fn use_tree_violations(
     }
 }
 
-const SOURCE_MAX: u64 = 4 << 20;
+/// The bound of one source's length in bytes. The walk below holds each
+/// file under a source root to it, and the rule scan's reader holds each
+/// file it reads outside that root to the same bound.
+pub(crate) const SOURCE_MAX: u64 = 4 << 20;
 
 /// Appends every `.rs` file under `dir`, recursively, to `found` as its
 /// path relative to `root` and its text.

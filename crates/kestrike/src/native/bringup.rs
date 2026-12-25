@@ -124,7 +124,7 @@ use super::dataplane::{
     start_port, stations, stop_allowed, stop_port,
 };
 use super::dma::{DmaPolicy, DmaReport};
-use super::ena::{EnaPort, PortError, PortReading, identified};
+use super::ena::{EnaPort, PortError, PortReading, Unclosed, identified};
 use super::env::{EnvConfig, EnvError, Environment, Reservation, Unfinished};
 use super::mempool::{MempoolError, OpsReport, PacketMempool};
 use super::pci::Command;
@@ -705,7 +705,7 @@ pub(crate) trait Stages<P: Platform> {
         &mut self,
         port: EnaPort<'e>,
         undone: &Unregistered<'_>,
-    ) -> Result<(), Box<(EnaPort<'e>, PortError)>>;
+    ) -> Result<(), Unclosed<'e>>;
     fn finish(&mut self, env: Environment, watchdog: &Watchdog) -> Result<(), Unfinished>;
     fn drop_view(&mut self, view: PacketPool<'_>);
     #[expect(
@@ -1025,10 +1025,10 @@ impl<P: Platform> Stages<P> for Native {
         &mut self,
         port: EnaPort<'e>,
         undone: &Unregistered<'_>,
-    ) -> Result<(), Box<(EnaPort<'e>, PortError)>> {
+    ) -> Result<(), Unclosed<'e>> {
         let closed = port.close(undone);
-        // SHOWN CONTROL: a closed port is the environment's hold of the function no longer.
-        if closed.is_ok() {
+        // SHOWN CONTROL: a port that the driver's close consumed, whatever its status, is the environment's hold of the function no longer.
+        if !matches!(closed, Err(Unclosed::Refused(_))) {
             self.custody.closed();
         }
         closed
@@ -1621,7 +1621,8 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
         if let Some(port) = port {
             in_time(&watchdog, ReleaseStage::PortClose)?;
             self.stages.close_port(port, &undone).map_err(|refused| {
-                behind(&watchdog, (ReleaseStage::PortClose, Cause::Port(refused.1)))
+                let cause = Cause::Port(refused.error());
+                behind(&watchdog, (ReleaseStage::PortClose, cause))
             })?;
             self.ran.push(ReleaseStage::PortClose);
         }
@@ -1722,3 +1723,7 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "bringup_custody_tests.rs"]
+mod custody_tests;

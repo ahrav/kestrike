@@ -20,8 +20,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use super::bringup::{
-    CallerStage, Cause, Custody, Dataplane, DataplaneConfig, Ended, Held, Release, ReleaseReport,
-    ReleaseStage, Returned, Stage, Stages, StartError, run,
+    CallerStage, Cause, Custody, Dataplane, DataplaneConfig, Ended, Held, Native, Release,
+    ReleaseReport, ReleaseStage, Returned, Stage, Stages, StartError, run,
 };
 use super::burst::{Burst, BurstError, BurstRefusal, BurstReport, Link, Port, Unproven};
 use super::dataplane::{
@@ -30,7 +30,7 @@ use super::dataplane::{
 };
 use super::dataplane_tests::{bound, host, mappings};
 use super::dma::{DmaPolicy, DmaReport};
-use super::ena::{EnaPort, PortError, PortReading};
+use super::ena::{EnaPort, PortError, PortReading, Unclosed};
 use super::env::{EnvConfig, EnvError, Environment, Reservation, Unfinished};
 use super::hosted::{self, Counts, Given, Locked, Ran, Record, Streams};
 use super::mempool::{MempoolError, OpsState, PacketMempool, Role};
@@ -42,7 +42,7 @@ use super::registration::{
     ArenaRegistration, DeviceId, DeviceLease, DeviceStopped, RegistrationError, RegistrationStep,
     Retained, Unregistered,
 };
-use super::registration_tests::{Call, Fake, Recorder, new_arena, register};
+use super::registration_tests::{Call, Fake, Recorder, new_arena, ready, register, watchdog};
 use super::watchdog::{Supervisor, Watchdog};
 use super::watchdog_tests::{self, scripted};
 use super::wire::{Station, Wire, WireError};
@@ -157,6 +157,8 @@ pub(super) enum Plant {
     NoRepeat,
     /// The port's stop stage of a start that attached no port records its call and reports the functions stopped with no clear made: a stop that reports a function it left enabled.
     UnclearedStop,
+    /// The port's driver fails its close with [`CLOSE_STATUS`].
+    FailedClose,
     /// The burst's hand-back stops the port, as a burst that settles a
     /// quarantined chain does.
     SettledBack,
@@ -210,6 +212,9 @@ pub(super) enum Seen {
 
 /// The code the planted unmap refusals return.
 const KEPT: OsCode = OsCode(libc::EBUSY);
+
+/// The status the port's driver gives its close under [`Plant::FailedClose`].
+const CLOSE_STATUS: i32 = -libc::EIO;
 
 /// What a script has recorded, for a case on another thread than the script's own: a hosted start's stages run on its polling thread. It counts the acquisition and the release steps and how often a hosted start asked the stages to show its network function's bus mastering off, and holds that function's command register as the stages left it.
 #[derive(Default)]
@@ -644,9 +649,14 @@ impl Stages<TestPlatform> for Scripted {
         if self.script.plants(Plant::Unleased) {
             return Ok(port);
         }
+        let closed = match self.script.plants(Plant::FailedClose) {
+            true => CLOSE_STATUS,
+            false => 0,
+        };
         Ok(port
             .leased(registration.device_attached())
-            .driver_stop(move |_| if unproven { -libc::EIO } else { 0 }))
+            .driver_stop(move |_| if unproven { -libc::EIO } else { 0 })
+            .driver_close(move || closed))
     }
 
     fn map(&mut self, registration: &mut ArenaRegistration<'_>) -> Result<(), RegistrationError> {
@@ -960,10 +970,10 @@ impl Stages<TestPlatform> for Scripted {
         &mut self,
         port: EnaPort<'e>,
         undone: &Unregistered<'_>,
-    ) -> Result<(), Box<(EnaPort<'e>, PortError)>> {
+    ) -> Result<(), Unclosed<'e>> {
         if self.script.down(ReleaseStage::PortClose) {
             self.script.late_in(ReleaseStage::PortClose);
-            return Err(Box::new((port, PortError::State)));
+            return Err(Unclosed::Refused(Box::new(port)));
         }
         let closed = port.close(undone);
         self.expire_ahead_of(ReleaseStage::CallerDetach);
@@ -2427,6 +2437,105 @@ fn each_refused_release_stage_ends_the_release_there() {
             "{plant:?}: a port the release did not stop stops as its drop stops it"
         );
     }
+}
+
+/// A served start under `plant` whose release is required held at the
+/// port's close with the driver's status as the port's cause: each stage
+/// ahead of the port's close ran and is reported so, the port's close is
+/// called and is not among them, no stage behind it is called, the arena
+/// makes no unmap call and stays mapped, one teardown watchdog is armed,
+/// and nothing asks for containment: the port's stop was proven, which
+/// the function's clear bus mastering shows beside the stop's place among
+/// the stages that ran, and the teardown's deadline has not passed.
+fn held_at_the_failed_close(plant: Option<Plant>) {
+    let mut process = Process::new();
+    let (ended, log) = process.served(None, plant);
+    ended.body.expect("the start reached its body");
+    let stage = ReleaseStage::PortClose;
+    let at = DOWN.iter().position(|(down, _)| *down == stage).unwrap();
+    let ran: Vec<_> = DOWN[..at].iter().map(|(down, _)| *down).collect();
+    let held = match ended.release {
+        Err(held) => held,
+        Ok(report) => {
+            let stages = report.stages;
+            assert!(
+                stages.contains(&stage),
+                "a complete release closed the port"
+            );
+            panic!("the release names the port's close among the stages that ran: {stages:?}")
+        }
+    };
+    let called: Vec<_> = ran.iter().copied().chain([stage]).collect();
+    let cause = Cause::Port(PortError::Native("close", CLOSE_STATUS));
+    assert_eq!(held, Held { stage, cause, ran });
+    assert_eq!(downs(&log), called, "no stage behind the close is called");
+    assert_eq!(process.unmaps(), 0, "the arena makes no unmap call");
+    assert_eq!(process.mapped(), 1, "the held arena stays mapped");
+    assert_eq!(process.stages.armed, 1, "one teardown watchdog is armed");
+    let mastering = process.stages.pci.command() & BUS_MASTER;
+    assert_eq!(mastering, 0, "the port's stop cleared bus mastering");
+    let asked = process.supervisor.requests();
+    assert_eq!(asked, 0, "a proven stop, and the deadline has not passed");
+}
+
+/// Record `port-close-returns-the-drivers-failure`: a start whose port's
+/// driver fails its close ends with the release held at the port's close,
+/// with the driver's status as the port's cause. The caller's detach and
+/// every later stage are not called, so the caller keeps what its detach
+/// gives up, and the port's close is not among the stages the release
+/// reports as ran.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_port_whose_driver_fails_its_close_holds_the_release_at_the_port_s_close() {
+    held_at_the_failed_close(Some(Plant::FailedClose));
+}
+
+/// The control of `port-close-returns-the-drivers-failure`: over a driver
+/// whose close returns zero the release runs to its end, and the same
+/// check fails at its read of the release's outcome, which names the
+/// port's close among the stages that ran. A close that drops its driver's
+/// status gives a failed close that outcome as well.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+#[should_panic(expected = "the release names the port's close among the stages that ran")]
+fn negative_control_a_driver_whose_close_returns_zero_fails_the_hold_at_the_port_s_close() {
+    held_at_the_failed_close(None);
+}
+
+/// The native stages' close stage returns what the port's close returns:
+/// the release reads the port's close through it on a device. Over a
+/// stopped, detached port whose scripted driver fails its close, the stage
+/// hands back the native error of the step `close` with the status, and
+/// over a driver whose close returns zero it returns `Ok`. The stage makes
+/// the port's close and no other call, so no environment starts and no
+/// device is reached.
+///
+/// The case rejects a native stage that drops the port's refusal and
+/// returns `Ok`, over which a release on a device records a failed close
+/// as a stage that ran.
+#[test]
+fn the_native_close_stage_returns_what_the_port_s_close_returns() {
+    let (env, arena) = (Environment::detached(), new_arena());
+    let dir = Dir::new(0x0402, None);
+    let closed = |status: i32| {
+        let registration = ready(&env, &arena);
+        let function = Function::file_backed(&dir.0).unwrap();
+        let supervisor = Arc::new(Recorder::new());
+        let port = EnaPort::detached(function, None, registration.id(), true, supervisor)
+            .driver_close(move || status);
+        let undone = registration.unregister(&watchdog()).unwrap();
+        let closed = Stages::<TestPlatform>::close_port(&mut Native::default(), port, &undone);
+        closed.map_err(|refused| refused.error())
+    };
+    let refused = PortError::Native("close", CLOSE_STATUS);
+    assert_eq!(closed(CLOSE_STATUS), Err(refused));
+    assert_eq!(closed(0), Ok(()));
 }
 
 /// A watched release stage that refuses behind the teardown's deadline is

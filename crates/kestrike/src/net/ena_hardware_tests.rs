@@ -806,9 +806,10 @@ fn started<C: CallerStage<TestPlatform>>(
 /// never set up, which the pinned driver's two queue-release functions read
 /// without a null test: on a native install without the patch that guards
 /// them, this case faults inside the close. The release's report names the
-/// port's close as a stage that ran. The port's close hands on no status of
-/// the driver's own close, so the case shows that this close neither
-/// faulted nor held the release, and not what the driver returned.
+/// port's close as a stage that ran. The port's close returns the failure
+/// of the driver's own close, which holds the release at the port's close,
+/// so a report that names that stage as ran shows that the driver's close
+/// returned zero.
 /// The release stops the port where the port attached. Where the port's
 /// attach refuses, against this case's design, no port attached, and the
 /// release's stop stage clears the bus mastering of the function the
