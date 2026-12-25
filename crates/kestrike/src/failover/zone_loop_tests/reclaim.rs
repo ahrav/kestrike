@@ -2001,6 +2001,51 @@ fn the_exit_under_another_shard_s_name_keeps_the_shard_s_census_slot_until_the_c
     );
 }
 
+/// The slot's hold outlasts a survey that could not read the named shard. The scene is the slot's scene above.
+/// Behind the end of the candidate's entry one tick's reads of the other shard's record fail. The survey of that
+/// tick lists that shard unread, so it shows no exit and its plan holds no step of the candidate's entry; it
+/// refutes no exit either, and the census still lists the shard's slot on the candidate behind the tick, where a
+/// plan that reads a failed read as no exit releases the slot of the ended entry. The surveys behind it read both
+/// shards again: the entry's detach is requested and the entry marked gone, each proved by that slot.
+#[test]
+fn a_survey_that_cannot_read_the_named_shard_keeps_the_census_slot_of_an_exit_under_way() {
+    let moved = |cell: &Cell, _: Host| plant_shard(cell, 1, |record| record.attempts += 1);
+    let (mut cell, candidate, _) = candidate_under_another_shard_s_name(moved);
+    let slot = |cell: &Cell| census_of(cell.store()).and_then(|census| census.slot(shard(1)));
+    let reserved = slot(&cell).unwrap();
+    assert_ne!(reserved.target, Target::of(&cell.shard(1)));
+    let kind = |cell: &Cell| (cell.volume(1).latest(candidate)).map(|(_, event)| event.kind);
+    let mut seen = run(&mut cell, 20, |cell| kind(cell) == Some(EventKind::Ended));
+    assert_eq!(kind(&cell), Some(EventKind::Ended));
+    assert_eq!(slot(&cell), Some(reserved));
+    cell.faults.borrow_mut().unread = Some(Key::Shard(shard(2)));
+    let at = cell.now_us;
+    let (survey, outcomes) = cell.tick();
+    cell.faults.borrow_mut().unread = None;
+    let zone = survey.observation().zone.as_ref().unwrap();
+    let read: Vec<bool> = (zone.shards.iter())
+        .map(|view| view.records.is_ok())
+        .collect();
+    assert_eq!(read, [true, false], "the other shard alone is unread");
+    let unread: Vec<(u64, Outcome)> = outcomes.into_iter().map(|outcome| (at, outcome)).collect();
+    assert_eq!(entry_steps(&unread, candidate), []);
+    assert_eq!(kind(&cell), Some(EventKind::Ended));
+    assert_eq!(
+        slot(&cell),
+        Some(reserved),
+        "the slot left on the survey that could not read the named shard: {unread:?}"
+    );
+    seen.extend(run(&mut cell, 200, |cell| gone(cell, 1, candidate)));
+    let reclaimed = kinds(&reclaims_of(&seen, candidate));
+    assert_eq!(
+        reclaimed,
+        [Reclaim::Ended, Reclaim::DetachRequested, Reclaim::Gone],
+        "the candidate's entry: {:?}",
+        entry_steps(&seen, candidate)
+    );
+    assert_eq!(detach_requests(&cell, 1, candidate), 1);
+}
+
 /// What keeps an entry from the exit under HOLD-UNDER-NAMED-SHARD, each in a row of the scene above with one
 /// thing changed before the name lands: the other shard's record names the candidate standby, or owner; the
 /// other shard's census slot stands on the candidate too; the candidate's entry holds an enrolled pair, as an

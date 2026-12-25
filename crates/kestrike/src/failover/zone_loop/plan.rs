@@ -1976,7 +1976,7 @@ impl<'a> Zone<'a> {
             let candidate = slot.map(|slot| slot.host).filter(|&host| {
                 records.active.live(host).is_some()
                     && reclaimable(&records.record, host)
-                    && self.exits(records, host)
+                    && self.exits(records, host) == Some(true)
             });
             return candidate.into_iter().collect();
         }
@@ -1993,25 +1993,33 @@ impl<'a> Zone<'a> {
     /// `Reconciler::entry_exits`, which each of those steps repeats on its own reads: the record holds no pair of
     /// `host` and the host's latest entry binds an instance; the census lists the shard's slot on `host` and the
     /// named shard's slot on another host or not at all (`exit_slot`); and the named shard's record, which this
-    /// survey read, names `host` in no role (`exit_unnamed`). A named shard that the view does not hold, whose
-    /// read failed or that has no record gives no exit: the plan holds no step that the reconciler would refuse on
-    /// a record the survey could not show.
-    fn exits(&self, records: &ShardRecords, host: Host) -> bool {
+    /// survey read, names `host` in no role (`exit_unnamed`).
+    ///
+    /// The answer has three values. `Some(true)`: the survey shows the exit, and the plan holds its steps.
+    /// `Some(false)`: the survey refutes it, by the pair test, the entry's instance, the census or the named
+    /// shard's record, or the named shard is one the view does not hold or that has no record. `None`: those tests
+    /// of the volume record and the census pass and the survey's read of the named shard failed. The plan then
+    /// holds no step, since the reconciler would refuse it on a record the survey could not show, and
+    /// `Zone::releasing` keeps the census slot, since the next survey may show the exit again.
+    fn exits(&self, records: &ShardRecords, host: Host) -> Option<bool> {
         let (record, volume) = (&records.record, &records.active);
         let Some(named) = volume.shard.filter(|&named| named != record.shard) else {
-            return false;
+            return Some(false);
         };
         let paired = volume.pairs.iter().any(|recorded| recorded.host == host);
         let binds = |(_, entry): (u32, &AttachmentEvent)| entry.instance.is_some();
-        let unnamed = || {
-            let found = self.ordered.binary_search_by_key(&named, |held| held.shard);
-            let other = self.ordered[found.ok()?].records.as_ref().ok()?.as_ref()?;
-            Some(exit_unnamed(&other.record, host))
+        let slotted = exit_slot(self.census, record.shard, named, host);
+        if paired || !slotted || !volume.latest_entry(host).is_some_and(binds) {
+            return Some(false);
+        }
+        let Ok(found) = self.ordered.binary_search_by_key(&named, |held| held.shard) else {
+            return Some(false);
         };
-        exit_slot(self.census, record.shard, named, host)
-            && !paired
-            && volume.latest_entry(host).is_some_and(binds)
-            && unnamed() == Some(true)
+        match &self.ordered[found].records {
+            Ok(Some(other)) => Some(exit_unnamed(&other.record, host)),
+            Ok(None) => Some(false),
+            Err(_) => None,
+        }
     }
 
     /// The rule of `Zone::ends` for one host `reclaimable` admits: whether the plan ends the host's live attach of
@@ -2380,7 +2388,7 @@ impl<'a> Zone<'a> {
         let named = foreign(volume, shard);
         let hosts: BTreeSet<Host> = volume.events.iter().map(|event| event.host).collect();
         for host in hosts.into_iter().filter(|&host| reclaimable(record, host)) {
-            if named && !self.exits(records, host) {
+            if named && self.exits(records, host) != Some(true) {
                 continue;
             }
             if let Some((_, instance)) = relist_ready(volume, host, peers) {
@@ -2767,13 +2775,16 @@ impl<'a> Zone<'a> {
     /// the entry by the shard's slot on the host, so a slot released behind the end would leave the ended entry
     /// and its attachment with no step. The exit takes an entry that binds its instance alone, so the hold stands
     /// for such an entry alone, live or ended: an entry that binds no instance takes no step of the exit, and the
-    /// ordinary rule decides its host's census entry.
+    /// ordinary rule decides its host's census entry. The hold stands wherever the survey does not refute the
+    /// exit: a survey whose read of the named shard failed shows no exit and plans no step of the entry, and it
+    /// keeps the slot for the survey that reads that shard again.
     fn releasing(&self, records: &ShardRecords) -> bool {
         let active = &records.active;
         let exiting = |host| {
             let ended = |(_, entry): (u32, &AttachmentEvent)| entry.kind == EventKind::Ended;
             let ends = || active.live(host).is_some() && reclaimable(&records.record, host);
-            self.exits(records, host) && (active.latest_entry(host).is_some_and(ended) || ends())
+            let held = active.latest_entry(host).is_some_and(ended) || ends();
+            held && self.exits(records, host) != Some(false)
         };
         let stays =
             |host| exiting(host) || (!self.lost(host) && !standbys::own_entry_closed(active, host));
