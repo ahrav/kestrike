@@ -62,7 +62,7 @@ fn interrupted_during(call: &str, steps: &[&str]) {
     let before = string(object(Some(before)).get("after"));
     assert_eq!(
         artifact(&run),
-        Some(state.marked(&before)),
+        Some(super::fixture::published(&state.marked(&before))),
         "the interrupted step leaves the bytes the step ahead of it saved"
     );
     assert!(

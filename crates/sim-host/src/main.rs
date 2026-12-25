@@ -38,6 +38,7 @@ fn main() -> ExitCode {
             println!("{:#}", verdict.report);
             verdict.code
         }
+        Command::Retire(options) => sim_host::retire::run(&options),
     })
 }
 
