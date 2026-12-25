@@ -428,6 +428,71 @@ fn a_stop_that_stays_unproven_parks_the_run_when_standard_error_cannot_be_writte
 const PARK_ACT: &str = "kestrike-soak: remedy: this process is parked and still holds the device's commands: send it no signal, start no run, release, bind or zeroing on this host, and escalate with these lines";
 
 #[test]
+fn a_park_of_the_driver_prints_the_failure_its_run_recorded_and_the_park_s_act_ahead_of_its_notice()
+{
+    crate::exact_child::run(
+        "soak::bound_tests::a_park_of_the_driver_prints_the_failure_its_run_recorded_and_the_park_s_act_ahead_of_its_notice",
+        Duration::from_secs(120),
+        || {
+            use crate::storage::device::connect::{ahead_of_a_park, hold};
+            use std::os::fd::{AsFd, AsRawFd};
+            const NOTICES: [&str; 4] = [
+                "the controller's stop stayed unproven",
+                "the controller gave no stop proof",
+                "attach: refused\nkestrike: the refused attach kept the controller attached",
+                "the teardown watchdog expired",
+            ];
+            let dir = state("driver-park-lines");
+            let saved = std::io::stderr().as_fd().try_clone_to_owned().unwrap();
+            let outcome = silent_gate_outcome(PATIENT);
+            assert_eq!(
+                (outcome, ahead_of_a_park(None)),
+                (
+                    Ok(Some(SoakFailure::NeverServing)),
+                    Some(format!(
+                        "kestrike-soak: NeverServing\n\
+                         kestrike-soak: cause: the serving authority never reached Serving, so the volume admitted no fill and no read\n\
+                         {PARK_ACT}"
+                    ))
+                ),
+                "(the run's outcome, the lines it set ahead of its controller's stop)"
+            );
+            for (at, why) in NOTICES.into_iter().enumerate() {
+                let log = dir.join(format!("standard-error-{at}"));
+                let file = fs::File::create(&log).unwrap();
+                // SAFETY: `file` keeps the source descriptor open during `dup2`; the redirection affects
+                // descriptor 2 in the child process.
+                assert_eq!(unsafe { libc::dup2(file.as_raw_fd(), 2) }, 2);
+                let (parked, park) = std::sync::mpsc::channel();
+                let _parked = std::thread::spawn(move || {
+                    HELD.set(Some(Box::new(move |why: &str| {
+                        let _ = parked.send(why.to_owned());
+                    })));
+                    let failed = Err("volume: a refused attach".to_owned());
+                    super::bound::parks_behind(&failed);
+                    hold(why)
+                });
+                let held = park.recv_timeout(Duration::from_secs(60));
+                // SAFETY: `saved` is a live descriptor this case owns, and `dup2` repoints descriptor 2 at it.
+                assert_eq!(unsafe { libc::dup2(saved.as_raw_fd(), 2) }, 2);
+                assert_eq!(held, Ok(why.to_owned()), "premise: the thread parked");
+                assert_eq!(
+                    fs::read_to_string(&log).unwrap(),
+                    format!(
+                        "kestrike-soak: volume: a refused attach\n\
+                         {PARK_ACT}\n\
+                         kestrike: {why}; custody stays held until the host is contained\n"
+                    ),
+                    "the run's error and the park's act, then the park's notice"
+                );
+                fs::remove_file(&log).unwrap();
+            }
+            remove(&dir);
+        },
+    );
+}
+
+#[test]
 fn a_parked_run_prints_the_failure_it_recorded_with_its_cause_and_the_park_s_act_ahead_of_the_park_s_notice()
  {
     crate::exact_child::run(

@@ -704,6 +704,7 @@ fn bound_run<W: Write>(
     receipt: (&str, W),
     guard: &mut Option<Serving>,
 ) -> Outcome {
+    parks_behind(&Ok(None));
     let claim = claimed(&Host::system(), &nvme, claim)?;
     let Opened {
         session,
@@ -1512,6 +1513,7 @@ fn drive_under<N: Native, P: Platform, W: Write>(
         ),
         Err(error) => (Err(error), disk),
     };
+    parks_behind(&outcome);
     let watchdog = stop(disk, registration, config.patience).map_err(|error| match &outcome {
         Ok(Some(failure)) => {
             format!("{error}; ahead of this stop the run recorded the failure {failure:?}")
@@ -1680,7 +1682,16 @@ pub(super) fn park_lines(failure: Option<SoakFailure>) -> String {
     }
 }
 
+pub(super) fn parks_behind(outcome: &Outcome) {
+    let lines = match outcome {
+        Ok(failure) => park_lines(*failure),
+        Err(error) => format!("kestrike-soak: {error}\nkestrike-soak: remedy: {PARK_ACT}"),
+    };
+    connect::ahead_of_a_park(Some(lines));
+}
+
 fn parked(failure: Option<SoakFailure>, why: &str) -> ! {
+    connect::ahead_of_a_park(None);
     complain(park_lines(failure));
     hold(why)
 }

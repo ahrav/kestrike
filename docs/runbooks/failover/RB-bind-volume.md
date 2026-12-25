@@ -364,8 +364,10 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   its mappings and commands and ignores SIGTERM; ahead of the park's notice it prints the failure it recorded
   with its cause, or that it recorded none, and then the park's own act: send the process no signal, start no
   run, release, bind or zeroing on the host, and escalate with the lines. That print stands at the volume's two
-  parks, where its stop stayed unproven or the quiesced volume kept its driver; every other park prints its
-  notice alone. A kill, a closed session or a unit's stop timeout ends its
+  parks, where its stop stayed unproven or the quiesced volume kept its driver, and at the driver's parks: a
+  controller whose stop stays unproven or gives no proof, a refused attach that keeps its controller, and a
+  teardown that outlasts its watchdog, where a run that ended on an error names that error in the failure's
+  place. A kill, a closed session or a unit's stop timeout ends its
   custody, so no timeout fences a park. A next run's pass behind a stop is shown on the simulated device alone.
   An abrupt end takes step 3's rule for a killed owner: no release, no new bind, and an escalation to
   `{escalation_owner}`.
