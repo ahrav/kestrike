@@ -774,7 +774,7 @@ pub(super) fn plan_breaks(survey: &Survey) -> Vec<String> {
     let mut breaks = Vec::new();
     if let Ok(view) = &survey.observation().zone {
         for step in &survey.plan().steps {
-            let (Step::End { shard, host }
+            let (Step::End { shard, host, .. }
             | Step::Detach { shard, host }
             | Step::ReleaseAttach { shard, host }) = *step
             else {
@@ -1215,7 +1215,9 @@ fn a_refused_attach_retries_the_same_host_with_backoff_until_the_stuck_bound_mov
 
 /// One round of [`Cell::tick`] through [`ZoneLoop::tick`] in place of the bare survey: the round's status part, which
 /// counts the events of the rounds before it, and its outcomes.
-fn status_round(cell: &mut Cell) -> (crate::failover::report::status::ZonePart, Vec<Outcome>) {
+pub(super) fn status_round(
+    cell: &mut Cell,
+) -> (crate::failover::report::status::ZonePart, Vec<Outcome>) {
     let tick = super::slot_host::part_tick(cell);
     let outcomes = cell.actuate(&tick.survey);
     cell.after_actuate();
