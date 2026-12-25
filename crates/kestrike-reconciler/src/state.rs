@@ -56,6 +56,7 @@ pub enum StateError {
     ),
     /// The reader preserves the watermark when it encounters an unreadable format.
     Unread(UnreadFormat),
+    Entry(String, io::Error),
 }
 
 impl StateError {
@@ -120,6 +121,10 @@ impl fmt::Display for StateError {
             Self::Unread(cause) => write!(
                 f,
                 "the file `{WATERMARK}`: {cause}; run the binary that wrote it; the file stands as it was written"
+            ),
+            Self::Entry(name, error) => write!(
+                f,
+                "the entry `{name}` could not be compared with the input files: {error}"
             ),
         }
     }
@@ -219,7 +224,7 @@ impl LockedState {
         self.identity == directory
     }
 
-    pub(crate) fn writes(&self, file: (u64, u64)) -> Result<bool, (String, io::Error)> {
+    pub(crate) fn writes(&self, file: (u64, u64)) -> Result<bool, StateError> {
         let names = [WATERMARK, crate::status::JSON, crate::status::SEALED];
         let staged = [crate::status::JSON, crate::status::SEALED].map(crate::status::staged);
         let staging = format!("{WATERMARK}.tmp");
@@ -234,7 +239,7 @@ impl LockedState {
                     Ok(found) if (found.dev(), found.ino()) == file => return Ok(true),
                     Ok(_) => {}
                     Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                    Err(error) => return Err((name.to_owned(), error)),
+                    Err(error) => return Err(StateError::Entry(name.to_owned(), error)),
                 }
             }
         }

@@ -22,7 +22,7 @@ use kestrike::version::{self, Access, Format};
 use kestrike_reconciler::aws;
 use kestrike_reconciler::check::{self, Refused};
 use kestrike_reconciler::cli::{self, Command};
-use kestrike_reconciler::config::{self, Service};
+use kestrike_reconciler::config::{self, GuardError, Service};
 use kestrike_reconciler::process;
 use kestrike_reconciler::run::{self, Exit};
 use kestrike_reconciler::signal;
@@ -129,12 +129,19 @@ fn init(service: &Service) -> u8 {
         return cli::EXIT_OPEN;
     }
     let locked = LockedState::create(service.state());
-    if let Err(error) = locked
+    match locked
         .as_ref()
         .map_or(Ok(()), |locked| service.outside(locked))
     {
-        cli::report(format_args!("{error}"));
-        return cli::EXIT_CONFIG;
+        Ok(()) => {}
+        Err(GuardError::Input(refused)) => {
+            cli::report(format_args!("{refused}"));
+            return cli::EXIT_CONFIG;
+        }
+        Err(GuardError::State(error)) => {
+            refused_state(service, &error);
+            return cli::EXIT_STATE;
+        }
     }
     match locked
         .and_then(LockedState::swept)

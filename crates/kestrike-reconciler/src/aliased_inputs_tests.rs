@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::json;
 
-use crate::config::{load, load_unguarded};
+use crate::config::{GuardError, load, load_unguarded};
 use crate::fixture::Scratch;
-use crate::state::LockedState;
+use crate::state::{LockedState, StateError};
 use crate::status::{JSON, SEALED};
 
 fn configured(scratch: &Scratch, edit: impl FnOnce(&mut serde_json::Value, &Path)) -> PathBuf {
@@ -366,7 +366,8 @@ fn an_input_that_a_link_at_a_name_the_service_writes_resolves_to_is_refused_and_
 }
 
 #[test]
-fn a_link_at_a_written_name_with_no_target_passes_and_a_loop_of_links_is_refused_by_that_name() {
+fn a_link_at_a_written_name_with_no_target_passes_and_a_loop_of_links_is_a_state_error_that_names_the_entry()
+ {
     let scratch = Scratch::new("aliased-loop");
     let path = configured(&scratch, |_, _| {});
     let state = scratch.path().join("state");
@@ -377,14 +378,17 @@ fn a_link_at_a_written_name_with_no_target_passes_and_a_loop_of_links_is_refused
     symlink(SEALED, state.join(JSON)).unwrap();
     symlink(JSON, state.join(SEALED)).unwrap();
     let refused = load(&path).unwrap().outside(&locked).unwrap_err();
+    let GuardError::State(StateError::Entry(name, error)) = &refused else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(
+        (name.as_str(), error.raw_os_error()),
+        ("status.json", Some(libc::ELOOP))
+    );
     assert_eq!(
         refused.to_string(),
-        format!(
-            "{}: the entry `status.json` of the state directory {} could not be compared with the input files: Too \
-             many levels of symbolic links (os error 40)",
-            path.display(),
-            state.display()
-        )
+        "the entry `status.json` could not be compared with the input files: Too many levels of symbolic links \
+         (os error 40)"
     );
     for name in [JSON, SEALED] {
         let entry = fs::symlink_metadata(state.join(name)).unwrap();

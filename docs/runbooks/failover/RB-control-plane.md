@@ -85,7 +85,7 @@
   the same line for `"status_key"`, or `configuration file: it stands in the state directory ...` only where
   the load passed every earlier check, the state directory opened under its lock and the comparison ran. A
   start that exits 2 on an earlier check of the load, as on `zone configuration refused: TickFloor`, or 4
-  on the state directory, compared nothing: it prints no such line, also where an input file stands in
+  on the state directory, finished no comparison: it prints no such line, also where an input file stands in
   `{state_dir}`. The shared read of `status.json` follows a symbolic link, and
   where the directory file stands under that name, or a link to it does, the read prints the report key and
   the planned-request key of every listed host. The rule ends at a status line of a later run: that run
@@ -892,12 +892,7 @@
       the lock, prints its error in the load's words behind the path of `{config}`, as
       `kestrike-reconciler: {config}: directory file: <path>: No such file or directory (os error 2)`, and goes by
       the branch of the file its prefix names: the three lines above alone stand with no path of `{config}`
-      ahead of them. A line
-      ``{config}: the entry `<name>` of the state directory <path> could not be compared with the input files: <error>``
-      comes from the same check: its lookup of a name the service writes failed for another cause than a
-      missing entry or a link's missing target, as a loop of links at `status.json` gives. It has no repair in
-      this step, and no name of `{state_dir}` is read, moved or removed here: keep the unit stopped and
-      escalate to `{escalation_owner}` with the line. A `{config}` that another user owns
+      ahead of them. A `{config}` that another user owns
       (`it belongs to a user other than root and this process's user`) or that its group or others may write
       (`its group or others may write it`) has no repair in this step either: another writer can have set any
       of those fields, and a change of the file's owner or mode would start the service on them. Read its owner,
@@ -1156,6 +1151,12 @@
     unit. The unit's own main process (`systemctl show -p MainPID kestrike-reconciler`): the service runs; start
     nothing and return to step 1. A holder you cannot name, or one on another unit or host: keep the unit stopped
     and escalate to `{escalation_owner}` with the listing.
+  - 4 with ``the entry `<name>` could not be compared with the input files: <error>``: the check that holds the
+    input files to `{state_dir}` looked up a name the service writes there, and the lookup failed for another
+    cause than a missing entry or a link's missing target, as a loop of links at `status.json` gives. The line
+    names an entry of `{state_dir}` and refuses no input. It has no repair in this step, and no name of
+    `{state_dir}` is read, moved or removed here: keep the unit stopped and escalate to `{escalation_owner}`
+    with the line.
   - 4 with any other cause: read the cause in the journal's line `state directory <path>: ...`, which names
     the directory the run opened, the `state` of `{config}`. The directory
     failed a check, or a publish failed: repair the state directory as

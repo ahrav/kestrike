@@ -729,6 +729,39 @@ mod init {
         }
     }
 
+    #[test]
+    fn init_and_run_exit_4_on_the_state_directory_s_line_where_a_written_name_s_lookup_fails() {
+        let scratch = Scratch::new("aliased-loop");
+        let state = scratch.path().join("state");
+        let config = scratch.config(|_| {});
+        assert_eq!(command("init", &config).status.code(), Some(0));
+        let links = [
+            ("status.json", "status.sealed"),
+            ("status.sealed", "status.json"),
+        ];
+        for (name, target) in links {
+            std::os::unix::fs::symlink(target, state.join(name)).unwrap();
+        }
+        let line = format!(
+            "kestrike-reconciler: state directory {}: the entry `status.json` could not be compared with the \
+             input files: Too many levels of symbolic links (os error 40)\n",
+            state.display()
+        );
+        for name in ["init", "run"] {
+            let output = command(name, &config);
+            assert_eq!(
+                (output.status.code(), stderr(&output)),
+                (Some(4), line.clone()),
+                "{name}"
+            );
+            assert!(output.stdout.is_empty(), "{name}: {output:?}");
+            for (link, target) in links {
+                let stands = fs::read_link(state.join(link)).unwrap();
+                assert_eq!(stands, Path::new(target), "{name}: {link}");
+            }
+        }
+    }
+
     /// `init` and `run` reject an input file inside the state directory before the staging sweep. The staged
     /// watermark ends each command with exit 4 while every input is outside the state directory.
     #[test]

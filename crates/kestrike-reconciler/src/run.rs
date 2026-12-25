@@ -49,7 +49,7 @@ use kestrike::storage::store::dynamo::{Dynamo, Exchange};
 use kestrike::storage::store::{Client, WatermarkLog};
 
 use crate::change::{self, Keyed};
-use crate::config::{ConfigError, Service};
+use crate::config::{ConfigError, GuardError, Service};
 use crate::directory::SUCCESSION;
 use crate::sources::{Failures, Marks, NoReports, Noted, Refused, STORE, Sources};
 use crate::state::{LockedState, StateError, Watermarks};
@@ -196,8 +196,10 @@ where
         Ok(locked) => locked,
         Err(error) => return Exit::State(error),
     };
-    if let Err(error) = service.outside(&locked) {
-        return Exit::Config(error);
+    match service.outside(&locked) {
+        Ok(()) => {}
+        Err(GuardError::Input(refused)) => return Exit::Config(refused),
+        Err(GuardError::State(error)) => return Exit::State(error),
     }
     let state = match locked.swept() {
         Ok(state) => state,
