@@ -790,9 +790,9 @@ scenario with no entry runs in no scheduled member. The entry also changes
 the row's `witnesses`: the run counts of the count line, the name of each new
 situation in the situations line, and the count of the digest line.
 `crates/kestrike-tools/src/selector/samples.rs` derives the row's sample
-count line and situations line from the row, the situations line with each name
-counted once for each run whose scenario names it, and holds the digest line's
-count as a literal that a writer changes with the witness. A hostile entry takes its name in the exclusion list of the
+count line, situations line, digest rows and digests line from the row: the situations line with each name
+counted once for each run whose scenario names it, and one digest row for each
+scenario the members name and for the drawn cycles, as the lane's own process prints it and under the label of each of the two fresh processes. A hostile entry takes its name in the exclusion list of the
 member expression's legal alternative. The lane's judges are
 functions of the selector library: `judge_fleet_scenarios` of
 `crates/kestrike-tools/src/selector/fleet_scenarios.rs` for the
@@ -818,7 +818,16 @@ situations its scenario names in the row's tables, and the line holds each of
 those names once, with the count of the runs that require it, and no other
 name, so a count moved from one name to another at an unchanged sum blocks
 the row. The inventory's schema rule refuses a row whose table holds a count
-or another value in the place of a scenario's names. A
+or another value in the place of a scenario's names. The digests line
+credits nothing by itself: where it stands, the judge requires, on the root
+the line names, one digest row for each scenario the row's members name and
+one for the drawn cycles from the lane's own process, which prints them in
+`fleet::every_scenario_reports_its_root_1_digest`, and from each of the two
+fresh processes, whose rows `fleet::every_scenario_passes_on_roots_1_to_16`
+prints under the labels `process 1` and `process 2`. Each fresh process's row
+holds the value of the lane's own and the line counts one process's rows, so
+a row that is missing, repeated or changed, a row under another label, of
+another scenario or root, or outside the form blocks the row. A
 scenario line or a cycles root line outside the form
 the judge reads blocks its row. The cycles' census is credited only when it reads both
 required sites covered and lists no gap, as the row's census witness states; the named counts of
@@ -844,7 +853,8 @@ the zone loop's own tests judge the gone mark under the floor of 120 s. The
 to 16, replays each run from its identity and tape to an equal report,
 counts the runs that reached each situation the scenarios require, and has
 two fresh worker processes print the root-1 digest of every entry and of the
-drawn cycles of `Config::large` (`catalog::cycles_digest`). Every run
+drawn cycles of `Config::large` (`catalog::cycles_digest`), each row of which
+the case prints again under its process's label. Every run
 is a member of that row: its member expression accepts a legal entry's line
 with credit `pass` and a hostile entry's line with its required outcome, so
 a new hostile entry, or an entry frozen as a finding with its required

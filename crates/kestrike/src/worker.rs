@@ -5918,6 +5918,13 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
         }
         let runs = fresh_runs_of(&["--ignored", "--exact", FLEET_DIGESTS])?;
         reported_and_refuses_a_change(&runs, PREFIX, &expected)?;
+        // The lane's judge reads each process's rows from this output, under the process's label.
+        for (process, run) in runs.iter().enumerate() {
+            let stdout = String::from_utf8_lossy(&run.stdout);
+            for row in stdout.lines().filter_map(|line| line.strip_prefix(PREFIX)) {
+                println!("fleet: process {} scenario-digest {row}", process + 1);
+            }
+        }
         println!(
             "fleet: {} scenario digests of root 1 reported alike by two fresh processes",
             expected.len()

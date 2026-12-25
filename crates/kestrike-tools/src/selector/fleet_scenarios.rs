@@ -11,7 +11,10 @@
 //! reads, it counts the legal and the hostile run lines, and each hostile scenario of the table runs once
 //! on each root number of its range. Where one situations line stands, it names each situation once with
 //! the count of the runs that require it, and no other; an item it cannot read gives one reason for the
-//! line.
+//! line. Where one digests line stands, the lane's own process and each of the two fresh processes
+//! report one digest row for each scenario the row's members name and one for the drawn cycles, on the
+//! root the line names, and each fresh process's row holds the value of the lane's own; the digests
+//! line credits nothing without those rows.
 //!
 //! The judge returns [`Error::Fault`] for a line that holds a lone surrogate before it reads the row. It
 //! reads the row's `judged` table before it matches any run line, reads each other member where a line
@@ -49,6 +52,30 @@ static FLEET_SCENARIO_TOTALS: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static COUNT_ITEM: LazyLock<Regex> = LazyLock::new(|| compiled(r"\A([a-z0-9-]+) ([0-9]{1,9})\z"));
+
+/// The digests line: group 1 holds the count of digest rows it closes and group 2 their root.
+static FLEET_DIGESTS: LazyLock<Regex> = LazyLock::new(|| {
+    compiled(
+        r"\Afleet: ([0-9]{1,9}) scenario digests of root ([0-9]{1,9}) reported alike by two fresh processes\z",
+    )
+});
+
+/// A digest row: group 1 holds the label of the fresh process that reported it and is unset on the
+/// row the lane's own process prints, group 2 the scenario, group 3 the root and group 4 the value.
+static FLEET_DIGEST: LazyLock<Regex> = LazyLock::new(|| {
+    compiled(
+        r"\Afleet: (?:process ([0-9]{1,9}) )?scenario-digest ([a-z0-9-]+) root ([0-9]{1,9}): (.+)\z",
+    )
+});
+
+const FLEET_DIGEST_ROW: &str = "fleet: scenario-digest ";
+const FLEET_PROCESS_ROW: &str = "fleet: process ";
+
+/// The name of the digest row of the drawn cycles, which closes each process's rows.
+const FLEET_CYCLES: &str = "cycles";
+
+/// The labels of the two fresh processes whose digest rows the lane prints.
+const FLEET_PROCESSES: [u32; 2] = [1, 2];
 
 /// `closing_line` returns the one line of `lines` that starts with `start`, or `None` where no line or
 /// several do; for several it adds the reason `<count> lines start with <start as Text::repr writes it>`
@@ -109,10 +136,11 @@ pub(super) fn digits(group: &str) -> u32 {
 
 /// `judge_fleet_scenarios` returns the reasons that `lines`, the output lines of the row's own tests each
 /// without its line break, disagree with `row`: those of each run line in order, then the count of
-/// scenario lines outside the run line's form, then those of the count line and of the situations line.
-/// A run line holds its form to its last code point, so one that ends in a line feed stands outside the
-/// form. A count line or a situations line that is absent, and a count line outside its totals form, give
-/// no reason, so for a `row` whose `judged` table the judge reads, empty `lines` give an empty list.
+/// scenario lines outside the run line's form, then those of the count line, of the situations line and
+/// of the digest rows ([`digest_reasons`]). A run line holds its form to its last code point, so one
+/// that ends in a line feed stands outside the form. A count line, a situations line or a digests line
+/// that is absent, and a count line outside its totals form, give no reason, so for a `row` whose
+/// `judged` table the judge reads, empty `lines` give an empty list.
 ///
 /// A run requires each situation its scenario names where the judge read those names: a legal run of a
 /// scenario of the `judged` table, and a hostile run that ends under its entry's profile in its entry's
@@ -128,7 +156,8 @@ pub(super) fn digits(group: &str) -> u32 {
 /// `situations` other than a list of strings, where its `scenarios` hold an item; a `hostile` table
 /// other than an object where a hostile line reads it, or without a length where the count line reads
 /// it; and a hostile entry other than an object or null, without a member its line reads, or with
-/// `situations` other than a list of strings where its line reads them.
+/// `situations` other than a list of strings where its line reads them; and `members` that are absent
+/// or no list of strings where one digests line stands.
 pub fn judge_fleet_scenarios(row: &Value, lines: &[Text]) -> Result<Vec<Text>, Error> {
     if let Some(at) = lines.iter().position(|line| line.to_str().is_none()) {
         return Err(Error::Fault(Text::from(format!(
@@ -221,7 +250,151 @@ pub fn judge_fleet_scenarios(row: &Value, lines: &[Text]) -> Result<Vec<Text>, E
     if let Some(line) = closing_line(lines, FLEET_SITUATIONS, &mut reasons) {
         situation_reasons(line, &requiring, &mut reasons);
     }
+    digest_reasons(row, lines, &mut reasons)?;
     Ok(reasons)
+}
+
+/// `digest_reasons` adds the reasons the digest rows disagree with the row where one digests line
+/// stands; several digests lines give one reason and none gives none. The rows are the lines that start
+/// as a digest row: the lane's own process prints a row with no label, and each of the two fresh
+/// processes prints its rows under its label. For the root the digests line names, the lane's process
+/// and each of the two fresh processes report one row for each scenario the row's `members` name and
+/// one for the drawn cycles, and no other; each fresh process's row holds the value of the lane's own;
+/// and the digests line counts those rows of one process. The reasons stand in this order: the rows
+/// outside the form, the rows under another label, the digests line's count, then for the lane's
+/// process and each fresh process its missing and repeated rows, in the members' order, and its rows
+/// outside the membership, then each fresh process's values that differ.
+///
+/// # Errors
+///
+/// [`Error::Fault`] for `members` that are absent or no list of strings, where one digests line stands.
+fn digest_reasons(row: &Value, lines: &[Text], reasons: &mut Vec<Text>) -> Result<(), Error> {
+    fn scalar(line: &Text) -> &str {
+        line.to_str().expect("each line passed the surrogate check")
+    }
+    let mut closing = lines
+        .iter()
+        .filter_map(|line| FLEET_DIGESTS.captures(scalar(line)));
+    let Some(found) = closing.next() else {
+        return Ok(());
+    };
+    let more = closing.count();
+    if more > 0 {
+        reasons.push(Text::from(format!(
+            "{} lines close the scenario digests",
+            more + 1
+        )));
+        return Ok(());
+    }
+    let (count, root) = (digits(&found[1]), digits(&found[2]));
+    let members = member_of(row, "members")?;
+    let Value::Array(members) = members else {
+        return Err(unreadable("the row's `members`", Some(members)));
+    };
+    let mut wanted: Vec<&[u8]> = Vec::new();
+    let mut seen: BTreeSet<&[u8]> = BTreeSet::new();
+    for member in members {
+        let Value::String(member) = member else {
+            return Err(unreadable("a member of the row", Some(member)));
+        };
+        let (bytes, mark) = (member.as_bytes(), b" root ");
+        let cut = bytes.windows(mark.len()).rposition(|window| window == mark);
+        let scenario = &bytes[..cut.unwrap_or(bytes.len())];
+        if seen.insert(scenario) {
+            wanted.push(scenario);
+        }
+    }
+    if seen.insert(FLEET_CYCLES.as_bytes()) {
+        wanted.push(FLEET_CYCLES.as_bytes());
+    }
+    let mut held: BTreeMap<(Option<u32>, &[u8]), Vec<&str>> = BTreeMap::new();
+    let mut strays: BTreeMap<Option<u32>, usize> = BTreeMap::new();
+    let mut outside = 0usize;
+    for line in lines.iter().map(scalar) {
+        if !line.starts_with(FLEET_DIGEST_ROW) && !line.starts_with(FLEET_PROCESS_ROW) {
+            continue;
+        }
+        let Some(found) = FLEET_DIGEST.captures(line) else {
+            outside += 1;
+            continue;
+        };
+        let label = found.get(1).map(|label| digits(label.as_str()));
+        let (name, value) = (
+            found.get(2).expect("group 2"),
+            found.get(4).expect("group 4"),
+        );
+        let name = name.as_str().as_bytes();
+        let known = label.is_none_or(|label| FLEET_PROCESSES.contains(&label));
+        if known && digits(&found[3]) == root && seen.contains(name) {
+            held.entry((label, name)).or_default().push(value.as_str());
+        } else {
+            *strays.entry(label).or_default() += 1;
+        }
+    }
+    if outside > 0 {
+        reasons.push(Text::from(format!(
+            "{outside} digest rows are outside the row's form"
+        )));
+    }
+    let holder = |label: Option<u32>| match label {
+        None => "the lane's process".to_owned(),
+        Some(label) => format!("process {label}"),
+    };
+    for (label, rows) in &strays {
+        if let Some(label) = label.filter(|label| !FLEET_PROCESSES.contains(label)) {
+            reasons.push(Text::from(format!(
+                "process {label} reports {rows} digest rows, where the lane starts processes 1 and 2"
+            )));
+        }
+    }
+    if count as usize != wanted.len() {
+        reasons.push(Text::from(format!(
+            "the digests line counts {count} scenario digests, the row's members name {} with the drawn cycles",
+            wanted.len()
+        )));
+    }
+    let holders = [None].into_iter().chain(FLEET_PROCESSES.map(Some));
+    for label in holders {
+        for name in &wanted {
+            let rows = held.get(&(label, *name)).map_or(0, Vec::len);
+            let shown = String::from_utf8_lossy(name);
+            match rows {
+                1 => {}
+                0 => reasons.push(Text::from(format!(
+                    "{} reports no digest row of {shown} root {root}",
+                    holder(label)
+                ))),
+                rows => reasons.push(Text::from(format!(
+                    "{} reports {rows} digest rows of {shown} root {root}",
+                    holder(label)
+                ))),
+            }
+        }
+        if let Some(rows) = strays.get(&label) {
+            reasons.push(Text::from(format!(
+                "{} reports {rows} digest rows outside the row's scenarios on root {root}",
+                holder(label)
+            )));
+        }
+    }
+    for label in FLEET_PROCESSES.map(Some) {
+        for name in &wanted {
+            let (Some([expected]), Some([reported])) = (
+                held.get(&(None, *name)).map(Vec::as_slice),
+                held.get(&(label, *name)).map(Vec::as_slice),
+            ) else {
+                continue;
+            };
+            if reported != expected {
+                reasons.push(Text::from(format!(
+                    "{} reports {reported} for {} root {root}, the lane's process {expected}",
+                    holder(label),
+                    String::from_utf8_lossy(name)
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// `situation_reasons` adds the reasons the situations line disagrees with `requiring`, which holds for

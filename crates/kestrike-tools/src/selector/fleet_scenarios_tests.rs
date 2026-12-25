@@ -5,9 +5,10 @@
 //! under `lines`, which an empty list leaves as they are, and may edit the row under `row`; it holds the
 //! script's reasons or the class of the exception it raised.
 //!
-//! The recording predates the situation names, so the cases judge each row, with its edits, as
-//! [`head_form`] writes it. A row whose result then differs from the script's says how under `stated`
-//! and holds the library's result under `library`: its reasons, or its fault's sentence.
+//! The recording predates the situation names and the digest rows, so the cases judge each row and
+//! its lines, with their edits, as [`head_form`] writes them. A row whose result then differs from
+//! the script's says how under `stated` and holds the library's result under `library`: its reasons,
+//! or its fault's sentence.
 
 use std::panic::AssertUnwindSafe;
 use std::slice;
@@ -32,28 +33,36 @@ static PASSING: LazyLock<Vec<Text>> = LazyLock::new(|| {
 });
 
 /// The recorded row as the head's rules read it.
-static ROW: LazyLock<Value> = LazyLock::new(|| head_form(at(&RECORDED, "row")));
+static ROW: LazyLock<Value> = LazyLock::new(|| head_form(at(&RECORDED, "row"), &[]).0);
 
 /// The most situations a count names: the recorded row's member expression holds a run line to nine.
 const MOST_NAMED: usize = 9;
 
-/// `head_form` writes a `fleet-scenarios` row of a recording, which holds one count of situations for a
-/// group and for a hostile entry, with the situation names the head's rules read. Each scenario of a
-/// group of `judged` takes a group of its own with its group's other members, and each scenario of
+/// `head_form` writes a `fleet-scenarios` row of a recording and the lines of a run of it in the form
+/// the head's rules read. The recording predates the situation names and the digest rows.
+///
+/// The recorded row holds one count of situations for a group and for a hostile entry. Each scenario
+/// of a group of `judged` takes a group of its own with its group's other members, and each scenario of
 /// either table takes as many names as its count: the names of the row's situations witness behind the
 /// first, each given once in the tables' order, and the first name for every count left once those are
 /// given. A run of the recorded row on 16 roots then requires each name behind the first 16 times and
 /// the first name for the rest, which is what the recorded passing run's situations line counts.
 ///
-/// A case's edits stand in the recording's form, so the cases write the edited row. A row without a
-/// situations witness takes the one name `situation`. What the rule cannot name stays as it is: a row
-/// or a table of another type, a group or an entry that is no object, and `situations` other than a
-/// count of at most [`MOST_NAMED`]. A group whose `scenarios` are no list, or an empty one, stays one
-/// group.
-pub(crate) fn head_form(row: &Value) -> Value {
+/// The recorded lines hold the digests line and no digest row. Ahead of each digests line the rule
+/// writes, with one value, the digest row of each scenario the row's members name and of the drawn
+/// cycles on root 1: as the lane's own process prints it, and under the label of each of the two fresh
+/// processes. Every other line stays as it is.
+///
+/// A case's edits stand in the recording's form, so the cases write the edited row and lines. A row
+/// without a situations witness takes the one name `situation`. What the rule cannot name stays as it
+/// is: a row or a table of another type, a group or an entry that is no object, and `situations` other
+/// than a count of at most [`MOST_NAMED`]. A group whose `scenarios` are no list, or an empty one, stays
+/// one group, and a row whose `members` are no list takes no digest row.
+pub(crate) fn head_form(row: &Value, lines: &[Text]) -> (Value, Vec<Text>) {
     const WITNESS: &str = "^fleet: situations reached: ";
+    const DIGESTS: &str = " scenario digests of root 1 reported alike by two fresh processes";
     let Value::Object(recorded) = row else {
-        return row.clone();
+        return (row.clone(), lines.to_vec());
     };
     let witness = match recorded.get("witnesses") {
         Some(Value::Array(witnesses)) => witnesses.iter().find_map(|witness| match witness {
@@ -113,7 +122,39 @@ pub(crate) fn head_form(row: &Value) -> Value {
         }
         head.insert("hostile", Value::Object(hostile));
     }
-    Value::Object(head)
+    let mut scenarios: Vec<&str> = Vec::new();
+    if let Some(Value::Array(members)) = recorded.get("members") {
+        for member in members {
+            let Value::String(member) = member else {
+                continue;
+            };
+            let Some(member) = member.to_str() else {
+                continue;
+            };
+            let scenario = member
+                .rsplit_once(" root ")
+                .map_or(member, |(name, _)| name);
+            if !scenarios.contains(&scenario) {
+                scenarios.push(scenario);
+            }
+        }
+        scenarios.push("cycles");
+    }
+    let (closing, digest) = (Text::from(DIGESTS), "5a".repeat(32));
+    let mut written = Vec::with_capacity(lines.len());
+    for line in lines {
+        if line.ends_with(&closing) {
+            for label in ["", "process 1 ", "process 2 "] {
+                written.extend(scenarios.iter().map(|scenario| {
+                    Text::from(format!(
+                        "fleet: {label}scenario-digest {scenario} root 1: pass; digest {digest}"
+                    ))
+                }));
+            }
+        }
+        written.push(line.clone());
+    }
+    (Value::Object(head), written)
 }
 
 fn at<'a>(value: &'a Value, key: &str) -> &'a Value {
@@ -393,7 +434,8 @@ fn judged(name: &str) -> Judged {
 }
 
 fn judged_entry(entry: &Value) -> Judged {
-    judge_fleet_scenarios(&head_form(&edited_row(entry)), &lines_of(entry))
+    let (row, lines) = head_form(&edited_row(entry), &lines_of(entry));
+    judge_fleet_scenarios(&row, &lines)
 }
 
 fn texts(values: &[Value]) -> Vec<Text> {

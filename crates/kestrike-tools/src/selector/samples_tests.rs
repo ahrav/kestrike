@@ -77,9 +77,12 @@ fn the_fleet_scenario_lines_close_with_the_count_the_situations_and_the_digests(
         .find(|row| super::row_id(row) == "fleet-scenarios")
         .expect("the fleet-scenarios row");
     let lines = scenario_lines(row).expect("the lines build");
-    let tail: Vec<String> = lines[lines.len() - 3..]
+    // The digest rows of 125 scenarios from the lane's process and from each fresh process stand
+    // between the situations line and the digests line.
+    let (closing, rows) = (lines.len() - 1, 3 * 125);
+    let tail: Vec<String> = [closing - rows - 2, closing - rows - 1, closing]
         .iter()
-        .map(ToString::to_string)
+        .map(|at| lines[*at].to_string())
         .collect();
     assert!(tail[0].starts_with("fleet: scenarios: "), "{tail:?}");
     assert!(tail[0].ends_with(" hostile runs ended in their required outcome on roots 1 to 16, each replayed to an equal report"));
@@ -290,6 +293,115 @@ fn a_process_s_dropped_digest_row_of_impaired_reread_is_refused_under_an_unchang
     assert_eq!(
         reasons(&row, &lines),
         ["process 2 reports no digest row of impaired-reread root 1"]
+    );
+}
+
+/// `sampled` is the sample run of the checkout's row with `change` made to its lines.
+fn sampled(change: impl FnOnce(&mut Vec<Text>)) -> Vec<String> {
+    let (row, mut lines) = fleet_sample();
+    change(&mut lines);
+    reasons(&row, &lines)
+}
+
+#[test]
+fn the_sample_run_holds_each_process_s_digest_rows_and_the_digests_line_credits_nothing_alone() {
+    assert_eq!(sampled(|_| ()), Vec::<String>::new());
+    let row = |line: &Text| line.to_string().contains("scenario-digest ");
+    let found = sampled(|lines| lines.retain(|line| !row(line)));
+    assert_eq!(found.len(), 3 * 125, "{found:?}");
+    assert_eq!(
+        found[0],
+        "the lane's process reports no digest row of restarts-six root 1"
+    );
+    assert_eq!(
+        found[3 * 125 - 1],
+        "process 2 reports no digest row of cycles root 1"
+    );
+    let closes = |line: &Text| line.to_string().contains(" scenario digests of root 1 ");
+    assert_eq!(
+        sampled(|lines| lines.retain(|line| !row(line) && !closes(line))),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn a_changed_value_a_missing_cycles_row_and_a_third_label_are_each_refused() {
+    let value = format!("pass; digest {}", "5a".repeat(32));
+    let changed = format!("pass; digest {}", "5b".repeat(32));
+    let stall = digest_row("process 1 ", "stall");
+    let found = sampled(|lines| {
+        let at = lines.iter().position(|line| *line == stall);
+        let at = at.expect("the row of stall under process 1");
+        lines[at] = lines[at].replace(&Text::from("5a"), &Text::from("5b"));
+    });
+    assert_eq!(
+        found,
+        [format!(
+            "process 1 reports {changed} for stall root 1, the lane's process {value}"
+        )]
+    );
+    let cycles = digest_row("process 2 ", "cycles");
+    assert_eq!(
+        sampled(|lines| lines.retain(|line| *line != cycles)),
+        ["process 2 reports no digest row of cycles root 1"]
+    );
+    let third = digest_row("process 3 ", "impaired-reread");
+    assert_eq!(
+        sampled(|lines| lines.push(third)),
+        ["process 3 reports 1 digest rows, where the lane starts processes 1 and 2"]
+    );
+    let own = digest_row("", "stall");
+    assert_eq!(
+        sampled(|lines| lines.retain(|line| *line != own)),
+        ["the lane's process reports no digest row of stall root 1"]
+    );
+    assert_eq!(
+        sampled(|lines| lines.push(digest_row("process 2 ", "stall"))),
+        ["process 2 reports 2 digest rows of stall root 1"]
+    );
+}
+
+#[test]
+fn a_digest_row_outside_the_membership_or_the_form_and_a_miscounting_digests_line_are_refused() {
+    let unnamed = Text::from(format!(
+        "fleet: process 1 scenario-digest zone-unheard-of root 1: pass; digest {}",
+        "5a".repeat(32)
+    ));
+    assert_eq!(
+        sampled(|lines| lines.push(unnamed)),
+        ["process 1 reports 1 digest rows outside the row's scenarios on root 1"]
+    );
+    let second = Text::from(format!(
+        "fleet: scenario-digest stall root 2: pass; digest {}",
+        "5a".repeat(32)
+    ));
+    assert_eq!(
+        sampled(|lines| lines.push(second)),
+        ["the lane's process reports 1 digest rows outside the row's scenarios on root 1"]
+    );
+    let cut = Text::from("fleet: process 2 scenario-digest stall root 1: ");
+    assert_eq!(
+        sampled(|lines| lines.push(cut)),
+        ["1 digest rows are outside the row's form"]
+    );
+    let closing = Text::from(" scenario digests of root 1 reported alike by two fresh processes");
+    let recount = |count: &str| {
+        let counted = Text::from(format!("fleet: {count}{closing}"));
+        sampled(|lines| {
+            let at = lines.iter().position(|line| line.ends_with(&closing));
+            lines[at.expect("the digests line")] = counted;
+        })
+    };
+    assert_eq!(
+        recount("124"),
+        [
+            "the digests line counts 124 scenario digests, the row's members name 125 with the drawn cycles"
+        ]
+    );
+    let twice = Text::from(format!("fleet: 125{closing}"));
+    assert_eq!(
+        sampled(|lines| lines.push(twice)),
+        ["2 lines close the scenario digests"]
     );
 }
 

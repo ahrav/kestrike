@@ -3,7 +3,7 @@
 //! `samples.json` beside this file, the one home a writer of a qualified row edits; the rows
 //! `history-cohorts` and `fleet-scenarios` take theirs from the declared inventory, one line for each
 //! member, and for the fleet's scenarios the run line of each member and of each hostile entry on roots
-//! 1 to 16 with the three closing lines.
+//! 1 to 16 with the count line, the situations line, the digest rows and the digests line.
 //!
 //! Two rules of `check` read the samples: the rows of the test lanes and the rows with sample lines are
 //! one set, and the judge credits each lane's run that prints its rows' sample lines.
@@ -230,7 +230,9 @@ fn cohort_lines(row: &Value) -> Vec<Text> {
 /// `scenario_lines` gives the fleet catalog's lines on a passing run: the run line of each member of the
 /// row and of each hostile entry on roots 1 to 16, in that order with each key once, then the count line,
 /// the situations line, which counts for each situation the run lines whose scenario names it, each run
-/// once, in the names' order, and the digests line. A hostile entry's line names its table's verdicts,
+/// once, in the names' order, the digest row of each scenario and of the drawn cycles on root 1, as the
+/// lane's own process prints it and under the label of each of the two fresh processes, and the digests
+/// line, which counts one process's rows. A hostile entry's line names its table's verdicts,
 /// each `pass` but the foreign registrant's `volume kept`, which carries `FLIP`.
 fn scenario_lines(row: &Value) -> Result<Vec<Text>, Error> {
     let mut judged: Vec<(Text, &Value)> = Vec::new();
@@ -377,8 +379,37 @@ fn scenario_lines(row: &Value) -> Result<Vec<Text>, Error> {
         "fleet: situations reached: ",
         Text::join(", ", &counts)
     ));
-    lines.push(Text::from(
-        "fleet: 125 scenario digests of root 1 reported alike by two fresh processes",
+    let mut rows: Vec<(Text, Text)> = Vec::new();
+    for key in &keys {
+        let name = scenario_name(key);
+        if rows.iter().all(|(held, _)| *held != name) {
+            let word = match outcome_of(&name) {
+                Some(entry) => integer_text(at(entry, &["credit"])),
+                None => Text::from("pass"),
+            };
+            rows.push((name, word));
+        }
+    }
+    rows.push((Text::from("cycles"), Text::from("pass")));
+    let digest = "5a".repeat(32);
+    for label in ["", "process 1 ", "process 2 "] {
+        for (name, word) in &rows {
+            lines.push(text!(
+                "fleet: ",
+                label,
+                "scenario-digest ",
+                name,
+                " root 1: ",
+                word,
+                "; digest ",
+                digest.as_str()
+            ));
+        }
+    }
+    lines.push(text!(
+        "fleet: ",
+        rows.len().to_string(),
+        " scenario digests of root 1 reported alike by two fresh processes"
     ));
     Ok(lines)
 }

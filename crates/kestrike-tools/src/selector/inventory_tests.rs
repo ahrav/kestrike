@@ -179,7 +179,9 @@ fn named(inventory: Value) -> Value {
             Value::Object(lane) => match lane.get("rows") {
                 Some(Value::Array(rows)) => {
                     let rows = rows.iter().map(|row| match row {
-                        Value::Object(held) if held.get("id") == Some(&scenarios) => head_form(row),
+                        Value::Object(held) if held.get("id") == Some(&scenarios) => {
+                            head_form(row, &[]).0
+                        }
                         _ => row.clone(),
                     });
                     let mut lane = lane.clone();
