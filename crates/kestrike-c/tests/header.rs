@@ -115,16 +115,16 @@ type Script = (
 
 /// What the first program does behind each answer of the start, of the get
 /// and of the stop, read off the header's table "When the process may end".
-/// It holds behind a panicked start, behind a refused stage of the start
-/// that the table reads "stays alive", from the environment's to the port's
-/// attach, behind a stop that panicked or was refused, which shows no
-/// stopped runtime, and behind a stop that left a stage held with no
-/// outcome, and it prints no line between such an answer and its hold.
-/// Behind every other answer it ends: with 0 where each call answered, a
-/// start refused ahead of any native step or at a stage the table reads
-/// "may end" among them, and with 1 behind a get the hosted client refused,
-/// whose cause it prints. The refused stages are the first and the last of
-/// each run of numbers the table reads alike.
+/// It holds behind the answers the table reads "stays alive": a start that
+/// panicked and a stop that panicked. It holds as well behind a stop the
+/// library refused, which shows no stopped runtime. It prints no line
+/// between such an answer and its hold. Behind every other answer it ends:
+/// with 0 where each call answered, a start refused ahead of any native
+/// step or at a stage among them, each of which the table reads "may end",
+/// and a stop that left a stage held, with its outcome or with none; and
+/// with 1 behind a get the hosted client refused, whose cause it prints.
+/// The refused stages are the first and the last number of each row of
+/// stages in the table, and three between.
 const SCRIPTS: [Script; 16] = [
     (&[("KESTRIKE_SCRIPT_START", "panicked")], HELD, &[]),
     (&[("KESTRIKE_SCRIPT_START", "refused")], 0, &["start"]),
@@ -146,8 +146,8 @@ const SCRIPTS: [Script; 16] = [
     ),
     (
         &[("KESTRIKE_SCRIPT_STOP", "held")],
-        HELD,
-        &["start", "get-outcome"],
+        0,
+        &["start", "get-outcome", "stop-outcome-present"],
     ),
     (
         &[("KESTRIKE_SCRIPT_STOP", "held-with-outcome")],
@@ -156,10 +156,10 @@ const SCRIPTS: [Script; 16] = [
     ),
     (&[("KESTRIKE_SCRIPT_START", "thread")], 0, &["start"]),
     (&[("KESTRIKE_SCRIPT_START", "arena")], 0, &["start"]),
-    (&[("KESTRIKE_SCRIPT_START", "environment")], HELD, &[]),
-    (&[("KESTRIKE_SCRIPT_START", "registration")], HELD, &[]),
-    (&[("KESTRIKE_SCRIPT_START", "caller-attach")], HELD, &[]),
-    (&[("KESTRIKE_SCRIPT_START", "port-attach")], HELD, &[]),
+    (&[("KESTRIKE_SCRIPT_START", "environment")], 0, &["start"]),
+    (&[("KESTRIKE_SCRIPT_START", "registration")], 0, &["start"]),
+    (&[("KESTRIKE_SCRIPT_START", "caller-attach")], 0, &["start"]),
+    (&[("KESTRIKE_SCRIPT_START", "port-attach")], 0, &["start"]),
     (&[("KESTRIKE_SCRIPT_START", "map")], 0, &["start"]),
     (&[("KESTRIKE_SCRIPT_START", "driver")], 0, &["start"]),
 ];
@@ -584,8 +584,9 @@ mod interface {
     /// checks, with the constant's name. The first program with one of its
     /// decisions taken out ends with another status than the header's table
     /// asks under the script that decision answers: the one with no hold
-    /// behind a stage the table reads "stays alive" ends with 0 behind a
-    /// refused registration, and each of the four that set no action of one
+    /// behind a panicked start ends with 0 there, the one that ends behind
+    /// a stop that did not answer `KESTRIKE_OK` ends with 0 behind a
+    /// panicked stop, and each of the four that set no action of one
     /// of `SIGPIPE`, `SIGXFSZ`, `SIGTERM` and `SIGINT` begins with its
     /// signal ignored, as every run does, and ends with the stand-in's
     /// status all the same. The copy with no budget of a first program whose
@@ -731,21 +732,9 @@ mod interface {
                 0,
             ),
             (
-                "\tif (answer == KESTRIKE_START_STAGE_ENVIRONMENT ||\n\t    answer == KESTRIKE_START_STAGE_REGISTRATION ||\n\t    answer == KESTRIKE_START_STAGE_CALLER_ATTACH ||\n\t    answer == KESTRIKE_START_STAGE_PORT_ATTACH)\n\t\tstay_alive();\n",
-                "",
-                11,
-                0,
-            ),
-            (
                 "\tif (answer != KESTRIKE_OK)\n\t\tstay_alive();\n",
                 "\tif (answer != KESTRIKE_OK)\n\t\treturn failed;\n",
                 4,
-                0,
-            ),
-            (
-                "\tif (report.held_present == KESTRIKE_PRESENT &&\n\t    report.outcome_present == KESTRIKE_ABSENT)\n\t\tstay_alive();\n",
-                "",
-                6,
                 0,
             ),
             ("signal(SIGPIPE, SIG_IGN) == SIG_ERR", "0", 2, UNGUARDED),
