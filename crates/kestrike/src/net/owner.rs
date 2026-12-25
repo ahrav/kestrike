@@ -127,6 +127,10 @@ pub(crate) mod tests;
 #[path = "owner_loss_grant_tests.rs"]
 mod loss_grant_tests;
 
+#[cfg(test)]
+#[path = "owner_kept_reply_tests.rs"]
+mod kept_reply_tests;
+
 #[cfg(kani)]
 mod verification {
     use super::{OwnerConfig, PutConfig};
