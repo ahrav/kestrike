@@ -328,10 +328,11 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
     start at `E = 0` reads the marker ahead of its local record and refuses `persist` with `next` `flip`, and a
     restart at `E > 0` reads its local record first and, where that record stands, refuses `local` with `next`
     `flip` (`Local::Retained`). A start whose role read is refused, and a restart that finds no local record,
-    read no marker. A takeover by that host refuses at its local-record step (`Local::Retained`, `next = stop`)
-    and carries no retirement request, and the standby goes on waiting. The status that wait publishes holds no
-    recovery part, so no report entry shows the refusal ([RB-blocker](RB-blocker.md#a-stopped-takeover)). No run
-    removes a marker, and the code reads every
+    read no marker. A takeover by that host refuses at its local-record step (`Local::Retained`) and carries no
+    retirement request, and the standby goes on waiting. From its next role read the wait's status carries that
+    attempt as kind `takeover`, check `local` and `next` `stop`, the label of every host-local refusal of a
+    takeover, so the entry alone does not show the marker ([RB-blocker](RB-blocker.md#a-stopped-takeover)). No
+    run removes a marker, and the code reads every
     marker the same way, whichever run wrote it: a marker that an earlier build left at the fencing boundary,
     behind a process that ended with no refusal, reads as a retained refusal too. A `persist` entry is
     therefore a retained refusal, a failed write, or another refusal of
@@ -514,16 +515,23 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
     its marker (step 2 states which starts do), and no operator act clears its marker:
     never remove, rename or edit an `authority-refused-*` file. Exit A cannot end it. Exit B needs a spare: its
     flip moves the shard to the volume the shard record names `spare` and refuses a record that names none
-    (`FlipRefusal::NoSpare`). No road of this build gives a shard a spare at
-    its first acquisition. The record of a new shard names none (`Reconciler::create_shard` in
-    `failover/reconcile.rs` refuses one that does), the record a flip writes names none, and every
-    spare enters through `Reconciler::add_spare`, which the zone loop calls for the replacement of a volume it
-    judged lost and for no retained refusal. So the request of a first
-    acquisition's retained refusal stands with the volume retained, and the operator escalates to
-    `{escalation_owner}`. Where the shard record does name a spare, exit B on a retained refusal is a declared
-    loss both persons choose on the retention, which says nothing of the volume's health, and their record says
-    so. A marker that an earlier build left stays kept under this build, as behind a Confirm that the store
-    refused: the code reads every marker the same way (step 2), and this rule holds for it.
+    (`FlipRefusal::NoSpare`). A retained refusal provisions none, and no road of this build gives a shard a
+    spare for it at its first acquisition: creation leaves the record's spare unset (`Reconciler::create_shard`
+    in `failover/reconcile.rs` refuses a record that names one), a flip leaves it unset, and every spare enters
+    through `Reconciler::add_spare`, which the zone loop calls for the replacement of a volume it judged lost.
+    So read `spare` in the current shard record. Where it names none, the request stands with the volume
+    retained, and the operator escalates to `{escalation_owner}`. Where it names one, as behind such a
+    replacement, exit B stays under every rule of this step and of step 6, and taken on a retained refusal it
+    is a declared loss both persons choose on the retention, which says nothing of the volume's health, and
+    their record says so. A marker that an earlier build left stays kept under this build, as behind a Confirm
+    that the store refused: the code reads every marker the same way (step 2), and this rule holds for it.
+    A `confirm` with store class `regression`, `namespace` or `withdrawn` ends its park by itself, plain or
+    wrapped in `retention`: the host's store client withdrew, so the park's first role read is refused there
+    and ends the incarnation (`Rerun::Records` in `host/exit.rs`, `wait_with` in `host/serve.rs`), and no
+    process asks for the request any more. The marker of the plain form stays, and a later start that reads it
+    asks again. The cause is the host's withdrawn client, which no exit of this runbook removes: take the
+    evidence in hand to [RB-store-degraded](RB-store-degraded.md), whose restore checks apply to `regression`
+    and `namespace`.
   - A cause in the host's state directory or in the store that is not retained and left the record at `E = 0`
     (`local`, a `persist` shown to be a failed write, and a `bump` whose store class is none of `unknown`,
     `log` and `regression`) does not show that the volume cannot serve and is no ground for exit B. Its
@@ -605,17 +613,18 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
     nothing of the volume. In each of these cases the request stands while the entry reads it, at `E = 0` for
     a `retention` that wraps `bump` and at `E = 1` for one that wraps a later refusal; escalate to
     `{escalation_owner}`. A `retention` that wraps `write`, `confirm` or `named` stands at `E = 1` while its
-    process stays parked, and a restart follows only a new start of that process. One such park ends by itself:
-    where the wrapped `confirm` reads store class `regression`, `namespace` or `withdrawn`, the host's store
-    client withdrew, the park's first role read is refused there and ends the incarnation (`Rerun::Records` in
-    `host/exit.rs`, `wait_with` in `host/serve.rs`), and the request ends with it, at most one view period after
-    it appeared. A `retention` request that
+    process stays parked, and a restart follows only a new start of that process. One such park ends by itself,
+    as the first case of this list states for a `confirm` whose store client withdrew. A `retention` request
+    that
     wraps `bump` does not stand once its bump has committed: the restart that follows decides. Where that
     restart refuses `Local::Absent`, it asks for nothing and parks, and its park supplies no owner entry
     ([RB-blocker](RB-blocker.md#a-record-read-failed-or-a-host-local-refusal)): no request is left to serve or
     to escalate; record the `retention` entry and take the host-local refusal through that section, by the
-    evidence it names. Where the restart refuses `local` with `next` `flip`, or a check of its Report #1, step
-    2 reads that refusal as a request of its own.
+    evidence it names. Where the restart refuses `local` with `next` `flip`, or a check of its Report #1 that
+    requests the flip (an observed `not-holding` or `not-sole`), it raises a request of its own: return to step
+    1 with evidence of that restart. A Report #1 refusal with no flip, as `unheld`, `first-report` or
+    `recorded-holder`, renews no request and takes
+    [RB-blocker step 3](RB-blocker.md#step-3-open-the-section-of-the-check) by its check and `next`.
 - **Expected invariant:** exactly two exits exist.
 - **Timeout:** none.
 - **Deviation:** neither applies, as for a store cause that no operator act removes and for a registrant cause:

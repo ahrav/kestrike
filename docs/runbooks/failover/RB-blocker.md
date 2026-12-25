@@ -54,8 +54,9 @@ A restart refusal requests a retirement, holds, or does neither (`fn disposition
 
 A takeover refusal never reads `next = hold`: it reads `next = restart` if its check is `Check::Restart` or the
 refusal carries a recovery target. Otherwise (`takeover::Next::Stop`), the standby wait records the `takeover`
-attempt it started as `refused`, with its check and `next = stop`, and waits again. The standby status leaves
-recovery unavailable. The attempt counts toward `entries.recovery.attempts` if a later host report includes a
+attempt it started as `refused`, with its check and `next = stop`, and waits again. The standby status of the
+wait's next role read carries that attempt's recovery part at the tenure of the nomination's target (`standing` in
+`host/recover.rs`). The attempt counts toward `entries.recovery.attempts` if a later host report includes a
 tenure's owner entry or a final held entry (a held restart's diagnostic entry or the entry from a held load's final
 status), in either case built from the same process's recovery status for this volume.
 
@@ -1559,8 +1560,8 @@ The code tells a volume of another format from a damaged one by the root pair:
   incarnation, a captured `Exit::Retire` or a captured parked status labelled `retire` opens
   [RB-retirement step 1](RB-retirement.md#step-1-confirm-the-request). A takeover that refuses this layout at its step
   1 stops before its compare-and-swap with no flip request (`takeover::Next::Stop` in `failover/takeover.rs`). The
-  wait records the `takeover` attempt it started as `refused`, with check `volume` and `next = stop`. Its standby
-  status leaves recovery unavailable. The layout before the root area started its slots at unit 1, so a record of that
+  wait records the `takeover` attempt it started as `refused`, with check `volume` and `next = stop`. The standby
+  status of the wait's next role read carries that attempt. The layout before the root area started its slots at unit 1, so a record of that
   layout can hold a prefix of `1 + K*S` units.
 - The report carries the label and neither the slot nor the version. An entry that reads `entries.phase` held
   classes the shard `blocked`, which `shard-blocked` counts (`entry_class` in `report/status/build.rs`).
@@ -2343,24 +2344,35 @@ and step 3 routes it by its labels. A fresh acquisition that refuses with no fli
   `{escalation_owner}` with the entry and the record's `page_cap`.
 - Every other check ends the incarnation `Rerun::Unactivated`, and the next incarnation reads its role at the
   record's current `E`. A `retention` refusal takes the exit of the check it wraps.
-- A `confirm` that reads `entries.recovery.store` `refused` or `log` is such a check and reads
+
+  A `confirm` that reads `entries.recovery.store` `refused` or `log` is such a check and reads
   `entries.recovery.next` `restart`: it asks for no retirement and writes no refusal marker
   ([RB-retirement step 2](RB-retirement.md#step-2-read-the-cause) names the code). With `refused` the store
-  refused a confirming write: its version condition failed, the
-  request was rejected, the principal was denied or the write was not sent (`Refusal` in
-  `storage/store/contract.rs`), and the entry does not say which. With `log` the host's watermark log did not
-  record a confirming write or the shard reread between the two, and behind a write the store may hold the
-  confirmed record. Either way the record holds `E = 1` under this host, so the next incarnation takes the
-  restart sequence, whose own bump gives its session. No alarm row reads this entry: `fresh-refused` counts
-  `next` `stop`, `hold-store` reads `next` `hold`, `retirement-parked-fresh` reads `next` `flip`, and the entry
-  of an incarnation that ended ahead of serving carries no `entries.watermark` for `store-regression` to read
-  (`early_end` in `host/recover.rs`). A shard that stays without a serving owner behind this entry is read
-  through its restart. While the store still refuses, the restart's bump refuses under the same class and
-  holds, the condition of `hold-store`: follow [a restart held on a store error](#a-restart-held-on-a-store-error),
-  which states which of those holds reach a report. Once the store accepts the bump the restart goes on from
-  it with no operator act. Behind `log`, a start whose watermark log does not reload opens no store client
-  (`Client::open` in `storage/store/client.rs`) and runs no sequence: follow
-  [RB-store-degraded](RB-store-degraded.md#a-host-owners-failed-watermark-log).
+  refused a confirming write: its version condition failed, the request was rejected, the principal was
+  denied or the write was not sent (`Refusal` in `storage/store/contract.rs`), and the entry does not say
+  which. With `log` the host's watermark log did not record a confirming write or the shard reread between
+  the two; a confirming write that the store committed stands one version above the version its condition
+  named. The entry's `next` comes from the refusal alone and names no current owner: read the shard record.
+  Where it still names this host owner of the active volume at `E = 1`, the next incarnation takes the
+  restart sequence, whose own acknowledged bump gives its session. Where another write moved it, as behind a
+  lost version condition or a takeover, the next incarnation reads its role from the record as it stands.
+  No alarm row reads this entry: `fresh-refused` counts `next` `stop`, `hold-store` reads `next` `hold`,
+  `retirement-parked-fresh` reads `next` `flip`, and the entry of an incarnation that ended ahead of serving
+  carries no `entries.watermark` for `store-regression` to read (`early_end` in `host/recover.rs`). A shard
+  that stays without a serving owner behind this entry is read through its restart. While the store still
+  refuses, the restart's bump refuses under the same class and holds, the condition of `hold-store`. Of the
+  bumps the store refused, the host builds a held final status for one that was not sent alone, so that row
+  pages on no denied or rejected bump, which shows through `producer-missing` and `shard-silent`
+  ([a restart held on a store error](#a-restart-held-on-a-store-error)). Keep the `confirm` entry where a
+  report carried it: it is evidence of the Confirm's write and says nothing of the restart's bump. Once the
+  store accepts the bump the restart goes on from it with no operator act. Behind `log`, escalate to
+  `{escalation_store}` with the `confirm` entry and the shard record, whether or not a later start opens.
+  A later start selects no sequence where its watermark log does not reload, so that it opens no store client
+  (`Client::open` in `storage/store/client.rs`), and where the log reloads and fails to record the role
+  read's raise. Neither produces the `entries.watermark` `log` that
+  [RB-store-degraded step L1](RB-store-degraded.md#step-l1-read-the-withdrawal) reads, and a start that opens
+  a client or completes its restart shows no repair of the log. Never delete or reset the log
+  ([RB-store-degraded](RB-store-degraded.md#a-host-owners-failed-watermark-log)).
 
 Return to step 2 on the next report. A refusal that recurs at the same check on every rerun: escalate to
 `{escalation_owner}` with the entries. The owner the shard record names does not read `serving` within
@@ -2629,7 +2641,8 @@ volume or tenure than the record is no entry of this shard: record the mismatch 
 
 `takeover::Next::Stop` ends an attempt that committed nothing and issued no device command; the standby wait counts
 the `takeover` attempt at its start, records `refused` with its check and `next = stop`, and waits again
-(`host/recover.rs`). In the status the wait publishes, recovery is unavailable. If a later host report includes a
+(`host/recover.rs`). The status the wait publishes at its next role read carries that attempt as kind `takeover`
+with outcome `refused`, its check and `next` `stop`. If a later host report includes a
 tenure or final held entry built from the same process's recovery status for this volume, it shows the cumulative
 count, not a history of stops. No row fires. The detector nominates the
 standby again while the owner stays failed. No decision names an operator exit for a stopped takeover: any
