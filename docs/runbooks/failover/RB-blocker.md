@@ -40,15 +40,16 @@ A restart refusal requests a retirement, holds, or does neither (`fn disposition
   status (`host/incarnation.rs`). A park leaves when a role read returns another role than the one it waits in, a retired role
   excepted, when a role read fails on a withdrawn store client
   (`Rerun::Records`), when a role read unwinds (`Rerun::Unwound`) or on a stop request (`host/exit.rs`). A park
-  that published a parked status for another shard's name on its volume also leaves at its first role read whose
+  that took a parked status for another shard's name on its volume also leaves at its first later role read whose
   volume record no longer names another shard (`parked` in `host/incarnation.rs`). A parked
   status adds no silence to the health bit at any age, but for one. The parked status of a restart refused for want of a holder reads silent once the agent
   received it more than `RESTART_GRACE_US` (60 s) ago (`healthy` and `unheld_park` in `host/agent.rs`), and the
   bit then reads false where the shard record names this host owner and a standby on another host. A park that
   publishes no parked status leaves its `Starting` status with the agent, which reads silent on the same terms.
-  Such a park takes a parked status with no entry where its first role read finds another shard's name on the
-  volume that the shard record still names active with this host as owner, and a park that follows a role read
-  of such a name holds that status from its start (`incarnate` and `parked` in `host/incarnation.rs`).
+  Such a park takes a parked status with no entry where the one role read it judges, its first, finds another
+  shard's name on the volume that the shard record still names active with this host as owner; a park that
+  follows a role read of such a name holds that status from its start, and a name that lands behind the judged
+  read gives the park no status (`incarnate` and `parked` in `host/incarnation.rs`).
   A restart sequence can park on `Exit::Retire` without
   publishing another status after `Starting`. If the last synced shard record names this host owner of the active
   volume and a standby on another host, silence past `RESTART_GRACE_US` (60 s) from receipt of `Starting` sets the
@@ -98,9 +99,9 @@ status), in either case built from the same process's recovery status for this v
   of an owner that holds or parks then reads `Silent` where its state fixes no other class (`Fresh` where the
   loop reads the owner's host lost, as it reads a host the directory lists retired in the document's zone), and
   that owner's report entry is the read where its hold or its park published one. Of the parks ahead of a served
-  tenure, only the park of a restart refused for want of a holder publishes an entry
+  tenure, only the park of a restart refused for want of a holder offers a status with an entry
   ([a restart that finds nobody holding](#a-restart-that-finds-nobody-holding)); every other such park publishes
-  none. A shard of the directory the loop last admitted that the tick could not
+  no entry. A shard of the directory the loop last admitted that the tick could not
   read prints the state `Unobserved` and reads `Silent`, so the list does not hold it, whatever the shard read on
   an earlier tick. A document holds no row of a shard outside that directory, and no row at all while the run has
   admitted no directory. The list holds each
@@ -146,9 +147,8 @@ status), in either case built from the same process's recovery status for this v
   class: the shard reads the class its state fixes, `fresh` for a lost owner, the class of a successor's entry,
   or `silent`, and `hold-store` is its page
   ([A restart held on a store error](#a-restart-held-on-a-store-error)). A record at
-  `E = 0` reads class `fresh`, and no report entry shows a fresh acquisition that parked: its park offers a
-  parked status labelled `retire` with no entry for a request to retire, and for every other refusal nothing
-  behind its `Starting` status, or a parked status with no entry under another shard's name on the volume.
+  `E = 0` reads class `fresh`, and no report entry shows a fresh acquisition that parked: none of its parks
+  publishes an entry ([What the code does](#what-the-code-does)).
 - **Expected invariant:** one state and at most one blocker per shard (ONE-STATE).
 - **Timeout:** none for the reads; for every wait of this step for a next document, a row's or that of an alarm
   that names no shard, the window of the alarm row `status-absent`, 60 s, counted from the read of the last
@@ -1598,7 +1598,7 @@ The code tells a volume of another format from a damaged one by the root pair:
   (`held_load_status`), a fresh
   first acquisition that refused with no retirement request and reruns (`fresh_rerun_status`), a bring-up that
   ended on a setup fault (`setup_fault_status`) and a bring-up that held over a root of an unsupported version
-  (`unsupported_status`). A bring-up that parks on its request to retire publishes a parked status labelled
+  (`unsupported_status`). A bring-up that parks on its request to retire offers a parked status labelled
   `retire` with no entry, and a bring-up that holds or faults at any other end publishes nothing (`incarnate` in
   `host/incarnation.rs`; `ended_short` in `host/serve.rs`). No default build runs this code: `incarnate` takes a
   `HostGate`, and a default build compiles no constructor of one
