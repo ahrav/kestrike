@@ -705,6 +705,7 @@ the parser refuses, while another error of its open, `fstat` or read
 prints `Manifest("file")` alone; a module file that is absent or unreadable, owned by
 another user than root or writable by others; `Wc(Kernel)`,
 `Wc(Interface(..))`, `Wc(Module(..))` and `Wc(Loaded(..))`; `Posture`;
+`Lock(Kind(WouldBlock))`;
 `Request` for more
 than 65535 peers; `AlreadyBound`; an absent record or `--other-state-dir`
 (`Mappings(Io(..))` of kind `NotFound`) and an `--other-state-dir` that is
@@ -799,7 +800,12 @@ these codes:
 
 - `Lock(<error>)`: the state directory's lock or a device's lock was not
   taken. `Lock(Kind(WouldBlock))` stands for a bind, a release or an owner
-  that holds it. Any other error stands for a check, a read or a create
+  that holds it, and its cause names the state directory's lock file,
+  `bind.lock`, with the commands that keep that lock until their process
+  exits: a bind or a release of the directory, a `kestrike-client` started
+  with its mappings file and a `kestrike-soak` run. Its remedy is to run
+  the command again once that command has ended, and to leave `bind.lock`
+  in place. Any other error stands for a check, a read or a create
   that failed on the way to the lock. An error that carries a text
   names the check in it, as a lock directory of another owner does. A
   bare kind or operating system error names none:

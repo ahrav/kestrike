@@ -664,11 +664,18 @@ statements, and what does not:
   to the other's descriptor directory alone, with no word, and the listing printed an error
   that ends `Permission denied` and `exit 2`; with both listable it printed `exit 0` alone. It
   ran 0 times as root.
-- The read of the lock's holder (step 3's Deviation): its three commands ran on that host as an unprivileged
-  user, against a scratch file on XFS. Beside one process that held the file's lock it printed that
-  process's line, with the device's two numbers and the inode; with no holder it printed no line. It ran 0
-  times on the lock file of a state directory, 0 times beside a lock of a file with the same inode number
-  on another file system, and 0 times on a file system that lists its locks under another device number.
+- The read of the lock's holder (step 3's Deviation): in its present form, which takes the device of its key
+  from the lock file's mount, its three commands ran on one aarch64 host (Linux 6.12) as an unprivileged user,
+  once each against a scratch file on XFS, on tmpfs and on an overlay mount over a lower directory on XFS and
+  an upper directory on tmpfs, the overlay made in a user namespace of that user. Beside one open file that
+  held the file's lock it printed that lock's line in each of the three, with the device's two numbers and the
+  inode; for a second file of each that no process locked it printed no line. On the overlay mount the key of
+  the read's earlier form, built from the device number `stat` prints, matched no line beside that holder; on
+  XFS and on tmpfs it matched the same line. The read of a soak run's environment ran once on that host as
+  that user, against a process started with `KESTRIKE_MAPPINGS` and one other variable, and printed the one
+  line. The reads ran 0 times as root, 0
+  times on the lock file of a state directory, 0 times on a `kestrike-soak` process and 0 times beside a lock
+  of a file with the same inode number on another file system.
 - The reads of a client (Entry conditions; step 3's Deviation and Rollback): they ran 0 times on a
   client. No run has read a client's journal or a line of a park, and no run has applied the Entry
   conditions' rule on a host that runs a client. That a start takes the lock of its mappings'
@@ -1640,44 +1647,57 @@ What the read does not see:
     operation has ended, as that owner's operator confirms when its `kestrike-bind` command returns. Where no
     bind or release of that owner was running, where its end is not confirmed within `{bind_wait}`, or where the
     refusal stays, escalate to `{escalation_owner}` with the output.
-  - `kestrike-bind: Lock(Kind(WouldBlock))`: another holder has a lock the tool takes. The first is the lock of
+  - `kestrike-bind: Lock(Kind(WouldBlock))`: another holder has a lock the tool takes. Behind the line the tool
+    prints `kestrike-bind: cause:`, which names the file `bind.lock` of the `--state-dir` and the commands that
+    keep that lock until their process exits, and `kestrike-bind: remedy:`, whose act is to run the command again
+    once that command has ended and to leave `bind.lock` in place; where this item's acts differ from the remedy
+    line, this item holds. The first is the lock of
     `{bind_state_dir}`, the file `bind.lock` in that directory, which a bind and a release take ahead of their
     checks of the devices and of every driver write: a bind or a release of this owner that still runs holds it,
     and so does a hosted client of this directory, which keeps the lock until its process exits. A hosted client
     of `{bind_state_dir}` is a `kestrike-client` process with `serve` or `start-fail` whose state directory or
     whose mappings' directory is `{bind_state_dir}`: a start takes the lock of its mappings' directory and,
-    where its state directory is another directory, that directory's lock as well. Read its holder by the lock
-    file's device and inode, as `/proc/locks` lists a lock: first
-    `lock={bind_state_dir}/bind.lock; dev=$(stat -c %d "$lock")`, then
-    `key=$(printf '%02x:%02x' $(( (dev >> 8 & 0xfff) | (dev >> 32 & ~0xfff) )) $(( (dev & 0xff) | (dev >> 12 & ~0xff) )))`
+    where its state directory is another directory, that directory's lock as well. Read its holder by the
+    device of the lock file's mount and the file's inode, as `/proc/locks` lists a lock: first
+    `lock={bind_state_dir}/bind.lock`, then
+    `key=$(printf '%02x:%02x' $(findmnt -no MAJ:MIN --target "$lock" | tr : ' '))`
     and `grep " $key:$(stat -c %i "$lock") " /proc/locks`. The read prints a line
     `FLOCK ADVISORY WRITE <pid> <major>:<minor>:<inode> 0 EOF` for each lock on that file: the two hexadecimal
-    numbers are the major and minor numbers of the file's device, which the arithmetic takes out of the device
-    number `stat` prints, so the lock of a file with the same inode number on another file system does not
-    match. `<pid>` is the process that took the lock, and an open file it passed to another process keeps the
-    lock after it has ended. Read the process the listing names:
-    `ps -ww -o pid,user,lstart,args -p <pid>` shows a bind or a release as `kestrike-bind`,
+    numbers are the major and minor numbers of the device of the lock file's mount, which `findmnt` prints in
+    decimal and `printf` writes as the listing does, so the lock of a file with the same inode number on another
+    file system does not match. The listing names a lock under its mount's device: on an overlay mount over two
+    file systems `stat` prints another device number for the file, and a key built from that number matches no
+    line beside a live holder. `<pid>` is the process that took the lock, and an open file it passed to another
+    process keeps the lock after it has ended. Read the process the listing names:
+    `ps -ww -o pid,user,lstart,args -p <pid>` shows a bind or a release as `kestrike-bind`, a soak run as
+    `kestrike-soak`,
     and a client as `kestrike-client` with `serve` or `start-fail` and its two options, `--state`
     for its state directory and `--mappings`
     for its mappings file. The options print as
     the command wrote them and establish no directory: a path of another spelling, a relative path, an option
     left out, a path that cannot be read and the path of a process in a mount namespace of its own can each name
     `{bind_state_dir}`, and `stat` reads a path in the operator's shell and not in the process that opened it.
-    The listing names its process by the lock file's own device and inode, so that process counts as a holder of
-    this directory's lock whatever its options print.
+    A soak run takes its state directory from its environment, so no word of its command line names it:
+    `tr '\0' '\n' < /proc/<pid>/environ | grep '^KESTRIKE_MAPPINGS='` prints the one variable that names the
+    mappings file the run was started with, whose directory is its state directory, and no other variable of the
+    process. A soak run holds that directory's lock from its start to its exit.
+    The listing names its process by the lock file's own mount and inode, so that process counts as a holder of
+    this directory's lock whatever its options or its environment print.
     `systemctl status <pid>` names the unit a client runs under; a `start-fail` run in the foreground has
-    no unit of its own and no unit journal. The lock has other holders than a bind, a release and a
+    no unit of its own and no unit journal. The lock has other holders than a bind, a release, a soak run and a
     `kestrike-client`: a service that hosts the client through the library holds the lock of its mappings'
-    directory, and an owner's process and a soak run hold the lock of their state directory. A holder that is
+    directory, and an owner's process holds the lock of its state directory. A holder that is
     not
-    shown to be a bind or a release is left as it is: stop nothing, and escalate to `{escalation_owner}` with
+    shown to be a bind, a release or a soak run is left as it is: stop nothing, and escalate to
+    `{escalation_owner}` with
     the line and, of the process, what the next two sentences give. An escalation of this Deviation and the
     evidence carry that
     output for a process of `kestrike-bind`, `kestrike-client` or `kestrike-soak` alone, and of a
     `kestrike-client` line the words up to its `--` alone, as the Entry conditions state. Of a process of
     another program they carry the output of `ps -o pid,user,lstart,comm -p <pid>` and of `readlink /proc/<pid>/exe`,
     which are its PID, its user, its start time and its program's name and path, and no other word of its
-    command line: such a program's arguments can hold a credential. Where the holder is a bind or a release,
+    command line: such a program's arguments can hold a credential. Where the holder is a bind, a release or a
+    soak run,
     wait for its return within `{bind_wait}`, then run step 2 and this step again; where it has not returned,
     leave it running and escalate to `{escalation_owner}` with the line and that output.
     Where it is a client, stop no process as a way to this bind. A client whose `--mappings` names this
@@ -1746,8 +1766,9 @@ What the read does not see:
     line and the output of `ls -ln {bind_state_dir}/bind.lock` and, of the process, what this Deviation lets an
     escalation carry. Where
     the read prints no line, it settles nothing: the refused lock can be a device's, which the tool takes under
-    `/run/kestrike-bind` behind this one, the file system can list its locks under another device number than
-    `stat` reads, or the holder let go between the refusal and the read. Stop no process on it, and escalate to
+    `/run/kestrike-bind` behind this one, the listing can name the lock under another device or inode number than
+    the read's key holds, or the holder let go between the refusal and the read. Stop no process on it, and
+    escalate to
     `{escalation_owner}` with the output.
   - `kestrike-bind: Lock(Custom { kind: PermissionDenied, error: LockOwnerRefusal { owner: <n>, directory: <m> } })`:
     the file `bind.lock` of `{bind_state_dir}` belongs to user `<n>` and the directory to user `<m>`. The tool

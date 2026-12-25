@@ -20,11 +20,12 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use kestrike::bind::{
-    BindError, BindRequest, Binder, DeviceKind, DeviceRequest, EarlierBoot, EniClass, EniClasses,
-    EniError, EniRequest, Host, IdentityError, Imds, KEPT_ACT, KeptStaging, KernelFault,
-    ManifestStep, MappingsError, ModuleLine, PathFault, Released, StateDirFault, StateDirRefusal,
-    SysfsKernel, VFIO_MODULES, VfioPosture, WcError, WcManifest, identities, is_cache_volume,
-    is_eni_id, is_serial, is_volume_id, mappings_path, prepare_state_dir, serial_of, shell_word,
+    BindError, BindRequest, Binder, DEVICE_LOCKS, DeviceKind, DeviceRequest, EarlierBoot, EniClass,
+    EniClasses, EniError, EniRequest, Host, IdentityError, Imds, KEPT_ACT, KeptStaging,
+    KernelFault, LOCK_NAME, ManifestStep, MappingsError, ModuleLine, PathFault, Released,
+    StateDirFault, StateDirRefusal, SysfsKernel, VFIO_MODULES, VfioPosture, WcError, WcManifest,
+    identities, is_cache_volume, is_eni_id, is_serial, is_volume_id, mappings_path,
+    prepare_state_dir, serial_of, shell_word,
 };
 use kestrike::failover::rollout::Family;
 use kestrike::net::MAX_PEERS;
@@ -895,6 +896,25 @@ fn bind_slip(
             record_slip(error, arguments)
         }
         BindError::EarlierBoot(kept) => earlier_boot_slip(kept, arguments),
+        BindError::Lock(held) if held.kind() == io::ErrorKind::WouldBlock => {
+            let lock = arguments.state_dir.join(LOCK_NAME);
+            let lock = lock.display();
+            Slip::of(
+                format!(
+                    "another process holds a lock this command takes: the lock file {lock} of \
+                     the state directory, which a bind or a release of that directory, a \
+                     kestrike-client started with its mappings file and a kestrike-soak run each \
+                     keep until their process exits; or, behind that lock, the lock of one of \
+                     this command's devices under {DEVICE_LOCKS}, which a command of another \
+                     state directory holds"
+                ),
+                format!(
+                    "run the command again once that command has ended, and leave {lock} in \
+                     place: behind a removed lock file the next command locks a new file while \
+                     the holder keeps the old one; RB-bind-volume step 3 reads the lock's holder"
+                ),
+            )
+        }
         BindError::Wc(WcError::Kernel(fault)) => kernel_slip(fault, arguments),
         BindError::Wc(WcError::Interface(symbol)) => interface_slip(symbol, arguments, manifest),
         BindError::Wc(WcError::Loaded(name)) => loaded_slip(name, arguments, manifest),
@@ -3710,8 +3730,8 @@ mod tests {
             (BindError::Host, "kestrike-bind: Host".into()),
             (BindError::VfioInUse, "kestrike-bind: VfioInUse".into()),
             (
-                BindError::Lock(io::ErrorKind::WouldBlock.into()),
-                "kestrike-bind: Lock(Kind(WouldBlock))".into(),
+                BindError::Lock(io::ErrorKind::PermissionDenied.into()),
+                "kestrike-bind: Lock(Kind(PermissionDenied))".into(),
             ),
             (
                 BindError::RecordChanged {
@@ -3730,6 +3750,28 @@ mod tests {
         ];
         for (error, first) in alone {
             assert_eq!(bind_lines(&error, &bind, None), [first]);
+        }
+    }
+
+    #[test]
+    fn a_held_lock_names_the_lock_file_its_holders_and_the_act() {
+        let held = || BindError::Lock(io::ErrorKind::WouldBlock.into());
+        for request in [bind_request(&[]), release_request(&[])] {
+            let lines = bind_lines(&held(), &request, None);
+            assert_slip(
+                &lines,
+                "kestrike-bind: Lock(Kind(WouldBlock))",
+                &[
+                    "the lock file /run/kb/bind.lock of the state directory",
+                    "a bind or a release of that directory, a kestrike-client started with its \
+                     mappings file and a kestrike-soak run each keep until their process exits",
+                    "the lock of one of this command's devices under /run/kestrike-bind",
+                ],
+                &[
+                    "run the command again once that command has ended",
+                    "leave /run/kb/bind.lock in place",
+                ],
+            );
         }
     }
 
@@ -4010,7 +4052,7 @@ mod tests {
         );
     }
 
-    const OWN: [(&str, &str); 25] = [
+    const OWN: [(&str, &str); 26] = [
         (
             "`<slip>; give --wc-manifest <file> ...`",
             "\"kestrike-bind: {message}; give --wc-manifest <file> with",
