@@ -175,11 +175,12 @@ Pull requests and pushes to `main` run, in dependency order:
    `scripts/hardware-profiles.json` among them.
    The fifth target, `cell_unit`, holds the tests of three trees below the
    SPDK hardware tests, `batch`, `cell` and `gated`,
-   each of whose `mod.rs` defines the tree's `unit_test!`. Eight modules of
+   each of whose `mod.rs` defines the tree's `unit_test!`. Nine modules of
    those trees define their own and hand their tests to
-   `command_unit_test!`: they hold the 22 ignored commands a cell starts
+   `command_unit_test!`: they hold the 23 ignored commands a cell starts
    by name, `cell::commands::*`, `cell::measure::*`, `cell::merge::merge`,
-   `cell::binding::kinds::*`, `gated::commands::*`, `gated::crash::*`,
+   `cell::binding::kinds::*`, `cell::plan_tests::composed::measure::measure`,
+   `gated::commands::*`, `gated::crash::*`,
    `batch::judged::judged` and `batch::measure::measure`. The trees `io2`
    and `io2_journal` beside them stay in the library's target and define no
    `unit_test!`. The baseline executor lays the files of `io2` alone over
@@ -6983,8 +6984,15 @@ records with `"outcome": "timeout"`, without a class:
   only a barrier passes the crate's unit tests and reads as missed.
 - The `barriers` lane's fence scan checks each site that
   `verification/barriers/expected.json` declares for a sufficient DMB in the
-  site's linked function extent; it does not count barriers or check their
-  placement. A barrier mutant outside the declared sites is a `gap`. The
+  site's linked function extent. Where a site's declaration states a count
+  as `least`, the scan requires that many sufficient DMB words in the extent;
+  for every other site it counts no barriers. It checks no barrier's
+  placement: the scan reads an extent's words in address order and the set of
+  its call targets, and follows no branch. A count therefore passes where one
+  arm of the compiled code holds that many barriers and another arm holds
+  fewer, and it does not show that a barrier stands between two reads of the
+  extent on each path; that order rests on review of the source and of the
+  emitted code. A barrier mutant outside the declared sites is a `gap`. The
   `barriers` job scans only the unmutated head when it runs, so an author who
   classes a barrier survivor `covered` runs `scripts/rust-lane.sh barriers`
   twice on the aarch64 host, one run after the other since both build into
