@@ -57,9 +57,10 @@ use crate::storage::{
     ReservationLimits, Storage, VolumeWatermarks,
 };
 
-/// The configuration the owner binary's lab cases load, built by the constructors its loader calls. Its largest
-/// object fills one extent with its metadata: an extent's payload is 62 units of 4 KiB, 253,952 bytes, and the
-/// object's metadata takes 64 of them.
+/// The lab configuration of the plan's cases, built by the constructors the owner binary's loader calls: the
+/// values of the owner binary's lab configuration but for the largest object, which here fills one extent with
+/// its metadata, since the plan's storage holds objects of one extent. An extent's payload is 62 units of 4 KiB,
+/// 253,952 bytes, and the object's metadata takes 64 of them; the binary's lab file states an object of 1 MiB.
 fn configured() -> Config {
     let limits = ReservationLimits::new(8, RESERVATION_COMMANDS, 100_000, 200_000).unwrap();
     let bounds = Bounds::new(8, 3, 10_000_000, 100_000, 90_000, 1_000).unwrap();
@@ -1028,7 +1029,8 @@ fn journal_at_rest(round: &Round<'_, '_>) -> bool {
 /// then writes the one unit of its empty checkpoint and publishes it, so the record names the checkpoint inside
 /// the thousand rounds behind the ceiling's 600,000, and no earlier. A tenure that has named none by then is
 /// stopped, and the case fails for the checkpoint it does not name. The policy's pacing, the capture's headroom
-/// and the roll cap are written out as well, and the two members the plan leaves to its caller stand unset.
+/// and the roll cap are written out as well, and the two members the plan leaves to its caller stand unset. A
+/// sizing of three entries a key holds the slot bound to the storage's slots and not to twice its keys.
 #[test]
 fn an_owner_from_the_plan_names_a_checkpoint_one_time_ceiling_behind_its_start() {
     let wide = Config {
@@ -1079,6 +1081,17 @@ fn an_owner_from_the_plan_names_a_checkpoint_one_time_ceiling_behind_its_start()
     assert_eq!(paced, (60_000_000_000, 100_000, 1 << 30));
     assert_eq!(serving.roll.map(|roll| roll.cap_us()), Some(10_000_000));
     assert!(serving.requests.is_none() && serving.status_us.is_none());
+    // The slot bound is the storage's slots and not twice the keys: 400 keys of 300 KiB objects, which span two
+    // extents and take three entries a key, give a pass of 400 over 1,200 slots.
+    let spanning = Config {
+        keys_max: 400,
+        object_bytes: 300 << 10,
+        ..configured()
+    };
+    let plan = planned(&spanning).expect("the configuration plans");
+    let serving = plan.serving(Plane(Box::new(fresh_tests::plane())), spanning.periods);
+    let (policy, _) = serving.capture.expect("the plan gives a capture policy");
+    assert_eq!((policy.n_max, policy.slot_bound), (400, 1_200));
 }
 
 /// A power cut behind an acknowledged PUT on a fresh volume restarts warm on that object. A fresh tenure's
