@@ -99,12 +99,15 @@
 //! among them, and its `caught` runs keep it off the list. The root's
 //! totals list such a profile under `no_pass`. The covered-pass floor for `unreached` is
 //! [`required::REQUIRED_PASSES`]. At or above the floor, the list contains
-//! each required event with zero reaching passes. In a root whose counts
+//! each required event with zero reaching passes. The totals map a profile
+//! under `rare` to its required events that a covered pass reached and too
+//! few did, by the rule of [`required`]. In a root whose counts
 //! set `restarts` to [`EVERY_CUT`] or more, the totals list under
 //! `no_window` each profile with [`NO_PASS_RUNS`] runs or more and a
 //! planned crash window with zero counted cuts or a total that sums
 //! distinct planned rows, as [`status`] describes. The sweep exits with
-//! status 1 if `no_pass`, `unreached` or `no_window` is nonempty.
+//! status 1 if `no_pass`, `unreached` or `no_window` is nonempty, and
+//! `rare` changes no exit status.
 //!
 //! A batch of one of the sweep's profiles or controls, after that
 //! profile's first in the sweep, begins by replaying the last run the
@@ -2808,6 +2811,10 @@ pub(super) fn build(root: &Path) -> Result<Option<Text>, Error> {
 /// supplies the `zero` list. At or above [`required::REQUIRED_PASSES`] covered passes,
 /// `unreached` lists each non-control profile with a missing required event.
 /// Status includes `unreached` only when at least one profile qualifies.
+/// `rare` maps each non-control profile to its required events that a
+/// covered pass reached and too few did, by the rule of [`required`],
+/// each with its count of reaching passes. It appears only when populated
+/// and gives the sweep no exit verdict.
 ///
 /// `known` lists each row of [`known::KNOWN`] with the suspects it
 /// explains and appears only when the table holds a row. `new_suspects`
@@ -2934,6 +2941,7 @@ fn status_with(root: &Path, table: &[known::Row]) -> Result<Option<Value>, Error
     }
     let mut reach = serde_json::Map::new();
     let mut unreached = BTreeMap::new();
+    let mut rare = BTreeMap::new();
     for (name, totals) in &progress.profiles {
         let row = required::REQUIRED
             .iter()
@@ -2946,11 +2954,18 @@ fn status_with(root: &Path, table: &[known::Row]) -> Result<Option<Value>, Error
             if !missing.is_empty() {
                 unreached.insert(name, missing);
             }
+            let few: BTreeMap<_, _> = required::rare(totals, events).into_iter().collect();
+            if !few.is_empty() {
+                rare.insert(name, few);
+            }
         }
     }
     status["reach"] = Value::Object(reach);
     if !unreached.is_empty() {
         status["unreached"] = json!(unreached);
+    }
+    if !rare.is_empty() {
+        status["rare"] = json!(rare);
     }
     let every_cut = progress
         .counts

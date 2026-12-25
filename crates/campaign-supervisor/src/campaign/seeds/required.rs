@@ -13,6 +13,27 @@
 //! An excused counter's reason identifies the workload step, fault, or
 //! setting the counter requires. A counter moves from required to excused
 //! only with the owner's approval.
+//!
+//! `rare` holds a sweep's passes to the same rule the rows were measured
+//! under, one covered pass in eight. It lists each required counter that
+//! `k` of a non-control profile's `n` covered passes reached where
+//! `0 < 8k < n` and
+//! `k ln(8k/n) + (n - k) ln(8(n - k)/(7n)) >= REQUIRED_PASSES ln(8/7)`.
+//! The left side is `n` times the relative entropy of the rate `k/n` from
+//! the rate one in eight, and `e` to its negative bounds the chance that at
+//! most `k` of `n` independent passes reach a counter whose chance of a
+//! reach, averaged over the passes, is one in eight (Hoeffding,
+//! *Probability Inequalities for Sums of Bounded Random Variables*, 1963,
+//! Theorem 1). So at one count of covered passes, fixed ahead of the
+//! sweep, a counter that independent passes reach at the rows' rate or
+//! above lists with a chance of at most `(7/8)^REQUIRED_PASSES`, which
+//! also bounds the chance that `unreached` lists it at the floor. At
+//! `k = 0` the condition reads `n >= REQUIRED_PASSES`, the rule of
+//! `unreached`, which keeps those counters. A counter that at least one in
+//! eight of the root's covered passes reached is never listed, however far
+//! under its row's measured count it stands. A covered pass whose coverage
+//! reads unavailable counts in `n` and reaches nothing. The condition is
+//! evaluated in `f64`.
 
 use super::Totals;
 
@@ -103,4 +124,34 @@ pub(super) fn unreached(totals: &Totals, events: &[(&'static str, u64)]) -> Vec<
         .map(|&(name, _)| name)
         .filter(|name| totals.never_reached(name))
         .collect()
+}
+
+/// The rows' measured rule as a count: one covered pass in this many
+/// reached each required counter.
+const ONE_IN: u64 = 8;
+
+/// The required events of `events` that a covered pass of a non-control
+/// profile reached and too few of them did, each with its count of
+/// reaching passes; empty for any other profile.
+pub(super) fn rare(totals: &Totals, events: &[(&'static str, u64)]) -> Vec<(&'static str, u64)> {
+    if totals.control {
+        return Vec::new();
+    }
+    events
+        .iter()
+        .filter_map(|&(name, _)| Some((name, totals.reached.get(name)?.runs)))
+        .filter(|&(_, runs)| too_few(runs, totals.covered))
+        .collect()
+}
+
+/// Whether `runs` reaching passes among `covered` meet the module's
+/// condition for `rare`.
+fn too_few(runs: u64, covered: u64) -> bool {
+    if runs == 0 || u128::from(runs) * u128::from(ONE_IN) >= u128::from(covered) {
+        return false;
+    }
+    let (k, n, one_in) = (runs as f64, covered as f64, ONE_IN as f64);
+    let below = k * (one_in * k / n).ln();
+    let above = (n - k) * (one_in * (n - k) / ((one_in - 1.0) * n)).ln();
+    below + above >= REQUIRED_PASSES as f64 * (one_in / (one_in - 1.0)).ln()
 }

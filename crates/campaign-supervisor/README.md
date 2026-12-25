@@ -244,7 +244,7 @@ The lines, in order:
 | `controls:` | the controls that ran of those the root lists, and their runs by ending |
 | `controls with runs and none caught:` | their number and the first eight names, each with its runs |
 | `controls with no run:` | their number and the first eight names |
-| `profile NAME:` | one line for each swept profile: its runs, passes, uncredited runs and suspects; its covered passes with the events no covered pass reached, or `with no event count`; and its crash windows with those at zero, or `no crash window counted` |
+| `profile NAME:` | one line for each swept profile: its runs, passes, uncredited runs and suspects; its covered passes with the events no covered pass reached, or `with no event count`, and with the required events the status lists under `rare`, each with its reaching passes; and its crash windows with those at zero, or `no crash window counted` |
 | `rule texts caught by scope:` | for each scope, the texts caught of the texts cataloged, or `no rule catalog recorded` for a root whose checkpoint holds none |
 | `unlisted uncaught texts:` | their number by scope; `0` for a recorded catalog with no such text; or `not judged` with the number of histories with no run under `pass` or `caught` and of profiles with no history mark, which keep `unlisted_uncaught` out of the status, or with `the root records no rule catalog` |
 
@@ -912,7 +912,30 @@ one profile has a nonempty list. `sweep` exits 1 while any
 profile has an entry; `sweep-status` prints the same totals and exits 0.
 One covered pass reaching an event clears it from the list, regardless of
 how often later passes reach it. Read `reached.<event>.runs` for the cumulative
-count. The [required-event table](src/campaign/seeds/required.rs) names
+count.
+
+`rare` maps each profile to its required events that a covered pass reached
+and too few did, each with its count of reaching passes, for example
+`{"cluster-swarm":{"invalidated":47}}` beside 640 covered passes. The table
+admits a required counter at one reaching pass in eight, and `rare` holds a
+sweep to that rate: with `k` reaching passes of `n` covered ones, an event
+lists where `0 < 8k < n` and
+`k ln(8k/n) + (n - k) ln(8(n - k)/(7n)) >= 64 ln(8/7)`. At one count of
+covered passes, fixed ahead of the sweep, a counter that independent passes
+reach at one in eight or more lists with a chance of at most `(7/8)^64`,
+about one in 5,100, the bound on the chance that such a counter lists under
+`unreached` at 64 covered passes. One reaching pass
+lists from 91 covered passes, two from 110, and 640 covered passes list up to
+47. A counter that at least one in eight of the root's covered passes
+reached is never listed, however far under its row's measured count it
+stands. A pass with
+`coverage: unavailable` counts among the `n` covered passes and reaches
+nothing. The key appears only when a
+profile has an entry, and it changes no exit status: `sweep` and
+`sweep-status` exit as they do without it. `sweep-status --summary` names a
+profile's rare events on its `profile` line, each with its reaching passes.
+
+The [required-event table](src/campaign/seeds/required.rs) names
 each of the ten counters of `cluster-swarm`, `cluster-broad` and
 `cluster-pressure` once, in one of two states. Only a required counter
 contributes to `unreached`, as above; the table holds its reaching passes

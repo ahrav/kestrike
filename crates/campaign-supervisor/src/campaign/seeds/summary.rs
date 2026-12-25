@@ -238,6 +238,15 @@ fn profile_lines(status: &Value, profiles: &BTreeMap<String, Totals>, out: &mut 
                 let zero = names_of(zero);
                 let _ = write!(text, ", {} events unreached{}", zero.len(), listed(zero));
             }
+            let rare = status.get("rare").and_then(|rare| rare.get(name));
+            if let Some(rare) = rare.and_then(Value::as_object) {
+                let few: Vec<String> = rare
+                    .iter()
+                    .map(|(event, runs)| format!("{event} in {runs}"))
+                    .collect();
+                let few = listed(few.iter().map(String::as_str));
+                let _ = write!(text, ", {} required events rare{few}", rare.len());
+            }
         }
         if totals.windows.is_empty() {
             text.push_str("; no crash window counted");

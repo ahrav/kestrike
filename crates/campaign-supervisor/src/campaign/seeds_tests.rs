@@ -4870,7 +4870,8 @@ fn reached_once(events: &[(&'static str, u64)]) -> BTreeMap<Cow<'static, str>, E
 
 /// An excused counter stays out of `unreached` and gives no verdict at the
 /// floor, at the row's measured covered count and past 32 bits, whether no
-/// pass drew it, a pass drew it at zero, or a pass reached it. `zero` names
+/// pass drew it, a pass drew it at zero, or a pass reached it, beside
+/// required counters that every covered pass reached. `zero` names
 /// it while it has zero reaching passes. The status has the keys of the
 /// same totals under a profile outside the table.
 #[test]
@@ -4894,11 +4895,12 @@ fn an_excused_counter_never_lists_under_unreached() {
             .collect::<Vec<_>>()
     };
     for &(profile, measured, events, excused) in required::REQUIRED {
-        let with = |runs: Option<u64>| {
-            let mut reached = reached_once(events);
+        let with = |covered: u64, runs: Option<u64>| {
+            let every = |&(event, _)| (Cow::Borrowed(event), reach(covered));
+            let mut reached: BTreeMap<_, _> = events.iter().map(every).collect();
             if let Some(runs) = runs {
-                let reach = |&(event, _)| (Cow::Borrowed(event), EventReach { runs, total: runs });
-                reached.extend(excused.iter().map(reach));
+                let some = |&(event, _)| (Cow::Borrowed(event), reach(runs));
+                reached.extend(excused.iter().map(some));
             }
             reached
         };
@@ -4913,7 +4915,7 @@ fn an_excused_counter_never_lists_under_unreached() {
                     pass: covered,
                     runs: covered,
                     covered,
-                    reached: with(runs),
+                    reached: with(covered, runs),
                     ..Default::default()
                 };
                 let status = listed(profile, &totals);
@@ -4935,6 +4937,128 @@ fn an_excused_counter_never_lists_under_unreached() {
             }
         }
     }
+}
+
+/// The chance that at most `runs` of `covered` independent passes reach a
+/// counter that one pass in eight reaches: the binomial lower tail, summed
+/// term by term.
+fn at_most(runs: u64, covered: u64) -> f64 {
+    let mut mass = 0.875f64.powf(covered as f64);
+    let mut sum = mass;
+    for k in 0..runs {
+        mass *= (covered - k) as f64 / ((k + 1) as f64 * 7.0);
+        sum += mass;
+    }
+    sum
+}
+
+/// A required counter that a covered pass reached lists under `rare`, with
+/// its count of reaching passes, where too few passes reached it for a
+/// counter that one pass in eight reaches. The pairs are the edges of the
+/// rule of [`required`] as its inequality reads in 60-digit decimals: one
+/// reaching pass lists from 91 covered passes and two from 110, and 640,
+/// the measured 10,673 of `cluster-swarm` and 2^32 covered passes list up
+/// to 47, 1,195 and 536,781,308. Up to 1,024 covered passes, the chance
+/// that so few passes reach such a counter is at most `(7/8)^64` for each
+/// count the rule lists, and for no count nine above its greatest: a rule
+/// that lists at a higher rate, or that lists far fewer counts than the
+/// binomial tail allows, fails one of the two. The rows' measured counts
+/// list nothing, as a counter that every pass reaches does, which a rule
+/// with no bound on the rate would list. A counter with no reaching pass
+/// stays with `unreached`, a control and an excused counter list nothing,
+/// and `rare` alone gives no verdict.
+#[test]
+fn the_status_lists_each_required_event_too_few_covered_passes_reached() {
+    let case = Case::new();
+    let file = case.root.join("sweep.json");
+    crate::store::replace_host(&file, &swept(&pins('b'))).unwrap();
+    let mut progress = super::read(&case.root).unwrap().unwrap();
+    let mut listed = |profile: &str, totals: &Totals| {
+        progress.profiles.insert(profile.into(), totals.clone());
+        crate::store::replace_host(&file, &serde_json::to_vec(&progress).unwrap()).unwrap();
+        progress.profiles.remove(profile);
+        status(&case.root).unwrap().unwrap()
+    };
+    let all = |covered: u64, events: &[(&'static str, u64)]| Totals {
+        pass: covered,
+        runs: covered,
+        covered,
+        reached: events
+            .iter()
+            .map(|&(event, _)| (Cow::Borrowed(event), reach(covered)))
+            .collect(),
+        ..Default::default()
+    };
+    for &(profile, measured, events, excused) in required::REQUIRED {
+        let (first, _) = events[0];
+        for (covered, runs, lists) in [
+            (90, 1, false),
+            (91, 1, true),
+            (109, 2, false),
+            (110, 2, true),
+            (640, 47, true),
+            (640, 48, false),
+            (10_673, 1_195, true),
+            (10_673, 1_196, false),
+            (1 << 32, 536_781_308, true),
+            (1 << 32, 536_781_309, false),
+            (measured, 0, false),
+            (u64::MAX, 1, true),
+            (u64::MAX, u64::MAX / 8 + 1, false),
+        ] {
+            let mut totals = all(covered, events);
+            totals.reached.insert(Cow::Borrowed(first), reach(runs));
+            let status = listed(profile, &totals);
+            let expected = lists.then(|| json!({profile: {first: runs}}));
+            assert_eq!(status.get("rare"), expected.as_ref(), "{covered} {runs}");
+            assert_eq!(
+                status.get("unreached").is_some(),
+                runs == 0,
+                "{covered} {runs}"
+            );
+            assert_eq!(carries_verdict(&status), runs == 0, "{covered} {runs}");
+            totals.control = true;
+            assert!(required::rare(&totals, events).is_empty());
+            assert!(listed("planted", &totals).get("rare").is_none());
+        }
+        let mut totals = all(measured, events);
+        for &(event, runs) in events {
+            totals.reached.insert(Cow::Borrowed(event), reach(runs));
+        }
+        for &(event, _) in excused {
+            totals.reached.insert(Cow::Borrowed(event), reach(1));
+        }
+        assert!(listed(profile, &totals).get("rare").is_none(), "{profile}");
+        assert!(
+            listed(profile, &all(measured, events))
+                .get("rare")
+                .is_none()
+        );
+    }
+    let (_, _, events, _) = required::REQUIRED[0];
+    let (first, _) = events[0];
+    let lists = |covered: u64, runs: u64| {
+        let mut totals = all(covered, events);
+        totals.reached.insert(Cow::Borrowed(first), reach(runs));
+        !required::rare(&totals, events).is_empty()
+    };
+    let level = 0.875f64.powi(64);
+    for covered in 64..=1024 {
+        let mut most = 0;
+        while lists(covered, most + 1) {
+            most += 1;
+        }
+        if most > 0 {
+            assert!(at_most(most, covered) <= level, "{covered} {most}");
+        }
+        assert!(at_most(most + 9, covered) > level, "{covered} {most}");
+        assert!((most + 1..covered).all(|runs| !lists(covered, runs)));
+    }
+}
+
+/// `runs` covered passes reached the event, once each.
+fn reach(runs: u64) -> EventReach {
+    EventReach { runs, total: runs }
 }
 
 /// A sweep that ends on a root with no `sweep.json` is held: it has no

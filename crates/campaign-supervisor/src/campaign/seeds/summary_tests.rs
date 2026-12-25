@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
-use super::super::{Error, Totals, carries_verdict, status};
+use super::super::{Error, EventReach, Totals, carries_verdict, status};
 use super::{VERDICTS, lines};
 use crate::store::fixture::Case;
 
@@ -170,6 +170,31 @@ fn each_verdict_key_the_status_carries_is_named_with_its_entries() {
         "profile recovery-512: 64 runs, 64 pass, 0 uncredited, 0 suspects; 2 crash windows, 1 at zero: a",
     );
     assert_line(&summary, "suspects: 1, 1 new, 0 under known rows");
+}
+
+/// A swept profile's line names each required event the status lists
+/// under `rare` with its count of reaching passes, behind the count of the
+/// events no pass reached, and the root's verdict keys stay none.
+#[test]
+fn a_profile_s_line_names_each_rare_required_event_with_its_reaching_passes() {
+    let case = Case::new();
+    let reach = |runs| EventReach { runs, total: runs };
+    let mut swarm = live(640, 640);
+    swarm.covered = 640;
+    swarm.reached = crate::protocol::COVERAGE
+        .into_iter()
+        .map(|event| (event.into(), reach(640)))
+        .collect();
+    swarm.reached.insert("invalidated".into(), reach(47));
+    swarm.reached.insert("cross".into(), reach(3));
+    let summary = summary(&printed(&case, json!({}), &[("cluster-swarm", swarm)]));
+    assert_eq!(summary[1], "verdict keys: none");
+    assert_line(
+        &summary,
+        "profile cluster-swarm: 640 runs, 640 pass, 0 uncredited, 0 suspects; 640 covered passes, \
+         0 events unreached, 2 required events rare: cross in 3, invalidated in 47; no crash \
+         window counted",
+    );
 }
 
 #[test]
