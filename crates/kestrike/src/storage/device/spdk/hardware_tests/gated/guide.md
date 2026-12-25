@@ -510,9 +510,10 @@ every other cycle.
 ### What the device must hold ahead of a cycle
 
 The step `wipe`, as this guide states it, clears the state directory; what the cell does to the device at
-that step stands outside this repository. Every cycle behind it runs under one
+that step stands outside this repository. The first start of every cycle behind it runs under one
 session: the owner seeds the shard record at generation 1 (`records` in `gated/owner.rs`), and the fresh
-sequence's own bump activates the first epoch. So a cycle meets on the device what an earlier cycle of the
+sequence's own bump activates the first epoch. A second start that takes the cache's restart sequence
+activates a later epoch under its own bump. So a cycle meets on the device what an earlier cycle of the
 same session left there, where the cell's act did not clear it. Four things follow from the code. The
 first two say what the cell's act on the device must cover ahead of the cycle's first `start`:
 
@@ -543,12 +544,13 @@ first two say what the cell's act on the device must cover ahead of the cycle's 
   root area of zeros, bytes 0 to 32,767, the start formats anew and opens cold. A cycle of
   `activation-write` ends its first start at its hold ahead of that probe. Its second start takes the
   cache's restart sequence, whose own bump activates the second epoch, and then opens, so it issues the
-  probe under that later session. The probe refuses `StaleSession` over a valid root at or above that
-  session, as a root that the second start of an earlier cycle wrote is. Over valid roots below it, as
-  where the first start of an earlier cycle alone wrote the head, the start resets the root pair under
-  its own session and keeps the format ID of the highest root it found (`Decision::Reset` in `decide`).
-  Over a root area of zeros it formats anew and opens cold. So the cycle needs the root area of zeros
-  beside unit 8.
+  probe under that later session. Over a root pair that `decide` admits, the probe refuses
+  `StaleSession` where a valid root stands at or above that session, as a root that the second start of
+  an earlier cycle wrote does. Where every valid root stands below it, as where the first start of an
+  earlier cycle alone wrote the head, the start resets the root pair under its own session and keeps the
+  format ID of the highest root it found (`Decision::Reset`). Over a root area of zeros it formats anew
+  and opens cold. An earlier cycle can have left either kind of root, and zeros cover both, so the rule
+  stays one for a cycle of every state: the root area holds zeros ahead of the cycle, beside unit 8.
 - **A root slot's write is not the bytes an earlier cycle left, and a suffix block's second image comes
   from what the block records.** A root block carries the format ID, sixteen bytes that a formatting draws
   once from the system's
