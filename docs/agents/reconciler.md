@@ -701,7 +701,8 @@ it with the agents: below their window the loop reads a standing
 nomination as ended and starts no takeover fence, and above it an owner
 heard again can lose its attach for longer. The service refuses to start
 where four of these windows reach the silent window, with
-`zone configuration refused: DetectorWindow`.
+`zone configuration refused: DetectorWindow`: at the defaults, a
+`report_period_us` of 666666 or less needs a shorter window named.
 The service reads the configuration file and the status key file once, at
 its start: a change to either takes effect at the next start. A directory
 change the loop admits applies at the next tick, a shard it adds included,
