@@ -2121,6 +2121,25 @@
       "reference": "the doc-test runs of the default build, cargo test --doc -p kestrike -p kestrike-reconciler, in which the four blocks fail to compile; the pinned stable toolchain's run shows the failure, and a nightly toolchain's run checks the stated codes E0423 and E0599; the cases read source text and compile nothing, and a pass leaves unjudged a gate made without the text the rule reads; the test-build arm of HostGate::lab is compiled by no command of the tree and is held by the rule's text pin and by review alone"
     },
     {
+      "id": "a-start-that-stays-out-is-judged-in-a-process-of-one-test-thread-and-a-failed-child-fails-its-parent",
+      "property": "a-start-that-stays-out-is-judged-in-a-process-of-one-test-thread-and-a-failed-child-fails-its-parent",
+      "transition": "the tools library's case on a pooled writer's start that stays out behind its cut, which starts itself again through restart::rerun as one exact case of the test executable on one test thread, under a start token; the role runs the limited start whose setup blocks on its own thread ahead of the fork",
+      "invariant": "the case's body runs in the child that the rerun starts, a process that the role holds to the arguments of that one exact case on one test thread, so libtest runs no other case beside it while the start holds its pipes; there the limited start, cut by a recorded SIGHUP, returns at least ten and under twenty seconds behind its call with the error that the start stayed out, and the released start leaves no first line of the stand-in program in the role's directory; a child whose assertion fails fails the case that started it, whose failure holds the child's report",
+      "job": "workspace",
+      "tests": [
+        "fixtures::pooled::tests::a_start_that_stays_out_is_reported_and_starts_no_job_once_released",
+        "restart::a_failed_rerun_reports_blocks_that_red_green_reads_by_the_test_id_of_the_child",
+        "restart::a_failed_rerun_reports_its_child_s_captured_lines_under_an_inherited_nocapture"
+      ],
+      "controls": [
+        {
+          "test": "fixtures::pooled::tests::negative_control_a_role_whose_last_assertion_fails_fails_the_case_that_started_it",
+          "violation": "the start ran its program behind its worker's return"
+        }
+      ],
+      "reference": "the role's directory, where the stand-in program's first line would stand, with the error that the limited start returns and the time that the case measures over the call; for the rerun, the child's exit status and its libtest report as the starting case quotes them; the control starts the case's own role with the stand-in's line planted ahead of the start, so that the role's last assertion fails, and reads the failure of the case that started it; LIMITS: the isolation of the pooled writer's case under forking threads is bound to timing, so its control is the failed child and not an in-process run; the case does not observe the exec itself, and a start that ran its program and was stopped ahead of the program's first write would leave the same directory; of the conditions under which a rerun passes, the cited cases hold that a failed child fails it, and a child that runs no case or leaves the start's token is held by no cited case; the ten seconds are the wait behind the cut, which the case reads within its measure of the whole call and pins by no assertion of its own; the case and its control start a child process and wait out that wait"
+    },
+    {
       "id": "a-starting-model-replays-on-the-core",
       "property": "p10-p11-the-starting-order-replayed-on-the-supervisor-core; STARTING-ORDER; HAND-OVER-FIRST; NEXT-INCARNATION; INCARNATION-ORDER",
       "transition": "host::starting_replay_tests drives host::supervise::Core, host::supervise::Unpublished, host::link::StatusCell and host::Agent::turn through each action of the fourteen committed traces of quint/starting.qnt, eight directed recipes and six seeded runs of sixteen steps: a tick is Event::Tick at the model's clock, a publication is StatusCell::publish with Event::status, a take is StatusCell::take with one agent turn, an end is Unpublished::end with the incarnation of the child that ended, a publish try is StatusCell::publish of the status the keeper hands out, which the replay requires to be the final status the incarnation returned unpublished, refused under a hold of the cell's lock that the replay injects where the model's try is refused, with Event::Published, and a stop request is Event::Stop",
@@ -6590,6 +6609,43 @@
       "reference": "the model's conservation count"
     },
     {
+      "id": "d-another-schedule-prints-no-line",
+      "property": "SAME-SCHEDULE",
+      "transition": "bash scripts/tool.sh measure-pair lines on a samples file of the host pair, in the measuring driver's form or the open-loop hit gate's form",
+      "invariant": "a samples file whose intended sends, keys, sizes or counts differ from the schedule that its workload file and seed give, or a driver's file that holds no closing line or ends in a failed line, prints no MEASURE line and exits 1",
+      "job": "workspace",
+      "tests": [
+        "tools::measure_pair::schedule::tests::each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it",
+        "tools::measure_pair::schedule::tests::a_row_off_its_intended_send_prints_no_line",
+        "tools::measure_pair::gate::tests::each_point_of_the_hit_gate_s_schedule_refuses_the_file_that_differs_in_it",
+        "tools::measure_pair::command::tests::a_driver_s_file_ended_by_a_failed_line_prints_no_line_and_names_it"
+      ],
+      "controls": [
+        {
+          "test": "tools::measure_pair::schedule::tests::negative_control_an_intended_send_left_unchecked_prints_lines",
+          "violation": "a row off its intended send printed lines"
+        }
+      ],
+      "reference": "for the driver's form, the tape that measure::tape::write gives for the workload file and the seed, read by the cases' own fixture builder apart from the tool's tape reader; for the hit gate's form, the fixture's own intended sends at the workload's rate and the records that hit_gate::draw gives for the workload file and the seed; for a driver's file ended by a failed line, the literal line that the case writes; LIMITS: the hit gate's fixture and the tool's judgment draw their records with that one function, so the hit gate's case holds a file to the schedule and holds the draw to no reference of its own; the cases read what the judgment returns in the test's process, its text with its code or its refusal, and no cited case runs the launcher scripts/tool.sh, the write to standard output or the process's exit"
+    },
+    {
+      "id": "d-quantile-is-nearest-rank",
+      "property": "NEAREST-RANK",
+      "transition": "bash scripts/tool.sh measure-pair lines computing a latency row of a samples file",
+      "invariant": "each latency line's value is the sample at rank ceil(q * n), counted from 1, and its low and high are the samples at the two ranks of measure::bounds::ranks",
+      "job": "workspace",
+      "tests": [
+        "tools::measure_pair::rows::tests::each_latency_line_stands_at_the_nearest_rank_between_the_interval_s_ranks"
+      ],
+      "controls": [
+        {
+          "test": "tools::measure_pair::rows::tests::negative_control_a_floor_rank_stands_at_another_value",
+          "violation": "stands at another rank than the nearest"
+        }
+      ],
+      "reference": "the latencies of the fixture file's own rows, sorted by the case, with the rank computed by the case from the quantile's fraction; LIMITS: the case reads what the judgment returns in the test's process, and no cited case runs the launcher scripts/tool.sh, the write to standard output or the process's exit; the case reads one line for each latency target, the first that names it, and holds no count of the latency lines"
+    },
+    {
       "id": "damaged-removal-block-above-certified-end-serves-no-refill-byte",
       "property": "p4-p5-p9-e3-r5-g27; IDENTITY-BEFORE-BYTES; NO-SKIP",
       "transition": "a tenure over an open suffix on the simulated device and the store double, on the atomic metadata layout: one to five bystanders and an entry published, and one capture pass of them published through the store double, whose record names from then on that pass's checkpoint, its cut and the tenure's suffix with the certified end the harness gave it; the entry's removal, by an eviction or by a second publication of its key, whose record lands in the block at the log's head r; the volume's delta writer landing that block and the tick publishing the durable prefix past r; up to three further volume ticks and one to three service drains, each one call of the fill-table service and then eight rounds of one grace-certification call and one slot-service call, which return the entry's unit; in two of the three removals a fill of another key with a body of the entry's length, the refill, which takes that unit, with no tick behind its publication; the tenure's device dropped with no quiesce; block r changed at rest in one to eight of its sectors; the standby's takeover and warm load over the same medium and store double, and its lookup and read of the removed key and of every bystander's",
@@ -7860,6 +7916,25 @@
       "reference": "the PUT report read before and after each BEGIN and the BEGIN's wire status"
     },
     {
+      "id": "each-fuzz-lane-ends-ahead-of-its-frame-run-where-the-doctest-run-fails",
+      "property": "each-fuzz-lane-ends-ahead-of-its-frame-run-where-the-doctest-run-fails",
+      "transition": "scripts/rust-lane.sh fuzz and fuzz-smoke under a stand-in Cargo whose doctest run exits 101, in a fresh evidence directory, and fuzz in an evidence directory that an earlier attempt filled; and the text of the step doctests in the lane function fuzz, read against the sources of each package under crates/",
+      "invariant": "the step doctests names exactly the packages under crates/ whose sources hold a compile_fail fence, and each fuzz lane hands the doctests of those packages to the Cargo of its NIGHTLY pin, one argument a word, in a target directory whose name ends in -fuzz, and prints the step's line of seconds, which names its 6-minute deadline; a failing doctest run ends the lane at exit 1 ahead of the frame run, behind the pins' record and a fuzz.json that opens with its count of seeds and names no runs, with the failure line doctests failed; see doctests.txt in the evidence, and the lane fuzz leaves neither the count of runs in fuzz.json nor the exit.txt of an earlier attempt in the evidence; the lane fuzz, run from a script whose step starts no command, records no doctest call, prints no line of the step's seconds and starts its frame run behind a doctest run that would fail",
+      "job": "workspace",
+      "tests": [
+        "rust_lane_fuzz::a_failing_doctest_run_under_the_pinned_nightly_ends_each_fuzz_lane_ahead_of_the_frame_run",
+        "rust_lane_fuzz::a_failing_doctest_run_leaves_no_runs_and_no_exit_of_an_earlier_attempt_in_the_evidence",
+        "rust_lane_text::the_doctest_step_names_exactly_the_packages_whose_sources_hold_a_compile_fail_block"
+      ],
+      "controls": [
+        {
+          "test": "rust_lane_fuzz::negative_control_a_lane_script_without_its_doctest_step_runs_on_behind_a_failing_doctest_run",
+          "violation": "the step states no seconds, with a doctest call recorded: false and the frame run started: true"
+        }
+      ],
+      "reference": "the stand-in Cargo's record of the words and of the target directory of its doctest call, the lane's exit status and the files of its evidence directory; the control runs the lane fuzz from a copy of the lane script in which a command that does nothing stands in the place of the step doctests; the packages with a compile_fail fence in a Rust or Markdown file under src/, counted by the text case apart from the step's words; LIMITS: the cases run the lane script against stand-ins for Cargo, the worker and nm; no cited case starts rustdoc or checks the error code of a compile_fail block, so the record holds the lane's half alone; the step's deadline is read from the step's printed line and its enforcement is held by no cited case, and the target directory is read by the ending of its name and not against the frame run's; an earlier attempt's logs and crash inputs stay in the evidence directory, and the record claims nothing of them; the control's premise fails it where the lane script does not hold the step's opening words once, on a line of the function fuzz"
+    },
+    {
       "id": "each-get-refusal-counts-once-by-status-and-cause",
       "property": "adm-n-06-refusal-attribution-sum-identity",
       "transition": "GET refusals at the serve core: peer-share and table pressure in one turn, a busy wire slot, an invalid slot, a dropped stale generation and a one-reply ring that drops an ERROR; a GET refused at the read-backed count beside one refused under a later generation of a wire slot a live GET binds; one turn that takes a GET refused at the read-backed count and the same turn without it",
@@ -7874,6 +7949,36 @@
       ],
       "controls": [],
       "reference": "the request census and the injected frames' known causes, and a twin history without the refused GETs"
+    },
+    {
+      "id": "each-of-ten-refusals-of-an-owner-s-open-is-returned-as-its-own-type",
+      "property": "each-of-ten-refusals-of-an-owner-s-open-is-returned-as-its-own-type",
+      "transition": "Fresh::run for a holder of another instance under the fresh fixture's local-record double; Restart::run on a client whose record a raw exact-version write raised at zero attempts behind the role read; a takeover from Takeover::nominated through the product Fencer in reserving mode whose connect returns the attach refusal of a held device lock, and one over the gate fixture's reserving driver whose first or second Report shows a reservation type NVMe reserves; the single-reach sequence over a volume record that pins the own key under another host ID; SpdkDisk::attach_restart over the recorded setup with its mappings file removed, with the file rewritten with another boot between the restart's two reads, and over a namespace whose format carries metadata bytes; PersistenceProfile::derive over the Identify fixture under limits formed from MDTS whose unit exceeds the command",
+      "invariant": "each routine returns the refusal of its condition as that refusal's own type and value, and each case compares the value the routine returned with it: fresh::Check::Local(Local::Binding); restart::Check::Fresh; takeover::Check::Driver(Driver::LiveQueues), Check::Unparsed(NotSole::Unreadable) and Check::SecondUnparsed(NotSole::Unreadable); SingleReachCheck::EnrollRefused(Enrollment::Altered); SpdkAttachError::Mappings, SpdkAttachError::Stale and SpdkAttachError::Limits(LimitsError::Formatted); AtomicsRefusal::UnitExceedsCommand with its unit and its command; a returned value in which the refusal is suppressed, or recoded as another check's, fails that comparison",
+      "job": "workspace",
+      "tests": [
+        "failover::fresh::tests::a_persisted_record_bound_to_another_instance_refuses_local_binding_ahead_of_the_enrollment",
+        "failover::restart::tests::a_generation_raised_at_e_zero_behind_the_role_read_refuses_fresh_before_any_device_command",
+        "failover::takeover::tests::a_takeover_whose_connect_meets_a_held_device_lock_refuses_live_queues_behind_its_cas",
+        "failover::takeover::tests::a_first_report_of_a_reserved_type_refuses_unparsed_after_one_report_and_no_preempt",
+        "failover::takeover::tests::a_second_report_of_a_reserved_type_refuses_second_unparsed_after_three_commands",
+        "failover::single_reach::tests::single_reach_check_enroll_refused_for_an_altered_pair",
+        "storage::device::spdk::attach_tests::a_restart_attach_over_a_removed_mappings_file_refuses_mappings_before_any_native_call",
+        "storage::device::spdk::attach_tests::a_restart_attach_over_mappings_of_another_boot_behind_its_admission_refuses_stale",
+        "storage::device::spdk::attach_tests::a_restart_attach_over_a_namespace_formatted_with_metadata_refuses_limits_and_frees_the_lock",
+        "storage::device::profile_tests::a_unit_above_the_command_the_driver_forms_from_mdts_refuses_unit_exceeds_command"
+      ],
+      "controls": [
+        {
+          "test": "failover::takeover::tests::negative_control_a_suppressed_refusal_of_the_first_parse_fails_the_case_s_assertion",
+          "violation": "the takeover returned another value than the typed refusal of its first parse"
+        },
+        {
+          "test": "failover::takeover::tests::negative_control_a_first_parse_s_refusal_recoded_as_the_second_s_fails_the_case_s_assertion",
+          "violation": "left: Err(Refused { check: SecondUnparsed(Unreadable)"
+        }
+      ],
+      "reference": "the refusal each case writes as a literal, beside the case's own reads of the device command log, the reservation registry, the store's records and the native call log; the two controls run the case on a first Report of a reserved type whole, with the value the takeover returned changed between the run and the comparison: the refusal suppressed in one and recoded as the second parse's in the other; LIMITS: the controls change the returned value behind the routine and no line of the routine, and they stand on one of the ten cases; two of the ten checks, the fresh sequence's Local and the restart's Fresh, are defensive, and their cases reach them by an input that only a test gives"
     },
     {
       "id": "each-rearm-follows-a-disarm",
@@ -26799,6 +26904,27 @@
       "reference": "the wire slot, request census and PUT occupancy read before the changed PREPAREs, and the terminal each upload ended with"
     },
     {
+      "id": "the-bind-runbook-holds-step-1-s-read-of-the-volume-its-stop-and-the-route-of-a-refused-attach",
+      "property": "the-bind-runbook-holds-step-1-s-read-of-the-volume-its-stop-and-the-route-of-a-refused-attach",
+      "transition": "a change to docs/runbooks/failover/RB-bind-volume.md, held against the committed word rows of the volume requirement's table, in the rows Entry conditions, Required access and Evidence, in step 1's Action, Expected invariant, Timeout, Deviation, Evidence or Rollback or roll-forward, in step 2's Precondition, in the route of a refused attach under step 3's Deviation or in the bullet on the volume type under What has been run",
+      "invariant": "for a bind of a volume of kind ebs the runbook holds, each in its region: the read of the volume's type and its Multi-Attach setting that opens step 1's Action, in its first form and in the second form made in the first form's place; the one line the read prints, io2, a tab and True, and the five expectations of a reply of the second form; the stop ahead of step 2 on every other outcome, with no wait in the line's place; step 2's Precondition on that line; and in step 3's Deviation the route of an owner's attach that refuses with ExtendedReportUnsupported behind a bind, whose release runs only where the owner's operator confirms both that the refused attach detached the controller and that the owner's process then ended normally; the walk over the word rows prints no failure on the committed tree, and the walk's case fails with the row's failure on a copy whose step 1 Action opens with the block, without the first form of the read, and on one that orders the release once the owner's process has ended",
+      "job": "workspace",
+      "tests": [
+        "readiness_words::walking::every_word_row_of_the_tables_holds"
+      ],
+      "controls": [
+        {
+          "test": "readiness_words::controls::a_bind_runbook_without_the_first_form_of_step_1_s_read_fails_the_word_row_of_the_step_s_action",
+          "violation": "document docs/runbooks/failover/RB-bind-volume.md: key starts"
+        },
+        {
+          "test": "readiness_words::controls::a_bind_runbook_that_orders_the_release_on_the_owner_s_end_alone_fails_the_word_row_of_that_sentence",
+          "violation": "Run that release only where the owner's operator confirms both"
+        }
+      ],
+      "reference": "the word rows of crates/kestrike-tools/tests/readiness_words/tables/volume-requirement.json that hold those regions of the runbook, each a literal held against its region; the walk reads the table's other rows as well; the two controls run the walk's case over a copy of the committed tree of that table with one passage of the runbook's copy changed: step 1's Action opened with the block, without the first form of the read, and the route of a refused attach with an instruction to run the release once the owner's process has ended in the place of the sentence on the two confirmations; LIMITS: a word row holds the runbook's words in their regions and nothing of what an operator does with them; the word rows are held as committed: a row removed or weakened together with the runbook's text fails no cited case, except where one of the two controls rests on that row, and the controls pin the words they assert, the opening of the Action's mark and the sentence on the two confirmations, and not their rows whole; the read's use for a bind of kind hdd is outside this record; the record holds step 1 as the runbook reads with the second form of the read named; each control's premise fails it where the runbook no longer holds the passage it takes out"
+    },
+    {
       "id": "the-deposed-stale-view-cells-rules-and-witness-fail-their-altered-reports",
       "property": "u64-fp-fleet-08-new-exclusion-fence-before-use; NoEpochReuse",
       "transition": "a report of the deposed-stale-view cell built from the isolated-old-owner cell's legal run on root 1 (successive_tests::stale_view_of): its scenario names successive::Cell::StaleView and each of the three deposed tenures holds its INVALIDATE unacknowledged, logs one read and one write of its shard's coverage page 0 as its duties' requests over the offer and none on its record, names the withdrawal cause NewerFence on page 0 with the fence of its shard's next activation and meets no Reservation Conflict, as the live cell of a-deposed-tenure-acting-on-its-last-record-view-meets-its-successors-page-fence-and-acknowledges-nothing logs them; each alteration of that report judged by oracles::successive_verdict and hosts::expected",
@@ -26814,6 +26940,26 @@
         }
       ],
       "reference": "oracles::successive_verdict and hosts::expected read the built report's deposed log and its scenario; the deposed log's values are those the live cell's run logs on roots 1 and 2"
+    },
+    {
+      "id": "the-pointer-rule-admits-a-link-that-resolves-and-refuses-the-others-by-name",
+      "property": "the-pointer-rule-admits-a-link-that-resolves-and-refuses-the-others-by-name",
+      "transition": "verify-receipts admit of the built tool, started without the launcher scripts/tool.sh, over the verification ledgers and formal ledgers it is given, named with --ledger, with a base and without one: a row whose judge names its ledger, its own id, a lane and a record of the catalog, a lane-backed property whose intent.ref names a record of the catalog, and an entry that reads credited or held at the base",
+      "invariant": "over the replay case's good checkout, which meets the admission's other conditions as well, the admission passes a ledger whose every link resolves; of its refusals, each one listed here names its entry: a row whose judge names a record the catalog lacks, or another lane than its record's, is refused as ledger-link; and against a base, an entry under a standing credit whose obligation record or whose case's expected outcome differs from the base's, or whose row the head's ledger of that kind no longer holds, is refused as ledger-change; a property links a record by the one form of its intent.ref, and two lists of compared items differ at the first place that holds another item; a run that names no ledger, over a tree whose list verification/ledgers.txt is absent or empty, reads none and so refuses no entry of one",
+      "job": "workspace",
+      "tests": [
+        "verify_receipts_replay::pointer::the_pointer_rule_refuses_each_falsifier_by_name",
+        "verify_receipts::pointer_tests::a_property_links_a_record_by_the_one_form_of_its_intent_ref",
+        "verify_receipts::pointer_tests::a_row_is_compared_whole_without_its_status_member_by_member",
+        "verify_receipts::pointer_tests::two_lists_of_items_differ_at_the_first_place_that_holds_another_item"
+      ],
+      "controls": [
+        {
+          "test": "verify_receipts_replay::pointer::negative_control_a_run_that_leaves_the_rule_out_loses_the_refusal_of_a_row_s_link",
+          "violation": "a row names a record the catalog lacks: exit 0"
+        }
+      ],
+      "reference": "the table of the replay case, which states for each history the run's refusals by code, entry and reason, held against the built tool's exit status, report and notices over a repository that the case makes; the literal intent references, rows and lists of items of the library cases; the control runs the built tool over the history of the row that names a record the catalog lacks with no ledger named, over the case's repository, which holds no list verification/ledgers.txt, so that the admission reads no ledger and the rule checks no link, and holds that run to the row's statement of its refusal, with no ledger read; LIMITS: the control leaves the rule out by the run's arguments and changes no line of the rule, and it stands on one row of the table; the planted run departs from the row's statement in its exit status as well, so the exit status alone is enough to reject it, and the control shows the lost refusal and not the comparison of a refusal's code, entry and reason"
     },
     {
       "id": "thp-fallback-requires-absent-control",
