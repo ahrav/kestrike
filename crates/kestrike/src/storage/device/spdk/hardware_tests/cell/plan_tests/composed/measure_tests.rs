@@ -509,6 +509,7 @@ fn the_usage_text_names_the_case_s_path_the_member_s_keys_and_the_budget_s_range
         "replace_share",
         "attach_budget_bytes (a power of two from 268435456 to\n4294967296)",
         "Each attach takes attach_budget_bytes as its budget",
+        "behind the tape the command holds both again with the tape's new keys counted",
         "refuses a set KESTRIKE_CELL_STEP",
         "KESTRIKE_CELL_TOOLS\nnames a build that holds measure-composed with its words tape and judge",
     ] {

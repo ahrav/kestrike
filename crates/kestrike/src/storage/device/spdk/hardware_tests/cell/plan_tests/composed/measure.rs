@@ -54,7 +54,9 @@ a low mark of the reserve plus rates.concurrency times the largest object's unit
 is refused where retired_units is below those units or the low mark is above the units an empty payload can
 place. Each attach takes attach_budget_bytes as its budget: the input check holds the dry charge to it, and the
 clean stop ahead of the restart holds the warm envelope to it. The input check holds sizes.population_objects
-to the largest count whose weighted mean charge fits a tenure's payload less its reserve.
+to the largest count whose weighted mean charge fits a tenure's payload less its reserve. It holds both for
+the population's own keys; behind the tape the command holds both again with the tape's new keys counted,
+ahead of the first tenure.
 Each open makes two storages: the one the cell's open plans, which stays unused, and the one with the
 watermarks, which the tenure attaches and which stays mapped to the process's end. The second is made at the
 session draw, ahead of the attach reading: warm at a restart of a shape that has a warm guard, cold otherwise.
