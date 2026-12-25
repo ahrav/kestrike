@@ -359,9 +359,11 @@ statements, and what does not:
   or with a superblock whose defaults set either. No run recorded here shows what the options file holds on such
   a mount.
 - A release of a record whose controller's function has left (step 3's Rollback): the repository records 0
-  runs of it on a host and 0 detaches of a bound volume. The cases of `bind/attachment_change_tests.rs` run
-  that release on the bind module's fixture, a file tree and a fake kernel, and no record shows what the kernel
-  leaves at the address of a function it removed while the function stood on `vfio-pci`.
+  runs of it on a host. The cases of `bind/attachment_change_tests.rs` run that release on the bind module's
+  fixture, a file tree and a fake kernel. The rows DETACH-RELEASE and FENCE-EXCLUSION of
+  `docs/storage-assumptions.md` record detaches of a volume whose device a process held through `vfio-pci`, by
+  the volume's listing and the holder's commands, and neither states what the kernel left at the function's
+  address.
 - The volume type for a bind of kind `hdd` (Entry conditions, step 1): step 1's read ran 0 times against an `st1` or
   an `sc1` volume, so no run shows the line step 1 expects for that bind. That the owner of kind `hdd` sends no
   reservation command is the acceptance table's code, which gives that kind the mechanism of a single reach in the
