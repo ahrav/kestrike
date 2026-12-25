@@ -182,7 +182,7 @@ mod cases {
         }
         let limit = Duration::from_millis(300);
         let began = Instant::now();
-        let late = refused("exec /bin/sleep 30", limit);
+        let late = refused("exec /bin/sleep 600", limit);
         let took = began.elapsed();
         assert!(took >= limit && took < LIMIT, "{took:?}");
         assert_eq!(late.kind(), io::ErrorKind::TimedOut, "{late}");

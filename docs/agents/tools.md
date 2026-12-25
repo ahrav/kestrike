@@ -846,8 +846,11 @@ that the traces differ and ahead of its first install: a signal recorded by then
 the writer exits with 128 plus the signal's number, and a run past that read publishes every trace or
 exits 1 by its own error. A start whose child the kernel holds past the SIGKILL is reported ten seconds
 later as a start that stayed out. Each start carries a permit that one read takes. The writer reads it
-as it cuts the start: where that read takes the permit, a child that the start forks later ends at its
-permit, ahead of its search, and the writer reports `its permit is taken, so it starts no Quint`.
+as it cuts the start: where that read takes the permit, a child that the start forks later starts no
+Quint. Such a child ends at its permit or at its id report, ahead of its search, or the cut's SIGKILL
+ends it first. Where its read took the permit, the writer reports `the start stayed out behind its cut;
+its permit is taken, so it starts no Quint` for a start that stayed out and for a child that ended at its
+permit, behind the signal it took or the limit, and a stopped group for a child that the cut ended.
 With `--timeout 0` each job stays in
 the writer's process group and the writer keeps the signals' dispositions, so the caller that owns the
 deadline stops the jobs with a signal to the writer's group.
