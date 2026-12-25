@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 105 |
+| Revision | 106 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach is retired to the spare through [RB-retirement](RB-retirement.md) exit B, unless [step M1](#step-m1-recognise-the-refusal) holds its request, which is then escalated; every other refusal is escalated, with the volume retained and unchanged. For a held single-reach open that ends `other-device`, `blank-device` or `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the `build.digest` of the last report in which an entry read `serving` for the volume, which names the last serving build only under step M1's binding. The record's label prints in the `label:` line of `kestrike-record 'shard#<shard>'` ([reading a store record](README.md#reading-a-store-record)), by its state and its format ID in hexadecimal; reading a root's format ID from the device waits for its command (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a held single-reach open whose owner entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held owner entry at the record's tenure on a fresh owner report classes its shard blocked where the shard's state fixes no class and the loop does not read the owner lost (step 1's Action states the order), so `shard-blocked` can ticket it through step 1. One such entry is the exception: the entry of a restart held on a bump that was not sent ([A restart held on a store error](#a-restart-held-on-a-store-error)) gives its shard no class, so the shard reads `silent` unless its state, a lost owner or a successor's entry fixes another class, and `hold-store` is its page. |
@@ -610,10 +610,12 @@ same way, and the shard stays unavailable until an operator rewrites the record 
 
 ## A recorded-holder hold
 
-A plain restart refused on a recorded holder reads kind `restart`, check `recorded-holder`, or `unfenced` for a
-holder whose latest entry is ended with no mark, next `hold` and fires no row; the reconciler
-shows it as the blocker `RecordedHolderHold` on the shard's row (`zone_loop/plan.rs`). The row that tickets a shard
-that stays blocked this way is `shard-blocked`.
+A plain restart refused on a recorded holder reads kind `restart`, check `recorded-holder`, next `hold` and fires no
+row; the reconciler shows it as the blocker `RecordedHolderHold` on the shard's row (`zone_loop/plan.rs`). The row that
+tickets a shard that stays blocked this way is `shard-blocked`. A restart refuses `unfenced` in its place for a holder
+whose latest entry is ended with no mark. That restart ends `Exit::Held` ahead of its bump, and the host publishes no
+entry for it (`held_status` in `host/recover.rs` publishes the hold of an unknown or an unsent bump alone): the shard's
+row names no blocker for it, and the active volume's record shows it, by the second item below.
 
 The code ends it this way (RECORDED-HOLDER-HOLD in `failover/restart.rs`):
 
@@ -640,7 +642,9 @@ The code ends it this way (RECORDED-HOLDER-HOLD in `failover/restart.rs`):
   state comes from a takeover fence's end that committed while a planned handoff was under way, or from the end the
   plan gives a full volume (`Zone::crowded`, same file) ahead of the new owner's restart. It ends with no operator
   step where the loop names a standby for the shard: that standby's nomination starts the fence of this host, and its
-  takeover preempts the former owner's pair. With no further host that can take the role, the shard stays down under
+  takeover preempts the former owner's pair. The fence marks the former owner's entry as well, and a rerun of this
+  host's restart that starts behind that mark, ahead of the end of its own entry, takes the lineage arm and serves.
+  With no further host that can take the role, the shard stays down under
   the tickets `no-standby-past-target`, `attach-closed` and `shard-blocked`, or `shard-silent` in place of
   `shard-blocked` where this host's report holds no entry for the shard. None of these rows pages, so watch the shard
   row itself.
@@ -653,8 +657,10 @@ The code ends it this way (RECORDED-HOLDER-HOLD in `failover/restart.rs`):
 ### Step R1: Observe the hold's recovery
 
 - **Effect:** READ-ONLY
-- **Precondition:** blocker `RecordedHolderHold`, or `entries.recovery.check` `recorded-holder` or `unfenced` with kind
-  `restart`, or the owner entry reads `entries.withdrawal` `recorded-holder` with `entries.flip` false and no
+- **Precondition:** blocker `RecordedHolderHold`, or `entries.recovery.check` `recorded-holder` with kind
+  `restart`, or an owner with no report entry for the shard while the active volume's record holds another host's pair
+  under a latest entry that reads ended with no mark (a restart refused `unfenced`), or the owner entry reads
+  `entries.withdrawal` `recorded-holder` with `entries.flip` false and no
   recovery check (a tenure that withdrew while serving). The plan reads that label as the same hold
   (`recorded_holder` in `zone_loop/plan.rs`), so the shard row can carry the blocker for it, and
   `registrant-foreign` pages on the entry itself.
@@ -666,7 +672,7 @@ The code ends it this way (RECORDED-HOLDER-HOLD in `failover/restart.rs`):
   `entries.hold` and `entries.ended` of its entry on each report.
 - **Expected invariant:** either `E` rises with each rerun of the lineage arm, or the shard record moves to its
   standby (a takeover) or to a fresh host. Over a holder whose entry on the active volume's record reads ended with no
-  mark, `E` stays and only the second can come. The withdrawn tenure comes to the first of these by a rerun: the
+  mark, `E` stays while the mark is missing; behind a fence's mark either can come. The withdrawn tenure comes to the first of these by a rerun: the
   owner poll that reads a shard record still naming the tenure ends the incarnation (`Rerun::RecordedHolder` in
   `host/exit.rs`, returned by `act` in `host/duties.rs`), the entry reads `entries.ended` `rerun`, and the next
   incarnation's same-host restart takes the lineage arm where the arm takes the holder's pair. Until a poll reads such a record the tenure stays
@@ -1395,21 +1401,21 @@ The code tells a volume of another format from a damaged one by the root pair:
   with no outcome and no answer; a confirming read whose completion never arrives ends the attach held with no
   outcome and no answer at a step in a drained tick, a tick whose pick ran with room, returned no completion and
   whose driver stated its queue empty, where a valid sample reads it outstanding strictly more than
-  `BOOTSTRAP_COMMAND_BOUND_US` (30,000,000 microseconds of awake time, assumed and unmeasured) past its stamp, unless a close or a device loss the volume
-  observes ends it first. The read's accepted submit leaves it without a stamp, and it takes as its stamp, once, the first valid sample at or above the
-  highest sample the bootstrap has observed that a check of the metadata step takes in a drained tick behind that submit. The count starts at that check,
-  behind the driver's poll of that tick, which on the SPDK driver rings the doorbell of each queue entry written before it: it omits the awake time
-  between the acceptance and the stamp, a stall of the owner ahead of that poll included, can run short of the read's awake age and never over it, and is
-  no admission age; a failed sample, and a sample below that highest one, starts no count and shows no expiry, nothing is rebased, and while samples keep
-  failing no count starts, no check reads an expiry and no finite time to the end holds, while the count of a stamped read is the next valid sample less
-  its stamp, so the time across failed samples counts in full at that check. The bound assumes faithful monotonic readings: a single false
+  `BOOTSTRAP_COMMAND_BOUND_US` (30,000,000 microseconds of awake time, assumed and unmeasured) past its stamp and one more pick behind that sample is empty and
+  drained as well, unless a close or a device loss the volume observes ends it first. The read's accepted submit leaves it without a stamp, and it takes as its
+  stamp, once, the first valid sample at or above the highest sample the bootstrap has observed that a check of the metadata step takes in a drained tick behind
+  that submit. The count starts at that check, behind the driver's poll of that tick, which on the SPDK driver rings the doorbell of each queue entry written
+  before it: it omits the awake time between the acceptance and the stamp, a stall of the owner ahead of that poll included, can run short of the read's awake
+  age and never over it, and is no admission age; a failed sample, and a sample below that highest one, starts no count and shows no expiry, nothing is rebased,
+  and while samples keep failing no count starts, no check reads an expiry and no finite time to the end holds, while the count of a stamped read is the next
+  valid sample less its stamp, so the time across failed samples counts in full at that check. The bound assumes faithful monotonic readings: a single false
   forward reading raises the highest sample, so every lower reading after it starts no count and shows no expiry
   until the clock reaches that reading. No finite time to that end holds without drained ticks and progress of the
   clock: not while every tick skips its pick, its pick returns a completion, a stale one among them, or its driver
   does not state the queue empty, and a driver that states nothing reads no expiry; the measurement cell's capped
   driver forwards its inner driver's statement, latched loss and loss word, and no run of the measurement cell
-  measures the deadline; with a standing authority, a stamp and valid advancing
-  samples the attach ends held at the first drained tick strictly past the bound with the read still outstanding.
+  measures the deadline; with a standing authority, a stamp and valid advancing samples the attach ends held at the first drained
+  tick strictly past the bound whose pick behind the sample is empty and drained as well, with the read still outstanding.
   On the SPDK driver the cases of [RB-activation](RB-activation.md) step 9 run the driver's own statement over
   scripted native work, a cold bootstrap through the command table and the tick over the native fake, and a sealed
   warm open over the native fake through the real tick. A withdrawal of the
