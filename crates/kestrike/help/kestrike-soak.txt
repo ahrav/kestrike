@@ -107,9 +107,11 @@ the owner lock, and the held directory's check, ahead of the mappings read
 and the soak store's open. Only recorded kinds the driver attaches pass the
 mappings check. Each run that bumps the shard record in the state
 directory's `soak-store` consumes one attempt, even when it fails later; a
-refusal ahead of the bump consumes none. That store stays with the bound
-volume for the volume's whole life; a store refusal exits 2 before any
-device access.
+refusal ahead of the bump consumes none. The bump follows the run's last
+attach and the controller's ready steps. That store stays with the bound
+volume for the volume's whole life; a refusal of the store's open exits 2
+before any device access, and a refused bump exits 2 behind the
+controller's stop.
 
 The operator verifies two premises before the first run, since the program
 checks neither. The state directory stands on persistent XFS or journaled

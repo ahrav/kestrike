@@ -290,8 +290,9 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   cannot open, carries no act: change no mode and restore nothing on it alone, and escalate with it. The store
   stays with the volume for its whole life: copy `soak-store` with `cp -a` behind each run, and restore only
   the last copy. Make and restore a copy with no run, bind or owner at work on the state directory, whole,
-  into an absent `soak-store`. A run spends its attempt behind its last attach, once the controller reads
-  ready; a run refused behind its store's open and ahead of that step can still have written the store, as a
+  into an absent `soak-store`. A run bumps its attempt counter behind its last attach, the comparison of the
+  two attaches' identities where the shape changed, and the steps that ready the controller for reservation
+  commands; a run refused behind its store's open and ahead of the bump can still have written the store, as a
   first run writes its records, so the copy behind every run is the last one too. Where the last copy is damaged, or the restored store refuses again, restore no older copy:
   bind a replacement volume into a new state directory, or escalate. A line
   `kestrike-soak: soak watermark <path>: format version <found>, this build reads versions 2 and 3; run the binary that wrote it; the log stands as it was written`

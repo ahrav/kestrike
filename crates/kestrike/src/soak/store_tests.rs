@@ -620,6 +620,37 @@ fn a_shard_record_of_another_owner_refuses_without_a_bump() {
     assert!(error.contains(RESTORE), "{error}");
 }
 
+#[test]
+fn a_shard_record_at_its_last_attempt_refuses_at_the_open_and_keeps_its_bytes() {
+    use crate::failover::records::ATTEMPTS_MAX;
+    let state = state("exhausted");
+    let mut lock = lock(&state);
+    volume_session(&mut lock, "vol-0a").unwrap();
+    let key = Key::Shard(Shard::new(SHARD).unwrap());
+    rewrite_shard(&lock, |value| {
+        let record = ShardRecord {
+            attempts: ATTEMPTS_MAX,
+            ..ShardRecord::decode(value).unwrap()
+        };
+        record.encoded(&key).unwrap()
+    });
+    let shard = state.join("soak-store/shard-1");
+    let held = fs::read(&shard).unwrap();
+    let (dir, owner) = store_dir(&lock).unwrap();
+    let volume = VolumeId::new("vol-0a").unwrap();
+    let opened = open_typed(dir, owner, &volume, Reach::Shared)
+        .map(drop)
+        .map_err(Unopened::text);
+    assert_eq!(
+        opened,
+        Err("soak store: AttemptsExhausted".to_owned()),
+        "the open refuses a record whose next bump has no value"
+    );
+    assert_eq!(fs::read(&shard).unwrap(), held);
+    drop(lock);
+    remove(&state);
+}
+
 /// For `Reach::Instance` and `Reach::Attached`, the session refuses the decodable shard record before the bump,
 /// reports the reach and the format step, and the record keeps its bytes.
 #[test]

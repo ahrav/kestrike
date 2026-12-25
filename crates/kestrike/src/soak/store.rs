@@ -1482,6 +1482,9 @@ fn open_over<S: Store>(
             "soak store: shard {SHARD} states {recorded:?} reach over a device of {reach:?} reach, {code}; {FORMAT}"
         )));
     }
+    if crate::failover::flip::bumped(read.value()).is_err() {
+        return Err(failed(StoreError::AttemptsExhausted));
+    }
     Ok(Prepared { client, read })
 }
 
