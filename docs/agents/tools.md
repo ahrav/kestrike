@@ -1470,11 +1470,11 @@ path outside the top, such as a file of the build's output directory or an insta
 not read. Behind the batches' judgments the judge compares
 each batch's record with the listing's and refuses a batch whose record is absent or names another
 set of paths. A judgment of evidence with no `kani-list.d` refuses by that name.
-`committed --evidence DIR` prints the checkout paths a receipt of `DIR` binds: the declaration,
-the Verus declaration and inventory, the manifests, the packages' tracked files, the tracked files
-at or below the paths that the record of `DIR` names outside the packages, and the judge's hashed
-sources. Where `DIR` holds no record it prints the same list with no file from outside the
-packages. The record names no manifest and no lock file; the judge binds the
+`committed --evidence DIR` prints the committed files a judgment of `DIR` depends on: the
+declaration, the Verus declaration and inventory, the manifests, the packages' tracked files, the
+tracked files at or below the paths that the record of `DIR` names outside the packages, and the
+judge's hashed sources. A receipt binds each of them, and the catalogs beside them. Where `DIR`
+holds no record the command prints the same list with no file from outside the packages. The record names no manifest and no lock file; the judge binds the
 manifests by its own walk and the lane keeps `Cargo.lock` and the Cargo configuration beside it. A
 file that a build script reads without asking Cargo to watch it stands in no record.
 
