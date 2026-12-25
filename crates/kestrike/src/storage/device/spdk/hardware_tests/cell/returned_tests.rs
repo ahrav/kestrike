@@ -252,6 +252,10 @@ impl Cycle {
     }
 
     fn succeed_under(&self, change: &Change) {
+        self.succeed_at(change, (change.successor.generation, 1));
+    }
+
+    fn succeed_at(&self, change: &Change, tenure: (u64, u32)) {
         self.end(1, Ended::Clean);
         self.identify(self.reach.b.0);
         if !self.reach.played {
@@ -260,7 +264,7 @@ impl Cycle {
         }
         self.intend();
         self.change(change);
-        let opened = cold((change.successor.generation, 1));
+        let opened = cold(tenure);
         self.start(self.reach.recorded(), &opened, None);
     }
 
@@ -806,6 +810,30 @@ fn a_store_s_refusal_that_the_records_of_the_cycle_do_not_hold_reads_check_5() {
         skipped.give_back(&given, Some(Ended::Failed));
         checked(&skipped, "a successor generation that is not the next");
 
+        let beyond = Cycle::new(reach);
+        assert_eq!(beyond.fill(&mut owner(&pattern, (1, 1))), 0);
+        beyond.succeed_at(&reach.change(), (3, 1));
+        beyond.rows(&second, (3, 1));
+        beyond.give_back(&given, Some(Ended::Failed));
+        checked(
+            &beyond,
+            "a successor's open one generation beyond the record's",
+        );
+
+        let unserved = Cycle::new(reach);
+        assert_eq!(unserved.fill(&mut owner(&pattern, (1, 1))), 0);
+        let mut later = reach.change();
+        later.former.generation = 2;
+        later.successor.generation = 3;
+        unserved.succeed_under(&later);
+        unserved.rows(&second, (3, 1));
+        let stated = refusal(SUPERSEDED, Some((2, later.former.attempts)));
+        unserved.give_back(&stated, Some(Ended::Failed));
+        checked(
+            &unserved,
+            "a former generation of the record that the first pattern's open did not hold",
+        );
+
         let hidden = refilled(reach);
         let again = reach.recorded() + 2;
         hidden.give_back(&cold((1, reach.former().1 + 1)), Some(Ended::Clean));
@@ -1321,6 +1349,14 @@ fn the_store_s_own_refusal_reads_superseded_with_the_last_tenure_of_the_former_g
         cycle.change(&level(reach));
         let kept = refused(&exercise, named(), successor, own.clone());
         assert_eq!(kept, own, "a successor generation that is not the next");
+        let mut beyond = reach.change();
+        beyond.former.generation = 2;
+        beyond.successor.generation = 3;
+        cycle.change(&beyond);
+        let kept = refused(&exercise, named(), successor, own.clone());
+        let behind =
+            "a store at the successor's open's session, one generation behind the record's";
+        assert_eq!(kept, own, "{behind}");
         cycle.unrecorded();
         let kept = refused(&exercise, named(), unasked, own.clone());
         assert_eq!(kept, own, "no generation record");
