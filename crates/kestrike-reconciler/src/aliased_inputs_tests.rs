@@ -238,6 +238,32 @@ fn the_load_of_init_and_run_refuses_a_path_that_passes_a_link_of_procfs() {
     );
 }
 
+#[test]
+fn the_load_of_init_and_run_refuses_a_directory_or_a_status_key_path_through_a_link_of_procfs_by_that_path()
+ {
+    let inputs = [
+        ("directory", "directory.json", "directory file"),
+        ("status_key", "status.key", "status key file"),
+    ];
+    for (field, name, label) in inputs {
+        let scratch = Scratch::new("aliased-procfs-input");
+        let file = scratch.path().join(name);
+        let through = Path::new("/proc/self/root").join(file.strip_prefix("/").unwrap());
+        let path = configured(&scratch, |config, _| config[field] = json!(through));
+        assert_eq!(fs::read(&through).unwrap(), fs::read(&file).unwrap());
+        let refused = load(&path).err().expect("the load refuses the input");
+        assert_eq!(
+            refused.to_string(),
+            format!(
+                "{label}: {}: the path passes a symbolic link of procfs, which can name an object and no path",
+                through.display()
+            ),
+            "{field}"
+        );
+        assert!(load_unguarded(&path).is_ok(), "{field}");
+    }
+}
+
 /// `verdict` opens no state directory, so its load opens each input as the kernel resolves the path: a path
 /// through `/proc/self/root`, and an unlinked configuration file that only a descriptor's link under
 /// `/proc/self/fd` still names.

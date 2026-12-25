@@ -2093,6 +2093,43 @@ fn a_volume_a_complete_listing_shows_recovered_under_a_failed_store_read_confirm
     assert_eq!(fired_on_parts("volume-lost", &parts), 2);
 }
 
+#[test]
+fn a_volume_a_complete_listing_shows_in_state_error_under_a_failed_store_read_stays_counted_behind_it()
+ {
+    use crate::failover::report::alarm_tests::fired_on_parts;
+    use crate::failover::report::status::health_at;
+    use crate::storage::store::sim::Arm;
+    let mut fixture = Fixture::new(3, 2);
+    warm(&mut fixture, 12);
+    fixture.world.volume(volume(1), super::observe::error());
+    let mut now_us = START + 200 * S;
+    let mut parts = Vec::new();
+    for step in 0..6 {
+        let unread = step == 2;
+        if unread {
+            fixture.store.schedule(Arm::Unavailable);
+        }
+        now_us += if step == 3 { 25 * S } else { 10 * S };
+        let part = tick(&mut fixture, now_us).part;
+        assert_eq!(
+            (part.flags.volumes, part.flags.store),
+            (true, !unread),
+            "step {step}"
+        );
+        parts.push(part);
+    }
+    let lost: Vec<u32> = (parts.iter())
+        .map(|part| part.volumes[health_at(Some(Health::Lost))])
+        .collect();
+    assert_eq!(
+        lost,
+        [0, 1, 0, 1, 1, 1],
+        "step 2 reads no shard beside a complete listing that shows the volume in state `error`; step 3 starts \
+         25 s behind it, so its listing starts the error run anew and the shard reads impaired"
+    );
+    assert_eq!(fired_on_parts("volume-lost", &parts), 1);
+}
+
 fn lost_counts_across_late_ticks(late: &[u64]) -> (Vec<u32>, usize) {
     use crate::failover::report::alarm_tests::fired_on_parts;
     use crate::failover::report::status::health_at;
