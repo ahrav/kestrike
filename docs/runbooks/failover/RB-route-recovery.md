@@ -366,8 +366,9 @@ time; one current reference at most; each other reference as evidence, with what
 a current reference or beside the same reference marked unverified, a reference marked unverified, or the reference
 of an escalation of the entry that is no escalation of this record; and each note that the outcome of a send is
 unknown. Each reference and each such note that the handler of a send writes names that handler and, where it sent
-under a naming, the time of that naming. A record under the key that reads but holds no claim, a naming with no
-handler or no time, more than one current reference, or a current reference that it also holds marked unverified is
+under a naming, the time of that naming. A record under the key that reads but holds no claim, a claim or a naming
+with no handler or no time, a handler, a time or a reference that cannot be read as one, more than one current
+reference, or a current reference that it also holds marked unverified is
 a record that cannot be read. Step C1's Precondition, Action and Deviation state which act writes each of them and
 when. A write that attaches a record or adds evidence to a C1 record adds an item and changes no other; each write
 that changes an item is a conditional write, and the act that makes it states its condition, on what the record holds
@@ -450,14 +451,16 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
      follow-up sent under that naming, or that the outcome of such a send is unknown, and no longer than the Timeout's
      bound for a naming. A naming that stands no longer stays in the record as evidence, with its handler and its
      time, and holds back no send. Where the C1 record holds no current reference and a naming of another handler
-     stands, the joining handler sends no escalation of its own and waits while that naming stands: the handler the
+     stands, the joining handler sends no escalation of its own and waits while a naming of another handler stands,
+     that naming or a later one: the handler the
      record names completes its reads and sends its escalation, whose reference the Deviation writes at the send.
      Inside that wait the joining handler reads the record at least once each `{answer_wait}`, each read ending before
      the next starts, and once more at the end of the wait. Where the record holds a current reference, at the join or
      inside that wait, go to act 7. Where the record holds no current reference and no naming of another handler
      stands, at the join or at the end of that wait, the record leaves unknown whether an escalation was sent: go to act
-     8 with no further wait. Where the Timeout's bound for a joining handler's wait ends that wait while the record
-     still holds that naming standing, the handler writes no more to the C1 record, completes this step's reads for the
+     8 with no further wait. Where the Timeout's bound for a joining handler's wait is reached while the record holds
+     no current reference and a naming of another handler stands, that naming or a later one, the bound ends the
+     wait: the handler writes no more to the C1 record, completes this step's reads for the
      entry and sends an escalation of its own as a send behind an unread record does, with the words that another
      handler's naming stood at this handler's bound, with that handler and the naming's time, in place of the words
      that the record was unread and what left it unread. Each read of the record in acts 6 to 8, the reads of that wait, the read at act 8's
@@ -481,9 +484,8 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
      mark is not set, and the handler goes to act 8 the same. Every other answer inside the Timeout's bound that does
      not verify the reference, and a question unanswered at that bound, set no mark and leave the reference current:
      the handler goes to act 8.
-  8. Ask `{escalation_owner}` for this step's escalation under the record's key, and note the references, the marks,
-     the namings and the notes that the outcome of a send is unknown that the record holds at the question, with the
-     record's version that the read at the question returns. The
+  8. Ask `{escalation_owner}` for this step's escalation under the record's key, and note what the record holds at
+     the question and the record's version, both from the read at the question. The
      question accepts an escalation of this C1 record
      alone: an escalation of the same entry that another step or another guide sent, or that this step sent as the
      escalation of no C1 record, is added to the C1 record as evidence and holds back nothing. Each write of this act
@@ -688,13 +690,17 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
   path to the write that ends its naming: the answer to the write that names it, one search behind a claim refused for
   another cause or with no answer, read 3, its read ahead of the send, the send, and the write of the send's reference
   or of its unknown outcome. That sum leaves out the host reads other than read 3 and the read of the deployment's
-  records, the handler's own time between those waits and any difference between two handlers' clocks, so a naming can
+  records, the write of a send's reference as evidence where the conditional write of it as the current reference
+  changed nothing, the handler's own time between those waits and any difference between two handlers' clocks, so a
+  naming can
   end at its bound while its handler still works: the read ahead of a send then holds back a send as the Deviation
   states, the follow-up behind a send with no reference and act 7's follow-up, which take no such read, can go out
   beside another handler's naming or current reference, and the conditional write of a send's reference puts a second
   escalation's reference beside the first. A joining handler
-  waits for a current reference only while a naming of another handler stands, and no longer than `{completion_wait}`
-  from its own first read of that naming. Each read of the C1 record, the Deviation's read ahead of a send and each
+  waits for a current reference only while a naming of another handler stands, and no longer than `{completion_wait}`,
+  on its own clock, from its first read in this execution of a naming of another handler that stands: a later naming
+  and a return to acts 6 to 8 start no new bound, so the waits of one execution on other handlers' namings take one
+  `{completion_wait}` together. Each read of the C1 record, the Deviation's read ahead of a send and each
   read of the Precondition's acts 5 to 8 included, waits for its answer up to `{answer_wait}`, and a read unanswered
   at that bound leaves the record unread. Each search of acts 3 and 4, each write to a C1 record, the claim of act 4
   included, each write to this step's own record, the attachment of act 7 and each send of this step wait up to
@@ -707,7 +713,9 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
   and each writer of the retained suffixes. Ahead of a send for a C1 record, read the record again, up to the
   Timeout's bound for a read of the record. That read, and each read of the record that the Precondition's acts 5 to
   8 make, leaves the record unread where it fails or reaches that bound, or answers that no record stands under the
-  key, with more than one record under the key or with a record that cannot be read: write nothing more to the C1
+  key, with more than one record under the key, with a record that cannot be read or with a record whose claim, its
+  handler and its time, is another than the claim of the record this execution claimed or joined: write nothing more
+  to the C1
   record, complete this step's reads for the entry and send an escalation of this execution's own, which carries this
   arrival's own alarm record or handoff record in place of the records the C1 record holds. Where the record is read
   and holds a standing naming of another handler, a current reference that this execution has not put to

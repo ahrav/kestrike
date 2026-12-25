@@ -2026,6 +2026,23 @@ fn a_word_row_refuses_a_document_one_byte_over_eight_mib() {
     );
 }
 
+#[test]
+fn the_walk_refuses_a_table_one_byte_over_eight_mib_and_reads_one_at_the_limit() {
+    let tree = Tree::new();
+    let mut long = HAND_ROW.as_bytes().to_vec();
+    long.resize((8 << 20) + 1, b' ');
+    tree.write("tables/long.json", &long);
+    alone(
+        &tree,
+        Kind::Forms,
+        "tables/long.json: the file exceeds 8388608 bytes",
+    );
+    long.pop();
+    let at_limit = Tree::new();
+    at_limit.write("tables/long.json", &long);
+    assert_eq!(at_limit.walk(Kind::Forms), NONE);
+}
+
 /// A row reads a runbook as the readiness check reads one. A reader that opens the joined path with
 /// `O_NOFOLLOW` alone passes the directory link and the file of one byte past the limit.
 #[test]
