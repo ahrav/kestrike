@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
 use std::fs;
 use std::io;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -811,6 +811,16 @@ fn a_provision_that_exits_behind_a_staging_link_under_a_mask_that_clears_the_own
         let lock = OwnerLock::acquire(Path::new(&env(CUT_STATE))).expect("the state lock");
         // SAFETY: `umask` reads no memory, and this child runs this one case.
         unsafe { libc::umask(0o400) };
+        let witness = Path::new(&env(CUT_STATE)).join("mask-witness");
+        let mut create = fs::OpenOptions::new();
+        create.write(true).create_new(true).mode(0o600);
+        let made = create.open(&witness).expect("the witness is created");
+        let narrowed = made.metadata().expect("the witness's mode").mode() & 0o7777;
+        fs::remove_file(&witness).expect("the witness is removed");
+        assert_eq!(
+            narrowed, 0o200,
+            "a create at mode 0600 in the state directory under the mask, with no change of mode behind it"
+        );
         let mut renames = 0;
         let observe = move |step| {
             renames += usize::from(step == RecordStep::Rename);

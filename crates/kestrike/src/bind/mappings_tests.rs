@@ -2109,6 +2109,82 @@ fn a_create_only_write_publishes_mode_0600_under_a_mask_that_takes_an_owner_bit_
     );
 }
 
+#[test]
+fn a_create_only_write_links_its_staged_file_at_mode_0600_and_sets_a_mode_changed_behind_the_link_back()
+ {
+    crate::exact_child::run(
+        "bind::mappings_tests::a_create_only_write_links_its_staged_file_at_mode_0600_and_sets_a_mode_changed_behind_the_link_back",
+        std::time::Duration::from_secs(60),
+        || {
+            use super::held_directory::HeldDirectory;
+            use super::mappings::LINKED;
+            use super::record_step::{RecordStep, SCRIPT, Script};
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            const WRITTEN: &[u8] = b"the written record";
+            let mode = |path: &std::path::Path| {
+                let found = fs::symlink_metadata(path).ok();
+                found.map(|found| found.mode() & 0o7777)
+            };
+            let rows = [
+                ("by-path", false),
+                ("in-held", false),
+                ("by-path", true),
+                ("in-held", true),
+            ];
+            let dirs = rows.map(|(form, _)| scratch(&format!("staged-mode-{form}")));
+            let mut seen = Vec::new();
+            for ((form, widened), dir) in rows.into_iter().zip(dirs) {
+                narrowing_mask(&dir);
+                let held = HeldDirectory::open(&dir).unwrap();
+                let (record, staging) = (dir.join("record"), dir.join("record.tmp"));
+                let at_rename = std::rc::Rc::new(std::cell::Cell::new(None));
+                let (staged, looked) = (staging.clone(), std::rc::Rc::clone(&at_rename));
+                SCRIPT.set(Some(Script {
+                    outcomes: Vec::new(),
+                    reached: Vec::new(),
+                    observe: Box::new(move |step| {
+                        if step == RecordStep::Rename {
+                            looked.set(mode(&staged));
+                        }
+                    }),
+                }));
+                if widened {
+                    let staged = staging.clone();
+                    LINKED.set(Some(Box::new(move || {
+                        fs::set_permissions(&staged, fs::Permissions::from_mode(0o644)).unwrap();
+                    })));
+                }
+                let created = match form {
+                    "by-path" => Mappings::create_bytes(&record, WRITTEN),
+                    _ => Mappings::create_bytes_in(&held, "record".as_ref(), WRITTEN),
+                };
+                SCRIPT.set(None);
+                created.unwrap_or_else(|refused| panic!("{form}, widened {widened}: {refused}"));
+                seen.push((
+                    form,
+                    widened,
+                    at_rename.get(),
+                    mode(&record),
+                    mode(&staging),
+                ));
+                drop(held);
+                fs::remove_dir_all(dir).unwrap();
+            }
+            assert_eq!(
+                seen,
+                [
+                    ("by-path", false, Some(0o600), Some(0o600), None),
+                    ("in-held", false, Some(0o600), Some(0o600), None),
+                    ("by-path", true, Some(0o644), Some(0o600), None),
+                    ("in-held", true, Some(0o644), Some(0o600), None),
+                ],
+                "(the form, a mode widened behind the link, the staged file's mode as its rename is reached, \
+                 the published file's mode, the staging name behind the write)"
+            );
+        },
+    );
+}
+
 /// The private forms of the record write set the staging file's mode on its unnamed descriptor and read it back
 /// there, ahead of the write and the link. Under a mask that takes the owner's write bit from the mode the
 /// create asks for, which each round establishes on its own directory (`narrowing_mask`), a change of mode
