@@ -2439,6 +2439,8 @@ pub(crate) fn launched(
         units,
         &clock_us,
     );
+    #[cfg(test)]
+    super::replace::reported(&unopened);
     drop(cycle);
     exit_told(unopened)
 }

@@ -61,13 +61,13 @@ node name decides nothing, and a device below KESTRIKE_CELL_BYTES and one block 
 Ahead of its bind, under the lifecycle lock and the owner lock, start exits 2 with no record of the cycle
 added or changed unless each of these holds: no cell-generation record stands, and no entry at the staging
 name of the identity record, of the cell-generation record or of this start's cell-intent record; the probe
-reads no mappings record and no custody mark of this boot; the last start's open record reads warm or cold
-and its end record reads status 0; the device's kind states its volume ahead of the bind, as nvme and hdd
-do; the state directory holds the store directory; and the store's shard record states single reach, this
-host as owner, a committed label, another active volume than the successor's and the generation and attempts
-of that open record's session. The store's client reads that record, and its open can seed a missing
-watermark and sweep staging files of the store. Ahead of its first write start publishes
-cell-intent.<ordinal>: the run, the cycle, both serials, the successor's volume, and the former's
+reads no mappings record and no custody mark of this boot; the last start's open record reads warm or cold,
+its end record reads status 0 and its tenure record stands; the device's kind states its volume ahead of
+the bind, as nvme and hdd do; the state directory holds the store directory; and the store's shard record
+states single reach, this host as owner, a committed label, another active volume than the successor's and
+the generation and attempts of that open record's session. The store's client reads that record, and its
+open can seed a missing watermark and sweep staging files of the store. Ahead of its first write start
+publishes cell-intent.<ordinal>: the run, the cycle, both serials, the successor's volume, and the former's
 generation, owner, attempts, active volume and label. While such a record stands with no cell-generation
 record of its two serials, each later start, fill and check exits 2; stop reads neither record. That cuts the
 cycle, and no command resumes the change.
@@ -78,11 +78,13 @@ record start replaces the identity record with the device's and runs a first own
 cache's name, as a start with its own ordinal and OPEN line. That owner's open reads refused BlankDevice
 where the device carries no valid root under the shard record's committed label, a disk of other bytes
 included: it is no reading of zero bytes and no sight of the former disk's absence. A disk that another
-record labelled reads refused OtherDevice. Where the first owner's start exits other than 1, start ends with
-that exit. Else start takes both locks again and exits 2 with the generation unchanged unless that start is
-the last, its intent record stands as written, its open record reads refused BlankDevice, its end record
-reads status 1, no mappings record and no custody mark of this boot stands, and the shard record names the
-intent's generation, active volume and label and the attempts of that open record's session. It hands the
+record labelled reads refused OtherDevice. Where the first owner's start exits other than 1, prints no
+refused open or fails its unwind, start ends with that exit. Else start takes both locks again and exits 2
+with the generation unchanged unless the state directory is the one that start held, that start is the
+last, its intent record stands as written, its open record is of that start's launch and reads refused
+BlankDevice, its end record reads status 1, its tenure record stands, no mappings record and no custody
+mark of this boot stands, and the shard record names the intent's generation, active volume and label and
+the attempts of that open record's session. It hands the
 store's successor step the report of that open. The step writes the shard record at the next generation, the
 successor's volume record and its attach event, and start writes none of the three. A step that retains the
 tenure is exit 2. A step that ends in an error is exit 1, and its writes may stand. start then publishes
@@ -93,15 +95,18 @@ start record to start's reading behind its end, null where a reading is missing.
 in that member alone. A failed publication is exit 1. start then runs a second start under the successor's
 cache name, and its exit is that start's.
 An st1 volume's serial is its volume ID, so no owner opens the new volume under the former's. There start
+exits 2 unless the shard record's active volume is the identity record's serial in its volume form, and
 plays the report behind its intent record: an opened BlankDevice report over the shard record's own tenure
 and label, which no reader of the former device made. Behind the step it publishes cell-generation.<ordinal>
 under its own ordinal with report harness, observed false and open null, and then replaces the identity
-record with the device's; a failure of either write is exit 1.
+record with the device's; a failure of either write is exit 1. Each replacement of the identity record
+reads it once more, and where it names another serial than the former's, start exits 1 and leaves it.
 Under another event and in the measure binary, start refuses a device of another serial as a state directory
 of another identity, and the measure binary reads no KESTRIKE_CELL_SUCCESSOR_VOLUME. A build of the start
 form refuses the change itself with exit 2.
 A check of a replace reads cell-generation.<ordinal> of the judged start and the open record of the start before
-it, ahead of its connect, and exits 2 where either stands and is refused. Each key whose last ledger line is
+it, ahead of its connect, and exits 2 where either stands and is refused. It reads the generation record's
+nine members by name and value, and the record may hold further members. Each key whose last ledger line is
 an invalidation and whose first read missed is read once more behind the last refill, and rules 1 and 2
 judge a hit there. In the event arm the check reads check:4 where rules 1 to 4 hold and one of these does:
 the generation record is absent; its successor generation is not its former generation and one, its
