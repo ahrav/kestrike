@@ -196,15 +196,14 @@ fn each_latency_line_stands_on_the_requests_of_its_row_by_the_tape_s_role() {
     nearest_rank_held(&ended.out, &latency_rows(&rows)[..4]);
 }
 
-/// A tally that counts more latencies than the limit of one measure refuses the file, whether
-/// or not the bound on other outcomes would leave its rows out. With five latencies beside five
-/// requests that ended otherwise, half of the ten the rows expect, a limit of four gives the
-/// refusal by the count and no note, and a limit of five the two rows' notes and no refusal.
+/// The sample limit applies to the latency samples that contribute to a row's percentile.
+/// A tally at the latency sample limit passes even when its other outcomes outnumber its
+/// latency samples. The sample limit rejects a tally with one excess latency sample.
 #[test]
 fn a_tally_past_the_sample_limit_is_refused_where_the_bound_would_leave_its_rows_out() {
     let tally = || Tally {
-        expected: 10,
-        others: 5,
+        expected: 12,
+        others: 7,
         latencies: vec![7; 5],
     };
     let rows = [("hit-latency-p50", P50), ("hit-latency-p90", P90)];
@@ -222,7 +221,7 @@ fn a_tally_past_the_sample_limit_is_refused_where_the_bound_would_leave_its_rows
     assert!(figures.lines.is_empty(), "the bound leaves both rows out");
     let noted = |row: &str| {
         format!(
-            "{row}: 5 of the 10 requests the row expects ended with another outcome, above one in a thousand"
+            "{row}: 7 of the 12 requests the row expects ended with another outcome, above one in a thousand"
         )
     };
     assert_eq!(
