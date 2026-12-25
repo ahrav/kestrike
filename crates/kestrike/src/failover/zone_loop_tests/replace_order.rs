@@ -312,7 +312,7 @@ fn mark_due() -> Marking {
         let at = cell.now_us;
         nominated_tick(&mut cell, standby, FRESH_US);
         let mut listings = cell.zone.clean.keys();
-        match listings.any(|listing| listing.0 == lost.active) {
+        match listings.any(|listing| listing.1 == lost.active) {
             true => kept.get_or_insert(at),
             false => continue,
         };
@@ -379,7 +379,7 @@ fn fence_lines(outcomes: &[Outcome], owner: Host) -> Vec<(Step, Verdict)> {
 fn a_hold_over_the_named_spare_keeps_the_owner_s_end_deferred_under_the_fence_alarm_until_its_release()
  {
     use crate::failover::reconcile::OperatorRelease;
-    crate::failover::loss::MARK_WRITER.set(false);
+    let writer_held = crate::failover::loss::WriterHeld::set();
     for detached in [false, true] {
         let (mut cell, lost) = lost_zone();
         let (owner, standby) = (lost.owner, lost.standby.unwrap());
@@ -415,7 +415,7 @@ fn a_hold_over_the_named_spare_keeps_the_owner_s_end_deferred_under_the_fence_al
         super::turns_to_flip(&mut cell, &lost);
         super::flipped_once(&cell, &lost);
     }
-    crate::failover::loss::MARK_WRITER.set(true);
+    drop(writer_held);
 }
 
 #[test]
@@ -503,7 +503,7 @@ fn a_mark_parked_ahead_of_the_naming_that_lands_behind_the_loss_barrier_stops_th
 
 #[test]
 fn a_held_mark_writer_admits_a_mark_only_over_the_same_attempt_s_same_mark() {
-    use crate::failover::loss::{FenceMark, MARK_WRITER, Receipt};
+    use crate::failover::loss::{FenceMark, Receipt, WriterHeld};
     use crate::failover::records::{CodecError, SuccessorRule};
     use crate::storage::store::Tracked;
     let (cell, lost) = flip_tick();
@@ -531,12 +531,12 @@ fn a_held_mark_writer_admits_a_mark_only_over_the_same_attempt_s_same_mark() {
         ..stored.clone()
     };
     let refused = Err(SuccessorRule::State);
-    MARK_WRITER.set(false);
+    let writer_held = WriterHeld::set();
     let admitted = [&stored, &moved, &changed, &cleared].map(|next| next.admits(&stored));
     let mut creator = super::reconciler_client(&crate::storage::store::sim::Shared::new());
     creator.admit_single_reach_creates();
     let made = creator.create(Key::Replacement(shard(1)), stored.clone());
-    MARK_WRITER.set(true);
+    drop(writer_held);
     assert_eq!(admitted, [Ok(()), refused, refused, Ok(())]);
     assert_eq!(moved.admits(&stored), Ok(()), "a writer that writes marks");
     assert_eq!(
@@ -805,7 +805,7 @@ fn a_deferred_release_alarms_fence_past_the_bound_wherever_no_replace_step_stand
         attach(&mut cell, third);
         cell.drops = false;
         named(&mut cell);
-        crate::failover::loss::MARK_WRITER.set(false);
+        let writer_held = crate::failover::loss::WriterHeld::set();
         let displaced = [lost.owner, third];
         for host in displaced {
             ended_and_gone(&mut cell, host);
@@ -840,7 +840,7 @@ fn a_deferred_release_alarms_fence_past_the_bound_wherever_no_replace_step_stand
             let marks = displaced.map(|host| marked(&cell.volume(1), host));
             assert_eq!(marks, [false; 2], "{case} {at}");
         }
-        crate::failover::loss::MARK_WRITER.set(true);
+        drop(writer_held);
         let first = *alarmed
             .first()
             .unwrap_or_else(|| panic!("{case}: no alarm"));
@@ -885,7 +885,7 @@ fn one_deferred_end_past_both_bounds_is_told_once_a_tick() {
 #[test]
 fn a_second_displaced_host_waits_under_a_hold_for_the_owner_s_mark_and_is_marked_behind_it() {
     use crate::failover::reconcile::OperatorRelease;
-    crate::failover::loss::MARK_WRITER.set(false);
+    let writer_held = crate::failover::loss::WriterHeld::set();
     let (mut cell, lost) = lost_zone();
     let (owner, standby) = (lost.owner, lost.standby.unwrap());
     let third = free_host(&cell, &[]);
@@ -941,7 +941,7 @@ fn a_second_displaced_host_waits_under_a_hold_for_the_owner_s_mark_and_is_marked
         assert_eq!(closed.detaches, [], "{}", closed.at);
         assert!(!flipped(&cell, &lost), "{}", closed.at);
     }
-    crate::failover::loss::MARK_WRITER.set(true);
+    drop(writer_held);
 }
 
 #[test]
