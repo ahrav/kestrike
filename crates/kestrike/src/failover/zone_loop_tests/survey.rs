@@ -2913,6 +2913,46 @@ fn a_named_standby_whose_entry_is_gone_or_absent_keeps_its_slot_and_records_a_ne
     }
 }
 
+#[test]
+fn a_named_standby_the_listing_omits_takes_its_attach_step_only_under_a_known_health_and_no_operator_hold()
+ {
+    let mut scene = Scene::new(vec![records(1, OWNER, Some(16), volume_record())]);
+    assert_eq!(state_of(&scene.plan(), 1), (ShardState::Protected, None));
+    scene.volumes = vec![listed(volume(1), &[])];
+    let requesting = ShardState::Enrolling {
+        need: Need::Standby,
+        phase: EnrollPhase::Recorded,
+        host: host(16),
+    };
+    let attach = Step::Attach {
+        shard: shard(1),
+        host: host(16),
+        target: Target::of(&scene.shards[0].record),
+    };
+    let plan = scene.plan();
+    assert_eq!(plan.steps, [attach]);
+    assert_eq!(state_of(&plan, 1), (requesting, None));
+    assert!(!plan.shards[0].protected && plan.inflight == 0);
+    scene.shards[0].judgement.health = None;
+    let unknown = scene.plan();
+    let waiting = (requesting, Some(Blocker::ControlPlaneUnavailable));
+    assert!(unknown.steps.is_empty() && !unknown.shards[0].protected);
+    assert_eq!(state_of(&unknown, 1), waiting);
+    scene.shards[0].judgement.health = Some(Health::Available);
+    scene.listing.zone_hold = true;
+    let held = scene.plan();
+    assert!(held.steps.is_empty() && held.holds.operator);
+    assert_eq!(state_of(&held, 1), (requesting, None));
+    scene.listing.zone_hold = false;
+    scene.verdicts.insert(OWNER, HostEvidence::Lost);
+    assert_eq!(scene.plan().steps, [attach], "under a lost owner");
+    scene.verdicts.insert(16, HostEvidence::Unknown);
+    let unjudged = scene.plan();
+    let unknown = (ShardState::StandbyUnknown, Some(Blocker::LossUnconfirmed));
+    assert!(unjudged.steps.is_empty());
+    assert_eq!(state_of(&unjudged, 1), unknown);
+}
+
 /// A named standby's current slot that records a new attach, or attaches the live unenrolled entry the record shows
 /// again, holds an in-flight unit: at `enroll_inflight_max = 1` a second shard that needs a standby reserves nothing.
 #[test]
