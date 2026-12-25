@@ -705,10 +705,10 @@ pub(crate) fn release<'a>(
 /// For `Custody::Owner`, [`release_from`] closes the owner at the first reading of `now` and polls it at each later
 /// reading while blockers remain. If a reading reaches or exceeds the first poll reading plus 1_000_000 (saturating
 /// at `u64::MAX`), [`release_from`] panics before polling.
-pub(super) fn release_from<'a>(
-    custody: Custody<'_, 'a, '_, TestPlatform, Reserving, Mux<'a>>,
+pub(super) fn release_from<'a, D: crate::storage::Disk>(
+    custody: Custody<'_, 'a, '_, TestPlatform, D, Mux<'a>>,
     mut now: impl FnMut() -> u64,
-) -> Reserving {
+) -> D {
     match custody {
         Custody::Driver { disk, .. } => disk,
         Custody::Volume { volume, .. } => {
@@ -828,8 +828,8 @@ fn unbrought_reading(
     (exit, kind, outcome)
 }
 
-pub(crate) fn custody_reading<'a>(
-    custody: &Custody<'_, 'a, '_, TestPlatform, Reserving, Mux<'a>>,
+pub(crate) fn custody_reading<'a, D: crate::storage::Disk>(
+    custody: &Custody<'_, 'a, '_, TestPlatform, D, Mux<'a>>,
 ) -> (&'static str, Option<MetadataOutcome>) {
     match custody {
         Custody::Driver { .. } => ("driver", None),

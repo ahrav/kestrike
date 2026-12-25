@@ -2667,4 +2667,4 @@ fn only_an_acknowledged_write_mints_the_witness_and_an_enrollment_is_made_from_a
 }
 
 #[path = "serve_generation_tests.rs"]
-mod generation_tests;
+pub(crate) mod generation_tests;
