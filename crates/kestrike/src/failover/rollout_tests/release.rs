@@ -70,6 +70,13 @@ fn listed(id: u64, target: [u8; 32], formats: Vec<([u8; 32], FormatSet)>) -> Rel
     }
 }
 
+fn ordered(id: u64, colors: Vec<Color>) -> Release {
+    Release {
+        colors,
+        ..release(id, NEW)
+    }
+}
+
 fn under(release: Release, authorization: Authorization) -> Command {
     Command::Start {
         release,
@@ -422,4 +429,86 @@ fn a_start_renews_a_lapsed_wave_on_a_successor_s_clock_three_days_behind_and_a_r
         let answer = successor.deliverable(canary, &world.observation());
         assert_eq!(answer, delivery, "{row}");
     }
+}
+
+#[test]
+fn an_order_without_a_zone_color_reads_done_and_reaches_that_color_under_another_id_alone() {
+    let (mut gate, mut world) = (gate(), World::new());
+    let short = run(
+        &mut gate,
+        &mut world,
+        vec![start(A, ordered(1, vec![A]))],
+        12,
+        World::complete,
+    );
+    assert_eq!(short.decisions, [Decision::Accepted]);
+    assert_eq!(short.restarts(), [(1, 1), (1, 5), (2, 2)]);
+    assert_eq!(short.last(), (State::Done, None));
+    assert_eq!(world.hosts[&host(3)].digest, Some(OLD));
+    assert_eq!(world.hosts[&host(4)].digest, Some(OLD));
+
+    let ways = [
+        (
+            "the installed id for the other color",
+            start(B, ordered(1, vec![A])),
+            Decision::Refused(Reason::Authorization),
+            Vec::<(u64, u32)>::new(),
+        ),
+        (
+            "the installed id with the color added",
+            start(B, ordered(1, vec![A, B])),
+            Decision::Refused(Reason::Authorization),
+            vec![],
+        ),
+        (
+            "another id with both colors, for the other color",
+            start(B, ordered(2, vec![A, B])),
+            Decision::Refused(Reason::Order),
+            vec![],
+        ),
+        (
+            "another id with both colors, for the first color",
+            start(A, ordered(2, vec![A, B])),
+            Decision::Accepted,
+            vec![(1, 1), (1, 5), (2, 2)],
+        ),
+        (
+            "another id with the other color alone",
+            start(B, ordered(2, vec![B])),
+            Decision::Accepted,
+            vec![(3, 3), (4, 4)],
+        ),
+    ];
+    for (way, command, decision, restarts) in ways {
+        let (mut gate, mut world) = (gate.clone(), world.clone());
+        let shown = run(&mut gate, &mut world, vec![command], 12, World::complete);
+        assert_eq!(shown.decisions, [decision], "{way}");
+        assert_eq!(shown.restarts(), restarts, "{way}");
+    }
+}
+
+#[test]
+fn a_color_no_zone_host_holds_reads_done_on_the_tick_of_its_start_with_no_restart() {
+    let absent = Color(9);
+    let (mut gate, mut world) = (gate(), World::new());
+    let shown = run(
+        &mut gate,
+        &mut world,
+        vec![start(absent, ordered(1, vec![absent, A, B]))],
+        3,
+        World::complete,
+    );
+    assert_eq!(shown.decisions, [Decision::Accepted]);
+    assert_eq!(shown.pairs, [(1, State::Done, None)]);
+    assert_eq!(shown.restarts(), []);
+    let (mut gate, mut world) = (super::gate(), World::new());
+    let skipped = run(
+        &mut gate,
+        &mut world,
+        vec![start(A, ordered(1, vec![absent, A, B]))],
+        1,
+        World::complete,
+    );
+    assert_eq!(skipped.decisions, [Decision::Accepted]);
+    assert_eq!(skipped.restarts(), [(1, 1)]);
 }
