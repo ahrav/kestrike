@@ -94,6 +94,10 @@ pub(super) struct Fake {
     ticking: Option<Rc<Cell<u64>>>,
     slept: u64,
     stall_ns: u64,
+    /// When `ticking` is `Some`, each `writer_stores_ordered` call advances the clock by `check_ns`.
+    check_ns: u64,
+    /// When `ticking` is `Some`, `writer` reads `Gone` and each check answers `false` once the clock reaches `ends_at`.
+    ends_at: Option<u64>,
     jitter: VecDeque<u64>,
     empty_table: bool,
     calls: Vec<Call>,
@@ -142,6 +146,12 @@ impl Fake {
 
     fn clock_queue(&mut self, clock: ClockId, samples: &[u64]) {
         self.clocks[slot(clock)].extend(samples.iter().copied());
+    }
+
+    fn ended(&self) -> bool {
+        self.ends_at
+            .zip(self.ticking.as_ref())
+            .is_some_and(|(at, now)| now.get() >= at)
     }
 }
 
@@ -196,10 +206,16 @@ impl Host for Fake {
 
     fn writer_stores_ordered(&mut self) -> bool {
         self.calls.push(Call::Check);
-        self.answers.pop_front().unwrap_or(!self.unordered)
+        if let Some(now) = &self.ticking {
+            now.set(now.get() + self.check_ns);
+        }
+        self.answers.pop_front().unwrap_or(!self.unordered) && !self.ended()
     }
 
     fn writer(&self) -> ClockWriter {
+        if self.ended() {
+            return ClockWriter::Gone;
+        }
         self.recorded.unwrap_or(ClockWriter::Target)
     }
 
@@ -855,7 +871,50 @@ fn a_segment_opens_without_access_time_permission() {
     }
     let mut reader = SegmentV2::open(version, version, ClockScale::UtcSmeared, 2, 100_000_000)
         .expect("a reader on an admitted target");
+    assert!(
+        reader.inputs().opened,
+        "the constructor's plain open took the file, ahead of every admission"
+    );
     assert_eq!(cause(reader.read()), Some(Untrusted::NoSnapshot));
+
+    let live = Live::new("segment-v2-noatime");
+    live.device();
+    let own = live.dir.join("own");
+    live.made_at(&own, 2);
+    std::os::unix::fs::symlink(&own, &live.segment).unwrap();
+    let mut reader = SegmentV2::open(
+        &live.segment,
+        &live.marker,
+        ClockScale::UtcSmeared,
+        2,
+        100_000_000,
+    )
+    .expect("a reader on an admitted target");
+    let held = |reader: &mut SegmentV2| {
+        let mut bytes = [0; HEADER_LEN];
+        assert_eq!(reader.host_mut().segment(0, &mut bytes), Some(HEADER_LEN));
+        header(&bytes)
+    };
+    let _ = reader.read();
+    assert_eq!(
+        held(&mut reader),
+        Header::Generation(2),
+        "premise: the reader holds this user's own file"
+    );
+    std::fs::remove_file(&live.segment).unwrap();
+    std::os::unix::fs::symlink(version, &live.segment).unwrap();
+    std::thread::sleep(SPACED);
+    let _ = reader.read();
+    let named = if cfg!(target_arch = "aarch64") {
+        Header::Rewriting
+    } else {
+        Header::Generation(2)
+    };
+    assert_eq!(
+        held(&mut reader),
+        named,
+        "on AArch64 an admission opens the path again, plainly where `O_NOATIME` is refused, and takes the kernel-version text it names"
+    );
 }
 
 #[test]
@@ -1684,13 +1743,15 @@ fn the_hold_is_dated_from_the_clock_sample_ahead_of_the_attempt_s_opening_check(
     let (mut reader, now) = trusting();
     let sampled = reader.host_mut().segment_reads;
     now.set(MONO + 200 * MS);
-    reader.host_mut().stall_ns = 60 * MS;
+    reader.host_mut().check_ns = 20 * MS;
+    reader.host_mut().stall_ns = 20 * MS;
     assert_eq!(cause(reader.read()), None);
+    reader.host_mut().check_ns = 0;
     reader.host_mut().stall_ns = 0;
     assert_eq!(
         (reader.host_mut().segment_reads, now.get()),
         (sampled + 3, MONO + 260 * MS),
-        "premise: a sample whose opening check stands at 200 ms and whose clocks read 260 ms"
+        "premise: a sample taken at 200 ms, whose opening check ends at 220 ms and whose clocks read 260 ms"
     );
     now.set(MONO + 300 * MS - 1);
     assert_eq!(cause(reader.read()), None);
@@ -1700,7 +1761,7 @@ fn the_hold_is_dated_from_the_clock_sample_ahead_of_the_attempt_s_opening_check(
     assert_eq!(
         reader.host_mut().segment_reads,
         sampled + 6,
-        "100 ms behind the opening check and 40 ms behind the sample's clocks"
+        "100 ms behind the sample ahead of the opening check, 80 ms behind that check's end and 40 ms behind the sample's clocks"
     );
 }
 
@@ -2118,6 +2179,34 @@ fn the_start_s_wait_goes_on_only_while_the_segment_is_written_and_a_recorded_hos
         vec![SHORT; 150],
         "control: under an admitted process that writes, the bound ends the wait"
     );
+
+    let halts = |now: &Rc<Cell<u64>>| {
+        let mut host = ticking(SYNCED, now);
+        moving(&mut host, 50, 200);
+        host
+    };
+    let (_, pauses) = waited(halts, thirty, true);
+    assert_eq!(
+        pauses,
+        vec![SHORT; 149],
+        "a generation that last moved at the 50th reading: 49 pauses to it and 100 behind it"
+    );
+
+    let ends = |now: &Rc<Cell<u64>>| {
+        let mut host = Fake {
+            ends_at: Some(MONO + 500 * MS),
+            ..ticking(SYNCED, now)
+        };
+        moving(&mut host, 400, 400);
+        host
+    };
+    let (mut reader, pauses) = waited(ends, thirty, true);
+    assert_eq!(
+        pauses,
+        vec![SHORT; 149],
+        "a process last admitted at the 50th reading, under a generation that moves on: 49 pauses to it and 100 behind it"
+    );
+    assert_eq!(reader.host_mut().writer(), ClockWriter::Gone);
 }
 
 #[test]
@@ -2655,6 +2744,68 @@ fn a_segment_that_did_not_open_ends_a_start_s_wait_and_is_opened_at_a_later_admi
     assert_eq!(reader.read().trust, Trust::Trusted);
     child.kill().unwrap();
     child.wait().unwrap();
+}
+
+#[test]
+fn a_reader_that_open_made_opens_an_absent_segment_at_a_later_admission_on_aarch64_alone() {
+    use super::clock::PhysicalClock;
+    use super::segment_v2::SegmentV2;
+
+    let live = Live::new("segment-v2-open-again");
+    live.device();
+    let mut reader = SegmentV2::open(
+        &live.segment,
+        &live.marker,
+        ClockScale::UtcSmeared,
+        3,
+        100_000_000,
+    )
+    .expect("a reader on an admitted target");
+    assert_eq!(cause(reader.read()), Some(Untrusted::Missing));
+    assert!(!reader.inputs().opened);
+
+    live.made(2);
+    std::thread::sleep(SPACED);
+    let reopens = cfg!(target_arch = "aarch64");
+    let later = if reopens {
+        Untrusted::UnorderedWriter
+    } else {
+        Untrusted::Missing
+    };
+    assert_eq!(cause(reader.read()), Some(later));
+    assert_eq!(reader.inputs().opened, reopens);
+}
+
+#[test]
+fn a_reader_with_no_recorded_writer_waits_for_no_absent_marker_and_opens_none_later() {
+    use super::clock::PhysicalClock;
+    use super::segment_v2::SegmentV2;
+
+    let live = Live::new("segment-v2-unrecorded-marker");
+    live.made(2);
+    let mut reader = SegmentV2::open(
+        &live.segment,
+        &live.marker,
+        ClockScale::UtcSmeared,
+        3,
+        100_000_000,
+    )
+    .expect("a reader on an admitted target")
+    .unrecorded();
+    let reading = reader.read();
+    assert_eq!(cause(reading), Some(Untrusted::MarkerUnavailable));
+    assert!(
+        reader.settled(&reading),
+        "a start waits for no marker that nothing opens again"
+    );
+
+    live.device();
+    std::thread::sleep(SPACED);
+    assert_eq!(cause(reader.read()), Some(Untrusted::MarkerUnavailable));
+    assert!(
+        !reader.inputs().opened,
+        "a reader that rests on no record opens no path again"
+    );
 }
 
 #[test]
