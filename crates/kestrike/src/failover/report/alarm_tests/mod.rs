@@ -1645,7 +1645,8 @@ fn a_held_load_entry_fires_load_refused_alone_and_its_one_count_reads_zero() {
 /// The entry of a restart parked on a shard record that no host can complete on, as the host builds it for each
 /// of the two refused checks, with no tenure, sealed in one report more than the longest report window: of the
 /// report rows only `record-uncompletable` fires, once. The entry names no tenure, so no row that reads a counter
-/// of a tenure forms a series from it.
+/// of a tenure forms a series from it. The row's control holds the recovery part the host builds for the named
+/// checkpoint.
 #[test]
 fn a_restart_s_park_on_a_record_no_host_can_complete_on_pages_record_uncompletable_alone() {
     use crate::failover::restart::Check;
@@ -1656,19 +1657,19 @@ fn a_restart_s_park_on_a_record_no_host_can_complete_on_pages_record_uncompletab
         let run = crate::host::link::tests::run(7);
         let parked = crate::host::agent::tests::parked_uncompletable(&read, check.clone(), run);
         let entry = parked.entry.expect("the park's entry");
-        let (firing, steps) = report_rows_firing(entry);
+        assert_eq!(entry.tenure, None, "{check:?}: the entry carries no tenure");
+        if check == Check::Named {
+            assert_eq!(
+                entry.recovery,
+                controls::record_uncompletable().fault,
+                "the control's part is the park's"
+            );
+        }
+        let (firing, _) = report_rows_firing(entry);
         assert_eq!(
             firing,
             [("record-uncompletable".to_owned(), 1)],
             "{check:?}"
-        );
-        let (inputs, _) = controls::sealed(&steps);
-        let Input::Record { view, .. } = &inputs[0] else {
-            panic!("a report record");
-        };
-        assert!(
-            activated(&view["entries"][0]).is_none(),
-            "{check:?}: the entry carries no tenure"
         );
     }
 }

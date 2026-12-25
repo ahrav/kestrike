@@ -702,15 +702,19 @@ pub(crate) fn metadata_unsupported() -> Twin<Option<Metadata>> {
 
 /// The recovery part of a restart that refused its shard record's named checkpoint, which the volume's layout
 /// cannot hold: it stops with no flip and no recovery hint, and the host parks that refusal and publishes its
-/// entry. The clean twin's is that of the restart the next incarnation completes behind the record's repair. A
+/// entry, whose part carries no age. The clean twin's is that of the restart the next incarnation completes
+/// behind the record's repair. A
 /// page cap below the encoded empty page is refused the same way and reads check `coverage` with next `hold`.
 pub(crate) fn record_uncompletable() -> Twin<Recovery> {
-    let fault = refused(
-        RecoveryKind::Restart,
-        RecoveryCheck::Named,
-        RecoveryNext::Stop,
-        None,
-    );
+    let fault = Recovery {
+        age_us: None,
+        ..refused(
+            RecoveryKind::Restart,
+            RecoveryCheck::Named,
+            RecoveryNext::Stop,
+            None,
+        )
+    };
     Twin {
         fault,
         clean: completed(),
@@ -1298,13 +1302,19 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
             })
         }),
         ("record_uncompletable", |row, f| {
-            // The control's entry is the park's: no tenure and no serving state, under the park's phase and the
-            // label of the refusal. The clean twin's is the serving entry of the tenure the repaired record gave.
+            // The control's entry is the park's, which observed no device: the role, the park's phase, the label
+            // of the refusal and the refusal's recovery part, with no tenure and every other field unobserved.
+            // The clean twin's is the serving entry of the tenure the repaired record gave.
             entries(span(row), |_, e| {
                 e.recovery = record_uncompletable().pick(f);
                 if f {
-                    (e.tenure, e.serving) = (None, None);
-                    (e.phase, e.ended) = (Some(Phase::Parked), Some(Ended::Refused));
+                    *e = VolumeEntry {
+                        role: Some(RecordedRole::Owner),
+                        recovery: e.recovery,
+                        phase: Some(Phase::Parked),
+                        ended: Some(Ended::Refused),
+                        ..VolumeEntry::unobserved(e.volume, e.shard)
+                    };
                 }
             })
         }),

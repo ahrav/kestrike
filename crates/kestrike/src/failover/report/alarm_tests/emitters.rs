@@ -359,10 +359,12 @@ fn the_restart_refusals_give_the_hold_rows() {
     let outside = restart_tests::named_at_the_slot_count();
     let named = refusal(outside, restart_tests::volume_record(), &|_, _| {});
     assert_eq!(named.check, Check::Named);
-    assert_eq!(
-        twin(part(&named), completed),
-        controls::record_uncompletable()
-    );
+    // The park publishes the refusal's part with no age, where every other refusal's entry is dated.
+    let parked = Recovery {
+        age_us: None,
+        ..part(&named)
+    };
+    assert_eq!(twin(parked, completed), controls::record_uncompletable());
     let narrow = ShardRecord {
         page_cap: restart_tests::below_the_empty_page(),
         ..shard_record(4)
