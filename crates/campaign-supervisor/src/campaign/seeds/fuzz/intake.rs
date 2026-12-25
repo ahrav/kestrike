@@ -740,6 +740,7 @@ pub(super) fn repaired(base: &HeldDir, keys: &mut BTreeMap<String, u64>) -> Resu
     let mut listed = match list.as_mut() {
         Some(list) => {
             list.trim(LIST_BOUND).map_err(held)?;
+            list.sync().map_err(held)?;
             rows(list)?
         }
         None => Rows::new(),
@@ -787,6 +788,7 @@ pub(super) fn repaired(base: &HeldDir, keys: &mut BTreeMap<String, u64>) -> Resu
                 vacant => {
                     let mut opened = base.list(&file).map_err(held)?;
                     opened.trim(LIST_BOUND).map_err(held)?;
+                    opened.sync().map_err(held)?;
                     listed = rows(&opened)?;
                     vacant.insert(opened)
                 }
@@ -1483,6 +1485,7 @@ fn published(
         let mut list = base.list(&entry("findings.jsonl")).map_err(held)?;
         list.trim(LIST_BOUND).map_err(held)?;
         if relisted && rows(&list)?.contains_key(&id) {
+            list.sync().map_err(held)?;
             return Ok(None);
         }
         list.append_within(line.as_bytes(), LIST_BOUND)

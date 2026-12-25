@@ -1962,6 +1962,11 @@ impl<'a> ListFile<'a> {
         self.append_within(bytes, u64::MAX)
     }
 
+    pub fn sync(&self) -> io::Result<()> {
+        step::call(Step::Sync, || self.file.sync_all())?;
+        self.named()
+    }
+
     /// # Errors
     ///
     /// `append_within` propagates the same I/O errors as

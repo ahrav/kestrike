@@ -1631,8 +1631,13 @@ fn a_repair_syncs_the_failures_directory_before_it_appends_a_line() {
     let repaired = repaired(session.root, &mut BTreeMap::new());
     let reached = crate::step::install(prior).unwrap().reached;
     repaired.unwrap();
-    let at = |step| reached.iter().position(|reached| *reached == step).unwrap();
-    assert!(at(Step::Sync) < at(Step::Write), "{reached:?}");
+    let write = reached.iter().position(|step| *step == Step::Write);
+    let ahead = reached[..write.unwrap()].iter();
+    let syncs = ahead.filter(|step| **step == Step::Sync).count();
+    assert_eq!(
+        syncs, 3,
+        "the list, its directory and failures/: {reached:?}"
+    );
     assert_eq!(findings(&plan.root).len(), 1);
 }
 
@@ -6470,7 +6475,10 @@ fn a_finding_moved_away_is_stored_again_with_its_count_kept_and_no_second_line()
     let repair = || repaired(session.root, &mut keys);
     let (repair, reached) = crate::store::fixture::traced(|_| {}, repair);
     repair.unwrap();
-    assert!(reached.contains(&crate::step::Step::Sync));
+    let syncs = reached
+        .iter()
+        .filter(|step| **step == crate::step::Step::Sync);
+    assert_eq!(syncs.count(), 3, "the list, its directory and failures/");
     assert_eq!(findings(&plan.root).len(), 1);
     assert_eq!(keys["a claim"], 3);
     let (name, list) = (id("a claim"), plan.root.join("findings.jsonl"));
@@ -7003,6 +7011,81 @@ fn an_uncounted_repeat_syncs_the_failures_directory_that_holds_the_directory_it_
 }
 
 #[test]
+fn a_repair_syncs_the_list_ahead_of_the_count_that_rests_on_its_line() {
+    use crate::step::{Outcome, Script, Step};
+    session!(case, plan, worker, session);
+    recorded_at(&plan.root, "a claim");
+    let line = line(&id("a claim"), &whole("a claim"));
+    std::fs::write(plan.root.join("findings.jsonl"), line).unwrap();
+    for failing in [0, 1] {
+        crate::step::install(Some(Script {
+            nth: Some((Step::Sync, failing, Outcome::Errno(libc::EIO))),
+            ..Default::default()
+        }));
+        let mut keys = BTreeMap::new();
+        let unsynced = repaired(session.root, &mut keys);
+        crate::step::install(None);
+        assert!(
+            matches!(&unsynced, Err(Error::Held(_))),
+            "{failing}: {unsynced:?}"
+        );
+        assert!(keys.is_empty(), "{failing}: {keys:?}");
+    }
+    let mut keys = BTreeMap::new();
+    let repair = || repaired(session.root, &mut keys);
+    let (repair, reached) = crate::store::fixture::traced(|_| {}, repair);
+    repair.unwrap();
+    let syncs = reached.iter().filter(|step| **step == Step::Sync).count();
+    assert_eq!(syncs, 3, "the list, its directory and failures/");
+    assert!(!reached.contains(&Step::Write), "{reached:?}");
+    assert_eq!(keys["a claim"], 1);
+}
+
+#[test]
+fn a_finding_stored_again_syncs_the_list_ahead_of_the_count_that_rests_on_its_line() {
+    use crate::step::{Outcome, Script, Step};
+    let files = [
+        ("first-failure.claim", "a claim\n"),
+        ("first-failure.input", "the input"),
+    ];
+    let mut ahead = 0;
+    for behind in [None, Some(3), Some(2)] {
+        session!(case, plan, worker, session);
+        filed(&session, &left(&session, "w0", &files)).unwrap();
+        let stored = plan.root.join("failures").join(id("a claim"));
+        std::fs::rename(&stored, case.root.join("triaged")).unwrap();
+        let artifacts = left(&session, "w1", &files);
+        crate::step::install(Some(Script {
+            nth: behind.map(|behind| (Step::Sync, ahead - behind, Outcome::Errno(libc::EIO))),
+            ..Default::default()
+        }));
+        let again = filed(&session, &artifacts);
+        let reached = crate::step::install(None).unwrap().reached;
+        if behind.is_none() {
+            again.unwrap();
+            let store = reached.iter().rposition(|step| *step == Step::Rename);
+            let reached = &reached[..store.unwrap()];
+            let published = reached.iter().rposition(|step| *step == Step::Rename);
+            let syncs = |steps: &[Step]| steps.iter().filter(|step| **step == Step::Sync).count();
+            let between = syncs(&reached[published.unwrap()..]);
+            assert_eq!(
+                between, 4,
+                "failures/, the list, its directory and the staged count"
+            );
+            ahead = syncs(reached);
+            assert_eq!(count(&plan.root, "a claim"), Some(2));
+            continue;
+        }
+        assert!(
+            matches!(&again, Err(Error::Held(_))),
+            "{behind:?}: {again:?}"
+        );
+        assert_eq!(count(&plan.root, "a claim"), Some(1), "{behind:?}");
+        assert_eq!(names(&artifacts), files.map(|(file, _)| file), "{behind:?}");
+    }
+}
+
+#[test]
 fn a_repair_holds_where_failures_left_its_name_ahead_of_a_line_or_a_count() {
     use crate::step::Step;
     let moved = "the directory the repair read";
@@ -7057,7 +7140,13 @@ fn a_repair_holds_where_failures_left_its_name_ahead_of_a_line_or_a_count() {
             matches!(&held, Err(Error::Held(text)) if text.contains(reason)),
             "{at:?} {change}: {held:?}"
         );
-        assert_eq!(reached.contains(&Step::Sync), at == Step::Sync, "{change}");
+        let syncs = reached.iter().filter(|step| **step == Step::Sync).count();
+        let list_syncs = if listed { 2 } else { 0 };
+        assert_eq!(
+            syncs,
+            list_syncs + usize::from(at == Step::Sync),
+            "{change}"
+        );
         assert!(keys.is_empty(), "{at:?} {change}: {keys:?}");
         assert_eq!(std::fs::read(&list).ok(), before, "{at:?} {change}");
     }
@@ -7612,8 +7701,8 @@ fn a_repair_lists_a_directory_whose_only_row_differs_from_its_record() {
         .filter(|step| **step == crate::step::Step::Sync);
     assert_eq!(
         synced.count(),
-        1,
-        "one sync of failures/ where the row stands"
+        3,
+        "the list, its directory and failures/, where the row stands"
     );
 }
 
