@@ -227,6 +227,8 @@ fn a_record_of_one_name_stands_in_the_working_directory() {
 /// of the first line, `MEASURE {"target`, and no whole line, and the record stands. The
 /// second run rejects a command that takes a write of part of the lines for the lines
 /// written, which exits 0 there.
+///
+/// Each run's record equals, byte for byte, the record of a control run that exits 0.
 #[test]
 fn lines_past_the_file_size_limit_exit_3_with_the_record_standing() {
     lines_past_the_limit(0);
@@ -277,6 +279,11 @@ fn lines_past_the_limit(room: u64) {
     assert!(written.starts_with("{\"form\": \"hit-gate\""), "{written}");
     assert!(written.ends_with("}\n"), "{written}");
     assert_eq!(written.lines().count(), 1, "{written}");
+    let (control, whole) = ran(&scratch.0, "control.json", None);
+    let notes = String::from_utf8_lossy(&control.stderr).into_owned();
+    assert_eq!(control.status.code(), Some(0), "{notes}");
+    let whole = fs::read_to_string(&whole).expect("the control arm's record reads");
+    assert_eq!(written, whole, "the record of a run that wrote its lines");
 }
 
 /// A workload file of the kind `io2` with small objects: 30 requests a second for 2 seconds
