@@ -65,7 +65,8 @@ directory's entries and its reserve with the record, 14, pass 16384. An owner th
 record of an earlier start holds nothing, whatever its words name. The hold stands for the pattern's fill
 alone: a fill of the held key at another version or of another class is served as any request. The six states:
   data-begun    the fill's first write is accepted by the driver's table, ahead of the next poll
-  data-sent     behind a poll, a write of the fill is with the device and has not ended
+  data-sent     behind a poll, a write of the fill is with the device and has not ended; a volume that is lost
+                or a rig that read a failure stands none
   data-written  every write of the fill ended with success, ahead of the publish
   published     the index entry is committed in memory, ahead of the settled outcome
   ack-begun     the reply is queued and no byte of it is written
@@ -633,7 +634,8 @@ pub(crate) fn staged(id: u64, progress: impl FnOnce() -> WriteProgress) {
     });
 }
 
-/// The owner calls `polled` behind each poll with a reader of a pending fill's progress. `data-sent` stands
+/// The owner calls `polled` behind each poll with a reader of a pending fill's progress, which reads nothing
+/// where the rig read a failure or the volume is lost. `data-sent` stands
 /// where the target fill has not failed and holds a write command outstanding.
 pub(crate) fn polled(progress: impl FnOnce(u64) -> Option<WriteProgress>) {
     hooked(|hold| match hold.stage {

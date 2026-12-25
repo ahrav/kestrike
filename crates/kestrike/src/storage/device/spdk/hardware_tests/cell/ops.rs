@@ -731,6 +731,9 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
     fn poll(&mut self) {
         self.rig.step(self.volume, &mut self.events);
         super::holds::polled(|id| {
+            if self.rig.read_failure().is_some() || self.volume.is_lost() {
+                return None;
+            }
             let filling = self.fills.iter().find(|filling| filling.id == id)?;
             Some(filling.fill.progress(self.volume))
         });

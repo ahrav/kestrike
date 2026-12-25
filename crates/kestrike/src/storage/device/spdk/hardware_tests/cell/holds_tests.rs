@@ -143,11 +143,17 @@ fn tight_arena() -> crate::storage::device::BufferArena<TestPlatform> {
 }
 
 /// What the device does behind the held fill's request.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy)]
 enum Device {
     Serves,
     /// Over [`tight_arena`], the device refuses the first submit.
     RefusesOnce,
+    /// The given call scripts the device's loss, and the tenure ends with its cut.
+    #[allow(
+        dead_code,
+        reason = "the case of `gone.rs` alone names it, and the start form compiles that file empty"
+    )]
+    Lost(fn(&SimControl)),
 }
 
 /// [`ran`] over a device that does `device` behind the held fill's request.
@@ -155,7 +161,7 @@ fn ran_over(instant: Option<Instant>, halted: bool, device: Device) -> Ran {
     let scratch = state_scratch();
     let arena = match device {
         Device::RefusesOnce => tight_arena(),
-        Device::Serves => shape().arena(TestPlatform::heap(4096)),
+        Device::Serves | Device::Lost(_) => shape().arena(TestPlatform::heap(4096)),
     };
     let mut rig = Sim::new(&arena, shape().bytes);
     let (dir, shape) = (scratch.path().to_owned(), shape());
@@ -234,6 +240,7 @@ fn ran_over(instant: Option<Instant>, halted: bool, device: Device) -> Ran {
                             control
                                 .refuse_next(crate::storage::SubmitRefusal { reason, code: None });
                         }
+                        Device::Lost(script) => script(&control),
                     }
                 }
                 let line = request_line(at as u64, &run.run, run.cycle, script[at]);
@@ -290,6 +297,12 @@ fn ran_over(instant: Option<Instant>, halted: bool, device: Device) -> Ran {
         served.map(drop).map_err(|cut| cut.what)
     }));
     match served {
+        Ok(served) if matches!(device, Device::Lost(_)) => {
+            assert!(
+                served.is_err(),
+                "a tenure over a lost device ends with its cut"
+            )
+        }
         Ok(served) => assert_eq!(served, Ok(()), "a tenure that held nothing stops clean"),
         Err(payload) => assert!(payload.is::<Parked>(), "the unwind is the park's"),
     }
@@ -399,6 +412,9 @@ fn data_sent_holds_behind_a_poll_with_a_write_of_the_fill_outstanding() {
     assert!(!read.published);
     assert_eq!((standing.owed, read.received.len()), (None, 0));
 }
+
+mod gone;
+
 #[test]
 fn data_written_holds_with_every_write_ended_and_the_fill_unpublished() {
     let (standing, read, _ran) = held(Instant::DataWritten, false);
