@@ -1084,18 +1084,12 @@ where
                     client,
                     &mut persist,
                 );
-                let settled = match enrolled {
-                    Ok(_) => {
-                        unsettled.set(false);
-                        true
-                    }
-                    Err(StandbyRefusal::Write(_)) => {
-                        unsettled.set(true);
-                        false
-                    }
-                    Err(_) => false,
-                };
-                if settled || volume.enrolled(holder.host).is_none() {
+                match enrolled {
+                    Ok(_) => unsettled.set(false),
+                    Err(StandbyRefusal::Write(_)) => unsettled.set(true),
+                    Err(_) => {}
+                }
+                if volume.enrolled(holder.host).is_none() {
                     return None;
                 }
                 Ok((role, volume, shard))

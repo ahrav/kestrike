@@ -1601,6 +1601,62 @@ fn a_named_standby_whose_owed_write_back_retry_refuses_still_takes_over() {
     assert_eq!(stood.tenure.map(|tenure| tenure.owner), Some(d_host()));
 }
 
+#[test]
+fn a_nomination_taken_in_the_period_of_a_successful_write_back_retry_starts_its_takeover_in_that_period()
+ {
+    let store = store(shard_record(), with_c());
+    fence_page_zero(&store);
+    record_d(&store);
+    let registry = own_holds();
+    let armed = store.clone();
+    let now = Cell::new(0);
+    let delivered = Cell::new(0_u32);
+    let stood = stood(
+        &store,
+        &standby(d_host(), d_record(), &registry, &now),
+        &mut |period, stop| match period {
+            1 => {
+                for arm in [Arm::Pass; 6] {
+                    armed.schedule(arm);
+                }
+                armed.schedule(Arm::Timeout { commit: false });
+                None
+            }
+            2 => {
+                designate(&armed, Some(d_host()));
+                fence_owner(&armed);
+                delivered.set(delivered.get() + 1);
+                Some(witness_of(&armed))
+            }
+            8 => {
+                stop.store(true, Ordering::Release);
+                None
+            }
+            _ => None,
+        },
+        &persist_d,
+    );
+    assert_eq!(stood.exit, None, "the takeover ends the wait in a tenure");
+    assert_eq!(stood.tenure.map(|tenure| tenure.owner), Some(d_host()));
+    assert_eq!(
+        (delivered.get(), stood.persists.len(), stood.marks.len()),
+        (1, 2, 2),
+        "one witness, the enrollment's persist and its retry's, and no third view period"
+    );
+    let retried = stood.period(2);
+    let write_back = (true, Key::Shard(shard()));
+    assert!(retried.contains(&write_back), "{retried:?}");
+    let recovery = stood.recovery;
+    assert_eq!(
+        (recovery.kind, recovery.attempts, recovery.outcome),
+        (
+            Some(crate::failover::report::RecoveryKind::Takeover),
+            Some(1),
+            Some(crate::failover::report::RecoveryOutcome::Completed)
+        )
+    );
+}
+
 /// B is attached with no enrolled pair beside an owner at `E = 0`, where the role read's records fail
 /// STANDBY-TENURE: each view period issues one role read and calls neither the enrollment nor the persist. The
 /// owner's bump to `E = 1` makes the records pass, and that period's enrollment persists and writes B's pair once.
