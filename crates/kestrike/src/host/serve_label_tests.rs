@@ -915,11 +915,11 @@ fn commit_label_holds_a_pending_label_on_a_handle_with_no_enrolled_read() {
     let mut fresh = Renewal::new(&mut other);
     let unenrolled = super::super::commit_label(&mut owner, Some(&mut fresh));
     let handless = super::super::commit_label(&mut owner, None);
-    assert!(
-        matches!(unenrolled, Err(Exit::Held { .. })),
-        "{unenrolled:?}"
-    );
-    assert!(matches!(handless, Err(Exit::Held { .. })), "{handless:?}");
+    let held = Err(Exit::Held {
+        recovery: owner.tenure().target(),
+    });
+    assert_eq!(unenrolled, held, "a handle with no enrolled read");
+    assert_eq!(handless, held, "no handle");
     let named = shard_now(&world.store).1;
     let later = ShardRecord {
         attempts: named.attempts + 1,
@@ -940,9 +940,9 @@ fn commit_label_holds_a_pending_label_on_a_handle_with_no_enrolled_read() {
         "premise: the later tenure's committed label carries the volume's own format ID"
     );
     let foreign = super::super::commit_label(&mut owner, Some(&mut elsewhere));
-    assert!(
-        matches!(foreign, Err(Exit::Held { .. })),
-        "a handle enrolled on a later tenure's committed label holds: {foreign:?}"
+    assert_eq!(
+        foreign, held,
+        "a handle enrolled on a later tenure's committed label holds at the owner's own tenure"
     );
     assert_eq!(
         world.timed.writes.get(),
