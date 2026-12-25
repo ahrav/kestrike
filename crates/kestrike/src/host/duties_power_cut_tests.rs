@@ -79,7 +79,8 @@ struct Left {
     publications: u64,
     record: ShardRecord,
     covers: Vec<u8>,
-    covers_acked: usize,
+    covers_acked: Vec<u8>,
+    queued: usize,
     table: (Vec<Registrant>, u8),
     refused: u64,
     cut: bool,
@@ -538,7 +539,8 @@ fn tenure(
             let histories = Cell::new(0);
             let own = Cell::new(None::<(u64, u64)>);
             let first_ack = Cell::new(None::<u64>);
-            let covers_acked = Cell::new(0);
+            let covers_acked = RefCell::new(Vec::<u8>::new());
+            let queued = Cell::new(0);
             let span = Cell::new((u64::MAX, 0));
             let turned = Cell::new(None::<u64>);
             let windowed = Cell::new(None::<u64>);
@@ -594,7 +596,8 @@ fn tenure(
                             publications: publications.get(),
                             record: recorded,
                             covers: covers.borrow().clone(),
-                            covers_acked: covers_acked.get(),
+                            covers_acked: covers_acked.borrow().clone(),
+                            queued: queued.get(),
                             table: table_of(&table),
                             refused: histories.get(),
                             cut: true,
@@ -632,8 +635,9 @@ fn tenure(
                     }
                     tick_fills(storage, now);
                     publications.set(published(&duties));
-                    if owner.held_invalidations() == 0 {
-                        covers_acked.set(covers.borrow().len());
+                    for (key, _) in duties.acknowledged() {
+                        let acknowledged = keys.iter().find(|n| object_key(**n) == *key);
+                        covers_acked.borrow_mut().extend(acknowledged);
                     }
                     let position = storage.with_suffix(|log| (log.idle(), log.durable()));
                     let record = stored_record(&store);
@@ -746,6 +750,7 @@ fn tenure(
                     if first_ack.get().is_none() && !acked.borrow().is_empty() {
                         first_ack.set(Some(turns));
                     }
+                    queued.set(owner.held_invalidations());
                     let idle = storage.with_suffix(|log| log.idle()).unwrap_or(false);
                     ended.set(!mutating && idle);
                     exit
@@ -784,7 +789,8 @@ fn tenure(
                 publications: publications.get(),
                 record: stored_record(&stage.store),
                 covers: covers.take(),
-                covers_acked: covers_acked.get(),
+                covers_acked: covers_acked.take(),
+                queued: queued.get(),
                 table: table_of(&stage.registry),
                 refused: histories.get(),
                 cut: false,
@@ -1243,8 +1249,28 @@ fn dropped_volume() -> Result<(Shared, Media), String> {
     }
 }
 
+struct Ledger<'l> {
+    acked: &'l [Mutation],
+    pending: Option<&'l (u8, Vec<u8>)>,
+    durable: usize,
+    covers: &'l [u8],
+    acknowledged: &'l [u8],
+}
+
+impl Left {
+    fn ledger(&self) -> Ledger<'_> {
+        Ledger {
+            acked: &self.acked,
+            pending: self.pending.as_ref(),
+            durable: self.durable,
+            covers: &self.covers,
+            acknowledged: &self.covers_acked,
+        }
+    }
+}
+
 fn prefix_and_marks(
-    left: &Left,
+    left: &Ledger<'_>,
     start: &Held,
     served: &BTreeMap<u8, Got>,
 ) -> (Option<usize>, Vec<String>) {
@@ -1256,8 +1282,8 @@ fn prefix_and_marks(
             Got::Other(outcome) => marks.push(format!("GET: object {n} ended {outcome}")),
             Got::Bytes(bytes) => {
                 let wrote = |mutation: &Mutation| matches!(mutation, Mutation::Fill(of, payload) if of == n && payload == bytes);
-                let pending = (left.pending.as_ref())
-                    .is_some_and(|(of, payload)| of == n && payload == bytes);
+                let pending =
+                    (left.pending).is_some_and(|(of, payload)| of == n && payload == bytes);
                 if start.get(n) != Some(bytes) && !left.acked.iter().any(wrote) && !pending {
                     marks.push(format!("BYTES: object {n} serves bytes no FILL wrote"));
                 }
@@ -1265,7 +1291,7 @@ fn prefix_and_marks(
             }
         }
     }
-    for n in &left.covers[..left.covers_acked] {
+    for n in left.acknowledged {
         if shown.contains_key(n) {
             marks.push(format!(
                 "COVERED: object {n} is served behind an acknowledged INVALIDATE"
@@ -1277,13 +1303,19 @@ fn prefix_and_marks(
             .filter(|(n, _)| !left.covers.contains(n))
             .collect()
     };
+    let unacknowledged: Held = (shown.iter())
+        .filter(|(n, _)| left.covers.contains(n) && !left.acknowledged.contains(n))
+        .map(|(n, bytes)| (*n, bytes.clone()))
+        .collect();
     let shown = uncovered(shown);
-    let state_after = |start: &Held, acked: &[Mutation], prefix: usize| {
-        uncovered(state_after(start, acked, prefix))
+    let disagrees = |state: &Held, n: &u8| {
+        (unacknowledged.get(n)).is_some_and(|bytes| state.get(n) != Some(bytes))
     };
-    let prefix = (0..=left.acked.len())
-        .rev()
-        .find(|&prefix| state_after(start, &left.acked, prefix) == shown);
+    let fits = |prefix: usize| {
+        let state = state_after(start, left.acked, prefix);
+        !KEYS.clone().any(|n| disagrees(&state, &n)) && uncovered(state) == shown
+    };
+    let prefix = (0..=left.acked.len()).rev().find(|&prefix| fits(prefix));
     match prefix {
         Some(prefix) if prefix < left.durable => marks.push(format!(
             "DURABLE: the served prefix {prefix} is below the durable prefix {}",
@@ -1291,18 +1323,22 @@ fn prefix_and_marks(
         )),
         Some(_) => {}
         None => {
-            let mut whole = state_after(start, &left.acked, left.acked.len());
-            if let Some((n, payload)) = &left.pending {
+            let last = state_after(start, left.acked, left.acked.len());
+            let awaited = (left.pending).filter(|_| !KEYS.clone().any(|n| disagrees(&last, &n)));
+            let mut whole = uncovered(last.clone());
+            if let Some((n, payload)) = awaited {
                 whole.insert(*n, payload.clone());
             }
-            if whole == shown {
+            if awaited.is_some() && whole == shown {
                 marks.push(
                     "PENDING: the restart serves the FILL that awaited publication".to_owned(),
                 );
             } else {
-                let last = state_after(start, &left.acked, left.acked.len());
                 let differs: Vec<u8> = (KEYS.clone())
-                    .filter(|n| last.get(n) != shown.get(n))
+                    .filter(|n| {
+                        let covered = left.covers.contains(n);
+                        disagrees(&last, n) || (!covered && last.get(n) != shown.get(n))
+                    })
                     .collect();
                 marks.push(format!(
                     "PREFIX: the served set equals no prefix; objects {differs:?} differ from the whole ledger"
@@ -1325,6 +1361,7 @@ struct Row {
     ledger: usize,
     prefix: Option<usize>,
     covered: usize,
+    queued: (usize, usize),
     dropped: bool,
     marks: Vec<String>,
 }
@@ -1605,7 +1642,7 @@ fn sweep(
                     .map(|named| (named.capture, named.slot)),
                 { left.record.cut },
                 left.publications,
-                left.covers_acked,
+                left.covers_acked.len(),
                 left.covers.len(),
                 left.released,
             );
@@ -1642,7 +1679,7 @@ fn sweep(
                     installed,
                     served,
                 } => {
-                    let (prefix, judged) = prefix_and_marks(&left, &held, &served);
+                    let (prefix, judged) = prefix_and_marks(&left.ledger(), &held, &served);
                     line.push_str(&format!(
                         " -> Live {reason} installed {installed} prefix {prefix:?}"
                     ));
@@ -1676,7 +1713,8 @@ fn sweep(
                 named: left.record.checkpoint.is_some(),
                 ledger: left.acked.len(),
                 prefix: served_prefix,
-                covered: left.covers_acked,
+                covered: left.covers_acked.len(),
+                queued: (left.covers.len(), left.queued),
                 dropped,
                 marks,
             });
@@ -1936,6 +1974,7 @@ fn sweep_open(
                 ledger: 0,
                 prefix: None,
                 covered: 0,
+                queued: (0, 0),
                 dropped,
                 marks,
             });
@@ -2019,6 +2058,7 @@ fn chain(seed: u64, depth: usize, shape: Shape, span: u64, over: Base) -> Swept 
                     ledger: 0,
                     prefix: None,
                     covered: 0,
+                    queued: (0, 0),
                     dropped: false,
                     marks: vec![format!("ENDED: {failure}")],
                 });
@@ -2063,7 +2103,7 @@ fn chain(seed: u64, depth: usize, shape: Shape, span: u64, over: Base) -> Swept 
                 installed,
                 served,
             } if !again.refused => {
-                let (prefix, judged) = prefix_and_marks(&left, &held, &served);
+                let (prefix, judged) = prefix_and_marks(&left.ledger(), &held, &served);
                 line.push_str(&format!(
                     " -> Live {reason} installed {installed} prefix {prefix:?}"
                 ));
@@ -2105,6 +2145,7 @@ fn chain(seed: u64, depth: usize, shape: Shape, span: u64, over: Base) -> Swept 
             ledger,
             prefix: served_prefix,
             covered: 0,
+            queued: (0, 0),
             dropped,
             marks,
         });
@@ -2176,7 +2217,7 @@ fn sweep_stale(seed: u64, prior: usize, gaps: &[usize]) -> Result<Swept, String>
                     installed,
                     served,
                 } => {
-                    let (prefix, judged) = prefix_and_marks(newer, &held, &served);
+                    let (prefix, judged) = prefix_and_marks(&newer.ledger(), &held, &served);
                     line.push_str(&format!(
                         " -> Live {reason} installed {installed} prefix {prefix:?}"
                     ));
@@ -2224,6 +2265,7 @@ fn sweep_stale(seed: u64, prior: usize, gaps: &[usize]) -> Result<Swept, String>
                 ledger: newer.acked.len(),
                 prefix: served_prefix,
                 covered: 0,
+                queued: (0, 0),
                 dropped,
                 marks,
             });
@@ -2308,7 +2350,7 @@ fn sweep_stale_tenures(seed: u64, prior: usize) -> Result<Swept, String> {
                     installed,
                     served,
                 } => {
-                    let (prefix, judged) = prefix_and_marks(&newer, &held, &served);
+                    let (prefix, judged) = prefix_and_marks(&newer.ledger(), &held, &served);
                     line.push_str(&format!(
                         " -> Live {reason} installed {installed} prefix {prefix:?}"
                     ));
@@ -2368,6 +2410,7 @@ fn sweep_stale_tenures(seed: u64, prior: usize) -> Result<Swept, String> {
                 ledger: newer.acked.len(),
                 prefix: served_prefix,
                 covered: 0,
+                queued: (0, 0),
                 dropped,
                 marks,
             });
@@ -2645,6 +2688,7 @@ fn control_a_landed_block_that_serves_no_longer_prefix_than_its_kept_draw_fails_
         ledger: 12,
         prefix: Some(prefix),
         covered: 0,
+        queued: (0, 0),
         dropped: false,
         marks: Vec::new(),
     };
@@ -3224,6 +3268,70 @@ fn control_a_restart_handed_no_enrolled_read_fails_the_instance_reach_sweep_at_e
             .all(|line| line.contains("-> Short Held")),
         "{:#?}",
         held.lines
+    );
+}
+
+#[test]
+fn a_cut_of_a_covered_sweep_counts_each_cover_whose_page_was_acknowledged_while_a_later_cover_is_held()
+ {
+    let mut overlapping = 0;
+    for over in [Base::Warm, Base::Single(INSTANCE)] {
+        let swept = swept(1, 0, 4, COVERING, over);
+        for row in &swept.rows {
+            let (held, queued) = row.queued;
+            assert_eq!(held - row.covered, queued, "{over:?}: {row:?}");
+            overlapping += usize::from(row.covered > 0 && queued > 0);
+        }
+    }
+    assert!(
+        overlapping > 0,
+        "no cut behind an acknowledged cover finds another held"
+    );
+}
+
+#[test]
+fn a_key_under_an_unacknowledged_cover_restarts_missing_or_at_the_value_of_the_served_prefix() {
+    let (n, m) = (1_u8, 5_u8);
+    let (kept, filled) = (sized(n, 0, 40), sized(m, 1, 40));
+    let start: Held = [(n, kept.clone())].into();
+    let acked = [Mutation::Invalidate(n), Mutation::Fill(m, filled.clone())];
+    let judged = |acknowledged: &[u8], shown: &[(u8, &Vec<u8>)]| {
+        let served: BTreeMap<u8, Got> = KEYS
+            .map(|key| {
+                let bytes = shown.iter().find(|(of, _)| *of == key);
+                (
+                    key,
+                    bytes.map_or(Got::Missing, |(_, bytes)| Got::Bytes((*bytes).clone())),
+                )
+            })
+            .collect();
+        let ledger = Ledger {
+            acked: &acked,
+            pending: None,
+            durable: 0,
+            covers: &[n],
+            acknowledged,
+        };
+        prefix_and_marks(&ledger, &start, &served)
+    };
+    assert_eq!(judged(&[], &[(m, &filled)]), (Some(2), Vec::new()));
+    assert_eq!(judged(&[], &[]), (Some(1), Vec::new()));
+    assert_eq!(judged(&[], &[(n, &kept)]), (Some(0), Vec::new()));
+    let (prefix, marks) = judged(&[], &[(n, &kept), (m, &filled)]);
+    assert_eq!(
+        prefix, None,
+        "the old bytes of object 1 beside the FILL behind its INVALIDATE"
+    );
+    assert!(
+        marks
+            .iter()
+            .any(|mark| mark.starts_with("PREFIX: the served set equals no prefix")),
+        "{marks:?}"
+    );
+    let (_, marks) = judged(&[n], &[(n, &kept)]);
+    assert_eq!(
+        marks,
+        ["COVERED: object 1 is served behind an acknowledged INVALIDATE"]
     );
 }
 

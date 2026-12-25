@@ -47,7 +47,7 @@ fn enrolled(kind: Kind, choices: &mut Choices, fills: &mut u64) -> Result<Enroll
         kind,
         label: left.record.label,
         held: state_after(&Held::new(), &left.acked, left.acked.len()),
-        covered: left.covers[..left.covers_acked].to_vec(),
+        covered: left.covers_acked,
         covers: left.covers,
         store: left.store,
         old: left.media,
@@ -159,8 +159,8 @@ fn acknowledging(
                             left.published.push(n);
                         }
                     }
-                    (Some(_), true) => left.refused += 1,
-                    (Some(refusal), false) => {
+                    (Some(refusal), true) if refusal == "Superseded" => left.refused += 1,
+                    (Some(refusal), _) => {
                         failure
                             .replace(Some(format!("object {n}: the FILL was refused {refusal}")));
                     }
