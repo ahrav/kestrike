@@ -198,7 +198,7 @@
   of that report that shows either, the exit by its host, shard, id and status, or, where that entry shows no
   exit in progress, the roll by its host and shard, each with whether the gate read the report fresh or stale;
   the unreleased action by its id and the host it holds, the owner host or the target; or the shard's unreleased
-  action by its id and the shard. The action that a detail names can also be an abandoned one whose request the gate has not read ended: it holds its host, and the target of its transfer, in the gate's flight until a tick reads that end ([RB-wave](RB-wave.md), POSITIVE-RELEASE). Wait for the move, the
+  action by its id and the shard. The action that a detail names can also be an abandoned one whose request the gate has not read ended: it holds its host in the gate's flight, and the gate admits no action on that host or on the target of its transfer, until a tick reads that end ([RB-wave](RB-wave.md), POSITIVE-RELEASE). Wait for the move, the
   exit or roll the detail names to end, or for the named action's release, or for the end of a named abandoned action's request, and send again. The shard's unreleased
   action stays through the `Resume` of the `takeover` halt that the change of owner latched
   ([RB-wave](RB-wave.md) step 5), until its own evidence or an `Abandon` releases it.

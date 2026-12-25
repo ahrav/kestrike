@@ -169,7 +169,7 @@ abandoned action is accounted for.
   cannot be proved, keep dispatch stopped and escalate. Then, and not before, send `Abandon { id }` for each
   unreleased action through the controller's command path (`{controller_abandon}`; the path into
   `ZoneLoop::command` has no production caller on this tree: `TBD - BLOCKS EXECUTION`): an abandon under a current
-  authorization frees a slot the wave can fill again. A request already sent for an abandoned action may still
+  authorization ends its action, and the wave can fill the action's slot again once a tick reads an end of its request. A request already sent for an abandoned action may still
   reach its owner and start its exit; [step 4](#step-4-account-for-each-abandoned-action-then-decide-the-way-forward)
   keeps the zone's dispatch stopped until that is ruled out.
 - **Expected invariant:** no wave admission after the authorization's end. **Limit:** nothing at the gate stops
