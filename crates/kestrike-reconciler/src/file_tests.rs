@@ -70,7 +70,7 @@ fn a_fifo_without_a_writer_is_refused_at_once() {
 
 /// Whether an inotify watch on `path` receives `IN_OPEN` while `act` runs. The kernel queues `IN_OPEN` for an
 /// open of the watched inode for reading or writing; an `O_PATH` pin takes a reference to the inode alone.
-fn data_opened(path: &Path, act: impl FnOnce()) -> bool {
+pub(crate) fn data_opened(path: &Path, act: impl FnOnce()) -> bool {
     // SAFETY: `inotify_init1` takes flags alone.
     let watch = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
     assert!(watch >= 0, "{}", io::Error::last_os_error());

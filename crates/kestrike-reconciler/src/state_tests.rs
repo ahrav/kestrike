@@ -452,14 +452,29 @@ fn the_open_removes_a_whole_or_empty_staged_watermark_and_init_then_records() {
     }
 }
 
+/// What `path` names against `held`, a descriptor a case opened on the file it laid there and keeps open across
+/// the open it tests: whether the name links that file, by device and inode, and the file's link count. A file
+/// system can give a freed inode number to the next file made, so a case that compares a number it read
+/// earlier takes a file laid in the removed one's place for the one it laid; while the descriptor is open the
+/// laid file's number is given to no other file. `None` where the name links no entry or a look fails.
+fn laid(path: &Path, held: &fs::File) -> Option<(bool, u64)> {
+    let (named, held) = (fs::symlink_metadata(path).ok()?, held.metadata().ok()?);
+    let same = (named.dev(), named.ino()) == (held.dev(), held.ino());
+    Some((same, held.nlink()))
+}
+
 /// An entry at `watermark.displaced` is read and removed by no open, and a conversion refuses over it by
-/// name. Beside a watermark that loads, an open takes the directory and its log reloads, and a file of the
-/// service's user at the displaced name stands byte for byte under its inode. Beside a watermark of the third
-/// format, which the open's reload converts, the reload refuses with an exit text that names the entry, and
-/// both files stand as they stood.
+/// name. Beside a watermark that loads, an open takes the directory and its log reloads. A watch on the file
+/// of the service's user at the displaced name, read ahead of the case's own read, shows that neither opens
+/// it for data: an open that read the entry and dropped its bytes would leave it standing. The file stands
+/// byte for byte, and its name links the file laid there, by a descriptor the case holds across the opens,
+/// with its one name. Beside a watermark of the third format, which the open's reload converts, the reload
+/// refuses with an exit text that names the entry, and both files stand as they stood.
 #[test]
 fn an_open_reads_no_entry_at_watermark_displaced_and_a_conversion_refuses_over_it_by_name() {
     use std::os::unix::fs::OpenOptionsExt;
+
+    use crate::file::tests::data_opened;
     const THIRD: &[u8] =
         include_bytes!("../../kestrike/src/storage/store/fixtures/watermark-v3.marks");
     let scratch = Counted::new("displaced");
@@ -476,43 +491,58 @@ fn an_open_reads_no_entry_at_watermark_displaced_and_a_conversion_refuses_over_i
     };
     put("watermark.displaced");
     let displaced = path.join("watermark.displaced");
-    let stood = fs::metadata(&displaced).unwrap().ino();
-    let opened = State::open(&path);
-    let refusal = opened
-        .as_ref()
-        .map(drop)
-        .map_err(|error| format!("{error:?}"));
+    let held = fs::File::open(&displaced).unwrap();
+    let mut reloaded = None;
+    let opened = data_opened(&displaced, || {
+        let log = State::open(&path).and_then(State::log);
+        let marks = log.and_then(|mut log| log.reload().map_err(StateError::Io));
+        reloaded = Some(marks.map_err(|error| format!("{error:?}")));
+    });
     assert_eq!(
-        refusal,
-        Ok(()),
-        "the open beside the entry at the displaced name"
+        reloaded,
+        Some(Ok(Watermark::default())),
+        "the open beside the entry at the displaced name, and its log's reload"
     );
-    let mut log = opened.unwrap().log().unwrap();
-    assert_eq!(log.reload().unwrap(), Watermark::default());
     let left = (
-        fs::read(&displaced).ok().map(|held| held == THIRD),
-        fs::metadata(&displaced)
-            .ok()
-            .map(|meta| meta.ino() == stood),
+        fs::read(&displaced).ok().map(|read| read == THIRD),
+        laid(&displaced, &held),
     );
     assert_eq!(
         left,
-        (Some(true), Some(true)),
-        "the displaced name's file behind the open: its bytes and its inode"
+        (Some(true), Some((true, 1))),
+        "the displaced name's file behind the open: its bytes, and whether its name links the file laid \
+         there with its one name"
     );
-    drop(log);
+    let control = data_opened(&displaced, || drop(fs::read(&displaced)));
+    assert_eq!(
+        (opened, control),
+        (false, true),
+        "(whether the open and the reload opened the displaced name's file for data, control: whether \
+         the watch reports a read of the file)"
+    );
 
     fs::remove_file(path.join(WATERMARK)).unwrap();
     put(WATERMARK);
-    let mut log = State::open(&path).unwrap().log().unwrap();
-    let refused = log.reload().unwrap_err();
-    let text = crate::run::Exit::State(StateError::Io(refused)).to_string();
+    let refused = State::open(&path)
+        .and_then(State::log)
+        .and_then(|mut log| log.reload().map(drop).map_err(StateError::Io))
+        .map_err(|error| crate::run::Exit::State(error).to_string());
     let named = "the displaced name \"watermark.displaced\" holds an entry, and this write \
                  changed nothing";
-    assert!(text.starts_with(named), "{text}");
-    for name in [WATERMARK, "watermark.displaced"] {
-        assert!(fs::read(path.join(name)).unwrap() == THIRD, "{name}");
-    }
+    let told = refused.as_ref().err().map(|text| text.starts_with(named));
+    assert_eq!(
+        told,
+        Some(true),
+        "the reload's exit text names the entry: {refused:?}"
+    );
+    let left = [WATERMARK, "watermark.displaced"]
+        .map(|name| fs::read(path.join(name)).ok().map(|read| read == THIRD));
+    assert_eq!(
+        (left, laid(&displaced, &held)),
+        ([Some(true); 2], Some((true, 1))),
+        "behind the refused conversion: the bytes of the watermark and of the displaced name's file, and \
+         whether that name links the file laid there with its one name"
+    );
     assert!(!path.join("watermark.tmp").exists());
 }
 
@@ -531,13 +561,17 @@ fn version_4_watermark() -> Vec<u8> {
 /// A watermark of a format version this build does not read stands beside a whole watermark file of the
 /// service's user at `watermark.displaced`. The run's steps on the state directory, the open with its sweep,
 /// the log and the load, end at the version's line with exit 4. A reload, the one step that converts a
-/// watermark, refuses with the same line, so no conversion starts and none refuses over the entry. Both files
-/// keep their bytes and their inodes, and the directory holds no third entry: this build cannot show what
+/// watermark, refuses with the same line, so no conversion starts and none refuses over the entry. A watch on
+/// the displaced name's file, read ahead of the case's own read, shows that none of those steps opens it for
+/// data. Both files keep their bytes, each name links the file laid there, by a descriptor the case holds
+/// across the steps, with its one name, and the directory holds no third entry: this build cannot show what
 /// such a watermark holds, so the entry stays for the build that wrote it.
 #[test]
 fn a_watermark_of_an_unread_version_beside_an_entry_at_watermark_displaced_refuses_by_its_version_and_both_files_stand()
  {
     use std::os::unix::fs::OpenOptionsExt;
+
+    use crate::file::tests::data_opened;
     const THIRD: &[u8] =
         include_bytes!("../../kestrike/src/storage/store/fixtures/watermark-v3.marks");
     let scratch = Counted::new("unread-displaced");
@@ -545,44 +579,57 @@ fn a_watermark_of_an_unread_version_beside_an_entry_at_watermark_displaced_refus
     State::create(&path).unwrap().init().unwrap();
     let later = version_4_watermark();
     fs::write(path.join(WATERMARK), &later).unwrap();
+    let displaced = path.join("watermark.displaced");
     fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(path.join("watermark.displaced"))
+        .open(&displaced)
         .and_then(|mut file| file.write_all(THIRD))
         .unwrap();
     let files = [(WATERMARK, &later[..]), ("watermark.displaced", THIRD)];
-    let stood = files.map(|(name, _)| fs::metadata(path.join(name)).unwrap().ino());
+    let held = files.map(|(name, _)| fs::File::open(path.join(name)).unwrap());
     let exit = |error: StateError| {
         let exit = crate::run::Exit::State(error);
         (exit.to_string(), exit.code())
     };
-    let loaded = State::open(&path)
-        .and_then(State::log)
-        .and_then(|log| log.load().map(drop).map_err(StateError::log))
-        .map_err(exit);
-    let reloaded = State::open(&path)
-        .and_then(State::log)
-        .and_then(|mut log| log.reload().map(drop).map_err(StateError::log))
-        .map_err(exit);
+    let mut ended = None;
+    let opened = data_opened(&displaced, || {
+        let loaded = State::open(&path)
+            .and_then(State::log)
+            .and_then(|log| log.load().map(drop).map_err(StateError::log))
+            .map_err(exit);
+        let reloaded = State::open(&path)
+            .and_then(State::log)
+            .and_then(|mut log| log.reload().map(drop).map_err(StateError::log))
+            .map_err(exit);
+        ended = Some((loaded, reloaded));
+    });
     let version = "the file `watermark`: format version 4, this build reads versions 2 and 3; run the binary \
                    that wrote it; the file stands as it was written";
     let refused = Err((version.to_owned(), 4));
     assert_eq!(
-        (loaded, reloaded),
-        (refused.clone(), refused),
+        ended,
+        Some((refused.clone(), refused)),
         "(the run's open and load, an open and a reload): the exit's line and its code"
     );
-    let left = files.map(|(name, bytes)| {
-        let held = fs::read(path.join(name)).ok().map(|held| held == bytes);
-        let inode = fs::metadata(path.join(name)).ok().map(|meta| meta.ino());
-        (held, inode)
+    let left = std::array::from_fn::<_, 2, _>(|at| {
+        let (name, bytes) = files[at];
+        let kept = fs::read(path.join(name)).ok().map(|kept| kept == bytes);
+        (kept, laid(&path.join(name), &held[at]))
     });
     assert_eq!(
         left,
-        stood.map(|inode| (Some(true), Some(inode))),
-        "the watermark and the displaced name's file: each one's bytes and its inode"
+        [(Some(true), Some((true, 1))); 2],
+        "the watermark and the displaced name's file: each one's bytes, and whether its name links the \
+         file laid there with its one name"
+    );
+    let control = data_opened(&displaced, || drop(fs::read(&displaced)));
+    assert_eq!(
+        (opened, control),
+        (false, true),
+        "(whether the opens, the load and the reload opened the displaced name's file for data, control: \
+         whether the watch reports a read of the file)"
     );
     let mut names: Vec<_> = fs::read_dir(&path)
         .unwrap()

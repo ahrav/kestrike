@@ -447,4 +447,4 @@ pub fn key(text: &str) -> Option<[u8; 32]> {
 
 #[cfg(test)]
 #[path = "file_tests.rs"]
-mod tests;
+pub(crate) mod tests;
