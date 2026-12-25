@@ -946,7 +946,7 @@ nothing: step F1 reads every shard of the zone.
     `refused` and `entries.recovery.check` `unfenced`. Two more fields tell whether that nomination is this record's
     and still counts (`nominates` in `failover/zone_loop/plan.rs`): `entries.tenure` names the shard record's
     generation and twice its `E`, and `entries.recovery.age_us` plus the time since that report is at most the silent
-    window, `silent_periods` report periods (`ZoneBounds::silent_us` in `failover/zone_loop/config.rs`). Another
+    window, `silent_periods` report periods (`ZoneBounds::silent_us`). Another
     tenure or an older attempt is no nomination. The tool that shows a report is `TBD - BLOCKS EXECUTION`.
     Without it you cannot read a nomination, and the sources that ask for one stay candidates.
 
