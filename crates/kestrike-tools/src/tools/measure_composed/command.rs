@@ -41,7 +41,8 @@ last line states another SHA-256 than its bytes ahead of that line or the sample
 fewer than five closed phases, a phase whose rows count by word and outcome otherwise than the samples file and
 the composed file hold them, and an invalidate or replace row that stands outside its phase's span in the
 samples file, names a key outside the population or a size that is none of sizes.object_bytes. It
-then prints the MEASURE lines of measure-judge samples for the samples file. Where the restart phase holds an
+then prints the MEASURE lines of measure-judge samples for the samples file: every measure, or with
+--targets the measures of the rows that file holds for the workload's kind. Where the restart phase holds an
 acknowledged replace that ends inside the restart's span, it prints first-recovered-hit over the hits that no
 acknowledged fill or replace of their key ended ahead of, the span's seconds where none is left, and names the
 count of such replaces on standard error. Where a phase counts failed payload write commands beside fills or replaces that count as

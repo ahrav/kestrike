@@ -554,7 +554,7 @@ fn the_usage_text_names_the_case_s_path_the_member_s_keys_and_the_budget_s_range
         "invalidate_share",
         "replace_share",
         "attach_budget_bytes (a power of two from 268435456 to\n4294967296)",
-        "Each attach takes as its budget attach_budget_bytes less the invalidation history, 48 bytes of coverage\nfor each key of sizes.population_objects",
+        "Each attach takes as its budget attach_budget_bytes less the invalidation history, the bytes of a\ncoverage table of one entry for each key of sizes.population_objects",
         "behind the tape the command holds both again with the tape's new keys counted",
         "refuses a set KESTRIKE_CELL_STEP",
         "KESTRIKE_CELL_TOOLS\nnames a build that holds measure-composed with its words tape and judge",

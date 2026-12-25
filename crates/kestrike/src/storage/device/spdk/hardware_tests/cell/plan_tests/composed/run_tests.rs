@@ -537,13 +537,17 @@ fn a_run_s_attaches_are_charged_against_the_budget_less_the_invalidation_history
         tape: &tape,
         member: Some(composed.member),
     };
+    super::rig::attached_under();
     let ran = five_phases(&mut rig, Scratch::new().path(), &given, || {
         now += STEP_US;
         Some(now)
     });
     assert_eq!(ran.cell.cut, None);
     assert_eq!(composed.member.attach_budget, 268_435_456);
-    assert_eq!(rig.budget, 268_435_456 - 8 * 48);
+    let room = 268_435_456 - (2 * 392 + 65_535 * 9);
+    assert_eq!(rig.budget, room);
+    let under = super::rig::attached_under();
+    assert_eq!(under, [room; 3], "each attach of the run, in order");
 }
 
 #[test]
@@ -700,7 +704,7 @@ fn a_run_whose_invalidation_history_exceeds_its_budget_is_cut_ahead_of_its_first
     let mut rig = Sim::shaped(&arena, &plan.shape);
     let mut now = FIRST_US;
     let member = Member {
-        attach_budget: 8 * 48 - 1,
+        attach_budget: 2 * 392 + 65_535 * 9 - 1,
         ..composed.member
     };
     let given = Given {

@@ -41,6 +41,8 @@ The command runs the phases, the bind, the release and the judge of the cell's m
 volume. It reads the variables of the cell's measure command as that command's usage text states them, and it
 refuses a set KESTRIKE_CELL_STEP. Run the ignored case as root in the host's PID namespace:
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::cell::plan_tests::composed::measure::measure --nocapture
+A run that enters a row starts a release test executable built with KESTRIKE_MEASURE_INSTALL_RUN=shipped, as
+the workload's rules file states, and its record then reads 1048576 at warm.install_run.
 The workload file: its last member is composition, an object of exactly retired_units (a whole number of
 4096-byte units from 1 to 4294967295), invalidate_share and replace_share (each a decimal from 0 to below 1 in
 0 to 9 digits, the two summing to at most 1) and attach_budget_bytes (a power of two from 268435456 to
@@ -52,8 +54,8 @@ tape and measure-composed judge read a sealed copy of the bytes it read.
 Each tenure's storage holds the volume's watermarks: one free slot, retired_units as the retired allowance, and
 a low mark of the reserve plus rates.concurrency times the largest object's units plus retired_units. The plan
 is refused where retired_units is below those units or the low mark is above the units an empty payload can
-place. Each attach takes as its budget attach_budget_bytes less the invalidation history, 48 bytes of coverage
-for each key of sizes.population_objects: the input check holds the dry charge to it, and the clean stop ahead
+place. Each attach takes as its budget attach_budget_bytes less the invalidation history, the bytes of a
+coverage table of one entry for each key of sizes.population_objects: the input check holds the dry charge to it, and the clean stop ahead
 of the restart holds the warm envelope to it. A history above attach_budget_bytes is refused. The input check
 holds sizes.population_objects to at most the largest count whose weighted mean charge fits a tenure's payload
 less its reserve. It holds both for the population's own keys;

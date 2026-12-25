@@ -156,11 +156,29 @@ fn the_first_recovered_hit_is_the_first_hit_that_no_acknowledged_write_of_its_ke
     let left = format!("{note}, and none is left: the line reads restart_span_s");
     assert_eq!(none.notes.last(), Some(&left));
 
+    let at_the_end = with(
+        later,
+        "[8705083,8706000,8871750,\"replace\",4,200000,\"acked\"]",
+    );
+    let judged = spanning(&at_the_end, 1).judged(None).unwrap();
+    assert_eq!(
+        judged.notes.last().map(String::as_str),
+        Some(note),
+        "8871750 ends the span of 1 s"
+    );
+    let past_the_end = with(
+        later,
+        "[8705083,8706000,8871751,\"replace\",4,200000,\"acked\"]",
+    );
     let last = "[10705083,10707000,10709750,\"replace\",1,200000,\"refused\"]";
     let behind_the_span = with(last, &last.replace("refused", "acked"));
     let plain = spanning(&files(), 1).judged(None).unwrap();
     assert!(plain.lines.contains(&recovered("0.517500")));
-    assert_eq!(spanning(&behind_the_span, 1).judged(None), Ok(plain));
+    assert_eq!(
+        spanning(&behind_the_span, 1).judged(None).as_ref(),
+        Ok(&plain)
+    );
+    assert_eq!(spanning(&past_the_end, 1).judged(None).as_ref(), Ok(&plain));
 
     let targets = "{\"kind\": \"made-composed\", \"targets\": [{\"id\": \"made-composed.fill-throughput\", \"description\": \"d\", \"unit\": \"bytes/s\", \"direction\": \"higher\", \"value\": 1, \"noise_floor\": 0, \"rule\": \"median\", \"runs\": 5, \"phase\": \"load\"}]}";
     let selected = of_its_key.judged(Some(targets)).unwrap();

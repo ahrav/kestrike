@@ -48,13 +48,16 @@ fn the_full_volume_file_reads_with_its_member_and_seed_one_s_tape_holds_both_wor
     let (mut loaded, mut invalidates, mut replaces, mut at) = (0u64, 0u64, 0u64, 0u64);
     for row in rows {
         let row = fields(row);
-        if row[2].parse::<u64>().unwrap() < 978_469 {
-            loaded += 1;
-        }
+        let held = row[2].parse::<u64>().unwrap() < 978_469;
+        loaded += u64::from(held);
+        let version = row[4].parse::<u64>().unwrap();
         match row[1] {
-            "\"invalidate\"" => invalidates += 1,
+            "\"invalidate\"" => {
+                assert!(held && version == 1, "open row {at}: {row:?}");
+                invalidates += 1;
+            }
             "\"replace\"" => {
-                assert_eq!(row[4].parse::<u64>().unwrap(), at + 2);
+                assert!(held && version == at + 2, "open row {at}: {row:?}");
                 replaces += 1;
             }
             _ => {}
@@ -63,8 +66,8 @@ fn the_full_volume_file_reads_with_its_member_and_seed_one_s_tape_holds_both_wor
     }
     assert_eq!(at, 1200 * 300);
     assert!(
-        loaded > 300_000,
-        "{loaded} of {at} open rows get a loaded key"
+        (338_400..=345_600).contains(&loaded),
+        "{loaded} of {at} open rows read a loaded key, and the miss share of 0.05 gives 342,000"
     );
     let share = loaded / 100;
     for (word, count) in [("invalidate", invalidates), ("replace", replaces)] {

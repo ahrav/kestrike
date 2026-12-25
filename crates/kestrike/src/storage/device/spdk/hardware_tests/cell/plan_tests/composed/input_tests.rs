@@ -292,6 +292,28 @@ fn a_share_of_zero_admits_no_row_of_its_word_and_the_least_share_admits_the_tape
     assert!(none.admits(Op::Get) && !none.admits(Op::Invalidate) && !none.admits(Op::Fill));
 }
 
+#[test]
+fn a_replace_row_carries_the_version_the_tape_s_writer_gives_its_open_row() {
+    let composed = Composed::parse(WORKLOAD.as_bytes()).unwrap();
+    let sized = |tape: &str| {
+        let tape = Taped::read(tape, Some(composed.workload.tape_rows())).unwrap();
+        let plan = composed.workload.plan("run", 1 << 30, u64::MAX);
+        composed.sized(&plan, &tape).map(|plan| plan.shape.keys)
+    };
+    assert!(sized(TAPE).is_ok());
+    for (version, at) in [(5, 4), (7, 4), (2, 4)] {
+        let other = TAPE.replace(
+            "[666666,\"replace\",2,0,6]",
+            &format!("[666666,\"replace\",2,0,{version}]"),
+        );
+        assert_ne!(other, TAPE);
+        let refused = format!(
+            "the tape: open row {at} holds a replace at version {version}, and the tape's writer gives that row's replace version 6"
+        );
+        assert_eq!(sized(&other), Err(refused));
+    }
+}
+
 fn long_tape(rows: u64, unread: Option<u64>) -> String {
     let mut text = format!("{}\n", TAPE.lines().next().unwrap());
     text.push_str("{\"section\":\"load\",\"rows\":4}\n");
@@ -443,7 +465,8 @@ fn the_input_check_holds_the_dry_charge_with_the_invalidation_history_inside_the
     let plan = parsed().workload.plan("run", 1 << 30, u64::MAX);
     assert_eq!(plan.population, 8);
     let dry = charged(&plan.shape, Arena::Cell).unwrap();
-    let history = 8 * 48;
+    let history = 2 * (8 + 8 * 48) + 65_535 * 9;
+    assert_eq!(super::input::history(8), Some(history));
     let with = |attach_budget: usize| {
         let mut composed = parsed();
         composed.member.attach_budget = attach_budget;
@@ -454,8 +477,30 @@ fn the_input_check_holds_the_dry_charge_with_the_invalidation_history_inside_the
     assert_eq!(room, Some(dry - 1));
     let refused = held.unwrap_err();
     assert!(refused.ends_with(": Envelope"), "{refused}");
-    let short = "KESTRIKE_CELL_WORKLOAD: composition.attach_budget_bytes: the invalidation history of 8 keys at 48 bytes a key exceeds the budget of 383 bytes";
+    let short = "KESTRIKE_CELL_WORKLOAD: composition.attach_budget_bytes: the invalidation history of 8 keys, a coverage table of 590599 bytes, exceeds the budget of 590598 bytes";
     assert_eq!(with(history - 1), (None, Err(short.to_owned())));
     assert_eq!(parsed().member.room(u64::MAX), None);
-    assert_eq!(parsed().member.room(1 << 60), None, "48 << 60 wraps to 0");
+    assert_eq!(parsed().member.room(1 << 61), None, "8 << 61 wraps to 0");
+    assert_eq!(parsed().member.room(1 << 58), None, "392 << 56 wraps to 0");
+}
+
+#[test]
+fn the_history_of_a_count_of_keys_is_a_power_of_two_of_groups_of_eight_slots_and_the_pages_of_a_shard()
+ {
+    use super::input::history;
+    let paged = 65_535 * 9;
+    let by_hand = [
+        (0, 2),
+        (1, 2),
+        (13, 2),
+        (14, 4),
+        (15, 4),
+        (27, 4),
+        (28, 8),
+        (3_443, 512),
+        (978_469, 262_144),
+    ];
+    for (keys, groups) in by_hand {
+        assert_eq!(history(keys), Some(groups * 392 + paged), "{keys}");
+    }
 }

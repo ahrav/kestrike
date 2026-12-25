@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
@@ -34,8 +34,13 @@ impl<'a> Budgeted<'a> for Sim<'a> {
         budget: usize,
     ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused> {
         self.budget = budget;
+        UNDER.with_borrow_mut(|under| under.push(budget));
         self.try_attach(storage, authority)
     }
+}
+
+pub(super) fn attached_under() -> Vec<usize> {
+    UNDER.take()
 }
 
 impl<'a, 'l> Budgeted<'a> for Spdk<'a, 'l> {
@@ -78,6 +83,7 @@ static SUBSTITUTES: Mutex<Vec<&'static Storage<TestPlatform>>> = Mutex::new(Vec:
 
 thread_local! {
     static MADE: Cell<u64> = const { Cell::new(0) };
+    static UNDER: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
 }
 
 pub(super) fn made() -> u64 {

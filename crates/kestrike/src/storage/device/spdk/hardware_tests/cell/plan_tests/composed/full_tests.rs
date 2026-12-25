@@ -66,9 +66,9 @@ fn the_full_volume_file_passes_the_input_check_at_its_budget_and_the_cell_s_budg
     );
 
     let dry = charged(&plan.shape, Arena::Cell).unwrap();
-    let history = 978_469 * 48;
+    let history = 262_144 * (8 + 8 * 48) + 65_535 * 9;
     let room = composed.member.room(978_469);
-    assert_eq!((history, room), (46_966_512, Some((1 << 29) - history)));
+    assert_eq!((history, room), (103_350_263, Some((1 << 29) - history)));
     let lesser_room = lesser.member.room(978_469);
     assert_eq!(lesser_room, Some((1 << 28) - history));
     let values = plan.shape.values();

@@ -27,11 +27,22 @@ pub(super) struct Member {
     pub(super) attach_budget: usize,
 }
 
+/// The bytes a warm attach charges for a coverage table of `keys` entries, one entry a key: slots of
+/// `ENTRY_LEN` bytes in groups of eight with one control word a group, a power of two of groups with at most
+/// seven eighths of their slots full, and a count and a flag for each of the 65,535 pages a shard can hold.
+pub(super) fn history(keys: u64) -> Option<usize> {
+    let wanted = usize::try_from(keys).ok()?.checked_mul(8)? / 7 + 1;
+    let groups = wanted.div_ceil(8).checked_next_power_of_two()?.max(2);
+    let paged = usize::from(u16::MAX) * (size_of::<usize>() + size_of::<bool>());
+    let grouped = size_of::<u64>() + 8 * ENTRY_LEN;
+    groups.checked_mul(grouped)?.checked_add(paged)
+}
+
 impl Member {
-    /// Invalidation history consumes one `ENTRY_LEN`-byte coverage entry per key. `room` returns the remaining `attach_budget`, or `None` if the history exceeds it.
+    /// `room` returns `attach_budget` less the [`history`] of `population` keys, or `None` where the history
+    /// exceeds it.
     pub(super) fn room(&self, population: u64) -> Option<usize> {
-        let history = usize::try_from(population).ok()?.checked_mul(ENTRY_LEN)?;
-        self.attach_budget.checked_sub(history)
+        self.attach_budget.checked_sub(history(population)?)
     }
 
     pub(super) fn admits(&self, op: Op) -> bool {
@@ -224,8 +235,10 @@ impl Composed {
         }
         let room = self.member.room(plan.population).ok_or_else(|| {
             named(format!(
-                "composition.attach_budget_bytes: the invalidation history of {} keys at {ENTRY_LEN} bytes a key exceeds the budget of {} bytes",
-                plan.population, self.member.attach_budget
+                "composition.attach_budget_bytes: the invalidation history of {} keys, a coverage table of {} bytes, exceeds the budget of {} bytes",
+                plan.population,
+                history(plan.population).map_or_else(|| "uncounted".to_owned(), |bytes| bytes.to_string()),
+                self.member.attach_budget
             ))
         })?;
         shape::held(&plan.shape, room, Arena::Cell)
@@ -262,6 +275,13 @@ impl Composed {
             if !self.member.admits(row.request.op) {
                 return Err(format!(
                     "the tape: open row {at} holds an invalidate or a replace, and the member's share of that word is 0"
+                ));
+            }
+            let writers = at as u64 + 2;
+            if row.request.op == Op::Fill && row.request.version != writers {
+                return Err(format!(
+                    "the tape: open row {at} holds a replace at version {}, and the tape's writer gives that row's replace version {writers}",
+                    row.request.version
                 ));
             }
             let new = tape.got(at) && row.request.key == keys;

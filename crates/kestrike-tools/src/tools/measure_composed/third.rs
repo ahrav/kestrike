@@ -8,6 +8,16 @@ pub const FORM: u64 = 1;
 pub const WORDS: [&str; 4] = ["get", "fill", "invalidate", "replace"];
 pub const OUTCOMES: [&str; 6] = ["hit", "miss", "acked", "refused", "error", "mismatched"];
 pub const ACKED: usize = 2;
+const RESULTS: [&str; 8] = [
+    "open",
+    "closed",
+    "NotLive",
+    "NotConfigured",
+    "BudgetExhausted",
+    "Contended",
+    "Poisoned",
+    "Close",
+];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Run {
@@ -204,8 +214,9 @@ fn phase(value: &Value, rows: Vec<Row>) -> Option<Phase> {
         return None;
     };
     let mut maintain_us = 0u64;
-    for (_, result) in results {
-        let [_, us] = counts(result, ["calls", "us"])?;
+    for (label, result) in results {
+        let [calls, us] = counts(result, ["calls", "us"])?;
+        (RESULTS.contains(&label.as_str()) && calls > 0).then_some(())?;
         maintain_us = maintain_us.checked_add(us)?;
     }
     number(restarted)?;

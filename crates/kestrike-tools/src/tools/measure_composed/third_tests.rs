@@ -95,6 +95,27 @@ fn a_text_of_another_form_order_or_row_is_refused_at_its_line() {
     ] {
         assert_eq!(refusal(&changed(&golden, row, other)), "line 4", "{other}");
     }
+    for (from, to) in [
+        (
+            "{\"open\":{\"calls\":2258,\"us\":564500}}",
+            "{\"opened\":{\"calls\":2258,\"us\":564500}}",
+        ),
+        (
+            "{\"open\":{\"calls\":2258,\"us\":564500}}",
+            "{\"open\":{\"calls\":0,\"us\":564500}}",
+        ),
+    ] {
+        assert_eq!(refusal(&changed(&golden, from, to)), "line 20", "{to}");
+    }
+    let past = changed(
+        &golden,
+        "{\"open\":{\"calls\":2258,\"us\":564500}}",
+        "{\"open\":{\"calls\":2258,\"us\":2838501}}",
+    );
+    assert!(
+        Composed::read(sealed(&past).as_bytes()).is_ok(),
+        "a phase's last call can end behind the reading that ends its span"
+    );
     let behind = format!("{golden}{row}\n");
     assert_eq!(refusal(&behind), "a row stands behind the last phase line");
     let unended = golden.strip_suffix('\n').unwrap();
