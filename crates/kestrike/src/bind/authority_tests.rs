@@ -2016,7 +2016,7 @@ fn refused_at_the_local_step(
 
 /// The state directory of [`state_of`] for `stored` and its marker, with the marker cut to half its bytes: a read
 /// of that marker refuses `Local::Unreadable`, as the lock's bare read shows.
-fn state_with_the_marker_cut_short(stored: &LocalRecord) -> Setup {
+fn state_with_the_marker_cut_short(row: &str, stored: &LocalRecord) -> Setup {
     use crate::failover::restart::LocalSource;
     let setup = state_of(stored, true);
     let marker = marker_path(&setup, stored);
@@ -2025,7 +2025,7 @@ fn state_with_the_marker_cut_short(stored: &LocalRecord) -> Setup {
     assert_eq!(
         setup.lock.local(),
         Err(Local::Unreadable),
-        "premise: the marker cannot be read"
+        "{row}: premise: the marker cannot be read"
     );
     setup
 }
@@ -2108,7 +2108,7 @@ fn a_restart_flips_only_on_a_refusal_marker_that_the_attachment_it_runs_for_reta
                     "{row}: the refusal of the same record with no marker"
                 );
                 assert_eq!(
-                    run(&state_with_the_marker_cut_short(&original)),
+                    run(&state_with_the_marker_cut_short(&row, &original)),
                     marked,
                     "{row}: the refusal of the same record beside a marker that cannot be read"
                 );
@@ -2116,7 +2116,7 @@ fn a_restart_flips_only_on_a_refusal_marker_that_the_attachment_it_runs_for_reta
         }
         let row =
             format!("the retaining attachment, unenrolled, beside a marker cut short, over {over}");
-        let setup = state_with_the_marker_cut_short(&original);
+        let setup = state_with_the_marker_cut_short(&row, &original);
         let unenrolled = VolumeRecord {
             pairs: Vec::new(),
             ..volume_record()
@@ -2245,7 +2245,7 @@ fn a_restart_over_the_owner_lock_judges_its_holder_and_its_enrollment_ahead_of_a
                     "{row}: the refusal of the same record with no marker"
                 );
                 assert_eq!(
-                    run(&state_with_the_marker_cut_short(stored)),
+                    run(&state_with_the_marker_cut_short(&row, stored)),
                     marked,
                     "{row}: the refusal of the same record beside a marker that cannot be read"
                 );
@@ -2270,6 +2270,20 @@ struct MarkedState {
 }
 
 impl MarkedState {
+    /// The state directory of [`state_of`] for `stored` and its marker. The marker stands and reads whole: the
+    /// lock's bare read, which judges no record, returns `Local::Retained`.
+    fn directory(&self) -> Setup {
+        use crate::failover::restart::LocalSource;
+        let setup = state_of(&self.stored, true);
+        assert_eq!(
+            setup.lock.local(),
+            Err(Local::Retained),
+            "{}: premise: the marker stands and reads",
+            self.name
+        );
+        setup
+    }
+
     /// The fresh records the sequence reads `setup` through, or `None` where it reads through the bare owner lock.
     fn fresh_records<'a>(&self, setup: &'a Setup) -> Option<super::authority::FreshRecords<'a>> {
         let (binding, key) = self.expecting.clone()?;
@@ -2285,10 +2299,10 @@ impl MarkedState {
 /// record is `own`. Three hold a refusal that reads as the one the sequence's attachment retained: `own` under the
 /// bare owner lock, `own` under the fresh records of its binding and key, and under the bare owner lock a record of
 /// another attachment ID on the instance and volume of `own` with the pair of `own`, since the holder's check
-/// compares no attachment ID and the live attach entry stands in for it. The others hold the record and the marker
-/// of another attachment: under the bare owner lock a record bound to another volume, one bound to another
-/// instance and one whose pair the volume record does not enroll, and under the fresh records a replaced binding
-/// and another key incarnation.
+/// compares no attachment ID and the live attach entry stands in for it. The others read as the record and the
+/// marker of another attachment: under the bare owner lock a record bound to another volume, one bound to another
+/// instance and the record of `own` where the volume record does not enroll its pair, and under the fresh records
+/// the record of `own` read for a replaced binding and for another key incarnation.
 fn marked_states(own: &LocalRecord) -> Vec<MarkedState> {
     use crate::failover::identity::{Incarnation, Key};
     use crate::failover::record::Binding;
@@ -2375,7 +2389,7 @@ fn marked_states(own: &LocalRecord) -> Vec<MarkedState> {
 
 /// The refusal of the named standby's takeover over `store` and the host-local source `local` of `setup`, under
 /// the conditions of [`quiet`].
-fn taken_over(
+fn takeover_refused(
     row: &str,
     setup: &Setup,
     store: &crate::storage::store::sim::Shared,
@@ -2401,10 +2415,13 @@ fn taken_over(
 /// stored record ahead of that record's refusal marker. Over the record the named standby's takeover completes on,
 /// each state directory of [`marked_states`] refuses as its row says, with no recovery tenure: a refusal that the
 /// standby's attachment retained as `Local::Retained`, and the record of another attachment as its mismatch,
-/// whatever marker that attachment retained. Over a record with either defect of [`records_at_e_2`], step 1
-/// refuses the defect ahead of the local read, for every directory alike. Each run sends the store no write
-/// request and the device no command and leaves the state directory as it stood, the marker among its entries.
-/// No directory holds a signed assignment or a host key, so no refusal rests on a read of either.
+/// beside the marker that attachment retained, which reads whole in every row. Over a record with either defect,
+/// a page cap one byte below the empty page or a named checkpoint at the layout's slot count, step 1 refuses the
+/// defect ahead of the local read, for every directory alike. Every store holds the predecessor's fence mark, so
+/// a takeover that passed its local read over the first record would go on to its compare-and-swap. Each run sends
+/// the store no write request and the device no command and leaves the state directory as it stood, the marker
+/// among its entries. No directory holds a signed assignment or a host key, so no refusal rests on a read of
+/// either.
 #[test]
 fn a_takeover_refuses_the_stored_record_of_another_attachment_whatever_refusal_marker_stands_beside_it()
  {
@@ -2443,19 +2460,17 @@ fn a_takeover_refuses_the_stored_record_of_another_attachment_whatever_refusal_m
     for (over, shard, defect) in records {
         for state in marked_states(&c_record()) {
             let row = format!("{} over {over}", state.name);
-            let setup = state_of(&state.stored, true);
+            let setup = state.directory();
             let store = store(shard, with_c());
-            if defect.is_none() {
-                fence_owner(&store);
-            }
+            fence_owner(&store);
             if !state.enrolled {
                 rewrite_volume(&store, |volume| {
                     volume.pairs.retain(|entry| entry.host != c_host());
                 });
             }
             let refused = match state.fresh_records(&setup) {
-                None => taken_over(&row, &setup, &store, &setup.lock),
-                Some(local) => taken_over(&row, &setup, &store, &local),
+                None => takeover_refused(&row, &setup, &store, &setup.lock),
+                Some(local) => takeover_refused(&row, &setup, &store, &local),
             };
             let check = defect.clone().unwrap_or(Check::Local(state.refusal));
             assert_eq!((refused.check, refused.recovery), (check, None), "{row}");
@@ -2465,7 +2480,7 @@ fn a_takeover_refuses_the_stored_record_of_another_attachment_whatever_refusal_m
 
 /// The refusal of the sample holder's single-reach restart over `store` and the host-local source `local` of
 /// `setup`, under the conditions of [`quiet`].
-fn restarted_on_one_reach(
+fn single_reach_restart_refused(
     row: &str,
     setup: &Setup,
     store: &crate::storage::store::sim::Shared,
@@ -2492,11 +2507,11 @@ fn restarted_on_one_reach(
 /// The single-reach restart reads its host-local record through the shared restart's `bound_record`, behind its
 /// checks of the named checkpoint and the page cap, so it judges the stored record ahead of that record's refusal
 /// marker. Over a record it completes on, each state directory of [`marked_states`] refuses as its row says, with
-/// the read tenure as the recovery hint that every refusal of its record step carries: a refusal that the holder's
-/// attachment retained as `Local::Retained`, and the record of another attachment as its mismatch, whatever marker
-/// that attachment retained. Each run sends the store no write request and the device no call and leaves the state
-/// directory as it stood, the marker among its entries. No directory holds a signed assignment or a host key, so no
-/// refusal rests on a read of either.
+/// the read tenure as the recovery hint of its local-record step: a refusal that the holder's attachment retained
+/// as `Local::Retained`, and the record of another attachment as its mismatch, beside the marker that attachment
+/// retained, which reads whole in every row. Each run sends the store no write request and the device no call and
+/// leaves the state directory as it stood, the marker among its entries. No directory holds a signed assignment or
+/// a host key, so no refusal rests on a read of either.
 #[test]
 fn a_single_reach_restart_refuses_the_stored_record_of_another_attachment_whatever_refusal_marker_stands_beside_it()
  {
@@ -2507,15 +2522,15 @@ fn a_single_reach_restart_refuses_the_stored_record_of_another_attachment_whatev
     let shard = single(shard_record(3), instance());
     for state in marked_states(&record()) {
         let row = state.name;
-        let setup = state_of(&state.stored, true);
+        let setup = state.directory();
         let mut volume = volume_record();
         if !state.enrolled {
             volume.pairs.clear();
         }
         let store = created(shard, |shared| store(shared, volume));
         let refused = match state.fresh_records(&setup) {
-            None => restarted_on_one_reach(row, &setup, &store, &setup.lock),
-            Some(local) => restarted_on_one_reach(row, &setup, &store, &local),
+            None => single_reach_restart_refused(row, &setup, &store, &setup.lock),
+            Some(local) => single_reach_restart_refused(row, &setup, &store, &local),
         };
         assert_eq!(
             (refused.check, refused.recovery),
