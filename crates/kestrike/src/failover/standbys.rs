@@ -35,7 +35,7 @@
 //! - SLOT-RECLAMATION: an attach ends in recorded steps, so a volume outlives any number of replacements while it
 //!   holds at most [`MAX_ATTACHED`] live attaches and [`MAX_EVENTS`] entries. `Reconciler::end_attach` ends the
 //!   attach of a host the shard record names neither owner nor standby, which takes the entry out of the live count at
-//!   that write: ending the attach frees one live slot for [`Attach::of`], and [`Census::released`] judges the host
+//!   that write: ending the attach frees one live slot for [`Attach::reserving`], and [`Census::released`] judges the host
 //!   as one with no live attach. The owner then drops the ended pair after a Report shows its key absent,
 //!   `Reconciler::detachable` witnesses the entry ended with no pair before the control-plane detach, and
 //!   `Reconciler::release_attach` marks it gone after two settled listings without its instance; a full record sheds
@@ -493,9 +493,9 @@ pub enum Attach {
 }
 
 impl Attach {
-    /// The attach of `host` that `volume` shows under the owner's `bounds`, the rule `Reconciler::record_standby`
-    /// applies before it records a new attach: `Closed` exactly when [`Closed::of`] names a bound.
-    pub fn of(volume: &VolumeRecord, host: Host, bounds: &Bounds) -> Self {
+    /// [`Attach::of`] returns `Closed` when [`Closed::of`] names a bound, `Live` for a live attach and `Open`
+    /// otherwise.
+    pub(crate) fn of(volume: &VolumeRecord, host: Host, bounds: &Bounds) -> Self {
         match (volume.live(host), Closed::of(volume, host, bounds)) {
             (_, Some(_)) => Self::Closed,
             (Some(_), None) => Self::Live,
@@ -503,7 +503,8 @@ impl Attach {
         }
     }
 
-    /// [`Attach::of`] under [`Closed::reserving`]. `owner` is the host the shard record names owner.
+    /// [`Attach::reserving`] returns `Closed` when [`Closed::reserving`] names a bound. The shard record identifies
+    /// `owner` as the owning host.
     pub fn reserving(volume: &VolumeRecord, owner: Host, host: Host, bounds: &Bounds) -> Self {
         match (
             volume.live(host),
@@ -532,10 +533,8 @@ pub enum Closed {
     /// reclamation marks the entry gone. A latest format-2 detach or force-detach blocks it while that event stays the
     /// host's latest, since only an `Ended` entry turns gone. A takeover fence's mark is read as the entry behind it
     /// (`VolumeRecord::latest_entry`): it blocks while that entry is ended and admits the attach once it is gone.
-    /// A shed at the event cap removes that gone entry only when every candidate's shed closes a host
-    /// (`VolumeRecord::preferred_shed`).
-    /// The bare mark then stays the host's latest event, reads as a detach and blocks every later attach of the host on
-    /// this volume, because the record's writers remove only `Gone` entries.
+    /// The bare mark then reads as a detach and blocks the host's attaches on this volume while it remains the host's
+    /// latest event.
     OwnEntry,
     /// A recorded pair holds the key of the entry number the attach takes: the next entry's for a new attach, or the
     /// host's live unenrolled entry's own.
@@ -679,7 +678,8 @@ impl Population {
     /// `census` already lists that slot for that host. A shard the census lists keeps its place and takes the
     /// record's target and the candidate (HEADROOM, FEASIBLE-SLOT). `known` gives the generation and active volume
     /// of each other shard's record the caller read. `lost` is the caller's evidence that a host can
-    /// no longer serve as the shard's standby: a host that is gone, and a reserved host whose attach failed for good.
+    /// no longer serve as the shard's standby: a host that is gone, a reserved host whose attach failed for good,
+    /// and a named standby whose host's reports show no waiting process (SILENT-STANDBY in `zone_loop::silent`).
     /// The caller reads `record` after the census it writes over (CENSUS-COVERS).
     ///
     /// # Errors

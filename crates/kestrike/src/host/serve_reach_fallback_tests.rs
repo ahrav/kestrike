@@ -138,7 +138,7 @@ fn incarnation<R>(
 }
 
 fn incarnation_failing<R>(
-    (world, media): (&World, &Media),
+    world: (&World, &Media),
     failing: Option<u32>,
     then: impl FnOnce(
         &mut Serving<'_, '_, '_>,
@@ -148,10 +148,40 @@ fn incarnation_failing<R>(
         Option<NamedCheckpoint>,
     ) -> R,
 ) -> Result<Opened, R> {
+    risen(world, failing, |owner, rising, risen| match rising {
+        Rising::Short(exit) => {
+            let named = risen.named.as_ref().expect("the restart's read");
+            Err(then(owner, &exit, named, risen.writes, risen.given))
+        }
+        _ => {
+            assert!(risen.named.is_some(), "the restart's committed read");
+            let readiness = owner.readiness();
+            Ok((readiness, risen.residents, risen.writes, risen.bound))
+        }
+    })
+}
+
+/// What one incarnation's recovery and bring-up left beside its owner: the restart's committed read, the
+/// checkpoint its warm source named, the storage's residents and the device's accepted writes.
+struct Risen {
+    named: Option<Read<ShardRecord>>,
+    given: Option<NamedCheckpoint>,
+    residents: usize,
+    writes: usize,
+    bound: Option<u64>,
+}
+
+/// Runs one incarnation over `world`'s store and `media`: the recovery of the role the store's records give, the
+/// start and the bring-up's turns, and hands `then` the owner with what the bring-up rose to.
+fn risen<R>(
+    (world, media): (&World, &Media),
+    failing: Option<u32>,
+    then: impl FnOnce(&mut Serving<'_, '_, '_>, Rising, Risen) -> R,
+) -> R {
     let arena = arena_with(16, 9);
     let (recovery, control) = recovered(&world.store, (media, true), &arena);
     let tenure = tenure(recovery);
-    let named = tenure.named().cloned().expect("the restart's read");
+    let named = tenure.named().cloned();
     let given = tenure.warm().map(WarmSource::named);
     let mut records = world.client();
     let mut renewal = Renewal::new(&mut records);
@@ -192,13 +222,95 @@ fn incarnation_failing<R>(
             }
         }
     });
-    let writes = control.accepted(Operation::Write);
-    match rising {
-        Rising::Short(exit) => Err(then(&mut owner, &exit, &named, writes, given)),
-        _ => {
-            let bound = bound_unit(&storage, &object_key(2));
-            Ok((owner.readiness(), residents(&storage), writes, bound))
-        }
+    let bound = match rising {
+        Rising::Short(_) => None,
+        _ => bound_unit(&storage, &object_key(2)),
+    };
+    let risen = Risen {
+        named,
+        given,
+        residents: residents(&storage),
+        writes: control.accepted(Operation::Write),
+        bound,
+    };
+    then(&mut owner, rising, risen)
+}
+
+#[test]
+fn a_single_reach_cold_owner_reaches_live_admitting_the_layout_its_volume_record_carried() {
+    use crate::failover::fresh::tests as fresh_tests;
+    use crate::failover::records::VolumeRecord;
+    use crate::failover::single_reach::tests::{created, instance, single};
+    use crate::storage::store::Key;
+    let layout_of = |world: &World| {
+        let record = shard_now(&world.store).1;
+        client(&world.store)
+            .read::<VolumeRecord>(Key::Volume(record.active))
+            .expect("premise: the active volume's record")
+            .value()
+            .layout
+    };
+    let dropped = {
+        let (store, media, _) = warm_volume_with(true);
+        let world = World::over(store);
+        let id = format_id(&world, &media);
+        labeled(&world, committed(id));
+        rewrite(&world.store, |record| {
+            (record.checkpoint, record.cut, record.ancestry) = (None, 0, Ancestry::default());
+        });
+        (
+            world,
+            media,
+            "a restart over a record that names no checkpoint",
+        )
+    };
+    // The fresh volume's record holds the layout of the restart's, which spans the storage's metadata units.
+    let spanning = layout_of(&dropped.0);
+    let fresh = {
+        let volume = VolumeRecord {
+            layout: spanning,
+            ..fresh_tests::volume_record()
+        };
+        let record = single(fresh_tests::shard_record(0), instance());
+        let store = created(record, |shared| fresh_tests::store(shared, volume));
+        let media = crate::storage::device::sim::media(crate::storage::volume_fixture::MEDIA);
+        (World::over(store), media, "a fresh activation")
+    };
+    for ((world, media, arm), expect_restart) in [(dropped, true), (fresh, false)] {
+        let record = shard_now(&world.store).1;
+        assert_eq!(
+            (record.reach, record.checkpoint),
+            (Reach::Instance, None),
+            "{arm}: premise: a single-reach record that names no checkpoint"
+        );
+        let stored = layout_of(&world);
+        assert_eq!(stored, spanning, "{arm}: premise");
+        let other = crate::failover::records::Layout {
+            entries: stored.entries - 1,
+            ..stored
+        };
+        assert_eq!(other.check_floor(), Ok(()), "{arm}: premise");
+        risen((&world, &media), None, |owner, rising, risen| {
+            assert_eq!(
+                risen.named.is_some(),
+                expect_restart,
+                "{arm}: recovery kind"
+            );
+            assert!(
+                matches!(rising, Rising::Live) && risen.given.is_none(),
+                "{arm}: premise: the cold bring-up reaches Live: {rising:?} at {:?}",
+                owner.volume_metadata_outcome()
+            );
+            assert_eq!(owner.readiness(), Readiness::Live, "{arm}");
+            assert!(
+                owner.admits_layout(&stored),
+                "{arm}: the volume record's layout"
+            );
+            assert!(
+                !owner.admits_layout(&other),
+                "{arm}: a layout of another entry cap over the same units"
+            );
+        });
     }
 }
 
@@ -304,12 +416,21 @@ fn a_single_reach_restart_over_a_damaged_suffix_drops_once_and_the_next_incarnat
 }
 
 #[test]
-fn a_single_reach_restart_holds_on_an_unreadable_replacement_that_a_later_suffix_follows_and_loads_once_it_reads()
+fn a_single_reach_restart_behind_a_later_suffix_opens_warm_without_the_replacement_at_the_closed_end()
  {
-    let (store, media, replaced) = warm_volume_holding((0, 1), false, |replace, _| vec![replace]);
+    let mut first = None;
+    let (store, media, replaced) = warm_volume_holding((0, 1), false, |replace, entries| {
+        let captured = entries.iter().find(|entry| entry.key == object_key(2));
+        first = captured.map(crate::storage::warm_sim::payload_unit);
+        vec![replace]
+    });
+    let first = first.expect("premise: the checkpoint holds object 2");
+    assert_ne!(
+        first, replaced,
+        "premise: the replacement took another unit"
+    );
     let world = World::over(store);
     assert_eq!(shard_now(&world.store).1.reach, Reach::Instance);
-    let gate = HostGate::qualified();
     let (twin, twin_media, _) = warm_volume_with(true);
     let id = format_id(&World::over(twin), &twin_media);
     labeled(&world, committed(id));
@@ -332,41 +453,24 @@ fn a_single_reach_restart_holds_on_an_unreadable_replacement_that_a_later_suffix
     });
     let before = shard_now(&world.store).1;
     let block = block_unit(written.start);
-    for start in 1..=2 {
-        let held = incarnation_failing(
-            (&world, &media),
-            Some(block),
-            |owner, exit, _, writes, given| {
-                assert_eq!(
-                    owner.volume_metadata_outcome(),
-                    MetadataOutcome::Unloadable(LoadRefusal::Unreadable),
-                    "start {start}"
-                );
-                let warm = owner.recovery_report().warm;
-                assert_eq!(
-                    (
-                        warm.disputed_blocks,
-                        warm.suffix_unread,
-                        warm.suffix_missed,
-                        warm.cause
-                    ),
-                    (0, 1, 1, None),
-                    "start {start}"
-                );
-                assert_eq!(writes, 0, "start {start}: the refused load wrote nothing");
-                let at = requests(&world.store);
-                let fallen =
-                    decided_fall_back(&gate, owner, exit, &mut client(&world.store), given);
-                assert_eq!(
-                    requests(&world.store),
-                    at,
-                    "start {start}: a hold issues no shard request"
-                );
-                fallen
-            },
-        )
-        .expect_err("the load over the unreadable block ends short of Live");
-        assert_eq!(held, Fallback::Held(fallback::Held::Cause), "start {start}");
+    for (start, failing) in [(1, Some(block)), (2, Some(block)), (3, None)] {
+        let opened = incarnation_failing((&world, &media), failing, |owner, exit, _, _, _| {
+            panic!(
+                "start {start}: the restart behind the later suffix ended {exit:?} at {:?}",
+                owner.volume_metadata_outcome()
+            )
+        });
+        let Ok((readiness, residents, writes, bound)) = opened;
+        assert_eq!(
+            (readiness, residents, bound),
+            (Readiness::Live, 4, Some(u64::from(first))),
+            "start {start}, the block failing {}: the load opens warm and object 2 answers its first publication",
+            failing.is_some()
+        );
+        assert_eq!(
+            writes, 0,
+            "start {start}: the warm open wrote no device unit"
+        );
         let after = shard_now(&world.store).1;
         assert_eq!(
             after,
@@ -375,21 +479,9 @@ fn a_single_reach_restart_holds_on_an_unreadable_replacement_that_a_later_suffix
                 binding: after.binding,
                 ..before
             },
-            "start {start}: the held restart keeps the checkpoint, the cut and both suffixes"
+            "start {start}: the restart keeps the checkpoint, the cut and both suffixes with their ends"
         );
     }
-    let read = incarnation((&world, &media), |owner, exit, _, _, _| {
-        panic!(
-            "the restart over a device that reads ended {exit:?} at {:?}",
-            owner.volume_metadata_outcome()
-        )
-    });
-    let Ok((readiness, residents, _, bound)) = read;
-    assert_eq!(
-        (readiness, residents, bound),
-        (Readiness::Live, 4, Some(u64::from(replaced))),
-        "the load that reads the block opens warm with its REPLACE applied"
-    );
 }
 
 #[test]
@@ -998,6 +1090,7 @@ fn a_takeover_returns_the_read_of_its_last_tenure_check() {
     use crate::storage::store::sim::MemLog;
     let run = |at: usize| {
         let store = restart_tests::store(takeover_tests::shard_record(), takeover_tests::with_c());
+        takeover_tests::fence_owner(&store);
         let reads = Rc::new(std::cell::Cell::new(0));
         let moving = Moving {
             inner: store.clone(),

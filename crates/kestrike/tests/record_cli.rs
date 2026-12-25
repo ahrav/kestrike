@@ -223,6 +223,7 @@ fn receipt() -> Receipt {
         phase: Phase::Created(volume("vol-0c")),
         held: true,
         released: false,
+        fence: None,
     }
 }
 
@@ -304,7 +305,7 @@ fn each_record_kind_prints_under_its_key_with_its_format_line() {
     let receipt_lines = format!(
         "key: replacement#7\nformat: 1\nshard: 7\ngeneration: 4\nnamespace: {NAMESPACE}\n\
          layout: units 64 slots 4 slot_units 3 entries 65\nattempt: 2\nphase: created vol-0c\n\
-         held: true\nreleased: false\ntoken: {}\n",
+         held: true\nreleased: false\nfence: none\ntoken: {}\n",
         receipt().token()
     );
     assert_prints("replacement#7", &receipt().encode(), &receipt_lines);
@@ -768,6 +769,41 @@ fn the_stored_volume_fixtures_and_empty_records_print_their_whole_output() {
     }
     let census_lines = "key: standbys#3\nformat: 1\nzone: 3\nslots: 0\n";
     assert_prints("standbys#3", &census, census_lines);
+}
+
+#[path = "support/version.rs"]
+#[allow(
+    dead_code,
+    reason = "this target expects the lines of its own binary's formats alone"
+)]
+mod version;
+
+#[test]
+fn version_answers_with_the_build_s_revision_and_the_record_formats_ahead_of_the_key() {
+    use kestrike::failover::rollout::Family;
+    let formats = [
+        version::reads(Family::ShardRecord),
+        version::reads(Family::VolumeRecord),
+        version::reads(Family::CoveragePage),
+        version::reads(Family::Census),
+        version::reads(Family::Receipt),
+        version::reads(Family::AttachmentEra),
+    ];
+    let record = shard_record().encode();
+    for words in [
+        &["--version"][..],
+        &["-V"],
+        &["shard#7", "--version"],
+        &["-V", "shard#7"],
+        &["--help", "--version"],
+        &["bogus#7", "shard#7", "-V"],
+    ] {
+        let output = decode(words, &record);
+        version::assert_answer("kestrike-record", &formats, &output, &words);
+    }
+    for word in ["version", "--Version", "-v"] {
+        assert_usage(word, &decode(&[word], &record));
+    }
 }
 
 #[test]

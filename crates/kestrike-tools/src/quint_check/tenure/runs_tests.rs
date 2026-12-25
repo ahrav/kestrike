@@ -337,3 +337,15 @@ fn the_38_runs_are_the_recorded_rows_in_order() {
         .count();
     assert_eq!(unmutated, 29);
 }
+
+#[test]
+fn each_run_is_reclaim_rooted_exactly_where_its_first_action_needs_a_serving_owner() {
+    let from_init = ["start(", "requestFlip", "foreignAttach("];
+    let opens = |first: &str| from_init.iter().any(|action| first.starts_with(action));
+    let rooted: Vec<&str> = RUNS
+        .iter()
+        .filter(|(_, recipe, _)| !opens(&recipe[0]))
+        .map(|(name, _, _)| *name)
+        .collect();
+    assert_eq!(rooted, RECLAIM_ROOTED_RUNS);
+}

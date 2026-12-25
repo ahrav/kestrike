@@ -2455,7 +2455,7 @@ fn run_beside(dispatch: &Dispatch, chosen: &[&str], models: &[(&str, Witness)]) 
             Witness::File(text) => fs::write(source.join(file), text).unwrap(),
             Witness::Committed => {
                 let committed = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../quint");
-                fs::copy(committed.join(file), source.join(file)).unwrap();
+                crate::quint_check::sweep_tests::restaged(&committed, file, &source).unwrap();
             }
         }
     }
