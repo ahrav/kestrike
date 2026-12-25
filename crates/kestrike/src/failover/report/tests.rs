@@ -3510,6 +3510,37 @@ fn a_sealed_schema_5_report_refuses_by_schema() {
     assert_eq!(reader.seen.len(), 1);
 }
 
+/// The reader rejects the contract's sealed schema-6 report with `Schema { found: 6 }` before the key lookup, and keeps
+/// the writer host's boot list and `reader.seen.len()` unchanged.
+#[test]
+fn a_sealed_schema_6_report_refuses_by_schema() {
+    let contract = contract();
+    let refusal = &contract["refusals"]["schema-6"];
+    assert_eq!(refusal["error"], "schema 6");
+    let bytes = unhex(refusal["bytes"].as_str().unwrap());
+    assert_eq!(
+        (&bytes[..6], bytes.len()),
+        (&b"HRPT\0\x06"[..], 48 + 226 + 509 + TAG_LEN)
+    );
+    let (body, tag) = bytes.split_at(bytes.len() - TAG_LEN);
+    assert_eq!(hmac(&ReportKey::derive(&KEY).0, &[DOMAIN, body]), tag);
+    let (state, entries) = owner_serving();
+    let mut reader = Reader::default();
+    reader.accept(&sealed(1, &state, &entries), key_of).unwrap();
+    let kept = boots(&reader, host(WRITER_HOST)).to_vec();
+    let calls = Cell::new(0);
+    let refused = reader.accept(&bytes, |host| {
+        calls.set(calls.get() + 1);
+        key_of(host)
+    });
+    assert_eq!(
+        (refused, calls.get()),
+        (Err(ReportError::Schema { found: 6 }), 0)
+    );
+    assert_eq!(boots(&reader, host(WRITER_HOST)), kept);
+    assert_eq!(reader.seen.len(), 1);
+}
+
 /// The four classes with the label the contract view gives each and the bits each sets among bits 3, 4 and 7 of the
 /// flags byte, written out by hand. The three bits hold one number, bit 7 its high bit: 3 for `missing-input`, the
 /// first class of the cause `clock`, then 4, 5 and 6 in the order `writer-order`, `contract`, `other`.

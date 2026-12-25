@@ -8,11 +8,11 @@
 //! byte) precedes the host part, one [`ENTRY_LEN`]-byte entry per volume in [`VolumeEntry::encode`]'s format, and a
 //! 32-byte tag.
 //!
-//! [`SCHEMA`] 6 fixes the layout, the label tables, the unavailable encodings, the decoder's field rules and the
+//! [`SCHEMA`] 7 fixes the layout, the label tables, the unavailable encodings, the decoder's field rules and the
 //! units, rate windows and counter reset points below. A production build's first sealed report freezes them. After
 //! that, a change to any of them, an appended label included, uses a new schema. The
 //! operator contract, `failover/report/contract.json`, pins the layout, each field's unit and reset identity, the
-//! label tables, the unavailable encodings, the schema-6 field set and sealed fixtures:
+//! label tables, the unavailable encodings, the schema-7 field set and sealed fixtures:
 //!
 //! - `sealed_at_us` is the writer's wall-clock reading in microseconds since the Unix epoch at the seal, or the
 //!   boot's previous stamp when the clock has stepped back below it, so a boot's stamps rise with its sequence. It
@@ -160,7 +160,7 @@ pub use observed::{Observed, read_defects};
 pub use recovery::{FellBack, RecoveryRefusal, RecoveryStatus};
 
 /// The body version this module encodes and the only one its reader accepts.
-pub const SCHEMA: u16 = 6;
+pub const SCHEMA: u16 = 7;
 /// The most entries one report holds.
 pub const MAX_ENTRIES: usize = 128;
 /// One entry, in wire order: the authority part, then the recovery part.
@@ -485,13 +485,16 @@ labels! {
     /// kinds of variant read another label than their name's. The restart's `Lineage` refusals read
     /// `RecordedHolder`, the hold they share with a recorded holder. The `Reach` of the restart and of the fresh first
     /// acquisition reads `Records`. The fresh first acquisition's `PageCap` reads `Fencing`, the label of the fence's
-    /// refusal of the same page cap.
+    /// refusal of the same page cap. One value of the driver check has a label of its own: a restart, a takeover
+    /// or a single-reach sequence whose attach read a live size or sector size other than the one the bind
+    /// recorded (`restart::Driver::GeometryMismatch`) reads `GeometryMismatch`, and every other driver value reads
+    /// `Driver`.
     RecoveryCheck, CHECKS, [
         Records, Deposed, RecordedHolder, Unheld, Fresh, Volume, Exhausted, SuffixOnly, Local, Driver, Ready,
         HostId, FirstReport, NotHolding, Unobserved, Bump, Preempt, SecondReport, NotSole, Coverage, Stale,
         Restart, Predecessor, TakeOver, Unparsed, Holder, Register, SecondUnparsed, Superseded, Origin, Persist,
         EnrollWrite, EnrollRefused, Acquire, Report, Hold, Write, Read, Activation, Confirm, Named, Fencing,
-        Fence, UnresolvedPage, Release, Retention, Unfenced,
+        Fence, UnresolvedPage, Release, Retention, Unfenced, GeometryMismatch,
     ]
 }
 

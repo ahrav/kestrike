@@ -1809,14 +1809,15 @@ fn a_second_table_over_a_released_driver_sees_no_terminal_of_the_first() {
     }
 }
 
-/// A connect that fails with a kernel binding, with a held device lock and with a transport error, a controller
-/// connected under another host ID, and a refused submission: each holds with the step-1 target as its recovery and
+/// A connect that fails with a kernel binding, with a held device lock, with a size other than the recorded one and
+/// with a transport error, a controller connected under another host ID, and a refused submission: each holds with
+/// the step-1 target as its recovery and
 /// no flip, and issues no reservation command. A driver condition refuses every later start too, and the connect
 /// closure runs once. `release` returns no driver where the connect produced none, and the driver otherwise.
 #[test]
 fn connect_and_submit_failures_hold() {
     type Connect = Box<dyn FnOnce(Reserving) -> Connected<Reserving>>;
-    let cases: [(&str, Connect, Check, bool); 4] = [
+    let cases: [(&str, Connect, Check, bool); 5] = [
         (
             "kernel binding",
             Box::new(|_| Err(ConnectError::Attach(SpdkAttachError::KernelBinding))),
@@ -1831,6 +1832,12 @@ fn connect_and_submit_failures_hold() {
                 )))
             }),
             Check::Driver(Driver::LiveQueues),
+            false,
+        ),
+        (
+            "size",
+            Box::new(|_| Err(ConnectError::Attach(SpdkAttachError::Geometry))),
+            Check::Driver(Driver::GeometryMismatch),
             false,
         ),
         (

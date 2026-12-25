@@ -319,9 +319,8 @@ fn single_reach_check(
         C::Superseded => (R::Superseded, None),
         C::Persist(_) => (R::Persist, None),
         C::EnrollWrite(error) => (R::EnrollWrite, Some(error)),
-        C::Driver(_) | C::Attach(_) | C::Statement(_) | C::Mapped(_) | C::Unsupplied => {
-            (R::Driver, None)
-        }
+        C::Driver(driver) => (driver_check(*driver), None),
+        C::Attach(_) | C::Statement(_) | C::Mapped(_) | C::Unsupplied => (R::Driver, None),
         C::Ready(_) | C::Mint => (R::Ready, None),
         C::Bump(error) => (R::Bump, Some(error)),
         C::Confirm(error) | C::Reread(error) => (R::Confirm, Some(error)),
@@ -369,6 +368,16 @@ fn fence_store(refused: &FenceRefused) -> Option<&StoreError> {
     }
 }
 
+/// The label of a driver condition, in every sequence: a live size or sector size other than the recorded one
+/// reads a label of its own, which tells it from the address, lock and binding conditions that read `Driver` and
+/// from a failed ready wait.
+fn driver_check(driver: restart::Driver) -> RecoveryCheck {
+    match driver {
+        restart::Driver::GeometryMismatch => RecoveryCheck::GeometryMismatch,
+        restart::Driver::LiveQueues | restart::Driver::KernelBinding => RecoveryCheck::Driver,
+    }
+}
+
 fn restart_check(check: &restart::Check) -> (RecoveryCheck, Option<&StoreError>) {
     use RecoveryCheck as R;
     use restart::Check as C;
@@ -387,7 +396,7 @@ fn restart_check(check: &restart::Check) -> (RecoveryCheck, Option<&StoreError>)
         C::SuffixOnly => (R::SuffixOnly, None),
         C::Named => (R::Named, None),
         C::Local(_) => (R::Local, None),
-        C::Driver(_) => (R::Driver, None),
+        C::Driver(driver) => (driver_check(*driver), None),
         C::Ready(_) => (R::Ready, None),
         C::HostId(_) => (R::HostId, None),
         C::FirstReport(_) => (R::FirstReport, None),
@@ -415,7 +424,7 @@ fn takeover_check(check: &takeover::Check) -> (RecoveryCheck, Option<&StoreError
         C::Unfenced => (R::Unfenced, None),
         C::Local(_) => (R::Local, None),
         C::TakeOver(error) => (R::TakeOver, Some(error)),
-        C::Driver(_) => (R::Driver, None),
+        C::Driver(driver) => (driver_check(*driver), None),
         C::Ready(_) => (R::Ready, None),
         C::HostId(_) => (R::HostId, None),
         C::FirstReport(_) => (R::FirstReport, None),

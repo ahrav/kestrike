@@ -3486,6 +3486,7 @@ pub(crate) fn single_exit_samples() -> Vec<(SingleReachCheck, &'static str)> {
         ),
         (SingleReachCheck::EnrollWrite(StoreError::Unknown), "reruns"),
         (SingleReachCheck::Driver(Driver::LiveQueues), "reruns"),
+        (SingleReachCheck::Driver(Driver::GeometryMismatch), "reruns"),
         (SingleReachCheck::Attach(SpdkAttachError::Config), "parks"),
         (SingleReachCheck::Attach(SpdkAttachError::Connect), "reruns"),
         (SingleReachCheck::Ready(Failed(None)), "reruns"),

@@ -785,6 +785,14 @@ fn device_rows() -> Vec<Case> {
             case("kernel binding", 1, Check::Driver(Driver::KernelBinding)),
             Fault::Start(Driver::KernelBinding),
         )),
+        hold(with(
+            case(
+                "a size other than the recorded one",
+                1,
+                Check::Driver(Driver::GeometryMismatch),
+            ),
+            Fault::Start(Driver::GeometryMismatch),
+        )),
         first(hold(with(
             case(
                 "kernel binding, E = 1",
@@ -1443,6 +1451,7 @@ fn a_restart_flips_only_on_observed_evidence() {
         Check::Unfenced,
         Check::Driver(Driver::LiveQueues),
         Check::Driver(Driver::KernelBinding),
+        Check::Driver(Driver::GeometryMismatch),
         Check::Bump(StoreError::Unavailable),
         Check::Bump(StoreError::Unknown),
         Check::Bump(StoreError::Refused(Refusal::Condition)),
