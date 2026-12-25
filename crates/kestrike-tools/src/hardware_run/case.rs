@@ -1,6 +1,15 @@
 //! [`Execution::run_case`] runs one case of a role: its two listings, the checks of its inputs and
 //! its predecessor's readiness, its start under supervision, its end, and the verdicts that decide
 //! whether the case fails the role.
+//!
+//! The case reads the mappings file its inputs name once ahead of its start and, where the
+//! supervision of a started case returns with no error, once behind it, each through the host
+//! module's bounded reader. A file that reader refuses ahead of the start leaves the case
+//! unstarted. One it refuses behind the case fails the role and records a null digest, and its
+//! sentence is the role's first failure only where no earlier failure stands. An error of
+//! supervision behind the start leaves the case's entry without `mappings_after`. The lane keeps
+//! no descriptor between the two reads: the two digests it records compare the bytes the two
+//! reads returned, and what the path held between them is not the lane's to show.
 
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
@@ -13,7 +22,7 @@ use super::entry::object;
 use super::lane::Case;
 use super::role::{Execution, Halt};
 use crate::environ::Environ;
-use crate::hardware_host::{self as hh, read};
+use crate::hardware_host::{self as hh, MappingsRefusal, read};
 use crate::hardware_lane::{self as hl, CHANNEL, MAPPINGS_FORMAT, PATH_INPUTS};
 use crate::host_stop::{Delivered, Record};
 use crate::json::{Integer, Object, Value};
@@ -227,9 +236,19 @@ impl Execution<'_> {
             Ok(path) => path,
             Err(fault) => return Err(self.faulted(fault)),
         };
-        let facts = match &path {
-            Value::String(path) => path.to_os().and_then(|path| hh::mappings_facts(&path)),
-            _ => None,
+        let facts = match named_mappings(&path) {
+            Ok(facts) => facts,
+            Err(refused) => {
+                entry.insert("mappings", Value::Null);
+                self.fail(text!(
+                    id,
+                    " names a mappings file at ",
+                    repr(&path),
+                    " that ",
+                    refused.to_string()
+                ));
+                return Ok(());
+            }
         };
         entry.insert("mappings", facts.map_or(Value::Null, Value::Object));
         let names_path = PATH_INPUTS
@@ -372,9 +391,18 @@ impl Execution<'_> {
             &stderr,
         );
         if matches!(started, Ok(Some(_))) {
-            let after_facts = match hl::mappings_path(&given) {
-                Ok(Value::String(path)) => path.to_os().and_then(|path| hh::mappings_facts(&path)),
-                _ => None,
+            let after_facts = match named_mappings(&path) {
+                Ok(facts) => facts,
+                Err(refused) => {
+                    self.fail(text!(
+                        id,
+                        " ended with a mappings file at ",
+                        repr(&path),
+                        " that ",
+                        refused.to_string()
+                    ));
+                    None
+                }
             };
             entry.insert(
                 "mappings_after",
@@ -555,6 +583,20 @@ impl Execution<'_> {
             }
         }
         Ok(())
+    }
+}
+
+/// `named_mappings` reads the mappings file that `path` names through [`hh::mappings_read`]. It
+/// returns `Ok(None)` where `path` is no text or names no path the system can spell, and else the
+/// reader's answer: the file's facts, `Ok(None)` for a file the reader cannot read or that is no
+/// regular file, or the reader's refusal of a file longer than the format's byte limit or of a
+/// read that returns another count of bytes than the size reported ahead of it.
+fn named_mappings(path: &Value) -> Result<Option<Object>, MappingsRefusal> {
+    match path {
+        Value::String(path) => path
+            .to_os()
+            .map_or(Ok(None), |path| hh::mappings_read(&path)),
+        _ => Ok(None),
     }
 }
 

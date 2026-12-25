@@ -15,6 +15,12 @@
 //! driver move. A release takes every recorded device's lock, then refuses
 //! when a given other owner's record names one of the devices, before it
 //! restores anything.
+//!
+//! THE RELEASE'S RECORD: a successful release reports, to its caller inside
+//! the crate (`Binder::release_digested`), the SHA-256 of exactly the bytes
+//! it decoded under the owner lock, taken in the call that decoded them, and
+//! of no earlier and no later read of the record. `release`, `release_kept`
+//! and `kestrike-bind` report no digest.
 
 use std::cell::Cell;
 use std::ffi::{OsStr, OsString};
@@ -121,6 +127,13 @@ pub struct DeviceState {
 }
 
 /// The outcome of a release that removed its record.
+///
+/// THE RELEASE'S RECORD: inside the crate, `Binder::release_digested` returns
+/// this outcome with the SHA-256 of the record the release consumed: the
+/// digest, as 64 lowercase hexadecimal digits, of exactly the bytes the
+/// release decoded under the owner lock, taken in the call that decoded
+/// them, and of no earlier and no later read of the record. `release_kept`
+/// returns the outcome without the digest, and `release` returns neither.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Released {
     /// Every recorded device is bound to its recorded driver with its
@@ -865,12 +878,21 @@ impl<K: Kernel> Binder<K> {
         device: &DeviceRequest<'_>,
         posture: VfioPosture,
         closing: bool,
+        asked: &Cell<u32>,
     ) -> Result<(Controller, DeviceState, File, Box<Path>), BindError> {
         let controller = self.host.resolve(device).map_err(BindError::Identity)?;
+        let retried = asked.get();
         let (claim, node) = self
             .host
-            .check_unused_through(&controller.namespace, closing)
+            .check_unused_through(&controller.namespace, closing, asked)
             .map_err(BindError::Identity)?;
+        // A retry follows a device event, so the request must still resolve
+        // to the same controller while the claim is held.
+        if asked.get() != retried
+            && self.host.resolve(device).map_err(BindError::Identity)? != controller
+        {
+            return Err(BindError::Changed);
+        }
         self.vfio_ready(&controller.bdf, posture)?;
         let original = self
             .original_state(&controller.bdf)
@@ -1059,7 +1081,7 @@ impl<K: Kernel> Binder<K> {
         &self,
         request: &BindRequest<'_>,
     ) -> (Result<Mappings, BindError>, Vec<super::KeptStaging>) {
-        let (bound, kept, _) = self.bind_captured(request);
+        let (bound, kept, ..) = self.bind_captured(request);
         (bound, kept)
     }
 
@@ -1070,9 +1092,10 @@ impl<K: Kernel> Binder<K> {
         Result<Mappings, BindError>,
         Vec<super::KeptStaging>,
         EniClasses,
+        u32,
     ) {
-        let (bound, kept, read) = self.bind_captured(request);
-        (bound, kept, read.classes())
+        let (bound, kept, read, asked) = self.bind_captured(request);
+        (bound, kept, read.classes(), asked)
     }
 
     fn bind_captured(
@@ -1082,14 +1105,16 @@ impl<K: Kernel> Binder<K> {
         Result<Mappings, BindError>,
         Vec<super::KeptStaging>,
         Listings,
+        u32,
     ) {
-        let read = Cell::default();
+        let (read, asked) = (Cell::default(), Cell::new(0));
         match checkpoint::step("owner", "", || OwnerLock::acquire(&self.state_dir)) {
             Ok(mut lock) => {
                 let kept = lock.take_kept();
-                (self.bound(request, lock, &read), kept, read.take())
+                let bound = self.bound(request, lock, &read, &asked);
+                (bound, kept, read.take(), asked.get())
             }
-            Err(error) => (Err(BindError::Lock(error)), Vec::new(), read.take()),
+            Err(error) => (Err(BindError::Lock(error)), Vec::new(), read.take(), 0),
         }
     }
 
@@ -1098,6 +1123,7 @@ impl<K: Kernel> Binder<K> {
         request: &BindRequest<'_>,
         lock: OwnerLock,
         read: &Cell<Listings>,
+        asked: &Cell<u32>,
     ) -> Result<Mappings, BindError> {
         let record = OsStr::new(MAPPINGS_NAME);
         let (controller, mut eni) = checkpoint::step("bindPreflight", "", || {
@@ -1126,7 +1152,7 @@ impl<K: Kernel> Binder<K> {
                 let controller = request
                     .device
                     .map(|device| {
-                        self.preflight(&device, request.posture, false).map(
+                        self.preflight(&device, request.posture, false, asked).map(
                             |(controller, original, claim, _)| {
                                 (device, controller, original, claim)
                             },
@@ -1229,7 +1255,7 @@ impl<K: Kernel> Binder<K> {
             state: self.state(mappings.first_bdf()),
         })?;
         let mut moved = Vec::new();
-        if let Err(error) = self.move_recorded(request, controller, eni, &mut moved, read) {
+        if let Err(error) = self.move_recorded(request, controller, eni, &mut moved, read, asked) {
             let error = match self.restore_moved(&mappings, &moved) {
                 Ok(()) => match checkpoint::step("unlink", "", || {
                     Mappings::discard_in(lock.directory(), record)
@@ -1273,12 +1299,13 @@ impl<K: Kernel> Binder<K> {
         eni: Option<(EniRequest<'_>, EniChecked)>,
         moved: &mut Vec<String>,
         read: &Cell<Listings>,
+        asked: &Cell<u32>,
     ) -> Result<(), BindError> {
         if let Some((device, controller, original, first_claim)) = controller {
             drop(first_claim);
             let (again, state, claim, node) =
                 checkpoint::step("secondCapture", &controller.bdf, || {
-                    self.preflight(&device, request.posture, true)
+                    self.preflight(&device, request.posture, true, asked)
                 })?;
             if again != controller || state != original {
                 return Err(BindError::Changed);
@@ -1945,6 +1972,25 @@ impl<K: Kernel> Binder<K> {
         &self,
         others: &[PathBuf],
     ) -> (Result<Released, BindError>, Vec<super::KeptStaging>) {
+        let (released, kept) = self.release_digested(others);
+        (released.map(|(released, _)| released), kept)
+    }
+
+    /// [`release_kept`](Self::release_kept) with the digest of the record the release consumed beside its
+    /// outcome. Every release runs through this call, and a caller that wants no digest drops it.
+    ///
+    /// THE RELEASE'S RECORD: the digest of a successful release is the SHA-256, as 64 lowercase hexadecimal
+    /// digits, of exactly the bytes that its one read of the record decoded under the owner lock, taken in
+    /// the call that decoded them. The release reads the record for the digest at no other time, ahead of
+    /// the lock or behind that read. A caller that read the record ahead of the release holds the digest of
+    /// its own read, and the two are equal only where the release consumed the bytes that caller read.
+    pub(crate) fn release_digested(
+        &self,
+        others: &[PathBuf],
+    ) -> (
+        Result<(Released, String), BindError>,
+        Vec<super::KeptStaging>,
+    ) {
         match checkpoint::step("owner", "", || OwnerLock::acquire(&self.state_dir)) {
             Ok(mut lock) => {
                 let kept = lock.take_kept();
@@ -1954,9 +2000,14 @@ impl<K: Kernel> Binder<K> {
         }
     }
 
-    fn released(&self, others: &[PathBuf], lock: OwnerLock) -> Result<Released, BindError> {
-        let mappings =
-            checkpoint::step("readRecord", "", || lock.mappings()).map_err(BindError::Mappings)?;
+    fn released(
+        &self,
+        others: &[PathBuf],
+        lock: OwnerLock,
+    ) -> Result<(Released, String), BindError> {
+        let (mappings, record_sha256) =
+            checkpoint::step("readRecord", "", || lock.mappings_digested())
+                .map_err(BindError::Mappings)?;
         let (instance, boot) = self.host.shown_instance_and_boot().ok_or(BindError::Host)?;
         let earlier = match mappings.check_current(&instance, &boot) {
             Ok(()) => false,
@@ -2020,7 +2071,7 @@ impl<K: Kernel> Binder<K> {
             state: self.state(mappings.first_bdf()),
         });
         drop(locks);
-        discarded.map(|()| released)
+        discarded.map(|()| (released, record_sha256))
     }
 
     /// The caller must hold each recorded device's lock throughout
