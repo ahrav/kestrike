@@ -3992,7 +3992,8 @@ fn each_takeover_clause_fails_alone_and_each_takeover_witness_reads_unreached_wi
 #[test]
 #[ignore = "a drawn root of the held restart after an unknown bump reply; the search-nightly lane's row fleet-scheduled-roots runs it with --ignored"]
 fn a_restart_held_on_an_unknown_bump_is_taken_over_by_its_standby_at_the_record_s_attempt() {
-    use super::cycles::{Kind, Kinds};
+    use super::cycles::{FIRST_ROUND, Kind, Kinds, SPAN_ROUNDS};
+    use crate::failover::report::{RecoveryKind, RecoveryNext, RecoveryOutcome};
     let config = Config {
         drawn: Kinds::ELEVEN.with(Kind::RestartUnknown),
         ..Config::large(6)
@@ -4072,14 +4073,26 @@ fn a_restart_held_on_an_unknown_bump_is_taken_over_by_its_standby_at_the_record_
     assert_eq!(shard.blockers, ["Bump"]);
     assert_eq!(tenures(&shard), [(10, 1003)]);
     assert_eq!(shard.attempts, 6);
-    // The draw's second such restart is H1001's, member 0, in round 13. It holds on shard 3 after its bump commits:
-    // the plant leaves shard 3 on its boot tenure alone, at the bumped attempt 6, as it leaves shard 6.
+    // The draw's second such restart is H1001's, member 0, in round 13. H1001's report starts one held entry of shard
+    // 3, in that round's span, with the recovery of a restart whose bump refused as a hold under the store class of an
+    // unknown reply.
     assert_eq!(planted.cycles.kinds[12], (Kind::RestartUnknown, 0));
-    let held = &planted.hosts.held;
-    assert!(
-        (held.iter()).any(|&(_, host, shard)| (host, shard) == (1001, 3)),
-        "{held:?}"
+    let unknown = (
+        Some(RecoveryKind::Restart),
+        Some(RecoveryOutcome::Refused),
+        Some(RecoveryCheck::Bump),
+        Some(RecoveryNext::Hold),
+        Some(StoreClass::Unknown),
     );
+    let held: Vec<_> = (planted.hosts.held.iter().zip(&planted.hosts.held_recovery))
+        .filter(|((_, host, shard), _)| (*host, *shard) == (1001, 3))
+        .map(|(&(round, ..), recovery)| {
+            (round.saturating_sub(FIRST_ROUND) / SPAN_ROUNDS, *recovery)
+        })
+        .collect();
+    assert_eq!(held, [(12, unknown)]);
+    // The bump committed, and the plant leaves shard 3 on its boot tenure alone, at the bumped attempt 6, as it leaves
+    // shard 6.
     let shard = shard_of(&planted, 3);
     assert_eq!(shard.blockers, ["Bump"]);
     assert_eq!(tenures(&shard), [(10, 1001)]);
