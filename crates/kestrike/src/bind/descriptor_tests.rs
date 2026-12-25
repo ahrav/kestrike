@@ -96,12 +96,23 @@ fn ready_in_bound(process: &OwnedFd, left_by: &str) {
 /// Ahead of the signal a second child has ended and no wait has reaped it. The wait through the sleeper's
 /// descriptor still finds no status, and the ended child's status stays for the wait through its own
 /// descriptor. A wait that named any child of this process would take that status through the sleeper's
-/// descriptor.
+/// descriptor. That child starts ahead of the sleeper, since a spawn can wait for other cases' fixtures to
+/// end: between the sleeper's spawn and its signal stand the bounded poll of the ended child and short calls.
+///
+/// Ahead of the turns, a child that ends by itself after a second is waited for with a blocking wait and no
+/// poll ahead of it, so the wait is made while the child runs and returns its exit code 0. A `wait` that
+/// did not block would return there with no status.
 #[test]
 fn the_signal_a_caller_names_is_the_one_its_child_ends_by() {
+    let (mut running, brief) = sleeper("1");
+    let run_out = wait(&brief, true)
+        .unwrap()
+        .expect("a blocking wait's status");
+    drop(running.0.take());
+    assert_eq!(run_out.code(), Some(0), "the exit of a `sleep 1`");
     for (named, number) in [(libc::SIGTERM, 15), (libc::SIGKILL, 9)] {
-        let (mut pending, child) = sleeper("60");
         let (mut passing, passed) = sleeper("0");
+        let (mut pending, child) = sleeper("60");
         ready_in_bound(&passed, "a `sleep 0`");
         assert!(!ready(&child, Duration::ZERO), "ready ahead of the signal");
         assert_eq!(
