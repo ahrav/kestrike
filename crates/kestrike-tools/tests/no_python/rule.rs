@@ -1956,6 +1956,27 @@ fn a_word_use_that_is_no_keyword_opens_a_walk_inside_an_import_alone() {
     }
 }
 
+/// A macro's parameter may be named by a raw identifier, and a call can fill a parameter
+/// `$r#use` with the keyword as it fills `$use`: behind a `$` the word names the parameter,
+/// whatever spells it. The first text is an import where the call gives the keyword: a start
+/// by the name it brings draws its line, written by hand, and none with the values of the
+/// two constants changed about. A reader that asks a parameter for the keyword's plain
+/// spelling opens no import there and passes the start. The second text is a cast by the
+/// parameter, with `as` directly behind it, and draws no line: a reader that opens an import
+/// at every such parameter refuses it. The case reads its sources and runs none.
+#[test]
+fn a_parameter_named_by_the_raw_word_use_opens_an_import_as_the_plain_one_does() {
+    let values = ["python3", "git"];
+    let import = "$r#use crate::P as T;";
+    let (source, start) = started_under("$r#use:tt", "P", values, import, "T");
+    assert_eq!(launched(&source), [start]);
+    let (source, _) = started_under("$r#use:tt", "P", ["git", "python3"], import, "T");
+    assert_eq!(launched(&source), [] as [&str; 0]);
+    let cast = "let _ = $r#use as TOOL;";
+    let (source, _) = started_under("$r#use:ident", "r#use", values, cast, "TOOL");
+    assert_eq!(launched(&source), [] as [&str; 0]);
+}
+
 /// A chain of renames brings the interpreter's constant under a new name at each link, and a
 /// start by the chain's last name draws its line whatever order the links stand in: here in
 /// the chain's order and in the reverse. A start by a name that no link brings draws none,

@@ -716,7 +716,8 @@ fn spells(held: &[u8]) -> (bool, bool) {
 ///   keyword stands between the two. A repetition's separator is passed
 ///   unread, so a name that stands as one, as `G` in `$(as TOOL, P::)G+`, is brought under
 ///   no name, and a start by the new name passes. The keyword `use` opens an import, and so
-///   does a parameter `$use`, which a call can fill with the keyword, unless `as` or one
+///   does a parameter `$use`, which a call can fill with the keyword, under its plain
+///   spelling or as `$r#use`, unless `as` or one
 ///   `:` stands directly behind it. A name `r#use` opens none, so a cast by such a name is
 ///   no rename. Inside an import, behind its opening and ahead of the `;` that ends it, one
 ///   outside every bracket opened since and no separator of a repetition, a name `r#use`
@@ -832,12 +833,14 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
     // no `$`, where it is a macro's parameter.
     let keyword = |index: usize| plainly(index, b"use") && !(index > 0 && mark(index - 1, b'$'));
     // Whether the piece at `index` is a parameter `$use` that a call can fill with the
-    // keyword. Directly ahead of the keyword `as` it is the operand of a cast, and directly
-    // ahead of one `:` a matcher names it or it stands for a name.
+    // keyword. Behind a `$` the word names the parameter whatever spells it, so `$r#use` is
+    // one as well. Directly ahead of the keyword `as` it is the operand of a cast, and
+    // directly ahead of one `:` a matcher names it or it stands for a name.
     let filled = |index: usize| {
         let named = mark(index + 1, b':') && !mark(index + 2, b':');
         let cast = plainly(index + 1, b"as");
-        index > 0 && mark(index - 1, b'$') && plainly(index, b"use") && !cast && !named
+        let word = at(index) == Some(Piece::Word(b"use"));
+        index > 0 && mark(index - 1, b'$') && word && !cast && !named
     };
     // Whether a char literal stands directly behind the bracket at `index`: the reader makes
     // no piece of one, so the pieces on its two sides look as if one stood behind the other.
