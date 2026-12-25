@@ -3801,12 +3801,14 @@
             "failover::rollout::tests::abandoned::a_host_held_by_an_abandoned_action_takes_no_action_and_is_no_transfer_s_target",
             "failover::rollout::tests::abandoned::an_abandoned_restart_that_its_owner_then_runs_keeps_the_flight_within_a_host_cap_of_one",
             "failover::rollout::tests::abandoned::a_rollback_behind_an_abandon_is_installed_and_restarts_the_held_host_only_behind_the_end",
+            "failover::rollout::tests::abandoned::an_exit_at_another_tenure_than_a_row_s_own_is_no_exit_of_that_row_or_of_its_cancel_request",
             "failover::zone_loop::tests::deploy::the_phase_that_decides_an_abandon_sends_the_owner_a_transfer_toward_itself_and_resends_it_until_an_end",
             "failover::zone_loop::tests::deploy::a_cancel_request_the_owner_s_report_names_received_is_sent_no_second_time",
             "failover::zone_loop::tests::deploy::the_cancel_request_goes_out_under_a_latched_halt_while_no_command_arrives",
             "failover::zone_loop::tests::deploy::a_successor_that_takes_the_record_holds_the_abandoned_slot_and_sends_the_cancel_request_itself",
             "failover::zone_loop::tests::deploy::a_tenure_that_shows_no_mark_keeps_its_slot_published_until_the_owner_s_restart_moves_the_record",
-            "failover::zone_loop::tests::deploy::a_survey_plans_no_designation_beside_an_abandoned_action_whose_end_the_gate_has_not_read"
+            "failover::zone_loop::tests::deploy::a_survey_plans_no_designation_beside_an_abandoned_action_whose_end_the_gate_has_not_read",
+            "failover::zone_loop::tests::deploy::the_phase_sends_one_cancel_request_a_tenure_until_the_gate_reads_its_end"
           ]
         },
         "inspect_cli": {
