@@ -433,7 +433,7 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   that window before the first batch starts.
 - **Action:** start the zone's hosts `{return_batch}` at a time, one partition before the next:
   `TBD - BLOCKS EXECUTION` (the instance start is outside this repository, the supervisor this repository
-  holds, `kestrike-owner supervise` under the unit `kestrike-owner@.service`, runs a lab build alone, and the owner
+  holds, the owner binary's word `supervise` under the unit `kestrike-owner@.service`, runs a lab build alone, and the owner
   has not set the batch size). Wait for step 4 on each batch before the next. Right before each start, of a
   batch, of a host within a batch or of the hosts of a cycle, read `holds.operator` in the current document
   and record it as read. Require an admitted tick as in step 2; on directory refusal start nothing and take

@@ -88,7 +88,7 @@
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"step": "1", "field": "Action"}],
    "in": [
-    "`kestrike-owner supervise`, the command of the unit `crates/kestrike-aws/kestrike-owner@.service`, runs the supervisor core (`host/supervise.rs`) in a parent process (`bind/supervise/shell.rs`)"
+    "the owner binary's word `supervise`, the command of the unit `crates/kestrike-aws/kestrike-owner@.service`, runs the supervisor core (`host/supervise.rs`) in a parent process (`bind/supervise/shell.rs`)"
    ]
   }
  ]

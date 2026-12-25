@@ -276,7 +276,7 @@ the deployment runs on AArch64.
     `Starting` status ahead of its role read: `begin` publishes it (`host/incarnation.rs`), and `incarnate` of
     the same file is the one caller of `begin`. Both take a `HostGate`, and the callers of `incarnate` on this
     tree are test code, the gated hardware test and a lab build of the owner binary (its word `run`), so no shipped binary publishes a `Starting` status, a parked
-    one or a held final one. The supervisor on this tree is a lab build's as well: `kestrike-owner supervise`,
+    one or a held final one. The supervisor on this tree is a lab build's as well: the owner binary's word `supervise`,
     the command of the unit `crates/kestrike-aws/kestrike-owner@.service`, runs the supervisor core
     (`host/supervise.rs`) in a parent process (`bind/supervise/shell.rs`) that starts each incarnation as its
     child `run` and reads each end through the child's process descriptor. Its policy is the core's backoff of
