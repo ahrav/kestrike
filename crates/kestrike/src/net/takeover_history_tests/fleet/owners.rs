@@ -1807,14 +1807,13 @@ impl Fleet<'_> {
         }
     }
 
-    pub(super) fn displaced_host(&self, at: usize) -> Option<Host> {
+    pub(super) fn unnamed(&self, at: usize, host: Host) -> bool {
         let key = crate::storage::store::Key::Shard(self.cells[at].placement.shard);
-        let stored = (self.store.0.borrow().current(&key)).map(|item| item.value.clone())?;
-        let record = ShardRecord::decode(&stored).ok()?;
-        let census = self.census_now(self.zone_of(at))?;
-        let slot = census.slot(record.shard)?;
-        let named = record.standby.is_some_and(|named| named != slot.host);
-        (named && slot.host != record.owner).then_some(slot.host)
+        let stored = (self.store.0.borrow().current(&key)).map(|item| item.value.clone());
+        let record = stored.and_then(|stored| ShardRecord::decode(&stored).ok());
+        record.is_some_and(|record| {
+            record.owner != host && record.standby.is_some_and(|named| named != host)
+        })
     }
 
     /// One view period of the wait of each attached host that the shard's volume record does not enroll: a running
@@ -1838,9 +1837,8 @@ impl Fleet<'_> {
         for at in 0..self.cells.len() {
             let placement = self.cells[at].placement;
             let volume = self.volume_now(at);
-            let displaced = self.displaced_host(at);
             let unenrolled = (volume.live_hosts())
-                .filter(|&host| volume.enrolled(host).is_none() || displaced == Some(host))
+                .filter(|&host| volume.enrolled(host).is_none() || self.unnamed(at, host))
                 .filter_map(|host| {
                     let member = self.member_of(host)?;
                     let of = self.topology.members[member];

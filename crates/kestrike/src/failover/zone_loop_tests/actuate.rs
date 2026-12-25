@@ -2002,8 +2002,21 @@ fn a_fresh_host_the_loop_designates_takes_the_retained_volume_over() {
     let mut d_record = None;
     let mut now_us = START;
     for _ in 0..80 {
+        let held: VolumeRecord = stored(&store, Key::Volume(volume_id()));
+        let waits = held.enrolled(d).map(|_| {
+            let run = crate::host::link::tests::run(1);
+            let of = (&takeover::holder_of(d), shard_now(&store).shard, run);
+            let status =
+                crate::host::recover::standing(of, (&held, &shard_now(&store)), None, false);
+            VolumeEntry {
+                phase: Some(status.phase),
+                ..status.entry.unwrap()
+            }
+        });
         for (writer, h) in writers.iter_mut().zip(&live) {
-            let sealed = writer.seal(&state, &[], now_us, now_us).unwrap();
+            let entries = waits.as_slice().iter().filter(|_| *h == d);
+            let entries: Vec<VolumeEntry> = entries.copied().collect();
+            let sealed = writer.seal(&state, &entries, now_us, now_us).unwrap();
             world.reports.insert(*h, sealed);
         }
         let survey = zone.survey(Ok(directory()), &mut world, now_us);

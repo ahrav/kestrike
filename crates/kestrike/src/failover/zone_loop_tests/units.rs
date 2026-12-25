@@ -714,7 +714,12 @@ fn restarted(cell: &mut Held, done: impl Fn(&Survey) -> bool) -> usize {
         if done(&survey) {
             return planned;
         }
-        assert_eq!(survey.plan().inflight, 1, "{:?}", survey.plan());
+        let (counted, warming) = (survey.plan().inflight, survey.plan().holds.warm_up);
+        assert!(
+            counted == 1 || (counted == 0 && warming),
+            "{:?}",
+            survey.plan()
+        );
         assert!(!attaches(&survey, 2), "{:?}", survey.plan().steps);
         planned += usize::from(!survey.plan().holds.warm_up);
     }

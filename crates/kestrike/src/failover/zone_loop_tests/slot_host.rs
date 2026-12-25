@@ -856,11 +856,12 @@ fn a_displaced_shard_runs_no_exposure_clock_while_its_named_standby_is_live() {
         assert_eq!(row(&tick).1, (Some(cell.now_us - opened_us), false));
     }
     assert_eq!(verdict_of(&tick.survey, first), Some(HostEvidence::Lost));
-    assert_eq!(row(&tick), (unconfirmed, (Some(target), false)));
+    let timed = (ShardState::NoCandidate, Some(Blocker::Placement));
+    assert_eq!(row(&tick), (timed, (Some(target), false)));
     assert_eq!(tick.part.standby, [0, 0, 1, 0, 0], "within at the target");
     cell.now_us += 1;
     let past = part_tick(&mut cell);
-    assert_eq!(row(&past), (unconfirmed, (Some(target + 1), true)));
+    assert_eq!(row(&past), (timed, (Some(target + 1), true)));
     assert_eq!(past.part.standby, [0, 0, 0, 1, 0]);
     assert_eq!(past.part.standby[3], alarm.fault);
     cell.clean();

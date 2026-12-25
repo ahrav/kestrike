@@ -4810,7 +4810,7 @@ impl<'c> Fleet<'c> {
         }
         for at in 0..cells {
             let host = self.topology.members[member].host;
-            let displaced = self.displaced_host(at) == Some(host);
+            let displaced = self.unnamed(at, host);
             let enrolled = || self.volume_read(at).1.enrolled(host).is_some();
             if !displaced || self.cells[at].holder == member || !enrolled() {
                 continue;

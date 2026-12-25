@@ -1121,7 +1121,7 @@ fn a_census_entry_at_the_target_of_a_single_reach_shard_holds_no_in_flight_unit(
 fn the_same_census_entry_beside_a_shared_shard_holds_the_in_flight_unit() {
     let mut cell = slot_at_target(Reach::Shared);
     let (surveys, _) = run(&mut cell);
-    assert_eq!(surveys[0].plan().inflight, 1);
+    assert_eq!(surveys[1].plan().inflight, 1);
     let first = surveys.iter().position(|survey| reserves(survey, 2));
     assert!(first.is_some_and(|tick| tick > 3), "{first:?}");
 }

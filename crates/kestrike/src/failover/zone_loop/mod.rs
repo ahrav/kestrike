@@ -50,6 +50,7 @@ pub mod plan;
 mod reclaim;
 pub mod replace;
 mod silent;
+mod slot;
 pub mod sources;
 pub mod status;
 

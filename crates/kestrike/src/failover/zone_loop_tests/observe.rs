@@ -195,7 +195,7 @@ impl Fixture {
             digests: BTreeMap::new(),
             suspects: BTreeMap::new(),
             health: BTreeMap::new(),
-            waiting: false,
+            waiting: true,
             stopped: std::collections::BTreeSet::new(),
             refusing: std::collections::BTreeSet::new(),
             writers,

@@ -609,14 +609,13 @@ fn an_enrolled_successor_that_seals_no_wait_entry_holds_no_in_flight_unit() {
 }
 
 #[test]
-fn a_standby_whose_process_never_starts_beside_an_owner_that_is_gone_or_seals_no_report_reads_protected()
- {
+fn a_standby_whose_process_stops_beside_an_owner_that_is_gone_or_seals_no_report_reads_protected() {
     for gone in [true, false] {
         let mut cell = Cell::new(6, 1);
         cell.fixture.waiting = true;
         let waits = (1..=6).map(|number| (number, 1));
-        cell.fixture.stopped.extend(waits);
         cell.run_until(80, Cell::designated);
+        cell.fixture.stopped.extend(waits);
         let record = cell.shard(1);
         let standby = record.standby.unwrap();
         match gone {
@@ -774,13 +773,24 @@ fn a_slot_whose_named_standby_reads_unknown_holds_no_in_flight_unit() {
     assert!(second.is_some(), "shard 2 takes its reservation");
 }
 
-#[test]
-fn an_enrolled_successor_that_never_waits_yields_its_slot_behind_the_bound() {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Beside {
+    WaitingStandby,
+    UnhealthyOwner,
+    FailingListing,
+}
+
+fn yields_at_the_bound(beside: Beside) {
     let (mut cell, silent, successor) = succeeding(6);
-    cell.fixture.stopped.clear();
+    let owner = cell.shard(1).owner;
+    match beside {
+        Beside::UnhealthyOwner => drop(cell.fixture.health.insert(owner.get(), UNHEALTHY)),
+        _ => cell.fixture.stopped.clear(),
+    }
     cell.fixture.stopped.insert((successor.get(), 1));
     let mut returned = None;
     for at in 0..20 {
+        cell.fixture.world.faults.instances = beside == Beside::FailingListing && at % 8 == 7;
         let (survey, named, slot) = tick(&mut cell);
         let steps = kinds(&survey);
         assert!(steps.iter().all(|step| step.0 != "designate"), "{steps:?}");
@@ -801,6 +811,11 @@ fn an_enrolled_successor_that_never_waits_yields_its_slot_behind_the_bound() {
     assert_eq!(state_of(survey.plan(), 1), PROTECTED);
     assert_eq!((named, slot), (Some(silent), Some(silent)));
     assert!(cell.volume(1).enrolled(successor).is_some());
+}
+
+#[test]
+fn an_enrolled_successor_that_never_waits_yields_its_slot_behind_the_bound() {
+    yields_at_the_bound(Beside::WaitingStandby);
 }
 
 #[test]
@@ -830,43 +845,13 @@ fn a_second_successor_replaces_a_first_that_never_waits_beside_a_silent_standby(
 }
 
 #[test]
-fn an_enrolled_successor_beside_an_unhealthy_owner_keeps_its_slot_and_is_designated_once_it_waits()
-{
-    let (mut cell, silent, successor) = succeeding(6);
-    let owner = cell.shard(1).owner;
-    cell.fixture.stopped.insert((successor.get(), 1));
-    cell.fixture.health.insert(owner.get(), UNHEALTHY);
-    for at in 0..20 {
-        let (survey, named, slot) = tick(&mut cell);
-        let steps = kinds(&survey);
-        let moves = |step: &(&str, Host)| step.0 == "designate" || step.0 == "reserve";
-        assert!(!steps.iter().any(moves), "tick {at}: {steps:?}");
-        assert_eq!((named, slot), (Some(silent), Some(successor)), "tick {at}");
-    }
-    cell.fixture.stopped.remove(&(successor.get(), 1));
-    let (survey, named, _) = tick(&mut cell);
-    assert_eq!(kinds(&survey), [("designate", successor)]);
-    assert_eq!(named, Some(successor));
-    assert_eq!(take_over(&cell, 1), successor);
+fn an_enrolled_successor_beside_an_unhealthy_owner_yields_its_slot_behind_the_bound() {
+    yields_at_the_bound(Beside::UnhealthyOwner);
 }
 
 #[test]
 fn a_failed_instance_listing_keeps_the_bound_of_an_enrolled_successor_that_never_waits() {
-    let (mut cell, silent, successor) = succeeding(6);
-    cell.fixture.stopped.clear();
-    cell.fixture.stopped.insert((successor.get(), 1));
-    let mut returned = None;
-    for at in 0..20 {
-        cell.fixture.world.faults.instances = at % 8 == 7;
-        let (survey, named, slot) = tick(&mut cell);
-        assert_eq!(named, Some(silent), "tick {at}");
-        if slot == Some(silent) {
-            assert_eq!(kinds(&survey), [("reserve", silent)], "tick {at}");
-            returned = Some(at);
-            break;
-        }
-    }
-    assert_eq!(returned, Some(12));
+    yields_at_the_bound(Beside::FailingListing);
 }
 
 /// The successor's host is lost behind its enrollment and ahead of its wait entry, in a zone with a third

@@ -14,6 +14,7 @@ use crate::failover::sim::host;
 use crate::failover::standbys::{Census, Need, Zone};
 use crate::failover::zone_loop::actuate::{Discard, Outcome, Reason, Reclaim, Verdict};
 use crate::failover::zone_loop::plan::{Context, Debts, Moves, Step, Survey, Unit, plan};
+use crate::failover::zone_loop::slot::Slots;
 use crate::failover::zone_loop::sources::{Attacher, DetachReply, Witness};
 use crate::failover::zone_loop::status::{Blocker, Exposure, ShardState};
 use crate::storage::store::Key;
@@ -1781,6 +1782,7 @@ fn a_shard_the_volume_record_does_not_name_starts_no_stuck_clock_on_the_named_sh
                     .filter(|step| matches!(step, Step::End { host, .. } if *host == candidate));
                 ends.extend(ending.map(|step| (at, *step)));
                 let sighted = cell.zone.sighted.get(&entry).map(|&(by, _, _)| (at, by));
+                let sighted = sighted.filter(|&(_, by)| by != shard(named));
                 sighting = sighting.or(sighted);
             }
             let live = cell.volume(named).live(candidate).is_some();
@@ -2110,6 +2112,7 @@ fn a_stuck_entry_that_binds_no_instance_is_refused_its_end_under_a_row_the_listi
         unrequestable_slot_host(|cell, candidate| rebind(cell, candidate, None));
     let stuck_us = cell.bounds.config().attach_stuck_us;
     let own = contradict(&mut cell, candidate);
+    drain_others(&mut cell, candidate);
     let owner = cell.shard(1).owner;
     let looked_up = |cell: &Cell| -> Vec<Peer> {
         let holder = poll::Holder {
@@ -2982,7 +2985,7 @@ fn an_end_step_refused_over_a_record_that_moved_behind_its_survey_returns_its_wr
 }
 
 #[test]
-fn a_slot_whose_end_the_plan_refuses_holds_no_unit_and_takes_no_attach_until_the_end_is_admitted() {
+fn a_slot_whose_end_the_plan_refuses_takes_no_attach_and_moves_to_another_host_at_its_bound() {
     let mut config = config_of(8);
     config.attach_stuck_us = 120 * S;
     config.enroll_inflight_max = 1;
@@ -2994,16 +2997,11 @@ fn a_slot_whose_end_the_plan_refuses_holds_no_unit_and_takes_no_attach_until_the
     let own = contradict(&mut cell, candidate);
     cell.restart();
     let restarted = cell.now_us;
-    let before = cell.volume(1);
     let end = Step::End {
         shard: shard(1),
         host: candidate,
     };
     let attaching = |step: &Step| matches!(step, Step::Attach { host, .. } if *host == candidate);
-    let unit = |survey: &Survey| {
-        let mut rows = survey.plan().shards.iter();
-        rows.find(|row| row.shard == shard(1)).unwrap().unit
-    };
     while cell.now_us - restarted < stuck_us + 300 * S {
         let at = cell.now_us;
         let (survey, outcomes) = cell.tick();
@@ -3011,7 +3009,6 @@ fn a_slot_whose_end_the_plan_refuses_holds_no_unit_and_takes_no_attach_until_the
         assert!(plan.inflight <= 1, "{at}: {:?}", plan.shards);
         if at - restarted >= stuck_us {
             assert_eq!(plan.refused, [end], "{at}");
-            assert_eq!(unit(&survey), Unit::Absent, "{at}: {:?}", plan.shards);
             assert!(!plan.steps.iter().any(attaching), "{at}: {:?}", plan.steps);
             let ran = outcomes.iter().find(|outcome| outcome.step == end);
             let ran = ran.map(|outcome| (outcome.verdict, outcome.reclaim));
@@ -3019,13 +3016,13 @@ fn a_slot_whose_end_the_plan_refuses_holds_no_unit_and_takes_no_attach_until_the
         }
     }
     assert!(cell.shard(2).standby.is_some());
-    assert_eq!(cell.volume(1), before);
-    assert_eq!(slot(&cell, 1).map(|slot| slot.host), Some(candidate));
+    let moved = slot(&cell, 1).map(|slot| slot.host);
+    assert!(moved.is_some_and(|host| host != candidate), "{moved:?}");
+    assert!(cell.volume(1).live(candidate).is_some());
 
     cell.fixture.world.detach(volume(1), own);
     let (survey, outcomes) = cell.tick();
     assert!(survey.plan().steps.contains(&end), "{:?}", survey.plan());
-    assert_ne!(unit(&survey), Unit::Absent, "{:?}", survey.plan().shards);
     let ran = outcomes.iter().find(|outcome| outcome.step == end);
     let ran = ran.map(|outcome| (outcome.verdict, outcome.reclaim));
     assert_eq!(ran, Some((Verdict::Advance, Some(Reclaim::Ended))));
@@ -3074,22 +3071,27 @@ fn waiting_end_holds_no_unit(third: bool) {
             let ran = outcomes.iter().find(|outcome| outcome.step == end);
             let ran = ran.map(|outcome| (outcome.verdict, outcome.reclaim));
             assert_eq!(ran, Some((Verdict::Wait(Reason::Unlisted), None)), "{at}");
-            assert_eq!(unit(&survey), Unit::Absent, "{at}: {:?}", plan.shards);
-            assert!(!plan.steps.iter().any(reserving), "{at}: {:?}", plan.steps);
+            let held =
+                third || (unit(&survey) == Unit::Absent && !plan.steps.iter().any(reserving));
+            assert!(held, "{at}: {:?} {:?}", plan.shards, plan.steps);
             waits += 1;
         }
     }
     assert!(waits > 20, "{waits}");
     assert!(cell.shard(2).standby.is_some(), "{third}");
-    assert_eq!(cell.volume(1), before);
-    assert_eq!(slot(&cell, 1).map(|slot| slot.host), Some(candidate));
+    match third {
+        true => assert_eq!(cell.shard(1).standby, Some(host(7))),
+        false => {
+            assert_eq!(cell.volume(1), before);
+            assert_eq!(slot(&cell, 1).map(|slot| slot.host), Some(candidate));
+        }
+    }
 
     let mut rows = cell.fixture.world.volumes.iter_mut();
     let row = rows.find(|row| row.volume == volume(1)).unwrap();
     row.attachments.retain(|id| !id.is_empty());
     let (survey, outcomes) = cell.tick();
     assert!(survey.plan().steps.contains(&end), "{:?}", survey.plan());
-    assert_ne!(unit(&survey), Unit::Absent, "{:?}", survey.plan().shards);
     let ran = outcomes.iter().find(|outcome| outcome.step == end);
     let ran = ran.map(|outcome| (outcome.verdict, outcome.reclaim));
     assert_eq!(ran, Some((Verdict::Advance, Some(Reclaim::Ended))));
@@ -3205,6 +3207,7 @@ fn the_plan_names_its_refused_ends_by_shard_and_then_by_entry() {
         stuck: &stuck,
         overdue: &none,
         silent: &BTreeSet::new(),
+        slots: &Slots::default(),
         units: &[],
         withheld: &withheld,
         unissued: &BTreeMap::new(),

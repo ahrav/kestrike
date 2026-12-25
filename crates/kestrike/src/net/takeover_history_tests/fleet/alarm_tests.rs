@@ -1014,7 +1014,9 @@ fn the_lone_volume_loss_fires_hold_device_and_volume_lost_and_their_controls_fai
             panic!("shard {shard}: one designation: {named:?}");
         };
         assert!(
-            successor != HOLDER && *until == round && Some(*from) < round,
+            successor != HOLDER
+                && *until == round.map(|round| round + super::reconcile::TICK_ROUNDS)
+                && Some(*from) < round,
             "shard {shard}: the run from {from} ends at {until:?}, the round H{} is named",
             successor - 1001
         );

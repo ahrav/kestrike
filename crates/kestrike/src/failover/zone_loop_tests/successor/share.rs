@@ -43,7 +43,7 @@ fn a_lone_silent_shard_takes_its_turns_inside_the_share() {
     let mut cell = zone(1, 16);
     stop_every_wait(&mut cell, 1);
     let turns: Vec<usize> = (starts(&mut cell, 200).iter()).map(|&(at, _)| at).collect();
-    assert_eq!(turns, [9, 23, 37, 86, 100, 149, 163]);
+    assert_eq!(turns, [9, 23, 37]);
 }
 
 fn lost_standby_s_start(silent: u32) -> (Starts, Option<(usize, u32)>) {

@@ -344,7 +344,8 @@ use crate::failover::zone_loop::observe::{
     debtor,
 };
 use crate::failover::zone_loop::replace::Unissued;
-use crate::failover::zone_loop::silent::{Named, Slots, UNHEALTHY_REPORTS};
+use crate::failover::zone_loop::silent::{Named, UNHEALTHY_REPORTS};
+use crate::failover::zone_loop::slot::Slots;
 use crate::failover::zone_loop::sources::{
     InstanceSource, ReportSource, Unreachable, VolumeSource,
 };
@@ -514,10 +515,9 @@ pub struct Context<'a> {
     /// The live, unenrolled entries of named standbys whose first attach request is `attach_stuck_us` old
     /// (`ZoneLoop::overdue`).
     pub overdue: &'a BTreeSet<(VolumeId, u32)>,
-    /// `ZoneLoop::silent` supplies the survey's silent shards, each with its named standby, and
-    /// `ZoneLoop::unwaited` the census slots whose enrolled host has sealed no wait entry inside the bound, each
-    /// with that host.
-    pub silent: &'a BTreeSet<(Shard, Host)>,
+    /// `ZoneLoop::silent` supplies the survey's silent shards.
+    pub silent: &'a BTreeSet<Shard>,
+    pub slots: &'a Slots,
     /// The census slots that held an in-flight unit behind the loop's last survey that read a census: the slots
     /// that survey counted and those the loop reserved behind it (UNITS). Empty for a loop that has read no
     /// census.
@@ -919,7 +919,8 @@ struct Zone<'a> {
     unrecalled: bool,
     stuck: &'a BTreeSet<(VolumeId, u32)>,
     overdue: &'a BTreeSet<(VolumeId, u32)>,
-    silent: &'a BTreeSet<(Shard, Host)>,
+    silent: &'a BTreeSet<Shard>,
+    slots: &'a Slots,
     units: &'a [(Shard, Host, Target)],
     withheld: &'a BTreeSet<Shard>,
     unissued: &'a Unissued,
@@ -996,6 +997,7 @@ impl<'a> Zone<'a> {
             stuck: context.stuck,
             overdue: context.overdue,
             silent: context.silent,
+            slots: context.slots,
             units: context.units,
             withheld: context.withheld,
             unissued: context.unissued,
@@ -1226,7 +1228,7 @@ impl<'a> Zone<'a> {
     /// SILENT-STANDBY: the record's standby where its shard is in the context's silent set.
     fn silent(&self, records: &ShardRecords) -> Option<Host> {
         let record = &records.record;
-        (record.standby).filter(|&standby| self.silent.contains(&(record.shard, standby)))
+        (record.standby).filter(|_| self.silent.contains(&record.shard))
     }
 
     fn sealed_wait(&self, records: &ShardRecords, host: Host) -> bool {
@@ -1236,15 +1238,14 @@ impl<'a> Zone<'a> {
 
     fn waits(&self, records: &ShardRecords, host: Host) -> bool {
         let record = &records.record;
-        if self.refuses(records, host) {
-            return false;
-        }
-        if records.active.enrolled(host).is_none() {
-            return true;
-        }
-        let displaces = (record.standby)
-            .is_some_and(|named| named != host && self.verdict(named) == HostEvidence::Live);
-        !displaces || self.sealed_wait(records, host)
+        let named = (record.standby).is_some_and(|named| named != host);
+        let asked = named && records.active.enrolled(host).is_some();
+        !self.refuses(records, host) && (!asked || self.sealed_wait(records, host))
+    }
+
+    fn timed_out(&self, records: &ShardRecords, host: Host) -> bool {
+        let record = &records.record;
+        record.standby != Some(host) && self.slots.failed(record.shard, host)
     }
 
     fn unhealthy(&self, host: Host) -> bool {
@@ -1281,7 +1282,8 @@ impl<'a> Zone<'a> {
         self.lost(host)
             || standbys::own_entry_closed(&records.active, host)
             || drained(self.view, records, host)
-            || self.silent.contains(&(records.record.shard, host))
+            || self.silent(records) == Some(host)
+            || self.timed_out(records, host)
             || (records.record.standby != Some(host) && self.unhealthy(host))
             || self.refuses(records, host)
     }
@@ -1337,6 +1339,7 @@ impl<'a> Zone<'a> {
                     .is_some_and(|view| Self::unwithdrawn(view, records))
                 && !(self.hosts.get(&slot.host)).is_some_and(|view| self.undated(view, records))
                 && !idle(slot.host)
+                && !self.slots.unready(record.shard, slot.host)
         })?;
         let kept = (self.units).contains(&(record.shard, slot.host, slot.target));
         Some((slot, if kept { Claim::Kept } else { Claim::Asks }))
@@ -1786,7 +1789,6 @@ impl<'a> Zone<'a> {
                         .err()
                 })
                 .map(|(_, blocker, _)| blocker)
-                .or((!self.waits(records, host)).then_some(Blocker::NoEligibleHost))
                 .or((self.moving.holds(host)).then_some(Blocker::NoEligibleHost))
                 .or((self.hosts.get(&host))
                     .is_some_and(|view| Self::unwithdrawn(view, records))
@@ -1803,7 +1805,8 @@ impl<'a> Zone<'a> {
                 .or(held.then_some(Blocker::DeviceFailureHold))
                 .or(refused)
                 .or(unopened.then_some(Blocker::NoEligibleHost));
-            let step = step.filter(|_| !held && refused.is_none());
+            let waits = self.waits(records, host);
+            let step = step.filter(|_| !held && refused.is_none() && waits);
             let work = step.map_or(Work::Idle, |step| Work::InFlight(need, step));
             return (
                 ShardState::Enrolling { need, phase, host },
@@ -1852,6 +1855,7 @@ impl<'a> Zone<'a> {
             .filter(|view| !Self::unwithdrawn(view, records))
             .filter(|view| !self.undated(view, records))
             .filter(|view| self.silent(records) != Some(view.entry.host))
+            .filter(|view| !self.timed_out(records, view.entry.host))
             .filter(|view| self.waits(records, view.entry.host))
             .filter(|view| view.unhealthy == 0 || keeps(view.entry.host))
             .filter(|view| fixed.is_none_or(|host| view.entry.host == host))
@@ -2428,7 +2432,7 @@ impl<'a> Zone<'a> {
         let mut skipped = Vec::new();
         let mut paced = Vec::new();
         let mut waiting: Vec<Start<'a>> = Vec::new();
-        let silenced: BTreeSet<Shard> = self.silent.iter().map(|&(shard, _)| shard).collect();
+        let silenced = self.silent;
         let half = (config.attach_starts_per_window as usize).div_ceil(2);
         let mut held = (context.starts.iter())
             .filter(|((shard, ..), at)| in_window(**at) && silenced.contains(shard))
@@ -3197,7 +3201,11 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
                     .filter(|&host| !waits(host))
                     .collect();
                 let (mut plan, work, silent) = zone.assess(records, &running);
-                let claim = claim.filter(|_| plan.state != ShardState::StandbyUnknown);
+                let owed = !matches!(
+                    plan.state,
+                    ShardState::StandbyUnknown | ShardState::OwnerUnknown
+                );
+                let claim = claim.filter(|_| owed);
                 let work = match work {
                     Work::InFlight(_, Step::Attach { host, .. }) if barred(host) => Work::Idle,
                     work => work,
@@ -3499,7 +3507,8 @@ pub struct Survey {
     status: ZoneStatus,
     moves: Moves,
     /// The shards whose named standby the survey read silent (SILENT-STANDBY).
-    silent: BTreeSet<(Shard, Host)>,
+    silent: BTreeSet<Shard>,
+    failed: BTreeSet<(Shard, Host)>,
     issued: Arc<()>,
 }
 
@@ -3523,8 +3532,12 @@ impl Survey {
 
     /// The shards whose named standby the plan read silent (SILENT-STANDBY), which the reservation of a successor
     /// takes as that standby's loss evidence.
-    pub(super) fn silent(&self) -> &BTreeSet<(Shard, Host)> {
+    pub(super) fn silent(&self) -> &BTreeSet<Shard> {
         &self.silent
+    }
+
+    pub(super) fn failed(&self) -> &BTreeSet<(Shard, Host)> {
+        &self.failed
     }
 
     /// The survey's parts for a case to change before it actuates. The survey keeps its identity and its reading
@@ -3632,8 +3645,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         self.recall(&observation, (started_us, now_us));
         let stuck = self.stuck(&observation, now_us);
         let overdue = self.overdue(&observation, now_us);
-        let mut silent = self.silent(&observation, now_us);
-        silent.extend(self.unwaited(&observation, now_us));
+        let silent = self.silent(&observation, now_us);
+        let failed = self.slots(&observation, now_us);
         let withheld = super::deploy::held(self.deploy.as_ref(), &observation);
         let moving = self.moving();
         let config = self.bounds.config();
@@ -3686,6 +3699,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             stuck: &stuck,
             overdue: &overdue,
             silent: &silent,
+            slots: &memory.slots,
             units: &memory.units,
             withheld: &withheld,
             unissued: &self.unissued,
@@ -3776,6 +3790,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             status,
             moves: moving,
             silent,
+            failed,
             issued,
         }
     }

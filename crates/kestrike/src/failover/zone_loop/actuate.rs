@@ -853,7 +853,8 @@ pub(super) struct Tick<'a> {
     pub(super) fresh: BTreeMap<VolumeId, Vec<String>>,
     pub(super) named: BTreeSet<Shard>,
     /// The shards whose named standby the survey read silent (SILENT-STANDBY in `zone_loop::silent`).
-    pub(super) silent: &'a BTreeSet<(Shard, Host)>,
+    pub(super) silent: &'a BTreeSet<Shard>,
+    pub(super) failed: &'a BTreeSet<(Shard, Host)>,
 }
 
 impl Tick<'_> {
@@ -866,10 +867,11 @@ impl Tick<'_> {
         let held = records(self.view, shard);
         let yields = held.is_some_and(|held| drained(self.view, held, host));
         let named = held.is_some_and(|held| held.record.standby == Some(host));
-        let silent = self.silent.contains(&(shard, host));
+        let silent = named && self.silent.contains(&shard);
+        let timed = !named && self.failed.contains(&(shard, host));
         let unhealthy = !named && unhealthy(self.view, host);
         let refuses = held.is_some_and(|held| refuses(report(self.view, host), &held.record));
-        let failed = yields || silent || unhealthy || refuses;
+        let failed = yields || silent || timed || unhealthy || refuses;
         lost(self.view, host) || failed || self.ended.contains(&(shard, host))
     }
 }
@@ -931,6 +933,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             fresh: BTreeMap::new(),
             named: BTreeSet::new(),
             silent: survey.silent(),
+            failed: survey.failed(),
         };
         let config = self.bounds.config();
         let mut budget = Budget {
@@ -1013,6 +1016,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     self.step(gate, &mut tick, step, &mut budget, effects);
                 (verdict, reply, reclaim, None)
             };
+            if let Step::RecordAttach { shard, host, .. } | Step::Attach { shard, host, .. } = step
+            {
+                self.survey.slots.stepped(shard, host, verdict);
+            }
             self.count(step, verdict, reply, reclaim);
             if matches!(step, Step::Replace { .. }) && budget.calls < calls {
                 self.called.insert(shard, now_us);

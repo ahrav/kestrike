@@ -337,13 +337,7 @@ fn a_wide_shard_s_row_and_exposure_clock_stand_from_its_first_wide_survey_and_ta
     };
     let narrow = silent_tick(&mut fixture, &[], NAMED);
     assert_eq!(read(&narrow), ((ShardState::Protected, None), None, false));
-    assert!(
-        !narrow
-            .survey
-            .silent()
-            .iter()
-            .any(|&(shard, _)| shard == id(1))
-    );
+    assert!(!narrow.survey.silent().contains(&id(1)));
 
     chain_of(&fixture.store, NARROW_END + 1);
     let stored = {
@@ -363,11 +357,7 @@ fn a_wide_shard_s_row_and_exposure_clock_stand_from_its_first_wide_survey_and_ta
     assert_eq!(target_us, 600 * S);
     for at in 1..=70 {
         let tick = silent_tick(&mut fixture, &[], NAMED + at * 10 * S);
-        let silent = tick
-            .survey
-            .silent()
-            .iter()
-            .any(|&(shard, _)| shard == id(1));
+        let silent = tick.survey.silent().contains(&id(1));
         assert_eq!(silent, at >= 10, "{at}0 s: the survey's silent set");
         let open_us = (at - 1) * 10 * S;
         let row = ((ShardState::NoCandidate, None), Some(open_us), at >= 62);
@@ -419,11 +409,7 @@ fn a_wide_shard_whose_standby_lists_the_role_from_no_waiting_process_reads_prote
     for at in 1..=30 {
         fixture.publish(standby, &[listed]);
         let tick = silent_tick(&mut fixture, &[standby], NAMED + at * 10 * S);
-        let silent = tick
-            .survey
-            .silent()
-            .iter()
-            .any(|&(shard, _)| shard == id(1));
+        let silent = tick.survey.silent().contains(&id(1));
         assert_eq!(silent, at >= 10, "{at}0 s: the survey's silent set");
         let row = match silent {
             false => ((ShardState::Protected, None), None),

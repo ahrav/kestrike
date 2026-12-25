@@ -148,6 +148,7 @@ fn a_detached_owner_s_successor_parks_on_its_refusal_and_pages_where_its_registr
         "owner-attach-ended",
         "owner-stalled",
         "shard-silent",
+        "standby-silent",
     ];
     for root in ROOTS {
         for lead in [20, 60] {
@@ -562,8 +563,8 @@ fn past_the_restart_grace_a_parked_target_brings_no_takeover_and_a_silent_one_br
         refused(1003),
         done(1, H3),
         done(2, H3),
-        refused(1005),
-        done(5, H5),
+        refused(1002),
+        done(5, 1005),
     ];
     let halted = [
         ("owner-stalled", TICKET),
@@ -587,6 +588,7 @@ fn past_the_restart_grace_a_parked_target_brings_no_takeover_and_a_silent_one_br
         let read = pages(&silent, &[HANDED_AT], H5);
         let rows = with_row(&halted, ("producer-missing", TICKET));
         let rows = with_row(&rows, ("owner-attach-ended", TICKET));
+        let rows = with_row(&rows, ("standby-silent", TICKET));
         assert_eq!(read.rows(), rows, "{:?}", silent.case.trace);
         assert!(read.parked.iter().all(Held::is_empty), "{:?}", read.parked);
         assert_eq!(takeovers(&silent.report), taken, "{:?}", silent.case.trace);

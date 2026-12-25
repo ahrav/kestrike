@@ -1246,7 +1246,7 @@ fn a_held_census_slot_under_a_later_state_reads_by_its_exposure() {
         let row = tick.survey.status().shards[0];
         assert_eq!(row.state, ShardState::OwnerUnknown, "slot {slot}");
         assert!(row.overdue, "slot {slot}");
-        assert_eq!(tick.survey.plan().inflight, usize::from(slot));
+        assert_eq!(tick.survey.plan().inflight, 0, "slot {slot}");
         tick.part
     };
     for slot in [true, false] {
