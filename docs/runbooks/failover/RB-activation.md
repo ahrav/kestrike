@@ -270,7 +270,7 @@ the deployment runs on AArch64.
     incarnation can run behind that status: on this tree the serving duties publish a tenure's last status in
     the phase its authority holds, the wait of a standby or unnamed host publishes `Standby` behind its role reads (`stand_by` in `host/recover.rs`), and each incarnation publishes a
     `Starting` status ahead of its role read: `begin` publishes it (`host/incarnation.rs`), and `incarnate` of
-    the same file is the one caller of `begin`. Both take a `HostGate`, and a default build compiles no constructor of one (`host/gate.rs`): test builds construct it, and so does a build under the lab cfg, which
+    the same file is the one caller of `begin` outside test code. Both take a `HostGate`, and a default build compiles no constructor of one (`host/gate.rs`): test builds construct it, and so does a build under the lab cfg, which
     no shipped binary is. So no default build calls `incarnate`, and no shipped binary publishes a `Starting` status, a parked
     one or a held final one. A held end is outside the bound: the agent reads the
     process held from its final status, or from the exit label `held` that its successor's statuses carry,
