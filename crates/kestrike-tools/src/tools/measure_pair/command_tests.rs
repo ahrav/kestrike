@@ -2125,6 +2125,36 @@ fn a_link_that_returns_no_error_is_held_to_the_file_that_was_written() {
     assert_eq!(*syncs.borrow(), 2, "no sync behind such a link");
 }
 
+/// [`created`] uses the identity of the directory entry at `path` to verify publication.
+#[test]
+fn a_symbolic_link_at_the_record_s_name_is_another_file_than_the_record() {
+    let desk = Desk::new();
+    let (path, other) = (desk.path("record.json"), desk.path("other.json"));
+    let whole = |file: &mut dyn Write| file.write_all(b"{}\n");
+    let syncs = RefCell::new(0);
+    let synced = |file: &File| {
+        *syncs.borrow_mut() += 1;
+        file.sync_all()
+    };
+    let led = |file: &File, held: &File, _: &CStr| {
+        linked(file, held, c"other.json")?;
+        std::os::unix::fs::symlink("other.json", &path)
+    };
+    let unknown = created(&path, whole, synced, led);
+    let expected = format!(
+        "{path:?}: whether the record is written is unknown: its link returned no error, and \
+         its name is not held to the file that was written (another file stands at its name)"
+    );
+    assert_eq!(unknown, Err(expected));
+    assert_eq!(*syncs.borrow(), 1, "the one sync stands ahead of the link");
+    let entry = fs::symlink_metadata(&path).expect("the entry at the record's name reads");
+    assert!(entry.file_type().is_symlink(), "the symbolic link stays");
+    let leads = fs::read_link(&path).expect("the symbolic link reads");
+    assert_eq!(leads, Path::new("other.json"));
+    let stands = fs::read_to_string(&other).expect("the file stands under the other name");
+    assert_eq!(stands, "{}\n");
+}
+
 /// Behind a link's error, a name that was the file's own at the look beside a file that holds
 /// no link leaves the outcome unknown. The link sets the record's own file at its name and
 /// returns an error, and the read of the file's status hands back the status that the file
