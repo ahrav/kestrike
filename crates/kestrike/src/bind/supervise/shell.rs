@@ -449,13 +449,16 @@ impl Shell<'_> {
             }
             return Ok(None);
         };
+        // The end's time is the reading right behind the wait: what the drain writes is no part of the
+        // child's run, and the core counts its backoff from this time.
+        let ended_us = self.now_us();
         if self.heard(&mut child, DRAIN) {
             let at_us = self.now_us();
             let bound = DRAIN * LINE_BYTES;
             let written = self.record.cut(child.incarnation, at_us, bound);
             self.noted(written, "cut");
         }
-        Ok(self.ended(&child, status))
+        Ok(self.ended(&child, status, ended_us))
     }
 
     /// Takes the lines `child` has written to its standard output, in `reads` reads at most: an open line
@@ -475,11 +478,10 @@ impl Shell<'_> {
         })
     }
 
-    /// Reads the end `status` of `child`, which the wait through its descriptor returned, writes the
-    /// record's `end` line and gives the core the end. An exit code names the label the caller's table
+    /// Reads the end `status` of `child`, which the wait through its descriptor returned at `now_us`, writes
+    /// the record's `end` line and gives the core the end. An exit code names the label the caller's table
     /// gives it, and a death by signal names none.
-    fn ended(&mut self, child: &Child, status: ExitStatus) -> Option<Output> {
-        let now_us = self.now_us();
+    fn ended(&mut self, child: &Child, status: ExitStatus, now_us: u64) -> Option<Output> {
         let (waited, label) = match status.code() {
             Some(code) => {
                 let exited = (self.program.exited)(code, child.carried);

@@ -4,7 +4,8 @@
 //! newest open line the child printed.
 //!
 //! A line of the record is its kind, then `volume=`, `incarnation=` and `at_us=`, the reading of the host's
-//! boot clock in microseconds at which the shell wrote it, then the kind's own fields:
+//! boot clock in microseconds at which the shell wrote it, or for an `end` line the reading right behind the
+//! wait that returned the end, then the kind's own fields:
 //!
 //! - `start`: `pid=`, the child's process ID; `started=`, the clock tick since boot its process started in,
 //!   or `none` where the process table did not show it; `command=`, its command line to the line's end.
