@@ -3796,7 +3796,17 @@
             "failover::reconcile_tests::a_gone_entry_that_the_owed_mark_can_shed_admits_an_attach_to_the_last_free_row",
             "failover::zone_loop::tests::fence_waits::a_listing_that_reads_on_every_second_survey_restarts_no_bound",
             "failover::zone_loop::tests::fence_waits::a_survey_that_cannot_read_the_shard_keeps_each_wait_s_clock_and_counts_no_line",
-            "failover::zone_loop::tests::fence_waits::an_end_waits_where_a_listing_of_the_same_tick_holds_an_identifier_that_is_no_instance_id"
+            "failover::zone_loop::tests::fence_waits::an_end_waits_where_a_listing_of_the_same_tick_holds_an_identifier_that_is_no_instance_id",
+            "failover::zone_loop::tests::last_mark::no_write_completes_the_set_while_the_newest_listing_shows_a_fenced_host",
+            "failover::zone_loop::tests::last_mark::no_write_completes_the_set_beside_a_peer_parked_at_each_of_its_writes",
+            "failover::zone_loop::tests::last_mark::a_last_write_in_flight_loses_once_a_host_of_the_set_lists_again",
+            "failover::zone_loop::tests::last_mark::a_last_write_that_lands_ahead_of_the_barrier_completes_the_set_and_the_next_actuation_pages",
+            "failover::zone_loop::tests::last_mark::a_host_that_stays_listed_costs_one_write_of_the_volume_record_for_each_sighting",
+            "failover::zone_loop::tests::last_mark::a_relisting_on_a_tick_that_holds_the_release_back_starts_the_kept_listing_again",
+            "failover::zone_loop::tests::last_mark::a_gone_write_beside_a_live_owner_lands_while_a_stray_instance_is_listed",
+            "failover::zone_loop::tests::takeover_set::an_end_parked_between_its_reads_keeps_the_entry_of_a_host_that_takes_over_meanwhile",
+            "failover::zone_loop::tests::takeover_set::an_end_judged_over_an_unpaired_attach_keeps_an_entry_that_enrolls_ahead_of_its_reads",
+            "failover::zone_loop::tests::fence_waits::the_fleet_s_judge_derives_each_overdue_line_that_the_loop_adds_for_each_displaced_host"
           ]
         },
         "inspect_cli": {
