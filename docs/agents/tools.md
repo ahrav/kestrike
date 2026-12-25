@@ -797,7 +797,13 @@ counts as none. Reachability is by word: an `action`, `def`, `val` or `pure def`
 the case's entries or the code of an item that stays holds its name as a word, so a field or a parameter
 that shares a definition's name keeps that definition. Items of the other kinds always stay. Each mutation
 changes a pruned instance by itself: leaving one mutation out gives another pruned text and leaves each
-later mutation's target present once, and a case that breaks either rule is a `Refusal`. `model` of the
+later mutation's target present once, and a case that breaks either rule is a `Refusal`. `instance` splits a
+model's text whole once for the cases that follow one another on it: it keeps the split of the text last read
+under each family's rule for names, with the items that each item's code names, and a case's instance is a
+search of that graph. A mutation whose target lies in one item is read from that item's lines alone, where
+the edited lines still split as the one item of the same kind and name, leave no string or comment open
+and end with the same count of open parentheses and brackets; every other mutation is read from the whole
+mutated text, so an instance and a `Refusal` are those of the whole text's prune. `model` of the
 same file reads the pure form of `source/file` as strict UTF-8 with its line ends normalised. Its
 `Refusal` names that path where the open fails, where the opened entry is no regular file, where the bytes
 are no UTF-8 and where the close fails, and it reports a close error in preference to a check or read

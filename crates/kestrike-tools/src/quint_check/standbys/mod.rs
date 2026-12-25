@@ -12,6 +12,8 @@ mod tables;
 #[cfg(test)]
 mod fixtures_tests;
 #[cfg(test)]
+mod reduce_tests;
+#[cfg(test)]
 mod roots_tests;
 #[cfg(test)]
 mod standbys_tests;
