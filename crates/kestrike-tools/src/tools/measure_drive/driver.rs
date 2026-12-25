@@ -549,9 +549,11 @@ impl<C: Client, W: Write> Run<'_, C, W> {
             let saturation = tape.saturation();
             let cycle = |at: usize, now_us: u64| {
                 let open = now_us.saturating_sub(begin_us) < span_us;
-                let within = (at as u64) < budget;
-                spent.set(spent.get() || (open && !within));
-                (open && within).then(|| &saturation[at % saturation.len()])
+                if open && (at as u64) >= budget {
+                    spent.set(true);
+                    return None;
+                }
+                open.then(|| &saturation[at % saturation.len()])
             };
             run.closed(Phase::Saturation, slots, cycle, rows)?;
             match spent.get() {
