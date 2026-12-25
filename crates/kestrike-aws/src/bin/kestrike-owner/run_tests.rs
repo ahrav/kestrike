@@ -74,7 +74,8 @@ fn words(words: &[&str]) -> Vec<OsString> {
 }
 
 /// The one form reads into its three values, for each label's word, with the label the written pairs give
-/// it; every other command line reads as none: a word missing or added, the words in another order, an
+/// it, and the incarnation reads through its whole type: the widest, 2^64 - 1, reads as itself. Every other
+/// command line reads as none: a word missing or added, the words in another order, an
 /// incarnation of zero, beyond its type or no number, a label outside the closed set, and the one form with
 /// one of its three flag words in another spelling and every other word as it reads.
 #[test]
@@ -93,6 +94,16 @@ fn the_one_command_line_reads_into_its_words_and_every_other_reads_as_none() {
         assert_eq!(Some(read.incarnation), Incarnation::new(7));
         assert_eq!(read.ended, label);
     }
+    let widest = [
+        "--config",
+        "/etc/owner.conf",
+        "--incarnation",
+        "18446744073709551615",
+        "--ended",
+        "none",
+    ];
+    let read = Words::read(&words(&widest)).expect("the widest incarnation");
+    assert_eq!(Some(read.incarnation), Incarnation::new(u64::MAX));
     let refused: [&[&str]; 9] = [
         &[],
         &["--config", "/etc/owner.conf", "--incarnation", "7"],
