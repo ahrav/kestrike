@@ -272,6 +272,8 @@ fn closed(mut lines: Vec<String>, changes: &[(&str, i64)]) -> Vec<String> {
 /// stamp while `concurrency` others span that stamp, or while one fewer span it and one more
 /// starts at it on the row ahead. The command prints no line for it and exits
 /// 1 with the point's refusal, a row's with its line number.
+/// Each steady-phase fill immediately follows a GET with outcome `miss` in the same phase, so
+/// the command refuses a fill on the phase's first row at that row.
 #[test]
 fn each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it() {
     let base = driver();
@@ -447,6 +449,15 @@ fn each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it() {
                 &[("fills", 1), ("read_back", 1)],
             ),
             row(fill + 1, UNANSWERED),
+        ),
+        (
+            closed(
+                edited(&base, |lines| {
+                    lines.insert(steady.start, base[fill].clone())
+                }),
+                &[("fills", 1), ("read_back", 1)],
+            ),
+            row(steady.start, UNANSWERED),
         ),
         (reversed, row(slow + 1, REVERSED)),
         (passed_over, row(lone + 2, PASSED_OVER)),
@@ -632,6 +643,8 @@ fn the_most_requests_in_flight_count_each_request_through_its_end() {
 /// ahead of it that differ, is refused for less than 64 KiB: the ends that those two
 /// judgments keep stand behind both sweeps, and the first keeps one end a steady row where a
 /// row of the phase started behind its first attempt, as rows of the fixture do.
+/// Each steady-phase fill immediately follows a GET with outcome `miss` in the same phase, so
+/// the command refuses a fill on the phase's first row at that row.
 /// The command exits 1 with no line for each file.
 ///
 /// The control is the fixture itself: every such point matches, the judgment builds the tape
@@ -675,6 +688,12 @@ fn a_point_that_reads_no_tape_row_is_refused_ahead_of_the_tape() {
         edited(&base, |lines| drop(lines.remove(fill))),
         &[("fills", -1), ("read_back", -1)],
     );
+    let leading = closed(
+        edited(&base, |lines| {
+            lines.insert(steady.start, base[fill].clone())
+        }),
+        &[("fills", 1), ("read_back", 1)],
+    );
     let last = steady.end - 1;
     let lost: i64 = member(&base[last], 7).parse().expect("a hit's compared");
     let ending = with(&with(&base[last], 6, "\"miss\""), 7, "null");
@@ -714,6 +733,7 @@ fn a_point_that_reads_no_tape_row_is_refused_ahead_of_the_tape() {
             COUNTS.to_owned(),
             1 << 12,
         ),
+        (WORKLOAD, leading, row(steady.start, UNANSWERED), 1 << 12),
         (WORKLOAD, unfilled, row(miss, UNFILLED), 1 << 12),
         (WORKLOAD, ending, row(last, UNFILLED), 1 << 12),
         (
