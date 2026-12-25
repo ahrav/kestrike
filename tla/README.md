@@ -1027,7 +1027,8 @@ the receipt written back unchanged at the witness's reads) and, behind its
 acknowledged write-backs over bound instances alone, leaves the detach
 requests to `Send`, one bound instance a request, with the reread of the
 receipt and the shard record (`Reread`, `Reconciler::barred_stands`) ahead
-of each later request of the batch; `Foreign` alarms a listing of instances
+of each later request of the batch, where the code rereads ahead of the first
+as well; `Foreign` alarms a listing of instances
 the witness binds no entry for; `Keep` keeps a clean listing taken a settle
 period behind the origin as the first; and `Flip`, at a second clean listing
 a settle period behind the first, checks the witness's reads
@@ -1054,7 +1055,7 @@ spare stands on a live host behind a fence of its own. A held receipt or a
 committed flip refuses the abandon. A hold is two writes, the receipt
 written held (`Hold`, `Reconciler::latch`) and behind it the shard record
 written back at a read of its own (`HoldBack`, HOLD-BARRIER,
-`Reconciler::hold_barrier`). The environment's steps are `Relist`, `Leave`
+`Reconciler::bar_hold`). The environment's steps are `Relist`, `Leave`
 (a requested detach takes effect), `Evidence` (the loss evidence turns),
 `Restart`, `SpareLost`, `Elapse` (a fence's bound passes), `Age` (a loop's
 loss-stage bound passes, `FENCE_PERIODS` settle periods from its first
@@ -1230,16 +1231,17 @@ The model abstracts these things, and each bounds what a pass shows:
   `LfNoHeldRequest` reaches it in 8 states. A hold that latches
   between a later request's reread and that request does not stop it;
   `LfNoHeldLaterRequest` reaches it in 15 states. The code rereads both
-  records at the barrier's end as well, ahead of the first request
-  (`Reconciler::bar_marked`), which shortens that window; the model leaves
-  that reread out, a superset of the code's runs. One detach request goes out
+  records at the barrier's end (`Reconciler::bar_marked`) and ahead of the
+  first request as well (`Reconciler::barred_stands`), which shortens that
+  window to the one between a reread and its request; the model leaves both
+  rereads out, a superset of the code's runs. One detach request goes out
   behind such a hold, since the next reread refuses, and the code keeps every
   owner, generation and open as a detach sent just ahead of the hold keeps
   them:
   - The hold's own effect. `Reconciler::latch`
     (`crates/kestrike/src/failover/reconcile.rs`) writes the receipt held by an
     exact-version write and then writes the shard record back behind it
-    (HOLD-BARRIER, `Reconciler::hold_barrier`). `flip_to` then refuses the
+    (HOLD-BARRIER, `Reconciler::bar_hold`). `flip_to` then refuses the
     witness's receipt read at the moved version (the compare of the receipt's
     version in `Reconciler::fenced_flip`) and the held receipt behind the
     displaced write (`unheld`, called in `flip_over`), a commit parked at an
@@ -1251,7 +1253,7 @@ The model abstracts these things, and each bounds what a pass shows:
     displaced owner stays the shard's one owner, or a commit between the hold's
     two writes has moved it to the spare's volume, which the request does not
     name. In both no successor holds state the request could remove.
-  - The receipt's next reread. Ahead of each later request of the batch the
+  - The receipt's next reread. Ahead of each request of the batch the
     step rereads the shard record and the receipt at the barrier's versions
     (`Reconciler::barred_stands`, called in the request loop of
     `ZoneLoop::promote`). The hold moved the receipt, so the reread refuses
@@ -1279,25 +1281,30 @@ The model abstracts these things, and each bounds what a pass shows:
   loop writes its barrier and pauses, the other reads that barrier's version,
   settles and flips, and the paused request goes out inside that settle or
   behind the flip's commit. The other five invariants of `Safety` hold there
-  (8,167,099 classes of states). The code bounds what follows, and leaves the
-  pause without a bound:
+  (8,167,099 classes of states). The code bounds the pause and what follows
+  it:
   - The settle covers a request sent within a tick of its barrier. The other
     loop's origin stands a tick behind its first survey past its read of the
     barrier's version (`ZoneLoop::fence`, `Fencing::stamp`), so its first
     listing stands a tick and a settle period or more behind the barrier, and
     its flip a further settle period: 310 and 610 seconds at the defaults
-    (`TICK_US`, `DETACH_SETTLE_US`). A longer pause cuts the settle by what it
-    passes the tick.
-  - The pause lasts as long as the loop's thread stands still.
-    `ZoneLoop::actuate` reads its clock once, at entry, and the request's one
-    deadline starts just before its send
+    (`TICK_US`, `DETACH_SETTLE_US`).
+  - The pause stays below a tick up to the loop's last read of its clock.
+    `ZoneLoop::promote` reads the loop's clock (`LoopClock`) ahead of the
+    barrier and ahead of each request, and sends none from a tick on. So the
+    other loop's first listing stands a settle period or more behind the start
+    of each request, and less than the tick more that `FlipBehindDetaches`
+    names where the request starts in the tick after its barrier's. A thread
+    that stands still between that last read and the send is held by no check,
+    and the request's one deadline starts just before its send
     (`fn send` in `crates/kestrike-aws/src/ec2/actions.rs`).
-  - `Reconciler::barred_stands` rereads the receipt and the shard record at the
-    barrier's end and ahead of each later request, and stops the batch where
-    either moved. A loop can settle over clean listings with no write of
-    either, so the reread passes until that loop's flip commits. At most one
-    request of the paused batch goes out behind the commit, the one whose
-    reread stood ahead of it.
+  - `Reconciler::barred_stands` rereads the receipt and the shard record, and
+    the displaced volume's record for a takeover's mark, ahead of each request,
+    and stops the batch where either version moved or the mark stands. A loop
+    can settle over clean listings with no write of any of the three, so the
+    reread passes until that loop's flip commits. At most one request of the
+    paused batch goes out behind the commit, the one whose reread stood ahead
+    of it.
   - The request names the displaced volume and an instance the witness binds,
     so behind the flip it reaches no volume the shard record names. A takeover
     on the displaced volume behind the last reread is the third limit of
@@ -1562,20 +1569,23 @@ and `ZoneLoop::replace`; `Witness` to `Reconciler::witness`,
 `ZoneLoop::stage_past`; `Bare` to `ZoneLoop::replace` and
 `ZoneLoop::stage_bound`; `Post` to `ZoneLoop::unplanned_barriers` and
 `ZoneLoop::held_barriers`; `Bar` to `fence_bar_due`, `ZoneLoop::bar`,
-`Reconciler::bar` and `Reconciler::bar_marked`; `Listed` to
+`Reconciler::bar`, `Reconciler::bar_marked` and
+`Reconciler::versions_stand`; `Listed` to
 `ZoneLoop::fence`; `Detach` to `ZoneLoop::promote`, `ZoneLoop::bar` and
 `Reconciler::bar_marked`; `Rebar` to `ZoneLoop::bar` and
 `Reconciler::hold_barrier`; `Rewrite` to `Reconciler::hold_barrier`,
-`ZoneLoop::bar` and `ZoneLoop::sighting_bar`; `Send` to `ZoneLoop::promote`
-and `fence_sent`; `Reread` to `ZoneLoop::promote` and
-`Reconciler::barred_stands`; `Foreign` and `Keep` to `ZoneLoop::fence`,
+`Reconciler::write_back`, `Reconciler::bar_hold`, `ZoneLoop::bar` and
+`ZoneLoop::sighting_bar`; `Send` to `ZoneLoop::promote`
+and `fence_sent`; `Reread` to `ZoneLoop::promote`,
+`Reconciler::barred_stands` and `Reconciler::versions_stand`; `Foreign` and `Keep` to `ZoneLoop::fence`,
 `Keep` also to `fence_requested`; `Flip` to `ZoneLoop::promote`,
 `Reconciler::flip_to`, `Reconciler::fenced_flip` and the displaced write of
 `flip_over`; `Land` to `Client::flip`; `Elapse` to `Fencing::overdue`; `Age`
 to `ZoneLoop::keep_stages` and `ZoneLoop::stage_past`; `BRead`, `BWrite` and
 `BBack` to `Reconciler::record_standby`; `BAdmit` to `ZoneLoop::attach` and
 `Reconciler::spare_pending`; `End` to `Reconciler::end`; `Hold` to
-`Reconciler::latch`; `HoldBack` to `Reconciler::hold_barrier`; and `Abandon`
+`Reconciler::latch`; `HoldBack` to `Reconciler::bar_hold` and
+`Reconciler::write_back`; and `Abandon`
 to `spare_host_lost`, `ZoneLoop::abandon` and `Reconciler::abandon`. The
 other seven are abstractions, each with its reason in its row. The
 [unreached span report](#unreached-spans) leaves this model out.
