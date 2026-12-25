@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 33 |
+| Revision | 34 |
 | Status | DRAFT |
 | Outcome | A shard that needs only a standby keeps serving without one, in a named state. For a fresh need the loop counts the owner as lost; the need does not show whether the shard is served. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. A shard whose enrollment names no blocker shows its host-side blocker where it has one, which the full census had masked as well, and the procedure step 3's Deviation opens for that blocker takes it from there. A shard whose owner reads lost and that the raise leaves `Protected` with `QuorumUnreachable` goes by the procedure step 3's Deviation opens for that blocker. |
 | Applies to / excludes | A zone whose standby census lists `population_cap` shards; a configured cap below the zone's shard count; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
@@ -331,6 +331,11 @@
   [RB-control-plane](RB-control-plane.md) step 3 reads it ahead of its own. Where a record of step R1 holds the
   unit, or the read does not show the unit free of such a hold, restore the previous file where one is owed,
   restart nothing and start nothing, and escalate a unit whose disposition is unknown to `{escalation_owner}`.
+  At either stop before the restart that raises the cap, release `{directory_lock}`. Put the record of the stop with
+  both configuration values in `{evidence_store}`.
+  For the restart that raises the cap, read `systemctl status kestrike-reconciler` just before the evidence read.
+  For a unit shown free of a hold, leave an inactive or failed unit to [RB-control-plane](RB-control-plane.md)
+  step 3 by exit status.
   Behind each start, read the run's `status_schema=` line and take the entry's running-file record where no
   record covers the file.
   Whatever `cap_below` reads, the new value is at least the directory's shard count plus the entries of shards the
@@ -465,9 +470,14 @@
   be returned. The previous file and a restart return the configured value alone; each entry the raised cap
   admitted stays listed under the lower cap until `Census::released` frees it by its own rule. While a record of
   [RB-store-degraded](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore) step R1 holds the
-  unit, read as that step's Rollback reads it, this undo restores the file and starts nothing. A restart resets
-  the service's process memory: follow [RB-control-plane](RB-control-plane.md) step 4 after it.
+  unit, read as that step's Rollback reads it, this undo restores the file and starts nothing.
+  For this restart, take the unit's state just before the evidence read as in the Action; for a unit shown free of a
+  hold, leave an inactive or failed unit to the Deviation's first case.
+  A restart resets the service's process memory: follow [RB-control-plane](RB-control-plane.md) step 4 after it.
 - **Evidence:** both configuration values.
+  For either stop on step R1's evidence before the raise, record the time of the read and that no restart followed:
+  where the read found a hold, give the holding record; where it could not tell, record that step R1's disposition of
+  the unit is unknown, with each record read and the escalation.
 
 ### Step 4: A cap below the shard count by choice
 
