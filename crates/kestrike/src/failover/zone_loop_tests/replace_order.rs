@@ -312,7 +312,7 @@ fn mark_due() -> Marking {
         let at = cell.now_us;
         nominated_tick(&mut cell, standby, FRESH_US);
         let mut listings = cell.zone.clean.keys();
-        match listings.any(|listing| listing.0 == lost.active) {
+        match listings.any(|listing| listing.1 == lost.active) {
             true => kept.get_or_insert(at),
             false => continue,
         };

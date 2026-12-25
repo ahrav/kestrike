@@ -395,8 +395,9 @@ const SCRIPT_USAGE: &str = "usage: judge-rc11.py [-h] [--herd7 HERD7] [--libdir 
      {options,identity,judge}\njudge-rc11.py: error: ";
 
 /// The usage block and the program's name as the tool prints them ahead of an argument fault.
-const TOOL_USAGE: &str = "usage: judge-rc11 [-h] [--herd7 HERD7] [--libdir LIBDIR]\n                  \
-     [--evidence EVIDENCE] [--revision REVISION]\n                  \
+const TOOL_USAGE: &str = "usage: judge-rc11 [-h] [--set {rc11,aarch64}] [--herd7 HERD7]\n                  \
+     [--libdir LIBDIR] [--evidence EVIDENCE]\n                  \
+     [--revision REVISION]\n                  \
      {options,identity,judge,derive}\njudge-rc11: error: ";
 
 /// `number` identifies the difference category: 1 the usage block and the program's name, 2 the

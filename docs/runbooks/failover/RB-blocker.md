@@ -370,6 +370,13 @@ a role read that unwinds; a read of the restart role or of a retired role keeps 
 and retained, and the shard stays unavailable until an operator acts or the
 volume is lost (`failover/restart.rs`, `Check::Unheld`).
 
+On the kernel's driver a controller reset, a reboot, and a stop and start of the holder's instance were read to end
+in this state; on the cache's own driver the detach of the volume's last attachment was, while a hard reboot of the
+guest, a kill and new start of the owner's process and a detach beside another attached host left the holder's row
+standing, and a stop and start of the instance is unread
+([the row REGISTRATION-END](../../storage-assumptions.md#the-assumptions)). The service has no exit from this state,
+by decision ([the entry of 2026-12-25 on a restart that finds nobody holding](../../DECISIONS.md#failover-rollout)).
+
 ### Step U1: Confirm the reservation state
 
 - **Effect:** READ-ONLY
@@ -1523,9 +1530,9 @@ The code tells a volume of another format from a damaged one by the root pair:
   `Unloadable(Unreadable)`; a suffix block of the other encoding that the start reads at or above a certified end refuses
   `Unloadable(OtherEncoding)`; a missing block below a certified end, or other damaged suffix history, refuses
   `Unloadable(StaleWrite)`; an entry the suffix withheld refuses `Unloadable(Unrestorable)`; the bring-up holds
-  in each. Where the suffix refuses nothing the load goes on to the stage's later checks, and each can still end
-  it short of `Live`: `Unloadable(Memory)` where the engine budget cannot hold the load's bytes,
-  `Unloadable(Unrestorable)` where the recovery clock's verdict refuses, and in the restore of the suffix's
+  in each. Where the suffix refuses nothing the stage's later checks can still end the load short of `Live`:
+  `Unloadable(Memory)` where the engine budget cannot hold its bytes, `Unloadable(Unrestorable)` where the
+  recovery clock's verdict refuses and the suffix holds a present pair, and in the restore of the suffix's
   entries `Unloadable(Limits)` where a destination is routed more entries than it holds, `Collided` where two
   restored keys share a fingerprint, `Unloadable(Overlap)` for overlapping restored extents, `Unloadable(Slot)`
   for an exhausted insertion clock or a slot the pool cannot take, or `MetadataFailed` where the helper pool
