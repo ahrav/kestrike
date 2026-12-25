@@ -827,7 +827,11 @@ fresh processes, whose rows `fleet::every_scenario_passes_on_roots_1_to_16`
 prints under the labels `process 1` and `process 2`. Each fresh process's row
 holds the value of the lane's own and the line counts one process's rows, so
 a row that is missing, repeated or changed, a row under another label, of
-another scenario or root, or outside the form blocks the row. A
+another scenario or root, or outside the form blocks the row. A digest row
+holds its form to its end: its value is the run's credit word as the worker
+writes it, `; digest ` and the 64 lower-case hexadecimal digits of the
+report's hash, and a row with another value is outside the form, so three
+equal rows of a scenario that hold no digest block the row. A
 scenario line or a cycles root line outside the form
 the judge reads blocks its row. The cycles' census is credited only when it reads both
 required sites covered and lists no gap, as the row's census witness states; the named counts of

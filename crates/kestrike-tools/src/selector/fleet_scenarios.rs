@@ -64,10 +64,16 @@ static FLEET_DIGESTS: LazyLock<Regex> = LazyLock::new(|| {
 
 /// A digest row: group 1 holds the label of the fresh process that reported it and is unset on the
 /// row the lane's own process prints, group 2 the scenario, group 3 the root and group 4 the value.
+/// The value holds the form the worker writes it in to its last code point: the run's credit word,
+/// which is `pass`, `FAIL [rule] at place`, `inconclusive [why]` or `unrun [why]` and holds no
+/// semicolon, as on a run line, then `; digest ` and the 64 lower-case hexadecimal digits of the
+/// report's hash.
 static FLEET_DIGEST: LazyLock<Regex> = LazyLock::new(|| {
-    compiled(
-        r"\Afleet: (?:process ([0-9]{1,9}) )?scenario-digest ([a-z0-9-]+) root ([0-9]{1,9}): (.+)\z",
-    )
+    compiled(concat!(
+        r"\Afleet: (?:process ([0-9]{1,9}) )?scenario-digest ([a-z0-9-]+) root ([0-9]{1,9}): ",
+        r"((?:pass|FAIL \[[^;]*\] at [^;]*|inconclusive \[[^;]*\]|unrun \[[^;]*\])",
+        r"; digest [0-9a-f]{64})\z",
+    ))
 });
 
 const FLEET_DIGEST_ROW: &str = "fleet: scenario-digest ";
@@ -260,7 +266,9 @@ pub fn judge_fleet_scenarios(row: &Value, lines: &[Text]) -> Result<Vec<Text>, E
 /// `digest_reasons` adds the reasons the digest rows disagree with the row where one digests line
 /// stands; several digests lines give one reason and none gives none. The rows are the lines that start
 /// as a digest row: the lane's own process prints a row with no label, and each of the two fresh
-/// processes prints its rows under its label. For the root the digests line names, the lane's process
+/// processes prints its rows under its label. A line that starts as a digest row and does not hold the
+/// row's form to its end, its value among it, is a row outside the form: it is counted, and it is
+/// neither held as a process's row nor compared. For the root the digests line names, the lane's process
 /// and each of the two fresh processes report one row for each scenario the row's `members` name and
 /// one for the drawn cycles, and no other; each fresh process's row holds the value of the lane's own;
 /// and the digests line counts those rows of one process. The reasons stand in this order: the rows

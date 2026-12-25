@@ -491,6 +491,64 @@ fn a_digest_row_outside_the_membership_or_the_form_and_a_miscounting_digests_lin
     );
 }
 
+/// `valued` is the sample run with the value of the three digest rows of `stall`, the lane's own and
+/// those of both fresh processes, replaced by `value`. It replaces the values and adds no row, so the
+/// names, the digests line and its count stand as the sample has them.
+fn valued(value: &str) -> Vec<String> {
+    sampled(|lines| {
+        for label in ["", "process 1 ", "process 2 "] {
+            let row = digest_row(label, "stall");
+            let at = lines.iter().position(|line| *line == row);
+            lines[at.expect("the row of stall")] = Text::from(format!(
+                "fleet: {label}scenario-digest stall root 1: {value}"
+            ));
+        }
+    })
+}
+
+#[test]
+fn three_equal_values_of_one_scenario_that_hold_no_digest_are_rows_outside_the_form() {
+    // The worker writes a digest row's value as its run's credit word, `; digest ` and the 64
+    // lower-case hexadecimal digits of the report's hash (`digest_line` of the fleet's catalog), and
+    // the credit word is one of four (`Verdict::word`): `pass`, `FAIL [rule] at place`,
+    // `inconclusive [why]` and `unrun [why]`.
+    let hash = "5a".repeat(32);
+    let outside = [
+        "pass".to_owned(),
+        hash.clone(),
+        format!("digest {hash}"),
+        format!("pass; digest {}", &hash[1..]),
+        format!("pass; digest {hash}5"),
+        format!("pass; digest {}", hash.to_uppercase()),
+        format!("pass; digest {hash} "),
+        format!("passed; digest {hash}"),
+        format!("pass; unrun [why]; digest {hash}"),
+        format!("FAIL [rule]; digest {hash}"),
+        format!("unrun why; digest {hash}"),
+    ];
+    for value in outside {
+        assert_eq!(
+            valued(&value),
+            [
+                "3 digest rows are outside the row's form",
+                "the lane's process reports no digest row of stall root 1",
+                "process 1 reports no digest row of stall root 1",
+                "process 2 reports no digest row of stall root 1",
+            ],
+            "{value}"
+        );
+    }
+    let written = [
+        format!("pass; digest {}", "0f".repeat(32)),
+        format!("FAIL [a rule that failed] at 1 requests; digest {hash}"),
+        format!("inconclusive [a reason]; digest {hash}"),
+        format!("unrun [a hostile profile earns no credit]; digest {hash}"),
+    ];
+    for value in written {
+        assert_eq!(valued(&value), Vec::<String>::new(), "{value}");
+    }
+}
+
 #[test]
 fn an_empty_or_mixed_sample_list_is_no_sample_list() {
     let document = crate::json::parse(
