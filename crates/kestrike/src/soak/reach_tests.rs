@@ -964,7 +964,8 @@ fn the_bound_run_takes_its_handle_on_single_reach_and_its_reservation_limits_on_
         } = super::store::open(&mut lock, &bound).unwrap();
         assert_eq!(super::store::reach(&bound), reach, "{name}");
         let bumped = read.read().clone();
-        let (records, kept) = super::bound::composed(reach, &mut client, read, Some(limits));
+        let records = super::bound::renewing(reach, &mut client, read);
+        let kept = super::bound::reserved(reach, Some(limits));
         match reach {
             Reach::Shared => {
                 assert!(records.is_none(), "{name}: a shared run holds no handle");

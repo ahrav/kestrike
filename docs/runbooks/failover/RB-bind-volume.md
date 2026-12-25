@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 50 |
+| Revision | 51 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals, and a release, whose procedure this runbook does not hold. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its reads, its move and its sync alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. |
@@ -171,7 +171,7 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   `T_PA` counts from the serving clock's reading ahead of a Register's or an Acquire's submit, and a missing
   or falling reading defers the step. A value outside its bound exits 2 ahead of the owner lock on a line that
   names the input and its bound. A second limit on `KESTRIKE_N_REG` is read later: the attach of an `ebs`
-  volume, behind the soak store's spent attempt, refuses a Report above the driver's largest usable transfer,
+  volume, ahead of the soak store's attempt, refuses a Report above the driver's largest usable transfer,
   at most 262,144 bytes, which holds 4,094 registrants. The optional inputs and their defaults: `KESTRIKE_SOAK_SECONDS` 60,
   `KESTRIKE_SOAK_SEED` 1, and `KESTRIKE_ALLOW_NO_IOMMU` off unless it reads `1`. The gated owner case's
   values are the starting values (`N_REG` 2, `N_RESV` 2, `T_REPORT` and `T_PA` 1,000,000, `N_RETRY` 1, a
@@ -290,8 +290,9 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   cannot open, carries no act: change no mode and restore nothing on it alone, and escalate with it. The store
   stays with the volume for its whole life: copy `soak-store` with `cp -a` behind each run, and restore only
   the last copy. Make and restore a copy with no run, bind or owner at work on the state directory, whole,
-  into an absent `soak-store`. A run refused behind its store's open has spent an attempt, so its copy is the
-  last one too. Where the last copy is damaged, or the restored store refuses again, restore no older copy:
+  into an absent `soak-store`. A run spends its attempt behind its last attach, once the controller reads
+  ready; a run refused behind its store's open and ahead of that step can still have written the store, as a
+  first run writes its records, so the copy behind every run is the last one too. Where the last copy is damaged, or the restored store refuses again, restore no older copy:
   bind a replacement volume into a new state directory, or escalate. A line
   `kestrike-soak: soak watermark <path>: format version <found>, this build reads versions 2 and 3; run the binary that wrote it; the log stands as it was written`
   names a watermark log whose header another build wrote. The line rests on the file's first 64 bytes
