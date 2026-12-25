@@ -2,32 +2,41 @@
 //! journal blocks, held as one [`RecoveryVerdict`] an image.
 //!
 //! An image is judged beside its stored generation, the committed fixture of its length that differs from it in the
-//! fewest units, the atomic one at a tie. A unit that differs is damaged where a checksum it stores fails the
-//! judge's own computation over the unit's fields, and intact where all of them hold. An image of no generation's
-//! length is refused with no load.
+//! fewest units, the atomic one at a tie, so an image whose units all differ meets the atomic readers alone. A unit
+//! that differs is damaged where a checksum it stores fails the judge's own computation over the unit's fields, and
+//! intact where all of them hold. An image of no generation's length is refused: the verdict is agreement, with no
+//! load and no property checked.
 //!
 //! - ENTRIES-OF-THE-STORED-IMAGE: where every differing unit is damaged, a load refuses, or each entry it installs
 //!   equals an entry of the stored generation field for field. A slot loads through [`SlotDecode`]. Blocks replay as
 //!   one suffix, once with the certified end at the suffix's end and once at its start, so a first hole is damage in
-//!   the one run and can be the tail in the other. A read the load asks for a second time returns the same bytes.
+//!   the one run and can be the tail in the other. A read the load asks for a second time returns the same bytes. A
+//!   load installs what the decode or the replay hands on as installable. The warm attach behind it does not run: it
+//!   refuses a load with a withheld entry and leaves out an entry that is expired or live-only.
 //! - ENCODES-BACK: an accepted journal block sealed again from its decoded parts equals its bytes, and so does an
 //!   accepted slot of the written form encoded again from its entries. An accepted slot of the compact form, which no
 //!   build writes, loads the same entries as its encoding. A slot is accepted where every unit decodes and the load
 //!   installs every entry of it, none withheld. This holds for the image and for a copy whose differing units the
-//!   judge seals again, over which the load also runs to its end. A checkpoint unit of the sealed encoding stays in
-//!   the copy as it is.
-//! - WHOLE-UNITS-ALONE: a journal block's buffer one byte short of a unit or one byte past it, and the last unit of a
-//!   slot read that ends one byte short, read as unread.
+//!   judge seals again, over which the load also runs to its end. The judge writes checksums and no write identity, so
+//!   a sealed block with an edited identity in a later sector stays refused in the copy, under checksums that hold. A
+//!   checkpoint unit of the sealed encoding stays in the copy as it is.
+//! - WHOLE-UNITS-ALONE: a journal block's buffer that is empty, ends inside the header, or is one byte short of a unit
+//!   or one byte past it reads as unread. So does each unit that a slot read does not hold whole, in an empty read, in
+//!   one that ends inside the second unit's header and in one a byte short. This holds for the image and the copy. A
+//!   slot read past the units asked for is no such buffer: the decode drops the surplus and reads the units before it.
+//! - NO-PANIC: no decoder, replay, encoder or sealer panics over the image or the copy. A panic leaves the judge with
+//!   no verdict.
 //!
 //! ENCODES-BACK excepts one field, the spare entry of a unit's chunk table. A sealer writes it as zero and a reader
-//! checks it by the header crc alone, as `the_reader_accepts_a_resealed_nonzero_tail` of the record header's cases
+//! checks it by the header crc alone, as the case `the_reader_accepts_a_resealed_nonzero_tail` of `record::fuzz_tests`
 //! states, so a unit that holds another value there under its header crc is whole and no damage. For such a unit the
-//! comparison takes that entry from the accepted unit and the header crc over it from the judge's own checksum, and a
-//! unit that differs from the stored one in no other field is held to ENTRIES-OF-THE-STORED-IMAGE as a damaged one is.
+//! sealer's own entry has to be zero under a header crc that holds. The comparison then takes that entry from the
+//! accepted unit and the header crc over it from the judge's own checksum. A unit that differs from the stored one in
+//! no other field is held to ENTRIES-OF-THE-STORED-IMAGE as a damaged one is.
 //!
-//! The entries that ENTRIES-OF-THE-STORED-IMAGE expects are the literals of the cases that hold the stored
-//! generations, and the limits, the layouts, the unit header's offsets and the damage rule are the judge's own copies,
-//! so none of them comes from a decoder.
+//! The entries that ENTRIES-OF-THE-STORED-IMAGE expects are the literals of `recovery::stored_generation_tests` and
+//! `recovery::sector_tests`, the cases that hold the stored generations. The limits, the layouts, the unit header's
+//! offsets and the damage rule are the judge's own copies, so none of them comes from a decoder.
 
 use std::sync::LazyLock;
 
@@ -38,8 +47,7 @@ use crate::net::ownership::Shard;
 use super::device::BlockWrite;
 use super::record::Crc32c;
 use super::recovery::checkpoint::{
-    Checkpoint, Counted, Loaded, SlotDecode, SlotLoad, UNIT_LEN, Units, WRITTEN_FORM,
-    encode_counted, run,
+    Checkpoint, Counted, Loaded, SlotDecode, SlotLoad, UNIT_LEN, Units, encode_counted, run,
 };
 use super::recovery::delta::{self, Block, BlockHole, Change, Part, Record};
 use super::recovery::delta_replay::patch;
@@ -50,6 +58,10 @@ const HEADER: usize = 116;
 
 /// Where the second entry of that table starts, which a unit of one chunk leaves spare.
 const SPARE: usize = 112;
+
+/// Where unit 0 of a slot states the slot's form, behind its row, entry and unit counts, and the compact form there.
+const SLOT_FORM: std::ops::Range<usize> = HEADER + 20..HEADER + 24;
+const COMPACT_FORM: u32 = 1;
 
 /// Where a unit stores each of its checksums, and the judge's own computation of it. The header's covers the other
 /// two, so it is written last.
@@ -79,9 +91,10 @@ const COMPACT: &str = "an accepted slot of the compact form loads other entries 
 #[must_use = "a verdict judges nothing until its caller checks it"]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecoveryVerdict {
-    /// Every property holds. `installed` says whether a load over the image installs an entry.
+    /// Every property holds, or the image is of no generation's length and none was checked. `installed` says whether
+    /// a load over the image installs an entry.
     Agree { installed: bool },
-    /// The property that fails, in words.
+    /// The property that fails, in words. A panic, which NO-PANIC rules out, never reaches it.
     Fails(&'static str),
 }
 
@@ -264,6 +277,10 @@ fn atomic_inserts() -> Vec<CaptureEntry> {
 }
 
 /// Judges `image` as the module states.
+///
+/// # Panics
+///
+/// Where NO-PANIC fails, or where an expectation of the judge's own on a load or an encode does.
 pub fn judge_recovery(image: &[u8]) -> RecoveryVerdict {
     let Some(stored) = nearest(image) else {
         return RecoveryVerdict::Agree { installed: false };
@@ -288,8 +305,11 @@ fn unit(bytes: &[u8], at: usize) -> &[u8; UNIT_LEN] {
 
 /// Whether the three checksums `unit` stores hold.
 fn intact(unit: &[u8; UNIT_LEN]) -> bool {
-    let holds = |(at, crc): &(usize, Checksum)| unit[*at..at + 4] == crc(unit).to_le_bytes();
-    CHECKSUMS.iter().all(holds)
+    CHECKSUMS.into_iter().all(|crc| holds(unit, crc))
+}
+
+fn holds(unit: &[u8; UNIT_LEN], (at, crc): (usize, Checksum)) -> bool {
+    unit[at..at + 4] == crc(unit).to_le_bytes()
 }
 
 fn write_crc(unit: &mut [u8; UNIT_LEN], (at, crc): (usize, Checksum)) {
@@ -338,20 +358,24 @@ impl Generation {
     fn judged(&self, image: &[u8]) -> Result<bool, &'static str> {
         let differing = self.differing(image);
         let installs = self.installs(image);
-        let edited = |at: &usize| {
-            let (stored, read) = (unit(self.bytes, *at), unit(image, *at));
-            intact(read) && !seals_to(stored, read)
-        };
         let foreign = |entry: &CaptureEntry| !self.entries.contains(entry);
-        if !differing.iter().any(edited) && installs.iter().flatten().any(foreign) {
+        let held_to_load = |at: &usize| {
+            let (stored, read) = (unit(self.bytes, *at), unit(image, *at));
+            !intact(read) || seals_to(stored, read)
+        };
+        if installs.iter().flatten().any(foreign) && differing.iter().all(held_to_load) {
             return Err(FOREIGN);
         }
-        let copy = self.resealed(image, &differing);
-        // The load over the copy has to end. Its edited units are intact, so the load property does not bear on it.
-        self.installs(&copy);
         self.encodes_back(image)?;
-        self.encodes_back(&copy)?;
         self.refuses_other_lengths(image)?;
+        let copy = self.resealed(image, &differing);
+        if copy != image {
+            // The load over the copy has to end. A unit sealed again is intact, so the load property bears on no edit
+            // that it still holds.
+            self.installs(&copy);
+            self.encodes_back(&copy)?;
+            self.refuses_other_lengths(&copy)?;
+        }
         Ok(installs.iter().any(|entries| !entries.is_empty()))
     }
 
@@ -367,7 +391,8 @@ impl Generation {
     }
 
     /// The load of `bytes` as the slot of `checkpoint`, which one read hands over whole. The decode asks for no
-    /// other read, so a read it asks for again is that one with the same bytes.
+    /// other read, so a read it asks for again is that one with the same bytes. Each call draws other hash keys. No
+    /// verdict depends on them: the one destination takes every key, and [`installed`] leaves out `Loaded::print`.
     fn loaded(&self, checkpoint: Checkpoint, bytes: &[u8]) -> SlotLoad {
         let units = self.units() as u32;
         let prefix = Layout {
@@ -433,12 +458,7 @@ impl Generation {
         let held = |holds: bool, fails| if holds { Ok(()) } else { Err(fails) };
         match self.format {
             Format::Slot(checkpoint) => {
-                let load = self.loaded(checkpoint, bytes);
-                // The entries of a load with a damaged unit or a withheld entry are fewer than the slot's.
-                if load.damage.is_some() || load.slot_withheld != 0 {
-                    return Ok(());
-                }
-                let Some(entries) = installed(&load) else {
+                let Some(entries) = accepted(&self.loaded(checkpoint, bytes)) else {
                     return Ok(());
                 };
                 let members = (&entries[..], Counted::of(&entries));
@@ -446,11 +466,12 @@ impl Generation {
                 let encoded = encode_counted(write, checkpoint, members, units, &mut Vec::new())
                     .expect("a slot holds the entries it loads");
                 let encoded = flat(&encoded);
-                let form = &bytes[HEADER + 20..HEADER + 24];
-                if form == WRITTEN_FORM.to_le_bytes() {
+                // A slot that mixes forms is refused, so unit 0 speaks for it. The compact form alone need not encode
+                // back to its bytes.
+                if bytes[SLOT_FORM] != COMPACT_FORM.to_le_bytes() {
                     return held(seals_to(&encoded, bytes), SLOT);
                 }
-                let again = installed(&self.loaded(checkpoint, &encoded));
+                let again = accepted(&self.loaded(checkpoint, &encoded));
                 held(again == Some(entries), COMPACT)
             }
             Format::Blocks(first) => (0..self.units()).try_for_each(|at| {
@@ -467,7 +488,8 @@ impl Generation {
     }
 
     /// `image` with each unit of `differing` sealed again: the stored unit's header over the image's payload, under
-    /// the judge's own checksums. A unit of a slot of the sealed encoding stays as it is.
+    /// the judge's own checksums. The write identity of a sealed block's later sectors stays the image's, and a unit of
+    /// a slot of the sealed encoding stays as it is.
     fn resealed(&self, image: &[u8], differing: &[usize]) -> Vec<u8> {
         let mut copy = image.to_vec();
         if matches!(self.format, Format::Slot(_)) && self.write == BlockWrite::Sealed {
@@ -482,17 +504,26 @@ impl Generation {
     }
 
     /// Whether the decoders refuse a buffer of another length than a unit's, as WHOLE-UNITS-ALONE states.
-    fn refuses_other_lengths(&self, image: &[u8]) -> Result<(), &'static str> {
+    fn refuses_other_lengths(&self, bytes: &[u8]) -> Result<(), &'static str> {
         let refused = match self.format {
             Format::Slot(checkpoint) => {
-                let load = self.loaded(checkpoint, &image[..image.len() - 1]);
-                let last = self.units() as u32 - 1;
-                !load.installable() && load.damage.is_some_and(|damage| damage.unread == [last])
+                let mut reads = [0, UNIT_LEN + HEADER - 1, bytes.len() - 1].into_iter();
+                reads.all(|len| {
+                    let load = self.loaded(checkpoint, &bytes[..len]);
+                    let unread = Vec::from_iter((len / UNIT_LEN) as u32..self.units() as u32);
+                    !load.installable() && load.damage.is_some_and(|damage| damage.unread == unread)
+                })
             }
-            Format::Blocks(first) => [UNIT_LEN - 1, UNIT_LEN + 1].into_iter().all(|len| {
-                let (crc, mut bytes) = (Crc32c::detect(), image[..len].to_vec());
-                let opened = delta::open(crc, self.write, first, first.session, &mut bytes, vec![]);
-                opened == Err(BlockHole::Unread)
+            Format::Blocks(first) => (0..self.units()).all(|at| {
+                let (crc, block) = (Crc32c::detect(), nth(first, at));
+                let mut buffers = [0, HEADER - 1, UNIT_LEN - 1, UNIT_LEN + 1].into_iter();
+                buffers.all(|len| {
+                    let mut buffer = unit(bytes, at).to_vec();
+                    buffer.resize(len, 0);
+                    let (reader, parts) = (block.session, vec![]);
+                    let opened = delta::open(crc, self.write, block, reader, &mut buffer, parts);
+                    opened == Err(BlockHole::Unread)
+                })
             }),
         };
         if refused { Ok(()) } else { Err(LENGTH) }
@@ -503,14 +534,17 @@ fn flat(units: &Units) -> Vec<u8> {
     units.iter().flat_map(|unit| unit.iter().copied()).collect()
 }
 
-/// Whether `again`, units a sealer wrote, equals the accepted units `bytes`. A unit whose accepted one holds a nonzero
-/// spare chunk-table entry first takes that entry and the judge's own header crc over it, the one exception of
-/// ENCODES-BACK.
+/// Whether `again`, units a sealer wrote, equals the accepted units `bytes`. Where an accepted unit holds a nonzero
+/// spare chunk-table entry, the sealer's has to hold a zero one under its own header crc, and then takes that entry
+/// and the judge's header crc over it, the one exception of ENCODES-BACK.
 fn seals_to(again: &[u8], bytes: &[u8]) -> bool {
     let mut again = again.to_vec();
     let accepted = bytes.as_chunks::<UNIT_LEN>().0;
     for (written, unit) in again.as_chunks_mut().0.iter_mut().zip(accepted) {
         if unit[SPARE..HEADER] != [0; HEADER - SPARE] {
+            if written[SPARE..HEADER] != [0; HEADER - SPARE] || !holds(written, HEADER_CRC) {
+                return false;
+            }
             written[SPARE..HEADER].copy_from_slice(&unit[SPARE..HEADER]);
             write_crc(written, HEADER_CRC);
         }
@@ -526,8 +560,14 @@ fn nth(first: Block, at: usize) -> Block {
     }
 }
 
+/// The entries of an accepted slot. A load with a damaged unit or a withheld entry returns fewer than its slot holds.
+fn accepted(load: &SlotLoad) -> Option<Vec<CaptureEntry>> {
+    let whole = load.damage.is_none() && load.slot_withheld == 0;
+    installed(load).filter(|_| whole)
+}
+
 /// The entries `load` installs, each as the capture entry it stands for, or `None` for a load that installs nothing:
-/// its verdict refuses, or a unit went unread.
+/// its verdict refuses, or a unit went unread. `Loaded::print` depends on the hasher's drawn keys and is left out.
 fn installed(load: &SlotLoad) -> Option<Vec<CaptureEntry>> {
     let entry = |(_, loaded, extents): (usize, &Loaded, &[u64])| CaptureEntry {
         key: loaded.identity.key,
