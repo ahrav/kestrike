@@ -30,9 +30,24 @@ const USAGE: &str = concat!(
     "  2  the command line, the configuration or the key file is refused",
 );
 
+/// The words of `--ended`, each with the label it names, written out: `none` and the eight labels of the
+/// closed set.
+const PAIRS: [(&str, Option<Label>); 9] = [
+    ("none", None),
+    ("stopped", Some(Label::Stopped)),
+    ("rerun", Some(Label::Rerun)),
+    ("held", Some(Label::Held)),
+    ("deposed", Some(Label::Deposed)),
+    ("retire", Some(Label::Retire)),
+    ("refused", Some(Label::Refused)),
+    ("retired", Some(Label::Retired)),
+    ("fault", Some(Label::Fault)),
+];
+
 /// The usage text and the statuses are one table: the text is exact, the statuses are 1 and 2 in the table's
-/// order with each end listed once under its own status, and the labels' words are `none` and the eight
-/// labels of the closed set, each read back as its word.
+/// order with each end listed once under its own status, and the table of the labels' words is the nine pairs
+/// this file writes out ([`PAIRS`]), each label read back as its word. A table that pairs a word with another
+/// label's value differs from the pairs.
 #[test]
 fn the_usage_text_and_the_statuses_are_one_table() {
     assert_eq!(usage(), USAGE);
@@ -48,30 +63,22 @@ fn the_usage_text_and_the_statuses_are_one_table() {
         let again = ENDS.iter().skip(at + 1).any(|(other, ..)| other == end);
         assert!(!again, "{end:?} stands once");
     }
-    let words: Vec<&str> = LABELS.iter().map(|(word, _)| *word).collect();
-    assert_eq!(
-        words,
-        [
-            "none", "stopped", "rerun", "held", "deposed", "retire", "refused", "retired", "fault"
-        ]
-    );
-    for (named, label) in LABELS {
+    assert_eq!(LABELS, PAIRS);
+    for (named, label) in PAIRS {
         assert_eq!(word(label), named);
     }
-    let labels: Vec<Label> = LABELS.iter().filter_map(|(_, label)| *label).collect();
-    assert_eq!(labels.len(), 8, "the closed set of labels");
 }
 
 fn words(words: &[&str]) -> Vec<OsString> {
     words.iter().map(OsString::from).collect()
 }
 
-/// The one form reads into its three values, for each label's word; every other command line reads as none:
-/// a word missing or added, the words in another order, an incarnation of zero, beyond its type or no number,
-/// and a label outside the closed set.
+/// The one form reads into its three values, for each label's word, with the label the written pairs give
+/// it; every other command line reads as none: a word missing or added, the words in another order, an
+/// incarnation of zero, beyond its type or no number, and a label outside the closed set.
 #[test]
 fn the_one_command_line_reads_into_its_words_and_every_other_reads_as_none() {
-    for (named, label) in LABELS {
+    for (named, label) in PAIRS {
         let line = words(&[
             "--config",
             "/etc/owner.conf",
