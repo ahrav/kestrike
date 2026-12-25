@@ -138,3 +138,162 @@ fn an_accepted_tenure_whose_store_lane_s_end_unwound_is_no_clean_tenure() {
         Some("Exit::Deposed")
     );
 }
+
+#[test]
+fn a_tenure_that_lost_its_device_on_the_request_for_it_states_the_cause_the_takeover_s_check_passes_a_former_by()
+ {
+    use super::super::super::cell::boundary::LOST_DEVICE;
+    use super::super::commands::cause;
+    use crate::host::exit::Rerun;
+    use crate::storage::ControllerEvent;
+    let request = Some(ControllerEvent::DeviceRequest);
+    let lost = Exit::Rerun(Rerun::ControllerEvent);
+    let words = ended_of(&lost, false, false);
+    assert_eq!(words.as_deref(), Some("Exit::Rerun(ControllerEvent)"));
+    assert_eq!(LOST_DEVICE, "Exit::Rerun(ControllerEvent): DeviceRequest");
+    assert_eq!(
+        cause(words.as_deref(), request, false).as_deref(),
+        Some(LOST_DEVICE)
+    );
+    assert_eq!(
+        cause(words.as_deref(), None, false).as_deref(),
+        Some("Exit::Rerun(ControllerEvent)"),
+        "a driver that did not come back to its halt states no kind"
+    );
+    assert_eq!(
+        cause(words.as_deref(), request, true).as_deref(),
+        Some("Exit::Rerun(ControllerEvent): DeviceRequest; a stop was requested"),
+        "a stop that was requested ahead of the device's loss"
+    );
+    assert_eq!(
+        cause(words.as_deref(), None, true).as_deref(),
+        Some("Exit::Rerun(ControllerEvent); a stop was requested")
+    );
+    for stop_requested in [false, true] {
+        let clean = ended_of(&Exit::Stopped, false, false);
+        assert_eq!(
+            cause(clean.as_deref(), request, stop_requested),
+            None,
+            "a clean stop states no cause"
+        );
+    }
+    for (clock_failed, lane_unwound) in [(true, false), (false, true), (true, true)] {
+        let ended = ended_of(&lost, clock_failed, lane_unwound);
+        let stated = cause(ended.as_deref(), request, false);
+        assert!(
+            stated.as_deref().is_some_and(|cause| cause != LOST_DEVICE),
+            "{stated:?}"
+        );
+    }
+    for other in [
+        Exit::Rerun(Rerun::Unwound),
+        Exit::Rerun(Rerun::Metadata),
+        Exit::Rerun(Rerun::RecordedHolder),
+        Exit::Deposed,
+        Exit::Retired,
+        Exit::Stopped,
+    ] {
+        let ended = ended_of(&other, false, false);
+        assert_ne!(
+            cause(ended.as_deref(), request, false).as_deref(),
+            Some(LOST_DEVICE),
+            "{other:?}"
+        );
+    }
+}
+
+#[test]
+fn the_end_record_states_the_kind_of_the_controller_event_its_owner_s_driver_held_at_the_halt() {
+    use std::ptr::NonNull;
+
+    use super::super::super::cell::boundary::LOST_DEVICE;
+    use super::super::super::cell::commands::{Parted, owned};
+    use super::super::super::cell::device::{halted_event, held};
+    use super::super::super::cell::exercise::{ended, record_name, start_record};
+    use super::super::super::cell::state;
+    use super::super::commands::{Owned, Road, cause};
+    use super::super::commands_tests::{FIRST_BOOT, based};
+    use crate::host::exit::Rerun;
+    use crate::storage::device::spdk::disk::{PICKS_PER_REMOVAL_READ, SpdkDisk};
+    use crate::storage::device::spdk::disk_tests::{
+        Kind, SCRIPT, Scripted, limits, refuse_submit_as_gone, submit_kind,
+    };
+    use crate::storage::{Completion, CompletionSink, ControllerEvent, Disk, DmaRange};
+
+    fn picked(disk: &mut SpdkDisk<'_, Scripted>, picks: u32) {
+        let mut out: Vec<Completion> = Vec::with_capacity(1);
+        for _ in 0..picks {
+            disk.pick_completions(&mut CompletionSink::new(&mut out, 1));
+        }
+    }
+    fn completed(disk: &mut SpdkDisk<'_, Scripted>, code: u16) {
+        SCRIPT.with_borrow_mut(|script| script.status.push_back(code << 1));
+        let mut page = [0u8; 4096];
+        disk.mark_verified(DmaRange::new(NonNull::from(&mut page).cast(), 0, 4096));
+        assert_eq!(submit_kind(disk, Kind::Read, 0, &mut page), Ok(()));
+        picked(disk, 1);
+    }
+    type Raise = fn(&mut SpdkDisk<'_, Scripted>);
+    let rows: [(ControllerEvent, Raise, &str); 4] = [
+        (
+            ControllerEvent::Reset,
+            refuse_submit_as_gone,
+            "Exit::Rerun(ControllerEvent): Reset",
+        ),
+        (
+            ControllerEvent::Abort,
+            |disk| completed(disk, 0x07),
+            "Exit::Rerun(ControllerEvent): Abort",
+        ),
+        (
+            ControllerEvent::QueueDelete,
+            |disk| completed(disk, 0x08),
+            "Exit::Rerun(ControllerEvent): QueueDelete",
+        ),
+        (
+            ControllerEvent::DeviceRequest,
+            |disk| {
+                SCRIPT.with_borrow_mut(|script| script.requested = true);
+                picked(disk, PICKS_PER_REMOVAL_READ);
+            },
+            "Exit::Rerun(ControllerEvent): DeviceRequest",
+        ),
+    ];
+    let state = crate::scratch::own_dir(&crate::bind::fixture::temp_base(), "gated-kinds", 0o700);
+    let (dir, base) = (state.as_path(), based(&state));
+    let _quiet = super::super::super::cell::binding::spawn_quiet();
+    let words = ended_of(&Exit::Rerun(Rerun::ControllerEvent), false, false);
+    for (ordinal, (kind, raise, expected)) in (1..).zip(rows) {
+        // A new `ControllerEvent` variant fails the build until the match covers it.
+        match kind {
+            ControllerEvent::Reset
+            | ControllerEvent::Abort
+            | ControllerEvent::QueueDelete
+            | ControllerEvent::DeviceRequest => {}
+        }
+        SCRIPT.take();
+        let mut disk =
+            SpdkDisk::<Scripted>::scripted(&format!("scripted:kind-{ordinal}"), limits(4));
+        raise(&mut disk);
+        assert_eq!(disk.controller_event(), Some(kind), "premise: {kind:?}");
+        held(&disk);
+        let mut road = Owned::default();
+        road.caused(cause(words.as_deref(), halted_event(), false));
+        let start = start_record(&base, ordinal, FIRST_BOOT, (1, None, None), true);
+        let name = record_name("start", ordinal);
+        state::publish(dir, &name, start.as_bytes()).unwrap();
+        let parted = Parted {
+            clean: false,
+            cause: road.0,
+        };
+        assert_eq!(owned(&base, ordinal, |_| parted), 1, "{kind:?}");
+        let stated = ended(dir, ordinal, &base).unwrap().map(|(cause, _)| cause);
+        assert_eq!(stated, Some(Some(expected.to_owned())), "{kind:?}");
+        assert_eq!(
+            expected == LOST_DEVICE,
+            kind == ControllerEvent::DeviceRequest,
+            "{kind:?}: the request for the device alone is the cause the check passes"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&state);
+}
