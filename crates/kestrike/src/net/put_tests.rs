@@ -11509,7 +11509,7 @@ fn an_invalidate_beside_a_kept_answer_of_its_entry_and_session_is_a_new_pair() {
     });
 }
 
-/// What a kept INVALIDATED outlives and what ends it, by cause, at a reply ring of one that holds one INVALIDATED of peer 1 while the owner keeps seven, beside one held local entry. A drain to stage two, a cover call the shut mutation gate refuses, and a coverage withdrawal that leaves the authority serving each drop the held entry and no kept answer: every one of the eight INVALIDATED is then sent in order. Behind a withdrawn or a closed authority, peer 1's replaced session, and `close`, no kept answer holds a place one poll later and no INVALIDATED is sent from then on. A cause that takes no poll sends none of the eight; the replacement's handshake takes polls, each of which sends one INVALIDATED at the most, and fewer polls than would empty the kept list.
+/// What a kept INVALIDATED outlives and what ends it, by cause, at a reply ring of one that holds one INVALIDATED of peer 1 while the owner keeps seven, beside one held local entry. A drain to stage two, a cover call the shut mutation gate refuses, a coverage withdrawal that leaves the authority serving, and the latch of a spent tenure, behind which the owner refuses every later INVALIDATE, each drop the held entry and no kept answer: a kept answer is the answer of a page write acknowledged ahead of the cause, and every one of the eight INVALIDATED is then sent in order. Behind a withdrawn or a closed authority, peer 1's replaced session, and `close`, no kept answer holds a place one poll later and no INVALIDATED is sent from then on. A cause that takes no poll sends none of the eight; the replacement's handshake takes polls, each of which sends one INVALIDATED at the most, and fewer polls than would empty the kept list.
 #[test]
 fn a_kept_invalidated_outlives_each_drop_of_the_held_entries_and_leaves_with_its_retired_peer() {
     use super::owner::DrainStage;
@@ -11539,6 +11539,7 @@ fn a_kept_invalidated_outlives_each_drop_of_the_held_entries_and_leaves_with_its
         assert_eq!(covered, Err(Withdraw::Malformed { page: 0 }));
         assert_eq!(scene.owner.authority_report().withdrawal, None);
     };
+    let latched: Apply = |scene, _| scene.owner.refuse_mutations();
     let withdrawn: Apply = |scene, _| {
         let withdraw = Event::Withdraw(Cause::Planned);
         scene.owner.authority_event(withdraw, scene.turn * 100);
@@ -11554,6 +11555,7 @@ fn a_kept_invalidated_outlives_each_drop_of_the_held_entries_and_leaves_with_its
         ("a drain to stage two", true, drain),
         ("a cover call the gate refuses", true, refused_cover),
         ("a coverage withdrawal", true, withdrawn_coverage),
+        ("a spent tenure's latch", true, latched),
         ("a withdrawn authority", false, withdrawn),
         ("a closed authority", false, closed),
         ("a replaced session", false, replaced),
