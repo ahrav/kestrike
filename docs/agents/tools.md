@@ -368,10 +368,17 @@ row to [Rules held twice](#rules-held-twice).
    an account other than the three it trusts (this user's real id, 0 and the id that its `root_id`
    returns), or one that group or others can write without the sticky bit. It also refuses a
    parent whose resolved path holds `:` or is no UTF-8 text, and a label that holds `/`; for a root
-   named outside UTF-8, `Tree::under` of `crates/kestrike-tools/tests/review_workflow/mod.rs` checks
+   whose resolved path is no UTF-8 text, `Tree::under` of `crates/kestrike-tools/tests/review_workflow/mod.rs` checks
    the root and takes `fresh`, the exception that the entry of 2026-12-19 under "Tests" in
    `docs/DECISIONS.md` states. It reads the owner and the mode
-   bits of each directory as the process sees them. A case of
+   bits of each directory as the process sees them.
+   The helper's value tries to remove its directory when it drops, so a case keeps the value for
+   as long as the directory is used; a type that removes the directory itself takes the path
+   through `released()` at the making, and a copy of the value's `.0` hands nothing over.
+   The helper's removal, on the value's drop and through `removed`, does not stop at a mount point
+   that the process sees below the directory: a case that mounts there unmounts ahead of the
+   removal, on an unwinding too, and gives the path up with `disowned` where the unmount fails.
+   A case of
    `crates/kestrike-tools/tests/scratch_support.rs` fails where another file names
    `CARGO_TARGET_TMPDIR` in a string. The first call of
    `scratch_root` in a process judges the root's lineage, and every call panics where the judgment
@@ -2197,10 +2204,10 @@ one list it reads is the rule's own source file in the tree it judges. A tree fa
   any word; `<Command>::new` is read as the plain form, and so is a generic list behind `new` in
   which each `<` opens a list and each `>` closes one. A generic list behind `new` runs to the
   `>` that closes it: a `>` of an arrow or inside parentheses, brackets or braces closes nothing.
-  A macro's repetition whose separator holds an angle bracket, `>`, `<` or `=>`, can be the
+  A macro's repetition whose separator holds an angle bracket, as `>`, `<` and `=>` do, can be the
   exception: where the separator stands in the list itself, inside no parentheses, brackets or
-  braces, the reader does not find the end of the list, behind `new` or in an
-  argument's path, and such a start passes; where a bracketed group of the list holds the
+  braces, the reader may not find the end of the list, behind `new` or in an
+  argument's path, and such a start then passes; where a bracketed group of the list holds the
   repetition, as a macro's call does, the reading passes over it and the start is read.
   The second is the value of a constant or
   static: a string literal that spells an absolute path whose last part is the name. The third is a
@@ -2260,18 +2267,20 @@ The rule reads text, and these pass it. Each stays the reviewer's, as
   path to another module's constant of the same name,
   `Command::new(vcs::PROGRAM)` beside another module's `PROGRAM = "python3"`, is refused though
   it starts nothing, as a bare name, `Self`, `crate` and a type's word are. The remedy is to
-  rename one of the two constants and its uses or, where a trait fixes the name, to move the
+  give the two constants distinct names in ASCII, with their uses, or, where a trait fixes the name, to move the
   constant that holds the interpreter's name, or the other one with each start that names it,
   into another source. A harmless constant that stores the interpreter's bare name as data is
   no fault of a source: the remedy is for the collision of two names alone. A start inside a
   macro's call is read as the pieces the source holds, and the reader expands no macro.
   A start with an empty generic list directly behind `Command` passes, in any spelling, as
-  `Command::<>::new`, `<Command<>>::new` and `<Command::<>>::new`. So does a start behind a
+  `Command::<>::new`, `<Command<>>::new` and `<Command::<>>::new`. So can a start behind a
   generic list, of `new` or of an argument's path, that holds a macro's repetition whose separator
   holds an angle bracket and stands inside no parentheses, brackets or braces of the list, as
-  `Command::new::<$($t)>+>`, and a start that holds a repetition
-  itself, in its receiver, around the list behind `new` or in its argument's path. The
-  separators that can hide a list's end are `>`, `<` and `=>`. A repetition separated by the arrow
+  `Command::new::<$($t)>+>` does, and a start that holds a repetition
+  itself, in its receiver, around the list behind `new` or in its argument's path; a repetition
+  that ends ahead of the word `Command`, or that stands inside a group in angle brackets of the
+  argument's path, hides nothing. A separator that holds `>` or `<` can hide a list's end, as `>`,
+  `<` and `=>` do. A repetition separated by the arrow
   `->` is read, since the arrow's `>` closes nothing, and its start is refused. The three forms
   of a repetition in the start itself are: in the argument's path,
   `Command::new($($module::PROGRAM)::+)`; in the receiver,
@@ -2408,9 +2417,9 @@ pass the limit; a source whose request passes it, and one for which the memory i
 verdict in one line that names it.
 The lists that the reader makes of a source's pieces are charged to the same room, among them one
 name for each rename it follows, the words that may end the path of a `use` with a repetition and,
-for a source with a start that asks where a group in angle brackets ends, two indexes for each
-piece, and one more where a start's receiver stands in angle brackets ahead of a list that the two
-readings end apart.
+for a source with a start, or a `$(` of a `use`, that asks where a group ends, two indexes for each
+piece, and one more where a `>` stands directly behind a start's `Command` ahead of a list that the
+two readings end apart.
 A fault shows its path and its line within 4,096 bytes each,
 counted as the fault writes them, and a gained row of the range check shows its path and its line
 the same way.
@@ -2451,7 +2460,7 @@ index is outside every entry until `git add` stages it.
 
 | Exit | Meaning | Output |
 | --- | --- | --- |
-| 0 | Every tree judged passes; a first parent that is read for the comparison alone is no such tree | One line on standard output for each tree judged: `no-python: TREE: the tree holds no Python`, where `TREE` is `the index` or the commit's full id |
+| 0 | Every tree judged passes; a first parent that is read for the comparison alone is no such tree | One line on standard output for each tree judged: `no-python: TREE: the tree holds no Python`, where `TREE` is `the index` or the full id the entry judged by, a commit's but for a pushed annotated tag, whose own id it is |
 | 1 | A tree holds a fault | One line on standard error for each fault, by path: `no-python: TREE: PATH: FAULT`. A control character of a path or a line is written as its escape |
 | 2 | A tree has no verdict: Git does not start, fails, gives no sign for 120 seconds or reports an error line with a successful exit, a record of a listing or a reply of `git cat-file --batch` has another form than Git writes, a listing repeats a path, breaks Git's order or holds ids of another length than the commit's id, the tree's port list has another form than the rule reads, the rule would hold more than 134,217,728 bytes of one file, of the tree's findings, of the pieces and lists of one Rust source, of the lists read from port lists for one tree or of the run's fault lines, or the file does not fit in memory, `COMMIT` or `BASE` names no single commit, a ref line does not end in a local id, a remote ref name and a remote id of the local id's length, or, on Linux, SIGCHLD is ignored. A commit of the range to which Git gives no parent is held to its stored header: where the header names a parent, as at the boundary of a shallow history, or is not whole, the range has no verdict in one line that names the commit. Where the base's history is cut and the range's oldest commit does not descend from each commit at the cut, the range has no verdict in one line that asks for the base's history. Fetch the history below the commit or the base and run again. A shallow history that is cut below the range and its base keeps its verdict. Where Git's reply to the question of a shallow repository is neither `true` nor `false`, the range has no verdict either | One line on standard error |
 | 2 | The command line is refused | The usage line and the refusal on standard error |
