@@ -449,11 +449,12 @@ fn a_read_that_fails_ends_the_scan_with_a_line_that_names_its_length_and_offset(
     let output = scan(image);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(status(&output), Some(2), "{stderr}");
+    let named = format!("kestrike-inspect: reading {FIXED} bytes at 0 of {image:?}: ");
     assert!(
-        stderr.starts_with(&format!(
-            "kestrike-inspect: reading {FIXED} bytes at 0 of {image:?}: "
-        )),
-        "{stderr}"
+        stderr
+            .strip_prefix(&named)
+            .is_some_and(|error| !error.trim().is_empty()),
+        "the read's length, offset and image, and the error behind them: {stderr}"
     );
 }
 
