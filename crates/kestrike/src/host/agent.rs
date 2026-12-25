@@ -666,8 +666,12 @@ impl Agent {
     }
 
     fn seal(&mut self, now: u64, inputs: &Inputs<'_>, healthy: bool, out: &mut Outputs) {
-        // The roles of the last sync come first, so a status the sync kept for an unlisted role takes a place only
-        // after every listed one has its own.
+        // The passes take candidates for roles the last sync lists, then for roles it no longer lists. A latch stands
+        // at its volume's fresh row if that row is no final held status and would itself seal, or behind its pass's
+        // rows if its final status took the row, whether fresh or stale; the latch of a hold on a collided or
+        // metadata-failed load whose volume has no fresh row that would itself seal follows both passes, even for a
+        // listed role. Below the cap all sealing candidates fit; at the cap the added listing takes no place from
+        // either pass.
         let listed = |status: &&Status| self.roles.contains(&(status.shard, status.volume));
         // A held restart's final status seals its entry only from its latch, which stands outside the freshness rule.
         #[cfg(test)]
@@ -1241,7 +1245,7 @@ impl Agent {
     }
 
     fn beat(&mut self, now: u64, healthy: bool, out: &mut Outputs) {
-        // The roles of the last sync come first, as in the report, so a status the sync kept for an unlisted role
+        // The roles of the last sync come first, so a status the sync kept for an unlisted role
         // takes a place only after every listed one has its own.
         #[cfg(test)]
         let planted = tests::kept_order();
