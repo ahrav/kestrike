@@ -14,6 +14,7 @@ use super::rules::{Arm, Composition, Event, Opening, follows};
 
 pub(crate) const SUPERSEDED: &str = "store-superseded";
 
+/// `Changed` is the cycle's generation record with its ordinal. `rounds` holds the sessions of the ledger's two rounds when each round is whole and stands under one session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Changed {
     pub(crate) ordinal: u64,

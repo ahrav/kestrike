@@ -96,14 +96,13 @@ Behind a generation change, a fill whose event is replace or return writes the c
 where cell-generation.<ordinal> stands with a successor generation one above its former's and no successor
 attempt, the cycle's pattern record stands, the last start's open is accepted under that successor generation,
 and the ledger holds a prefix of the first pattern's acts, all under earlier generations. The second pattern
-starts one version above the
-highest among those rows and the first pattern's next act, and its rows go to the same ledger under the open's
-session. Every other ledger that holds an act is exit 2, a ledger that a check refilled among them. A check
-whose event is replace or return reads a ledger of both as the first pattern's written acts followed by the
-second pattern, whose first version is that of the first row behind them, and exits 2 where that version
-stands at or below a version of the first pattern; rows that refill the first pattern are no second pattern.
-Such a fill and such a check exit 2 where cell-generation.<ordinal> stands and is refused or two such records
-stand. A fill and a check of another event read no generation record.
+starts one version above the highest among those rows and the first pattern's next act, and its rows go to the
+same ledger under the open's session. Every other ledger that holds an act is exit 2, a ledger that a check
+refilled among them. A check whose event is replace or return reads a ledger of both as the first pattern's
+written acts followed by the second pattern, whose first version is that of the first row behind them, and
+exits 2 where that version stands at or below a version of the first pattern; rows that refill the first
+pattern are no second pattern. Such a fill and such a check exit 2 where cell-generation.<ordinal> stands and
+is refused or two such records stand. A fill and a check of another event read no generation record.
 Under the event return, a start in the test build takes the former disk of the cycle's generation change
 again: where the identity record is of this run, cycle and size and names another serial than the device's,
 the cycle's one cell-generation record names the device's serial former and the identity record's serial
