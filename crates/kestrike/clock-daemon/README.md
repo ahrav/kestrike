@@ -95,7 +95,7 @@ ret
 | Item | Found |
 |---|---|
 | 1 to 5 | The odd store, `dmb ish`, two stores of the body, the even store as `stlrh`. `dmb ish` orders every earlier access of the processor ahead of every later one. No call and no non-temporal store stands between the two generation stores. |
-| 6 | The executable imports no `pthread_create`, `fork`, `vfork`, `clone`, `posix_spawn`, `system` or `exec` function. It imports `syscall`, whose 26 call sites pass the numbers of `futex`, `getrandom`, `statx` and `gettid`. The handler of `SIGUSR1` and `SIGUSR2` runs on the writing thread, writes a log line and sets a flag. |
+| 6 | The executable imports no `pthread_create`, `fork`, `vfork`, `clone`, `posix_spawn`, `system` or `exec` function. It imports `syscall`, whose 33 call sites, 26 calls and 7 tail calls, pass the numbers of `futex`, `getrandom`, `statx` and `gettid`. The handler of `SIGUSR1` and `SIGUSR2` runs on the writing thread, writes a log line and sets a flag. |
 | 7 | `wipe` truncates the file and writes the magic, the size, version 0, generation 0 and 64 zero bytes by `write` calls; `new` maps the file and stores version 2. A reader refuses a short read, generation 0 and version 0. |
 | 8 | A usable segment is kept, and the new process goes on from the generation it finds. A process that ended in the middle of an update leaves an odd generation, which stays odd while the next update writes. A stop and a kill end the writer between two instructions, so what it leaves is a prefix of its stores. |
 | 9 | From 65,535 the generation steps to 2, and never to 0. |
@@ -116,7 +116,15 @@ takes this build in the vendor's place:
 3. Install `kestrike-inspect` at `/usr/local/bin/kestrike-inspect`, the path the drop-in names, or change
    the drop-in to the host's path.
 4. Lay `clock-writer-record.conf` at `/etc/systemd/system/clockbound.service.d/clock-writer-record.conf`,
-   run `systemctl daemon-reload` and restart the daemon.
+   run `systemctl daemon-reload` and restart the daemon. Ahead of each start the drop-in removes the record
+   of the process before; behind it the inspector writes the new one, under a limit of 30 s. The unit
+   reads `activating` while its
+   `ExecStartPost` runs, so `systemctl start clockbound` returns once the record stands or the inspector's
+   10 s have passed, and an owner's unit ordered `After=clockbound.service` starts behind the record.
+   The daemon's unit keeps the segment file across its restarts with `RuntimeDirectoryPreserve=yes`, as
+   the daemon's guide has it: a reader holds the file it opened for its life.
+   Where the record is given to a container, mount its directory: a bind mount of the file keeps the
+   file of an earlier start behind each rename.
 5. Read `/run/kestrike-clock-writer`: one line that names this boot, the daemon's process, its user, its
    start time, the segment file and the digest of step 1. Root owns the file, and root alone can write it.
 6. Run `kestrike-inspect clock-probe` as the owner's user, as `RB-activation` step 12 states it. Read 3
@@ -124,7 +132,8 @@ takes this build in the vendor's place:
 
 The record binds a process by its start time, which the kernel prints in the time namespace of the process
 that reads it. The inspector that writes the record and each reader that takes it run in the daemon's time
-namespace, which `RB-activation` check 12.2 compares.
+namespace, which `RB-activation` check 12.2 compares. The digest covers the executable alone: the C library,
+the loader and a library that `LD_PRELOAD` names are outside it, and the unit of the daemon's guide sets no such variable.
 
 ## What the reader says of the writer
 
@@ -134,22 +143,29 @@ behind its last sample. An owner's reader reads the same record and the same pro
 | Word | What stands | What to do |
 |---|---|---|
 | `admitted` | A record names a living process whose digest is an entry of the table. | Nothing. |
-| `no-record` | No file stands at `/run/kestrike-clock-writer`. | Lay the drop-in and restart the daemon. |
+| `no-record` | No file stands at `/run/kestrike-clock-writer`. | Lay the drop-in and restart the daemon. Without the record each start of an owner through `SegmentV2::open_waiting` waits its whole bound, 30 s in the soak's start. |
 | `record-refused:owner` | The record is no regular file, root does not own it, or its group or others can write it. | Remove the file and restart the daemon under the drop-in. |
 | `record-refused:malformed` | The file is not the one line the inspector prints. | The same. |
 | `record-refused:boot` | The record is of another boot. | Restart the daemon under the drop-in. |
-| `record-refused:segment` | The record names another file than the segment the reader opened, or the reader opened none. | Give the reader the daemon's segment path. |
+| `record-refused:segment` | The record names another file than the segment the reader opened, or the reader opened none: the reader was given another path, or the segment file was made anew behind the reader's open. | Give the reader the daemon's segment path. Where the file was made anew, restart the owner: a reader holds the file it opened for its life. |
 | `record-refused:segment-owner` | The segment file does not belong to the daemon's user, or its group or others can write it. | Restore the file's owner and mode `0644` and restart the daemon. |
-| `record-refused:process` | Another process holds the recorded process id. | Restart the daemon under the drop-in. |
-| `unseen` | The record stands and no living process answers under its process id: the daemon ended before this reader looked, or the reader cannot see it (`hidepid`, `ProtectProc=`, another PID namespace). | Start the daemon, or run the reader where it sees the daemon's process. |
+| `record-refused:process` | Another process holds the recorded process id, or the reader runs in another time namespace than the inspector that wrote the record. | Restart the daemon under the drop-in; run the reader in the daemon's time namespace. |
+| `unseen` | The record stands and no living process answers under its process id: the daemon ended before this reader looked, the daemon runs and its last start left no new record, or the reader cannot see it (`hidepid`, `ProtectProc=`, another PID namespace). | Start the daemon; where it runs, read the unit's journal for the inspector's sentence; or run the reader where it sees the daemon's process. |
 | `unaudited` | The recorded process lives and its digest is no entry of the table. | Put the audited build in place and restart the daemon. |
 | `gone` | The process this reader had admitted ended. | Start the daemon. A reader reads the record again 100 ms later. |
 
-The reader assumes that the recorded process is the segment's only writer. Three facts support that, and one
+The reader assumes that the recorded process is the segment's only writer. Four facts support that, and one
 reader of each: the inspector prints no record where another process maps the file shared and writable or
 holds a descriptor of it open for writing (the inspector, at each start); the daemon's unit starts one
-process (the operator, in the unit); and the file's owner and mode admit the daemon's user alone (the reader,
-at each sample). A second daemon that root starts by hand behind the record is outside all three.
+process (the operator, in the unit); the drop-in removes the record ahead of each start, so no process
+that the unit starts writes while a reader still trusts the process before it, also where systemd gave up
+on a process that would not end (the reader, at each sample, by the record's file); and the segment file's
+owner and mode admit the daemon's user alone (the reader, at each sample).
+
+What is left is a second daemon that a person starts by hand. The daemon's own guide prints that act:
+`sudo -u chrony /usr/local/bin/clockbound --max-drift-rate 50`. Do not run it, or any second copy of the
+daemon, on a host that runs an owner: two writers of one segment can leave a mixed body between two equal
+generations, with the ordered build as with any other, and no reader sees it.
 
 ## A daemon replaced in service
 

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 51 |
+| Revision | 52 |
 | Status | DRAFT |
 | Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `shard-recovering`, `fresh-refused`, `owner-stalled`, `owner-ended-fault`, `metadata-unsupported`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. An owner entry that reads `other-device` or `blank-device` fires no row either; [its section below](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device) routes it. An owner entry with `entries.metadata` `unloadable` that RB-blocker's step 3 sends to the row `load-refused` enters at that row. |
@@ -313,7 +313,9 @@ refusal stands at that load, so an earlier refusal keeps its own label and cause
 clock: where the slot's verdict refuses nothing, a load with an unread unit and a clock error reads `unreadable`,
 and a load whose slot decode withheld an entry reads `unrestorable` with the cause `saved`.
 [RB-activation step 12](RB-activation.md#step-12-a-warm-restart-reads-a-trusted-clock) states the clock's
-prerequisite and its preflight. At this revision the shipped reader reads untrusted on AArch64 with the daemon or
+prerequisite and its preflight. On AArch64 the shipped reader trusts a reading only behind a recorded daemon
+executable whose digest is an entry of its table of audited executables, which holds no entry at this revision:
+the reader reads untrusted on AArch64 with the daemon or
 without it, so on AArch64 every warm load that no earlier refusal ends reads `unrestorable` with the cause
 `clock`, at each start. While an owner's reader reads the clock untrusted, the owner acknowledges and serves each
 FILL, the publication holds no portable expiry pair (`Absent::Untrusted` of `portable` in
@@ -596,9 +598,14 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
     device the reader could not open at its construction reads so for the reader's life, since the reader opens
     it once; one that is open and returns a short or foreign read reads so at that reading, and the next reading
     reads the device again where it passes the reader's earlier checks;
-  - the writer's order on AArch64: at this revision the shipped reader reads untrusted there with the daemon or
-    without it, so every warm load there that no earlier refusal ends is refused; it is the cause only where
-    every earlier check of the reader's verdict passed;
+  - the writer's order on AArch64: the shipped reader trusts a reading there only behind a recorded daemon
+    executable whose digest is an entry of its table of audited executables
+    ([RB-activation check 12.12](RB-activation.md#step-12-a-warm-restart-reads-a-trusted-clock)); at this
+    revision the table holds no entry, so the reader reads untrusted there with the daemon or
+    without it and every warm load there that no earlier refusal ends is refused; it is the cause only where
+    every earlier check of the reader's verdict passed. Behind an entry, the same cause reads where no record
+    stands, the record is refused, the recorded process ended or was replaced by a build outside the table:
+    the probe's member `writer` names which, and `crates/kestrike/clock-daemon/README.md` says what to do;
   - a reading outside the contract: a status other than synchronized or free-running, a passed void-after
     instant, disruption support off, no snapshot behind the reader's floor, a segment of another layout version,
     a reading in the future or a malformed body, a bound that overflows when grown included, no consistent
@@ -643,12 +650,12 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
 - **Timeout:** read 3 waits for a trusted verdict of the probe reader whose reading is no wider than the contract's
   maximum uncertainty, up to the bound RB-activation step 12's Timeout names, which the probe takes as `--wait-ms`;
   where the change named no bound, the probe is given `--no-wait-bound` in the place of `--wait-ms`, and read 3 is recorded as blocked on a host
-  where the wait applies, an x86-64 host on which the probe's reader opened both inputs, as the probe prints it
+  where the wait applies, an x86-64 or AArch64 host on which the probe's reader opened both inputs, as the probe prints it
   there: `read=3 blocked` ahead of the reading's members, with exit status 1, and the members behind the word
   `blocked` are what the one sample showed and pass nothing; a trusted
   reading that is wider does not end the wait, and a read that reaches the bound is recorded as failed at that bound.
-  On an AArch64 host the probe takes one reading and waits for none, whatever bound it is given and with none: at this revision no verdict of the reader reads
-  trusted there, so read 3 is recorded as failed at that reading, with the cause it gives: the reader's floor where no
+  On an AArch64 host the wait ends at once where the table of audited executables holds no entry or the probe's reader finds a record whose process lives and whose digest is no entry of it (`writer=unaudited`): at this revision the table holds no entry and no verdict of the reader reads
+  trusted there, so read 3 is recorded as failed, with the cause it gives: the reader's floor where no
   update of the writer stands behind the probe reader's construction, and the writer's order behind such an update,
   where every earlier check passes. Where the probe's reader cannot open the segment or the marker device at its
   construction, it takes one reading and waits for none as well: that input stays absent for the reader's life, so
