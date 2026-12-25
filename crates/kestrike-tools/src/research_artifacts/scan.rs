@@ -27,15 +27,14 @@ const HINT: &str = "AGENTS.md states the rule under \"What gets committed\", and
 /// anchors each match at the line's first byte and `LC_ALL=C` makes each class match one byte.
 const ATTRIBUTE_LINES: &str = "^[^[:graph:]]*#.*(bench|feature)";
 
-/// The word that holds `git grep` to eight search threads. With no count on its command line Git
-/// starts the count `grep.threads` names, or one thread for each processor of the host, and maps a
-/// stack for each: under a caller's bound on address space the stacks of a host with many processors
-/// do not fit, and `git grep` ends 128. The word fixes the count, so neither the host's processors
-/// nor a Git configuration sets it. Eight and not one, the count at which Git starts no thread: on
-/// an aarch64 host of 96 cores with Git 2.50.1, over seven runs each on a tree of 8,298 files, the
-/// command's median was 375 ms with eight threads and 2,004 ms with one. A thread's start can still
-/// fail where eight stacks do not fit the caller's bound, and the scan then returns 2 with Git's line.
-const THREADS: &str = "--threads=8";
+/// The word that asks `git grep` for one search thread, the count at which Git starts no search
+/// thread and searches in its main thread. With no count on its command line Git takes the count
+/// `grep.threads` names, or one thread for each processor of the host, and a caller's bound on
+/// address space can refuse what those threads map. With the word, neither the host's processors nor
+/// `grep.threads` sets what the search needs under such a bound, and no caller gets more search
+/// threads than Git gave it without the word. The search is slower for it on a host of several
+/// processors. Git may still start threads of its own for other work.
+const THREADS: &str = "--threads=1";
 
 /// Why a scan ends with no verdict: the variant gives the exit code, and the text the line [`scan`]
 /// writes to `summary` as `{TOOL}: {text}`.
@@ -70,11 +69,8 @@ enum Unjudged {
 /// limit, and reads the admissions file and then each manifest, one blob at a time: it refuses a blob
 /// listed above 1,048,576 bytes ahead of its read, and a blob whose bytes read pass that count once
 /// it holds them whole. The scan parses and drops the admissions file's JSON and each manifest's TOML
-/// on a thread with a stack of 64 MiB. `git grep` takes `--threads=8`, so it starts eight search
-/// threads whatever the host's processors and `grep.threads` name: a count that followed the host
-/// would map a stack for each processor, which a caller's bound on address space can refuse. Where
-/// eight stacks do not fit such a bound, Git cannot start a thread and `scan` returns 2. Ahead of the
-/// first read one `git cat-file --batch-check` resolves
+/// on a thread with a stack of 64 MiB. `git grep` searches with one thread, by the word of `THREADS`,
+/// whose doc says why. Ahead of the first read one `git cat-file --batch-check` resolves
 /// `<commit>:<path>` of each blob the scan reads; where an answer differs from the listing's object
 /// id or the command fails, the scan resolves each path again before reading its blob, and returns 2
 /// where Git rejects that lookup or names another object.
@@ -130,10 +126,10 @@ pub fn scan(
 /// whatever directory the scan runs in and whatever work tree the caller or the repository's
 /// configuration names. `--no-literal-pathspecs` keeps the pathspec's magic under
 /// `GIT_LITERAL_PATHSPECS`, and `--` ahead of the pathspec keeps the commit a revision beside a work
-/// tree entry of its name. [`THREADS`] holds the count of Git's search threads whatever the host's
-/// processors and `grep.threads` name. The other options hold the record's layout and the pattern's
-/// syntax whatever `color.*`, `grep.column` and `grep.patternType` set, and `--text` searches a file
-/// an attribute marks as binary.
+/// tree entry of its name. [`THREADS`] asks Git for one search thread, whatever the host's processors
+/// and `grep.threads` name. The other options hold the record's layout and the pattern's syntax
+/// whatever `color.*`, `grep.column` and `grep.patternType` set, and `--text` searches a file an
+/// attribute marks as binary.
 fn judged(environ: &Environ, head: &OsStr) -> Result<(String, Vec<Finding>), Unjudged> {
     let mut revision = head.to_os_string();
     revision.push("^{commit}");
