@@ -73,15 +73,7 @@ fn ran(
     let handed = Cell::new(None);
     let at = Instant::now();
     let ended = bounded(interrupt, limits.0, limits.1, || {
-        let child = test_run::start_with_files(
-            &argv,
-            log.try_clone().unwrap(),
-            log.try_clone().unwrap(),
-            Some(&scratch.0),
-            &environ,
-        )
-        .unwrap()
-        .unwrap();
+        let child = case_child(&argv, &scratch.0, &environ, &log).unwrap();
         started(&child, &scratch.0);
         handed.set(Some(Instant::now()));
         Ok(child)
