@@ -238,7 +238,7 @@ pub struct Client<'m, D> {
     refused_retry_us: Option<u64>,
     /// Whether the upload core takes the next contested lone send: a poll with one send left after any bootstrap frame while both the fetch and upload cores may have a frame due. Each contested poll flips it, so the two cores take those sends in turn.
     lone_send_to_upload: bool,
-    /// The request field that the last invalidate call took.
+    /// The last request field that an invalidate call took, 0 before the first.
     invalidate_request: u64,
     /// The client retains up to [`INVALIDATED_INBOX`] INVALIDATED acknowledgments until [`Client::take_invalidated`] consumes them.
     invalidated: VecDeque<Invalidated>,
@@ -414,7 +414,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         self.bootstrap_sent = sent;
     }
 
-    /// Sets the request field that the last invalidate call took to `request`, so a test reaches the field's last value without that many calls.
+    /// Sets the last request field that an invalidate call took to `request`, so a test reaches the field's last value without that many calls.
     #[cfg(test)]
     pub(super) fn seed_invalidate_request(&mut self, request: u64) {
         self.invalidate_request = request;
