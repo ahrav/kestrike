@@ -98,5 +98,5 @@ pub use reservation::{Reservation, reserve_host};
 pub(crate) use stop::send;
 pub use stop::{
     Custody, Leader, Marked, StopError, dumping, group_alive, group_dumping, group_running,
-    stop_proved, stopped,
+    stop_proved, stopped, with_device_stop,
 };
