@@ -862,6 +862,13 @@ mod runs {
             "{}",
             stderr(&empty)
         );
+        assert!(
+            stderr(&empty).contains("run `init` only for the first reconciler the zone has had")
+                && stderr(&empty).contains("on this host or another")
+                && !stderr(&empty).contains("for a new state directory"),
+            "the line sends a host that takes a zone over to `init`: {}",
+            stderr(&empty)
+        );
         // The exit-4 line names the state directory by its configured path, as `init`'s does, and a watermark
         // that does not decode by its file and the condition.
         let state = scratch.path().join("state");

@@ -93,8 +93,8 @@ impl fmt::Display for StateError {
             ),
             Self::Busy => f.write_str("another process holds the directory's lock"),
             Self::Uninitialized => f.write_str(
-                "no watermark is recorded; run `init` for a new state directory, and restore the watermark of one \
-                 that has run before",
+                "no watermark is recorded; run `init` only for the first reconciler the zone has had, and bring \
+                 the recorded watermark into a directory whose zone has run before, on this host or another",
             ),
             Self::Initialized => f.write_str("a watermark is already recorded"),
             Self::Linked => f.write_str("the watermark file has more than one hard link"),
