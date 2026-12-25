@@ -965,9 +965,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let report_commands = disk
             .reservation_limits()
             .map_or(0, |limits| limits.commands());
-        if u64::from(read_commands) + u64::from(commands) + u64::from(report_commands)
-            >= u64::from(depth)
-        {
+        if !super::config::VolumeConfig::leaves_writes_a_slot(
+            read_commands,
+            commands,
+            report_commands,
+            depth,
+        ) {
             return Err(AttachError::MetadataCommandsOutOfRange {
                 read_commands,
                 metadata_commands: commands,
