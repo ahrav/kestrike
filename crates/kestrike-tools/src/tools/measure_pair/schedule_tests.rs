@@ -1049,6 +1049,7 @@ fn a_file_that_differs_in_several_points_is_refused_by_the_first() {
     let lone = miss_ahead_of_a_hit(&base, trio + 3);
     let pair = two_hits(&base, lone + 3);
     let sent = number(pair + 1, 0);
+    let surplus: i64 = member(&base[hit], 7).parse().expect("a hit's compared");
     let planted = |from: usize| {
         let mut lines = base.clone();
         let last = lines.len() - 1;
@@ -1060,6 +1061,7 @@ fn a_file_that_differs_in_several_points_is_refused_by_the_first() {
         }
         if from <= 2 {
             lines.insert(steady.end, base[hit].clone());
+            lines = closed(lines, &[("hits", 1), ("compared_bytes", surplus)]);
         }
         lines[hit] = with(&base[hit], 4, number(hit, 4) + 1);
         if from <= 5 {
@@ -1079,6 +1081,7 @@ fn a_file_that_differs_in_several_points_is_refused_by_the_first() {
         }
         if from <= 1 {
             lines.insert(load.end, spare_fill(&base, load.end - 1));
+            lines = closed(lines, &[("fills", 1)]);
         }
         if from <= 8 {
             let crowding = load.start + 5;
@@ -1089,6 +1092,17 @@ fn a_file_that_differs_in_several_points_is_refused_by_the_first() {
         }
         lines
     };
+    for from in 0..=4 {
+        let lines = planted(from);
+        let hits = lines.iter().filter(|line| line.contains("\"hit\""));
+        let hits = hits.count() as u64;
+        let closing = &lines[lines.len() - 1];
+        assert_eq!(
+            *closing,
+            counted(closing, "hits", |_| hits + 1),
+            "premise: the closing line of file {from} holds one hit more than its rows"
+        );
+    }
     let row = |at: usize, what: &str| format!("line {}: {what}", at + 1);
     let order = [
         "the seed is none of the workload file's seeds".to_owned(),
