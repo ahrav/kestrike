@@ -6,7 +6,7 @@ const WRITTEN: &str = "Test unit written to ";
 
 const TIMED_OUT: &str = "libFuzzer: timeout";
 
-const RUNTIMES: [&str; 14] = [
+const RUNTIMES: [&str; 15] = [
     "__sanitizer",
     "__asan",
     "__lsan",
@@ -19,6 +19,7 @@ const RUNTIMES: [&str; 14] = [
     "core::",
     "alloc::",
     "std::",
+    "hashbrown::",
     "rust_panic",
     "__rust",
 ];
@@ -52,7 +53,7 @@ const PASSED: [&str; 24] = [
 
 const ALLOCATOR: &str = " as core::alloc::global::GlobalAlloc>::";
 
-const STANDARD: [&str; 3] = ["core", "alloc", "std"];
+const STANDARD: [&str; 4] = ["core", "alloc", "std", "hashbrown"];
 
 fn stated(line: &str) -> Option<&str> {
     let marked = line.strip_prefix("==").and_then(|process| {
@@ -172,7 +173,23 @@ fn primitive(bare: &str) -> bool {
     let composed = ["*const ", "*mut ", "["]
         .iter()
         .any(|start| bare.starts_with(start));
-    (word || composed) && !bare.contains(" as ")
+    (word || composed) && !qualified(bare)
+}
+
+fn qualified(bare: &str) -> bool {
+    let (mut depth, mut arrow) = (0_usize, false);
+    for (at, character) in bare.char_indices() {
+        match character {
+            '<' | '(' | '[' => depth += 1,
+            '>' if arrow => {}
+            '>' if depth == 0 => return false,
+            '>' | ')' | ']' => depth = depth.saturating_sub(1),
+            ' ' if depth == 0 && bare[at..].starts_with(" as ") => return true,
+            _ => {}
+        }
+        arrow = character == '-';
+    }
+    false
 }
 
 fn returned(function: &str) -> &str {

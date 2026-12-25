@@ -334,6 +334,51 @@ fn a_method_of_a_pointer_a_slice_or_a_primitive_is_keyed_at_its_caller() {
 }
 
 #[test]
+fn a_trait_path_inside_a_library_method_s_types_and_a_hash_table_frame_are_passed() {
+    let one_input = "in kestrike::sim::fuzz::one_input /src/sim/fuzz.rs:313:19";
+    for caller in ["kestrike::a::first", "kestrike::b::second"] {
+        let called = format!("in {caller} /src/a.rs:40:1");
+        let argued = [
+            "in <[u8]>::sort_by_key::<u8, <kestrike::S as kestrike::H>::key> \
+             /rustc/library/alloc/src/slice.rs:290:9",
+            &called,
+            one_input,
+        ];
+        let nested = [
+            "in <*mut <kestrike::S as kestrike::H>::handle::{closure#0}>::drop_in_place \
+             /rustc/library/core/src/ptr/mod.rs:804:1",
+            &called,
+            one_input,
+        ];
+        let pointed = [
+            "in <[fn(u8) -> u8]>::len /rustc/library/core/src/slice/mod.rs:137:5",
+            &called,
+            one_input,
+        ];
+        let hashed = [
+            "in __rustc::__rust_alloc /src/instrument.rs:182:16",
+            "in <hashbrown::raw::RawTableInner>::new_uninitialized::<alloc::alloc::Global> \
+             /cargo/hashbrown/src/raw/mod.rs:1500:38",
+            "in <u8 as hashbrown::Equivalent<u8>>::equivalent /cargo/hashbrown/src/lib.rs:170:9",
+            "in <std::collections::hash::map::HashMap<u8, u8>>::insert \
+             /rustc/library/std/src/collections/hash/map.rs:1203:9",
+            &called,
+            one_input,
+        ];
+        for frames in [&argued[..], &nested, &pointed, &hashed] {
+            assert_eq!(placed(frames).as_deref(), Some(caller), "{}", frames[0]);
+        }
+    }
+    for own in [
+        "<[f32] as kestrike::c::Third>::third",
+        "<kestrike::Key as hashbrown::Equivalent<kestrike::Key>>::equivalent",
+    ] {
+        let frame = format!("in {own} /src/c.rs:5:5");
+        assert_eq!(placed(&[&frame, one_input]).as_deref(), Some(own));
+    }
+}
+
+#[test]
 fn a_frame_of_open_brackets_is_read_in_one_pass() {
     let brackets = "[".repeat(4 << 20);
     assert_eq!(function(&brackets), brackets);
