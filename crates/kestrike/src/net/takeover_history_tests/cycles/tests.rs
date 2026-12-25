@@ -1650,16 +1650,22 @@ fn slot_reuse_cycles_replace_a_host_every_cycle_and_pass_the_four_verdicts() {
     );
 }
 
-/// Seed 7 at the 24 cycles of the long-run case, judged by the discovery's own admission: the run replaces a host in
-/// every cycle and passes the four verdicts and the quiescent conservation judgment with at most three live
-/// attaches. Fifteen of its cycles are takeovers, and each takeover's fence writes a mark into the volume record.
-/// A mark written into a full record removes the record's leading run; with every mark kept, the marks fill the
-/// record and `record_standby` refuses the attach of cycle 20.
+/// Seed 7 at the 24 cycles of the long-run slot-reuse case, held to the checks of [`slot_reuse_lines`]: the run
+/// passes the four verdicts and the quiescent conservation judgment, replaces a host in every cycle and keeps at
+/// most three live attaches. Each takeover's fence writes a mark into the volume record, and the run draws
+/// `MAX_EVENTS - 2` takeovers or more: were every mark kept, that many would fill the record beside the fenced
+/// owner's ended entry and the new owner's live attach, and `record_standby` would refuse the next attach. At
+/// capacity a mark removes the record's leading run of unlisted gone entries and marks or, where that run is
+/// empty, one removable gone entry; with neither it is refused with `Conflict`.
 #[test]
 fn slot_reuse_seed_7_passes_the_four_verdicts_over_24_cycles() {
-    if let Err(refused) = slot_reuse_discovery(7..=7, 24) {
+    use crate::failover::records::MAX_EVENTS;
+    let report = run(&Config::slot_reuse(7, 24));
+    if let Err(refused) = slot_reuse_lines([&report]) {
         panic!("{refused}");
     }
+    let takeovers = report.composed.recoveries[Recovery::Takeover as usize] as usize;
+    assert!(takeovers + 2 >= MAX_EVENTS, "{:?}", report.composed);
 }
 
 fn slot_planted(plant: Plant, cycles: u32) -> Report {
