@@ -1,5 +1,5 @@
 use super::*;
-use crate::bind::record_step::Scripted;
+use crate::bind::record_step::{SCRIPT, Script};
 use crate::failover::fresh::Activated;
 use crate::failover::poll::Verdict;
 use crate::failover::retire::Trigger;
@@ -14,18 +14,28 @@ impl World {
     }
 
     fn resume(&mut self) -> (Resumed, Vec<String>) {
-        self.resume_listed(&mut plane())
+        self.resume_over(&mut plane(), None)
     }
 
     fn resume_listed(&mut self, plane: &mut Plane) -> (Resumed, Vec<String>) {
+        self.resume_over(plane, None)
+    }
+
+    fn resume_over(
+        &mut self,
+        plane: &mut Plane,
+        confirm: Option<Answer>,
+    ) -> (Resumed, Vec<String>) {
         self.setup.relock();
         let life = Life::of(None);
         let wire = Wire {
             inner: self.store.clone(),
             life: life.clone(),
             bump: None,
-            confirm: None,
+            confirm,
             retry: None,
+            plants: Vec::new(),
+            on_read: None,
             shard_writes: 0,
         };
         let mut client = Client::open(wire, self.log.clone()).unwrap();
@@ -386,7 +396,7 @@ fn refused_with_no_retention_stored(world: &mut World) -> crate::failover::retir
 #[test]
 fn a_restart_behind_a_flip_request_with_no_retention_stored_serves_as_the_owner_or_issues_nothing_once_flipped()
  {
-    let mut unflipped = World::over(new_shard());
+    let mut unflipped = World::over(store(shard_record(0), volume_record()));
     let request = refused_with_no_retention_stored(&mut unflipped);
     let second = unflipped.start(Start::default());
     assert!(matches!(second.end, End::Restarted), "{:?}", second.end);
@@ -402,7 +412,7 @@ fn a_restart_behind_a_flip_request_with_no_retention_stored_serves_as_the_owner_
         "the first start's request reads stale behind the restart's bump"
     );
 
-    let mut flipped = World::over(new_shard());
+    let mut flipped = World::over(store(shard_record(0), volume_record()));
     let request = refused_with_no_retention_stored(&mut flipped);
     Reconciler::new(client(&flipped.store))
         .flip(&StandbyGate::qualified(), shard(), request.target)
@@ -447,4 +457,42 @@ fn a_restart_behind_a_flip_request_with_no_retention_stored_serves_as_the_owner_
         (writes, &table, successor),
         "the superseded owner writes no record and no page and issues no command"
     );
+}
+
+#[test]
+fn a_confirm_of_the_resume_that_the_store_refuses_requests_no_flip_and_the_restart_opens() {
+    for refusal in [Refusal::Rejected, Refusal::Denied] {
+        let name = format!("a Confirm the store answers {refusal:?}");
+        let mut world = World::over(new_shard());
+        let behind_bump = Start {
+            exits: Some(3),
+            ..Start::default()
+        };
+        exited(&mut world, behind_bump, &name);
+        let answer = Some(Answer::Refuse(refusal));
+        let (resumed, trace) = world.resume_over(&mut plane(), answer);
+        let Ok(Err(refused)) = resumed else {
+            panic!("{name}: {resumed:?}");
+        };
+        assert_eq!(
+            (refused.check.clone(), refused.flip),
+            (Check::Confirm(StoreError::Refused(refusal)), None),
+            "{name}"
+        );
+        assert!(refused.check.restarts(), "{name}: the hint names a restart");
+        assert_eq!(refused.retirement(holder().volume), None, "{name}");
+        assert_eq!(
+            trace.last().map(String::as_str),
+            Some("store shard"),
+            "{name}"
+        );
+        assert_eq!(
+            (world.marked(), world.attempts(), world.fence(0)),
+            (false, 2, 0),
+            "{name}: no marker, the resume's bump stands and no page is fenced"
+        );
+        let next = world.start(Start::default());
+        assert!(matches!(next.end, End::Restarted), "{name}: {:?}", next.end);
+        assert_eq!(world.attempts(), 3, "{name}");
+    }
 }
