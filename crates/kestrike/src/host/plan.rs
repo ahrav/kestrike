@@ -227,8 +227,8 @@ const BUFFER_BYTES: u32 = 16_384;
 /// Request slots of the owner's table: a session's four for each of two peers.
 const REQUESTS: u32 = 8;
 /// Fill records of an index shard: a PUT takes one at its BEGIN, and maintenance returns it behind the fill. The
-/// volume's attach asks a receive-write buffer for each record and one more, so the attach shape's eight buffers
-/// admit seven records at the most.
+/// volume's attach asks a receive-write buffer for each record and one more, so the eight receive-write buffers
+/// of the plan's arena admit seven records at the most.
 const FILLS: usize = 4;
 /// Shards of the index.
 const SHARDS: usize = 1;
