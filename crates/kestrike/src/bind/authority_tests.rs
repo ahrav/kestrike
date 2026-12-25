@@ -2051,7 +2051,7 @@ fn state_with_the_marker_cut_short(row: &str, stored: &LocalRecord) -> Setup {
 /// a read of it refuses as `Local::Unreadable`, so the restart refuses the mismatch with no read of the marker.
 /// The fresh records judge the caller's check ahead of the marker's read as well: the records of the retaining
 /// attachment, over a volume record that enrolls no pair for the host, refuse `Local::Unenrolled` with neither
-/// target beside such a marker.
+/// target beside a marker that reads whole and beside such a marker cut short.
 #[test]
 fn a_restart_flips_only_on_a_refusal_marker_that_the_attachment_it_runs_for_retained() {
     use crate::failover::identity::{Epoch, Incarnation, Key};
@@ -2131,24 +2131,34 @@ fn a_restart_flips_only_on_a_refusal_marker_that_the_attachment_it_runs_for_reta
                 );
             }
         }
-        let row =
-            format!("the retaining attachment, unenrolled, beside a marker cut short, over {over}");
-        let setup = state_with_the_marker_cut_short(&row, &original);
-        let unenrolled = VolumeRecord {
-            pairs: Vec::new(),
-            ..volume_record()
-        };
-        let local = super::authority::FreshRecords {
-            binding: original.binding().clone(),
-            key: retaining,
-            ..fresh_records(&setup)
-        };
-        let refused = refused_at_the_local_step(&row, &setup, (shard, unenrolled), &local);
-        assert_eq!(
-            (&refused.check, refused.flip, refused.recovery),
-            (&Check::Local(Local::Unenrolled), None, None),
-            "{row}"
-        );
+        for cut in [false, true] {
+            let beside = if cut {
+                "a marker cut short"
+            } else {
+                "a whole marker"
+            };
+            let row = format!("the retaining attachment, unenrolled, beside {beside}, over {over}");
+            let setup = if cut {
+                state_with_the_marker_cut_short(&row, &original)
+            } else {
+                state_of(&original, true)
+            };
+            let unenrolled = VolumeRecord {
+                pairs: Vec::new(),
+                ..volume_record()
+            };
+            let local = super::authority::FreshRecords {
+                binding: original.binding().clone(),
+                key: retaining,
+                ..fresh_records(&setup)
+            };
+            let refused = refused_at_the_local_step(&row, &setup, (shard, unenrolled), &local);
+            assert_eq!(
+                (&refused.check, refused.flip, refused.recovery),
+                (&Check::Local(Local::Unenrolled), None, None),
+                "{row}"
+            );
+        }
     }
 }
 
@@ -2321,7 +2331,8 @@ impl MarkedState {
 /// others read as the record and the marker of another attachment: under the bare owner lock a record bound to
 /// another volume, one bound to another instance and the record of `own` where the volume record does not enroll
 /// its pair, and under the fresh records the record of `own` read for a replaced binding and for another key
-/// incarnation under the stored epoch.
+/// incarnation under the stored epoch. One more holds the record and the marker of `own` under the fresh records
+/// of its binding and key, where the volume record does not enroll its pair.
 fn marked_states(own: &LocalRecord) -> Vec<MarkedState> {
     use crate::failover::identity::{Epoch, Incarnation, Key};
     use crate::failover::record::Binding;
@@ -2394,6 +2405,15 @@ fn marked_states(own: &LocalRecord) -> Vec<MarkedState> {
             Key::new(Epoch::new(6).unwrap(), pair.key.incarnation()),
             Local::Retained,
         ),
+        MarkedState {
+            enrolled: false,
+            ..fresh(
+                "the fresh records of the retaining attachment, whose pair the volume record does not enroll",
+                binding.clone(),
+                pair.key,
+                Local::Unenrolled,
+            )
+        },
         fresh(
             "the fresh records of a replaced binding",
             Binding {
