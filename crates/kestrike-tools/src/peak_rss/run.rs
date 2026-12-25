@@ -37,7 +37,7 @@ impl Drop for Place {
 /// `scratch_parent` returns `/tmp` if `named` is absent or empty.
 pub(super) fn scratch_parent(named: Option<OsString>) -> io::Result<PathBuf> {
     let named = named.filter(|directory| !directory.is_empty());
-    std::path::absolute(named.map_or_else(|| PathBuf::from("/tmp"), PathBuf::from))
+    fs::canonicalize(named.map_or_else(|| PathBuf::from("/tmp"), PathBuf::from))
 }
 
 fn place() -> Result<Place, String> {
