@@ -176,6 +176,7 @@ pub(crate) struct Former {
 type Refusal = (&'static str, String);
 type Played = (&'static str, Option<u64>, String);
 type Reported = (Option<u64>, Vec<u8>);
+type Registered = (String, u64);
 
 pub(crate) struct Taking {
     pub(crate) words: Option<Words>,
@@ -671,8 +672,8 @@ pub(crate) struct Record {
     pub(crate) acts: Vec<(String, Option<u64>, String)>,
     pub(crate) listings: Vec<u64>,
     pub(crate) reports: Vec<Option<u64>>,
-    pub(crate) holders: Vec<(usize, Vec<String>)>,
-    pub(crate) hosts: (Option<String>, Option<String>),
+    pub(crate) holders: Vec<(usize, Vec<Registered>)>,
+    pub(crate) hosts: (Option<Registered>, Option<Registered>),
     pub(crate) open: String,
     pub(crate) reason_code: String,
 }
@@ -770,7 +771,8 @@ impl Record {
         let reports = (object["reports"].as_array()).ok_or("reports is no array")?;
         let mut stamped = Vec::with_capacity(reports.len());
         let mut held = Vec::with_capacity(reports.len());
-        let host_id = |tenure: &Value| tenure["pair"]["host_id"].as_str().map(str::to_owned);
+        let keyed = |row: &Value| Some((row["host_id"].as_str()?.to_owned(), row["key"].as_u64()?));
+        let host_id = |tenure: &Value| keyed(&tenure["pair"]);
         for report in reports {
             let report = members(report, &["at_us", "bytes", "rows"], "a report")?;
             let bytes = report["bytes"]
@@ -790,8 +792,7 @@ impl Record {
                 return Err("a report's rows are not what its bytes hold".to_owned());
             }
             let listed = report["rows"].as_array().map_or(&[][..], Vec::as_slice);
-            let holding = (listed.iter().filter(|row| row["holder"] == true))
-                .filter_map(|row| row["host_id"].as_str().map(str::to_owned));
+            let holding = (listed.iter().filter(|row| row["holder"] == true)).filter_map(keyed);
             held.push((listed.len(), holding.collect()));
         }
         if reports.len() > REPORTS {
@@ -921,7 +922,7 @@ impl Record {
                     .to_owned(),
             );
         }
-        let one = |host: &Option<String>| host.clone().map(|host| vec![host]);
+        let one = |host: &Option<Registered>| host.clone().map(|host| vec![host]);
         let before = self.holders.first().map(|(_, holding)| holding.clone());
         let after = self.holders.get(1).filter(|(rows, _)| *rows == 1);
         let after = after.map(|(_, holding)| holding.clone());

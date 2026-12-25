@@ -1160,7 +1160,7 @@ same names and bytes.
   since the caller attaches B at the cycle's begin: the owner refuses another volume and a listing with no
   row of B, an empty one among them, with the code `carried`. It refuses with the code `mark`, ahead of the
   end of A's attach, a second listing whose reading lies ahead of B's own reading of Unix time or more than
-  900 seconds behind it. The case hands the readings and the rows to the product
+  900 seconds behind it. Beyond those checks the case hands the readings and the rows to the product
   unjudged. It exits 2 ahead of its launch for a word it cannot take, and for `KESTRIKE_CELL_EVENT`, as the
   gated `start` does. Behind a launch that opened, it reads `cell-successor.<ordinal>` beside the open
   record and exits 1 where the record does not read, is a restart's, states another tenure or open than the
