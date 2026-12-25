@@ -132,8 +132,8 @@ impl<'l, N: Native> Pending<'l, N> {
     /// `Authority(AdmissionError::Binding)` for an entry of a kind whose ownership mechanism is not NVMe
     /// reservations, both ahead of every native call; then the refusals of the standing attach's connect for an
     /// inspection, in its order, among them `Authority(AdmissionError::Binding)` for a claim of another address. A
-    /// refusal whose rollback detach SPDK refused leaves the controller attached with its lease counted on
-    /// `registration`, as [`SpdkAttachError`] describes.
+    /// refusal whose rollback leaves the stop unproven or the detach refused keeps the controller attached, with
+    /// its lease counted on `registration`, as [`SpdkAttachError`] describes.
     pub(crate) fn attach(
         host: &Host,
         lock: &'l OwnerLock,
@@ -429,8 +429,8 @@ impl<N: Native> Stopped<'_, N> {
 /// `Identity(IdentityPart::Record)` for an inventory that records no device entry, and
 /// `Authority(AdmissionError::Binding)` for an entry of a kind whose ownership mechanism is not NVMe
 /// reservations, both ahead of every native call; then the refusals of an inspection's connect, in its order. A
-/// refusal whose rollback detach SPDK refused leaves the controller attached with its lease counted on
-/// `registration`, as [`SpdkAttachError`] describes.
+/// refusal whose rollback leaves the stop unproven or the detach refused keeps the controller attached, with
+/// its lease counted on `registration`, as [`SpdkAttachError`] describes.
 #[cfg(kestrike_lab)]
 pub fn lab_withheld_attach<'l>(
     host: &Host,
