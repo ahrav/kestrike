@@ -1,0 +1,54 @@
+{
+ "rows": [
+  {
+   "case": "the_clock_daemon_s_override_file_writes_the_record_the_reader_takes_and_the_guides_name_both",
+   "document": "crates/kestrike/clock-daemon/clock-writer-record.conf",
+   "region": [],
+   "in": [
+    "\n[Service]\nExecStartPre=-+/bin/rm -f /run/kestrike-clock-writer\nExecStartPost=-+/bin/sh -c 'set -C; umask 022; new=/run/kestrike-clock-writer.$$$$; ",
+    "timeout 30 /usr/local/bin/kestrike-inspect clock-writer --pid \"$$MAINPID\" > \"$$new\" && [ -s \"$$new\" ] && mv -f \"$$new\" /run/kestrike-clock-writer; ",
+    "status=$$?; rm -f \"$$new\"; exit $$status'\n"
+   ],
+   "count": {"ExecStartPost=": 1, "ExecStartPre=": 1}
+  },
+  {
+   "case": "the_clock_daemon_s_override_file_writes_the_record_the_reader_takes_and_the_guides_name_both",
+   "document": "crates/kestrike/src/storage/portable/segment_v2.rs",
+   "region": [],
+   "in": ["pub const DEFAULT_WRITER_RECORD: &str = \"/run/kestrike-clock-writer\";"]
+  },
+  {
+   "case": "the_clock_daemon_s_override_file_writes_the_record_the_reader_takes_and_the_guides_name_both",
+   "document": "crates/kestrike/src/storage/portable/clock_record.rs",
+   "region": [],
+   "in": ["pub const MAPPING_WAIT: Duration = Duration::from_secs(10);"]
+  },
+  {
+   "case": "the_clock_daemon_s_override_file_writes_the_record_the_reader_takes_and_the_guides_name_both",
+   "document": "crates/kestrike/clock-daemon/README.md",
+   "region": [{"section": "## Laying the build on a host"}],
+   "in": [
+    "Lay `clock-writer-record.conf` at `/etc/systemd/system/clockbound.service.d/clock-writer-record.conf`",
+    "Install `kestrike-inspect` at `/usr/local/bin/kestrike-inspect`, the path the drop-in names",
+    "Read `/run/kestrike-clock-writer`",
+    "returns once the record stands or the inspector's"
+   ]
+  },
+  {
+   "case": "the_clock_daemon_s_override_file_writes_the_record_the_reader_takes_and_the_guides_name_both",
+   "document": "docs/runbooks/failover/RB-activation.md",
+   "region": [{"step": "12", "field": "Action"}, {"after": "- 12.12 AArch64:"}, {"before": "- 12.13 x86-64, the daemon's writer:"}],
+   "in": [
+    "record at `/run/kestrike-clock-writer` names the daemon's living process",
+    "the unit's override file `clock-writer-record.conf`, which",
+    "At this revision the table holds no entry, so no"
+   ]
+  },
+  {
+   "case": "the_clock_daemon_s_override_file_writes_the_record_the_reader_takes_and_the_guides_name_both",
+   "document": "docs/runbooks/failover/RB-activation.md",
+   "region": [{"step": "12", "field": "Action"}, {"after": "- 12.1 The order of starts:"}, {"before": "- 12.2 The preflight"}],
+   "in": ["inspector's 10 s have passed, so an owner's unit ordered `After=clockbound.service` starts behind the"]
+  }
+ ]
+}

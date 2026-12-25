@@ -106,13 +106,13 @@ fn the_shipped_provider_s_arguments_and_contract_are_the_soak_s() {
     let attempts = assigned(soak, "const CLOCK_READ_ATTEMPTS: u32 = ");
     let bracket = assigned(soak, "const CLOCK_BRACKET_NS: u64 = ");
     assert_eq!((attempts, bracket), (u64::from(READ_ATTEMPTS), BRACKET_NS));
-    let open = "SegmentV2::open(\n        Path::new(DEFAULT_SEGMENT),\n        Path::new(DEFAULT_MARKER),\n        \
-                CLOCK.scale,\n        CLOCK_READ_ATTEMPTS,\n        CLOCK_BRACKET_NS,\n    )";
-    assert_eq!(soak.matches("SegmentV2::open(").count(), 1);
+    let open = "SegmentV2::open_waiting(\n        Path::new(DEFAULT_SEGMENT),\n        Path::new(DEFAULT_MARKER),\n        \
+                CLOCK.scale,\n        CLOCK_READ_ATTEMPTS,\n        CLOCK_BRACKET_NS,\n        clock_wait,\n    )";
+    assert_eq!(soak.matches("SegmentV2::open_waiting(").count(), 1);
     assert!(soak.contains(open), "the soak's open");
     let own = include_str!("clock.rs");
-    let opens = "SegmentV2::open(segment, marker, CONTRACT.scale, READ_ATTEMPTS, BRACKET_NS)";
-    assert_eq!(own.matches("SegmentV2::open(").count(), 1);
+    let opens = "SegmentV2::open_waiting(";
+    assert_eq!(own.matches("SegmentV2::open_waiting(").count(), 1);
     assert!(own.contains(opens), "this module's open");
     let paths = "opened_at(Path::new(DEFAULT_SEGMENT), Path::new(DEFAULT_MARKER))";
     assert_eq!(

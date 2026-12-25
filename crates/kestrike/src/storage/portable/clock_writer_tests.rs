@@ -1,0 +1,538 @@
+//! The tests use scripted host facts to check writer admission order, process rechecks, and record-read spacing.
+
+use std::collections::BTreeMap;
+
+use super::clock_writer::{
+    ClockWriter, Facts, FileId, FileOwner, RECORD_MAX, RECORD_SPACING_NS, RecordRefusal, STAT_MAX,
+    SegmentFile, Writer, WriterRecord, living_start,
+};
+
+const BOOT: &str = "db9e86bf-88ef-4d44-9227-72b44517e344";
+const DIGEST: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+const LINE: &str = "clock-writer boot=db9e86bf-88ef-4d44-9227-72b44517e344 pid=221650 euid=994 start=401869 dev=26 ino=1061 sha256=ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n";
+/// `STAT` names its process `x) Z 9 (y`; its state is `S` and its start time is 401869.
+const STAT: &str = "221650 (x) Z 9 (y) S 221644 221644 221644 0 -1 4194304 116 0 1 0 0 0 0 0 20 0 1 0 401869 226390016 411 18446744073709551615 187650129985536 187650129996524 281474171832192 0 0 0 0 6 0 1 0 0 17 24 0 0 0 0 0 187650130181024 187650130182352 187650602459136 281474171833062 281474171833102 281474171833102 281474171834322 0\n";
+const ROOT: u32 = 0;
+const DAEMON: u32 = 994;
+
+fn record() -> WriterRecord {
+    WriterRecord {
+        boot: BOOT.as_bytes().try_into().unwrap(),
+        pid: 221_650,
+        euid: DAEMON,
+        start: 401_869,
+        dev: 26,
+        ino: 1061,
+        sha256: DIGEST.as_bytes().try_into().unwrap(),
+    }
+}
+
+#[test]
+fn a_record_line_parses_to_its_members_and_prints_back() {
+    assert_eq!(WriterRecord::parse(LINE.as_bytes()), Some(record()));
+    assert_eq!(format!("{}\n", record()), LINE);
+}
+
+#[test]
+fn parse_rejects_each_departure_from_the_line() {
+    let departures = [
+        ("no line feed", LINE.trim_end().to_owned()),
+        ("two line feeds", format!("{LINE}\n")),
+        ("a byte behind the line feed", format!("{LINE}x")),
+        ("a carriage return", LINE.replace('\n', "\r\n")),
+        ("a leading space", format!(" {LINE}")),
+        ("two spaces", LINE.replace(" pid=", "  pid=")),
+        ("a leading zero", LINE.replace("pid=221650", "pid=0221650")),
+        ("a sign", LINE.replace("euid=994", "euid=+994")),
+        ("process id zero", LINE.replace("pid=221650", "pid=0")),
+        (
+            "a process id past 32 bits",
+            LINE.replace("pid=221650", "pid=4294967296"),
+        ),
+        (
+            "a start past 64 bits",
+            LINE.replace("start=401869", "start=18446744073709551616"),
+        ),
+        ("an empty count", LINE.replace("ino=1061", "ino=")),
+        (
+            "members out of order",
+            LINE.replace("dev=26 ino=1061", "ino=1061 dev=26"),
+        ),
+        ("a member twice", LINE.replace(" dev=26", " dev=26 dev=26")),
+        ("a missing member", LINE.replace(" euid=994", "")),
+        ("an upper-case digest", LINE.replace("ba7816bf", "BA7816BF")),
+        ("a digest of 63 digits", LINE.replace("15ad\n", "15a\n")),
+        ("a digest of 65 digits", LINE.replace("15ad\n", "15ad0\n")),
+        (
+            "a boot id without its hyphens",
+            LINE.replace("-88ef-", "088ef0"),
+        ),
+        ("a boot id of 35 bytes", LINE.replace("17e344", "17e34")),
+        (
+            "another first word",
+            LINE.replace("clock-writer", "clock-probe"),
+        ),
+        ("an empty file", String::new()),
+    ];
+    for (name, line) in departures {
+        assert_eq!(WriterRecord::parse(line.as_bytes()), None, "{name}");
+    }
+}
+
+#[test]
+fn living_start_reads_field_22_behind_the_last_parenthesis() {
+    assert_eq!(living_start(STAT.as_bytes()), Some(401_869));
+    for state in ["Z", "X"] {
+        let ended = STAT.replace("(y) S ", &format!("(y) {state} "));
+        assert_eq!(living_start(ended.as_bytes()), None, "state {state}");
+    }
+    for state in ["R", "D", "T", "t", "I"] {
+        let living = STAT.replace("(y) S ", &format!("(y) {state} "));
+        assert_eq!(living_start(living.as_bytes()), Some(401_869), "{state}");
+    }
+    let cut = [
+        ("no line feed", STAT.trim_end().to_owned()),
+        ("cut inside the start time", STAT[..85].to_owned()),
+        ("cut before the start time", format!("{}\n", &STAT[..80])),
+        ("no parenthesis", STAT.replace(')', "]")),
+        ("a state of two bytes", STAT.replace("(y) S ", "(y) SS ")),
+        (
+            "a start time that is no count",
+            STAT.replace(" 401869 ", " -401869 "),
+        ),
+    ];
+    for (name, line) in cut {
+        assert_eq!(living_start(line.as_bytes()), None, "{name}");
+    }
+}
+
+#[test]
+fn each_standing_prints_its_word() {
+    let words = [
+        (ClockWriter::Target, "target"),
+        (ClockWriter::Admitted, "admitted"),
+        (ClockWriter::NoRecord, "no-record"),
+        (ClockWriter::Unseen, "unseen"),
+        (ClockWriter::Unaudited, "unaudited"),
+        (ClockWriter::Gone, "gone"),
+        (
+            ClockWriter::RecordRefused(RecordRefusal::Owner),
+            "record-refused:owner",
+        ),
+        (
+            ClockWriter::RecordRefused(RecordRefusal::Malformed),
+            "record-refused:malformed",
+        ),
+        (
+            ClockWriter::RecordRefused(RecordRefusal::Boot),
+            "record-refused:boot",
+        ),
+        (
+            ClockWriter::RecordRefused(RecordRefusal::Segment),
+            "record-refused:segment",
+        ),
+        (
+            ClockWriter::RecordRefused(RecordRefusal::SegmentOwner),
+            "record-refused:segment-owner",
+        ),
+        (
+            ClockWriter::RecordRefused(RecordRefusal::Process),
+            "record-refused:process",
+        ),
+    ];
+    for (standing, word) in words {
+        assert_eq!(standing.to_string(), word);
+    }
+}
+
+#[derive(Clone)]
+struct Scripted {
+    now: u64,
+    record: Option<(FileOwner, Option<Vec<u8>>)>,
+    boot: Option<Vec<u8>>,
+    segment: Option<SegmentFile>,
+    processes: BTreeMap<u32, Option<Vec<u8>>>,
+    open: Option<u32>,
+    record_reads: usize,
+    named: Option<FileId>,
+}
+
+const RECORD_FILE: FileId = FileId { dev: 24, ino: 77 };
+
+const fn owned(uid: u32, mode: u32) -> FileOwner {
+    FileOwner {
+        uid,
+        mode,
+        regular: true,
+    }
+}
+
+impl Scripted {
+    fn passing() -> Self {
+        Self {
+            now: 5_000_000_000,
+            record: Some((owned(ROOT, 0o100_644), Some(LINE.as_bytes().to_vec()))),
+            boot: Some(format!("{BOOT}\n").into_bytes()),
+            segment: Some(SegmentFile {
+                dev: 26,
+                ino: 1061,
+                owner: owned(DAEMON, 0o100_644),
+            }),
+            processes: BTreeMap::from([(221_650, Some(STAT.as_bytes().to_vec()))]),
+            open: None,
+            record_reads: 0,
+            named: Some(RECORD_FILE),
+        }
+    }
+}
+
+fn filled(bytes: &mut [u8], text: &[u8]) -> usize {
+    let len = text.len().min(bytes.len());
+    bytes[..len].copy_from_slice(&text[..len]);
+    len
+}
+
+impl Facts for Scripted {
+    fn monotonic(&mut self) -> Option<u64> {
+        Some(self.now)
+    }
+
+    fn record(
+        &mut self,
+        bytes: &mut [u8; RECORD_MAX],
+    ) -> Option<(FileOwner, FileId, Option<usize>)> {
+        self.record_reads += 1;
+        let (owner, text) = self.record.as_ref()?;
+        let len = text.as_ref().map(|text| filled(bytes, text));
+        Some((*owner, self.named?, len))
+    }
+
+    fn record_named(&mut self) -> Option<FileId> {
+        self.named
+    }
+
+    fn boot(&mut self, bytes: &mut [u8; 37]) -> Option<usize> {
+        self.boot.as_ref().map(|text| filled(bytes, text))
+    }
+
+    fn segment(&mut self) -> Option<SegmentFile> {
+        self.segment
+    }
+
+    fn open(&mut self, pid: u32) -> bool {
+        self.open = self.processes.contains_key(&pid).then_some(pid);
+        self.open.is_some()
+    }
+
+    fn stat(&mut self, bytes: &mut [u8; STAT_MAX]) -> Option<usize> {
+        let line = self.processes.get(&self.open?)?.as_ref()?;
+        Some(filled(bytes, line))
+    }
+
+    fn close(&mut self) {
+        self.open = None;
+    }
+}
+
+fn judge() -> Writer {
+    Writer::new(ROOT, [DIGEST.as_bytes().try_into().unwrap()])
+}
+
+fn standing_over(facts: &mut Scripted) -> (bool, ClockWriter) {
+    let mut writer = judge();
+    let ordered = writer.ordered(facts);
+    (ordered, writer.standing())
+}
+
+#[test]
+fn a_record_that_passes_every_clause_admits_its_process() {
+    assert_eq!(
+        standing_over(&mut Scripted::passing()),
+        (true, ClockWriter::Admitted)
+    );
+}
+
+/// Each row applies a suffix of `breaks` to test refusal precedence. The assertion distinguishes competing failures only when they produce different `ClockWriter` values.
+#[test]
+fn admission_names_the_first_clause_that_fails() {
+    use RecordRefusal as Refusal;
+    type Break = fn(&mut Scripted);
+    let refused = ClockWriter::RecordRefused;
+    let breaks: [(ClockWriter, Break); 13] = [
+        (ClockWriter::NoRecord, |facts| facts.record = None),
+        (refused(Refusal::Owner), |facts| {
+            facts.record.as_mut().unwrap().0.uid = DAEMON;
+        }),
+        (refused(Refusal::Owner), |facts| {
+            facts.record.as_mut().unwrap().0.mode = 0o100_664;
+        }),
+        (refused(Refusal::Owner), |facts| {
+            facts.record.as_mut().unwrap().0.mode = 0o100_646;
+        }),
+        (refused(Refusal::Owner), |facts| {
+            facts.record.as_mut().unwrap().0.regular = false;
+        }),
+        (refused(Refusal::Malformed), |facts| {
+            facts.record.as_mut().unwrap().1 = None;
+        }),
+        (refused(Refusal::Malformed), |facts| {
+            facts.record.as_mut().unwrap().1 = Some(LINE.trim_end().as_bytes().to_vec());
+        }),
+        (refused(Refusal::Boot), |facts| {
+            facts.boot = Some(b"00000000-88ef-4d44-9227-72b44517e344\n".to_vec());
+        }),
+        (refused(Refusal::Segment), |facts| {
+            facts.segment.as_mut().unwrap().ino = 1062;
+        }),
+        (refused(Refusal::SegmentOwner), |facts| {
+            facts.segment.as_mut().unwrap().owner.uid = ROOT;
+        }),
+        (ClockWriter::Unseen, |facts| facts.processes.clear()),
+        (refused(Refusal::Process), |facts| {
+            let moved = STAT.replace(" 401869 ", " 401870 ");
+            facts.processes.insert(221_650, Some(moved.into_bytes()));
+        }),
+        (ClockWriter::Unaudited, |facts| {
+            let other = LINE.replace("ba7816bf", "ca7816bf");
+            facts.record.as_mut().unwrap().1 = Some(other.into_bytes());
+        }),
+    ];
+    for first in 0..breaks.len() {
+        let mut facts = Scripted::passing();
+        for (_, broken) in breaks[first..].iter().rev() {
+            broken(&mut facts);
+        }
+        let expected = breaks[first].0;
+        assert_eq!(standing_over(&mut facts), (false, expected), "row {first}");
+    }
+}
+
+#[test]
+fn admission_refuses_each_unread_or_cut_input() {
+    use RecordRefusal as Refusal;
+    type Break = fn(&mut Scripted);
+    let refused = ClockWriter::RecordRefused;
+    let rows: [(&str, ClockWriter, Break); 9] = [
+        (
+            "a record that fills its buffer",
+            refused(Refusal::Malformed),
+            |facts| {
+                let mut long = LINE.trim_end().as_bytes().to_vec();
+                long.resize(RECORD_MAX, b' ');
+                facts.record.as_mut().unwrap().1 = Some(long);
+            },
+        ),
+        ("an unread boot id", refused(Refusal::Boot), |facts| {
+            facts.boot = None;
+        }),
+        (
+            "a boot id without its line feed",
+            refused(Refusal::Boot),
+            |facts| {
+                facts.boot = Some(BOOT.as_bytes().to_vec());
+            },
+        ),
+        ("no open segment", refused(Refusal::Segment), |facts| {
+            facts.segment = None;
+        }),
+        ("another device", refused(Refusal::Segment), |facts| {
+            facts.segment.as_mut().unwrap().dev = 27;
+        }),
+        (
+            "a segment its group can write",
+            refused(Refusal::SegmentOwner),
+            |facts| {
+                facts.segment.as_mut().unwrap().owner.mode = 0o100_664;
+            },
+        ),
+        (
+            "a process whose stat read fails",
+            ClockWriter::Unseen,
+            |facts| {
+                facts.processes.insert(221_650, None);
+            },
+        ),
+        (
+            "a process that ended and is not reaped",
+            ClockWriter::Unseen,
+            |facts| {
+                let ended = STAT.replace("(y) S ", "(y) Z ");
+                facts.processes.insert(221_650, Some(ended.into_bytes()));
+            },
+        ),
+        (
+            "a stat line that fills its buffer",
+            ClockWriter::Unseen,
+            |facts| {
+                let mut long = STAT.trim_end().as_bytes().to_vec();
+                long.resize(STAT_MAX, b' ');
+                facts.processes.insert(221_650, Some(long));
+            },
+        ),
+    ];
+    for (name, expected, broken) in rows {
+        let mut facts = Scripted::passing();
+        broken(&mut facts);
+        assert_eq!(standing_over(&mut facts), (false, expected), "{name}");
+    }
+}
+
+#[test]
+fn each_answer_rereads_the_admitted_process_and_the_segment_file() {
+    type Break = fn(&mut Scripted);
+    let rows: [(&str, ClockWriter, Break); 6] = [
+        ("a failed read", ClockWriter::Gone, |facts| {
+            facts.processes.insert(221_650, None);
+        }),
+        ("state Z", ClockWriter::Gone, |facts| {
+            let ended = STAT.replace("(y) S ", "(y) Z ");
+            facts.processes.insert(221_650, Some(ended.into_bytes()));
+        }),
+        ("state X", ClockWriter::Gone, |facts| {
+            let ended = STAT.replace("(y) S ", "(y) X ");
+            facts.processes.insert(221_650, Some(ended.into_bytes()));
+        }),
+        ("another start time", ClockWriter::Gone, |facts| {
+            let moved = STAT.replace(" 401869 ", " 401870 ");
+            facts.processes.insert(221_650, Some(moved.into_bytes()));
+        }),
+        (
+            "a segment others can write",
+            ClockWriter::RecordRefused(RecordRefusal::SegmentOwner),
+            |facts| facts.segment.as_mut().unwrap().owner.mode = 0o100_646,
+        ),
+        (
+            "a segment of another owner",
+            ClockWriter::RecordRefused(RecordRefusal::SegmentOwner),
+            |facts| facts.segment.as_mut().unwrap().owner.uid = ROOT,
+        ),
+    ];
+    for (name, expected, broken) in rows {
+        let mut facts = Scripted::passing();
+        let mut writer = judge();
+        assert!(writer.ordered(&mut facts), "{name}");
+        assert!(writer.ordered(&mut facts), "{name}: an unchanged host");
+        broken(&mut facts);
+        assert!(!writer.ordered(&mut facts), "{name}");
+        assert_eq!(writer.standing(), expected, "{name}");
+        assert_eq!(facts.open, None, "{name}: the descriptor is closed");
+    }
+}
+
+#[test]
+fn the_record_is_read_at_most_once_in_the_spacing_while_no_process_is_admitted() {
+    const MS: u64 = 1_000_000;
+    assert_eq!(RECORD_SPACING_NS, 100 * MS);
+    let mut facts = Scripted {
+        record: None,
+        ..Scripted::passing()
+    };
+    let start = facts.now;
+    let mut writer = judge();
+    for (at_ms, reads) in [(0, 1), (99, 1), (100, 2), (199, 2), (200, 3)] {
+        facts.now = start + at_ms * MS;
+        assert!(!writer.ordered(&mut facts), "at {at_ms} ms");
+        assert_eq!(facts.record_reads, reads, "at {at_ms} ms");
+        assert_eq!(writer.standing(), ClockWriter::NoRecord);
+    }
+    facts.record = Scripted::passing().record;
+    facts.now = start + 300 * MS;
+    assert!(writer.ordered(&mut facts));
+    assert_eq!(
+        (facts.record_reads, writer.standing()),
+        (4, ClockWriter::Admitted)
+    );
+}
+
+#[test]
+fn a_process_that_ended_is_reported_gone_until_the_record_is_read_again() {
+    const MS: u64 = 1_000_000;
+    let mut facts = Scripted::passing();
+    let start = facts.now;
+    let mut writer = judge();
+    assert!(writer.ordered(&mut facts));
+    facts.now = start + 1_000 * MS;
+    facts.processes.clear();
+    assert!(!writer.ordered(&mut facts));
+    assert_eq!(
+        (facts.record_reads, writer.standing()),
+        (1, ClockWriter::Gone)
+    );
+    facts.now = start + 1_099 * MS;
+    assert!(!writer.ordered(&mut facts));
+    assert_eq!(
+        (facts.record_reads, writer.standing()),
+        (1, ClockWriter::Gone)
+    );
+    facts.now = start + 1_100 * MS;
+    assert!(!writer.ordered(&mut facts));
+    assert_eq!(
+        (facts.record_reads, writer.standing()),
+        (2, ClockWriter::Unseen)
+    );
+}
+
+#[test]
+fn a_record_that_is_withdrawn_or_replaced_ends_the_admission_of_a_living_process() {
+    for named in [None, Some(FileId { dev: 24, ino: 78 })] {
+        let mut facts = Scripted::passing();
+        let mut writer = judge();
+        assert!(writer.ordered(&mut facts));
+        assert!(writer.ordered(&mut facts));
+        facts.named = named;
+        assert!(!writer.ordered(&mut facts), "{named:?}");
+        assert_eq!(writer.standing(), ClockWriter::NoRecord, "{named:?}");
+        assert_eq!(facts.open, None, "{named:?}: the descriptor is closed");
+    }
+}
+
+#[test]
+fn a_held_stat_descriptor_reads_its_own_process_and_fails_once_that_process_is_reaped() {
+    use super::clock_writer::LinuxFacts;
+
+    let mut child = std::process::Command::new("sleep")
+        .arg("120")
+        .spawn()
+        .expect("the child starts");
+    let mut process = None;
+    let mut facts = LinuxFacts {
+        segment: None,
+        record: std::path::Path::new("/nonexistent"),
+        process: &mut process,
+    };
+    let mut line = [0; STAT_MAX];
+    assert!(facts.open(child.id()));
+    let len = facts.stat(&mut line).expect("a living child's line");
+    let start = living_start(&line[..len]).expect("a living child's start time");
+    assert!(line.starts_with(format!("{} (", child.id()).as_bytes()));
+
+    child.kill().unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let ended = loop {
+        let len = facts
+            .stat(&mut line)
+            .expect("an unreaped child still answers");
+        if living_start(&line[..len]).is_none() {
+            break String::from_utf8_lossy(&line[..len]).into_owned();
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the killed child lives"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    };
+    assert!(
+        ended.contains(") Z ") && ended.contains(&format!(" {start} ")),
+        "ended and not reaped, the line keeps its start time under state Z: {ended}"
+    );
+    child.wait().unwrap();
+    assert_eq!(
+        facts.stat(&mut line),
+        None,
+        "the descriptor names the reaped process, whichever process takes its number"
+    );
+    assert!(
+        !facts.open(child.id()),
+        "no process answers under the number"
+    );
+}

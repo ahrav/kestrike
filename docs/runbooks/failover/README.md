@@ -768,15 +768,21 @@ namespace of the run and which of the two inputs opened (`inputs=both-opened`, `
 not open), and then `read=1` with `readable` or `unreadable`; `read=2` with `equal`, `mismatch`, `unreadable` for a
 device that gives no marker, or `unjudged` for a marker with no snapshot to compare it with; and `read=3` with
 the reading's `trust`, its `cause`, its `earliest` and `latest` bounds, its `width` (`inside`, `wider`, or
-`unjudged` for an untrusted reading, whose bounds print as 0), the count of its readings and the time it waited.
+`unjudged` for an untrusted reading, whose bounds print as 0), the count of its readings and the time it waited;
+on an AArch64 host read 3 ends in the member `writer`, the reader's word of the segment's writer (`admitted`,
+`no-record`, `record-refused:<cause>`, `unseen`, `unaudited` or `gone`), which
+`crates/kestrike/clock-daemon/README.md` lists with what each stands for.
 Read 1 passes at `readable`, read 2 at `equal`, and the probe's part of read 3 at `trust=trusted` with
 `width=inside` and a waited time no greater than the bound, in a run that was given a bound by `--wait-ms`.
 It exits 0 where the three pass. The run for a change that names no bound is given `--no-wait-bound`: the
 probe takes one reading and prints reads 1 and 2 as that reading observed them; on a host where the wait
-applies, an x86-64 host on which both inputs opened, it prints read 3 as `read=3 blocked` ahead of the
+applies, an x86-64 or AArch64 host on which both inputs opened, it prints read 3 as `read=3 blocked` ahead of the
 reading's members and exits 1, whatever the reading shows, and the members behind the word `blocked` are
-what the one sample showed and pass nothing; with an input that did not open, and on an AArch64 host, it
-prints read 3 as failed with its cause, as a run with a bound does. A bound of zero, `--wait-ms 0`, is the
+what the one sample showed and pass nothing; with an input that did not open it
+prints read 3 as failed with its cause, as a run with a bound does. A wait ends at once, and a run with no bound
+prints read 3 as failed with its cause, where no wait changes the reading: on an AArch64 host whose table of
+audited executables holds no entry or whose record names a living process with a digest outside it
+(`writer=unaudited`), and on either target at a segment of another layout version or with disruption support off. A bound of zero, `--wait-ms 0`, is the
 probe's numeric one-shot, one reading that can exit 0 behind a writer's update, and step 12 gives it to no
 run. It exits 1 for every other reading, and 2 for a command line it refuses, an input that
 opens as a pipe

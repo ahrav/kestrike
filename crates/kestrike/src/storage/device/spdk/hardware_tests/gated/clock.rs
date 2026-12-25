@@ -23,7 +23,7 @@ use super::super::cell::rules::{CLOCK_MARK, Clock, Load, Said};
 use super::super::cell::state;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::portable::scripted::ScriptedClock;
-use crate::storage::portable::{DEFAULT_MARKER, DEFAULT_SEGMENT};
+use crate::storage::portable::{DEFAULT_MARKER, DEFAULT_SEGMENT, START_WAIT};
 use crate::storage::{
     ClockContract, ClockReport, ClockScale, PhysicalClock, RecoveryReport, SegmentV2, Storage,
     Trust,
@@ -122,7 +122,14 @@ impl Provider {
 }
 
 pub(crate) fn opened_at(segment: &Path, marker: &Path) -> Result<Box<dyn PhysicalClock>, String> {
-    let opened = SegmentV2::open(segment, marker, CONTRACT.scale, READ_ATTEMPTS, BRACKET_NS);
+    let opened = SegmentV2::open_waiting(
+        segment,
+        marker,
+        CONTRACT.scale,
+        READ_ATTEMPTS,
+        BRACKET_NS,
+        START_WAIT,
+    );
     let mut clock = opened.map_err(|error| format!("the shipped clock provider: {error:?}"))?;
     if !clock.inputs().opened {
         return Err(format!(

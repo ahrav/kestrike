@@ -6870,7 +6870,9 @@ records with `"outcome": "timeout"`, without a class:
   only a barrier passes the crate's unit tests and reads as missed.
 - The `barriers` lane's fence scan checks each site that
   `verification/barriers/expected.json` declares for a sufficient DMB in the
-  site's linked function extent; it does not count barriers or check their
+  site's linked function extent. Where a site's declaration states a count
+  as `least`, the scan requires that many sufficient DMB words in the extent;
+  for every other site it counts no barriers. It checks no barrier's
   placement. A barrier mutant outside the declared sites is a `gap`. The
   `barriers` job scans only the unmutated head when it runs, so an author who
   classes a barrier survivor `covered` runs `scripts/rust-lane.sh barriers`
