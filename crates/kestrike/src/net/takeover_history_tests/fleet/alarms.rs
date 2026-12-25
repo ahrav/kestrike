@@ -398,8 +398,8 @@ const ZONE_LOST: &[&str] = &[
 /// attach ended ([`Scenario::HandoffEnded`]) parks the
 /// target, which publishes no status while it parks, so its host's reports list no entry for that process
 /// (`producer-missing`); the zone loop counts the owner with no live attach lost and needs a fresh host
-/// (`need-fresh`), and the shard has no live owner until the designated host takes it over once the parked host's
-/// health bit drops (`shard-silent`). The record names the parked target owner while its attach entry is ended
+/// (`need-fresh`), and the shard stays silent until the designated host takes it over at the mark of the target's
+/// ended attach (`shard-silent`). The record names the parked target owner while its attach entry is ended
 /// (`owner-attach-ended`). The transfer runs while the loop's warm-up still holds the zone host hold over hosts it has
 /// not yet read; `fresh-held-zone-host` takes warm-up as a hold guard, so the fresh need that waits there fires no
 /// row of that hold.
@@ -629,7 +629,7 @@ fn replace_rows(cell: super::volumes::ReplaceCell) -> &'static [&'static str] {
 /// gate halts on the takeovers of the outgoing host's shards: its two other shards', which no transfer explains,
 /// and the handed shard's by the transfer's target, which the target's reported recovery kind names.
 fn handoff_fault_rows(fault: super::handoff_faults::HandoffFault) -> &'static [&'static str] {
-    use super::handoff_faults::HandoffFault;
+    use super::handoff_faults::{Boundary, HandoffFault};
     match fault {
         HandoffFault::Refused => &["wave-halted"],
         fault if fault.before() => &[],
@@ -640,7 +640,7 @@ fn handoff_fault_rows(fault: super::handoff_faults::HandoffFault) -> &'static [&
             "wave-halted",
         ],
         HandoffFault::TransferUnknown => &["shard-silent"],
-        HandoffFault::Crash(super::handoff_faults::Boundary::TransferSent) => {
+        HandoffFault::Crash(Boundary::Withdrawn | Boundary::TransferSent) => {
             &["producer-missing", "shard-silent", "wave-halted"]
         }
         HandoffFault::UnreadTakeover => &[

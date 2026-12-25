@@ -179,13 +179,14 @@ pub(crate) fn with_c_and_b() -> VolumeRecord {
 
 /// The fixture uses the production takeover fence.
 pub(crate) fn fence_of(store: &Shared, shard: crate::net::ownership::Shard) {
-    use crate::failover::reconcile::{Listing, Reconciler, Settle, StandbyGate};
+    end_of(store, shard);
+    mark_of(store, shard);
+}
+
+pub(crate) fn end_of(store: &Shared, shard: crate::net::ownership::Shard) {
+    use crate::failover::reconcile::{Reconciler, StandbyGate};
     let gate = StandbyGate::qualified();
-    let client = crate::storage::store::Client::open(
-        crate::storage::store::sim::AsReconciler(store.clone()),
-        crate::storage::store::sim::MemLog::default(),
-    );
-    let mut steps = Reconciler::new(client.unwrap());
+    let mut steps = Reconciler::new(reconciler_of(store));
     let record = restart_tests::shard_now_of(store, shard);
     let standby = record.standby.expect("the fenced shard names a standby");
     let target = Target::of(&record);
@@ -206,6 +207,15 @@ pub(crate) fn fence_of(store: &Shared, shard: crate::net::ownership::Shard) {
     steps
         .end_deposed(&gate, &witness, lookup, &peers, &shown)
         .unwrap();
+}
+
+pub(crate) fn mark_of(store: &Shared, shard: crate::net::ownership::Shard) {
+    use crate::failover::reconcile::{Listing, Reconciler, Settle, StandbyGate};
+    let gate = StandbyGate::qualified();
+    let mut steps = Reconciler::new(reconciler_of(store));
+    let record = restart_tests::shard_now_of(store, shard);
+    let standby = record.standby.expect("the fenced shard names a standby");
+    let target = Target::of(&record);
     let witness = steps
         .deposition(&gate, shard, target, standby, &[])
         .unwrap();
@@ -217,6 +227,19 @@ pub(crate) fn fence_of(store: &Shared, shard: crate::net::ownership::Shard) {
     steps
         .mark_deposed(&gate, &witness, &[], &listings, timing)
         .unwrap();
+}
+
+fn reconciler_of(
+    store: &Shared,
+) -> crate::storage::store::Client<
+    crate::storage::store::sim::AsReconciler<Shared>,
+    crate::storage::store::sim::MemLog,
+> {
+    crate::storage::store::Client::open(
+        crate::storage::store::sim::AsReconciler(store.clone()),
+        crate::storage::store::sim::MemLog::default(),
+    )
+    .unwrap()
 }
 
 pub(crate) fn fence_owner(store: &Shared) {
@@ -842,11 +865,20 @@ fn a_takeover_proceeds_once_the_mark_stands_and_keeps_the_predecessors_pair() {
 
 #[test]
 fn a_mark_moved_between_step_1_and_a_report_reread_refuses_unfenced_with_the_own_tenure() {
-    for (second, rebound) in [(false, false), (true, false), (false, true), (true, true)] {
-        let at = format!("second: {second}, rebound: {rebound}");
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Moved {
+        Unmarked,
+        AnotherInstance,
+        LaterAttach,
+    }
+    let moves = [Moved::Unmarked, Moved::AnotherInstance, Moved::LaterAttach];
+    let rows = moves.map(|moved| [(false, moved), (true, moved)]);
+    for (second, moved) in rows.into_iter().flatten() {
+        let at = format!("second: {second}, {moved:?}");
         let store = restart_tests::store(shard_record(), with_c());
         fence_owner(&store);
-        let (seq, read) = volume_now(&store).deposed(owner_host()).unwrap();
+        let fenced = volume_now(&store);
+        let (seq, read) = fenced.deposed(owner_host()).unwrap();
         let other = instance_of(b_host());
         assert_ne!(read, other, "{at}");
         let reservation = a_holds_c_registered();
@@ -854,16 +886,26 @@ fn a_mark_moved_between_step_1_and_a_report_reread_refuses_unfenced_with_the_own
         let st = store.clone();
         let hook: Box<dyn FnOnce()> = Box::new(move || {
             rewrite_volume(&st, |volume| {
-                if rebound {
+                let entry = |volume: &mut VolumeRecord, seq: u32, kind, instance| {
                     let mut entries = volume.events.iter_mut();
-                    let ended = entries.find(|event| event.seq == seq).unwrap();
-                    ended.instance = Some(other);
-                    return;
-                }
-                let unmarked = |event: &crate::failover::records::AttachmentEvent| {
-                    !(event.host == owner_host() && event.kind == EventKind::Detach)
+                    let entry = entries.find(|event| event.seq == seq).unwrap();
+                    (entry.kind, entry.instance) = (kind, Some(instance));
                 };
-                volume.events.retain(unmarked);
+                match moved {
+                    Moved::Unmarked => volume.events.retain(|event| {
+                        !(event.host == owner_host() && event.kind == EventKind::Detach)
+                    }),
+                    Moved::AnotherInstance => entry(volume, seq, EventKind::Ended, other),
+                    Moved::LaterAttach => {
+                        entry(volume, seq, EventKind::Gone, read);
+                        let later = volume.push(EventKind::Attach, owner_host(), ERA).unwrap();
+                        entry(volume, later, EventKind::Ended, read);
+                        volume.push(EventKind::Detach, owner_host(), ERA).unwrap();
+                        let mut pairs = volume.pairs.iter_mut();
+                        let own = pairs.find(|recorded| recorded.host == owner_host());
+                        own.unwrap().attach = later;
+                    }
+                }
             });
         });
         if second {
@@ -887,15 +929,18 @@ fn a_mark_moved_between_step_1_and_a_report_reread_refuses_unfenced_with_the_own
         };
         assert_eq!(card.log, log, "{at}");
         assert!(matches!(path.next(&refused), Next::Restart(_)));
-        let moved = volume_now(&store);
-        let (_, latest) = moved.latest(owner_host()).unwrap();
-        if rebound {
-            assert_eq!(moved.deposed(owner_host()), Some((seq, other)), "{at}");
-            assert_eq!(latest.kind, EventKind::Detach, "{at}");
-        } else {
-            assert_eq!(moved.deposed(owner_host()), None, "{at}");
-            assert_eq!(latest.kind, EventKind::Ended, "{at}");
-        }
+        let after = volume_now(&store);
+        let (_, latest) = after.latest(owner_host()).unwrap();
+        let (deposed, kind) = match moved {
+            Moved::Unmarked => (None, EventKind::Ended),
+            Moved::AnotherInstance => (Some((seq, other)), EventKind::Detach),
+            Moved::LaterAttach => (Some((fenced.next, read)), EventKind::Detach),
+        };
+        assert_eq!(
+            (after.deposed(owner_host()), latest.kind),
+            (deposed, kind),
+            "{at}"
+        );
     }
 }
 
@@ -1321,7 +1366,8 @@ impl Store for RacedBump {
 }
 
 #[test]
-fn a_bump_committed_behind_a_mark_with_no_write_back_opens_no_session_and_costs_one_nomination() {
+fn a_bump_committed_behind_a_mark_with_no_write_back_opens_no_session_and_refuses_the_earlier_target()
+ {
     use crate::failover::reconcile::{Listing, ReconcileError, Reconciler, Settle, StandbyGate};
     use crate::storage::store::sim::{AsReconciler, MemLog};
     let store = restart_tests::store(shard_record(), with_c());
@@ -1333,7 +1379,7 @@ fn a_bump_committed_behind_a_mark_with_no_write_back_opens_no_session_and_costs_
         let target = Target::of(&shard_record());
         let fence = (steps.deposition(&gate, shard(), target, c_host(), &[])).unwrap();
         let lost = Arm::Timeout { commit: false };
-        for arm in [Arm::Pass, Arm::Pass, Arm::Pass, lost] {
+        for arm in [Arm::Pass, Arm::Pass, Arm::Pass, Arm::Pass, lost] {
             st.schedule(arm);
         }
         let owner_s = Some(instance_of(shard_record().owner));
@@ -5731,5 +5777,94 @@ fn another_shard_s_name_on_the_volume_record_during_either_report_refuses_at_its
             TO_REPORT.to_vec()
         };
         assert_eq!(card.log, log, "{case}");
+    }
+}
+
+#[test]
+fn a_registrant_under_a_removed_mark_s_number_reads_ended_and_the_takeover_preempts_past_it() {
+    use crate::failover::identity::{Epoch, Incarnation, Key as ReservationKey};
+    use crate::failover::records::{AttachmentEvent, MAX_EVENTS, Registration, attachment_key};
+    for len in [MAX_EVENTS, MAX_EVENTS - 1] {
+        let mut volume = with_c();
+        let front = [
+            (EventKind::Detach, d_host(), None),
+            (EventKind::Detach, d_host(), None),
+            (EventKind::Gone, b_host(), Some(instance_of(b_host()))),
+            (EventKind::Detach, b_host(), None),
+        ];
+        (volume.pairs.iter_mut()).for_each(|pair| pair.attach += front.len() as u32);
+        let planted = front.map(|(kind, host, instance)| AttachmentEvent {
+            seq: 0,
+            kind,
+            host,
+            era: ERA,
+            instance,
+        });
+        volume.events.splice(0..0, planted);
+        (volume.events.iter_mut().zip(0..)).for_each(|(entry, seq)| entry.seq = seq);
+        volume.next = volume.events.len() as u32;
+        while volume.events.len() < len {
+            volume.push(EventKind::Detach, d_host(), ERA).unwrap();
+        }
+        let (gone, mark) = (2, 3);
+        let late = Pair {
+            key: attachment_key(mark).unwrap(),
+            ..b_pair()
+        };
+        let ended = Pair {
+            key: attachment_key(gone).unwrap(),
+            ..b_pair()
+        };
+        let epoch = Epoch::new(2).unwrap();
+        let elsewhere = Pair {
+            key: ReservationKey::new(epoch, Incarnation::new(mark + 1).unwrap()),
+            ..late
+        };
+        assert_eq!(volume.registrant(&late), Registration::Unknown, "{len}");
+        assert_eq!(volume.registrant(&ended), Registration::Ended, "{len}");
+        let store = restart_tests::store(shard_record(), volume);
+        fence_owner(&store);
+        let record = volume_now(&store);
+        let full = len == MAX_EVENTS;
+        assert_eq!(record.event(mark).is_none(), full, "{len}: {record:?}");
+        let standing = match full {
+            true => Registration::Ended,
+            false => Registration::Unknown,
+        };
+        assert_eq!(record.registrant(&late), standing, "{len}");
+        assert_eq!(record.event(gone).is_none(), full, "{len}: {record:?}");
+        assert_eq!(record.registrant(&ended), Registration::Ended, "{len}");
+        let holding = [registrant(late, 3, true)];
+        assert!(!record.ended_registrant(&holding, &late), "{len}: a holder");
+        assert_eq!(
+            record.registrant(&elsewhere),
+            Registration::Unknown,
+            "{len}"
+        );
+        let reservation = a_holds_c_registered();
+        let mut entries = vec![registrant(late, 3, false)];
+        reservation.borrow_mut().entries.append(&mut entries);
+        let mut card = card_after_cas(&store, c_pair(), c_host(), &reservation);
+        let run = takeover_of(&store, c_host()).run(&mut client(&store), &stored_c(), &mut card);
+        let taken_over = match run {
+            Ok(taken_over) if full => taken_over,
+            Err(refused) if !full => {
+                let foreign = HolderRefusal::Registrants(NotSole::ForeignRegistrant);
+                assert_eq!(refused.check, Check::Holder(foreign), "{len}");
+                continue;
+            }
+            run => panic!("{len}: {:?}", run.err()),
+        };
+        assert_eq!(shard_now(&store), taken(&shard_record(), c_host()));
+        let parts = taken_over.into_parts();
+        let mut expected = record.recorded_pairs();
+        expected.push(late);
+        assert_eq!((parts.recorded, parts.late), (expected, 1));
+        let left = vec![registrant(c_pair(), 2, true), registrant(late, 3, false)];
+        assert_eq!(
+            reservation.borrow().entries,
+            left,
+            "the preempt names A's key alone"
+        );
     }
 }

@@ -163,8 +163,13 @@ beside them, only a build under the lab cfg, which no manifest, Cargo configurat
   alarm by at most one bound; behind that detach, whose mark the replacement receipt keeps, each wait ahead of the
   fence raises the alarm at once, in a restarted reconciler as well.
   A third limit stands on the detach behind the barrier. The fence reads the receipt and then the shard record
-  again behind each barrier and ahead of each detach (`crates/kestrike/src/failover/reconcile.rs`,
+  again behind each barrier and ahead of each detach, there with the displaced volume's record as its last read
+  (`crates/kestrike/src/failover/reconcile.rs`,
   `Reconciler::barred_stands`), and the provider's `DetachVolume` names the volume and the instance alone. A
+  takeover fence's mark that the last read holds stops the detaches, and one that commits behind it stops no
+  request already past that read. Each detach request starts less than one tick, on the loop's own clock, behind
+  the start of its step's barrier; a step that stands still for longer sends none and the next step writes its
+  barrier anew. No bound holds for the time from the request's start to its effect. A
   same-volume takeover that commits behind that last shard read and ahead of the detach's effect makes the named
   standby the owner on an instance the detach names, so the detach takes the new owner's device: inside that
   window a delayed detach does detach a new tenure, and no wall-clock bound holds for the window. The new owner's
@@ -181,6 +186,17 @@ beside them, only a build under the lab cfg, which no manifest, Cargo configurat
   `docs/runbooks/failover/RB-hold-device.md`, attaches the volume to the new owner's host again, whose rerun then
   restarts warm from the volume. The gate that actuates the loss route stays closed outside tests and the lab until
   a takeover refuses while a loss attempt's barrier stands on its shard.
+  An operator's hold on a created replacement counts from the commit of the shard record's write-back that the
+  reconciler makes behind the receipt's hold (HOLD-BARRIER, `Reconciler::latch` in the same file). A flip that
+  read the receipt ahead of the hold can commit until then. Where it does, the hold is lost: the shard stands on
+  the replacement, the receipt still reads held at the shard record's own generation, and the reconciler reports
+  the loss by name (`ReconcileError::HoldLost`).
+  At most one of the takeover's fence and the loss flip's fence runs on a shard. While the shard record names
+  the spare that the replacement receipt of the next generation records as created, held or not, the takeover's
+  fence neither ends the owner's attach nor marks it, and its two writers read both records again ahead of their
+  write (`reconcile::flip_pends`). One window stays open: a naming of the spare that commits between that read and
+  the write of the mark stands beside the mark, and the loss path then stays closed under `Alarm(Fence)` until the
+  takeover commits.
 - **A planned handoff.** The planned transfer of a serving tenure to its named standby: the owner drains,
   withdraws and writes the transfer (`crates/kestrike/src/failover/planned/machine.rs`, the module's
   documentation: "THE CUT RULE: the machine withdraws only on the acknowledgment of the certify it requested last, when the"

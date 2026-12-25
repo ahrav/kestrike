@@ -20,7 +20,7 @@ use crate::storage::store::{
     Client, Item, Key, Outcome as Written, Refusal, Store, StoreError, Unavailable, Write,
 };
 
-use super::super::actuate::{Cell, reconciler_client, shard, stored};
+use super::super::actuate::{Cell, plant_record, reconciler_client, shard, stored};
 use super::super::directory::instance;
 use super::super::observe::{S, in_use};
 use super::super::turns::replace_of;
@@ -1014,6 +1014,73 @@ fn a_flip_over_a_full_displaced_record_with_no_gone_entry_refuses_with_no_write(
     );
 }
 
+#[test]
+fn a_flip_s_mark_keeps_a_gone_entry_whose_older_attach_the_flip_ends() {
+    use crate::failover::reconcile::admits;
+    use crate::failover::records::MAX_EVENTS;
+    use EventKind::{Attach, Detach, Ended, Gone};
+    for second in [true, false] {
+        let (cell, lost) = flip_tick();
+        let free = unrecorded_hosts(&cell, lost.active);
+        let (twice, third, other) = (free[0], free[1], host(900));
+        let (older, newer) = (instance(901), instance(twice.get()));
+        plant_record(&cell, lost.active, |held| {
+            let era = held.events[0].era;
+            let gone = second.then_some((Gone, other, Some(instance(900))));
+            let planted = [
+                (Attach, twice, Some(older)),
+                (Gone, twice, Some(newer)),
+                (Attach, third, Some(instance(third.get()))),
+            ];
+            for (kind, host, bound) in planted.into_iter().chain(gone) {
+                held.push(kind, host, era).unwrap();
+                held.events.last_mut().unwrap().instance = bound;
+            }
+            while held.events.len() < MAX_EVENTS {
+                held.push(Detach, host(910), era).unwrap();
+            }
+        });
+        let peers = [Peer {
+            host: twice,
+            instance: newer,
+        }];
+        let read = |held: &VolumeRecord| {
+            let kind = held.latest(twice).map(|(_, entry)| entry.kind);
+            assert_eq!(kind, Some(Gone), "{held:?}");
+            assert!(!held.bound_by_lookup(twice) && !admits(held, &peers, newer));
+        };
+        let before = record_of(&cell, lost.active);
+        read(&before);
+        let commits = |cell: &Cell| {
+            let store = cell.store().0.borrow();
+            let keys: Vec<Key> = store.keys().copied().collect();
+            let counts = keys.iter().map(|key| store.commit_count(key));
+            counts.collect::<Vec<_>>()
+        };
+        let written = commits(&cell);
+        let flip = looked_up_flip(&cell);
+        let held = record_of(&cell, lost.active);
+        read(&held);
+        if !second {
+            assert_eq!(flip, Err(ReconcileError::Conflict), "no other gone entry");
+            assert_eq!((commits(&cell), held), (written, before));
+            assert!(!flipped(&cell, &lost));
+            continue;
+        }
+        assert!(matches!(flip, Ok(Flip::Flipped(_))), "{flip:?}");
+        assert_eq!(
+            own_events(&held, twice),
+            [(Ended, Some(older)), (Gone, Some(newer))]
+        );
+        assert_eq!(own_events(&held, other), [], "the other gone entry leaves");
+        assert_eq!(
+            own_events(&held, third),
+            [(Ended, Some(instance(third.get()))), (Detach, None)]
+        );
+        assert_eq!(held.events.len(), MAX_EVENTS);
+    }
+}
+
 /// Before each pairing opportunity, `moved_each_settle_period` writes one record back unchanged to move its version,
 /// cycling through `keys`. It returns the fence's start time and the time of the first `Fence` alarm.
 fn moved_each_settle_period(cell: &mut Cell, lost: &Lost, keys: &[Key]) -> (u64, u64) {
@@ -1575,13 +1642,17 @@ fn a_fence_made_in_a_step_that_outlasts_its_tick_behind_a_peer_s_detach_holds_th
 }
 
 fn takeover_marks(cell: &Cell, lost: &Lost) {
+    mark_owner(cell.store(), lost.active, lost.owner);
+}
+
+fn mark_owner(store: &Shared, active: VolumeId, owner: Host) {
     use crate::failover::records::ERA;
-    super::super::actuate::plant_record(cell, lost.active, |held| {
-        let seq = held.live(lost.owner).expect("the owner's live entry");
+    super::super::actuate::plant_stored(store, active, |held| {
+        let seq = held.live(owner).expect("the owner's live entry");
         let entry = held.events.iter_mut().find(|entry| entry.seq == seq);
         entry.unwrap().kind = EventKind::Ended;
-        held.push(EventKind::Detach, lost.owner, ERA).unwrap();
-        assert!(held.deposed(lost.owner).is_some());
+        held.push(EventKind::Detach, owner, ERA).unwrap();
+        assert!(held.deposed(owner).is_some());
     });
 }
 
@@ -3188,3 +3259,6 @@ fn a_second_loop_behind_its_own_detach_reads_a_mark_of_another_clock_as_kept_evi
     assert!(!behind.contains(&(false, fence)), "{behind:?}");
     assert!(flip_at >= detached + TICK_US + 2 * SETTLE_US);
 }
+
+#[path = "replace_order.rs"]
+mod order;

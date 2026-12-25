@@ -163,8 +163,7 @@ pub(crate) use hardware_tests::cpus_of as cell_cpus_of;
 #[doc(hidden)]
 pub use hardware_tests::measure;
 pub use limits::LimitsError;
-#[cfg(test)]
-pub(super) use limits::MAX_COMMAND;
+pub(crate) use limits::MAX_COMMAND;
 pub(crate) use native::{Native, Spdk};
 #[cfg(test)]
 pub(crate) use outstanding_tests::{

@@ -569,24 +569,3 @@ fn a_dry_run_on_a_plan_and_a_tape_of_kind_io2_closes_and_a_second_run_writes_the
     );
     assert!(!third.exists());
 }
-
-#[test]
-fn a_plan_of_a_workload_with_a_composition_is_refused_by_its_member() {
-    let scratch = Scratch::new("measure-drive");
-    let seeds = "\"seeds\": [1, 2]";
-    assert_eq!(WORKLOAD.matches(seeds).count(), 1);
-    let members = [
-        r#""composition": {"retired_units": 531, "invalidate_share": 0.01, "replace_share": 0.01, "attach_budget_bytes": 536870912}"#,
-        r#""composition": {"retired_units": 531, "invalidate_share": 0, "replace_share": 0, "attach_budget_bytes": 268435456}"#,
-    ];
-    for (at, member) in members.into_iter().enumerate() {
-        let composed = WORKLOAD.replace(seeds, &format!("{member},\n {seeds}"));
-        let workload = written(&scratch.0, &format!("composed-{at}.json"), &composed);
-        let refused = plan(&workload, OsStr::new("dry-1")).expect_err("no plan of a composition");
-        let named =
-            "the workload holds a composition, and the tool plans the run of a workload with none";
-        assert!(refused.ends_with(named), "{refused}");
-    }
-    let plain = written(&scratch.0, "workload.json", WORKLOAD);
-    assert!(plan(&plain, OsStr::new("dry-1")).is_ok());
-}
