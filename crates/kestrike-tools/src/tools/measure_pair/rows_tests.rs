@@ -769,6 +769,97 @@ fn a_throughput_row_gives_a_note_past_its_bound_by_record_size() {
     }
 }
 
+/// A throughput row pools request counts across classes with the same body size. A body size
+/// has positive weight if any class of that size has positive weight, and each note lists the
+/// body size once. The first and fourth classes both use 8,192-byte bodies.
+///
+/// Of 2,125 saturation GETs under the fixture's weights, 1,000 have 8,192-byte bodies, and
+/// each class contributes fewer than 1,000. One failed 8,192-byte GET gives a pooled error
+/// rate of 1/1,000, and `hit-throughput` prints its `MEASURE` line. Of 2,124 GETs, 999 have
+/// 8,192-byte bodies, and the note of `hit-throughput` lists the size once with that count.
+///
+/// The first class has weight 0. The fourth has positive weight but receives zero fixture
+/// keys. Each closed phase starts zero 8,192-byte requests, and both throughput rows give
+/// notes, each with `8192: 0 of 0` once. The same holds with those two weights exchanged.
+/// With weight 0 on both classes, both throughput rows print their `MEASURE` lines over
+/// phases that start zero 8,192-byte requests.
+#[test]
+fn two_classes_of_one_body_size_are_one_record_size_of_a_throughput_row() {
+    let desk = Desk::new();
+    let (hits, fills) = (
+        ("hit-throughput", "saturation"),
+        ("fill-throughput", "load"),
+    );
+    let twin = WORKLOAD.replace("8076", "8192");
+    let weighted = |weights: &str| {
+        let file = twin.replace("[1, 1, 1, 1]", weights);
+        desk.put("workload.json", &file);
+        Workload::read(file.as_bytes()).expect("the workload reads")
+    };
+    let past = |(name, phase): (&str, &str), counts: &str| {
+        format!(
+            "measure-pair: {name}: of the requests the phase {phase} started, by record size, \
+             {counts} ended with another outcome, above one in a thousand of a record size or \
+             with none started of a record size of positive weight"
+        )
+    };
+
+    let even = driver_for(&weighted("[1, 1, 1, 1]"), SEED);
+    for (count, classes, counts) in [
+        (
+            2_124,
+            (601, 398),
+            Some("8192: 1 of 999, 15743: 0 of 563, 241011: 0 of 562"),
+        ),
+        (2_125, (602, 398), None),
+    ] {
+        let lines = saturated(&even, count);
+        let place = rows(&lines, hits.1);
+        let class = |compared: &str| {
+            let sized = lines[place.clone()].iter();
+            let sized = sized.filter(|line| number(line, 5) == 8_192);
+            sized.filter(|line| member(line, 7) == compared).count()
+        };
+        assert_eq!((class("8240"), class("8192")), classes, "{count}");
+        let failed = place.clone().find(|at| number(&lines[*at], 5) == 8_192);
+        let lines = errored(&lines, failed.expect("a GET of the size"));
+        let ended = desk.lines(&lines, &[]);
+        assert_eq!(ended.code, 0, "{count}: {:?}", ended.err);
+        let mut notes = vec![uncounted(&lines)];
+        notes.extend(counts.map(|counts| past(hits, counts)));
+        assert_eq!(noted(&ended), notes, "{count}");
+        let line = rate_line(&lines, hits.0, hits.1);
+        let stands = counts.is_none();
+        assert_eq!(printed(&ended.out, &line), stands, "{count}: {}", ended.out);
+    }
+
+    for weights in ["[0, 1000000, 1000000, 1]", "[1, 1000000, 1000000, 0]"] {
+        let rare = driver_for(&weighted(weights), SEED);
+        let sized = |phase: &str| {
+            let sized = rare[rows(&rare, phase)].iter();
+            sized.filter(|line| number(line, 5) == 8_192).count()
+        };
+        assert_eq!((sized(fills.1), sized(hits.1)), (0, 0), "{weights}");
+        let ended = desk.lines(&rare, &[]);
+        assert_eq!(ended.code, 0, "{weights}: {:?}", ended.err);
+        let notes = [
+            uncounted(&rare),
+            past(hits, "8192: 0 of 0, 15743: 0 of 147, 241011: 0 of 245"),
+            past(fills, "8192: 0 of 0, 15743: 0 of 31, 241011: 0 of 33"),
+        ];
+        assert_eq!(noted(&ended), notes, "{weights}");
+    }
+
+    let bare = driver_for(&weighted("[0, 1, 1, 0]"), SEED);
+    let ended = desk.lines(&bare, &[]);
+    assert_eq!(ended.code, 0, "{:?}", ended.err);
+    assert_eq!(noted(&ended), [uncounted(&bare)]);
+    for (name, phase) in [hits, fills] {
+        let line = rate_line(&bare, name, phase);
+        assert!(printed(&ended.out, &line), "{line}\n{}", ended.out);
+    }
+}
+
 /// The rows of a driver fixture's `lines` as a samples file of the first form, the one
 /// `measure::judge` reads: that form's header, each row cut to the seven members the two forms
 /// share, the closing line left out, and the phases `restart` and `refill` empty behind the
