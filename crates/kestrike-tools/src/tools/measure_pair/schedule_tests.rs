@@ -1031,6 +1031,9 @@ fn the_schedule_takes_each_file_the_form_allows() {
 /// differ; and a steady GET of another key
 /// than its tape row. A workload file whose `restart_span_s` is above its `steady_s` is
 /// refused ahead of the count of the load rows.
+/// The command reports a header error before checking the load row count when the header's
+/// kind or digest differs from the workload file's value or the workload file omits the
+/// header's seed.
 #[test]
 fn a_file_that_differs_in_several_points_is_refused_by_the_first() {
     let base = driver();
@@ -1121,6 +1124,28 @@ fn a_file_that_differs_in_several_points_is_refused_by_the_first() {
     let ended = desk.lines(&lines, &[]);
     assert_eq!((ended.code, ended.out.as_str()), (1, ""));
     assert!(ended.err[0].ends_with(SPARE), "{:?}", ended.err);
+    for (lines, refusal) in [
+        (
+            headed(&lines, "\"kind\":\"io2-served\"", "\"kind\":\"io9\""),
+            "the header names another kind than the workload file",
+        ),
+        (
+            planted(1),
+            "the header names another workload file's digest",
+        ),
+        (
+            headed(&lines, "\"seed\":1", "\"seed\":3"),
+            "the seed is none of the workload file's seeds",
+        ),
+    ] {
+        let ended = desk.lines(&lines, &[]);
+        assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{refusal}");
+        assert!(
+            ended.err[0].ends_with(refusal),
+            "{refusal}: {:?}",
+            ended.err
+        );
+    }
 }
 
 /// The driver's open loop offers the steady GETs whose time has come in the tape's order and
