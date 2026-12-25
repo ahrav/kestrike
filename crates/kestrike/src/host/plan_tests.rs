@@ -463,7 +463,14 @@ fn a_client_count_past_the_write_share_is_refused_with_the_clients_key() {
         config.put.truncate(clients);
         config
     };
-    assert!(planned(&sized(6, 1)).is_ok());
+    // Six commands are the most the attach's rule admits: one client plans beside them, and the reservation
+    // pool holds a buffer for each.
+    let plan = planned(&sized(6, 1)).expect("a write share of one covers one client");
+    let arena = plan.dataplane().arena.validate();
+    let reports = arena
+        .expect("the arena validates")
+        .pool(PoolKind::Reservation);
+    assert_eq!(reports.count, 6);
     assert!(planned(&sized(5, 2)).is_ok());
     let words = "2 clients pass the write share of 1 that the command table of 16 slots leaves beside its 8 \
         read, 1 metadata and 6 reservation commands: each client's PUT needs a write command; the reservation \
