@@ -79,7 +79,7 @@ fn read_row(change: Change) -> Result<(), Refusal> {
 /// of the inputs those rows leave to the run.
 #[test]
 fn each_refusal_of_step_1_a_reader_decides_is_the_readers_sentence() {
-    assert_eq!(ROWS.len(), 48, "the first step's rows");
+    assert_eq!(ROWS.len(), 49, "the first step's rows");
     let mut read = 0;
     for row in ROWS.iter().filter(|row| row.reader != Reader::Run) {
         let refusal = read_row(row.change).expect_err(row.name).message().clone();
@@ -90,7 +90,7 @@ fn each_refusal_of_step_1_a_reader_decides_is_the_readers_sentence() {
         assert!(line.contains(row.reason), "{}: {line}", row.name);
         read += 1;
     }
-    assert_eq!(read, 41, "the rows the readers decide");
+    assert_eq!(read, 42, "the rows the readers decide");
     let mut passed = 0;
     for row in ROWS.iter().filter(|row| row.reader == Reader::Run) {
         if let Change::Catalog(_) = row.change {

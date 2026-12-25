@@ -3504,7 +3504,10 @@ line breaks included, from the text the aborted run printed behind
 is given, the refusal ends with that reason and no form. A `restore` of a
 run that left neither `stopped.json` nor `abort.json`, as a killed run does,
 refuses and ends its line with GD-2's restoration steps as the catalog holds
-them at that restore. `restore` serves runs of this
+them at that restore. Each command refuses a catalog whose GD-2 restoration
+steps hold a control character other than a line break, which a terminal
+does not print as written: the abort path and `restore` print the steps for
+the operator to follow and to copy. `restore` serves runs of this
 controller: it refuses an abort mark whose `detail` ends otherwise, which
 includes one another writer made, such as the simulation export's.
 `restore` writes the mark once a status read shows the target running with
