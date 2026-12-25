@@ -1,6 +1,7 @@
 use super::super as cell;
 
 mod file;
+mod full_tests;
 mod input;
 mod input_tests;
 mod measure;
