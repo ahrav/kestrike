@@ -18,6 +18,17 @@ fn the_handle_s_counters_stand_under_their_field_paths_and_an_absent_member_has_
         entries_in_use: 3,
         busy: 4,
         late_results: 5,
+        bw_in_allowance_exceeded: None,
+        bw_out_allowance_exceeded: None,
+        pps_allowance_exceeded: None,
+        conntrack_allowance_exceeded: None,
+        linklocal_allowance_exceeded: None,
+        rx_missed: None,
+        port_read_us: None,
+        failed_polls: None,
+        last_failure: None,
+        port_resets: None,
+        port_recoveries: None,
     };
     let names = named(&table);
     let listed: Vec<(&str, u64)> = names

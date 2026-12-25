@@ -132,6 +132,17 @@ pub(crate) fn named(counters: &Counters) -> BTreeMap<String, u64> {
         entries_in_use,
         busy,
         late_results,
+        bw_in_allowance_exceeded: _,
+        bw_out_allowance_exceeded: _,
+        pps_allowance_exceeded: _,
+        conntrack_allowance_exceeded: _,
+        linklocal_allowance_exceeded: _,
+        rx_missed: _,
+        port_read_us: _,
+        failed_polls: _,
+        last_failure: _,
+        port_resets: _,
+        port_recoveries: _,
     } = *counters;
     let mut names = BTreeMap::from([
         ("entries_in_use".to_owned(), entries_in_use),

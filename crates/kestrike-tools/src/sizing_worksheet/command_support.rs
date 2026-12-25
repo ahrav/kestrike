@@ -55,6 +55,15 @@ pub(crate) fn made(directory: &Path) {
         .unwrap_or_else(|error| panic!("{}: {error}", directory.display()));
 }
 
+/// `below` panics unless `path` is nonempty, relative and free of `..` components. A planter calls
+/// `below` on each recorded path before writing, so each path resolves beneath its fresh directory.
+pub(crate) fn below(path: &str) {
+    assert!(
+        !path.is_empty() && plain(Path::new(path)).is_ok(),
+        "{path:?} names a file below the tree"
+    );
+}
+
 fn declared_as(symbol: &str) -> &'static str {
     if VARIANT.fullmatch(&Text::from(symbol)) {
         "variant"
@@ -141,8 +150,112 @@ pub(crate) fn one_tree() -> OneTree {
 /// path the recorded files hold, it appends the anchor's missing symbols to that file's recorded
 /// reply. It writes each recorded reply and refusal to a file named by its key beside the
 /// replaying lister, and reads the two members through [`replies`], which holds each key to a
-/// SHA-256 digest.
+/// SHA-256 digest. `one_tree_under` calls [`below`] on each anchor path and each recorded file path
+/// before it creates the scratch directory.
 pub(crate) fn one_tree_under(frame: &Value) -> OneTree {
+    one_tree_of(frame, None)
+}
+
+/// `one_tree_for` builds the tree of [`one_tree_under`] and plants each structural input of
+/// `worksheet` whose path the tree lacks.
+pub(crate) fn one_tree_for(frame: &Value, worksheet: &Value) -> OneTree {
+    one_tree_of(frame, Some(worksheet))
+}
+
+/// `declared` appends `mod <stem>;` to `directory/mod.rs` and records the corresponding reply row
+/// in `rust` under the updated file's digest. Where `files` lacks that module file, `declared` adds
+/// it and declares it in the directory above.
+fn declared(
+    files: &mut Vec<(String, String)>,
+    rust: &mut BTreeMap<String, String>,
+    directory: &Path,
+    stem: &str,
+) {
+    let module = directory.join("mod.rs");
+    let line = format!("mod {stem}");
+    let at = files
+        .iter()
+        .position(|(known, _)| Path::new(known) == module);
+    let (before, rows) = match at {
+        Some(at) => {
+            let before = files[at].1.clone();
+            let rows = rust
+                .remove(&hexdigest(before.as_bytes()))
+                .expect("the module file has its recorded reply");
+            (before, rows)
+        }
+        None => (String::new(), String::new()),
+    };
+    let after = format!("{before}{line};\n");
+    rust.insert(
+        hexdigest(after.as_bytes()),
+        format!("{rows}production\tmodule\t{line}\n"),
+    );
+    match at {
+        Some(at) => files[at].1 = after,
+        None => {
+            let path = module.to_str().expect("a planted path is UTF-8").to_owned();
+            files.push((path, after));
+            let above = directory.parent().expect("a module has a directory above");
+            let name = directory
+                .file_name()
+                .and_then(|name| name.to_str())
+                .expect("a module's directory is named in UTF-8");
+            declared(files, rust, above, name);
+        }
+    }
+}
+
+fn planted_structural(
+    files: &mut Vec<(String, String)>,
+    rust: &mut BTreeMap<String, String>,
+    worksheet: &Value,
+) {
+    let inputs = members(
+        members(worksheet)
+            .get("inputs")
+            .expect("the worksheet holds its inputs"),
+    );
+    for (_, input) in inputs.iter() {
+        let input = members(input);
+        if input.get("kind").map(word) != Some("structural") {
+            continue;
+        }
+        let path = word(
+            input
+                .get("path")
+                .expect("a structural input names its path"),
+        );
+        if files.iter().any(|(known, _)| known == path) {
+            continue;
+        }
+        let symbol = word(
+            input
+                .get("symbol")
+                .expect("a structural input names its symbol"),
+        );
+        let value = json::text(
+            input
+                .get("value")
+                .expect("a structural input holds its value"),
+        );
+        let content = format!("{symbol}: u128 = {value};\n");
+        rust.insert(
+            hexdigest(content.as_bytes()),
+            format!("production\titem\t{symbol}\nproduction\tvalue\t{symbol} = {value}\n"),
+        );
+        let place = Path::new(path);
+        let stem = place
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .expect("a structural input's file is named in UTF-8");
+        let directory = place.parent().expect("a structural input has a directory");
+        files.push((path.to_owned(), content));
+        declared(files, rust, directory, stem);
+    }
+}
+
+fn one_tree_of(frame: &Value, worksheet: Option<&Value>) -> OneTree {
     let recorded_replies = |member: &str| {
         replies(check_support::recorded(member), member)
             .into_iter()
@@ -161,6 +274,9 @@ pub(crate) fn one_tree_under(frame: &Value) -> OneTree {
     let mut rust: BTreeMap<String, String> = recorded_replies("replies")
         .map(|(digest, text)| (digest, text.to_owned()))
         .collect();
+    if let Some(worksheet) = worksheet {
+        planted_structural(&mut files, &mut rust, worksheet);
+    }
     let mut framed = Vec::new();
     let held = |files: &[(String, String)], path: &Path| {
         files.iter().any(|(known, _)| Path::new(known) == path)
@@ -197,10 +313,7 @@ pub(crate) fn one_tree_under(frame: &Value) -> OneTree {
     }
     let mut manifests = Vec::new();
     for (path, symbols) in anchors(frame) {
-        assert!(
-            !path.is_empty() && plain(Path::new(&path)).is_ok(),
-            "{path:?} names a file below the tree"
-        );
+        below(&path);
         if let Some((_, text)) = files
             .iter()
             .find(|(known, _)| Path::new(known) == Path::new(&path))
@@ -246,6 +359,9 @@ pub(crate) fn one_tree_under(frame: &Value) -> OneTree {
             }
         }
         files.push((path, content));
+    }
+    for (path, _) in &files {
+        below(path);
     }
     let scratch = Scratch::new("worksheet-command");
     let root = scratch.0.join("tree");

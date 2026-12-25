@@ -929,7 +929,7 @@ const CASES: &[Case] = &[
     Case { name: "a row selects exact tests for another lane",
         falsifier: "PT1: a selection of exact tests passes for a lane whose judge reads none",
         head: &[&[Set(E, JUDGE, J_TESTS_JOB)]],
-        refused: &[("ledger-link", ROW, "its judge selects exact tests, which the rule reads for the job workspace alone")], ..ON_E },
+        refused: &[("ledger-link", ROW, "its judge selects exact tests, which the rule reads for the jobs workspace and loom alone")], ..ON_E },
     Case { name: "a row selects one test twice",
         falsifier: "PT1: a judge outside the forms passes",
         head: &[&[Set(E, JUDGE, J_TESTS_TWICE)]],
@@ -937,7 +937,7 @@ const CASES: &[Case] = &[
     Case { name: "a row of the workspace lane selects exact tests with a module",
         falsifier: "PT1: a row passes with a module that misfits its job: a module keys no record of the workspace lane, and the command row refuses the judge's words",
         head: &[&[Set(E, JUDGE, J_TESTS_MODULE)]],
-        refused: &[("ledger-link", ROW, "row e-unit-one-holds: the job workspace takes no --module, which keys the records of another job, and its judge names the module \"credit_model\"$")], ..ON_E },
+        refused: &[("ledger-link", ROW, "row e-unit-one-holds: the job \"workspace\" takes no --module, which keys the records of another job, and its judge names the module \"credit_model\"$")], ..ON_E },
     Case { name: "a row names another job than its record's, with a module that misfits that job",
         falsifier: "PT1: the module's refusal stands ahead of the refusal of a record that is not of the judge's job",
         head: &[&[Set(E, JUDGE, J_JOB_MODULE)]],
@@ -2651,33 +2651,30 @@ fn a_tree_whose_ledgers_are_not_named_reports_as_the_tree_without_them() {
     }
 }
 
-/// The rule reads the expected outcomes through no link. Behind a link the admission itself
-/// still reads the file, and an outcome that both sides lack would compare equal, so a credit
-/// that names a case is a crash there; with no credit the rule reads no outcome and passes.
+/// Neither the admission nor the rule reads the expected outcomes through a link below the top. Behind a link
+/// at the file, the admission's own read of the declaration, which the catalog's lookup asks
+/// for over the fixture's Quint record, ends the run in the crash of an unreadable declaration
+/// that names the link: with no credit, beside a held status with and without a gate in the
+/// linked file, and beside a credited row whose record that gate would block. The rule's own refusal of
+/// the link stands behind that crash at the command line; two cases of the library hold it,
+/// `a_held_property_s_expected_outcomes_behind_a_link_are_the_rule_s_own_crash` for a held
+/// property and `a_credited_row_s_blocked_cases_behind_a_link_are_the_rule_s_own_crash` for a
+/// credited row. An outcome that both sides lack would compare equal, so a credit whose
+/// judgment reaches the outcome of a case that the working tree's file lacks is a crash of the
+/// rule; in a judgment with no base, a gate that withholds the case ends it in its refusal
+/// first.
 #[test]
 fn an_expected_outcome_file_behind_a_link_is_a_crash_beside_a_credit() {
-    const LINKED: &[&[Edit]] = &[&[Aside(EXPECTED)]];
-    let plain = ran(&Case {
-        head: LINKED,
-        ..ON_F
-    });
-    assert_eq!(difference(&ON_F, &plain), None);
-    let credited = ran(&Case {
-        head: &[CREDIT, &[Aside(EXPECTED)]],
-        ..ON_F
-    });
-    assert_eq!(credited.0, 2, "{credited:?}");
-    let reason = "unreadable verification/quint/expected.json in the working tree";
-    assert!(
-        credited.1.contains(reason) || credited.2.contains(reason),
-        "{credited:?}"
-    );
-    // The lane's blocks are read from the rule's one copy of the file, which no link leads to:
-    // behind a link, a file whose `blocked` mapping names a case of the record ends in the same
-    // crash beside a held status and beside a credited row, where a reader of the file's
-    // ordinary pathname would decide through the link that the record holds a blocked case.
     const GATE: Edit = Set(EXPECTED, BLOCKED, r#""an external gate""#);
-    let gated = [
+    let linked = [
+        Case {
+            head: &[&[Aside(EXPECTED)]],
+            ..ON_F
+        },
+        Case {
+            head: &[CREDIT, &[Aside(EXPECTED)]],
+            ..ON_F
+        },
         Case {
             head: &[&[GATE], CREDIT, &[Aside(EXPECTED)]],
             ..ON_F
@@ -2690,7 +2687,9 @@ fn an_expected_outcome_file_behind_a_link_is_a_crash_beside_a_credit() {
             ..ON_E
         },
     ];
-    for case in &gated {
+    let reason =
+        "verification/quint/expected.json: 'verification/quint/expected.json' is a symbolic link";
+    for case in &linked {
         let ended = ran(case);
         let named = ended.1.contains(reason) || ended.2.contains(reason);
         assert!(ended.0 == 2 && named, "{ended:?}");
@@ -3104,7 +3103,6 @@ fn the_fixture_reads_its_planted_files_through_no_link() {
 /// one question and hands every other to Git.
 #[test]
 fn a_question_git_cannot_answer_ends_the_run_with_a_crash() {
-    use std::os::unix::fs::PermissionsExt;
     let credited = Case {
         head: &[CREDIT],
         ..ON_F
@@ -3134,9 +3132,7 @@ fn a_question_git_cannot_answer_ends_the_run_with_a_crash() {
     apply(&top, &[CREDIT], &[("{root}", root)]);
     let stand_in = "#!/bin/sh\ncase \"$*\" in *'merge-base --is-ancestor'*) echo 'fatal: a failed read' >&2; exit 128;; esac\nPATH=/usr/bin:/bin exec git \"$@\"\n";
     let script = bin.join("git");
-    fs::write(&script, stand_in).expect("the stand-in is written");
-    let mode = fs::Permissions::from_mode(0o755);
-    fs::set_permissions(&script, mode).expect("the stand-in may run");
+    crate::stand_in::executable(&script, stand_in);
     let mut search = bin.into_os_string();
     search.push(":/usr/bin:/bin");
     let args = ["admit", "--ledger", F].map(OsString::from);

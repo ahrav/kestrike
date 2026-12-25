@@ -22,12 +22,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::super::allocation::AllocationId;
 use super::super::device::{
-    Buffer, Disk, IO_UNIT, PoolExhausted, PoolKind, ReadShare, Refusal, RefusalReason, Rejected,
-    SubmitRefusal,
+    Buffer, Disk, Failure, IO_UNIT, PoolExhausted, PoolKind, ReadShare, Refusal, RefusalReason,
+    Rejected, SubmitRefusal, Terminal,
 };
 use super::super::extent::ExtentLocator;
 use super::super::fill::{self, FillSerial};
-use super::super::lease::release_right;
+use super::super::lease::{end_write, record_failed_write, release_right};
 use super::super::os::Platform;
 use super::super::owner::Storage;
 use super::super::record::Crc32c;
@@ -80,6 +80,12 @@ pub(super) struct WriteRecord<'s> {
     /// The fill's attempt record and serial: once the record departed or carries another serial, the fill has ended.
     pub(super) attempt: &'s AtomicU64,
     pub(super) serial: FillSerial,
+}
+
+impl WriteRecord<'_> {
+    fn writes_one_extent_object(&self) -> bool {
+        self.extent_units == self.progress.len_units
+    }
 }
 
 // The saved refusal's code lies in room the record already has, so the record keeps the size it has without it and the write-set array charges the same bytes an entry at every `write_join`.
@@ -204,10 +210,29 @@ impl Run<'_> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Ending {
+pub(super) enum Ending {
     Written,
     Failed,
     Refused,
+    Device,
+}
+
+impl Ending {
+    pub(super) fn of(terminal: &Terminal<'_>) -> Self {
+        match terminal {
+            Terminal::Written { .. } => Self::Written,
+            Terminal::Failed {
+                failure: Failure::Device | Failure::Short { .. },
+                ..
+            } => Self::Device,
+            _ => Self::Failed,
+        }
+    }
+}
+
+/// A write command lies inside one held extent, whose locator the same limits admitted.
+fn span_of(first_unit: u64, units: u32) -> ExtentLocator {
+    ExtentLocator::new(first_unit, units).expect("a command inside a held extent fits a locator")
 }
 
 impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
@@ -423,12 +448,16 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return Err((buffer, Refusal::Closed));
         };
         let token = record.authority;
-        if self.closed
+        let armed = self.armed.replace(true);
+        let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
+        let refused = self.closed
             || self
                 .authority
                 .admit(crate::failover::serving::Operation::Fill, token)
-                .is_err()
-        {
+                .is_err();
+        withdrawal.returned();
+        self.armed.set(armed);
+        if refused {
             return Err((buffer, Refusal::Closed));
         }
         // RESET-BEFORE-OVERWRITE: `receive` refuses `Bootstrapping` before any payload write, so a payload write before the volume opened, by its bootstrap roots or the warm commit, is a caller defect.
@@ -442,13 +471,17 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
         if self.write_join > 0 {
             let remaining = (record.extent_units - offset_units) as usize * IO_UNIT;
-            // Between ticks, an unwound tick or `close` counts as a volume loss.
+            // Between ticks, `observe_unwound` counts a volume loss if a tick, `close`, `flush_writes` or `write_at` unwound while armed.
             self.observe_unwound();
             if remaining.min(self.write_max as usize) <= self.write_join as usize {
                 return self.join_at(set, buffer, offset_units);
             }
             if !self.open_runs.is_empty() {
+                self.armed.set(true);
+                let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
                 self.flush_runs();
+                withdrawal.returned();
+                self.armed.set(false);
                 // A refusal this flush saved on the set comes ahead of the `TableFull` of a run that stays open: the set sends no later segment, so its segment has no retry to wait for.
                 if let Some(refusal) = (self.writes.get(set.slot, set.generation))
                     .and_then(|record| record.flush_refusal.refusal())
@@ -465,7 +498,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 }
             }
             // A segment sent as its own command passes the checks the flush gives a run, whether or not a run waited at this call: the volume's loss, the storage's cutoff and readiness, the metadata, and the set's token on a reading taken behind any flush.
-            if let Some((_, refusal)) = self.ending_before_submit(token) {
+            let armed = self.armed.replace(true);
+            let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
+            let ending = self.ending_before_submit(token);
+            withdrawal.returned();
+            self.armed.set(armed);
+            if let Some((_, refusal)) = ending {
                 return Err((buffer, refusal));
             }
             // The flush and the checks end runs and change counts, so the room is read and the set looked up again behind them.
@@ -502,6 +540,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
         debug_assert!(self.scratch.is_empty(), "terminals apply before submits");
         let units = len / IO_UNIT as u32;
+        let span = span_of(record.start_unit + u64::from(offset_units), units);
         record.progress.outstanding_commands += 1;
         record.progress.outstanding_units += units;
         self.unwound_writes += 1;
@@ -513,7 +552,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         match result {
             Ok(token) => {
                 record.progress.submitted_units += units;
-                map_token(&mut self.tokens, token, Owner::Write(set.slot), units);
+                let slot = set.slot;
+                map_token(&mut self.tokens, token, Owner::Write { slot, span });
                 #[cfg(test)]
                 {
                     let serial = record.serial.get();
@@ -699,11 +739,19 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// `flush_runs` treats a pre-submission refusal as `Ending::Failed` when `flush_reads_loss` reports loss and as `Ending::Refused` otherwise.
     /// Ahead of each submit `flush_runs` cuts from the run's ends the members whose set holds a saved refusal ([`cut_refused`](Self::cut_refused)); a run of such members alone ends `Ending::Refused` with no submit attempt.
     /// `flush_runs` returns the submitted command count and whether a `busy` refusal on a live device ended the pass.
+    #[inline(always)]
     pub(super) fn flush_runs(&mut self) -> (u32, bool) {
-        let mut submitted = 0;
         if self.open_runs.is_empty() {
-            return (submitted, false);
+            return (0, false);
         }
+        self.flush_open_runs()
+    }
+
+    /// [`flush_runs`](Self::flush_runs) calls `flush_open_runs` only when `open_runs` holds at least one run.
+    /// `flush_open_runs` stays out of line, so a poll with no open run builds no stack frame for the pass.
+    #[inline(never)]
+    fn flush_open_runs(&mut self) -> (u32, bool) {
+        let mut submitted = 0;
         for &index in &self.open_runs {
             self.runs[index as usize].state = RunState::Sealed;
         }
@@ -746,8 +794,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     let run = &mut self.runs[index as usize];
                     run.state = RunState::Mapped;
                     submitted += 1;
-                    let units = run.len / IO_UNIT as u32;
-                    map_token(&mut self.tokens, token, Owner::Run(index), units);
+                    map_token(&mut self.tokens, token, Owner::Run(index));
                     self.report.writes_submitted += 1;
                     self.report.write_members += run.members.len() as u64;
                     #[cfg(test)]
@@ -815,12 +862,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }
             self.runs[index as usize].members.swap_remove(at);
             let identity = (member.set.generation, member.incarnation);
-            let ended = self.end_member(
-                member.set.slot,
-                Some(identity),
-                Ending::Refused,
-                member.units,
-            );
+            let segment = (self.descriptor.payload_unit(member.start), member.units);
+            let ended = self.end_member(member.set.slot, Some(identity), Ending::Refused, segment);
             debug_assert!(ended.is_some(), "a cut member's set is live");
         }
         let run = &mut self.runs[index as usize];
@@ -840,6 +883,25 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.turn_writes = Some(commands);
     }
 
+    /// Each waiting run holds one command of the turn's remaining payload allowance, down to zero. A segment sent as its own command or a new run needs one command; joining a waiting run needs none. On a volume that no owner turn drives, `turn_write_room` returns `u32::MAX`.
+    pub(crate) fn turn_write_room(&self) -> u32 {
+        self.turn_writes
+            .map_or(u32::MAX, |left| left.saturating_sub(self.waiting_runs()))
+    }
+
+    /// The owner flushes waiting runs after PUT progress, so runs opened during that pass can submit in the same turn while payload allowance remains. With runs pending, `flush_writes` calls `observe_unwound` before flushing to handle a tick, `close`, `write_at` or `flush_writes` that unwound while armed.
+    pub(crate) fn flush_writes(&mut self) {
+        if self.open_runs.is_empty() {
+            return;
+        }
+        self.observe_unwound();
+        self.armed.set(true);
+        let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
+        self.flush_runs();
+        withdrawal.returned();
+        self.armed.set(false);
+    }
+
     /// Counts one submitted payload command against the owner turn's allowance.
     #[inline]
     fn count_turn_write(&mut self) {
@@ -855,19 +917,25 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 && record.flush_refusal == SavedRefusal::None
             {
                 record.flush_refusal = SavedRefusal::of(refusal);
+                self.refusal_saved = true;
             }
         }
+    }
+
+    /// Returns `true` if a flush saved a refusal for a write set since the last call. Each call clears `refusal_saved`.
+    pub(crate) fn take_refusal_saved(&mut self) -> bool {
+        std::mem::take(&mut self.refusal_saved)
+    }
+
+    /// Returns `true` if a flush saved a refusal for a write set since the last [`take_refusal_saved`](Self::take_refusal_saved). The mark stays set.
+    pub(crate) fn refusal_saved(&self) -> bool {
+        self.refusal_saved
     }
 
     /// Asks the driver for a loss latched since the table's last record, with the volume armed for the query's length.
     /// A query that unwinds leaves `self.armed` set and readiness withdrawn, so `is_lost`, the next tick and `close` read the volume as lost.
     fn flush_reads_loss(&mut self) -> bool {
-        let armed = self.armed.replace(true);
-        let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
-        let lost = self.observe_driver_loss();
-        withdrawal.returned();
-        self.armed.set(armed);
-        lost
+        Self::with_arm(&mut *self, |volume| volume.observe_driver_loss())
     }
 
     pub(super) fn fail_open_runs(&mut self) {
@@ -879,19 +947,15 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// Applies a joined command's terminal to every member of run `index`, and counts the command done when every member completed its units and failed otherwise.
     /// A `Written` terminal completes units only on a device the driver reads live behind the deadline sample: on a lost device every member ends as a device failure, whatever its token reads.
     /// The run stands charged as a submit whose driver call unwound while the driver answers, so a loss query that unwinds leaves the run for the proven stop to end.
-    pub(super) fn apply_run(&mut self, index: u32, written: bool) {
-        let written = written && {
+    pub(super) fn apply_run(&mut self, index: u32, ending: Ending) {
+        let lost = ending == Ending::Written && {
             self.runs[index as usize].state = RunState::Submitting;
             self.unwound_writes += 1;
             let lost = self.observe_driver_loss();
             self.unwound_writes -= 1;
-            !lost
+            lost
         };
-        let ending = if written {
-            Ending::Written
-        } else {
-            Ending::Failed
-        };
+        let ending = if lost { Ending::Failed } else { ending };
         if self.end_run(index, ending) {
             self.report.writes_done += 1;
         } else {
@@ -905,7 +969,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         for at in 0..self.runs[index as usize].members.len() {
             let member = self.runs[index as usize].members[at];
             let identity = (member.set.generation, member.incarnation);
-            match self.end_member(member.set.slot, Some(identity), ending, member.units) {
+            let segment = (self.descriptor.payload_unit(member.start), member.units);
+            match self.end_member(member.set.slot, Some(identity), ending, segment) {
                 Some(written) => all &= written,
                 None => {
                     self.report.stale += 1;
@@ -923,13 +988,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         all
     }
 
-    /// Ends one outstanding command of the set in `slot`. A `Written` ending completes `units` when `admit_at_sample` admits the set's token for a fill; every other outcome fails the set, and `Failed` also records a device failure.
+    /// Ends one outstanding command of the set in `slot`. A `Written` ending completes `units` when `admit_at_sample` admits the set's token for a fill; every other outcome fails the set, and `Failed` also records a device failure. A `Device` ending also sets the failed-write mark on the slot word, and the set's last command returns its write right; both go through `end_write`, which writes the mark ahead of the release.
     fn end_member(
         &mut self,
         slot: u32,
         identity: Option<(u64, u32)>,
         ending: Ending,
-        units: u32,
+        (first_unit, units): (u64, u32),
     ) -> Option<bool> {
         let (generation, record) = self.writes.slot_mut(slot)?;
         if identity.is_some_and(|(at, incarnation)| {
@@ -937,6 +1002,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }) {
             return None;
         }
+        let mut failed = 0;
         let written = match ending {
             Ending::Written => self
                 .authority
@@ -946,13 +1012,23 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 record.device_failed = true;
                 false
             }
+            Ending::Device => {
+                record.device_failed = true;
+                failed = if record.writes_one_extent_object() {
+                    word::WRITE_FAILED
+                } else {
+                    record_failed_write(self.storage, span_of(first_unit, units))
+                };
+                false
+            }
             Ending::Refused => false,
         };
         record.progress.outstanding_commands -= 1;
         record.progress.outstanding_units -= units;
         self.write_ends += 1;
-        if record.progress.outstanding_commands == 0 {
-            release_right(self.storage, record.id);
+        let last = record.progress.outstanding_commands == 0;
+        if failed != 0 || last {
+            end_write(self.storage, record.id, failed, last);
         }
         if written {
             record.progress.completed_units += units;
@@ -1019,13 +1095,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// Applies one write terminal. `written` counts only while the set's serving
     /// token admits fills at the owner's latest deadline sample; a write that
     /// completes after its incarnation ended fails the set.
-    pub(super) fn apply_write(&mut self, slot: u32, written: bool, units: u32) {
-        let ending = if written {
-            Ending::Written
-        } else {
-            Ending::Failed
-        };
-        let Some(written) = self.end_member(slot, None, ending, units) else {
+    pub(super) fn apply_write(&mut self, slot: u32, ending: Ending, span: ExtentLocator) {
+        let segment = (span.start_unit(), span.len_units());
+        let Some(written) = self.end_member(slot, None, ending, segment) else {
             return;
         };
         self.write_held -= 1;

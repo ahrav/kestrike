@@ -83,7 +83,7 @@ fn top() -> &'static Path {
     Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
 }
 
-const LISTING_SHA256: &str = "a332e38faec4e5371c26c4331118ee583972b33972255f18525361d67d1e251e";
+const LISTING_SHA256: &str = "a82c68f548ef3334ac1f8be4a4e1878c05389356ca3e79ab75514a8157f66f68";
 
 fn recorded_only(listing: Vec<Value>) -> Vec<Value> {
     use crate::quint_check::case_tests::{object, text};
@@ -109,7 +109,7 @@ fn the_listing_holds_the_frozen_listing_row_by_row() {
     let projections = recorded_tests::rows(RECORD, "joins").unwrap();
     let digests = recorded_tests::rows(RECORD, "rows").unwrap();
     assert_eq!(projections.len(), 25);
-    assert_eq!(digests.len(), 2723);
+    assert_eq!(digests.len(), 2741);
 
     let whole = recorded_only(listed(top(), RUN_TABLE).unwrap());
     let listing: Vec<_> = whole
@@ -315,9 +315,10 @@ fn a_model_read_that_finds_no_room_ends_the_listing_with_a_status_of_its_own() {
     let scratch = Scratch::new("listing-no-room");
     let models = scratch.0.join("quint");
     std::fs::create_dir(&models).expect("the models' directory is made");
-    let real = |name: &str| std::fs::read_to_string(top().join("quint").join(name));
+    let real =
+        |name: &str| crate::quint_check::sweep_tests::source_text(&top().join("quint"), name);
     let write = |name: &str, more: &str| {
-        let text = real(name).expect("the model reads") + more;
+        let text = real(name) + more;
         std::fs::write(models.join(name), text).expect("the model is written");
     };
     for entry in std::fs::read_dir(top().join("quint")).expect("the models list") {

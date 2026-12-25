@@ -19,6 +19,13 @@
 //!
 //! The directory holds no `main.rs`, so Cargo infers no bench target from it.
 
+// The interface names the driver's own thread for a client that takes its turns in the driver's
+// calls alone. This program's client states its runtime's thread and the interface's provided
+// answer states neither, so no build of this program constructs that value.
+#[expect(
+    dead_code,
+    reason = "an item of the driver's interface that this client does not use"
+)]
 #[path = "../../../kestrike-tools/src/tools/measure_drive/client.rs"]
 mod client;
 #[path = "../../../kestrike-tools/src/tools/measure_drive/closed.rs"]

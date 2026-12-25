@@ -804,6 +804,7 @@ mod survey {
             },
             unnamed: Some(0),
             gate: None,
+            owed: 0,
             tick: 1,
             started_us: 0,
         }
@@ -831,7 +832,11 @@ mod survey {
             verdict,
             answered: true,
             report: report.map(std::sync::Arc::new),
+            advanced_us: None,
+            preceded_us: None,
             down: verdict == HostEvidence::Lost,
+            held_us: 0,
+            gap_us: None,
         }
     }
 
@@ -878,6 +883,7 @@ mod survey {
             phase: Phase::Open,
             held,
             released: false,
+            fence: None,
         }
     }
 }
@@ -1042,6 +1048,23 @@ fn the_status_builder_gives_the_status_rows() {
     assert_eq!(
         twin(class(&silent, Class::Silent), class(&fresh, Class::Silent)),
         controls::shard_silent()
+    );
+    let recovering = |refusal| {
+        let mut entry = super::controls::owner();
+        (entry.serving, entry.refusal) = (Some(State::Serving), refusal);
+        let host = crate::failover::sim::host(11);
+        let none = crate::failover::report::Gauge::Unavailable;
+        let report = crate::failover::standbys::tests::report_of(host, none, none);
+        let hosts = vec![(survey::view(11, HostEvidence::Live, Some(report)), false)];
+        let records = survey::records(|r| r.entries = vec![(host, entry)]);
+        let shards = vec![(protected, Some(records))];
+        let part = part(survey::zone(Some(0)), hosts, shards);
+        class(&part, Class::Recovering)
+    };
+    let refused = crate::failover::report::Refusal::Admission;
+    assert_eq!(
+        twin(recovering(Some(refused)), recovering(None)),
+        controls::shard_recovering()
     );
     let unavailable = crate::storage::store::StoreError::Unavailable;
     let store_down = ShardState::Unobserved(crate::failover::zone_loop::observe::Source::Store(
@@ -1340,6 +1363,31 @@ fn the_records_next_lsn_gives_the_lsn_budget_row() {
         fired(std::slice::from_ref(&partial)),
         1,
         "a tick at the edge whose store flag reads false raises the row"
+    );
+    let limit = crate::storage::LSN_LIMIT + 1;
+    let (row, read) = shard_at(1, limit);
+    let read = read.map(|mut records| {
+        let last = records.record.ancestry.as_slice()[0];
+        let past = Suffix {
+            end: limit + 8,
+            ..last
+        };
+        records.record.ancestry = Ancestry::new(&[past]).unwrap();
+        records
+    });
+    let past = built(true, vec![(row, read)]);
+    assert_eq!(
+        past.budgets.lsn,
+        crate::failover::report::Members::Known {
+            used: (1 << 32) - 1,
+            limit: (1 << 32) - 1
+        },
+        "a chain that ends past the limit reads the limit"
+    );
+    assert_eq!(
+        fired(std::slice::from_ref(&past)),
+        1,
+        "a chain that ends past the limit raises the row"
     );
 }
 

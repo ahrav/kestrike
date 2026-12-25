@@ -534,7 +534,7 @@ pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     let closed = |owner: &mut Owner<'_, 'a, '_, P, D, T>| {
         record && !turned.is_some_and(|now| owner.record_window_open(now))
     };
-    let ended = over(owner);
+    let ended = matches!(owner.authority_state(), State::Withdrawn | State::Closed);
     if !ended && owner.readiness() == Readiness::Loaded {
         // A loaded record-basis owner can reach `Live` only while its record window is open.
         if closed(owner) {
@@ -1120,13 +1120,12 @@ fn record_line<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     }
 }
 
-/// The exit a serving turn shows, if any, from [`Owner::poisoned`], [`Owner::lost`], [`Owner::authority_state`]
-/// and, for a withdrawn or closed authority, [`Owner::transfer`], [`Owner::has_successor`], [`Owner::authority_flip`],
-/// [`Owner::authority_withdrawal`] and [`Owner::lapse_verified`]. The rows apply in order:
+/// The exit a serving turn shows, if any. The rows apply in order:
 ///
 /// - an owner that an earlier unwound turn poisoned reruns ([`Rerun::Poisoned`]);
 /// - a volume that lost its device, as a `ControllerEvent` leaves it at its next refused submit, reruns
 ///   ([`Rerun::ControllerEvent`]);
+/// - a volume whose metadata ended `MetadataFailed` reruns under a standing authority ([`Rerun::Metadata`]);
 /// - a planned transfer the owner's driver has outstanding ([`Handoff::Outstanding`]) keeps the withdrawn tenure
 ///   polling with no exit, and an acknowledged one ([`Handoff::Committed`]) ends it [`Exit::Stopped`], ahead of the
 ///   successor row below, which its committed record raises;
@@ -1153,8 +1152,7 @@ fn record_line<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
 ///   named finds no exit here, and the tenure's duties rerun it ([`Rerun::Withdrawn`]);
 /// - a withdrawal for a planned exit (`Cause::Planned`), open or closed, reruns ([`Rerun::Planned`]);
 ///
-/// `ended` inlines into its caller, so a serving turn that shows no exit reads the owner's poisoned, lost and
-/// authority state in place; the rows of a withdrawn or closed authority stay out of line.
+/// `ended` inlines into its caller.
 #[inline(always)]
 pub fn ended<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     owner: &Owner<'_, 'a, '_, P, D, T>,
@@ -1166,7 +1164,13 @@ pub fn ended<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
         return Some(Exit::Rerun(Rerun::ControllerEvent));
     }
     match owner.authority_state() {
-        State::PreBoundary | State::Recovering | State::Serving => None,
+        State::PreBoundary | State::Recovering | State::Serving => {
+            let failed = matches!(
+                owner.volume_metadata_outcome(),
+                MetadataOutcome::MetadataFailed
+            );
+            failed.then_some(Exit::Rerun(Rerun::Metadata))
+        }
         State::Withdrawn => withdrawn(owner, true),
         State::Closed => withdrawn(owner, false),
     }
@@ -1361,7 +1365,9 @@ pub fn wait<S: Store, L: WatermarkLog>(
     stop: &AtomicBool,
     period: impl FnMut(),
 ) -> Exit {
-    wait_seen(gate, waiting, (shard, holder), client, stop, period, |_| {})
+    wait_seen(gate, waiting, (shard, holder), client, stop, period, |_| {
+        false
+    })
 }
 
 /// [`wait`], with each role read shown to `seen` ahead of the park's judgment of it: every read that returned, and
@@ -1369,6 +1375,7 @@ pub fn wait<S: Store, L: WatermarkLog>(
 /// ends the park and reaches no `seen`. `seen` sees the reads [`wait`] makes and no other. Each of them, the first
 /// among them, follows a call of `period` and the stop check, so a `stop` that is set by then ends the park with
 /// no read and no call of `seen`. `seen` runs outside the read's unwind boundary, as `period` does.
+/// A `true` from `seen` ends the park with [`Rerun::RoleChanged`] ahead of [`wait`]'s role judgment.
 pub(super) fn wait_seen<S: Store, L: WatermarkLog>(
     gate: &HostGate,
     waiting: Role,
@@ -1376,10 +1383,12 @@ pub(super) fn wait_seen<S: Store, L: WatermarkLog>(
     client: &mut Client<S, L>,
     stop: &AtomicBool,
     period: impl FnMut(),
-    mut seen: impl FnMut(&Surveyed),
+    mut seen: impl FnMut(&Surveyed) -> bool,
 ) -> Exit {
     let parked = |read: Surveyed, _: &mut Client<S, L>| {
-        seen(&read);
+        if seen(&read) {
+            return Some(Err(Exit::Rerun(Rerun::RoleChanged)));
+        }
         match read {
             Ok((Role::Standby { .. } | Role::Unnamed, ..)) => {
                 Some(Err(Exit::Rerun(Rerun::RoleChanged)))
@@ -1442,7 +1451,7 @@ mod deadline_tests;
 pub(super) mod loop_tests;
 #[cfg(test)]
 #[path = "serve_record_tests.rs"]
-mod record_tests;
+pub(crate) mod record_tests;
 #[cfg(test)]
 #[path = "serve_tests.rs"]
 pub(crate) mod tests;

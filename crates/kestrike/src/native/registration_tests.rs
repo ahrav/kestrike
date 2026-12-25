@@ -12,7 +12,8 @@ use std::time::Duration;
 use super::dma::{DmaMode, DmaPolicy, DmaPort, DmaReport, IovaMode};
 use super::env::{Environment, Finalizer, Unfinished};
 use super::registration::{
-    ArenaRegistration, CHECK_CHUNK, DeviceLease, RegistrationError, RegistrationStep, Unregistered,
+    ArenaRegistration, CHECK_CHUNK, Capacity, DeviceLease, Memlock, RegistrationError,
+    RegistrationStep, Unregistered,
 };
 use super::watchdog::{Shared, Supervisor, Timer, Watchdog};
 use crate::storage::device::Pools;
@@ -178,16 +179,19 @@ impl Fake {
 
     fn no_iommu() -> Self {
         let fake = Self::iommu();
-        {
-            let mut s = fake.0.borrow_mut();
-            (s.iova, s.guest_iommu, s.no_iommu, s.physical) = (
-                IovaMode::Pa,
-                Some(false),
-                Some(true),
-                Some(64 * PAGE as u64),
-            );
-        }
+        fake.physical();
         fake
+    }
+
+    /// Puts this fake in the physical-address posture: no IOMMU, physical addresses as I/O addresses, and a physical address for every page.
+    pub(super) fn physical(&self) {
+        let mut s = self.0.borrow_mut();
+        (s.iova, s.guest_iommu, s.no_iommu, s.physical) = (
+            IovaMode::Pa,
+            Some(false),
+            Some(true),
+            Some(64 * PAGE as u64),
+        );
     }
 
     pub(super) fn fail(&self, call: Call, code: i32) -> &Self {
@@ -853,11 +857,18 @@ fn unsupported_postures_and_exhausted_capacity_refuse_before_any_registration() 
             ALLOWLISTED,
             RegistrationStep::Mode,
         ),
-        (|s| s.free_lists = 0, IOMMU, RegistrationStep::Capacity),
+        (
+            |s| s.free_lists = 0,
+            IOMMU,
+            RegistrationStep::Capacity(Capacity::NoFreeList),
+        ),
         (
             |s| s.memlock = (PAGES * PAGE) as u64 - 1,
             IOMMU,
-            RegistrationStep::Capacity,
+            RegistrationStep::Capacity(Capacity::Memlock(Memlock {
+                limit: (PAGES * PAGE) as u64 - 1,
+                extent: PAGES * PAGE,
+            })),
         ),
     ];
     for (edit, policy, step) in cases {
@@ -869,6 +880,50 @@ fn unsupported_postures_and_exhausted_capacity_refuse_before_any_registration() 
         assert!(fake.calls().is_empty());
         assert_eq!(release(arena), Ok(Released::Complete));
     }
+}
+
+#[test]
+fn a_capacity_refusal_names_each_cause_that_holds_and_its_act() {
+    let extent = PAGES * PAGE;
+    let short = extent as u64 - 1;
+    let memlock = Memlock {
+        limit: short,
+        extent,
+    };
+    let list = "DPDK holds no free external memseg list for the arena; no input of this run frees one, so escalate";
+    let raise = format!(
+        "in IOMMU mode the memlock limit of {short} bytes is below the arena's extent of {extent} bytes; raise the limit to at least {extent} bytes"
+    );
+    let room = "with room beside it for the memory DPDK itself locks for the device, which no run has measured";
+    let alone = format!("{raise} and run again, {room}");
+    let both = format!("{list}; and {raise}, {room}, and do not run again while no list is free");
+    for (free_lists, limit, policy, cause, line) in [
+        (0, extent as u64, IOMMU, Capacity::NoFreeList, list),
+        (1, short, IOMMU, Capacity::Memlock(memlock), alone.as_str()),
+        (0, short, IOMMU, Capacity::Both(memlock), both.as_str()),
+        (0, extent as u64, ALLOWLISTED, Capacity::NoFreeList, list),
+        (0, short, ALLOWLISTED, Capacity::NoFreeList, list),
+    ] {
+        let fake = if policy == IOMMU {
+            Fake::iommu()
+        } else {
+            Fake::no_iommu()
+        };
+        let (env, arena) = (Environment::detached(), new_arena());
+        (fake.0.borrow_mut().free_lists, fake.0.borrow_mut().memlock) = (free_lists, limit);
+        let refused = register(&env, &arena, &fake, policy).unwrap_err();
+        assert_eq!(refused.step, RegistrationStep::Capacity(cause));
+        assert_eq!(refused.refusal(), format!("Capacity: {line}"));
+        assert!(fake.calls().is_empty());
+        assert_eq!(release(arena), Ok(Released::Complete));
+    }
+    let (env, arena) = (Environment::detached(), new_arena());
+    let fake = Fake::no_iommu();
+    fake.0.borrow_mut().memlock = short;
+    let registration = register(&env, &arena, &fake, ALLOWLISTED)
+        .expect("outside IOMMU mode a memlock limit below the extent refuses nothing");
+    registration.unregister(&watchdog()).unwrap();
+    assert_eq!(release(arena), Ok(Released::Complete));
 }
 
 /// The posture is observed, never inferred: an IOMMU class that cannot be

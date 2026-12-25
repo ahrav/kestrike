@@ -76,6 +76,7 @@ fn full(phase: Phase, ended: Option<Ended>) -> Status {
         completions: u64::MAX,
         pending: u64::MAX,
         entry: Some(bare("vol-0b", RecordedRole::Owner)),
+        sampled_us: Some(u64::MAX),
         ended,
         ..Status::idle(
             Shard::new(u32::MAX).unwrap(),
@@ -531,7 +532,7 @@ fn each_message_kind_writes_its_kind_byte_after_the_version() {
             (bytes[..2].to_vec(), bytes[2])
         })
         .collect();
-    assert!(kinds.iter().all(|(version, _)| version == &[0, 3]));
+    assert!(kinds.iter().all(|(version, _)| version == &[0, 6]));
     let mut seen: Vec<u8> = kinds.iter().map(|(_, kind)| *kind).collect();
     seen.sort_unstable();
     seen.dedup();

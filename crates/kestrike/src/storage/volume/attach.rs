@@ -49,7 +49,11 @@ const UNIT: u64 = IO_UNIT as u64;
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Owner {
     Read(u32),
-    Write(u32),
+    /// `slot` identifies the write set; `span` identifies the payload units the command writes.
+    Write {
+        slot: u32,
+        span: ExtentLocator,
+    },
     /// A joined write command: the index of its run record.
     Run(u32),
     /// The metadata command of a cell, the root cell or the journal cell.
@@ -83,7 +87,6 @@ pub(crate) enum Bound {
 pub(super) struct Mapped {
     pub(super) token: CommandToken,
     pub(super) owner: Owner,
-    pub(super) units: u32,
 }
 
 /// What attach's checks derived, named so no two of its counts can trade places.
@@ -306,6 +309,8 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) write_held: u32,
     /// Write commands whose end lowered their set's outstanding count: one for each applied terminal, and one for each submit whose driver call unwound, at the proven stop that fails it. A submit the driver refuses leaves its set's count as the call found it and adds nothing here. A set's outstanding count falls only where this rises, so while it stands every set's count is at or above the value last read.
     pub(super) write_ends: u64,
+    /// A flush sets `refusal_saved` when it saves a refusal; [`take_refusal_saved`](Self::take_refusal_saved) clears the flag.
+    pub(super) refusal_saved: bool,
     /// The ready set contains read slots whose operations have tick work.
     /// A submit whose driver call unwound loses the volume; a tick that unwinds may leave its slot's bit set until the next tick, which visits every live record of the lost volume and clears it, and the unwound record ends at its deadline or at the first tick after the proven stop.
     pub(super) ready: SlotSet,
@@ -360,7 +365,7 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     /// Dropping the volume is a use of its storage and arena borrows.
     _borrows: (BorrowUntilDrop<'s>, BorrowUntilDrop<'a>),
     pub(super) pick_drained: std::cell::Cell<bool>,
-    /// The highest valid monotonic sample the bootstrap's metadata submits and deadline checks observed; a stamp and a deadline check take only a sample at or above it.
+    /// `metadata_step` uses samples at or above `sample_floor` for deadline checks and command stamps.
     pub(super) sample_floor: std::cell::Cell<super::metadata::Sample>,
     /// The next `metadata_step` call consumes the pending `asked` sample.
     pub(super) asked: std::cell::Cell<super::metadata::Sample>,
@@ -574,6 +579,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             read_share,
             write_held: 0,
             write_ends: 0,
+            refusal_saved: false,
             ready: SlotSet::new(read_ops),
             waiting: WaitingSet::new(read_ops),
             crcs: vec![0; read_ops as usize * max_chunks as usize].into_boxed_slice(),
@@ -852,8 +858,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return Err(AttachError::AuthorityBounds);
         }
         let read_windows = read.windows();
-        // The warm read length and layout unit size determine `bulk_max` for the recovery I/O share. The resulting
-        // bulk room bounds each checkpoint run's charge.
         let bulk_max = warm
             .map_or(0, |plan| plan.read_len())
             .max(u64::from(area.layout().unit));
@@ -1209,18 +1213,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     /// `is_lost` returns `true` if the table's admission is `Lost` or the volume previously observed that admission. An unwind during a tick, `close`, or a loss query also leaves the volume lost.
+    /// While the table's admission is `Open`, `CommandTable::lost` queries the driver, and a device loss the driver latched makes `is_lost` return `true`.
+    /// `is_lost` treats a set arm as a loss. It queries [`CommandTable::lost`] only when both `self.lost` and the arm are clear.
     ///
     /// Observing the loss through `is_lost` withdraws the storage's readiness attempt.
-    /// `is_lost` arms the volume while the table queries its driver. A query that unwinds leaves the volume lost and its readiness withdrawn.
+    /// `is_lost` leaves `self.lost` unchanged even when it returns `true`.
     pub fn is_lost(&self) -> bool {
-        let lost = self.lost || self.armed.get() || {
-            self.armed.set(true);
-            let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
-            let lost = self.table.lost();
-            withdrawal.returned();
-            self.armed.set(false);
-            lost
-        };
+        let lost =
+            self.lost || self.armed.get() || Self::with_arm(self, |volume| volume.table.lost());
         if lost {
             let _ = self
                 .storage
@@ -1509,7 +1509,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     record.command = command;
                     record.stage = Stage::Reading;
                 }
-                map_token(&mut self.tokens, token, Owner::Read(slot), command.units());
+                map_token(&mut self.tokens, token, Owner::Read(slot));
                 #[cfg(test)]
                 if let Some(generation) = self.reads.generation_of(slot) {
                     self.record_bound(token, Bound::Read { slot, generation });
@@ -1675,14 +1675,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// A proven stop ends device access to host memory only: writes outstanding at the stop have unknown outcomes, and their sets fail when a tick applies their `Quiesced` terminals.
     /// A driver call of the quiesce that unwinds loses the volume, as one in a tick does.
     pub fn close(&mut self) -> QuiesceProgress {
-        let armed = self.armed.replace(true);
-        let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
-        self.lost = self.lost || armed || self.table.lost();
-        withdrawal.returned();
-        self.armed.set(armed);
-        if self.lost {
-            let _ = self.is_lost();
-        }
+        self.lost =
+            self.lost || self.armed.get() || Self::with_arm(&*self, |volume| volume.table.lost());
         let _ = self
             .storage
             .readiness
@@ -1694,9 +1688,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             self.wake_waiting();
         }
         self.fail_open_runs();
-        self.armed.set(true);
-        let progress = self.table.quiesce(&mut self.scratch);
-        self.armed.set(false);
+        let progress = Self::with_arm(&mut *self, |volume| {
+            volume.table.quiesce(&mut volume.scratch)
+        });
         self.observe_recorded_loss();
         self.quiesced |= matches!(progress, QuiesceProgress::Quiesced(_));
         progress
@@ -1825,12 +1819,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// `service_disk` runs the driver's housekeeping after the attach gate passes and while the serving machine's withdrawal cause is `None`; see [`Disk::service`].
     pub fn service_disk(&mut self) {
         if self.metadata.fenced.is_some() && self.authority.machine.cause().is_none() {
-            let armed = self.armed.replace(true);
-            let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
-            self.table.service_disk();
-            self.observe_driver_loss();
-            withdrawal.returned();
-            self.armed.set(armed);
+            Self::with_arm(&mut *self, |volume| {
+                volume.table.service_disk();
+                volume.observe_driver_loss();
+            });
         }
     }
 
@@ -1988,19 +1980,10 @@ fn run_records(write_join: u32, depth: u16) -> usize {
 /// Records `token`'s owner in the map at its table slot.
 ///
 /// The slot holds no live entry: the table reuses a slot only after delivering its terminal, and every tick applies each terminal it took before any submit, so the scratch vector is empty whenever the volume submits.
-pub(super) fn map_token(
-    tokens: &mut [Option<Mapped>],
-    token: CommandToken,
-    owner: Owner,
-    units: u32,
-) {
+pub(super) fn map_token(tokens: &mut [Option<Mapped>], token: CommandToken, owner: Owner) {
     let entry = &mut tokens[usize::from(slot_of(token))];
     debug_assert!(entry.is_none(), "one live token per table slot");
-    *entry = Some(Mapped {
-        token,
-        owner,
-        units,
-    });
+    *entry = Some(Mapped { token, owner });
 }
 
 impl<P: Platform> Storage<P> {

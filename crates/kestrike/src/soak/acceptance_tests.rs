@@ -8,10 +8,11 @@ use std::time::{Duration, Instant};
 
 use super::SMOKE;
 use super::acceptance::{
-    CHANGED, Deadline, Judged, PHASE, STOPPED, Stepped, UNREAD, Unjudged, attach, concluded,
-    exit_status, limits, ordered, output, printed, reported, reserved, selected, step,
+    CHANGED, Deadline, Judged, PHASE, STOPPED, Selected, Stepped, UNREAD, Unjudged, attach,
+    concluded, exit_status, limits, ordered, output, printed, reported, reserved, selected, step,
 };
 use super::bound::{Recorded, SMOKE_BOUND, conclude, names_mappings, recorded, soak_bound};
+use super::inputs::Given;
 use super::output::{Descriptor, Output, Sink, Threaded};
 use crate::bind::{DEVICE_LOCKS, DeviceKind, DeviceLock, Host, NvmeBinding, OwnerLock, format_pci};
 use crate::failover::evidence::Pair;
@@ -34,6 +35,11 @@ use crate::storage::{
 };
 
 mod gates;
+
+const OFF: Given<bool> = Given {
+    value: false,
+    given: false,
+};
 
 /// The scripted controller's Get Features reads back this host identifier.
 fn own() -> Pair {
@@ -423,6 +429,39 @@ fn the_ebs_step_prints_every_supply_accepted_then_stops_and_detaches_the_driver(
             assert!(!ran.commanded, "{:?}", ran.calls);
             assert_eq!(ran.maps, 0, "the registration is never mapped");
             assert_eq!(ran.state.0, ran.state.1, "no soak store and no receipt");
+            assert_eq!(exit_status(ran.outcome), (0, None));
+        },
+    );
+}
+
+#[test]
+fn the_ebs_step_over_a_131_072_grant_prints_the_record_it_prints_at_262_144_then_stops() {
+    child(
+        "the_ebs_step_over_a_131_072_grant_prints_the_record_it_prints_at_262_144_then_stops",
+        || {
+            let mut out = Watched::default();
+            let bdf = "0000:5c:1a.0";
+            let ran = hooked(0, Live::Recorded, bdf, &mut out, || {
+                crate::storage::device::grant_transfer(131_072);
+            });
+            assert_eq!(
+                crate::storage::device::granted_transfer(),
+                Some(131_072),
+                "premise: the scripted namespace granted 131,072 bytes"
+            );
+            assert_eq!(ran.printed, Ok(()));
+            let (text, _) = out.flushed.expect("the step flushed its output");
+            assert_eq!(text, accepted_ebs(bdf));
+            assert_eq!(
+                crate::storage::device::scripted_qpair_requests(),
+                Some(16),
+                "the step attached once, at the request of 16"
+            );
+            let attaches = |call: &&Call| matches!(call, Call::Connect);
+            assert_eq!(ran.calls.iter().filter(attaches).count(), 1);
+            assert_eq!((ran.judged, ran.armed), (Judged::Accepted, true));
+            assert_eq!(ran.calls.last(), Some(&Call::Detach), "{:?}", ran.calls);
+            assert!(!ran.commanded, "{:?}", ran.calls);
             assert_eq!(exit_status(ran.outcome), (0, None));
         },
     );
@@ -1275,6 +1314,7 @@ fn an_entry_outside_the_device_line_s_rule_or_of_another_instance_or_boot_ends_t
                 let outcome = on_standard_output(&report, || {
                     ordered(
                         setup.host(),
+                        OFF,
                         || Ok::<_, String>(&setup.lock),
                         |_, _, _, _| {
                             opened = true;
@@ -1286,6 +1326,10 @@ fn an_entry_outside_the_device_line_s_rule_or_of_another_instance_or_boot_ends_t
                     !opened,
                     "row {function}: the mode went on to the part that holds its native steps"
                 );
+                let line = match line {
+                    "mappings: Boot" => super::bound_tests::another_boot(&setup.state),
+                    line => line.to_owned(),
+                };
                 assert_eq!(
                     exit_status(outcome),
                     (2, Some(format!("kestrike-soak: {line}"))),
@@ -1303,6 +1347,7 @@ fn an_entry_outside_the_device_line_s_rule_or_of_another_instance_or_boot_ends_t
             let file = setup.lock.mappings().unwrap();
             let outcome = ordered(
                 setup.host(),
+                OFF,
                 || Ok::<_, String>(&setup.lock),
                 |lock, provenance, device, _| {
                     assert!(std::ptr::eq(lock, &raw const setup.lock));
@@ -1443,6 +1488,7 @@ fn mode(
 ) -> Result<Judged, Unjudged> {
     ordered(
         setup.host(),
+        OFF,
         || Ok::<_, String>(&setup.lock),
         |lock, provenance, device, out| {
             let mut open = || stepped(setup.host(), lock, provenance, device, out);
@@ -1470,7 +1516,7 @@ fn the_mode_s_standard_output_returns_each_error_of_descriptor_1() {
             let base = owner_lock_scratch("closed-output");
             let state = state_dir(&base, 0o700);
             let unduplicated = under_soft_limit(libc::RLIMIT_NOFILE, 3, || {
-                super::acceptance::device_acceptance(&state.join("mappings"), false)
+                super::acceptance::device_acceptance(&state.join("mappings"), OFF)
             });
             let line = "standard output: Invalid argument (os error 22)";
             assert_eq!(
@@ -1712,7 +1758,7 @@ fn the_checked_read_refuses_a_record_of_another_instance_or_boot_and_returns_the
             );
             assert_eq!(
                 other(|mappings| mappings.boot.push('1')),
-                Err("mappings: Boot".to_owned())
+                Err(super::bound_tests::another_boot(&setup.state))
             );
             assert_eq!(other(|_| {}), Ok(()));
             std::fs::remove_file(&path).unwrap();
@@ -2354,7 +2400,7 @@ fn refuses_each_sibling_of_mappings(state: &Path) {
         state.join("mappings/"),
         state.join("mappings/."),
     ] {
-        let refused = super::acceptance::device_acceptance(&path, false);
+        let refused = super::acceptance::device_acceptance(&path, OFF);
         assert!(
             refused
                 .as_ref()
@@ -2373,7 +2419,7 @@ fn a_sibling_of_a_valid_mappings_record_is_refused_ahead_of_the_owner_lock() {
             let state = setup.lock.state_dir().to_path_buf();
             assert!(setup.lock.mappings().is_ok(), "the record is valid");
             refuses_each_sibling_of_mappings(&state);
-            let held = super::acceptance::device_acceptance(&state.join("mappings"), false);
+            let held = super::acceptance::device_acceptance(&state.join("mappings"), OFF);
             assert!(
                 held.as_ref()
                     .is_err_and(|error| text(error).starts_with("owner lock")),
@@ -2886,7 +2932,7 @@ fn a_phase_that_returns_at_its_deadline_is_contained_and_the_step_judges_nothing
                 let (began, out) = (began(&deadlines), String::from_utf8(out));
                 if phase == "attach" {
                     assert_eq!((began, out.as_deref()), (vec![Deadline::Attach], Ok("")));
-                    assert!(!calls().contains(&Call::Disconnect), "{:?}", calls());
+                    assert!(!calls().contains(&Call::Free), "{:?}", calls());
                 } else {
                     let all = vec![Deadline::Attach, Deadline::Stop, Deadline::Teardown];
                     assert_eq!((began, out), (all, Ok(accepted_ebs(bdf))));
@@ -3279,7 +3325,7 @@ fn a_refused_unregistration_at_the_teardown_s_deadline_is_contained_and_one_insi
                     usize::from(late),
                     "{bdf}: the containment requests"
                 );
-                let stopped = calls().contains(&Call::Disconnect);
+                let stopped = calls().contains(&Call::Free);
                 assert_eq!(stopped, function >= 2, "{bdf}: {:?}", calls());
             }
         },
@@ -3453,6 +3499,50 @@ fn the_owner_lock_refuses_a_tmpfs_state_directory_ahead_of_its_lock_entry() {
         "(the owner lock, a lock file behind it) with the state directory read as tmpfs, then as XFS"
     );
     std::fs::remove_dir_all(&base).unwrap();
+}
+
+#[test]
+fn a_state_directory_whose_lookup_fails_is_refused_with_that_error_and_not_with_the_rule() {
+    child(
+        "a_state_directory_whose_lookup_fails_is_refused_with_that_error_and_not_with_the_rule",
+        || {
+            use std::os::fd::AsRawFd;
+            let base = owner_lock_scratch("unread");
+            let state = state_dir(&base, 0o700);
+            drop(super::bound::owner_lock(&state.join("mappings")).unwrap());
+            let probe = std::fs::File::open("/").unwrap();
+            let free = libc::rlim_t::try_from(probe.as_raw_fd()).unwrap();
+            drop(probe);
+            let seen: Vec<_> = (free..free + 16)
+                .map(|limit| {
+                    until("an output thread kept its descriptor", || {
+                        super::output::WRITERS.unfinished() == 0
+                    });
+                    under_soft_limit(libc::RLIMIT_NOFILE, limit, || {
+                        super::bound::owner_lock(&state.join("mappings")).map(drop)
+                    })
+                })
+                .collect();
+            std::fs::remove_dir_all(&base).unwrap();
+            let full = std::io::Error::from_raw_os_error(libc::EMFILE).to_string();
+            let named = format!("state directory: {}: ", state.display());
+            let refusals: Vec<_> = seen
+                .iter()
+                .filter_map(|locked| locked.as_ref().err())
+                .collect();
+            assert!(
+                refusals.iter().all(|refused| !refused.starts_with(RULE)),
+                "{seen:#?}"
+            );
+            assert!(
+                refusals
+                    .iter()
+                    .any(|refused| refused.starts_with(&named) && refused.ends_with(&full)),
+                "a lookup of the rule's checks met the limit: {seen:#?}"
+            );
+            assert_eq!(seen.last(), Some(&Ok(())), "{seen:#?}");
+        },
+    );
 }
 
 #[test]
@@ -3660,15 +3750,17 @@ fn the_exit_status_is_0_accepted_1_refused_2_for_an_error_and_3_for_a_failed_pri
 
 #[test]
 fn the_no_iommu_input_reads_set_only_as_1() {
-    use std::env::VarError;
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
 
-    use super::bound::allows_no_iommu;
-    assert!(allows_no_iommu(Ok("1".to_owned())));
-    for value in ["", "0", "true", "1 ", " 1", "11"] {
-        assert!(!allows_no_iommu(Ok(value.to_owned())), "{value:?}");
+    use super::inputs::no_iommu;
+    let given = |value| Given { value, given: true };
+    assert_eq!(no_iommu(Some(OsStr::new("1"))), given(true));
+    for value in [&b""[..], b"0", b"true", b"1 ", b" 1", b"11", b"1\xff"] {
+        let read = no_iommu(Some(OsStr::from_bytes(value)));
+        assert_eq!(read, given(false), "{}", value.escape_ascii());
     }
-    assert!(!allows_no_iommu(Err(VarError::NotPresent)));
-    assert!(!allows_no_iommu(Err(VarError::NotUnicode("1".into()))));
+    assert_eq!(no_iommu(None), OFF);
 }
 
 #[test]
@@ -4000,7 +4092,7 @@ fn a_capped_notice_child() {
 #[test]
 fn a_notice_past_the_file_size_limit_leaves_the_parked_process_alive_with_its_custody() {
     let dir = owner_lock_scratch("capped-notice");
-    let named = dir.to_str().expect("the scratch path is UTF-8");
+    let named = dir.as_os_str();
     let mut child =
         crate::exact_child::ExactChild::spawn(CAPPED_CHILD, &[(CAPPED_DIR, named)]).unwrap();
     let until = Instant::now() + SETTLED;
@@ -4071,7 +4163,7 @@ fn a_native_call_s_write_past_the_file_size_limit_fails_on_the_mode_s_owner_thre
                 cap_file_size();
                 let before = tasks();
                 let refused =
-                    super::acceptance::device_acceptance(&setup.state.join("sibling"), false);
+                    super::acceptance::device_acceptance(&setup.state.join("sibling"), OFF);
                 Scripted::on_admin_poll(Box::new(move || {
                     // SAFETY: the byte at the pointer is readable through the call.
                     let written = unsafe { libc::write(2, b"x".as_ptr().cast(), 1) };
@@ -4269,6 +4361,71 @@ fn the_step_s_claim_ends_the_step_refused_ahead_of_its_environment_where_another
 }
 
 #[test]
+fn the_mode_prints_its_inputs_in_force_on_standard_error_ahead_of_a_claim_that_refuses() {
+    const BDF: &str = "0000:5c:1f.5";
+    child(
+        "the_mode_prints_its_inputs_in_force_on_standard_error_ahead_of_a_claim_that_refuses",
+        || {
+            use std::os::fd::AsFd;
+            let setup = recorded_attach(0, Live::Recorded, BDF);
+            std::fs::write(setup.host().pci(BDF).join("device"), "0x0011\n").unwrap();
+            let dir = crate::scratch::own_dir(&std::env::temp_dir(), "acceptance-inputs", 0o700);
+            let log = dir.join("standard-error");
+            let file = std::fs::File::create(&log).unwrap();
+            let report = std::fs::File::create(dir.join("out")).unwrap();
+            let on = Given {
+                value: true,
+                given: true,
+            };
+            let line = "kestrike-soak: inputs in force: mode acceptance; KESTRIKE_ALLOW_NO_IOMMU=on (given)\n";
+            let mode = |state: std::path::PathBuf| {
+                crate::exact_child::on_standard_error(file.as_fd(), || {
+                    on_standard_output(&report, || {
+                        ordered(
+                            setup.host(),
+                            on,
+                            || match state.exists() {
+                                true => Ok(&setup.lock),
+                                false => Err("owner lock: absent".to_owned()),
+                            },
+                            |lock, provenance, device, out| {
+                                assert_eq!(std::fs::read_to_string(&log).unwrap(), line);
+                                let host = setup.host();
+                                super::acceptance::opened(
+                                    host, lock, provenance, device, on.value, out,
+                                )
+                            },
+                        )
+                    })
+                })
+            };
+            assert_eq!(
+                mode(setup.state.join("absent")).ok(),
+                Some(Err(Unjudged::Error("owner lock: absent".to_owned())))
+            );
+            assert_eq!(
+                std::fs::read_to_string(&log).unwrap(),
+                "",
+                "a mode refused at its lock states no inputs"
+            );
+            assert_eq!(
+                mode(setup.state.clone()).ok(),
+                Some(Ok(Judged::Refused)),
+                "the mode ends at its claim"
+            );
+            assert_eq!(std::fs::read_to_string(&log).unwrap(), line);
+            let printed = std::fs::read_to_string(dir.join("out")).unwrap();
+            assert!(
+                printed.contains("verdict=refused") && calls().is_empty(),
+                "the refused claim is printed with no native call: {printed} {:?}",
+                calls()
+            );
+            std::fs::remove_dir_all(&dir).unwrap();
+        },
+    );
+}
+
+#[test]
 fn a_writer_that_fails_behind_any_part_of_the_record_ends_the_print_with_status_3() {
     let record = "device kind=ebs serial=vol0 volume=vol-0 verdict=refused reason=SpdkAttachError::Identity part=serial read=\"vol1\"";
     let line = (
@@ -4420,6 +4577,7 @@ fn a_sigterm_at_the_start_of_the_mode_s_native_half_reaches_the_mode_s_guard_and
             let outcome = on_standard_output(&report, || {
                 ordered(
                     setup.host(),
+                    OFF,
                     || Ok::<_, String>(&setup.lock),
                     |lock, provenance, device, out| {
                         // SAFETY: `raise` sends `SIGTERM` to the calling thread.
@@ -4461,6 +4619,7 @@ fn a_sigterm_guard_that_cannot_install_ends_the_mode_with_status_2_ahead_of_its_
             let mut opened = false;
             let outcome = ordered(
                 setup.host(),
+                OFF,
                 || Ok::<_, String>(&setup.lock),
                 |_, _, _, _| {
                     opened = true;
@@ -4494,22 +4653,25 @@ fn each_run_starts_with_sigxfsz_ignored_by_the_process() {
                 );
             };
             default();
-            let soak = selected(None, ignored, |_| panic!("the acceptance mode started"));
+            let soak = selected(std::iter::empty(), None, ignored, |_| {
+                panic!("the acceptance mode started")
+            });
             assert_eq!(
                 soak.map_err(|error| error.to_string()),
-                Ok(true),
+                Ok(Selected::Ran(true)),
                 "the soak run's start"
             );
             default();
             let selector = std::ffi::OsStr::new("2");
             let acceptance = selected(
+                std::iter::empty(),
                 Some(selector),
                 || panic!("the soak run started"),
                 |given| (given == selector, ignored()),
             );
             assert_eq!(
                 acceptance.map_err(|error| error.to_string()),
-                Ok((true, true)),
+                Ok(Selected::Ran((true, true))),
                 "the acceptance mode's start, with its selector"
             );
         },

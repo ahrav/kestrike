@@ -1,8 +1,9 @@
 kestrike-record <key> < value
 kestrike-record --help
+kestrike-record --version
 
-Decodes one record of the off-volume store and prints its fields, one a
-line. <key> is the pk of the record's item in the store table, spelled as
+Decodes one record of the off-volume store and prints labeled lines for
+its fields. <key> is the pk of the record's item in the store table, spelled as
 the store writes it, each number in decimal with no leading zero:
 
   shard#<shard>          a shard record
@@ -32,7 +33,7 @@ listed and escalate it.
     shopt -u nocasematch
     unset -n LC_ALL pk probe refusal expected reply row ver val fields s &&
     unset -v LC_ALL pk probe refusal expected reply row ver val fields s &&
-      LC_ALL=C && IFS= read -r pk || { echo 'key refused'; exit 2; }
+      export LC_ALL=C && IFS= read -r pk || { echo 'key refused'; exit 2; }
     probe=0; refusal=$(printf x | kestrike-record "$pk" 2>&1) || probe=$?
     expected="kestrike-record: the 1 bytes do not decode as the record of $pk"
     case $probe in
@@ -86,18 +87,24 @@ example prints the command's fields only where the conversion and the
 command both exit 0, and its exit status is then the command's where the
 command fails, and the conversion's where the conversion alone fails; where
 either ends with another status, or a signal ends it, the example prints
-the item's val in a `val:` line for the record of the value it refused,
-and no field. The value converts twice: once into /dev/null, which shows
+the item's val in a `val:` line, and no field. The `val:` line follows exit
+1, where the command refused the value: it names another shard, volume or
+zone than the key, or it does not decode, and the message says which. It
+follows exit 2, a read or write error, whose message gives the usage. It
+follows a signal, which ends the command with no message. The value
+converts twice: once into /dev/null, which shows
 that the whole of it converts, and once into the command under pipefail,
 so a conversion that fails there ends the example with a status other than
 0. The example calls `command aws`, so an alias or a function named aws
-runs no part of the read. It unsets LC_ALL with its own names and then sets
-LC_ALL=C, with nocasematch off, so its checks of the reply match ASCII
-characters alone and in their case, whatever value, attribute or reference
-the shell holds under LC_ALL.
+runs no part of the read. It unsets LC_ALL with its own names and then
+exports LC_ALL=C, with nocasematch off, so its checks of the reply match
+ASCII characters alone and in their case, and each program it starts runs
+under the C locale, whatever value, attribute or reference the shell holds
+under LC_ALL.
 
-It prints `key:` and the key, then `format:` and the format version the
-value carries behind its 4-byte magic, then each field under its name:
+It prints `key:` and the key, then `format:` and the 2-byte big-endian
+version that follows the 4-byte magic, then labeled lines for the fields.
+Compound values can share a line. Collections print a count and item lines:
 
 - a shard record: `shard`, `generation` (g), `active`, `owner`, `attempts`
   (E), `spare` (a volume and its host, or none), `checkpoint`, `cut`,
@@ -105,20 +112,24 @@ value carries behind its 4-byte magic, then each field under its name:
   `suffix` line for each suffix, `standby`, `reach`, `label` (its state and
   its format ID in hexadecimal, or none) and `binding` (its instance and its
   execution in hexadecimal, or none). Formats 2 and 3 carry no reach, label
-  or binding and read as reach shared with none of either.
+  or binding and read as reach shared with none of either. Formats 5, 6
+  and 7 are the layouts of formats 2, 3 and 4, in that order, for a record
+  whose cut or a suffix end lies past 4294967295.
 - a volume record: `volume`, `state`, `source`, `lineage`, `modification`,
   `layout`, `next`, `forced`, `fence`, `shard`, `pairs` with one `pair`
   line for each recorded pair (its host, EXHID, key and the number of the
   attach entry it pins) and `events` with one `event` line for each
   attachment event (its number, kind, host, era and instance).
 - a coverage page: `fence`, `saturated` and `entries`, the count of entry
-  bytes, with one `bytes` line for each 32 of them in hexadecimal.
+  bytes, with up to 32 bytes in hexadecimal on each `bytes` line.
 - a census: `zone` and `slots` with one `slot` line for each reserved
   slot: its shard, the generation, owner and attempt counter it was
   reserved for, and its host.
 - a replacement receipt: `shard`, `generation`, `namespace`, `layout`,
   `attempt`, `phase` (open, issued, or created with its volume), `held`,
-  `released` and `token`, the create request's token.
+  `released`, `fence` (the loss fence's mark: the volume it displaces, the
+  run of complete views and the settle origin) and `token`, the create
+  request's token.
 
 Hosts print by their fleet number, volumes and instances by their IDs. A
 session prints as the number g * 2^32 + a of its generation g and epoch a,
@@ -167,3 +178,15 @@ of it leaves the exit status as it stands.
 
 `--help` or `-h` as the one argument prints this text and exits 0, or 2
 where the text cannot be written.
+
+`--version` or `-V`, at any place on the command line, answers ahead of the
+key's check and reads no standard input. It prints `kestrike-record
+<revision>` on standard output, then one line for each record format the
+command reads, `family=<name> reads=<low>-<high>`, and exits 0. `<low>` and
+`<high>` are the lowest and the highest version, equal for one version,
+and `<revision>` is the commit the build recorded, with `-dirty` behind it
+where a tracked file of the built tree differed from that commit. A build whose command gave no
+`KESTRIKE_SOURCE_REVISION` prints `kestrike-record unrecorded` with the same
+format lines, names the variable on standard error and exits 1, as it does
+where standard output refuses the text. The help of `kestrike-bind` gives
+the build command that records the revision.

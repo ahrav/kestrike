@@ -190,6 +190,7 @@ pub(crate) fn settle(decode: &mut SlotDecode, job: Option<Work>) {
 pub(crate) struct Fed {
     pub(crate) decode: SlotDecode,
     fed: Vec<bool>,
+    blocks: Vec<u8>,
 }
 
 impl Fed {
@@ -268,6 +269,7 @@ impl Fed {
         Self {
             decode,
             fed: vec![false; units],
+            blocks: Vec::new(),
         }
     }
 
@@ -300,17 +302,32 @@ impl Fed {
             (prefix, 0, &ancestry),
         )
         .unwrap();
-        decode.blocks(
-            0,
-            count,
-            blocks
-                .iter()
-                .flat_map(|unit| unit.iter().copied())
-                .collect(),
-        );
+        let blocks: Vec<u8> = blocks
+            .iter()
+            .flat_map(|unit| unit.iter().copied())
+            .collect();
+        decode.blocks(0, count, blocks.clone());
         Self {
             decode,
             fed: vec![false; units],
+            blocks,
+        }
+    }
+
+    fn confirm(&mut self, bytes: &[u8]) {
+        while let Some(reread) = self.decode.take_reread(|_, _| true) {
+            let job = match reread {
+                Reread::Units { first, count } => {
+                    Some(self.decode.window(first, count, bytes.to_vec()))
+                }
+                Reread::Blocks { lsn, count } => {
+                    let at = lsn as usize * UNIT_LEN;
+                    let again = self.blocks[at..at + count as usize * UNIT_LEN].to_vec();
+                    self.decode.blocks(lsn, count, again);
+                    None
+                }
+            };
+            settle(&mut self.decode, job);
         }
     }
 
@@ -319,6 +336,7 @@ impl Fed {
         self.fed[unit] = true;
         let job = self.decode.window(unit as u32, 1, bytes.to_vec());
         settle(&mut self.decode, Some(job));
+        self.confirm(bytes);
     }
 
     /// Lands `units` as one window from unit `first`.
@@ -329,9 +347,12 @@ impl Fed {
     /// When `units.len() < count`, the decoder treats units in `first + units.len()..first + count` as unread.
     pub(crate) fn land_short(&mut self, first: usize, count: usize, units: &[Box<[u8; UNIT_LEN]>]) {
         self.fed[first..first + count].fill(true);
-        let bytes = units.iter().flat_map(|unit| unit.iter().copied()).collect();
-        let job = self.decode.window(first as u32, count as u32, bytes);
+        let bytes: Vec<u8> = units.iter().flat_map(|unit| unit.iter().copied()).collect();
+        let job = self
+            .decode
+            .window(first as u32, count as u32, bytes.clone());
         settle(&mut self.decode, Some(job));
+        self.confirm(&bytes);
     }
 
     /// `land_unapplied` stops after landing the window of `units` that begins at unit `first`; the destination jobs
@@ -1406,7 +1427,7 @@ fn a_decode_refuses_the_terminals_of_another_decode() {
     overlapping[1].extents = overlapping[0].extents.clone();
     let ours = encode(Crc32c::detect(), checkpoint(5), &overlapping, u32::MAX).unwrap();
     let theirs = encode(Crc32c::detect(), checkpoint(5), &entries(60), u32::MAX).unwrap();
-    let other = Fed::new(theirs.len(), 4);
+    let mut other = Fed::new(theirs.len(), 4);
     let mut stray = Vec::new();
     for (at, unit) in theirs.iter().enumerate() {
         stray.push(run(other.decode.window(at as u32, 1, unit.to_vec())));
@@ -1948,7 +1969,7 @@ fn a_window_opening_an_oversized_entry_reserves_at_most_the_extent_limit() {
         .map(|at| ExtentLocator::new(8 * at, 1).unwrap().bits())
         .collect();
     let units = encode(Crc32c::detect(), checkpoint(5), &[long], u32::MAX).unwrap();
-    let fed = Fed::new(units.len(), 1);
+    let mut fed = Fed::new(units.len(), 1);
     let live = crate::instrument::live_bytes();
     let done = run(fed.decode.window(1, 1, units[1].to_vec()));
     let held = crate::instrument::live_bytes().wrapping_sub(live);
@@ -1980,7 +2001,7 @@ fn the_destination_furthest_behind_runs_first() {
 #[test]
 fn a_window_job_keeps_no_spare_capacity_of_its_buffer() {
     let units = encode(Crc32c::detect(), checkpoint(5), &entries(60), u32::MAX).unwrap();
-    let fed = Fed::new(units.len(), 4);
+    let mut fed = Fed::new(units.len(), 4);
     let live = crate::instrument::live_bytes();
     let mut bytes = Vec::with_capacity(1 << 20);
     bytes.extend_from_slice(&units[1][..]);

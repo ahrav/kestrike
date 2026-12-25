@@ -6,14 +6,17 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 
+#[cfg(target_pointer_width = "64")]
+use kestrike_tools::tools::no_python::LEFT_PATH;
 use kestrike_tools::tools::no_python::{
-    FOUND, NAME, Tree, WHOLE, output_within, read_within, tips,
+    FOUND, NAME, Tree, WHOLE, output_within, ranged, read_within, tips,
 };
 
 use super::entries::{
     added, answered, built, built_into, lines, no_verdict, passed, passing, read, restored, tool,
     workspaced,
 };
+use super::rule::LISTS_FULL;
 #[cfg(target_pointer_width = "64")]
 use super::rule::dense;
 use crate::pre_push_checks::push::{BINARY, ZERO, finished, fresh, spawn_with_input};
@@ -256,6 +259,61 @@ fn a_whole_file_and_a_first_line_larger_than_the_bound_have_no_verdict() {
     repo.stage("100644", &line, b"scripts/line");
     let whole = format!("scripts/line: the whole {bound}");
     no_verdict(&repo, &["--staged"], "", &whole);
+}
+
+/// A refusal that names a path of the tree shows it as a fault shows its path: within 4,096
+/// bytes, with the count of the bytes it leaves out behind a cut. Three refusals name one: a
+/// record that repeats a path, a file larger than the bound on one file and a Rust source whose
+/// pieces pass their limit, here 4,000,014 of them at 32 bytes a slot. Each meets a path of
+/// 4,096 bytes, which its line holds whole, and one of 5,000, of which its line holds the first
+/// 4,096 and counts 904. Each line is written by hand and is the tool's one line at exit 2. A
+/// refusal that writes its path whole holds all 5,000 bytes and no count.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn a_refusal_that_names_a_path_shows_it_within_the_bound_and_counts_the_bytes_it_leaves_out() {
+    let repo = passing("no-python-named-path");
+    repo.git(&["config", "core.bigFileThreshold", "1m"]);
+    let note = repo.git(&["rev-parse", "HEAD:notes.txt"]);
+    let large = filled_to(&repo, b"#!", FILL);
+    let start = "fn run() {\n    Command::new(\"python3\");\n}\n";
+    let wide = repo.blob(format!("{start}{}\n", ";".repeat(4_000_000)).as_bytes());
+    let refused = |run, line: String| assert_eq!(read(run), (Some(2), String::new(), line));
+    for (length, behind) in [(4_096, ""), (5_000, " [904 more bytes]")] {
+        let shown = |path: &str| format!("{}{behind}", &path[..4_096]);
+        let path = "o".repeat(length);
+        let twice = format!("100644 {note} 0\t{path}\0").repeat(2);
+        let listing = listed_with(&repo, twice.as_bytes());
+        let line = format!(
+            "no-python: git --no-literal-pathspecs ls-files --stage -z --full-name -- :/: the \
+             record of the path {} repeats a path or breaks Git's order\n",
+            shown(&path)
+        );
+        refused(
+            answered(&repo, &["--staged"], "ls-files", &listing, 0),
+            line,
+        );
+        let larger = format!(
+            "the whole of the file of {} bytes is larger than the 134217728 bytes the rule holds \
+             of one file",
+            FILL + 2
+        );
+        let pieces = "the pieces of the Rust source and the lists read from them take more than \
+                      the 134217728 bytes the rule holds for one file, or the memory for them is \
+                      refused";
+        for (blob, path, sentence) in [
+            (
+                &large,
+                format!("scripts/{}", "l".repeat(length - 8)),
+                &*larger,
+            ),
+            (&wide, format!("src/{}.rs", "w".repeat(length - 7)), pieces),
+        ] {
+            repo.stage("100644", blob, path.as_bytes());
+            let line = format!("no-python: {}: {sentence}\n", shown(&path));
+            refused(tool(&repo, &["--staged"], ""), line);
+            repo.git(&["update-index", "--force-remove", "--", &path]);
+        }
+    }
 }
 
 /// The range check asks of a first parent that the range does not hold only what it compares:
@@ -663,16 +721,66 @@ fn a_listed_path_with_a_dot_component_has_no_verdict() {
 
 const TIGHT: usize = 120 << 20;
 
+/// A blob within the reader's bound that the tool's memory cannot hold gets exit status 2 and
+/// one sentence, for the file read whole and for the file read by its first line where that
+/// line does not fit.
+///
+/// The tool starts under a limit `L` of 122,880 KiB on its address space, [`TIGHT`] bytes, and
+/// the staged blob holds `B` bytes: [`TIGHT`] behind one opening byte or two. `scripts/whole`
+/// is read whole by its path. `data/line` opens with `#!` and holds no line feed, so its first
+/// line is the whole blob. With `S` the address space the tool holds when it asks for the blob
+/// and `A` what the C library reserves beside it, the case rests on three inequalities:
+///
+/// - `B <= WHOLE`: 125,829,122 <= 134,217,728 bytes for the longer blob, on any host, so the
+///   blob passes the reader's bound.
+/// - `S + B > L`: `B` alone exceeds `L`, 125,829,121 > 125,829,120 bytes for the shorter blob,
+///   so the blob does not fit whatever the tool holds.
+/// - `S + A + margin <= L`: the tool reaches its judgment. `MALLOC_ARENA_MAX=1` makes `A` zero.
+///   The least limit under which the tool then reached its judgment bounds `S` from above. On
+///   aarch64 it was about 60 MiB for a dev-profile build and about 37 MiB for a build with the
+///   workspace lane's profile values, when this doc was written. On x86-64 an earlier build of
+///   the tool held at most about 69 MiB and about 42 MiB. `L` lies more than 40 MiB above each
+///   figure. `S` grows with the tool's binary, and the margin shrinks by as much.
+///
+/// The case takes these settings of the host out of its scratch repository's environment, with
+/// which the tool and its Git children start. `GLIBC_TUNABLES` and each name that opens with
+/// `MALLOC_`: an arena bound in `GLIBC_TUNABLES` overrides `MALLOC_ARENA_MAX`. `RUST_MIN_STACK`:
+/// it sizes the stack of each thread the tool starts. `LD_PRELOAD`, `LD_DEBUG` and `SHELLOPTS`:
+/// under them a preloaded library, the loader or the shell can write lines of their own to
+/// standard error. Other settings of the host still reach the tool.
+///
+/// Where glibc may make more than one arena, it can give an allocating thread an arena of its
+/// own. On a 64-bit host, as read with glibc 2.34, it asks for 128 MiB with no access, which
+/// `L` refuses, and then for 64 MiB, which `L` grants while the tool holds 57,344 KiB or less.
+/// glibc unmaps those 64 MiB again unless they start at a multiple of 64 MiB. A dev-profile
+/// build for aarch64 held about 55 MiB when its first thread started, read at the same head as the
+/// aarch64 figures above, so less than a thread's stack remained while they stood. A stack that the
+/// tool asks for in that time is refused, and the tool then ends with another sentence before
+/// it reads the blob. Where `L` refuses the 64 MiB as well, or glibc unmaps them before the
+/// tool asks for a stack, the tool reaches the blob.
 #[test]
 fn a_file_within_the_bound_that_fits_no_memory_has_no_verdict_in_one_line() {
     assert!(u64::try_from(TIGHT).is_ok_and(|tight| tight < WHOLE));
-    let repo = passing("no-python-tight");
+    let mut repo = passing("no-python-tight");
+    repo.env.retain(|(name, _)| {
+        let name = name.as_encoded_bytes();
+        let named: [&[u8]; 5] = [
+            b"GLIBC_TUNABLES",
+            b"RUST_MIN_STACK",
+            b"LD_PRELOAD",
+            b"LD_DEBUG",
+            b"SHELLOPTS",
+        ];
+        !name.starts_with(b"MALLOC_") && !named.contains(&name)
+    });
     repo.git(&["config", "core.bigFileThreshold", "1m"]);
     let unfit = |path: &str, opens: &[u8]| {
         let blob = filled_to(&repo, opens, TIGHT);
         repo.stage("100644", &blob, path.as_bytes());
         let run = finished(spawn_with_input(
-            limited(&repo, "122880").arg("--staged"),
+            limited(&repo, "122880")
+                .env("MALLOC_ARENA_MAX", "1")
+                .arg("--staged"),
             "",
         ));
         let size = opens.len() + TIGHT;
@@ -727,6 +835,175 @@ fn the_findings_of_a_tree_are_held_within_their_bound() {
     assert_eq!(read(run), (Some(2), String::new(), sentence));
 }
 
+/// The tool ends on a port list whose rows pass the room of a tree's lists with no verdict in
+/// one line that names the bound. The list here holds 1,048,576 rows of a path of 17 bytes and
+/// an empty line. On a 64-bit host a row takes a slot of 48 bytes and, for its two buffers, 64
+/// bytes beside the path's 17. The slots are asked for 32 at first and as many more as the
+/// list holds from there, so the rows ask for 1,048,576 slots, 50,331,648 bytes, and for
+/// 84,934,656 bytes of buffers, 135,266,304 in all, which passes the room's 134,217,728. A
+/// reader that charges the rows to nothing holds the view of the verdict, 1,048,576 slots of 32
+/// bytes, and the count of the rows, as many slots of 40, within the room, 75,497,472 bytes in
+/// all, and goes on to the faults of 1,048,576 rows that no line takes: it ends in another
+/// line.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn a_port_list_whose_rows_pass_the_room_of_a_tree_s_lists_has_no_verdict_in_one_line() {
+    let repo = passing("no-python-list-room");
+    let rows = "(\"aaaaaaaaaaaaaaaaa\",r#\"\"#),".repeat(1_048_576);
+    let list = format!("pub const LEFT: &[(&str, &str)] = &[{rows}];\n");
+    added(&repo, LEFT_PATH, &list);
+    let sentence = format!("no-python: {LISTS_FULL}\n");
+    let run = tool(&repo, &["--staged"], "");
+    assert_eq!(read(run), (Some(2), String::new(), sentence));
+}
+
+/// Under a range the room of a commit's lists holds the rows of its first parent's list beside
+/// its own, whether an earlier turn of the range read them or this turn reads them for the
+/// comparison. The tip here and its first parent hold the scratch tree's list: three rows with
+/// 149 bytes of paths and lines. The rows ask once for 32 slots of two `String`s, three words
+/// each, and for each row's two buffers, 32 bytes each beside the row's bytes; the view of the
+/// verdict asks for 32 slots of four words, and each count for 32 slots of five. The tip needs
+/// its rows, its view and its count, its parent's rows and the count of them: a room of those
+/// five requests gives the range its verdict to the byte, from the commit below the parent,
+/// which holds no list, and from the parent. With one byte less the range has no verdict, and
+/// it has none in a room that holds the tip's own three lists and one byte less than the
+/// parent's rows. The parent's two lines, of the shell files it adds, are written by hand. A
+/// range that charges the rows of a parent it kept from an earlier turn to nothing gives the
+/// first range its verdict in that last room.
+#[test]
+fn a_range_has_no_verdict_where_the_room_of_a_commit_s_lists_does_not_hold_its_first_parent_s() {
+    let repo = passing("no-python-range-room");
+    let parent = repo.git(&["rev-parse", "HEAD"]);
+    let tip = repo.commit(&[("notes.txt", "m\n")]);
+    let started = Cell::new(0);
+    let start = scripted(&repo, r#"exec git "$@""#, &started);
+    let since = |base: &str, most: usize| ranged(&start, &tip, base, most, &mut { FOUND });
+    let word = size_of::<usize>();
+    let rows = 32 * 6 * word + 3 * 2 * 32 + 149;
+    let (view, count) = (32 * 4 * word, 32 * 5 * word);
+    let (own, both) = (rows + view + count, 2 * rows + view + 2 * count);
+    let shells = [
+        "scripts/rust-lane.sh: the commit adds a shell file",
+        "verification/reach/measure.sh: the commit adds a shell file",
+    ];
+    let passes = (tip.clone(), Vec::new());
+    let kept = vec![
+        (parent.clone(), shells.map(str::to_owned).to_vec()),
+        passes.clone(),
+    ];
+    for (base, judged) in [(&repo.base, kept), (&parent, vec![passes])] {
+        assert_eq!(since(base, both), Ok(judged), "{base}");
+        for most in [both - 1, own + rows - 1] {
+            assert_eq!(since(base, most), Err(LISTS_FULL.to_owned()), "{base}");
+        }
+    }
+}
+
+/// The rows of a first parent kept from the turn before are charged to a commit's room ahead
+/// of the commit's own lists. The tip here holds the scratch tree's list and the file `a.py`,
+/// and the range reads its first parent in the turn before. In a room of the tip's three
+/// lists and one byte less than the parent's rows, the parent's rows are charged first and the
+/// tip's count no longer fits, so the range ends while the tip's lists are made: the room of
+/// the fault lines holds the charge of the parent's two lines and none for the tip's. A range
+/// that charges the kept rows behind the tip's lists makes those lists whole, writes the
+/// tip's line, 40 bytes beside the three words of its `String` and 32 bytes, and refuses
+/// behind it. In the room of all five requests both commits have their lines.
+#[test]
+fn a_kept_parent_s_rows_are_charged_ahead_of_the_lists_of_the_commit_above_it() {
+    let repo = passing("no-python-range-order");
+    let parent = repo.git(&["rev-parse", "HEAD"]);
+    let tip = repo.commit(&[("a.py", "x = 1\n")]);
+    let started = Cell::new(0);
+    let start = scripted(&repo, r#"exec git "$@""#, &started);
+    let since = |most: usize| {
+        let mut room = FOUND;
+        let judged = ranged(&start, &tip, &repo.base, most, &mut room);
+        (judged, FOUND - room)
+    };
+    let word = size_of::<usize>();
+    let rows = 32 * 6 * word + 3 * 2 * 32 + 149;
+    let (view, count) = (32 * 4 * word, 32 * 5 * word);
+    let (own, both) = (rows + view + count, 2 * rows + view + 2 * count);
+    let shells = [
+        "scripts/rust-lane.sh: the commit adds a shell file",
+        "verification/reach/measure.sh: the commit adds a shell file",
+    ];
+    let named = "a.py: the file's name is a Python file's";
+    let charge = |line: &str| (line.len() + 3 * word + 32) as u64;
+    let below: u64 = shells.iter().map(|line| charge(line)).sum();
+    let judged = vec![
+        (parent, shells.map(str::to_owned).to_vec()),
+        (tip.clone(), vec![named.to_owned()]),
+    ];
+    assert_eq!(since(both), (Ok(judged), below + charge(named)));
+    assert_eq!(since(own + rows - 1), (Err(LISTS_FULL.to_owned()), below));
+}
+
+/// Git answers the question of a shallow repository with `true` or `false`, and a range
+/// reads the base's side by that answer. The stand-in Git here answers the question with
+/// the word it is given, gives an empty list of the base's commits without a parent, and is
+/// Git for everything else. With `false` the range of the tip has its verdict, the line of
+/// the tip's file `a.py`, written by hand. A reply that is neither word, here the question
+/// printed back, as a Git that does not know it prints it, gives the range no verdict in one
+/// line, and so does `true` beside the empty list, in which no commit shows where the base's
+/// history ends. A range that takes each reply but `true` for a whole history gives the
+/// second its verdict, and one that reads the empty list as a history with no cut gives the
+/// third its verdict.
+#[test]
+fn a_range_has_no_verdict_behind_a_reply_that_shows_neither_a_whole_history_nor_its_ends() {
+    let repo = passing("no-python-range-reply");
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    let tip = repo.commit(&[("a.py", "x = 1\n")]);
+    let started = Cell::new(0);
+    let since = |reply: &str| {
+        let script = format!(
+            r#"case "$1 $2" in
+        "rev-parse --is-shallow-repository") printf '%s\n' '{reply}';;
+        "rev-list --max-parents=0") exit 0;;
+        *) exec git "$@";;
+    esac"#
+        );
+        let start = scripted(&repo, &script, &started);
+        ranged(&start, &tip, &base, usize::MAX, &mut { FOUND })
+    };
+    let named = "a.py: the file's name is a Python file's".to_owned();
+    assert_eq!(since("false"), Ok(vec![(tip.clone(), vec![named])]));
+    let neither = "git rev-parse --is-shallow-repository: the reply is neither `true` nor \
+                   `false`, so the range has no verdict";
+    assert_eq!(since("--is-shallow-repository"), Err(neither.to_owned()));
+    let endless = format!(
+        "git rev-list --max-parents=0: the reply names no commit at which the history of the \
+         base {base} ends, so the range has no verdict"
+    );
+    assert_eq!(since("true"), Err(endless));
+}
+
+/// The fault lines of a range are charged to one room across its commits. Each of the two
+/// commits here holds the file `a.py`, so each draws one line of 40 bytes, which takes its
+/// bytes, the three words of its `String` and 32 bytes for the allocator's record. A room of
+/// two such charges holds the range's lines to the byte. With one byte less the room holds
+/// either commit's line and not both, and the range ends with the one refusal and the verdict
+/// of neither commit. A range that starts a new room at each commit gives both verdicts there.
+#[test]
+fn the_fault_lines_of_a_range_are_charged_to_one_room_across_its_commits() {
+    let repo = passing("no-python-range-lines");
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    let first = repo.commit(&[("a.py", "x = 1\n")]);
+    let tip = repo.commit(&[("notes.txt", "m\n")]);
+    let started = Cell::new(0);
+    let start = scripted(&repo, r#"exec git "$@""#, &started);
+    let since = |mut room: u64| {
+        let judged = ranged(&start, &tip, &base, usize::MAX, &mut room);
+        (judged, room)
+    };
+    let faults = vec!["a.py: the file's name is a Python file's".to_owned()];
+    let judged = vec![(first, faults.clone()), (tip.clone(), faults)];
+    let charge = (40 + 3 * size_of::<usize>() + 32) as u64;
+    assert_eq!(since(2 * charge), (Ok(judged), 0));
+    let full = "the faults of the trees read take more than the 134217728 bytes the rule holds";
+    assert_eq!(since(2 * charge - 1).0, Err(full.to_owned()));
+}
+
 /// The tool ends on the dense source of the rule's cases with no verdict in one line that
 /// names the source: its pieces fit the limit on one Rust source and its renamed names pass
 /// what the pieces leave. The line is written by hand. A reader that charges its lists to
@@ -737,6 +1014,28 @@ fn a_dense_rust_source_whose_lists_pass_the_limit_has_no_verdict_in_one_line() {
     let repo = passing("no-python-dense");
     added(&repo, "src/dense.rs", &dense());
     let sentence = "no-python: src/dense.rs: the pieces of the Rust source and the lists read from them \
+                    take more than the 134217728 bytes the rule holds for one file, or the memory for \
+                    them is refused\n";
+    let run = tool(&repo, &["--staged"], "");
+    assert_eq!(read(run), (Some(2), String::new(), sentence.to_owned()));
+}
+
+/// The tool ends with no verdict in one line that names the source where the matching of the
+/// source's brackets passes what its pieces leave of the limit on one Rust source. The source
+/// here holds one start with a generic list behind `new` and 2,000,000 semicolons, 2,000,020
+/// pieces in all: the reader's request for 3,997,698 slots of 32 bytes holds them and leaves
+/// 6,291,392 bytes. The matching takes 16 bytes a piece and doubles from 32 slots, so 262,144
+/// slots take 4,194,304 bytes and the request for as many more passes the 2,097,088 bytes
+/// that are left. The line is written by hand. A reader that charges the matching to nothing
+/// ends with the fault of the source's one start.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn a_rust_source_whose_matching_passes_the_limit_has_no_verdict_in_one_line() {
+    let repo = passing("no-python-matching");
+    let start = "fn run() {\n    Command::new::<&str>(\"python3\");\n}\n";
+    let wide = format!("{start}{}\n", ";".repeat(2_000_000));
+    added(&repo, "src/wide.rs", &wide);
+    let sentence = "no-python: src/wide.rs: the pieces of the Rust source and the lists read from them \
                     take more than the 134217728 bytes the rule holds for one file, or the memory for \
                     them is refused\n";
     let run = tool(&repo, &["--staged"], "");
@@ -854,7 +1153,7 @@ fn each_reply_of_a_batch_restarts_the_limit() {
     let replies = u32::try_from(files.count()).expect("a count of files fits 32 bits");
     assert!(
         PACE * replies > limit + Duration::from_secs(1),
-        "premise: {replies} paced replies outlast one limit by a second or more"
+        "premise: {replies} paced replies outlast one limit by more than a second"
     );
     let began = Instant::now();
     let start = scripted(&repo, &paced, &started);

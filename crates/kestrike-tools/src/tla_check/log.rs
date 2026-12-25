@@ -52,13 +52,14 @@ pub fn parsed(case: &Case, log: &str) -> bool {
             .any(|line| line.to_str() == Some(processed.as_str()))
 }
 
-/// `COVERAGE` matches behind a line's opening `<`: the action, ` line`, a location that runs to the
-/// first `>`, across line feeds where it reaches one, then `: distinct:generated`, an optional carriage
-/// return and the line's end.
-static COVERAGE: LazyLock<Regex> = LazyLock::new(|| {
+/// `OPENED` matches behind a line's opening `<`: the action, ` line` and the first character of a location.
+static OPENED: LazyLock<Regex> =
+    LazyLock::new(|| classes::compiled(&format!(r"\A({word}+) line[^>]", word = *python::WORD)));
+
+/// `CLOSED` matches at the `>` that ends a location: `: distinct:generated`, an optional carriage return and the line's end.
+static CLOSED: LazyLock<Regex> = LazyLock::new(|| {
     classes::compiled(&format!(
-        r"\A({word}+) line[^>]+>: ({digit}+):({digit}+)\r?(?m:$)",
-        word = *python::WORD,
+        r"\A>: {digit}+:({digit}+)\r?(?m:$)",
         digit = *python::DIGIT
     ))
 });
@@ -80,14 +81,8 @@ fn count(digits: &str) -> Result<Integer, Error> {
 /// [`Error::Refused`] where the generated count of an action of `case.coverage` holds more than 4,300
 /// digits.
 pub fn uncovered(case: &Case, log: &str) -> Result<Vec<String>, Error> {
-    let lines = format!("\n{log}");
-    let mut generated: HashMap<&str, &str> = HashMap::new();
-    for (at, _) in lines.match_indices("\n<") {
-        if let Some(found) = COVERAGE.captures(&lines[at + 2..]) {
-            let (_, [action, _, states]) = found.extract();
-            generated.insert(action, states);
-        }
-    }
+    let (generated, searched) = generated(log);
+    debug_assert!(searched <= log.len());
     let zero = Integer::from(0u64);
     let mut missing = Vec::new();
     for action in &case.coverage {
@@ -97,6 +92,39 @@ pub fn uncovered(case: &Case, log: &str) -> Result<Vec<String>, Error> {
         }
     }
     Ok(missing)
+}
+
+/// `generated` maps each action to the last generated-state count reported for it and returns the number of bytes searched for a closing `>`.
+/// Line starts ahead of one `>` share its search, so that number is at most the length of `lines`.
+fn generated(lines: &str) -> (HashMap<&str, &str>, usize) {
+    let mut generated = HashMap::new();
+    let mut searched = 0_usize;
+    let mut closer: Option<(usize, Option<&str>)> = None;
+    let first = lines.starts_with('<').then_some(1);
+    let behind = lines.match_indices("\n<").map(|(at, _)| at + 2);
+    for start in first.into_iter().chain(behind) {
+        let Some(opened) = OPENED.captures(&lines[start..]) else {
+            continue;
+        };
+        let (_, states) = match closer {
+            Some(found) if found.0 >= start => found,
+            _ => {
+                let Some(offset) = lines[start..].find('>') else {
+                    searched = searched.saturating_add(lines.len() - start);
+                    break;
+                };
+                searched = searched.saturating_add(offset + 1);
+                let end = start + offset;
+                let closed = CLOSED.captures(&lines[end..]);
+                let states = closed.and_then(|closed| closed.get(1));
+                *closer.insert((end, states.map(|states| states.as_str())))
+            }
+        };
+        if let (Some(action), Some(states)) = (opened.get(1), states) {
+            generated.insert(action.as_str(), states);
+        }
+    }
+    (generated, searched)
 }
 
 const REPORT_OPENS: &str = "The coverage statistics at ";
@@ -269,6 +297,15 @@ static STEP: LazyLock<Regex> = LazyLock::new(|| {
 
 /// TLC opens a trace with this line.
 const INITIAL: &str = "State 1: <Initial predicate>";
+
+/// TLC closes a lasso's trace with this line: the state its cycle returns to and the action of the return.
+static BACK_EDGE: LazyLock<Regex> = LazyLock::new(|| {
+    let (digit, word) = (&*python::DIGIT, &*python::WORD);
+    classes::compiled(&format!(
+        r"\ABack to state (?P<number>[1-9]{digit}*): <{word}+(?:\(.*\))? {}>\z",
+        location(digit, word)
+    ))
+});
 
 /// The longest line, in code points, that a counterexample's block may hold with a double quote in it.
 const QUOTED_LINE_LIMIT: usize = 65536;
@@ -459,14 +496,38 @@ pub fn takes_step<S: AsRef<str>>(log: &str, actions: &[S]) -> bool {
 /// report's header pattern nor its span pattern whole makes the answer false.
 pub fn ends_with<S: AsRef<str>>(log: &str, actions: &[S]) -> bool {
     let (lines, start, end) = counterexample(log);
-    if lines[end..].iter().any(|line| {
-        state_header(line, 0).is_some() && !(HEADER.is_match(line) || SPAN.is_match(line))
-    }) {
+    if continued(&lines[end..]) {
         return false;
     }
     numbered(&lines, start, end)
         .and_then(|mut found| found.pop())
         .is_some_and(|step| actions.iter().any(|action| action.as_ref() == step))
+}
+
+fn continued(behind: &[&str]) -> bool {
+    behind.iter().any(|line| {
+        state_header(line, 0).is_some() && !(HEADER.is_match(line) || SPAN.is_match(line))
+    })
+}
+
+/// `ends_in_lasso` is true when the counterexample's block holds the initial state's line, then steps numbered
+/// 2, 3 and so on, and then, as its last header candidate, TLC's back-to-state line with the number of one of
+/// those states. A trace that ends in stuttering, or whose back-to-state line TLC never printed, makes the
+/// answer false, as does a header candidate behind the block that [`ends_with`] refuses.
+pub fn ends_in_lasso(log: &str) -> bool {
+    let (lines, start, end) = counterexample(log);
+    let Some(last) = (start..end).rfind(|&at| STATE_WORD.is_match(lines[at])) else {
+        return false;
+    };
+    let Some(back) = BACK_EDGE.captures(lines[last]) else {
+        return false;
+    };
+    !continued(&lines[end..])
+        && numbered(&lines, start, last).is_some_and(|steps| {
+            back["number"]
+                .parse::<usize>()
+                .is_ok_and(|number| number <= steps.len() + 1)
+        })
 }
 
 #[cfg(test)]

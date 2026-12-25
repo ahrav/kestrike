@@ -12,8 +12,10 @@ use std::time::Duration;
 
 use super::SMOKE;
 use super::bound::{
-    Recorded, SPDK, current_cpu, inspection_arena, owner_lock, recorded, release, torn_down,
+    Recorded, SPDK, current_cpu, inspection_arena, owner_lock, recorded, release, startup_notice,
+    torn_down,
 };
+use super::inputs::{Given, InForce};
 use super::output::{Sink, Threaded, sink};
 use crate::bind::{DeviceLock, Host, NvmeBinding, OwnerLock, format_pci};
 use crate::native::{
@@ -135,16 +137,53 @@ pub fn limits_as_errors() -> std::io::Result<()> {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum Selected<T> {
+    Ran(T),
+    /// `Version` takes precedence over `Help` and `Refused`.
+    Version,
+    /// `Help` requires `words` to contain exactly `--help` or `-h` as its sole element.
+    Help,
+    /// `Refused` stores a lossy string conversion of the second word if the first is `--help` or `-h`, and of the
+    /// first word otherwise.
+    Refused(String),
+}
+
+/// `selected` calls `limits_as_errors` before it reads `words`, and calls `soak` or `acceptance` only when `words`
+/// is empty.
 pub fn selected<T>(
+    words: impl IntoIterator<Item = std::ffi::OsString>,
     selector: Option<&std::ffi::OsStr>,
     soak: impl FnOnce() -> T,
     acceptance: impl FnOnce(&std::ffi::OsStr) -> T,
-) -> std::io::Result<T> {
+) -> std::io::Result<Selected<T>> {
     limits_as_errors()?;
-    Ok(match selector {
-        None => soak(),
-        Some(selector) => acceptance(selector),
+    let words: Vec<std::ffi::OsString> = words.into_iter().collect();
+    if crate::version::asked(&words) {
+        return Ok(Selected::Version);
+    }
+    let mut words = words.into_iter();
+    let Some(first) = words.next() else {
+        return Ok(Selected::Ran(match selector {
+            None => soak(),
+            Some(selector) => acceptance(selector),
+        }));
+    };
+    let help = first == "--help" || first == "-h";
+    Ok(match words.next() {
+        None if help => Selected::Help,
+        Some(second) if help => Selected::Refused(second.to_string_lossy().into_owned()),
+        _ => Selected::Refused(first.to_string_lossy().into_owned()),
     })
+}
+
+/// `helped` returns `(0, None)` when `output` and `printed` both succeed, and [`exit_status`] of their error
+/// otherwise.
+pub fn helped(text: &str) -> (u8, Option<String>) {
+    match output().and_then(|mut out| printed(&mut out, &text)) {
+        Ok(()) => (0, None),
+        Err(undelivered) => exit_status(Err(undelivered)),
+    }
 }
 
 pub(super) fn output() -> Result<Threaded, Unjudged> {
@@ -154,6 +193,7 @@ pub(super) fn output() -> Result<Threaded, Unjudged> {
 
 pub(super) fn ordered<L: std::borrow::Borrow<OwnerLock>>(
     host: &Host,
+    allow_no_iommu: Given<bool>,
     locked: impl FnOnce() -> Result<L, String>,
     open: impl FnOnce(&OwnerLock, Provenance<'_>, Named<'_>, &mut dyn Sink) -> Result<Judged, Unjudged>,
 ) -> Result<Judged, Unjudged> {
@@ -171,19 +211,22 @@ pub(super) fn ordered<L: std::borrow::Borrow<OwnerLock>>(
         boot: &boot,
     };
     let _serving = Serving::try_installed().map_err(|error| format!("SIGTERM: {error}"))?;
+    let taken = InForce::acceptance(allow_no_iommu);
+    startup_notice(format_args!("kestrike-soak: {taken}"));
     open(lock, provenance, device, &mut out)
 }
 
-pub fn device_acceptance(mappings: &Path, allow_no_iommu: bool) -> Result<Judged, Unjudged> {
+pub fn device_acceptance(mappings: &Path, allow_no_iommu: Given<bool>) -> Result<Judged, Unjudged> {
     if !file_size_signal_blocked() {
         return Err(UNBLOCKED.into());
     }
     let host = Host::system();
     ordered(
         &host,
+        allow_no_iommu,
         || owner_lock(mappings),
         |lock, provenance, device, out| {
-            opened(&host, lock, provenance, device, allow_no_iommu, out)
+            opened(&host, lock, provenance, device, allow_no_iommu.value, out)
         },
     )
 }
@@ -209,7 +252,7 @@ pub(super) fn claimed(
     })
 }
 
-fn opened(
+pub(super) fn opened(
     host: &Host,
     lock: &OwnerLock,
     provenance: Provenance<'_>,
@@ -240,7 +283,7 @@ fn opened(
         Ok(registration) => registration,
         Err(error) => {
             let failure = unstepped(
-                format!("registration: {error:?}"),
+                format!("registration: {}", error.refusal()),
                 teardown_watchdog,
                 |watchdog| env.finish(watchdog),
                 || release(arena),
