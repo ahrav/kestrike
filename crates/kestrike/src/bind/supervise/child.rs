@@ -8,7 +8,10 @@
 //!   `kept_threads::descriptor::of_child` opened for it, behind that function's wait and parent check; it
 //!   made no child; or it made a child and holds no descriptor of it. Only the first is a child the shell
 //!   supervises: every wait and every signal of the shell goes through that descriptor.
-//! - ORPHAN-ENDS: the hook asks the kernel to send the child `SIGTERM` when the thread that started it
+//! - ORPHAN-ENDS: the hook gives `SIGTERM` its default action in the child and takes it out of the child's
+//!   mask, whatever action and mask the starter handed down, so that the forwarded stop and the signal below
+//!   reach a child that has not chosen otherwise, and a signal that arrives ahead of the exec ends the
+//!   child. It then asks the kernel to send the child `SIGTERM` when the thread that started it
 //!   ends, and ends the child with `_exit` where it reads another parent than the process that started it,
 //!   so a child whose supervisor died ahead of the request executes nothing. The request is tied to the
 //!   starting thread, which is why a supervisor starts its children from the thread it runs on to its end.
@@ -84,10 +87,12 @@ pub(super) fn launch(
     let mut command = Command::new(program);
     command.args(words).stdin(Stdio::null()).stdout(theirs);
     let starter = std::process::id();
-    // SAFETY: the hook runs in the forked child ahead of its exec and makes three calls, `prctl`, `getppid`
-    // and `_exit`, each of which is async-signal-safe, takes its arguments by value and touches no memory of
-    // the parent's image. It allocates nothing and takes no lock.
-    unsafe { command.pre_exec(move || orphan_ends(starter)) };
+    let term = crate::net::serving::only(libc::SIGTERM);
+    // SAFETY: the hook runs in the forked child ahead of its exec and makes five calls, `signal`,
+    // `sigprocmask`, `prctl`, `getppid` and `_exit`, each of which is async-signal-safe and touches no memory
+    // of the parent's image beyond a read of `term`, a signal set the closure owns. It allocates nothing and
+    // takes no lock.
+    unsafe { command.pre_exec(move || orphan_ends(starter, &term)) };
     let pid = match command.spawn() {
         Ok(child) => child.id(),
         Err(error) => return Launch::None(error),
@@ -105,13 +110,24 @@ pub(super) fn launch(
     }
 }
 
-/// The hook of a forked child ahead of its exec (ORPHAN-ENDS): asks for `SIGTERM` at the end of the thread
-/// that started the child, then ends the child where its parent is no longer `starter`.
+/// The hook of a forked child ahead of its exec (ORPHAN-ENDS): gives `SIGTERM` its default action and takes
+/// it out of the mask by `term`, a set that holds that signal alone, asks for `SIGTERM` at the end of the
+/// thread that started the child, then ends the child where its parent is no longer `starter`.
 ///
 /// # Errors
 ///
-/// The `prctl` error, which the spawn reports as its own.
-fn orphan_ends(starter: u32) -> io::Result<()> {
+/// The error of `signal`, `sigprocmask` or `prctl`, which the spawn reports as its own.
+fn orphan_ends(starter: u32, term: &libc::sigset_t) -> io::Result<()> {
+    // SAFETY: `signal` takes its arguments by value, and `sigprocmask` reads `term`, which outlives the call,
+    // and writes no earlier mask through its null third argument. Both change the calling process's own
+    // state for `SIGTERM` alone.
+    let reset = unsafe {
+        libc::signal(libc::SIGTERM, libc::SIG_DFL) != libc::SIG_ERR
+            && libc::sigprocmask(libc::SIG_UNBLOCK, term, std::ptr::null_mut()) == 0
+    };
+    if !reset {
+        return Err(io::Error::last_os_error());
+    }
     let none: libc::c_ulong = 0;
     // SAFETY: this `prctl` option takes integer arguments and changes the calling process's own state.
     let asked = unsafe {

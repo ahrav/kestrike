@@ -433,6 +433,49 @@ fn control_a_shell_that_starts_ahead_of_the_wait_fails_one_child_at_a_time() {
     );
 }
 
+/// A stop reaches a child whatever state of `SIGTERM` the supervisor's process handed down: with the signal
+/// ignored in the case's process, and then blocked on its thread as well, the stub takes the forwarded stop
+/// by its trap and exits 0. A launch that left the child the inherited action would give `sh` a signal it
+/// cannot trap, and one that left the mask would leave the signal pending: the child would not end, and the
+/// case's process would run into its deadline.
+#[test]
+fn a_stop_reaches_a_child_whatever_state_of_sigterm_its_starter_handed_down() {
+    exact_child::run(
+        "bind::supervise::tests::a_stop_reaches_a_child_whatever_state_of_sigterm_its_starter_handed_down",
+        Duration::from_secs(20),
+        || {
+            // SAFETY: `signal` takes its arguments by value and changes this process's action for `SIGTERM`.
+            let ignored = unsafe { libc::signal(libc::SIGTERM, libc::SIG_IGN) };
+            assert_ne!(ignored, libc::SIG_ERR);
+            for (tag, blocked) in [("supervise-ignored", false), ("supervise-blocked", true)] {
+                if blocked {
+                    let term = crate::net::serving::only(libc::SIGTERM);
+                    // SAFETY: `pthread_sigmask` reads `term`, which outlives the call, and writes no earlier
+                    // mask through its null third argument.
+                    let masked = unsafe {
+                        libc::pthread_sigmask(
+                            libc::SIG_BLOCK,
+                            &raw const term,
+                            std::ptr::null_mut(),
+                        )
+                    };
+                    assert_eq!(masked, 0);
+                }
+                let stage = Stage::new(tag);
+                let (ended, said) = supervised(&stage, &["serve"], |stage| {
+                    until("the start", || stage.starts().first().cloned());
+                });
+                assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+                assert_eq!(said, "");
+                let record = stage.record();
+                let stopped = record.last().expect("the record's end line");
+                assert!(stopped.ends_with(" exit=0 label=stopped"), "{stopped}");
+                assert_eq!(no_child_stands(&stage), Ok(()));
+            }
+        },
+    );
+}
+
 /// A stop is forwarded to the running child, the child is reaped, and the shell returns with no process
 /// left: the child takes a second to end behind its stop request, and the shell's return follows that end.
 #[test]
@@ -930,7 +973,8 @@ fn signals_by_id(source: &str) -> Vec<&str> {
 }
 
 /// Outside its cases the shell names no signal by process ID, no wait by process ID and no `SIGKILL`: its
-/// three sources hold none of those words outside comments, and the one signal they name is `SIGTERM`. A
+/// three sources hold none of those words outside comments, and the one signal they name is `SIGTERM`: in
+/// the hook's signal set, in its reset of the action, in its request and in the forward. A
 /// planted source that kills by process ID is told.
 #[test]
 fn the_shell_s_sources_signal_by_no_process_id_and_name_no_sigkill() {
@@ -944,12 +988,11 @@ fn the_shell_s_sources_signal_by_no_process_id_and_name_no_sigkill() {
     }
     let named: Vec<&str> = (sources.iter())
         .flat_map(|source| tokens(source))
-        .filter(|token| token.starts_with("SIG"))
+        .filter(|token| token.starts_with("SIG") && !token.starts_with("SIG_"))
         .collect();
     assert_eq!(
-        named,
-        ["SIGTERM", "SIGTERM"],
-        "the hook's request and the forward"
+        named, ["SIGTERM"; 4],
+        "the hook's set, its reset and its request, and the forward"
     );
     let planted = "fn stop(pid: i32) { unsafe { libc::kill(pid, libc::SIGKILL) }; }";
     assert_eq!(signals_by_id(planted), ["kill", "SIGKILL"]);
