@@ -128,6 +128,7 @@ use sha2::{Digest, Sha256};
 
 use super::config::{Config, user};
 use super::keys::{KeysError, PrincipalKeys};
+use crate::bind::supervise::{OPEN_NAME, RECORD_NAME};
 use crate::bind::{
     ASSIGNMENT_NAME, AUTHORITY_NAME, BOOT_MARK_NAME, Family, HOST_KEY_NAME, HeldDirectory, Host,
     LOCK_NAME, MAPPINGS_NAME, Mappings, MappingsError, OwnerLock, REFUSAL_PREFIX, STAGING_SUFFIX,
@@ -270,9 +271,11 @@ impl fmt::Display for Unplaced {
 }
 
 /// Whether `name` is an entry the owner uses in its state directory, in any ASCII case: the owner lock's file,
-/// the host key, the assignment, the authority record, the mappings, the store directory, or by its prefix a
-/// retained record, the mark of the boot or an entry that a removal of the mark set aside. A record's staging
-/// name is refused ahead of this, wherever its file stands.
+/// the host key, the assignment, the authority record, the mappings, the store directory, the supervisor's
+/// record, the open file, or by its prefix a retained record, the mark of the boot or an entry that a removal
+/// of the mark set aside. The two record files of the supervisor stand under the names the supervisor's shell
+/// gives them (`bind::supervise`). A record's staging name is refused ahead of this, wherever its file
+/// stands.
 fn entry(name: &OsStr) -> bool {
     let name = name.as_bytes();
     let own = [
@@ -282,6 +285,8 @@ fn entry(name: &OsStr) -> bool {
         AUTHORITY_NAME,
         MAPPINGS_NAME,
         STORE_DIR,
+        RECORD_NAME,
+        OPEN_NAME,
     ];
     let opens = |prefix: &&str| {
         (name.get(..prefix.len())).is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
