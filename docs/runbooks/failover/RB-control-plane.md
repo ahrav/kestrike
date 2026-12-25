@@ -1011,12 +1011,15 @@
   - 4 with `another process holds the directory's lock` (`StateError::Busy` in
     `crates/kestrike-reconciler/src/state.rs`): a live process holds the directory's `flock`, and no repair of
     the directory ends that. Leave the directory and its files unedited. Find the holder: `sudo lsof {state_dir}`
-    lists the processes with the directory open, and `ps -o pid,lstart,args -p <pid>` shows each one's start and
-    command. A reconciler process of this host started outside the unit: stop it (`sudo kill -TERM <pid>`; it
-    reads only, as this step's effect states), wait until `sudo lsof {state_dir}` lists no process, then start the
+    lists the processes with the directory open, and `ps -o pid,lstart,unit,uunit,args -p <pid>` shows each one's
+    start, unit and command. A reconciler process of this host that no service owns, by the reading of the two
+    unit columns that the takeover paragraph of [Deployment](../../agents/reconciler.md#deployment) states: stop it
+    (`sudo kill -TERM <pid>`; it reads only, as this step's effect states), wait until `sudo lsof {state_dir}`
+    lists no process, then start the
     unit. The unit's own main process (`systemctl show -p MainPID kestrike-reconciler`): the service runs; start
-    nothing and return to step 1. A holder you cannot name, or one on another unit or host: keep the unit stopped
-    and escalate to `{escalation_owner}` with the listing.
+    nothing and return to step 1. A holder you cannot name, one that a service other than the unit owns, since a
+    signal to its PID leaves that service's restart policy in force and the service starts it again, or one on
+    another host: keep the unit stopped and escalate to `{escalation_owner}` with the listing.
   - 4 with any other cause: read the cause in the journal's line `state directory <path>: ...`, which names
     the directory the run opened, the `state` of `{config}`. A cause that opens with
     ``the file `watermark`: `` and then holds an error of the operating system, as
