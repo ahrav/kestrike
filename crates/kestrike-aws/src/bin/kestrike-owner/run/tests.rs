@@ -665,8 +665,11 @@ fn a_start_leaves_a_device_in_reach_unless_it_ended_ahead_of_the_environment_or_
 /// environment's probe, whose release stopped no port is kept, and its cause holds the refusal. A start
 /// refused at its claim is released with the refusal as the run's line, and a body that ran, with a release
 /// that ran to its end, is released with the line that names the incarnation and the label of its command
-/// line. A reading that releases every end, one that releases an unwind, and one that lets the unwind pass,
-/// which ends the case's thread, each fail it.
+/// line. The same body behind a release that is held at the caller's detach, with both stops proven and the
+/// registration undone, is released with the held stage in its line, and the reading says that the owner
+/// lock stays with the process. A reading that releases every end, one that releases an unwind, one that
+/// lets the unwind pass, which ends the case's thread, and one that reads a held release as whole each fail
+/// it.
 #[test]
 fn the_bring_up_s_end_or_its_unwind_is_read_into_a_kept_or_a_released_custody() {
     use ReleaseStage::{
@@ -687,7 +690,8 @@ fn the_bring_up_s_end_or_its_unwind_is_read_into_a_kept_or_a_released_custody() 
         let unwinds = || std::panic::resume_unwind(Box::new("a stage's panic"));
         match left(&run, || ended.unwrap_or_else(unwinds)) {
             Custody::Kept(why) => format!("kept: {why}"),
-            Custody::Released(line) => format!("released: {line}"),
+            Custody::Released((line, false)) => format!("released: {line}"),
+            Custody::Released((line, true)) => format!("released, the lock kept: {line}"),
         }
     };
     let whole = |stages: &[ReleaseStage]| {
@@ -716,27 +720,40 @@ fn the_bring_up_s_end_or_its_unwind_is_read_into_a_kept_or_a_released_custody() 
         read(Some(claim)),
         "released: the dataplane did not start: CallerClaim(\"no mark\")"
     );
+    let down = [
+        PortBack,
+        CallerStop,
+        PortStop,
+        ReceivePool,
+        HeaderPool,
+        PayloadPool,
+        Undo,
+        PortClose,
+        CallerDetach,
+        EnvironmentFinish,
+        ViewDrop,
+        ArenaRelease,
+    ];
     let came_up = Ended {
         body: Ok(()),
-        release: whole(&[
-            PortBack,
-            CallerStop,
-            PortStop,
-            ReceivePool,
-            HeaderPool,
-            PayloadPool,
-            Undo,
-            PortClose,
-            CallerDetach,
-            EnvironmentFinish,
-            ViewDrop,
-            ArenaRelease,
-        ]),
+        release: whole(&down),
     };
+    let ended = "incarnation 3 behind the last end stopped: the dataplane came up under the owner's stage \
+                 and this build's word ends there: it runs no incarnation";
+    assert_eq!(read(Some(came_up)), format!("released: {ended}"));
+    let attached = Ended {
+        body: Ok(()),
+        release: Err(Held {
+            stage: CallerDetach,
+            cause: Cause::Caller("it stayed attached".to_owned()),
+            ran: down[..8].to_vec(),
+        }),
+    };
+    let held = "; its release is held at CallerDetach behind [PortBack, CallerStop, PortStop, ReceivePool, \
+                HeaderPool, PayloadPool, Undo, PortClose]: Caller(\"it stayed attached\")";
     assert_eq!(
-        read(Some(came_up)),
-        "released: incarnation 3 behind the last end stopped: the dataplane came up under the owner's stage \
-         and this build's word ends there: it runs no incarnation"
+        read(Some(attached)),
+        format!("released, the lock kept: {ended}{held}")
     );
 }
 

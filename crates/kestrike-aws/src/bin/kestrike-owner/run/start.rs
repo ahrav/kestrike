@@ -25,7 +25,9 @@
 //!   an unlisted one.
 //! - KEPT-IN-REACH: an end that left a device in reach keeps the process (`hold`) and returns no status, on
 //!   a host with an IOMMU and on one without, and so does a bring-up that unwinds, which ran no release. A
-//!   kept process keeps what its stage held: the stage is never dropped.
+//!   kept process keeps what its stage held: the stage is never dropped. An end whose release was held with
+//!   no device left in reach returns its status, and the start never gives the owner lock back ahead of it:
+//!   the lock ends with the process, as the bring-up asks of its caller behind a held release.
 //!
 //! Behind a dataplane that came up, the word ends in this build: its body hands the transport back at once,
 //! the release runs, and one line names the incarnation and the label the command line gave.
@@ -120,8 +122,12 @@ pub(crate) enum Custody<T> {
 /// What `up`, the bring-up with its release, left behind it for a run of `words` (KEPT-IN-REACH): the custody
 /// of its end, or of its unwind, which stops here. An unwind is kept, since it ran no release and where it
 /// began cannot be told, and so is an end that left a device in reach of memory (`hold::in_reach`), each with
-/// its cause. Every other end is released, with the run's last line.
-pub(crate) fn left(words: &Words, up: impl FnOnce() -> Ended<(), String>) -> Custody<String> {
+/// its cause. Every other end is released, with the run's last line and whether its release was held: behind
+/// a held release the bring-up's caller keeps the owner lock for the life of the process.
+pub(crate) fn left(
+    words: &Words,
+    up: impl FnOnce() -> Ended<(), String>,
+) -> Custody<(String, bool)> {
     let ended = match catch_unwind(AssertUnwindSafe(up)) {
         Ok(ended) => ended,
         Err(unwound) => {
@@ -133,6 +139,7 @@ pub(crate) fn left(words: &Words, up: impl FnOnce() -> Ended<(), String>) -> Cus
         }
     };
     let reach = in_reach(&ended);
+    let held = ended.release.is_err();
     let release = match ended.release {
         Ok(_) => String::new(),
         Err(held) => {
@@ -151,7 +158,7 @@ pub(crate) fn left(words: &Words, up: impl FnOnce() -> Ended<(), String>) -> Cus
     };
     match reach {
         true => Custody::Kept(format!("{line}; a device is left in reach of memory")),
-        false => Custody::Released(line),
+        false => Custody::Released((line, held)),
     }
 }
 
@@ -274,7 +281,9 @@ impl Start<'_> {
         let up = || {
             let mappings = match lock.mappings() {
                 Ok(mappings) => mappings,
-                Err(error) => return Custody::Released(format!("the mappings: {error:?}")),
+                Err(error) => {
+                    return Custody::Released((format!("the mappings: {error:?}"), false));
+                }
             };
             // The mappings are held to the pair the mark was judged against, ahead of the bring-up.
             let unheld = match &identity {
@@ -286,7 +295,7 @@ impl Start<'_> {
                 ),
             };
             if let Some(line) = unheld {
-                return Custody::Released(line);
+                return Custody::Released((line, false));
             }
             let mut stage = Stage::new(self.host, &lock, &mappings, config.limits);
             let mut budget = EngineBudget::new(plan::BUDGET);
@@ -310,7 +319,13 @@ impl Start<'_> {
             custody
         };
         let (mut line, unlifted) = match guarded(&lock, boot, listed, up) {
-            Ok((Custody::Released(line), unlifted)) => (line, unlifted),
+            Ok((Custody::Released((line, held)), unlifted)) => {
+                if held {
+                    // Behind a held release the owner lock is never given back: it ends with the process.
+                    std::mem::forget(lock);
+                }
+                (line, unlifted)
+            }
             Ok((Custody::Kept(why), _)) => hold(&why),
             Err(ended) => return ended,
         };
