@@ -13,11 +13,12 @@
 //!   The caller makes each call of this module, [`poll`] among them, and closes the descriptor on a thread
 //!   that uses the table the descriptor was opened in; threads that share that table may share the handle. A
 //!   thread with a table of its own, as after `unshare(CLONE_FILES)`, can hold another open file at the
-//!   number: a signal or a wait then goes to that file's process, and a poll reads that file. A borrow keeps
-//!   the owner alive and enforces none of this. [`wait`] and [`wait_by_pid`] are the two callers of the one
-//!   `waitid` loop, [`waited`], which no other module reaches, so each wait names one process: by its
-//!   descriptor, or by the process ID of a `Child` its caller holds. The wait by process ID is the tool
-//!   runner's alone, and this module sends no signal by process ID.
+//!   number: where that file is a process descriptor, a signal or a wait goes to its process, and a poll
+//!   reads that file. A borrow keeps the owner alive and enforces none of this. [`wait`] and [`wait_by_pid`]
+//!   are the two callers of the one `waitid` loop, [`waited`], which no other module reaches, so each wait
+//!   names one process: by its descriptor, or by the process ID of a `Child` its caller holds, which names
+//!   that child until a wait reaps it. The wait by process ID is the tool runner's alone, and this module
+//!   sends no signal by process ID.
 //! - THE-CALLER-NAMES-THE-SIGNAL: [`signal`] sends the signal it is given and chooses none.
 
 use std::io;
@@ -184,7 +185,8 @@ const SLICE: libc::c_int = 1000;
 /// millisecond, zero among them, asks for one millisecond. A closed or failed descriptor counts as ready, so
 /// its next read or write does not wait, and a reader may take buffered bytes ahead of the end; an absent
 /// descriptor never is ready. A process descriptor reads ready for `POLLIN` once its process has ended. The
-/// kernel reads each number in the calling thread's descriptor table (DESCRIPTOR-NAMES-THE-PROCESS).
+/// caller holds each descriptor open across the call, and the kernel reads each number in the calling
+/// thread's descriptor table (DESCRIPTOR-NAMES-THE-PROCESS).
 ///
 /// # Errors
 ///
