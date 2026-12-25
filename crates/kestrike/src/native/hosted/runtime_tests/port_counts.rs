@@ -80,7 +80,7 @@ pub(super) fn over_watched_mock_port(
     config.idle_sleep_us = 0;
     let valid = config.validate().expect("the configuration is valid");
     let (table, charged) = valid.table();
-    let shell = Shell::new(table);
+    let shell = Shell::new(table, charged.config.clients.len());
     let handle = shell.handle();
     let mut unlimited = EngineBudget::unlimited();
     let arena = heap_arena(&charged.config.dataplane.pools, &mut unlimited);

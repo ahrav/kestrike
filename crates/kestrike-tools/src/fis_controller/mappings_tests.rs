@@ -565,6 +565,20 @@ fn the_read_stops_one_byte_past_the_bound() {
     );
 }
 
+/// A reader of one byte gives a buffer whose capacity is below [`MAPPINGS_BYTES`]: the limit caps
+/// the bytes read and is not the size of the first allocation.
+#[test]
+fn a_reader_of_one_byte_gives_a_buffer_below_the_limit() {
+    let mut reader: &[u8] = b"x";
+    let data = fill(&mut reader).expect("the byte reads");
+    assert_eq!(data, b"x");
+    assert!(
+        data.capacity() < MAPPINGS_BYTES,
+        "one byte read into a buffer of {} bytes",
+        data.capacity()
+    );
+}
+
 fn refusal(data: &[u8]) -> String {
     record(data).expect_err("the record is refused").to_string()
 }
