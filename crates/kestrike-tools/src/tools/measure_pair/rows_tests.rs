@@ -928,16 +928,16 @@ fn first_form(lines: &[String]) -> String {
 
 /// The seven lines of a driver's file are, text for text, the first seven lines that
 /// `measure::judge` gives the same rows in the first form, so a change of the rank, the
-/// interval, the clamp, the unit or the ten parts of a phase in one of the two programs alone
+/// interval, the unit or the ten parts of a phase in one of the two programs alone
 /// fails here: on the fixture's 2,401 steady hits, and with one hit of another object than the
 /// large one ended as an error, where 2,400 hits make each `q * n` a whole rank. The judge's
 /// eighth line is a row of its restart phase, which a driver's file does not hold.
 ///
-/// Phase durations with fractional-microsecond tenths distinguish the two rounding orders.
-/// The load spans 673 microseconds; the saturation spans 1,000,007 microseconds. For elapsed
-/// times of 336 microseconds in the load and 900,003 in the saturation,
-/// `floor(10 * elapsed / span)` gives indices 4 and 8. Truncating `span / 10` before dividing
-/// gives 5 and 9.
+/// A third file holds a load phase of 673 microseconds and a saturation phase of 1,000,007,
+/// spans that ten does not divide, with one fill ended 336 microseconds behind the load's
+/// begin and one GET ended 900,003 behind the saturation's. A part counted as
+/// `floor(10 * elapsed / span)` places those two ends in the parts 4 and 8, and a part counted
+/// by the span's tenth rounded down places them in the parts 5 and 9.
 #[test]
 fn each_line_is_the_line_the_first_form_s_judge_gives_the_same_rows() {
     let base = driver();

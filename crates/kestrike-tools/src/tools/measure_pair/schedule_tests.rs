@@ -633,17 +633,21 @@ fn the_most_requests_in_flight_count_each_request_through_its_end() {
 /// Three workload files whose tape would hold more than 800,000 rows, a text of more than
 /// 16 MiB, refuse the fixture under their own digest: 1,048,576 keys by the count of the load
 /// rows, 800,000 steady GETs by the count of the steady GETs, and a `restart_span_s` of 2,000
-/// seconds by its place above `steady_s`, each for less than 4 KiB. A `restart_span_s` one
+/// seconds by its place above `steady_s`, each for less than 1 KiB. A `restart_span_s` one
 /// second above `steady_s` is refused the same way.
 ///
 /// Against the fixture's own workload file, whose tape's text holds more than 64 KiB, the
-/// fixture with one steady GET over, a saturation phase a microsecond short, a saturation row
-/// started at the phase's begin plus `saturation_s`, one more hit in
-/// its closing line, a steady fill left out, the last steady row read as a miss with no fill
+/// fixture under a header of another kind, of another workload file's digest or of an
+/// unlisted seed, with one steady GET over, a saturation phase a microsecond short, a
+/// saturation row started at the phase's begin plus `saturation_s`, one more hit in
+/// its closing line, a fill on the steady phase's first row, a steady fill left out, the last
+/// steady row read as a miss with no fill
 /// behind it, a fill of another key, a steady GET first tried ahead of the GET before it, a
 /// steady GET first tried behind the end of an earlier miss and ahead of its fill's first
-/// attempt, a
-/// load row started ahead of the row before it, or a fifth
+/// attempt, or a load row or a saturation row started ahead of the row before it is refused
+/// for less than 1 KiB. Each of those points stands ahead of the load phase's sweep, which
+/// asks more than that bound for the fixture's 64 load rows, two edges a row, as the case
+/// measures: a judgment that ran a sweep ahead of one of them passes its bound. A fifth
 /// request in
 /// flight in the load phase is refused for less than 4 KiB, and with a fifth request in
 /// flight in the saturation phase for less than 32 KiB, the two edges a row of the two
@@ -652,8 +656,6 @@ fn the_most_requests_in_flight_count_each_request_through_its_end() {
 /// ahead of it that differ, is refused for less than 64 KiB: the ends that those two
 /// judgments keep stand behind both sweeps, and the first keeps one end a steady row where a
 /// row of the phase started behind its first attempt, as rows of the fixture do.
-/// Each steady-phase fill immediately follows a GET with outcome `miss` in the same phase, so
-/// the command refuses a fill on the phase's first row at that row.
 /// The command exits 1 with no line for each file.
 ///
 /// The control is the fixture itself: every such point matches, the judgment builds the tape
@@ -1024,16 +1026,16 @@ fn the_schedule_takes_each_file_the_form_allows() {
 /// planted as well: a seed the workload file does not list; a load row over; a steady GET
 /// over; a saturation phase a microsecond short; one more hit in the closing line; a fill of
 /// another key; a steady GET first tried ahead of the GET before it; a steady GET first tried
-/// behind the end of an earlier miss and ahead of its fill's first attempt; a fifth request
+/// behind the end of an earlier miss and ahead of its fill's first attempt; a load row
+/// started ahead of the row before it; a fifth request
 /// in flight in the load phase; a steady GET due
 /// at the first attempt of a row started behind that attempt and first tried behind that
 /// row's end; a steady GET first tried behind two ends of the rows ahead of it that
 /// differ; and a steady GET of another key
 /// than its tape row. A workload file whose `restart_span_s` is above its `steady_s` is
-/// refused ahead of the count of the load rows.
-/// The command reports a header error before checking the load row count when the header's
-/// kind or digest differs from the workload file's value or the workload file omits the
-/// header's seed.
+/// refused ahead of the count of the load rows and behind the header's own points: under
+/// such a workload file a header of another kind, of another workload file's digest or of an
+/// unlisted seed is refused by that point of the header.
 #[test]
 fn a_file_that_differs_in_several_points_is_refused_by_the_first() {
     let base = driver();
