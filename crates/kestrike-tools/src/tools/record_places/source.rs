@@ -86,6 +86,29 @@ pub(super) fn commit(start: Start<'_>, id: &str) -> Result<(), String> {
     }
 }
 
+/// `resolved` succeeds when Git's look-up of `path` in the tree of `commit` names the object
+/// `id`, the id that the commit's listing gives for `path`.
+///
+/// # Errors
+///
+/// `resolved` propagates the error of `output` when the look-up fails, and names both ids when
+/// the look-up names another object.
+pub(super) fn resolved(start: Start<'_>, commit: &str, path: &str, id: &str) -> Result<(), String> {
+    let place = format!("{commit}:{path}");
+    let args = ["rev-parse", "--verify", "--end-of-options", &place];
+    let reply = output(start, &args)?;
+    match reply.strip_suffix(b"\n") {
+        Some(found) if found == id.as_bytes() => Ok(()),
+        _ => {
+            let named = String::from_utf8_lossy(&reply[..reply.len().min(120)]);
+            Err(format!(
+                "{path}: git ls-tree lists the object {id} at commit {commit} and git rev-parse \
+                 names {named:?}"
+            ))
+        }
+    }
+}
+
 /// `committed` reads the blob identified by `id` and uses `path` in diagnostics. It returns
 /// `None` when the object's type is not `blob` or [`binary`] holds for its bytes.
 ///

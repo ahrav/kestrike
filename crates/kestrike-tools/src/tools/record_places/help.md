@@ -34,7 +34,12 @@ one run. A quotation that stands on two lines or more stands, and the report nam
 `pinned` holds each record to its own rule of resolution. A quotation of `docs/DECISIONS.md`
 or of the other record is read in the working tree, the tree that holds the citing text.
 Each other quotation is read in the tree of the commit the record names, from Git's object
-store, with replacement objects and lazy fetches off. Git reads the repository whose `.git`
+store, with replacement objects and lazy fetches off. The tool takes a cited file's object
+from the commit's listing (`git ls-tree`) and has Git look the same path up
+(`git rev-parse COMMIT:PATH`): a path at which the two name different objects has no verdict.
+`pinned` reads commits of the project's history, whose trees Git wrote. It holds a commit's
+listing to the form and the order Git writes and each cited file to Git's own look-up of its
+path, and it runs no object check (`git fsck`) of the commit. Git reads the repository whose `.git`
 entry stands at the checkout's top level: its search ends there, whatever `GIT_DIR`, object
 directory or alternate object directory the caller's environment names, and a top level with no
 repository of its own has no verdict. Each Git child starts without the caller's variables
@@ -81,7 +86,9 @@ Exit 0 where no line states a fault. Exit 1 with the report on standard output a
 standard error where a line states a fault. Exit 2 with one line on standard error where a
 reading has no verdict: a record that is no UTF-8 text file of the tree, under `pinned` a
 record that names no commit, a second one or a span that is no full commit id, a commit that
-Git's object store lacks, a commit whose tree names a path twice or out of Git's order, a Git
+Git's object store lacks, a commit whose tree names a path twice or out of Git's order, holds
+a file and a directory of one name or holds an entry whose own name has a `/`, a cited file
+at whose path Git's look-up finds another object than the listing gives, or none, a Git
 command that fails or answers in another form than the tool reads, a file that cannot be
 read or holds more than 134,217,728 bytes, and on Linux a start of `pinned` with SIGCHLD ignored or
 under `SA_NOCLDWAIT`, where a child's exit cannot be read; `moved` starts no child. Exit 2 with the usage line and the refusal where the

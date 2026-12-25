@@ -131,6 +131,61 @@ fn a_committed_file_above_the_bound_is_refused_with_its_bytes_unread() {
 }
 
 #[test]
+fn a_cited_path_that_git_s_look_up_resolves_to_another_object_has_no_verdict() {
+    let tree = Tree::new();
+    tree.write("src/small.rs", "fn small() {}\n");
+    tree.write("src/other.rs", "fn other() {}\n");
+    let commit = tree.commit();
+    let rows = "`src/small.rs`: \"fn small() {}\"\n";
+    tree.records(&commit, [rows, rows]);
+    let place = format!("{commit}:src/small.rs");
+    let listed = tree.git(&["rev-parse", &place]);
+    let other = tree.git(&["rev-parse", &format!("{commit}:src/other.rs")]);
+    let looked = format!("rev-parse --verify --end-of-options {place}");
+    let read = format!("cat-file blob {listed}");
+    let starts = RefCell::new(Vec::new());
+    let real = tree.start(&starts);
+    let answered = |script: &'static str| {
+        let (real, place, other) = (&real, &place, &other);
+        move |args: &[&str], piped: bool| match args {
+            ["rev-parse", .., named] if named == place => Command::new("sh")
+                .args(["-c", script, "sh", other])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn(),
+            _ => real(args, piped),
+        }
+    };
+    let another = judged(
+        &answered("printf '%s\\n' \"$1\""),
+        tree.top(),
+        Reading::Pinned,
+        WHOLE,
+    );
+    let named = format!(
+        "src/small.rs: git ls-tree lists the object {listed} at commit {commit} and git \
+         rev-parse names \"{other}\\n\""
+    );
+    assert_eq!(another, Err(named));
+    assert!(!starts.borrow().contains(&read), "{starts:?}");
+    let absent = judged(
+        &answered("echo 'fatal: the path is absent' >&2; exit 128"),
+        tree.top(),
+        Reading::Pinned,
+        WHOLE,
+    );
+    let absent = absent.expect_err("a failed look-up has no verdict");
+    assert!(absent.starts_with(&format!("git {looked}: ")), "{absent}");
+    assert!(!starts.borrow().contains(&read), "{starts:?}");
+    let passed = judged(&real, tree.top(), Reading::Pinned, WHOLE);
+    let passed = passed.expect("the reading has a verdict");
+    assert_eq!(passed.faults, 0, "{:?}", passed.lines);
+    assert!(starts.borrow().contains(&looked), "{starts:?}");
+    assert!(starts.borrow().contains(&read), "{starts:?}");
+}
+
+#[test]
 fn the_two_records_and_one_cited_file_are_held_at_a_time() {
     let tree = Tree::new();
     for name in ["a", "b", "c", "d"] {

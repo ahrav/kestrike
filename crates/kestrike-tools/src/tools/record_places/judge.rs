@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use super::record::{CELL, Place, read};
-use super::source::{commit, committed, in_tree, standing};
+use super::source::{commit, committed, in_tree, resolved, standing};
 use crate::text::escaped;
 use crate::tools::no_python::{Start, Tree, entered, is_object_id};
 
@@ -74,6 +74,11 @@ fn source<'a>(commit: Option<&'a str>, path: &'a str) -> Source<'a> {
     (commit.filter(|_| !IN_TREE.contains(&path)), path)
 }
 
+/// `blobs` returns the object id of each cited file that the listing of its commit holds.
+///
+/// # Errors
+///
+/// `blobs` propagates errors from `entered` and [`resolved`].
 fn blobs<'a>(
     start: Start<'_>,
     cited: &[Source<'a>],
@@ -90,7 +95,9 @@ fn blobs<'a>(
             .collect();
         for source in run {
             if let Some(id) = listed.get(source.1.as_bytes()) {
-                ids.insert(*source, String::from_utf8_lossy(id).into_owned());
+                let id = String::from_utf8_lossy(id).into_owned();
+                resolved(start, commit, source.1, &id)?;
+                ids.insert(*source, id);
             }
         }
     }
