@@ -14,7 +14,7 @@
 use std::cell::RefCell;
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, symlink};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -47,19 +47,25 @@ impl State {
     /// Each entry of the directory but the owner lock's file: its name, its inode and, for a regular file, its
     /// bytes.
     fn entries(&self) -> Vec<(String, u64, Option<Vec<u8>>)> {
-        let mut entries: Vec<_> = fs::read_dir(&self.dir)
-            .unwrap()
-            .map(|entry| entry.unwrap())
-            .filter(|entry| entry.file_name() != "bind.lock")
-            .map(|entry| {
-                let meta = fs::symlink_metadata(entry.path()).unwrap();
-                let bytes = meta.is_file().then(|| fs::read(entry.path()).unwrap());
-                (entry.file_name().into_string().unwrap(), meta.ino(), bytes)
-            })
-            .collect();
-        entries.sort();
-        entries
+        entries_of(&self.dir)
     }
+}
+
+/// Each entry of the directory at `dir` but the owner lock's file: its name, its inode and, for a regular file,
+/// its bytes.
+fn entries_of(dir: &Path) -> Vec<(String, u64, Option<Vec<u8>>)> {
+    let mut entries: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap())
+        .filter(|entry| entry.file_name() != "bind.lock")
+        .map(|entry| {
+            let meta = fs::symlink_metadata(entry.path()).unwrap();
+            let bytes = meta.is_file().then(|| fs::read(entry.path()).unwrap());
+            (entry.file_name().into_string().unwrap(), meta.ino(), bytes)
+        })
+        .collect();
+    entries.sort();
+    entries
 }
 
 impl Drop for State {
@@ -892,4 +898,70 @@ fn a_link_to_a_removal_s_own_file_is_another_entry_than_the_file() {
             "lift: {lift}"
         );
     }
+}
+
+/// Each of the three acts goes through the lock's held descriptor of the state directory, and none by the
+/// directory's path. The locked directory is renamed aside, and a stand-in takes its path with a mark of the
+/// running boot of its own. Under the lock an admission finds no mark and admits; a lay links its mark in the
+/// locked directory and reports a directory sync that is scripted to fail for that directory's device and
+/// inode alone; the lift removes the laid mark; and an admission removes a stale mark of the locked directory.
+/// The stand-in keeps its one entry through all of it. An act by the lock's saved path meets the stand-in's
+/// mark and fails it: its admission is refused as `Current`.
+#[test]
+fn each_act_goes_through_the_held_directory_and_none_by_its_path() {
+    /// Puts the locked directory back at its path, in the stand-in's place, so that the state's own drop
+    /// removes it.
+    struct Back(PathBuf, PathBuf);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            let removed = fs::remove_dir_all(&self.0).and_then(|()| fs::rename(&self.1, &self.0));
+            if !std::thread::panicking() {
+                removed.unwrap();
+            }
+        }
+    }
+    let state = State::new();
+    let held = state.dir.with_extension("held");
+    fs::rename(&state.dir, &held).unwrap();
+    let _back = Back(state.dir.clone(), held.clone());
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&state.dir)
+        .unwrap();
+    fs::write(state.mark(), BOOT).unwrap();
+    let stand_in = state.entries();
+    let locked = fs::metadata(&held).unwrap();
+
+    assert_eq!(
+        told(state.lock.admit_boot(Some(BOOT))),
+        "ok",
+        "no mark stands in the locked directory"
+    );
+    let on_locked = Scripted::ErrnoOn {
+        errno: libc::ENOSPC,
+        device: locked.dev(),
+        inode: locked.ino(),
+    };
+    let script = [(RecordStep::DirectorySync, on_locked)];
+    let (laid, reached) = scripted_run(&script, |_| {}, || state.lock.lay_boot_mark(BOOT));
+    assert_eq!(told(laid), "directory sync: StorageFull");
+    assert_eq!(
+        reached[5],
+        (RecordStep::DirectorySync, Some(on_locked)),
+        "the sync that failed is the locked directory's"
+    );
+    assert_eq!(entries_of(&held), []);
+
+    let laid = state.lock.lay_boot_mark(BOOT).unwrap();
+    let named: Vec<_> = (entries_of(&held).into_iter())
+        .map(|(name, _, bytes)| (name, bytes))
+        .collect();
+    assert_eq!(named, [(MARK.to_owned(), Some(BOOT.as_bytes().to_vec()))]);
+    assert_eq!(told(state.lock.lift_boot_mark(laid)), "ok");
+    assert_eq!(entries_of(&held), []);
+
+    fs::write(held.join(MARK), EARLIER).unwrap();
+    assert_eq!(told(state.lock.admit_boot(Some(BOOT))), "ok");
+    assert_eq!(entries_of(&held), []);
+    assert_eq!(state.entries(), stand_in, "the stand-in's mark stands");
 }
