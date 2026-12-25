@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 53 |
+| Revision | 54 |
 | Status | DRAFT |
 | Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `shard-recovering`, `fresh-refused`, `owner-stalled`, `owner-ended-fault`, `metadata-unsupported`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. An owner entry that reads `other-device` or `blank-device` fires no row either; [its section below](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device) routes it. An owner entry with `entries.metadata` `unloadable` that RB-blocker's step 3 sends to the row `load-refused` enters at that row. |
@@ -610,7 +610,9 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
     without it, and a warm load there that holds a present pair is refused; it is the cause only where
     every earlier check of the reader's verdict passed. Behind an entry, the same cause reads where no record
     stands, the record is refused, the recorded process ended or was replaced by a build outside the table:
-    the probe's member `writer` names which, and `crates/kestrike/clock-daemon/README.md` says what to do;
+    the probe's member `writer` names which, and `crates/kestrike/clock-daemon/README.md` says what stands
+    behind each word. Each act that readme names beside a word changes the host and is no part of this step,
+    which reads alone: the escalation carries the word;
   - a reading outside the contract: a status other than synchronized or free-running, a passed void-after
     instant, disruption support off, no snapshot behind the reader's floor, a segment of another layout version,
     a reading in the future or a malformed body, a bound that overflows when grown included, no consistent
@@ -657,7 +659,10 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
   where the change named no bound, the probe is given `--no-wait-bound` in the place of `--wait-ms`, and read 3 is recorded as blocked on a host
   where the wait applies, an x86-64 or AArch64 host on which the probe's reader opened both inputs, as the probe prints it
   there: `read=3 blocked` ahead of the reading's members, with exit status 1, and the members behind the word
-  `blocked` are what the one sample showed and pass nothing; a trusted
+  `blocked` are what the one sample showed and pass nothing; a run with no bound whose reading is untrusted and
+  that no wait changes prints read 3 with its cause and no word `blocked`, and is recorded as failed: on either
+  target at a segment of another layout version or with disruption support off, and on AArch64 where the table
+  holds no entry or the recorded process lives with a digest outside it; a trusted
   reading that is wider does not end the wait, and a read that reaches the bound is recorded as failed at that bound.
   On an AArch64 host the wait ends at once where the table of audited executables holds no entry or the probe's reader finds a record whose process lives and whose digest is no entry of it (`writer=unaudited`): at this revision the table holds no entry and no verdict of the reader reads
   trusted there, so read 3 is recorded as failed, with the cause it gives: the reader's floor where no

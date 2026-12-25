@@ -5,7 +5,8 @@ daemon. This directory holds what makes that executable and what runs and record
 
 - `patches/0001-one-ordered-writer-keeps-the-segment.patch`, one patch of three hunks against
   `aws/clock-bound` at `75b754b234c7001021300a3ee10876e98cdfbc71` (release 2.0.3);
-- `build.sh`, the recipe that builds the patched daemon as a static executable and prints its SHA-256;
+- the recipe under "The build" below, the commands that build the patched daemon as a static executable and
+  print its SHA-256;
 - `kestrike-clock.service`, the unit that runs the daemon;
 - `kestrike-clock-record.service`, the unit that records the running writer and asks until the record stands.
 
@@ -41,16 +42,28 @@ writes `/var/run/clockbound/shm0` and takes no lock, so no build of the vendor's
 
 ## The build
 
+The recipe is the commands below, typed in this order in one `bash` shell on an AArch64 Linux host with
+rustup, Rust 1.99.0 and its target `aarch64-unknown-linux-musl`. `<patch>` is the path of the patch in this
+directory and `<dir>` is a name that is free. Stop at the first command that fails.
+
 ```sh
-bash crates/kestrike/clock-daemon/build.sh \
-  crates/kestrike/clock-daemon/patches/0001-one-ordered-writer-keeps-the-segment.patch <dir>
+patch=$(readlink -f <patch>); mkdir -- <dir>; cd <dir>; here=$PWD
+commit=75b754b234c7001021300a3ee10876e98cdfbc71 tree=7184b75d617b3eedf9a40d804fe2a73bbaf0b25d
+git init -q src && cd src && git fetch -q --depth 1 https://github.com/aws/clock-bound "$commit" && git checkout -q FETCH_HEAD
+[ "$(git rev-parse HEAD^{tree})" = "$tree" ] || echo "another source tree" >&2
+git apply "$patch"
+export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" PATH="$HOME/.cargo/bin:$PATH" target=aarch64-unknown-linux-musl
+export CARGO_HOME="$here/cargo" CARGO_INCREMENTAL=0 CARGO_TARGET_DIR="$here/target" CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
+export RUSTFLAGS="--remap-path-prefix=$here/src=/clock-bound --remap-path-prefix=$here/cargo=/cargo -C target-feature=+crt-static -C relocation-model=static"
+cargo +1.99.0 build --locked --release --target $target -p clock-bound-d --bin clockbound
+sha256sum "$here/target/$target/release/clockbound"
 ```
 
-`<dir>` is a name that is free. The recipe fetches the daemon's source at the commit above, checks its tree
-(`7184b75d617b3eedf9a40d804fe2a73bbaf0b25d`), applies the patch and runs
-`cargo +1.99.0 build --locked --release --target aarch64-unknown-linux-musl -p clock-bound-d --bin clockbound`
+The commands fetch the daemon's source at the commit above and compare its tree with
+`7184b75d617b3eedf9a40d804fe2a73bbaf0b25d`: where the fourth command prints `another source tree`, stop.
+They apply the patch and run the `cargo` build
 with the source and the registry directories mapped to fixed names, so the executable does not depend on
-`<dir>`.
+`<dir>`. The build needs network access to github.com and to the crates registry.
 
 The executable is linked static: Rust's own linker `rust-lld`, the C library of the target
 `aarch64-unknown-linux-musl`, `-C target-feature=+crt-static` and `-C relocation-model=static`. Its type is
@@ -61,7 +74,8 @@ and are no part of the executable.
 
 The executable it gives: SHA-256 `1bfd26ab3d8e509336e78ceca26ac4d777a1183c36f4a05573a983e81795af4b`,
 2,111,048 bytes. Five builds gave this one digest: three in three directories on two hosts, and two in two
-directories on a third host, by `build.sh` as it stands here. Every host ran Amazon Linux 2023 on AArch64
+directories on a third host. Each ran these commands from one shell file, which held them in this order with
+these values and ended at the first failure. Every host ran Amazon Linux 2023 on AArch64
 with Rust 1.99.0 from rustup; the third host's `cc` is GCC 11.5.0. Another digest names no audited
 executable.
 
@@ -133,10 +147,14 @@ two `stlrh` of the executable:
 Outside the audit: the values the daemon writes, a file that another program writes, and every other build.
 
 A newer kernel may copy a header byte by byte, so a header read may take the generation's two bytes from
-two stores. Inside one second fewer than 128 updates pass, so the low byte does not repeat, and equal low
+two stores. The generation steps from 65,535 to 2 and skips 0, so its low byte can repeat behind 127
+updates. A sample takes at most one second, in which the daemon updates about ten times, so the low byte
+does not repeat inside a sample, and equal low
 bytes in the two header reads come from one store. A reader that looks at the low byte alone accepts every
 sample that the real reader accepts. For that reader herd7's `aarch64.cat` reads `Never` for a mixed body
-with the fence, and `Sometimes` where the fence or either of the reader's two barriers is taken out.
+with the fence, and `Sometimes` where the fence or either of the reader's two barriers is taken out. The
+model holds one update between the two header reads; two updates or more inside one sample rest on the
+argument above.
 
 ## The units
 
@@ -157,20 +175,20 @@ An owner's unit names `After=kestrike-clock-record.service` and `Wants=kestrike-
 starts behind the record, or 30 s later without it, when the record unit's start times out; the record
 unit then starts again and goes on asking, and the owner's reader admits the writer once the record stands.
 
-Measured on one AArch64 host with the daemon, both units and an owner's unit: the record and the
-synchronized status stood 7.2 s behind a start of the daemon. Behind a SIGKILL of the daemon the record
+Measured on one AArch64 host with the daemon, both units and an owner's unit: the record stood about 1 s
+behind a start of the daemon, and the status read synchronized 7.2 s behind it. Behind a SIGKILL of the daemon the record
 stood in 1.3 s and the status read synchronized in 8.5 to 9 s. With the inspector taken away for 40 s the
 daemon and chronyd went on, an owner's start waited 30 s and then ran, and the record stood 0.3 s behind
 the inspector's return. At a stop of the daemon the record's unit ended with it. These are single runs on
 one host and bound no other host.
 
-The vendor's daemon may run beside this one: the two share no file. They share chronyd. Each start of
-either resets chronyd's sources, and one restart behind such a start took 37 s to read synchronized, past
-the 30 s of a start's wait. Run one of the two on a host.
+Do not run the vendor's daemon beside this one on a host. The two share no file, and they share chronyd:
+each start of either resets chronyd's sources, and one restart behind such a start took 37 s to read
+synchronized, past the 30 s of a start's wait. A host of an owner runs this daemon and no other.
 
 ## Laying the build on a host
 
-1. Build the executable with `build.sh` and compare the digest it prints with the entry of
+1. Build the executable with the commands of "The build" and compare the digest they print with the entry of
    `AUDITED_WRITERS`. Another digest is another executable: do not install it.
 2. Install it at `/usr/local/bin/kestrike-clockbound`, the path the unit's `ExecStart=` names.
 3. Install `kestrike-inspect` at `/usr/local/bin/kestrike-inspect`, the path the record's unit names.
@@ -183,8 +201,10 @@ the 30 s of a start's wait. Run one of the two on a host.
    unit.
 7. Read `/run/kestrike-clock-writer`: one line that names this boot, the daemon's process, its user, its
    start time, the segment file and the digest of step 1. Root owns the file, and root alone can write it.
-   Where the record is given to a container, mount its directory: a bind mount of the file keeps the file
-   of an earlier start behind each rename.
+   Where the record is given to a container, bind the file read-only and start the container behind the
+   record's unit, and again behind each start of the daemon: a bind mount of the file keeps the file
+   of an earlier start behind each rename. The record's directory is `/run`, which holds the runtime files
+   of every service of the host, so it is not mounted for the record.
 8. Run `kestrike-inspect clock-probe` as the owner's user, as `RB-activation` step 12 states it. Read 3
    ends in `writer=admitted` behind a record that the reader took.
 
@@ -197,16 +217,23 @@ namespace, which `RB-activation` check 12.2 compares.
 On AArch64 the probe's read 3 ends in the member `writer`, which says what the probe's own reader found
 behind its last sample. An owner's reader reads the same record and the same process.
 
+Read before you act. The reads change nothing: `systemctl status` of the two units, the journal of the
+record's unit, `ls -l` and `cat` of the record, `ls -l` of the segment, and the probe's first line, whose
+word `time-ns` names its time namespace. Where the table of the reader's build holds no entry, every word
+but `admitted` can stand and no restart admits a writer: the build with the entry is the remedy. Each act
+of the third column changes the host. It is made under the deployment's change procedure, as the laying of
+the build is, and no read-only step of a runbook makes one.
+
 | Word | What stands | What to do |
 |---|---|---|
 | `admitted` | A record names a living process whose digest is an entry of the table. | Nothing. |
-| `no-record` | No file stands at `/run/kestrike-clock-writer`. | Read `systemctl status kestrike-clock-record.service` and its journal for the inspector's sentence. The record's unit asks again once a second. |
-| `record-refused:owner` | The record is no regular file, root does not own it, or its group or others can write it. | Remove the file and restart the daemon's unit. |
+| `no-record` | No file stands at `/run/kestrike-clock-writer`. | Read `systemctl status kestrike-clock-record.service` and its journal for the inspector's sentence. While the record's unit is starting it asks again once a second. Where the record was removed behind a start that made it, the unit reads `active (exited)` and asks no more: run `systemctl restart kestrike-clock-record.service`. |
+| `record-refused:owner` | The record is no regular file, root does not own it, or its group or others can write it. | Remove the file and restart the record's unit, which leaves the daemon and chronyd as they are. |
 | `record-refused:malformed` | The file is not the one line the inspector prints. | The same. |
-| `record-refused:boot` | The record is of another boot. | Restart the daemon's unit. |
+| `record-refused:boot` | The record is of another boot. | Restart the record's unit. |
 | `record-refused:segment` | The record names another file than the one at the reader's segment path, or the reader holds no segment: the path names no file, or the reader was given another path or an opened file. | Give the reader the daemon's segment path. An owner opens its path again at its next admission, at most once in 100 ms, so a segment file made anew needs no restart of the owner. The probe reads the files it opened once: run it again. |
 | `record-refused:segment-owner` | The segment file does not belong to the daemon's user, or its group or others can write it. | Restore the file's owner and mode `0644` and restart the daemon's unit. |
-| `record-refused:process` | Another process holds the recorded process id, or the reader runs in another time namespace than the inspector that wrote the record. | Restart the daemon's unit; run the reader in the daemon's time namespace. |
+| `record-refused:process` | Another process holds the recorded process id, or the reader runs in another time namespace than the inspector that wrote the record. | Restart the record's unit; run the reader in the daemon's time namespace. |
 | `unseen` | The record stands and no living process answers under its process id: the daemon ended before this reader looked, or the reader cannot see it (`hidepid`, `ProtectProc=`, another PID namespace). | Start the daemon's unit; or run the reader where it sees the daemon's process. |
 | `unaudited` | The recorded process lives and its digest is no entry of the table. | Put the audited build in place and restart the daemon's unit. |
 | `gone` | The process this reader had admitted ended. | Start the daemon's unit. A reader reads the record again 100 ms later. |
@@ -234,22 +261,47 @@ What is left is a program that is no daemon of this build and that root or the u
 into the directory. The inspector looks at the recorded process alone, so such a writer that already
 stands when the record is made is not refused. The likely act is a link from the vendor's path to this
 one, `/var/run/clockbound/shm0` to `/run/kestrike-clock/shm0`, so that one daemon feeds both readers. Do
-not make it: the vendor's build takes no lock and orders no store, and two writers of one segment can leave
-a mixed body between two equal generations, which no reader sees. Run the vendor's daemon on its own path,
-or not at all.
+not make it: the vendor's build takes no lock and does not order the odd store ahead of the body, and two writers of one segment can leave
+a mixed body between two equal generations, which no reader sees.
+
+So the reader rests on two premises that no check of the repository holds, and a deployment keeps both:
+
+- no program that is no daemon of this build writes to the segment's file;
+- the daemon of this build is started by its unit alone. The daemon opens the segment's path a second time
+  behind its lock, so a start outside the unit, or a path that changes between the two opens, can map
+  another file than the one it locked. The inspector refuses a process whose mapped file is not the one it
+  locked.
 
 ## A daemon replaced in service
 
 A daemon that ends, or that is replaced by a build outside the table, turns each owner's readings untrusted
-while the owner still serves: within 100 ms the owner's reader finds the recorded process ended, drops the
-snapshot it holds and reads `UnorderedWriter` until a record of an admitted build stands and that process
-writes its first update. Publications in that time carry no expiry pair. Nothing is deleted.
+while the owner still serves. The owner's reader looks at the recorded process at each sample, and it takes
+a new sample at the first reading that falls 100 ms or more behind the look that opened the sample it holds.
+That sample finds the process ended, drops the snapshot and reads untrusted, with `UnorderedWriter` where
+every other check passes. The readings stay untrusted until a record of an admitted build stands and that
+process has written an update behind its admission. Publications in that time carry no expiry pair. Nothing
+is deleted.
 
-An owner's start waits up to 30 s for its first trusted reading where the segment opened; on x86-64, where
-the reader opens no path again, it waits only where the marker device opened as well. A daemon that is
-stopped and whose file still stands therefore costs a start at most 30 s. Where the segment did not open,
+An owner's start waits for its first trusted reading inside its clock contract's width, for at most 30 s and
+only while the daemon shows that it lives. The wait ends once a second has passed in which the segment was
+not written or in which, on AArch64, no admitted process stood. A daemon that is
+stopped and whose file still stands therefore costs a start about one second, and where no record could be
+made, the 30 s that an owner's unit waits for the record's unit have no second 30 s behind them. Where the
+segment did not open,
 where its layout is another, where disruption support is off, where the table is empty or a living daemon
-stands outside it, the start goes on at once.
+stands outside it, the start goes on at once; on x86-64, where the reader opens no path again, it also goes
+on at once where the marker device did not open. The soak's start ends its wait at a SIGTERM as well.
+
+A start that held for the clock is started again. An owner whose warm load is refused for the clock ends
+`Held` and ends its process, and the supervisor's rule of `RB-activation` step 1 starts it again behind its
+backoff. A clock that synchronizes late is met this way with nobody's act: each start waits at most 30 s,
+holds and ends, and the start that reads a trusted clock opens warm. A unit that starts an owner therefore
+restarts it on that end.
+
+Where the record cannot be made, or an owner's build with an empty table is rolled back to, each AArch64
+volume whose entries carry a deadline is held at its next start, with the clock named as the cause and its
+state kept. The way back is the record's unit (`systemctl restart kestrike-clock-record.service`) or the
+build whose table holds the entry. Nothing is deleted.
 
 Put the audited build back ahead of the owner's next start. An owner that starts while the daemon's build is
 outside the table reads the clock untrusted, and a warm load that needs the clock is refused with the clock

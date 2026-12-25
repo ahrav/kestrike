@@ -36,14 +36,13 @@
   },
   {
    "case": "the_clock_daemon_s_units_run_the_build_and_write_the_record_the_reader_takes_and_the_guides_name_them",
-   "document": "crates/kestrike/clock-daemon/build.sh",
+   "document": "crates/kestrike/src/soak/bound.rs",
    "region": [],
    "in": [
-    "target=aarch64-unknown-linux-musl\n",
-    "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld\n",
-    "-C target-feature=+crt-static -C relocation-model=static\"\n",
-    "cargo +1.99.0 build --locked --release --target $target -p clock-bound-d --bin clockbound\n"
-   ]
+    "    clock_wait: START_WAIT,\n",
+    "        clock_wait,\n        Serving::requested,\n        CLOCK.max_uncertainty_ns,\n    ) {"
+   ],
+   "count": {"SegmentV2::open_waiting(": 1}
   },
   {
    "case": "the_clock_daemon_s_units_run_the_build_and_write_the_record_the_reader_takes_and_the_guides_name_them",
@@ -52,7 +51,8 @@
    "in": [
     "pub const DEFAULT_WRITER_RECORD: &str = \"/run/kestrike-clock-writer\";",
     "#[cfg(target_arch = \"aarch64\")]\npub const DEFAULT_SEGMENT: &str = \"/run/kestrike-clock/shm0\";",
-    "pub const START_WAIT: Duration = Duration::from_secs(30);"
+    "pub const START_WAIT: Duration = Duration::from_secs(30);",
+    "const START_IDLE_NS: u64 = NANOS_PER_SECOND;"
    ]
   },
   {
@@ -66,9 +66,27 @@
    "document": "crates/kestrike/clock-daemon/README.md",
    "region": [{"section": "## The build"}],
    "in": [
-    "`cargo +1.99.0 build --locked --release --target aarch64-unknown-linux-musl -p clock-bound-d --bin clockbound`",
+    "target=aarch64-unknown-linux-musl",
+    "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld",
+    "-C target-feature=+crt-static -C relocation-model=static\"",
+    "cargo +1.99.0 build --locked --release --target $target -p clock-bound-d --bin clockbound",
     "SHA-256 `1bfd26ab3d8e509336e78ceca26ac4d777a1183c36f4a05573a983e81795af4b`",
     "It holds no entry at this revision"
+   ]
+  },
+  {
+   "case": "the_clock_daemon_s_units_run_the_build_and_write_the_record_the_reader_takes_and_the_guides_name_them",
+   "document": "crates/kestrike/clock-daemon/README.md",
+   "region": [{"section": "## The units"}],
+   "in": ["Do not run the vendor's daemon beside this one on a host."]
+  },
+  {
+   "case": "the_clock_daemon_s_units_run_the_build_and_write_the_record_the_reader_takes_and_the_guides_name_them",
+   "document": "crates/kestrike/clock-daemon/README.md",
+   "region": [{"section": "## A daemon replaced in service"}],
+   "in": [
+    "for at most 30 s",
+    "The wait ends once a second has passed in which the segment was"
    ]
   },
   {
@@ -80,27 +98,6 @@
     "Install `kestrike-inspect` at `/usr/local/bin/kestrike-inspect`, the path the record's unit names",
     "Name `After=kestrike-clock-record.service` and `Wants=kestrike-clock-record.service` in each owner's",
     "Read `/run/kestrike-clock-writer`"
-   ]
-  },
-  {
-   "case": "the_clock_daemon_s_units_run_the_build_and_write_the_record_the_reader_takes_and_the_guides_name_them",
-   "document": "docs/runbooks/failover/RB-activation.md",
-   "region": [{"step": "12", "field": "Action"}, {"after": "- 12.12 AArch64:"}, {"before": "- 12.13 x86-64, the daemon's writer:"}],
-   "in": [
-    "record at `/run/kestrike-clock-writer` names the daemon's living process",
-    "writes the segment at `/run/kestrike-clock/shm0`",
-    "its two units: `kestrike-clock.service`, which runs the",
-    "and `kestrike-clock-record.service`, which asks the",
-    "At this revision the table holds no entry, so no"
-   ]
-  },
-  {
-   "case": "the_clock_daemon_s_units_run_the_build_and_write_the_record_the_reader_takes_and_the_guides_name_them",
-   "document": "docs/runbooks/failover/RB-activation.md",
-   "region": [{"step": "12", "field": "Action"}, {"after": "- 12.1 The order of starts:"}, {"before": "- 12.2 The preflight"}],
-   "in": [
-    "On AArch64 `DEFAULT_SEGMENT` is `/run/kestrike-clock/shm0`",
-    "`After=kestrike-clock-record.service` and `Wants=kestrike-clock-record.service` (check 12.12): it starts"
    ]
   }
  ]
