@@ -425,8 +425,10 @@ pub struct RetainedCensus {
     /// among them.
     pub buffers: u32,
     /// Device commands the volume's table still owns: accepted, reserved by a submit whose driver call never
-    /// returned, or cancelled and awaiting their terminal.
+    /// returned, or cancelled and awaiting their terminal, a Report timed out at its deadline among the last.
     pub commands: u32,
+    /// The reservation commands among `commands`, less each Report timed out at its deadline.
+    pub reservations: u32,
     /// Receive-pool buffers that are not free: leased to the owner, posted to the device, or retired.
     pub packets: u32,
 }
@@ -1493,7 +1495,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             };
             return refuse(error, bundle, transport);
         }
-        // A read the volume was handed over with holds a read operation record after its buffers returned, so the count of live reads is checked beside the buffers: `read_backed` counts only records this owner's GETs get.
+        // A read the volume was handed over with holds a read operation record after its buffers returned, so the count of live reads is checked beside the buffers, and no read admitted ahead of the start holds a read operation record that `read_backed` counts.
         if shape.response_free != shape.response_buffers || shape.read_live != 0 {
             return refuse(OwnerError::Borrowed, bundle, transport);
         }
@@ -1722,6 +1724,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             retained: RetainedCensus {
                 buffers: self.volume.held_buffers(),
                 commands: table.pending + table.abandoned,
+                reservations: table.reservations,
                 packets: self.receive.not_free(),
             },
             ..self.report
@@ -2071,6 +2074,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     #[cfg(test)]
     pub(super) fn live_gets(&self) -> u32 {
         self.serve.live_gets()
+    }
+
+    /// The volume's read operation records a read holds now.
+    #[cfg(test)]
+    pub(super) fn read_live(&self) -> u32 {
+        self.volume.read_shape().read_live
     }
 
     /// See [`ServeCore::lift_get_bound`].

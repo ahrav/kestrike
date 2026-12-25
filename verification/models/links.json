@@ -1088,21 +1088,21 @@
     {
       "model": "tla/LossFence.tla", "kind": "action", "name": "BRead",
       "anchors": [
-        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn record_standby(", "digest": "fee4e9f5e4e0e9df123241ee7fd57ed3470c5e6c58058294c07ea1ede3b5cee4"}
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn record_standby(", "digest": "7999cfbee0d24d623a02e9b32e06834e3efcbc307728cc54f2b37761d1751019"}
       ],
       "note": "`Reconciler::record_standby` reads the displaced (active) volume's record and then the shard record, whose tenure (`standing`) must still name the volume."
     },
     {
       "model": "tla/LossFence.tla", "kind": "action", "name": "BWrite",
       "anchors": [
-        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn record_standby(", "digest": "fee4e9f5e4e0e9df123241ee7fd57ed3470c5e6c58058294c07ea1ede3b5cee4"}
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn record_standby(", "digest": "7999cfbee0d24d623a02e9b32e06834e3efcbc307728cc54f2b37761d1751019"}
       ],
-      "note": "`record_standby`'s exact-version write of the volume record appends the standby's attach entry bound to its instance; a refused write returns the store's refusal and sends no attach request. Where the owner has no live entry and the marks that the record owes would not all fit behind the new entry (`marks_fit`), `record_standby` refuses `Conflict` ahead of the write: a run of the model whose binder ends behind its reads."
+      "note": "`record_standby`'s exact-version write of the volume record appends the standby's attach entry bound to its instance; a refused write returns the store's refusal and sends no attach request. Where the owner has no live entry and the marks that the record owes would not all fit behind the new entry, with the named enrolled standby as the successor or with the attaching host as it (`attach_fits`), `record_standby` refuses `Conflict` ahead of the write: a run of the model whose binder ends behind its reads."
     },
     {
       "model": "tla/LossFence.tla", "kind": "action", "name": "BBack",
       "anchors": [
-        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn record_standby(", "digest": "fee4e9f5e4e0e9df123241ee7fd57ed3470c5e6c58058294c07ea1ede3b5cee4"}
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn record_standby(", "digest": "7999cfbee0d24d623a02e9b32e06834e3efcbc307728cc54f2b37761d1751019"}
       ],
       "note": "`record_standby` writes the shard record back unchanged at the version of its first read behind its volume write; a refused write-back returns `Conflict` and the caller sends no attach request. The admission and the request are the plan's `Attach` step (`BAdmit`). A binder's retry over its recorded entry, and an enrollment's over its enrolled pair, make the same write-back at the version they read (`Reconciler::confirm_standby`), which the model's one binder pass stands for."
     },
@@ -1122,9 +1122,9 @@
     {
       "model": "tla/LossFence.tla", "kind": "action", "name": "End",
       "anchors": [
-        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "fn end(", "digest": "6bb1d35164045251e337801a439b1ee52307d2a86a4b63d1bdf4c1bd2a571a90"}
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "fn end(", "digest": "51c7bf910af680300a65f9764568dead04ea711629a4caa59f80e83db7928574"}
       ],
-      "note": "`Reconciler::end` moves a host's live entry to ended by one exact-version write of the volume record, which keeps the entry's instance bound, and then writes the shard record back unchanged at the version of its first read; it returns its witness behind that commit alone. The model's end makes the binder's read of the displaced record stale, changes no bound entry and leaves the shard record's version alone, so a flip and a binder's write-back that read the record ahead of the end still commit in the model where the store refuses them: the model admits every commit the code admits and more. The write of `Reconciler::confirm_ends` ahead of a detach of an unconfirmed ended entry is left out the same way. The takeover fence's end of a displaced host, the owner or another host with an entry on the volume (`Reconciler::end_deposed`, planned by `Zone::fences`), and its release, whose mark is a second write of the displaced record, wait behind the loss fence from the survey that reads the named spare under the pending receipt, held or not (ONE-FENCE, `plan::flip_awaits`, `Zone::defers`), and both writers refuse over such a receipt that they read themselves (`Reconciler::stands_down`). Two cases pass: a loop whose own fence of the receipt's attempt lapsed with no detach sent, and a host other than the owner once the displaced record holds the owner's mark, over which the flip is refused. So the peer writes this step stands for are the ends of `Zone::ends` and `Zone::crowded` and a step planned from a survey ahead of the naming."
+      "note": "`Reconciler::end` moves a host's live entry to ended by one exact-version write of the volume record, which keeps the entry's instance bound, and then writes the shard record back unchanged at the version of its first read; it returns its witness behind that commit alone. The model's end makes the binder's read of the displaced record stale, changes no bound entry and leaves the shard record's version alone, so a flip and a binder's write-back that read the record ahead of the end still commit in the model where the store refuses them: the model admits every commit the code admits and more. The write of `Reconciler::confirm_ends` ahead of a detach of an unconfirmed ended entry is left out the same way. The takeover fence's end of a displaced host, the owner or another host with an entry on the volume (`Reconciler::end_deposed`, planned by `Zone::fences`), and its release, whose mark is a second write of the displaced record, wait behind the loss fence from the survey that reads the named spare under the pending receipt, held or not (ONE-FENCE, `plan::flip_awaits`, `Zone::defers`), and both writers refuse over such a receipt that they read themselves (`Reconciler::stands_down`). The deposed end also refuses `Conflict` where a host of the fence's set could not take its mark (`set_barred`), which ends no entry and commits nothing. Two cases pass: a loop whose own fence of the receipt's attempt lapsed with no detach sent, and a host other than the owner once the displaced record holds the owner's mark, over which the flip is refused. So the peer writes this step stands for are the ends of `Zone::ends` and `Zone::crowded` and a step planned from a survey ahead of the naming."
     },
     {
       "model": "tla/LossFence.tla", "kind": "action", "name": "Hold",
