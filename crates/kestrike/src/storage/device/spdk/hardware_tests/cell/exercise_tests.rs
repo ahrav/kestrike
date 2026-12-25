@@ -4718,7 +4718,7 @@ fn an_end_record_reads_with_a_cause_and_without_one_and_a_cause_outside_its_form
         "\"run\":\"made-run-1\",\"status\":0}\n"
     );
     const CAUSED: &str = concat!(
-        "{\"cause\":\"Exit::Rerun(ControllerEvent)\",\"cycle\":4,\"form\":1,\"ordinal\":1,",
+        "{\"cause\":\"Exit::Rerun(ControllerEvent): DeviceRequest\",\"cycle\":4,\"form\":1,\"ordinal\":1,",
         "\"run\":\"made-run-1\",\"status\":1}\n"
     );
     let cycle = Cycle::new();
@@ -4726,7 +4726,7 @@ fn an_end_record_reads_with_a_cause_and_without_one_and_a_cause_outside_its_form
     assert_eq!(end_record(base, 1, Ended::Clean), CLEAN);
     assert_eq!(end_record(base, 1, Ended::Failed), FAILED);
     assert_eq!(pending_end_record(base, 1), PENDING);
-    let lost = "Exit::Rerun(ControllerEvent)";
+    let lost = "Exit::Rerun(ControllerEvent): DeviceRequest";
     assert_eq!(caused_end_record(base, 1, lost).as_deref(), Some(CAUSED));
     assert_eq!(ended(dir, 1, base), Ok(None), "no end record");
     let written = std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_798_106_403_700);
@@ -4766,11 +4766,11 @@ fn an_end_record_reads_with_a_cause_and_without_one_and_a_cause_outside_its_form
         ("an empty cause", CAUSED.replace(lost, "")),
         (
             "a cause that is a number",
-            CAUSED.replace("\"Exit::Rerun(ControllerEvent)\"", "7"),
+            CAUSED.replace("\"Exit::Rerun(ControllerEvent): DeviceRequest\"", "7"),
         ),
         (
             "a cause that is null",
-            CAUSED.replace("\"Exit::Rerun(ControllerEvent)\"", "null"),
+            CAUSED.replace("\"Exit::Rerun(ControllerEvent): DeviceRequest\"", "null"),
         ),
         (
             "a cause beside a clean status",

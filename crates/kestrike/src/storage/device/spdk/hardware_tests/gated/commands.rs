@@ -14,7 +14,7 @@ use super::super::cell::commands::{
     taken, told,
 };
 use super::super::cell::device::{
-    Spdk, Teardown, arena, finish, no_iommu_allowed, reported, unbound,
+    Spdk, Teardown, arena, finish, halted_event, no_iommu_allowed, reported, unbound,
 };
 use super::super::cell::exercise::{
     Exercise, USAGE, composing, entered, in_host_time, last_start, started,
@@ -39,8 +39,8 @@ use crate::failover::record::Binding;
 use crate::failover::restart::LocalSource;
 use crate::native::Environment;
 use crate::net::serving::Serving;
-use crate::storage::PoolKind;
 use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::{ControllerEvent, PoolKind};
 
 const VERSION_BYTES: usize = 8;
 /// The variable that states the count of the device's bytes the exercise's commands may touch.
@@ -864,7 +864,7 @@ pub(crate) fn served(
 }
 
 /// A `Road` gives the gated tenure its adapter and judges the tenure's end. The tenure calls `adapter` once
-/// behind the rig's build and `served` once behind the parting.
+/// after rig construction, `caused` once after the serving loop returns, and `served` once after parting.
 pub(super) trait Road {
     type Adapter<'a, 'l>: Inside<'a, Spdk<'a, 'l>>;
 
@@ -874,6 +874,8 @@ pub(super) trait Road {
         rig: &Spdk<'a, 'l>,
         local: &crate::bind::FreshRecords<'_>,
     ) -> Self::Adapter<'a, 'l>;
+
+    fn caused(&mut self, _: Option<String>) {}
 
     /// `ended` states whether the driver's stop is proven with the environment's teardown finished, and whether
     /// the device was handed back.
@@ -885,10 +887,27 @@ pub(super) trait Road {
     ) -> bool;
 }
 
-/// `Owned` is the gated owner's road: the driver's own adapter and [`tenure_served`]. It keeps
-/// [`Tenured::ended`] of the tenure it judged, which the owner's command hands the end record as its cause.
 #[derive(Default)]
 pub(super) struct Owned(pub(super) Option<String>);
+
+pub(super) const STOP_REQUESTED: &str = "a stop was requested";
+
+/// `cause` supplies the end record's `cause` member.
+pub(super) fn cause(
+    ended: Option<&str>,
+    event: Option<ControllerEvent>,
+    stop_requested: bool,
+) -> Option<String> {
+    let mut cause = ended?.to_owned();
+    if let Some(event) = event {
+        cause.push_str(&format!(": {event:?}"));
+    }
+    if stop_requested {
+        cause.push_str("; ");
+        cause.push_str(STOP_REQUESTED);
+    }
+    Some(cause)
+}
 
 impl Road for Owned {
     type Adapter<'a, 'l> = Direct;
@@ -902,13 +921,16 @@ impl Road for Owned {
         direct
     }
 
+    fn caused(&mut self, cause: Option<String>) {
+        self.0 = cause;
+    }
+
     fn served(
         &mut self,
         tenured: &Tenured,
         (clean, _): (bool, bool),
         readied: Option<&Result<Vec<String>, Vec<String>>>,
     ) -> bool {
-        self.0.clone_from(&tenured.ended);
         tenure_served(tenured, clean, readied)
     }
 }
@@ -1161,6 +1183,12 @@ fn tenure(
     };
     let direct = road.adapter(direct, &rig, &gated.local);
     let (tenured, latched) = super::hold::tenured(&mut rig, direct, arming, gated);
+    let stop_requested = requested.load(Ordering::Acquire);
+    road.caused(cause(
+        tenured.ended.as_deref(),
+        halted_event(),
+        stop_requested,
+    ));
     if let Some(readying) = readying.borrow().as_ref() {
         readying.withdraw();
     }

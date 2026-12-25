@@ -61,7 +61,7 @@ pub(crate) const ENDED: &str = concat!(
     r#""at":["2026-12-24T10:05:00Z","2026-12-24T10:10:00Z"],"cycle":4,"#,
     r#""detached":"2026-12-24T10:00:00Z","excluded_by":"listing","#,
     r#""former":{"cell":"i-0123456789abcdef0","session":8589934594},"#,
-    r#""former_end":{"at":"2026-12-24T10:00:03Z","cause":"Exit::Rerun(ControllerEvent)"},"#,
+    r#""former_end":{"at":"2026-12-24T10:00:03Z","cause":"Exit::Rerun(ControllerEvent): DeviceRequest"},"#,
     r#""invalidated":[[3,1]],"#,
     r#""last_acknowledged":{"at":"2026-12-24T09:59:30Z","key":7,"seq":31},"last_seq":31,"#,
     r#""ledger":{"bytes":2048,"sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},"#,
@@ -79,7 +79,7 @@ pub(crate) fn ended() -> Record {
         replies: Vec::new(),
         silent: Some(Silent::Ended),
         former_end: Some((
-            Some("Exit::Rerun(ControllerEvent)".to_owned()),
+            Some("Exit::Rerun(ControllerEvent): DeviceRequest".to_owned()),
             "2026-12-24T10:00:03Z".to_owned(),
         )),
         ..probed()
@@ -391,7 +391,7 @@ fn the_record_states_the_detach_s_ask_and_the_former_s_end_beside_a_silence_of_n
     }
     let end = |cause: Value, at: Value| json!({"at": at, "cause": cause});
     let (lost, at) = (
-        json!("Exit::Rerun(ControllerEvent)"),
+        json!("Exit::Rerun(ControllerEvent): DeviceRequest"),
         json!("2026-12-24T10:00:03Z"),
     );
     for (what, former_end) in [

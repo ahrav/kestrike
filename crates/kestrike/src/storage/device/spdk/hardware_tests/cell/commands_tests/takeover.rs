@@ -91,7 +91,7 @@ fn marked_at(cell: &Cell, at: usize, replies: &[(Op, Outcome)]) -> Record {
     }
 }
 
-const LOST: &str = "Exit::Rerun(ControllerEvent)";
+const LOST: &str = "Exit::Rerun(ControllerEvent): DeviceRequest";
 
 /// A record of a former owner that nobody heard at `mark` and at `probe`, whose end record states `cause` and bears the instant `at`.
 fn ended_by(record: Record, cause: Option<&str>, at: &str) -> Record {
@@ -647,7 +647,11 @@ fn a_former_the_product_ended_on_its_device_s_loss_passes_and_the_result_says_wh
             (&json!(true), &warm),
             "{what}"
         );
-        let former = json!({"judged": "ended", "cause": "Exit::Rerun(ControllerEvent)", "at": at});
+        let former = json!({
+            "judged": "ended",
+            "cause": "Exit::Rerun(ControllerEvent): DeviceRequest",
+            "at": at,
+        });
         assert_eq!(result["former"], former, "{what}");
     }
     let (mut cell, mut mem) = taken_over(Opened::Warm, true);
@@ -669,10 +673,34 @@ fn a_silent_former_reads_check_6_silent_where_its_end_is_another_than_the_loss_o
     let lost_at = |at: &'static str| move |record| ended_by(record, Some(LOST), at);
     let caused =
         |cause: &'static str| move |record| ended_by(record, Some(cause), "2026-12-24T10:00:03Z");
-    let rows: [(&str, Change<'_>); 14] = [
+    let rows: [(&str, Change<'_>); 20] = [
         (
             "a former its caller stopped, whose end record states no cause",
             &|record| ended_by(record, None, "2026-12-24T10:00:03Z"),
+        ),
+        (
+            "a lost device whose driver's event the cause does not state",
+            &caused("Exit::Rerun(ControllerEvent)"),
+        ),
+        (
+            "a controller that was reset",
+            &caused("Exit::Rerun(ControllerEvent): Reset"),
+        ),
+        (
+            "a command the controller aborted",
+            &caused("Exit::Rerun(ControllerEvent): Abort"),
+        ),
+        (
+            "a queue the controller deleted",
+            &caused("Exit::Rerun(ControllerEvent): QueueDelete"),
+        ),
+        (
+            "a stop that was requested ahead of the device's loss",
+            &caused("Exit::Rerun(ControllerEvent): DeviceRequest; a stop was requested"),
+        ),
+        (
+            "a kind behind the request's",
+            &caused("Exit::Rerun(ControllerEvent): DeviceRequested"),
         ),
         ("a deposed former", &caused("Exit::Deposed")),
         ("a former that parked retired", &caused("Exit::Retired")),
@@ -683,19 +711,19 @@ fn a_silent_former_reads_check_6_silent_where_its_end_is_another_than_the_loss_o
         ("a former that unwound", &caused("Exit::Rerun(Unwound)")),
         (
             "a former that faulted",
-            &caused("Exit::Fault: Exit::Rerun(ControllerEvent)"),
+            &caused("Exit::Fault: Exit::Rerun(ControllerEvent): DeviceRequest"),
         ),
         (
             "a lost device beside a failed clock",
-            &caused("clock, Exit::Rerun(ControllerEvent)"),
+            &caused("clock, Exit::Rerun(ControllerEvent): DeviceRequest"),
         ),
         (
             "a lost device beside a store lane whose end unwound",
-            &caused("Exit::Rerun(ControllerEvent); the store lane's end unwound"),
+            &caused("Exit::Rerun(ControllerEvent); the store lane's end unwound: DeviceRequest"),
         ),
         (
             "the cause in another case",
-            &caused("exit::rerun(controllerevent)"),
+            &caused("exit::rerun(controllerevent): devicerequest"),
         ),
         (
             "an end ahead of the detach's ask",
@@ -782,4 +810,41 @@ fn a_line_behind_last_seq_beside_a_former_s_rightful_end_reads_check_6() {
     );
     let ended = json!({"judged": "ended", "cause": LOST, "at": "2026-12-24T10:00:03Z"});
     assert_eq!(result["former"], ended, "the way the former was judged");
+}
+
+#[test]
+fn the_result_states_the_former_only_where_rule_6_judged_it() {
+    use super::super::rules::Arm;
+    type Planted<'p> = &'p dyn Fn(&mut Mem);
+    let stale: Planted<'_> = &|mem| {
+        mem.held.insert(key_of(Fate::Invalidated), 1);
+    };
+    let lost: Planted<'_> = &|mem| {
+        mem.held.remove(&key_of(Fate::Once));
+    };
+    let sound: Planted<'_> = &|_| {};
+    let rows: [(&str, Arm, Planted<'_>, &str, bool); 6] = [
+        ("a pass", Arm::Event, sound, OPENED_WARM, true),
+        ("a pass", Arm::Control, sound, OPENED_WARM, false),
+        ("a stale hit", Arm::Event, stale, "check:2", false),
+        ("a stale hit", Arm::Control, stale, "check:2", false),
+        ("a lost fill", Arm::Event, lost, "check:3", false),
+        ("a lost fill", Arm::Control, lost, "check:3", false),
+    ];
+    for ended in [false, true] {
+        for (what, arm, plant, reason, stated) in rows {
+            let (mut cell, mut mem) = taken_over(Opened::Warm, true);
+            cell.exercise.arm = arm;
+            let record = match ended {
+                true => ended_by(probed(&cell, &[]), Some(LOST), "2026-12-24T10:00:03Z"),
+                false => probed(&cell, &ANSWERED),
+            };
+            given(&mut cell, &record);
+            plant(&mut mem);
+            let result = resulted(&cell, &mut mem);
+            let what = format!("{what} under {arm:?}, a former that ended: {ended}: {result}");
+            assert_eq!(result["reason_code"], json!(reason), "{what}");
+            assert_eq!(result.get("former").is_some(), stated, "{what}");
+        }
+    }
 }

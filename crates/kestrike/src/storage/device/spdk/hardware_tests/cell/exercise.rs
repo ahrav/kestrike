@@ -219,16 +219,22 @@ Optional:
                              which shows no reply and no acknowledgment, with one silence excepted: a
                              former owner that the product ended on the request for its device. The
                              record shows it where nobody listened at mark and at probe and its
-                             former_end states the cause Exit::Rerun(ControllerEvent) at an instant at or
-                             behind the last acknowledgment's and the detach's ask and ahead of the
-                             second listing's; every other end, and a former with no end record, reads
-                             check:6-silent. RESULT's member former states which way the former was
-                             judged: judged answered with its replies, or judged ended with the cause
-                             and the instant; under check:6-silent RESULT holds no such member. A pass
-                             by the former's end shows that it ran and acknowledged up to the detach,
-                             that the product ended its tenure on the request for its device and that
-                             its ledger holds no line behind last_seq; it shows no former owner that
-                             lives on behind the takeover. The record states
+                             former_end states the cause Exit::Rerun(ControllerEvent): DeviceRequest,
+                             the words of the tenure's end and the kind of the event its driver held,
+                             at an instant at or behind the last acknowledgment's and the detach's ask
+                             and ahead of the second listing's; every other end reads check:6-silent: a
+                             cause that states no kind, another kind or a requested stop, and a former
+                             with no end record. RESULT's member former states which way rule 6 judged
+                             the former: judged answered with its replies, or judged ended with the
+                             cause and the instant. It stands under the event arm where the check
+                             passes or reads check:6; under check:6-silent, under the control arm and
+                             behind a failure of rules 1 to 3 RESULT holds no such member. A pass by
+                             the former's end shows that the former's last recorded acknowledgment is
+                             not behind its end, whose instant the record gives, that the product
+                             ended its tenure on the request for its device, which the kind states,
+                             and that its ledger holds no line behind last_seq; it shows no former
+                             owner that lives on behind the takeover, and the end record does not say
+                             whether the driver's stop was proven. The record states
                              the store as carried: rule 2 then holds a hit to the former's lines at or
                              below last_seq ahead of the cell's own, and at the open that took the store
                              over rule 3 owes a warm open and a hit of each key whose last such line is
@@ -1767,7 +1773,12 @@ pub(crate) fn judged_under(
     if let Some(order) = case.order().filter(|_| failed.is_none()) {
         result["order"] = order.word().into();
     }
-    match boundary.as_ref().and_then(Boundary::former) {
+    let sixth = arm == Arm::Event && matches!(failed, None | Some("6" | "6-silent"));
+    match boundary
+        .as_ref()
+        .filter(|_| sixth)
+        .and_then(Boundary::former)
+    {
         Some(Former::Answered(replies)) => {
             let replies: Vec<[&str; 2]> = (replies.iter())
                 .map(|(op, outcome)| [op.word(), outcome.word()])

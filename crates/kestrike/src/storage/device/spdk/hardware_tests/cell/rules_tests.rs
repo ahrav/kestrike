@@ -5386,7 +5386,10 @@ fn a_silent_former_whose_own_end_the_boundary_states_passes_rule_6_and_a_late_li
         let case = scene.case(&warm, &held, record);
         (case.verdict(), case.successor())
     };
-    let end = ("Exit::Rerun(ControllerEvent)", "2026-12-24T10:00:03Z");
+    let end = (
+        "Exit::Rerun(ControllerEvent): DeviceRequest",
+        "2026-12-24T10:00:03Z",
+    );
     let ended = Takeover {
         silent: true,
         ended: Some(end),

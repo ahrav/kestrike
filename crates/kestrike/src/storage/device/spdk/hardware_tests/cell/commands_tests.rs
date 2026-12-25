@@ -22294,7 +22294,7 @@ fn an_owner_s_failed_end_record_states_the_cause_its_tenure_hands_and_every_othe
             "{{\"cycle\":4,\"form\":1,\"ordinal\":{ordinal},\"run\":\"made-run-1\",\"status\":1}}\n"
         )
     };
-    let lost = "Exit::Rerun(ControllerEvent)";
+    let lost = "Exit::Rerun(ControllerEvent): DeviceRequest";
     let parted = |clean: bool, cause: &str| Parted {
         clean,
         cause: Some(cause.to_owned()),
@@ -22302,7 +22302,7 @@ fn an_owner_s_failed_end_record_states_the_cause_its_tenure_hands_and_every_othe
     started(&scratch.held_at(dir), 1);
     assert_eq!(owned(&base, 1, |_| parted(false, lost)), 1);
     let caused = concat!(
-        "{\"cause\":\"Exit::Rerun(ControllerEvent)\",\"cycle\":4,\"form\":1,\"ordinal\":1,",
+        "{\"cause\":\"Exit::Rerun(ControllerEvent): DeviceRequest\",\"cycle\":4,\"form\":1,\"ordinal\":1,",
         "\"run\":\"made-run-1\",\"status\":1}\n"
     );
     assert_eq!(end(1).as_deref(), Some(caused));

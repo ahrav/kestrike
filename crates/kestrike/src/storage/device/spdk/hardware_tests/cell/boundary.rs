@@ -22,8 +22,8 @@ pub(crate) const LIMITS: [&str; 6] = [
     "ended-former-unasked",
 ];
 pub(crate) const UNMARKED: &str = "KESTRIKE_CELL_BOUNDARY: unset: a successor under the gated owner is judged by its takeover boundary";
-/// The words the product states of a tenure that ended on the loss of its device, as the gated owner's end record gives them in `cause`.
-pub(crate) const LOST_DEVICE: &str = "Exit::Rerun(ControllerEvent)";
+/// `left` requires the gated owner's end-record `cause` to match the full string, including `DeviceRequest`, to recognize device loss.
+pub(crate) const LOST_DEVICE: &str = "Exit::Rerun(ControllerEvent): DeviceRequest";
 const MEMBERS: usize = 18;
 const ASKS: [Op; 2] = [Op::Fill, Op::Get];
 

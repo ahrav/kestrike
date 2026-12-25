@@ -652,7 +652,7 @@ fn probe_refuses_a_session_at_or_below_the_former_s_a_missing_or_probed_record_a
     assert_eq!(unmarked.record(), None);
 }
 
-const LOST: &str = "Exit::Rerun(ControllerEvent)";
+const LOST: &str = "Exit::Rerun(ControllerEvent): DeviceRequest";
 const ENDED: u64 = WRITTEN + 33;
 
 /// The end record of the former's start 1, written out by hand for the fixture's run and cycle.

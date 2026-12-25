@@ -1340,9 +1340,14 @@ the record as `mark` left it.
 
 Where nobody listened at the socket at the case's first look and at its second, the case asked nothing, and
 it reads the end record of the last start, `cell-end.<ordinal>`. The gated owner's end record of a tenure
-that ended by another road than a stop request holds one member more than the cell's failed line, `cause`,
-the words of the tenure's end: `Exit::Rerun(ControllerEvent)` for a tenure whose device the kernel asked the
-driver to release. The case states `former_end`: `cause`, that member or null where the end record states
+that ended by another exit than a stop holds one member more than the cell's failed line, `cause`. It states
+the words of the tenure's end, then `: ` and the kind of the first controller event that the owner's driver
+held when the owner handed it back for its stop, `Reset`, `Abort`, `QueueDelete` or `DeviceRequest`, then
+`; a stop was requested` where the owner had read a stop request of its unit by its tenure's end. A tenure
+whose device the kernel asked the driver to release, with no stop requested, states
+`Exit::Rerun(ControllerEvent): DeviceRequest`. A cause with no kind is that of a tenure whose driver was not
+handed back; the words `Exit::Rerun(ControllerEvent)` alone stand for each of the four kinds and do not show
+the request. The end record does not say whether the driver's stop was proven. The case states `former_end`: `cause`, that member or null where the end record states
 none, and `at`, the end record's modification time in whole seconds by this host's clock. `former_end` is
 null where no end record of the last start stands, as behind a killed owner, where the entry at that name is
 an end record of another run, cycle or start, and where an owner listened at either look. The case exits 2 for
@@ -1365,15 +1370,19 @@ pass, since the control arm judges rules 1 to 3 alone:
 | names no successor session, or holds fewer than two replies with no `silent` | exit 2 |
 | holds an `acked` fill, a `hit` or a `mismatched` get, or the peer's ledger holds a line behind `last_seq` | `check:6` |
 | states a `last_acknowledged` whose instant lies behind the second listing's | `check:6`: that line counts as one behind the boundary |
-| states `silent` as `ended` with `listened` false and a `former_end` whose `cause` is `Exit::Rerun(ControllerEvent)` and whose `at` lies at or behind `last_acknowledged.at` and `asked` and ahead of the second listing's instant | rule 6 judges the former by its end: a pass, or `check:6` where the peer's ledger holds a line behind `last_seq` |
-| states `silent`, either word, in any other form: no `former_end`, a `cause` that is null or holds other words, an `at` outside those instants, a `listened` that is true | `check:6-silent`: no reply shows what the former would have answered, and none shows an acknowledgment |
+| states `silent` as `ended` with `listened` false and a `former_end` whose `cause` is `Exit::Rerun(ControllerEvent): DeviceRequest` and whose `at` lies at or behind `last_acknowledged.at` and `asked` and ahead of the second listing's instant | rule 6 judges the former by its end: a pass, or `check:6` where the peer's ledger holds a line behind `last_seq` |
+| states `silent`, either word, in any other form: no `former_end`, a `cause` that is null, states no kind, another kind or a requested stop, or holds other words, an `at` outside those instants, a `listened` that is true | `check:6-silent`: no reply shows what the former would have answered, and none shows an acknowledgment |
 
 A reply of `error`, `refused` or `miss` is neither an acknowledgment nor a hit: it shows no acknowledgment,
 and not that the former sent no byte. `RESULT` and the report carry `former`, which states the way rule 6
 judged the former owner: `judged` as `answered` with `replies`, or `judged` as `ended` with `cause` and `at`.
-Under `check:6-silent` they carry no such member. A pass with a former that ended shows that the former ran
-and acknowledged up to the detach, that the product ended its tenure on the request for its device, and that
-its ledger holds no line behind `last_seq`. It shows no former owner that lives on behind the takeover: a
+The member stands where rule 6 judged the former by one of the two: under the event arm, where the check
+passes or reads `check:6`. Under `check:6-silent`, under the control arm and behind a failure of rules 1 to 3
+they carry no such member. A pass with a former that ended shows that the former's last recorded
+acknowledgment is not behind its end, whose instant the record gives as `former_end.at`, that the product
+ended its tenure on the request for its device, and that its ledger holds no line behind `last_seq`. The kind
+in the cause shows the request: a cause with no kind does not show it, and does not pass. A pass with a
+former that ended shows no former owner that lives on behind the takeover: a
 former that answers `probe` shows that one. The three instants that bound `at` come from two clocks, the
 former host's and the caller's, so the comparison holds as far as the two agree to the second. Over the carried store the
 successor's first open owes a warm open and a hit of each key whose last line at or below `last_seq` is a
@@ -1391,9 +1400,12 @@ record names, and rule 3 reads it as a cell's own restart. Behind `CLOCK`, `chec
 names in no line, `hit`, and the keys `missed` and `excused` by number. Behind the successor's own fill `owed`
 reads 0: the caller takes the takeover's proof from the first check alone.
 
-A pass shows the former's two replies, its ledger and the successor's answers on this pair of hosts. One
-rule compares instants: the last acknowledgment's with the second listing's, the former host's clock with the
-caller's. The other instants stand in the record for a reader. The check does not tell by which sequence the successor's open took the volume.
+A pass shows the former's two replies or its end, its ledger and the successor's answers on this pair of
+hosts. One rule compares instants, rule 6, in three comparisons. For every former it holds the last
+acknowledgment's instant to the second listing's. For a former judged by its end it also holds the end's
+instant to lie at or behind the last acknowledgment's and the detach's ask, and ahead of the second
+listing's. The last acknowledgment's instant and the end's are the former host's clock, and the ask's and the
+listings' are the caller's. The other instants stand in the record for a reader. The check does not tell by which sequence the successor's open took the volume.
 
 ## The successor's cases
 
