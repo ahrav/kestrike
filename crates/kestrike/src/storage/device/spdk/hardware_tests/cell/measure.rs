@@ -304,9 +304,12 @@ pub(crate) fn marked(state: &Path, boot: &str) -> Result<(), String> {
     stale_mark(state, boot).map(drop)
 }
 
-/// `carried` is a start's read of the stop mark ahead of its owner. Here it carries no mark: every reading is [`marked`]'s, so a mark of the running boot refuses the start, and the answer holds no standing line.
+/// `carried` is a start's read of the stop mark ahead of its owner. A well-formed mark of the running boot is carried, untouched, to the owner's own read, which lifts it behind the proof alone ([`binding::quiet`]): the answer is `Ok` with [`marked`]'s standing line, for whatever may not run under such a mark. Every other reading is [`marked`]'s: `Ok(None)` for no mark and for a stale one, and its refusal for a malformed mark. The read writes nothing.
 pub(crate) fn carried(state: &Path, boot: &str) -> Result<Option<String>, String> {
-    marked(state, boot).map(|()| None)
+    match (marked_now(state, boot), marked(state, boot)) {
+        (true, Err(standing)) => Ok(Some(standing)),
+        (_, read) => read.map(|()| None),
+    }
 }
 
 /// Whether the stop mark holds the well-formed `boot`: the mark that a killed owner of this boot leaves, and that an unproven stop of this boot writes. [`marked`] refuses it, and the read of the mark ahead of an environment, [`binding::quiet`], lifts it behind its proof alone. A mark that cannot be read is no mark of this boot here, and `marked` answers for it.
