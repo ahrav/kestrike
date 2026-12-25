@@ -2641,6 +2641,49 @@ fn a_record_whose_line_does_not_sync_changes_no_reply_and_takes_no_later_line() 
     assert_eq!(ends(&kept.lines()), [unsynced]);
 }
 
+/// Where no drain stands and the stream takes the whole reply, the reply reaches the client ahead of the sync of
+/// its line: the record's sync here returns once the client has read its reply, or at the cases' span, and
+/// states which. A turn that synced the line ahead of the channel's turn would hold the reply behind that wait.
+#[test]
+fn a_fill_s_reply_reaches_its_client_ahead_of_the_sync_of_its_line() {
+    struct Waiting(Arc<AtomicBool>, Rc<Cell<Option<bool>>>);
+    impl super::hold::Journal for Waiting {
+        fn append(&mut self, _: &[u8]) -> std::io::Result<()> {
+            Ok(())
+        }
+
+        fn sync(&mut self) -> std::io::Result<()> {
+            let started = std::time::Instant::now();
+            while !self.0.load(Ordering::Acquire) && started.elapsed() < SPAN {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            self.1.set(Some(self.0.load(Ordering::Acquire)));
+            Ok(())
+        }
+    }
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let (answered, ahead) = (Arc::new(AtomicBool::new(false)), Rc::new(Cell::new(None)));
+    let create = |_: &std::path::Path, _: &str| {
+        let waiting = Waiting(Arc::clone(&answered), Rc::clone(&ahead));
+        Ok(Box::new(waiting) as Box<dyn super::hold::Journal>)
+    };
+    let armed = Run {
+        requested: Some(&answered),
+        endings: Some(&create),
+        ..Run::of(1)
+    };
+    let rigged = (&mut rig, &mut Doubled::new(), &setup);
+    let (_, replies) = served(rigged, armed, Plant::default(), &[fill(6, 1, 0)]);
+    assert_eq!(replied(&replies), [Replied::Acked]);
+    assert_eq!(
+        ahead.get(),
+        Some(true),
+        "the reply was read ahead of the sync"
+    );
+}
+
 /// The twin of the pattern's case with the record armed: every act is acknowledged as there, and the record
 /// holds one line for each act in the pattern's order, a fill's `published` at `data` and an invalidation's
 /// `acked`. The warm tenure, armed too, serves gets alone: it ends no fill and no invalidation and creates no

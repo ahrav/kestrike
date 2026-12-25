@@ -33,7 +33,7 @@ use super::hold::Journal;
 use crate::net::UploadOutcome;
 
 /// The kind of the record's name: the start of ordinal `n` writes `cell-endings.<n>`.
-pub(crate) const KIND: &str = "endings";
+const KIND: &str = "endings";
 
 /// How a fill or an invalidation ended, ahead of the fold into the channel's outcome. The first four are the
 /// client's ends of a put and the next four the operations' own; `Acked` is an invalidation's, and `Unstarted`
@@ -105,10 +105,10 @@ pub(super) enum Phase {
 
 impl Phase {
     /// The stage of a fill by what the operations hold of it: whether the client admitted the put, whether it
-    /// took the put's PREPARE, and the count of the fragments it took. `None` for a put the client did not
-    /// admit, whose stage the operations cannot tell.
-    pub(super) fn of(admitted: bool, prepared: bool, fragments: u32) -> Option<Self> {
-        match (admitted, prepared, fragments) {
+    /// took the put's PREPARE, and the index of the fill's next fragment, which passes 0 once the client took
+    /// one. `None` for a put the client did not admit, whose stage the operations cannot tell.
+    pub(super) fn of(admitted: bool, prepared: bool, next: u32) -> Option<Self> {
+        match (admitted, prepared, next) {
             (false, ..) => None,
             (true, false, _) => Some(Self::Begin),
             (true, true, 0) => Some(Self::Reserve),
@@ -138,21 +138,21 @@ pub(super) struct Ended {
 /// that the serving turn took behind its poll of the operations.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Line {
-    pub(crate) form: u64,
-    pub(crate) run: String,
-    pub(crate) cycle: u64,
-    pub(crate) start: u64,
-    pub(crate) session: u64,
-    pub(crate) seq: u64,
-    pub(crate) op: String,
-    pub(crate) key: u64,
-    pub(crate) version: u64,
-    pub(crate) arrival: u64,
-    pub(crate) ending: String,
-    pub(crate) status: Option<u16>,
-    pub(crate) phase: Option<String>,
-    pub(crate) turn_us: Option<u64>,
+pub(super) struct Line {
+    pub(super) form: u64,
+    pub(super) run: String,
+    pub(super) cycle: u64,
+    pub(super) start: u64,
+    pub(super) session: u64,
+    pub(super) seq: u64,
+    pub(super) op: String,
+    pub(super) key: u64,
+    pub(super) version: u64,
+    pub(super) arrival: u64,
+    pub(super) ending: String,
+    pub(super) status: Option<u16>,
+    pub(super) phase: Option<String>,
+    pub(super) turn_us: Option<u64>,
 }
 
 /// Creates the journal of a record at a name in a directory. A unit's tenure is given [`filed`].
@@ -179,7 +179,7 @@ impl Journal for Appender {
 ///
 /// `AlreadyExists` where an entry stands at the name, and the error of the open or of the directory's sync; a
 /// file created ahead of a failed sync stays.
-pub(crate) fn filed(dir: &Path, name: &str) -> io::Result<Box<dyn Journal>> {
+pub(super) fn filed(dir: &Path, name: &str) -> io::Result<Box<dyn Journal>> {
     let file = std::fs::OpenOptions::new()
         .append(true)
         .create_new(true)
@@ -292,19 +292,20 @@ impl Record {
 /// A record as [`read`] takes it: its whole lines in the file's order, and whether bytes of a line that was
 /// cut ahead of its line feed stand behind them.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Read {
-    pub(crate) lines: Vec<Line>,
-    pub(crate) cut: bool,
+pub(super) struct Read {
+    pub(super) lines: Vec<Line>,
+    pub(super) cut: bool,
 }
 
 /// `read` reads the record of the start `start` in `dir`. It returns `None` where no entry stands at the
-/// record's name: the start's words armed no record, or its tenure ended no fill and no invalidation.
+/// record's name: the start's words armed no record, its tenure ended no fill and no invalidation, or the
+/// record's file was not created.
 ///
 /// # Errors
 ///
 /// `read` names the record and none of its text: for an entry it cannot read, and for a whole line that is no
 /// JSON object of [`Line`]'s members, a line with a member outside them among those.
-pub(crate) fn read(dir: &Path, start: u64) -> Result<Option<Read>, String> {
+pub(super) fn read(dir: &Path, start: u64) -> Result<Option<Read>, String> {
     let name = record_name(KIND, start);
     let bytes = match std::fs::read(dir.join(&name)) {
         Ok(bytes) => bytes,
