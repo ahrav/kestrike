@@ -1,0 +1,12 @@
+[package]
+name = "frontend-threads"
+version = "0.1.0"
+edition = "2024"
+description = "The compiler wrapper of the local loop: the compiler of a package Cargo was asked to build runs its front end on eight threads."
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/ahrav/kestrike"
+publish = false
+
+# Its own workspace, so the repository's workspace neither builds this package
+# nor holds it in its lockfile.
+[workspace]

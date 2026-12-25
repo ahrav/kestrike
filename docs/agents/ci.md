@@ -7185,3 +7185,47 @@ pending run is not a passing gate. The closed-event workflow
 shares the pull-request group and has no runnable job, checkout, token
 permissions, or Rust gate. Verify cancellation of queued and running work on
 GitHub; the local contract test does not exercise GitHub's scheduler.
+
+## The loop's values
+
+`AGENTS.md` gives the `cargo check`, `cargo clippy` and `cargo test` commands
+of a change's local loop a compiler wrapper and two profile values. This
+section says what each does.
+
+The two profile values, `CARGO_PROFILE_DEV_OPT_LEVEL=1` and
+`CARGO_PROFILE_DEV_DEBUG=line-tables-only`, are the `workspace` lane's. The
+library and simulation tests then run several times faster, and a change of
+the values rebuilds the affected artifacts.
+
+The wrapper is the program of `scripts/frontend-threads`, a package with a
+workspace of its own, which no command over the repository's workspace
+builds. Build it once in a checkout, from the checkout's top and with no
+wrapper named:
+
+```sh
+cargo build --manifest-path scripts/frontend-threads/Cargo.toml --target-dir target
+```
+
+That writes `target/debug/frontend-threads`, the path the loop's commands
+name from the checkout's top. Cargo then starts each compiler through the
+wrapper. The compiler of a package the command selected, which is a
+workspace member, starts with `-Z threads=8` behind its arguments and, in its
+own environment alone, `RUSTC_BOOTSTRAP=1`, by which the pinned stable
+compiler takes that flag, and runs its front end on up to eight threads.
+Every other compiler starts as it does without the wrapper: a dependency's,
+a dependency's build script's, and a member's where the command builds it
+only as a dependency of the package it selected. A build that starts from an
+empty target directory, or behind a change of many files such as a take of
+`main`, is the one the threads shorten; the rebuild behind an edit of one
+function is not.
+
+The flag is the compiler's unstable `-Z threads`. The variable that admits it
+would also admit a crate's `#![feature]` attributes, and no crate of the
+workspace holds one. Cargo keeps no record of the wrapper in a unit's
+fingerprint, so naming or dropping it rebuilds nothing. Every process the
+command starts inherits `RUSTC_WRAPPER`, a test executable of `cargo test`
+among them, so a case that starts Cargo starts its compilers through the
+wrapper as well. The lanes and the hooks leave the variable unset, and no
+lane runs the package's own cases:
+`cargo test --manifest-path scripts/frontend-threads/Cargo.toml --target-dir target`
+runs them.
