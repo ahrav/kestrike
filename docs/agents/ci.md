@@ -3808,9 +3808,13 @@ owner cases of the gated hardware tests, which build in `cell_unit`, include `ho
 `bind::authority_tests` reads `host/fencer.rs` and the simulation's source guard
 `sim::chaos_guard_tests` reads each source of the crate for a `chaos!` call and for a nonblocking
 attempt, of which its table of declined attempts names one in `host/link.rs` and one in
-`host/lane.rs`;
+`host/lane.rs`, and the case
+`program::each_value_the_programs_state_again_stands_once_in_its_rust_source_and_once_in_c` of
+`crates/kestrike-c/tests/c_client.rs`, which `cargo test -p kestrike-c --test c_client` runs, asserts
+one whole line of `host/keys.rs`, the declaration of `EPOCH`, and one of `host/config.rs`, the
+declaration of `FILE_BYTES`;
 each path here that opens with `host/` stands under `crates/kestrike/src/`,
-and the crate is `kestrike`.
+and the crate of every case but the last is `kestrike`.
 
 ## The test inventory and the obligation catalog
 
