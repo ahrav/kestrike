@@ -4183,11 +4183,12 @@ fn a_reset_cut_behind_its_first_removal_over_a_shard_record_leaves_a_store_the_o
     // An entry's device and inode in the rows: its place in the listing.
     let file = |at: usize| (0, at as u64);
     let ends = |listed: &[&str], shard: Option<usize>, watermark: Option<usize>| {
-        let mut order: Vec<String> = listed.iter().map(|name| (*name).to_owned()).collect();
+        let mut order: Vec<std::ffi::OsString> = listed.iter().map(Into::into).collect();
         let files: Vec<(u64, u64)> = (0..listed.len()).map(file).collect();
         reset_order(&mut order, &files, shard.map(file), watermark.map(file)).unwrap();
         assert_eq!(order.len(), listed.len());
-        (order[0].clone(), order[listed.len() - 1].clone())
+        let text = |name: &std::ffi::OsString| name.to_str().unwrap().to_owned();
+        (text(&order[0]), text(&order[listed.len() - 1]))
     };
     let name = str::to_owned;
     assert_eq!(
@@ -4288,8 +4289,10 @@ fn a_reset_s_order_tells_a_record_by_what_its_exact_name_resolves_to_and_refuses
  {
     let file = |at: usize| (7, at as u64);
     let ordered = |listed: &[&str], files: &[(u64, u64)], shard, watermark| {
-        let mut order: Vec<String> = listed.iter().map(|name| (*name).to_owned()).collect();
-        reset_order(&mut order, files, shard, watermark).map(|()| order)
+        let mut order: Vec<std::ffi::OsString> = listed.iter().map(Into::into).collect();
+        let text = |name: std::ffi::OsString| name.into_string().unwrap();
+        reset_order(&mut order, files, shard, watermark)
+            .map(|()| order.into_iter().map(text).collect::<Vec<String>>())
     };
     let apart = |listed: &[&str], shard: Option<usize>, watermark: Option<usize>| {
         let files: Vec<(u64, u64)> = (0..listed.len()).map(file).collect();
@@ -4688,6 +4691,71 @@ fn a_reset_over_a_store_with_no_shard_record_refuses_a_plan_that_removes_a_secon
     );
 }
 
+#[test]
+fn a_reset_refused_over_a_kept_staging_entry_removes_nothing_and_takes_the_entry_moved_aside_by_its_bytes()
+ {
+    use std::os::unix::ffi::OsStrExt;
+    let rows: [(&str, &[u8], &str); 2] = [
+        (
+            "reset-kept-shard",
+            b"shard-1.tmp",
+            "of a record its first run creates",
+        ),
+        ("reset-kept-bytes", b"watermark.t\xffmp", "of its watermark"),
+    ];
+    let entries = |dir: &Path| {
+        let held = |entry: std::io::Result<fs::DirEntry>| {
+            let entry = entry.unwrap();
+            (entry.file_name(), fs::read(entry.path()).ok())
+        };
+        let mut entries: Vec<_> = fs::read_dir(dir).unwrap().map(held).collect();
+        entries.sort();
+        entries
+    };
+    for (name, kept, what) in rows {
+        let (state, mut lock) = shardless(name);
+        let store = state.join(STORE_DIR);
+        fs::write(state.join("authority"), b"a local record").unwrap();
+        let kept = std::ffi::OsStr::from_bytes(kept);
+        staged(&store.join(kept), b"a cut record");
+        let before = volume_session(&mut lock, "vol-0a").map(drop);
+        assert!(before.is_err(), "{name}: the open over the kept entry");
+        let stood = [entries(&store), entries(&state)];
+        let (ended, removal) = reset_stopped_behind_its_first_removal(&mut lock);
+        let refused = ended.unwrap_err();
+        assert!(
+            refused.contains(what) && refused.contains("so nothing is removed"),
+            "{name}: {refused}"
+        );
+        assert!(!removal, "{name}: the refused reset reached no removal");
+        assert_eq!(
+            [entries(&store), entries(&state)],
+            stood,
+            "{name}: every entry of the store and of the state directory stands with its bytes"
+        );
+        let mut aside = kept.to_owned();
+        aside.push(".legacy");
+        fs::rename(store.join(kept), store.join(&aside)).unwrap();
+        let run = volume_session(&mut lock, "vol-0a").unwrap();
+        assert_eq!(run.epoch().get(), 2, "{name}: a first run behind the move");
+        assert_eq!(
+            fs::read(state.join("authority")).unwrap(),
+            b"a local record",
+            "{name}: the local record stands whole beside the run"
+        );
+        let left = fs::read_dir(&store).unwrap().count() + 1;
+        assert_eq!(
+            emptied(&mut lock, &[]),
+            Ok(left),
+            "{name}: the reset behind the run"
+        );
+        assert_eq!(entries(&store), [], "{name}: the moved entry is gone");
+        assert!(!state.join("authority").exists(), "{name}");
+        drop(lock);
+        remove(&state);
+    }
+}
+
 /// A first coverage page that the session's create of the shard refuses: one whose contents hold no slot,
 /// and a complete empty page at its first version whose mode is not the owner's 0600, which a create under
 /// a mask that takes the owner's write bit publishes. The session's open refuses the store for the page, the
@@ -4945,6 +5013,11 @@ fn a_reset_refuses_a_plan_over_a_first_page_that_takes_no_open_for_writing() {
         ended.contains("its first coverage page \"page-1-0\"")
             && ended.contains("so nothing is removed"),
         "{ended}"
+    );
+    assert!(
+        ended.ends_with(": keep the page, end what refused the open, and run the reset again")
+            && !ended.contains("remove that page"),
+        "a failed open names no removal of the page: {ended}"
     );
     assert!(!removal, "the refused plan reached no removal");
     let behind = behind.map(|session| session.epoch().get()).unwrap_err();
@@ -5365,7 +5438,7 @@ fn the_reset_s_look_judges_a_staging_entry_of_the_watermark_as_the_sweep_of_an_o
         let store = LocalStore::over(dir.clone(), owner).unwrap();
         // The store directory as the reset lists it: each name with its device and inode, and what the
         // watermark's name resolves to.
-        let file = |name: &str| {
+        let file = |name: &std::ffi::OsStr| {
             let entry = fs::symlink_metadata(dir.at(name)).ok()?;
             Some((entry.dev(), entry.ino()))
         };
@@ -5374,7 +5447,14 @@ fn the_reset_s_look_judges_a_staging_entry_of_the_watermark_as_the_sweep_of_an_o
         // The lookup's failure, where the image has one, and whether the call it is set ahead of ran it.
         let fail = || OWNER_ERRNO.set((fault == "lookup").then_some(libc::ENOENT));
         fail();
-        let look = || unguarded(&store, file("watermark"), (&names[..], &listed[..]), &[]);
+        let look = || {
+            unguarded(
+                &store,
+                file("watermark".as_ref()),
+                (&names[..], &listed[..]),
+                &[],
+            )
+        };
         let (looked, steps) = scripted_run(&[], |_| (), look);
         assert_eq!(OWNER_ERRNO.take(), None, "{what}: the look's load");
         drop(store);
@@ -5438,13 +5518,20 @@ fn the_reset_s_look_refuses_a_plan_over_a_marked_stage_whose_layout_the_sweep_ke
     );
     staged(&directory.join("watermark.tmp"), &stage);
     let store = LocalStore::over(dir.clone(), owner).unwrap();
-    let file = |name: &str| {
+    let file = |name: &std::ffi::OsStr| {
         let entry = fs::symlink_metadata(dir.at(name)).ok()?;
         Some((entry.dev(), entry.ino()))
     };
     let names = dir.names().unwrap();
     let listed: Vec<_> = names.iter().map(|name| file(name).unwrap()).collect();
-    let look = || unguarded(&store, file("watermark"), (&names[..], &listed[..]), &[]);
+    let look = || {
+        unguarded(
+            &store,
+            file("watermark".as_ref()),
+            (&names[..], &listed[..]),
+            &[],
+        )
+    };
     let (looked, steps) = scripted_run(&[], |_| (), look);
     drop(store);
     let read_only = steps.iter().all(|(step, _)| *step == RecordStep::Probe);
@@ -5609,20 +5696,27 @@ fn the_reset_s_look_refuses_a_plan_where_a_first_run_record_s_staging_name_resol
         staged(&directory.join(staging), b"");
         let held = contents(&directory);
         let store = LocalStore::over(dir.clone(), owner).unwrap();
-        let file = |name: &str| {
+        let file = |name: &std::ffi::OsStr| {
             let entry = fs::symlink_metadata(dir.at(name)).ok()?;
             Some((entry.dev(), entry.ino()))
         };
         let names = dir.names().unwrap();
         let listed: Vec<_> = names.iter().map(|name| file(name).unwrap()).collect();
-        let respell = |name: &String| match name == staging {
-            true => respelled.to_owned(),
+        let respell = |name: &std::ffi::OsString| match *name == *staging {
+            true => respelled.into(),
             false => name.clone(),
         };
-        let folded: Vec<String> = names.iter().map(respell).collect();
+        let folded: Vec<std::ffi::OsString> = names.iter().map(respell).collect();
         let entry = format!("the staging entry {staging:?} of a record its first run creates");
-        let look = |names: &[String]| {
-            let look = || unguarded(&store, file("watermark"), (names, &listed[..]), &[]);
+        let look = |names: &[std::ffi::OsString]| {
+            let look = || {
+                unguarded(
+                    &store,
+                    file("watermark".as_ref()),
+                    (names, &listed[..]),
+                    &[],
+                )
+            };
             let (looked, steps) = scripted_run(&[], |_| (), look);
             let read_only = steps.iter().all(|(step, _)| *step == RecordStep::Probe);
             assert!(read_only, "{staging}: the look's steps: {steps:?}");

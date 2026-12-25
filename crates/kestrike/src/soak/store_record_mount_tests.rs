@@ -755,7 +755,7 @@ fn later_looks_at_a_covered_watermark(root: &Path) -> Result<Vec<String>, i32> {
         |dir: &Path, resolved: bool, recorded: &[(std::ffi::OsString, (u64, u64))]| -> Look {
             let held = HeldDir::open(dir).map_err(|_| NO_STORE)?;
             let names = held.names().map_err(|_| NO_STORE)?;
-            let file = |name: &String| {
+            let file = |name: &std::ffi::OsString| {
                 let entry = fs::symlink_metadata(held.at(name)).map_err(|_| NO_STORE)?;
                 Ok((entry.dev(), entry.ino()))
             };

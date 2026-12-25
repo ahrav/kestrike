@@ -75,13 +75,20 @@ fn the_reset_s_look_refuses_a_plan_where_the_watermark_s_load_returns_a_placemen
     let dir = HeldDir::open(&directory).unwrap();
     let owner = fs::metadata("/proc/self").unwrap().uid();
     let store = LocalStore::over(dir.clone(), owner).unwrap();
-    let file = |name: &str| {
+    let file = |name: &std::ffi::OsStr| {
         let entry = fs::symlink_metadata(dir.at(name)).ok()?;
         Some((entry.dev(), entry.ino()))
     };
     let names = dir.names().unwrap();
     let listed: Vec<_> = names.iter().map(|name| file(name).unwrap()).collect();
-    let look = || unguarded(&store, file("watermark"), (&names[..], &listed[..]), &[]);
+    let look = || {
+        unguarded(
+            &store,
+            file("watermark".as_ref()),
+            (&names[..], &listed[..]),
+            &[],
+        )
+    };
     crate::bind::UNREPORTED.set(libc::STATX_MNT_ID);
     let unread = look();
     crate::bind::UNREPORTED.set(0);

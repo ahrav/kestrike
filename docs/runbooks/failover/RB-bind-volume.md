@@ -2018,7 +2018,13 @@ What the read does not see:
     clears the staging name and shows nothing more: it does not show that a later run of `kestrike-soak` passes
     its receipt check or starts. A lab build's `reset` removes each regular file of `soak-store` and each
     regular file of the state directory whose name opens with `authority-refused-` or `authority-unconfirmed-`,
-    a `.legacy` file among them, and removes nothing where such an entry is no regular file. Put the tool's
+    a `.legacy` file among them, and removes nothing where such an entry is no regular file. It lists
+    `soak-store` by each name's bytes, so it takes a `.legacy` name that keeps a byte outside UTF-8. A `reset`
+    that refused over a kept entry of `soak-store` removed nothing: the store's records and the state
+    directory's local records stand as they stood. Behind the move of such an entry, a `kestrike-soak` run
+    takes a store with no shard record for a first run beside the local records that stand, and a `reset`
+    ends with status 0: where the start of a lab cycle is meant, run the `reset` behind the move and ahead
+    of the run. Put the tool's
     lines, each read with its output, the guard's among them (each unit's recorded state, its two lines behind
     the mask and its line behind the hand-back), and the exit statuses of the masks' `sync`, the `mv` and the
     directory's `sync` in
