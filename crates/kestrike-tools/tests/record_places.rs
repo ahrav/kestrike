@@ -3,6 +3,7 @@
 
 #![cfg(target_os = "linux")]
 
+use std::collections::BTreeSet;
 use std::ffi::CString;
 use std::fs;
 use std::os::fd::AsRawFd;
@@ -699,26 +700,99 @@ fn each_line_that_names_a_linux_only_library_module_stands_behind_a_linux_gate()
         .collect();
     files.sort();
     assert!(files.contains(&"command.rs".to_owned()), "{files:?}");
+    let planted = "use std::path::Path;\n\nuse crate::{\n    kani::top::CEILING,\n    paths,\n};\n\
+                   #[cfg(target_os = \"linux\")]\nuse crate::{\n    paths,\n    \
+                   process::{Held, refuse_ignored_sigchld},\n};\n\
+                   pub(crate) use crate::stream::{\n    emit,\n};\n\
+                   let held = crate::process::Held::new();\n";
+    let (gated, bare) = gates("planted.rs", planted, &linux_only);
+    assert_eq!(gated, ["planted.rs:8"]);
+    let found = [
+        "planted.rs:3: use crate::{ kani::top::CEILING, paths, };",
+        "planted.rs:15: let held = crate::process::Held::new();",
+    ];
+    assert_eq!(bare, found);
     let (mut gated, mut bare) = (Vec::new(), Vec::new());
     for file in &files {
         let text = fs::read_to_string(tool.join(file)).expect("a source file reads");
-        let lines: Vec<&str> = text.lines().collect();
-        for (at, line) in lines.iter().enumerate() {
-            let named = line.split("crate::").skip(1).any(|rest| {
-                let end = rest.find(|at: char| !(at.is_ascii_alphanumeric() || at == '_'));
-                linux_only.contains(&rest[..end.unwrap_or(rest.len())])
-            });
-            let above = at.checked_sub(1).map(|above| lines[above].trim());
-            match (named, above == Some("#[cfg(target_os = \"linux\")]")) {
-                (false, _) => {}
-                (true, true) => gated.push(format!("{file}:{}", at + 1)),
-                (true, false) => bare.push(format!("{file}:{}: {}", at + 1, line.trim())),
-            }
-        }
+        let (behind, ahead) = gates(file, &text, &linux_only);
+        gated.extend(behind);
+        bare.extend(ahead);
     }
     assert_eq!(bare, Vec::<String>::new());
     assert!(
         gated.iter().any(|place| place.starts_with("command.rs:")),
         "the reader finds the gated import of the SIGCHLD check: {gated:?}"
     );
+}
+
+/// `items` returns each `use` item of `text` as one string that runs through the line with
+/// its `;`, and every other line, each paired with the 1-based number of its first line.
+fn items(text: &str) -> Vec<(usize, String)> {
+    let mut found: Vec<(usize, String)> = Vec::new();
+    let mut open = false;
+    for (at, line) in text.lines().enumerate() {
+        let line = line.trim();
+        match found.last_mut() {
+            Some((_, item)) if open => {
+                item.push(' ');
+                item.push_str(line);
+            }
+            _ => found.push((at + 1, line.to_owned())),
+        }
+        let public = line.starts_with("pub") && line.contains(" use ");
+        open = (open || public || line.starts_with("use ")) && !line.contains(';');
+    }
+    found
+}
+
+/// `named` returns each name that `item` writes directly behind `crate::`. For a braced group
+/// it returns the first word of each top-level entry.
+fn named(item: &str) -> Vec<&str> {
+    let word = |text: &str| {
+        let end = text.find(|sign: char| !(sign.is_ascii_alphanumeric() || sign == '_'));
+        end.unwrap_or(text.len())
+    };
+    let mut names = Vec::new();
+    for rest in item.split("crate::").skip(1) {
+        let Some(group) = rest.trim_start().strip_prefix('{') else {
+            names.push(&rest[..word(rest)]);
+            continue;
+        };
+        let (mut depth, mut opens) = (0_usize, true);
+        for (at, sign) in group.char_indices() {
+            match sign {
+                '{' => depth += 1,
+                '}' if depth == 0 => break,
+                '}' => depth -= 1,
+                ',' if depth == 0 => opens = true,
+                sign if opens && !sign.is_whitespace() => {
+                    names.push(&group[at..at + word(&group[at..])]);
+                    opens = false;
+                }
+                _ => {}
+            }
+        }
+    }
+    names
+}
+
+/// `gates` splits the items of `text` that name a module of `linux_only`. The first list
+/// holds `file:line` for each item directly below `#[cfg(target_os = "linux")]`, and the
+/// second holds `file:line: item` for every other.
+fn gates(file: &str, text: &str, linux_only: &BTreeSet<&str>) -> (Vec<String>, Vec<String>) {
+    let lines: Vec<&str> = text.lines().collect();
+    let (mut gated, mut bare) = (Vec::new(), Vec::new());
+    for (number, item) in items(text) {
+        if !named(&item).iter().any(|name| linux_only.contains(name)) {
+            continue;
+        }
+        let above = number.checked_sub(2).map(|above| lines[above].trim());
+        if above == Some("#[cfg(target_os = \"linux\")]") {
+            gated.push(format!("{file}:{number}"));
+        } else {
+            bare.push(format!("{file}:{number}: {item}"));
+        }
+    }
+    (gated, bare)
 }
