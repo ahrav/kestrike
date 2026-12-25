@@ -1734,6 +1734,18 @@ when the step's test selection or the nightly pin changes.
   64 case-seconds one case at a time at eight workers on an 8-vCPU
   Graviton4 (Neoverse V2) host under Quint 0.33.0 and Apalache 0.62.1 with
   that host's aarch64 builds of Node.js v24.22.3 and Temurin 21.0.12.1,
+  the 500 tenure cases whose takeover fences every host other than the
+  successor, which took 21,254 case-seconds at five workers, three at a time,
+  on a 32-vCPU Graviton4 (Neoverse V2) host under Quint 0.33.0, Apalache
+  0.62.1 and that host's aarch64 builds of Temurin 21.0.12.1 and Node.js
+  v24.22.3, beside the 493 cases of the model that fenced the owner alone,
+  which ran at once with them in the same way and took 17,648, one run of
+  each: 6,425 against 3,607 of them in the takeover schedule's twelve
+  searches, which grew from 6,392,813 to 8,381,889 distinct states, and 7,920
+  against 7,913 in the seventeen free-scheduler searches, whose state counts
+  stand, each of those within 3.2 percent of its twin; thirty workers on
+  those 32 vCPUs stretch every search, and `tenure-safety` took 1,056 seconds
+  of its 1,100-second case deadline there, against 701 with 24 workers busy,
   the `creation-replay` and
   `detect-witness-replay` cases, whose tests took 21 and 18 seconds on 16
   cores of a 96-vCPU Graviton4 (Neoverse V2) host under Quint 0.33.0 and
@@ -6309,8 +6321,9 @@ pull request that cites a mutation report, follow
   other than the ones a relative value starts with, and a tool's own
   `--output` or `--evidence` none. The TLC lane checks its evidence directory
   and the types of its old records before cleaning up or writing evidence.
-  `rust-lane.sh kani`, `rust-lane.sh genmc`, `rust-lane.sh miri`,
-  `rust-lane.sh sweep`, `rust-lane.sh asan` and `rust-lane.sh qemu`,
+  Each lane that `rust-lane.sh summary` prints, less `rust-lane.sh tlc` and
+  `rust-lane.sh quint`, which refuse such a path by checks and lines of
+  their own,
   `rust-lane.sh toolchains`, which a job runs ahead
   of its lane in the same `EVIDENCE`, and `rust-lane.sh summary` with any
   word or none behind it end with exit 2 and one line on
@@ -6319,7 +6332,14 @@ pull request that cites a mutation report, follow
   `EVIDENCE` that is a symbolic link or holds a `..` step; the line names the
   path as `printf %q` quotes it, and a summary's line names the word behind
   `summary` where that word holds lowercase letters, digits and hyphens
-  alone.
+  alone. The list `SUMMARY_RECORD` of `scripts/rust-lane.sh` names those
+  lanes, each with the evidence file its summary takes its credit from:
+  `fuzz.json` for the two fuzz lanes and `report.json` for every other. A
+  run of a listed lane unlinks that file and `failure.txt` ahead of its stop
+  handler's trap, a Quint lane behind its checks, so the summary of a run
+  that was stopped prints a red heading in an `EVIDENCE` an earlier run
+  filled. A run under the guard that cannot unlink them ends with exit 1 and
+  one sentence, ahead of its lock digest.
   `failure.txt`, `unheld.txt` and the Miri lanes' `miri-env.txt` are
   published by `ln -LT` of a descriptor the lane holds, so `EVIDENCE` stands
   on a filesystem that supports hard links. Each is created at a staging name
