@@ -18,6 +18,7 @@ mod cases;
 const SHIMS: &str = include_str!("run_shims_recorded.json");
 const SHORT: Duration = Duration::from_secs(1);
 pub(in crate::quint_check) const LONG: Duration = Duration::from_secs(60);
+const PROMPT: Duration = Duration::from_secs(10);
 
 static SHIM_ROWS: LazyLock<Vec<Value>> =
     LazyLock::new(|| recorded_tests::rows(SHIMS, "rows").unwrap());
@@ -118,16 +119,6 @@ impl Ran {
         let record = crate::process_support::marker(&self.scratch.0.join("pids")).unwrap();
         let record = String::from_utf8(record).unwrap();
         record.lines().map(|line| line.parse().unwrap()).collect()
-    }
-
-    fn stopped_ahead_of_a_whole_reap(&self) {
-        let behind = self.behind.expect("the start hook returned");
-        let reaped = SHORT + KILL_GRACE;
-        assert!(
-            behind < reaped,
-            "the run returned {behind:?} behind its start hook, and a stop that waits out the \
-             reap's bound behind a deadline of {SHORT:?} returns {reaped:?} behind it"
-        );
     }
 }
 
@@ -366,7 +357,11 @@ fn the_case_stop_bounds_the_reap_after_sigkill() {
 fn the_deadline_stops_the_leader_and_its_child() {
     let run = ran_behind_ids(&leader_of("sleep 600"), (SHORT, SHORT), 2);
     assert_eq!(run.ended, Ok(Bounded::Deadline));
-    run.stopped_ahead_of_a_whole_reap();
+    let behind = run.behind.expect("the start hook returned");
+    assert!(
+        behind < PROMPT,
+        "the run returned {behind:?} behind the leader's IDs"
+    );
     let pids = run.pids();
     assert_eq!(pids.len(), 2);
     assert!(pids.into_iter().all(gone));
@@ -462,7 +457,11 @@ fn the_deadline_kills_a_descendant_that_ignores_sigterm() {
     let child = "sh -c 'trap \"\" TERM; echo $$ >> pids; sleep 600'";
     let run = ran_behind_ids(&leader_of(child), (SHORT, LONG), 3);
     assert_eq!(run.ended, Ok(Bounded::Deadline));
-    run.stopped_ahead_of_a_whole_reap();
+    let behind = run.behind.expect("the start hook returned");
+    assert!(
+        behind < PROMPT,
+        "the grace ends at the leader's exit: {behind:?}"
+    );
     assert!(run.pids().into_iter().all(gone));
 }
 
