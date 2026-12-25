@@ -33,10 +33,12 @@ use super::super::super::super::takeover_detach::{
     Table, invalidate, lists, local_of, restart_of, take_over,
 };
 use super::super::super::super::takeover_fence::plant_shard;
-use super::super::super::super::takeover_fence::{FRESH_US, free_host, marked, nominated_tick};
+use super::super::super::super::takeover_fence::{
+    FRESH_US, fenced_cell, free_host, marked, nominated_tick,
+};
 use super::super::super::super::takeover_set::attach;
 use super::super::super::super::world::{DetachFault, Event, ListingHook, World};
-use super::super::super::{Lost, flipped, lost_zone, named, peer, receipt, record_of};
+use super::super::super::{Lost, flipped, lost_zone, named, open_with, peer, receipt, record_of};
 use super::super::{count_reads, same_volume_takeover};
 use super::{
     Marking, Released, SETTLE_US, TICK_US, before_nth_read, flip_tick, latch_hold, mark_due,
@@ -658,6 +660,61 @@ fn a_named_host_s_entry_goes_two_settled_listings_behind_the_start_of_every_requ
         );
         cell.clean();
     }
+}
+
+#[test]
+fn a_loop_that_missed_a_whole_attempt_counts_the_settle_from_its_first_survey_behind_it() {
+    let (mut cell, lost) = lost_zone();
+    cell.fixture.waiting = true;
+    super::super::super::attached(&mut cell);
+    let standby = lost.standby.unwrap();
+    let (faults, hook, after) = (&cell.faults, &cell.hook, &cell.after);
+    let mut second = Cell::open(&cell.fixture, faults, hook, after, &cell.bounds);
+    for _ in 0..70 {
+        let directory = Ok(cell.fixture.directory());
+        second.survey(directory, &mut cell.fixture.world, cell.now_us);
+        cell.survey();
+        cell.now_us += TICK_US;
+    }
+    named(&mut cell);
+    let from = cell.fixture.world.events().len();
+    turn(&mut cell);
+    assert!(detached_since(&cell, from).contains(&(lost.active, standby)));
+    abandons(cell.store().clone())();
+    cell.zone = second;
+    cell.fixture.world.volume(lost.active, in_use());
+    let freed = standby_freed(&mut cell, standby, "a missed attempt");
+    let settled_us = TICK_US + 2 * SETTLE_US;
+    assert!(
+        freed.gone_us >= freed.over_us + settled_us,
+        "{}",
+        freed.gone_us - freed.over_us
+    );
+}
+
+#[test]
+fn a_receipt_that_opens_beside_a_takeover_s_fence_leaves_the_mark_at_its_time() {
+    let mark_us = |opens: bool| {
+        let (mut cell, owner) = fenced_cell();
+        let standby = cell.shard(1).standby.unwrap();
+        cell.lose(owner.get());
+        let mut opened = !opens;
+        for _ in 0..ROUNDS {
+            let at = cell.now_us;
+            nominated_tick(&mut cell, standby, FRESH_US);
+            if marked(&cell.volume(1), owner) {
+                assert!(opened, "the receipt opened ahead of the mark");
+                return at;
+            }
+            if !opened && !cell.zone.clean.is_empty() {
+                let (record, layout) = (cell.shard(1), cell.bounds.config().replacement);
+                open_with(&mut cell, &record, layout, true);
+                opened = true;
+            }
+        }
+        panic!("no mark in {ROUNDS} rounds");
+    };
+    assert_eq!(mark_us(true), mark_us(false));
 }
 
 #[test]

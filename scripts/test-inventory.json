@@ -2330,6 +2330,8 @@
             "failover::zone_loop::tests::replace::barrier::order::closure::a_volume_that_reads_lost_and_healthy_in_turn_spends_the_attempts_and_ends_at_their_bound",
             "failover::zone_loop::tests::replace::barrier::order::closure::an_enrollment_beside_a_pending_receipt_leaves_the_row_that_the_attempt_s_flip_owes",
             "failover::zone_loop::tests::replace::barrier::order::closure::a_named_host_s_entry_goes_two_settled_listings_behind_the_start_of_every_request",
+            "failover::zone_loop::tests::replace::barrier::order::closure::a_loop_that_missed_a_whole_attempt_counts_the_settle_from_its_first_survey_behind_it",
+            "failover::zone_loop::tests::replace::barrier::order::closure::a_receipt_that_opens_beside_a_takeover_s_fence_leaves_the_mark_at_its_time",
             "failover::zone_loop::tests::replace::barrier::order::closure::a_gone_host_whose_relisted_instance_an_attempt_detached_attaches_a_settle_time_behind_it",
             "failover::zone_loop::tests::replace::barrier::order::closure::a_rejection_between_a_survey_s_shard_and_receipt_reads_leaves_the_lost_standby_a_successor",
             "failover::zone_loop::tests::replace::barrier::order::closure::a_planned_transfer_and_a_loss_attempt_commit_in_one_order_whichever_writes_first",
