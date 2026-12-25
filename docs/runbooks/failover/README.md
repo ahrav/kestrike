@@ -735,7 +735,9 @@ Each escalation goes to the runbook's escalation owner, and the step takes nothi
 
 The probe of check 12.2 of [RB-activation step 12](RB-activation.md#step-12-a-warm-restart-reads-a-trusted-clock) is the word `clock-probe` of the image inspector, `kestrike-inspect clock-probe`,
 which makes the three reads of that check in one run on one host and prints its own reader's reading with its bounds. Its
-words are `--segment` and `--marker`, the two paths, which default to `DEFAULT_SEGMENT` and `DEFAULT_MARKER`;
+words are `--segment` and `--marker`, the two paths, which default to `DEFAULT_SEGMENT` and `DEFAULT_MARKER`
+(`DEFAULT_SEGMENT` is `/run/kestrike-clock/shm0` on AArch64, the path the daemon's audited build writes, and
+`/var/run/clockbound/shm0` on x86-64);
 `--scale` (`utc-smeared` or `utc-stepped`), `--read-attempts` and `--bracket-limit-ns`, the scale, the read
 attempts and the suspend-bracket limit the owner passes to `SegmentV2::open`; `--max-uncertainty-ns`, the maximum
 uncertainty of the owner's clock contract; and `--wait-ms`, the bound that step's Timeout names, or, for a change that
@@ -744,7 +746,9 @@ beside `--wait-ms`; the scale, the two counts and the width have no default, and
 last two words. The word runs as the user the owner's process runs under: it opens the segment and the marker device
 for reading, each without waiting for another process, reads beside them the `ns` directory of its own process
 alone, constructs its own reader over the two opened files by `SegmentV2::from_files`, takes its `read` and writes
-no file; the access under which an operator starts it as that user is the Required access row's of that runbook. It runs in
+no file; its reader keeps those two files for the run, where an owner's reader on AArch64 opens its two paths
+again ahead of each admission of a writer, so a run started behind a segment file made anew reads the file an
+owner takes; the access under which an operator starts it as that user is the Required access row's of that runbook. It runs in
 the time namespace of the clock daemon and of the owner's process, since the reader compares the daemon's
 monotonic stamps with its own clock. The probe reads the link `ns/time` of its own process, the one that
 reads the clocks, once ahead of its first reading, and prints it as the word `time-ns` of its first line: the
@@ -768,15 +772,21 @@ namespace of the run and which of the two inputs opened (`inputs=both-opened`, `
 not open), and then `read=1` with `readable` or `unreadable`; `read=2` with `equal`, `mismatch`, `unreadable` for a
 device that gives no marker, or `unjudged` for a marker with no snapshot to compare it with; and `read=3` with
 the reading's `trust`, its `cause`, its `earliest` and `latest` bounds, its `width` (`inside`, `wider`, or
-`unjudged` for an untrusted reading, whose bounds print as 0), the count of its readings and the time it waited.
+`unjudged` for an untrusted reading, whose bounds print as 0), the count of its readings and the time it waited;
+on an AArch64 host read 3 ends in the member `writer`, the reader's word of the segment's writer (`admitted`,
+`no-record`, `record-refused:<cause>`, `unseen`, `unaudited` or `gone`), which
+`crates/kestrike/clock-daemon/README.md` lists with what each stands for.
 Read 1 passes at `readable`, read 2 at `equal`, and the probe's part of read 3 at `trust=trusted` with
 `width=inside` and a waited time no greater than the bound, in a run that was given a bound by `--wait-ms`.
 It exits 0 where the three pass. The run for a change that names no bound is given `--no-wait-bound`: the
 probe takes one reading and prints reads 1 and 2 as that reading observed them; on a host where the wait
-applies, an x86-64 host on which both inputs opened, it prints read 3 as `read=3 blocked` ahead of the
+applies, an x86-64 or AArch64 host on which both inputs opened, it prints read 3 as `read=3 blocked` ahead of the
 reading's members and exits 1, whatever the reading shows, and the members behind the word `blocked` are
-what the one sample showed and pass nothing; with an input that did not open, and on an AArch64 host, it
-prints read 3 as failed with its cause, as a run with a bound does. A bound of zero, `--wait-ms 0`, is the
+what the one sample showed and pass nothing; with an input that did not open it
+prints read 3 as failed with its cause, as a run with a bound does. A wait ends at once, and a run with no bound
+prints read 3 as failed with its cause, where no wait changes the reading: on an AArch64 host whose table of
+audited executables holds no entry or whose record names a living process with a digest outside it
+(`writer=unaudited`), and on either target at a segment of another layout version or with disruption support off. A bound of zero, `--wait-ms 0`, is the
 probe's numeric one-shot, one reading that can exit 0 behind a writer's update, and step 12 gives it to no
 run. It exits 1 for every other reading, and 2 for a command line it refuses, an input that
 opens as a pipe
