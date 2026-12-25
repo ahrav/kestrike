@@ -50,7 +50,7 @@ use kestrike::storage::{BufferConfigError, CpuSet, ServingClock};
 use super::exits::{ENDS, End, LABELS, usage, word};
 use super::hold::in_reach;
 use super::lines::Lines;
-use super::start::{Custody, Start, Words, closed, finished, guarded, left, on};
+use super::start::{Custody, Start, Words, closed, finished, guarded, left, on, panicked};
 use super::tenure::{Cycle, Outcome, Parking, Turns, lane_behind, park, reading};
 use crate::lab_tests::{identity_host, lab_host, locking, snapshot, spawning};
 
@@ -1763,6 +1763,9 @@ fn unprotected() {
         let _filed = swapped(file.as_fd(), io::stderr().as_fd());
         ["run", "reset"].map(|word| crate::answered(&words(&[word])))
     };
+    // The answer to `run` set the process's quiet panic hook; the child takes the default one back, so
+    // that an assertion that fails below prints.
+    drop(std::panic::take_hook());
     assert_eq!(file.metadata().expect("the file's size").len(), size);
     let refused = [Some(2), Some(2)];
     assert_eq!(answers, refused, "`run` and `reset`, each refused");
@@ -1836,6 +1839,17 @@ fn a_run_whose_standard_output_is_a_file_at_its_size_limit_ends_with_the_unwritt
     }
     let reports = supervised(LIMIT_CASE, None);
     assert!(reports.iter().any(|said| said == "ended 8"), "{reports:?}");
+}
+
+/// The text the quiet panic hook keeps is one line: the hook's information prints a panic's place and then
+/// its message on lines of their own, and the run names the panic in one line of standard error. A text
+/// kept with its line feeds would break the run's line in two.
+#[test]
+fn a_panic_s_place_and_message_are_kept_as_one_line() {
+    let information =
+        "panicked at crates/kestrike/src/host/serve.rs:1062:9:\nthe owner's poll\n  failed";
+    let line = "a panic stood: panicked at crates/kestrike/src/host/serve.rs:1062:9: the owner's poll failed";
+    assert_eq!(panicked(information), line);
 }
 
 /// A sink of standard error that raises the process's stop request at its first write, as a SIGTERM that

@@ -56,9 +56,9 @@
 use std::ffi::OsString;
 use std::fmt::Display;
 use std::io::{self, Write};
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use kestrike::bind::{BootMarkRefusal, FreshRecords, Host, Metadata, OwnerLock};
 use kestrike::failover::attachments::InstanceId;
@@ -134,13 +134,49 @@ pub(crate) struct Start<'a> {
 /// run takes standard error unlocked, so each line locks the stream for its own write alone: a thread that
 /// is asked to contain the process while the run's thread stands inside the bring-up can write its cause
 /// (`hold`).
+///
+/// The run stands under the process's quiet panic hook ([`quiet_panics`]). A panic that no boundary of the
+/// run took comes back here as an unwind, behind every custody the run held or kept: its text is written
+/// then, and the unwind goes on.
 pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
     let (word, words) = words.split_first()?;
     if word != "run" {
         return None;
     }
+    quiet_panics();
     let host = Host::system();
-    Some(on(&host, words, &mut io::stderr(), &Lines::standard))
+    let run = || on(&host, words, &mut io::stderr(), &Lines::standard);
+    match catch_unwind(AssertUnwindSafe(run)) {
+        Ok(status) => Some(status),
+        Err(unwound) => {
+            if let Some(panicked) = PANICKED.get() {
+                let _ = writeln!(io::stderr(), "kestrike-owner: run: {panicked}");
+            }
+            resume_unwind(unwound)
+        }
+    }
+}
+
+/// The first panic of the process behind [`quiet_panics`]: its place and message, as one line.
+static PANICKED: OnceLock<String> = OnceLock::new();
+
+/// A panic's text as the one line the run names it by: `text` is the hook's information as it prints,
+/// the place and then the message, on lines of their own.
+pub(crate) fn panicked(text: &str) -> String {
+    let words: Vec<&str> = text.lines().map(str::trim).collect();
+    format!("a panic stood: {}", words.join(" "))
+}
+
+/// Sets the process's panic hook to one that writes to no descriptor and keeps the first panic's place and
+/// message in memory. The incarnation function contains a panic of the owner's thread and goes on to its
+/// teardown and the caller's stop, and it runs the process's hook on that thread first: the default hook
+/// writes to standard error there, a write that can wait on a reader while the thread holds a device. The
+/// run's end names the kept text on standard error through its handoff, and the cause of a kept process
+/// holds it. The hook is the process's own, so no case sets it: the cases of one test process share theirs.
+fn quiet_panics() {
+    std::panic::set_hook(Box::new(|information| {
+        let _ = PANICKED.set(panicked(&information.to_string()));
+    }));
 }
 
 /// The run of `words` on `host`, with the lines of an end ahead of its handoffs on `err` and its handoffs
@@ -186,7 +222,8 @@ pub(crate) fn left(up: impl FnOnce() -> Ended<Outcome, String>) -> Custody<((End
             std::mem::forget(unwound);
             let why = "the dataplane's start, the incarnation behind it or its release unwound, and no whole \
                        release is proven; a device may be left in reach of memory";
-            return Custody::Kept(why.to_owned());
+            let panicked = PANICKED.get().map(|panicked| format!("; {panicked}"));
+            return Custody::Kept(format!("{why}{}", panicked.unwrap_or_default()));
         }
     };
     let reach = in_reach(&ended);
@@ -250,11 +287,15 @@ pub(crate) fn guarded<T>(
     Ok((custody, unlifted))
 }
 
-/// Ends a run behind its handoffs (DRAINED): offers `line` as the run's last line, ends standard output's
-/// handoff and then standard error's behind their bounded waits, with one more line on standard error where
-/// a line was not written whole (`Lines::finish`), and returns the status of the end as the one rule for
-/// an unwritten line reads it from the end and the tallies (`lines::written`).
+/// Ends a run behind its handoffs (DRAINED): offers the text of a panic the process kept, where one stands,
+/// and then `line` as the run's last line, ends standard output's handoff and then standard error's behind
+/// their bounded waits, with one more line on standard error where a line was not written whole
+/// (`Lines::finish`), and returns the status of the end as the one rule for an unwritten line reads it from
+/// the end and the tallies (`lines::written`).
 pub(crate) fn finished(end: End, line: impl Display, lines: Lines) -> u8 {
+    if let Some(panicked) = PANICKED.get() {
+        lines.say(panicked);
+    }
     lines.say(line);
     written(end, lines.finish()).status()
 }
