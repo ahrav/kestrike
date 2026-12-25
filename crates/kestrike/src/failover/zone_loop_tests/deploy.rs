@@ -6547,7 +6547,7 @@ fn the_gate_holds_each_action_of_a_phase_whose_outcome_an_unread_survey_displace
             let displaced = zone.fixture.zone.deployed().unwrap();
             let read = (displaced.decisions.len(), displaced.admitted.len());
             assert_eq!(read, (0, 0), "wave {wave}, tick {tick}");
-            let held: Vec<_> = (zone.fixture.zone.unreleased().unwrap()).copied().collect();
+            let held = zone.fixture.zone.unreleased().unwrap();
             assert_eq!(held, phase.admitted, "wave {wave}, tick {tick}");
         }
         if wave {
@@ -6555,7 +6555,7 @@ fn the_gate_holds_each_action_of_a_phase_whose_outcome_an_unread_survey_displace
             for _ in 0..3 {
                 zone.step();
             }
-            assert_eq!(zone.fixture.zone.unreleased().unwrap().count(), 0);
+            assert_eq!(zone.fixture.zone.unreleased().unwrap(), []);
         }
     }
     let mut zone = Zone::new();
@@ -6575,7 +6575,7 @@ fn the_gate_holds_each_action_of_a_phase_whose_outcome_an_unread_survey_displace
     );
     assert_eq!(phase.admitted, []);
     zone.unread();
-    assert_eq!(zone.fixture.zone.unreleased().unwrap().count(), 0);
+    assert_eq!(zone.fixture.zone.unreleased().unwrap(), []);
 }
 
 #[test]
@@ -6710,7 +6710,7 @@ fn reserved_behind_a_halt(halt: Halt, fresh: bool) -> Option<crate::failover::st
     let next = surveyed_over(&mut cell, None);
     assert_eq!(next.status().gate, Some(halted));
     assert_eq!(decisions, [Decision::Refused(Reason::Halted)]);
-    assert_eq!(cell.zone.unreleased().unwrap().count(), 0);
+    assert_eq!(cell.zone.unreleased().unwrap(), []);
     assert_eq!(cell.fixture.world.requests.len(), sent);
     cell.zone.command(Command::Resume).unwrap();
     acted(&mut cell, next);
@@ -6763,7 +6763,7 @@ fn a_loop_ended_in_order_hands_its_successor_the_gate_s_last_state_with_its_halt
             true => halted_past_the_progress_bound(&mut cell),
             false => deployed_state(&cell),
         };
-        let log: Vec<_> = cell.zone.unreleased().unwrap().copied().collect();
+        let log = cell.zone.unreleased().unwrap();
         let handed = cell.zone.handover();
         assert_eq!((log.len(), handed.is_some()), (usize::from(halted), true));
         let sent = cell.fixture.world.requests.len();
@@ -6798,5 +6798,99 @@ fn a_loop_ended_in_order_hands_its_successor_the_gate_s_last_state_with_its_halt
             turn_over(&mut cell, None);
         }
         assert!(cell.fixture.world.requests.len() > sent);
+    }
+}
+
+#[test]
+fn the_loop_hands_its_caller_an_action_under_its_logged_time_behind_a_rebuild_that_took_it_by_the_record()
+ {
+    let mut zone = Zone::new();
+    zone.open(100);
+    zone.rebuild(Vec::new());
+    zone.fixture.zone.command(zone.handoff(7)).unwrap();
+    zone.step();
+    let admitted = zone.fixture.zone.deployed().unwrap().admitted.clone();
+    assert_eq!(admitted.len(), 1);
+    let handed = zone.fixture.zone.handover();
+    zone.step();
+    zone.open(101);
+    let rebuilt = (zone.fixture.zone).rebuild_deploy(Vec::new(), Vec::new(), handed, zone.now_us);
+    assert_eq!(rebuilt, Some(Ok(())));
+    assert!(zone.now_us > admitted[0].admitted_us);
+    let read = zone.fixture.zone.unreleased().unwrap();
+    assert_eq!(read, admitted);
+    let replayed = (zone.fixture.zone).rebuild_deploy(read, Vec::new(), None, zone.now_us);
+    assert_eq!(replayed, Some(Ok(())));
+}
+
+#[test]
+fn a_presumed_halt_withholds_a_restored_handoff_s_request_until_a_resume() {
+    let mut cell = shared_candidate();
+    cell.zone.command(handoff_of(&cell, 2)).unwrap();
+    turn_over(&mut cell, None);
+    let log = cell.zone.unreleased().unwrap();
+    let handed = cell.zone.handover();
+    assert_eq!((log.len(), handed.is_some()), (1, true));
+    let sent = cell.fixture.world.requests.len();
+    successor_of(&mut cell, Predecessor::Unread);
+    let rebuilt = (cell.zone).rebuild_deploy(log.clone(), Vec::new(), handed, cell.now_us);
+    assert_eq!(rebuilt, Some(Ok(())));
+    let halted = (State::Halted, Some(Reason::Halted));
+    for tick in 0..30 {
+        turn_over(&mut cell, None);
+        assert_eq!(deployed_state(&cell), halted, "tick {tick}");
+        assert_eq!(cell.zone.unreleased().unwrap(), log, "tick {tick}");
+        assert_eq!(cell.fixture.world.requests.len(), sent, "tick {tick}");
+    }
+    cell.zone.command(Command::Resume).unwrap();
+    for _ in 0..3 {
+        turn_over(&mut cell, None);
+        assert_ne!(deployed_state(&cell).0, State::Halted);
+    }
+    let (to, bytes) = cell.fixture.world.requests.last().unwrap();
+    let key = RequestKey::derive(&host_key(to.get()));
+    let request = *decode(bytes, *to, &key).unwrap().request();
+    assert!(cell.fixture.world.requests.len() > sent);
+    assert_eq!(request.operation, log[0].id);
+}
+
+#[test]
+fn a_reopen_reads_the_halt_of_the_open_phase_s_gate_whatever_its_caller_names_the_predecessor() {
+    let mut cell = shared_candidate();
+    let gate = StandbyGate::qualified();
+    let bounds = Bounds::new(2, 2, 10 * S, 600 * S, 300 * S, 30 * S, 0).unwrap();
+    assert_eq!(cell.zone.gate().unwrap().halt(), None);
+    let reopened = (cell.zone).open_deploy(&gate, bounds, deadline(), 200, Predecessor::Unread);
+    assert_eq!(reopened, Ok(()));
+    assert_eq!(cell.zone.gate().unwrap().halt(), None);
+    let rebuilt = (cell.zone).rebuild_deploy(Vec::new(), Vec::new(), None, cell.now_us);
+    assert_eq!(rebuilt, Some(Ok(())));
+    let halted = halted_past_the_progress_bound(&mut cell);
+    let again = (cell.zone).open_deploy(&gate, bounds, deadline(), 300, Predecessor::Unread);
+    assert_eq!(again, Ok(()));
+    assert_eq!(cell.zone.gate().unwrap().halt(), halted.1);
+}
+
+#[test]
+fn a_presumed_gate_that_never_rebuilt_hands_on_no_record_and_its_successor_opens_unread_again() {
+    let mut cell = shared_candidate();
+    let older = cell.zone.handover();
+    assert!(older.is_some());
+    successor_of(&mut cell, Predecessor::Unread);
+    turn_over(&mut cell, None);
+    let waiting = (State::Held, Some(Reason::Rebuilding));
+    assert_eq!(deployed_state(&cell), waiting);
+    let unseeded = cell.zone.gate().unwrap();
+    assert_eq!(unseeded.halt(), Some(Reason::Halted));
+    assert!(cell.zone.handover().is_none());
+    for (predecessor, halt) in [
+        (Predecessor::Read, None),
+        (Predecessor::Unread, Some(Reason::Halted)),
+    ] {
+        successor_of(&mut cell, predecessor);
+        let rebuilt =
+            (cell.zone).rebuild_deploy(Vec::new(), Vec::new(), older.clone(), cell.now_us);
+        assert_eq!(rebuilt, Some(Ok(())));
+        assert_eq!(cell.zone.gate().unwrap().halt(), halt, "{predecessor:?}");
     }
 }

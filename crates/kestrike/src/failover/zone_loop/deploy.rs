@@ -90,9 +90,10 @@
 //!   A successor in a new process under that configuration reads the known empty set until `open_deploy` reaches it.
 //!   A zone therefore leaves [`Controller::Serves`] only while the controller's record holds no standing move.
 //! - PREDECESSOR: `Predecessor::Read` means the caller read the preceding gate after its last deploy phase, or
-//!   the opened phase is the zone's first. With `Predecessor::Unread`, `open_deploy` halts the opened gate
+//!   the opened phase is the zone's first. With `Predecessor::Unread`, a first open halts the opened gate
 //!   ([`Gate::presume`]). After rebuild, `ZoneLoop::moving` reports the hosts holding moves even while the gate
 //!   is halted.
+//!   A reopen takes its gate from [`Gate::succeeding`], which keeps the halt of the open phase's gate.
 //! - DESIGNATING: `designating` counts every `Replace` step that can attach, name or flip
 //!   its replacement on the step's host this tick, and the gate holds `Enrolling` on a tick with a designation.
 //!   A hostless step counts as none: its attach request, naming and flip act on the plan's host alone
@@ -177,7 +178,7 @@ pub enum OpenRefusal {
 pub enum Predecessor {
     /// The caller read the preceding gate after its last deploy phase, or the opened phase is the zone's first.
     Read,
-    /// With `Unread`, the opened gate preserves an existing halt reason and otherwise latches `Reason::Halted`.
+    /// With `Unread`, a first open latches `Reason::Halted` on the opened gate.
     Unread,
 }
 
@@ -324,6 +325,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if let Some(Err(reason)) = (self.deploy.as_ref()).map(|deploy| deploy.gate.fits(&bounds)) {
             return Err(OpenRefusal::Unfit(reason));
         }
+        let first = self.deploy.is_none();
         let (mut gate, commands) = match self.deploy.take() {
             Some(reopened) => {
                 self.survey.revoke();
@@ -331,7 +333,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
             None => (Gate::new(bounds), Vec::new()),
         };
-        if predecessor == Predecessor::Unread {
+        if first && predecessor == Predecessor::Unread {
             gate.presume();
         }
         self.deploy = Some(Deploy {
@@ -420,14 +422,15 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         self.deploy.as_ref()?.last.as_ref()
     }
 
-    /// `unreleased` returns the unreleased actions of the open phase's gate, oldest first ([`Gate::unreleased`]).
+    /// `unreleased` returns the unreleased actions of the open phase's gate, oldest first, each under its logged
+    /// admission time ([`Gate::logged`]).
     /// `unreleased` returns `None` while the phase is closed.
     /// A caller reads the set after a survey replaces a phase's outcome and before the next [`ZoneLoop::actuate`].
     /// A later deploy phase can verify an action, and a verified action leaves the set.
     /// The set holds each action that the replaced outcome admitted and that the gate holds unverified.
-    pub fn unreleased(&self) -> Option<impl Iterator<Item = &Action> + '_> {
+    pub fn unreleased(&self) -> Option<Vec<Action>> {
         let deploy = self.deploy.as_ref()?;
-        Some(deploy.gate.unreleased())
+        Some(deploy.gate.logged())
     }
 
     /// The open deploy phase's gate. The fleet model reads the gate's unreleased actions through it to judge a

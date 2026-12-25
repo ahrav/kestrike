@@ -1457,9 +1457,15 @@ impl Gate {
     /// members from a rebuild. Its next successful rebuild abandons each unverified row that the log leaves out,
     /// as an `Abandon` of that row does (POSITIVE-RELEASE): the row stays, with its identity, its admission time
     /// and, for a handoff, its receipt. The caller reopens under bounds that `earlier` fits ([`Gate::fits`]).
+    /// When `earlier` is unseeded, `succeeding` creates a new gate and preserves `earlier.halt`.
     pub fn succeeding(bounds: Bounds, earlier: &Gate) -> Self {
         if earlier.halt.is_none() {
             return Self::new(bounds);
+        }
+        if !earlier.seeded {
+            let mut gate = Self::new(bounds);
+            gate.halt = earlier.halt;
+            return gate;
         }
         let mut gate = earlier.clone();
         gate.bounds = bounds;
@@ -1478,8 +1484,9 @@ impl Gate {
 
     /// Whether the state that a reopen over this gate's latched halt keeps fits `bounds`. A gate with no halt
     /// fits any bounds, since a reopen over it gives a new gate.
+    /// An unseeded gate fits any bounds: `succeeding` creates a new gate over it.
     pub fn fits(&self, bounds: &Bounds) -> Result<(), Reason> {
-        if self.halt.is_none() {
+        if self.halt.is_none() || !self.seeded {
             return Ok(());
         }
         self.within(bounds)
@@ -2331,8 +2338,7 @@ impl Gate {
         Handover(self.seeded.then(|| Box::new(self.clone())))
     }
 
-    #[cfg(test)]
-    pub(crate) fn logged(&self) -> Vec<Action> {
+    pub fn logged(&self) -> Vec<Action> {
         (self.actions.iter())
             .filter(|admitted| admitted.progress == Progress::Unverified)
             .map(|admitted| Action {
@@ -2495,6 +2501,9 @@ impl Gate {
     /// `Gate::note` sets `changed` on the first qualifying takeover reading during a halt for a reason other than
     /// `Takeover`.
     fn note(&mut self, observation: &Observation<'_>, taken: &BTreeSet<Shard>) {
+        if !self.seeded {
+            return;
+        }
         let halted = (self.halt).is_some_and(|reason| reason != Reason::Takeover);
         if self.changed || !halted {
             return;
@@ -2843,6 +2852,9 @@ impl Gate {
                 }
             }
             Command::Resume => {
+                if !self.seeded && self.halt.is_some() {
+                    return (Decision::Refused(Reason::Rebuilding), None);
+                }
                 self.halt = None;
                 Decision::Accepted
             }

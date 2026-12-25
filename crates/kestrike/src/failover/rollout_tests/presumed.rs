@@ -1,8 +1,9 @@
 //! `Gate::presume` latches a halt ahead of the first rebuild, and the halt refuses a `Start`, a `Handoff` and a `HostMove`.
 
 use super::baseline::rollback_of;
+use super::complete::take_over;
 use super::host_move::ownerless;
-use super::rules::handoff;
+use super::rules::{handoff, logged_transfer};
 use super::*;
 
 #[test]
@@ -69,4 +70,75 @@ fn a_resume_of_a_presumed_halt_reads_no_standing_cause_ahead_of_the_next_install
     assert_eq!(installed.decisions, [Decision::Accepted]);
     assert_eq!((installed.state, installed.reason), halted);
     assert_eq!(installed.admitted, []);
+}
+
+#[test]
+fn a_resume_ahead_of_the_first_rebuild_leaves_the_presumed_halt_over_a_restored_action() {
+    let mut world = World::new();
+    let row = logged_transfer(&world, 7, 3);
+    let mut gate = Gate::new(bounds());
+    gate.presume();
+    let early = tick(&mut gate, &mut world, vec![Command::Resume]);
+    assert_eq!(early.decisions, [Decision::Refused(Reason::Rebuilding)]);
+    assert_eq!(gate.halt(), Some(Reason::Halted));
+    gate.rebuild([row], [], None, world.now_us).unwrap();
+    world.later(1);
+    let held = tick(&mut gate, &mut world, Vec::new());
+    let halted = (State::Halted, Some(Reason::Halted));
+    assert_eq!((held.state, held.reason), halted);
+    let withheld = gate.deliverable(row.id, &world.observation());
+    assert_eq!(withheld, Err(Reason::Halted));
+    world.later(1);
+    let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+    assert_eq!(resumed.decisions, [Decision::Accepted]);
+    assert_eq!(gate.deliverable(row.id, &world.observation()), Ok(()));
+}
+
+#[test]
+fn a_reopen_over_a_presumed_gate_with_no_rebuild_gives_a_new_gate_that_holds_the_halt() {
+    let mut world = World::new();
+    let wide = Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0).unwrap();
+    let mut first = Gate::new(wide);
+    first.presume();
+    tick(&mut first, &mut world, Vec::new());
+    assert!(first.kept().count() > 0);
+    assert_eq!(first.fits(&bounds()), Ok(()));
+    let reopened = Gate::succeeding(bounds(), &first);
+    let read = (reopened.halt(), reopened.kept().count());
+    assert_eq!(read, (Some(Reason::Halted), 0));
+    first.rebuild([], [], None, world.now_us).unwrap();
+    assert_eq!(first.fits(&bounds()), Err(Reason::HostCap));
+    assert!(Gate::succeeding(wide, &first).kept().count() > 0);
+}
+
+fn halt_behind_a_change_read_ahead_of_the_first_rebuild(logged: bool) -> Option<Reason> {
+    let mut world = World::new();
+    let row = logged_transfer(&world, 7, 3);
+    let mut gate = Gate::new(bounds());
+    gate.presume();
+    tick(&mut gate, &mut world, Vec::new());
+    world.later(1);
+    world.omitted.push(shard(3));
+    tick(&mut gate, &mut world, Vec::new());
+    world.later(1);
+    world.omitted.clear();
+    take_over(&mut world, 3, 1);
+    tick(&mut gate, &mut world, Vec::new());
+    let log = match logged {
+        true => vec![row],
+        false => Vec::new(),
+    };
+    gate.rebuild(log, [], None, world.now_us).unwrap();
+    world.later(1);
+    let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+    assert_eq!(resumed.decisions, [Decision::Accepted], "logged {logged}");
+    gate.halt()
+}
+
+#[test]
+fn a_presumed_gate_notes_no_owner_change_ahead_of_its_first_rebuild() {
+    let explained = halt_behind_a_change_read_ahead_of_the_first_rebuild(true);
+    assert_eq!(explained, None);
+    let unexplained = halt_behind_a_change_read_ahead_of_the_first_rebuild(false);
+    assert_eq!(unexplained, Some(Reason::Takeover));
 }
