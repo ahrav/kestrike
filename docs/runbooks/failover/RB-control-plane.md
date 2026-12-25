@@ -265,7 +265,11 @@
   operator's own shell's and changes no `sudo` rule: make the file first (`mktemp` gives its owner alone
   access) and name it behind `2>` at the end of the command line, so that no run's standard error reaches the
   terminal. Read the capture of a run that exits 2 or 1 by its label, with commands that show no part of a
-  line behind a label of `{config}`; in them `<capture>` stands for that file. The first,
+  line behind a label of `{config}`; in them `<capture>` stands for that file. They count only where the
+  path `{config}`, as the run's command line gives it, holds no colon and no control character: the program
+  prints that path as it was given, so a path that holds a label's words behind a colon, or a line's end,
+  has the reads name a label or a line that the program did not print. For such a path make none of them:
+  the capture is an unclassified diagnostic and stays unread. The first,
   `grep -a -m 1 '^kestrike-reconciler: ' <capture> | grep -a -o -E '^kestrike-reconciler: [^:]+: (configuration file:|configuration field|zone configuration refused:|directory file:|status key file:)'`,
   prints the opening words of the program's first line in the capture where that line opens so, the program's
   name, the path it was given and one of the five labels, and no other part of the file; a line of `sudo`
