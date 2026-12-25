@@ -238,8 +238,8 @@ use crate::failover::zone_loop::directory::DirectoryState;
 use crate::failover::zone_loop::evidence::{HostEvidence, loss_run};
 use crate::failover::zone_loop::observe::{ShardRecords, ZoneView, debtor};
 use crate::failover::zone_loop::plan::{
-    Step, attacher, closed_by_takeover, complete_loss, created, listed_layout, names_other_spare,
-    next_generation, pending, retired, unissuable,
+    Step, closed_by_takeover, complete_loss, created, listed_layout, names_other_spare,
+    next_generation, pending, unissuable,
 };
 use crate::failover::zone_loop::reclaim::{Fenced, sighted, sights};
 use crate::failover::zone_loop::sources::{AttachReply, Attacher, DetachReply, LoopClock, Witness};
@@ -501,7 +501,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 );
                 // FENCE-STAGE: the survey that records the spare starts the attempt's loss-stage interval.
                 if created.0 == Verdict::Advance {
-                    self.stage(tick, shard, (receipt.request, receipt.attempt));
+                    let times = (tick.started_us, tick.surveyed_us);
+                    self.stage(times, shard, (receipt.request, receipt.attempt));
                 }
                 return created;
             }
@@ -696,8 +697,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
 
     /// Directory omission or a successful read showing no loss stage clears the shard's interval; a failed read
     /// preserves it.
-    pub(super) fn keep_stages(&mut self, tick: &Tick<'_>) {
-        let view = tick.view;
+    pub(super) fn keep_stages(&mut self, view: &ZoneView, times: (u64, u64)) {
         let listed = |shard: &Shard| view.shards.iter().any(|held| held.shard == *shard);
         self.stages.retain(|shard, _| listed(shard));
         for held in &view.shards {
@@ -705,7 +705,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 continue;
             };
             match records.as_ref().and_then(staged) {
-                Some(stage) => self.stage(tick, held.shard, stage),
+                Some(stage) => self.stage(times, held.shard, stage),
                 None => {
                     self.stages.remove(&held.shard);
                 }
@@ -714,12 +714,17 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     }
 
     /// A shard retains its interval start across loss-stage observations with the same `request` and `attempt`.
-    fn stage(&mut self, tick: &Tick<'_>, shard: Shard, (request, attempt): (Request, u32)) {
-        let floor = tick.started_us.saturating_add(self.bounds.config().tick_us);
+    fn stage(
+        &mut self,
+        (started_us, surveyed_us): (u64, u64),
+        shard: Shard,
+        (request, attempt): (Request, u32),
+    ) {
+        let floor = started_us.saturating_add(self.bounds.config().tick_us);
         let stage = Stage {
             request,
             attempt,
-            from_us: tick.surveyed_us.max(floor),
+            from_us: surveyed_us.max(floor),
         };
         let kept = self.stages.entry(shard).or_insert(stage);
         if (kept.request, kept.attempt) != (request, attempt) {
@@ -739,10 +744,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     ) -> BTreeSet<Shard> {
         let stalled = |shard: &Shard| {
             let held = view.and_then(|view| records(view, *shard));
-            held.is_some_and(|held| {
-                let fenced = self.fence_witness(*shard, Some(held)).is_some();
-                !fenced && self.stage_past_at((started_us, now_us), *shard, held)
-            })
+            held.is_some_and(|held| self.stage_past_at((started_us, now_us), *shard, held))
         };
         self.stages.keys().copied().filter(stalled).collect()
     }
@@ -777,7 +779,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let due = records(tick.view, shard).filter(|held| {
             let abandoned = pending(held).is_some_and(|held| self.detach_abandoned(held.request));
             let unfenced = self.fence_witness(shard, Some(held)).is_none();
-            self.stage_past(tick, shard, held) || (abandoned && unfenced)
+            let ahead = reason != Reason::Budget && !tick.fenced.contains(&shard);
+            let detached = ahead && self.fence_detached(shard, held);
+            self.stage_past(tick, shard, held) || (abandoned && unfenced) || detached
         });
         match (due, reason) {
             (None, _) | (_, Reason::Held) => verdict,
@@ -1372,6 +1376,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 None,
             );
         }
+        tick.fenced.insert(shard);
         let peers = tick.view.directory.peers();
         let mut witness = match (self.reconciler).witness(gate, shard, target, spare, &peers) {
             Ok(witness) if witness.volume() == displaced => witness,
@@ -1457,10 +1462,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 if replied.is_none() {
                     self.fence_waited(tick, shard);
                 }
+                let refused = moved.map(|error| self.failed(error));
                 let verdict = match (overdue, replied, spent) {
                     (true, ..) => Verdict::Alarm(Reason::Fence),
                     (_, Some(DetachReply::Unknown), _) => Verdict::Wait(Reason::Unknown),
-                    _ if let Some(error) = moved => self.failed(error),
+                    _ if let Some(refused) = refused => refused,
                     _ if aged => Verdict::Wait(Reason::Moved),
                     (_, _, true) => Verdict::Wait(Reason::Budget),
                     _ => Verdict::Wait(idle),
@@ -1792,6 +1798,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Ok(judged) => judged,
             Err(error) => return Err(self.failed(error)),
         };
+        let owed = (self.owed.get(&shard)).is_some_and(|owing| owing.fits(observed));
+        let lost = self.volumes.health(volume, self.ticks) == Some(Health::Lost);
+        if !owed && !lost && judged.volume().state >= VolumeState::Retired {
+            return Err(Verdict::Wait(Reason::Moved));
+        }
         if self.owed.len() >= OWED_MAX && !self.owed.contains_key(&shard) {
             return Err(Verdict::Alarm(Reason::Owed));
         }
@@ -1821,7 +1832,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
 }
 
 fn spare_host_lost(view: &ZoneView, held: &ShardRecords) -> bool {
-    !retired(held) && attacher(held).is_some_and(|host| lost(view, host))
+    let made = pending(held).and_then(|receipt| created(held, receipt.phase.volume()?));
+    made.and_then(debtor).is_some_and(|host| lost(view, host))
 }
 
 /// The verdict that stops a replacement attached by `host`, or `None` when `view` reads `host` live and the directory

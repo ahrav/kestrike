@@ -5,7 +5,7 @@ use crate::hook::guard::CHAOS_RECORD;
 use crate::hook::members::{Members, link_inputs, verus_sources};
 use crate::hook::reads::spans;
 use crate::hook::table::{Check, Held, LAUNCHER, ORDER, checks_for};
-use crate::hook::{Plan, account_number, ignored_tests, record_values, shown};
+use crate::hook::{Plan, account_number, host_value, ignored_tests, record_values, shown};
 use crate::restart::{Start, started_again};
 use crate::rust_text::FUNCTION;
 use crate::text::Text;
@@ -458,6 +458,71 @@ fn a_chaos_record_with_an_account_number_under_a_repeated_key_is_refused() {
         ["0", "a", "123456789012", "a"].map(Text::from).to_vec()
     );
     assert!(values.iter().any(account_number));
+}
+
+#[test]
+fn a_record_with_an_absolute_path_or_a_user_s_number_in_any_field_holds_a_value_of_the_host() {
+    for text in [
+        r#"{"root": "/data/worker/roots/run-1"}"#,
+        r#"{"commands": {"sweep": ["campaign", "--root", "/mnt/roots/run-1"]}}"#,
+        r#"{"commands": [{"sweep": "campaign --root /mnt/roots/run-1"}]}"#,
+        r#"{"commands": ["--root=/mnt/roots/run-1"]}"#,
+        r#"{"error": "cannot read '/mnt/archive/build': it does not exist"}"#,
+        r#"{"error": "a line\n/mnt/archive"}"#,
+        r#"{"error": "at:/mnt/archive"}"#,
+        r#"{"link": "file:///mnt/archive"}"#,
+        r#"{"root": "//mnt/archive"}"#,
+        r#"{"root": "\u002fmnt"}"#,
+        r#"{"root": "/"}"#,
+        r#"{"/mnt/archive": 1}"#,
+        r#"{"root": "/mnt", "root": "roots"}"#,
+        r#"{"cgroup_root": "user.slice/user-1001.slice/campaign"}"#,
+        r#"{"cgroup_root": "user@1001.service/campaign"}"#,
+        r#"{"identity": {"output": "uid=1001(worker) gid=1001(worker)"}}"#,
+        r#"{"identity": {"uid": 1001}}"#,
+        r#"{"identity": {"name": "a", "gid": 1001}}"#,
+        r#"["/mnt/archive"]"#,
+        r#"{"root": "/@worker/run"}"#,
+        r#"{"commands": {"sweep": {"root": "/@worker/run"}}}"#,
+        r#"{"commands": [["campaign", "/@worker/run"]]}"#,
+        r#"{"root": "/+run"}"#,
+        r#"{"root": "/<run>"}"#,
+        r#"{"root": "/ run"}"#,
+        r#"{"root": "/\u00e9/run"}"#,
+        r#"{"error": "cannot read '/@worker/run'"}"#,
+        r#"{"commands": ["--root=/@worker/run"]}"#,
+        r#"{"error": "at:/@worker/run"}"#,
+        r#"{"uid": "1000"}"#,
+        r#"{"identity": {"name": "a", "uid": "1000"}}"#,
+        r#"{"identity": [1, [{"uid": "1000"}]]}"#,
+        r#"{"identity": {"gid": " 1000\n"}}"#,
+    ] {
+        assert!(host_value(text), "{text}");
+    }
+}
+
+#[test]
+fn a_record_with_a_number_or_a_slash_of_another_kind_holds_no_value_of_the_host() {
+    for text in [
+        r#"{"root": "roots/run-1", "archive": "archive", "cgroup_root": "campaign"}"#,
+        r#"{"commands": {"sweep": ["roots/run-1.harness/campaign", "--root", "roots/run-1"]}}"#,
+        r#"{"runs": {"upload": {"first": 0, "next": 1001}}, "workers": 28, "seconds": 124.567}"#,
+        r#"{"detail": "upload 1001 pass of 64 required, 75 replays; 2 of 3 / 4"}"#,
+        r#"{"environment": ["HOME", "USER", "XDG_RUNTIME_DIR"], "user": "<user>"}"#,
+        r#"{"output": "arn:aws:sts::<account>:assumed-role/<role>/<instance> on volume/*"}"#,
+        r#"{"output": "Go to https://console.example.com/iam/home?region=r#/details/a1 for more"}"#,
+        r#"{"output": "names an earlier run: chaos/receipts/fences exists"}"#,
+        r#"{"output": "superuser-12 and multi-user/1"}"#,
+        r#"{"started": "2026-12-17T21:28:41Z", "run_id": "reach-live-1217b"}"#,
+        r#"{"root": "/mnt/archive""#,
+        r#"{"link": "https://example.com/@worker/run"}"#,
+        r#"{"links": [{"link": "http://[::1]:80/@worker/run"}]}"#,
+        r#"{"next": "1000", "counts": {"runs": ["1000", 1000]}}"#,
+        r#"{"kind": "user", "1000": 1}"#,
+        r#"{"user": "", "uid": "1000 runs", "gid": null}"#,
+    ] {
+        assert!(!host_value(text), "{text}");
+    }
 }
 
 /// `selected` is `checks_for` of `paths` with `sources`, `links` and the default `Held`.

@@ -58,6 +58,23 @@ kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candid
   staging entry beside such a `watermark` stays in place for that build, which
   opens the directory with it, and only an entry that build keeps as well is
   moved aside.
+  An entry at `watermark.displaced` beside such a `watermark` stays in place
+  for that build as well: this build cannot show what that `watermark` holds,
+  so the comparison below is made under the build that wrote it.
+  A crash inside the conversion of a `watermark` of the third format, or a
+  file another party put at `watermark` while the conversion ran, can leave
+  an entry at `watermark.displaced`. No open reads or removes it, and an open
+  whose conversion finds it refuses with a line that names it. With the
+  service stopped, the operator compares it with `watermark` and moves it
+  aside by hand only where `watermark` is the file the service last wrote
+  and holds every mark the service raised. Where that is not shown, since a
+  file another party put at `watermark` can stand there with the
+  conversion's file beside it, the operator keeps both files, leaves the
+  service stopped and escalates. Step W1 of
+  [RB-store-degraded](../runbooks/failover/RB-store-degraded.md), under
+  "A lost watermark file", applies only where it is established apart from
+  this entry that the service did not last write `watermark`: that the file
+  was lost or replaced.
 - `run` validates the same files, takes the state directory's lock, loads
   the recorded watermark before it sends any request, opens the store
   client over it and starts a
@@ -744,12 +761,16 @@ The end of an unbound entry is refused in two cases (`end_refused`):
    binds the instance and the listing shows it: the listed attachment is
    then that host's, which the loop detaches again.
 
-The takeover fence's end of an owner's unbound entry
+The takeover fence's end of a displaced host's unbound entry
 (`Reconciler::end_deposed`) asks case 2 alone, of the instance its caller's
-lookup names for the owner, on the volume record it reads and the listing
+lookup names for that host, on the volume record it reads and the listing
 it is given. It returns `RowUnlisted` and writes nothing. The plan asks the
 same function of the survey's record (`Zone::fences`) and names that end in
 `Plan::refused`, and the loop reads `Alarm(Binding)` on it either way.
+That end asks case 2 of the unbound standby's row as well
+(`reconcile::standby_listed`). An instance that case 2 gives another host is
+not the standby's: the end returns `Stale` while the listing shows the
+instance it would end, and the plan keeps the end back.
 
 Where another attach or ended entry already binds the row's instance, the end
 returns `Conflict` and writes nothing, as it did before the listing's check,
@@ -956,6 +977,10 @@ the first, the next publish of a tick whose seal succeeded removes the
 second, and the next open of the directory, by `init` or by `run`, removes
 the third or refuses the directory with exit 4, as [Commands](#commands)
 states for every open. A start reads neither of the first two.
+A run that ends inside the conversion of a `watermark` of the third format
+can leave `watermark.displaced`: no open reads or removes it, the conversion
+of a later open refuses over it with exit 4, and the paragraph under
+[Commands](#commands) states when the operator may move it aside.
 
 The service writes `watermark` in place, and a write in place changes the
 bytes under every hard link of the file. `run` therefore refuses a

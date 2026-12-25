@@ -2877,6 +2877,15 @@ fn a_stuck_peer_whose_row_names_the_owner_s_listed_instance_is_refused_its_end()
 
 #[test]
 fn an_end_of_an_unbound_entry_waits_unlisted_on_a_survey_without_a_volume_listing() {
+    unbound_end_waits_unlisted(false);
+}
+
+#[test]
+fn an_end_of_an_unbound_entry_waits_unlisted_on_a_survey_whose_volume_listing_comes_late() {
+    unbound_end_waits_unlisted(true);
+}
+
+fn unbound_end_waits_unlisted(late: bool) {
     let (mut cell, candidate, entry, sighted_us) =
         unrequestable_slot_host(|cell, candidate| rebind(cell, candidate, None));
     let stuck_us = cell.bounds.config().attach_stuck_us;
@@ -2889,12 +2898,13 @@ fn an_end_of_an_unbound_entry_waits_unlisted_on_a_survey_without_a_volume_listin
         fenced: false,
     };
     let before = cell.volume(1);
-    cell.fixture.world.faults.volumes = true;
+    let faults = &mut cell.fixture.world.faults;
+    (faults.volumes, faults.late.1) = (!late, late);
     for _ in 0..3 {
         let at = cell.now_us;
         let (survey, outcomes) = cell.tick();
         let view = survey.observation().zone.as_ref().unwrap();
-        assert!(view.listing(volume(1)).is_none());
+        assert_eq!(view.listing(volume(1)).is_some(), late);
         assert!(survey.plan().steps.contains(&end), "{at}");
         let seen: Vec<(u64, Outcome)> = outcomes.into_iter().map(|outcome| (at, outcome)).collect();
         let waits = Some((Verdict::Wait(Reason::Unlisted), None));
@@ -2902,7 +2912,8 @@ fn an_end_of_an_unbound_entry_waits_unlisted_on_a_survey_without_a_volume_listin
     }
     assert_eq!(cell.volume(1), before);
 
-    cell.fixture.world.faults.volumes = false;
+    let faults = &mut cell.fixture.world.faults;
+    (faults.volumes, faults.late.1) = (false, false);
     let at = cell.now_us;
     let (_, outcomes) = cell.tick();
     let seen: Vec<(u64, Outcome)> = outcomes.into_iter().map(|outcome| (at, outcome)).collect();
@@ -3536,6 +3547,7 @@ fn the_plan_names_its_refused_ends_by_shard_and_then_by_entry() {
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
+        fenced: &BTreeSet::new(),
     };
     let planned = plan(&observation, &context);
     let end = |number: u32, host: Host| Step::End {
