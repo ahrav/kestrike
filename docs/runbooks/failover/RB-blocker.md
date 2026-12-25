@@ -2184,7 +2184,10 @@ second ticket: step T1 keeps the first one open and repeats its reads.
   places its reads: on one recorded time basis whose error bound leaves the order of the reads and the named
   read's wait standing at its worst case, or by a causal bracket of the two reads over the time from step T1's
   reads to this recheck. The recheck ends ahead of the stop, and it shows nothing of the time behind its last
-  read. Its client-side read covers the answers as step T1's does: where it leaves out a client that can send
+  read. So this proof holds at its last observation alone and binds nothing at the stop: the stop command stays
+  `TBD - BLOCKS EXECUTION` until it carries the process run, the shard, the volume, the tenure, the named read
+  and the progress counts that this proof confirmed, and refuses, with no stop and no hold of the supervisor,
+  where one of them changed or cannot be read. The recheck's client-side read covers the answers as step T1's does: where it leaves out a client that can send
   a read for the shard and the owner-side read does not show every answer, make no stop and return to step T1.
   Make no stop where no read for
   the shard is

@@ -195,45 +195,46 @@ the deployment runs on AArch64.
 
 | What the mark waits for | Step | Line | The read, proof or condition |
 | --- | --- | --- | --- |
-| Steps 7, 9 and 10's conditions | Step 7 | 605 | a bound on a planned request in transit, or an absolute expiry its owner checks at receipt |
-| Steps 7, 9 and 10's conditions | Step 9 | 802 | a store client that keeps its observed checkpoint presence across its own restart |
-| Steps 7, 9 and 10's conditions | Step 9 | 851 | the bound of a recovery adopted against its measured figure with its margin |
-| Steps 7, 9 and 10's conditions | Step 10 | 906 | the stated rollout of a change of the report schema |
-| Step 7's entry read | Step 7 | 615 | the read that shows an owner entry's status published after the bound |
-| Step 7's entry read | Step 7 | 624 | the read of the send the bound counts from |
+| Steps 7, 9 and 10's conditions | Step 7 | 622 | a bound on a planned request in transit, or an absolute expiry its owner checks at receipt |
+| Steps 7, 9 and 10's conditions | Step 9 | 819 | a store client that keeps its observed checkpoint presence across its own restart |
+| Steps 7, 9 and 10's conditions | Step 9 | 868 | the bound of a recovery adopted against its measured figure with its margin |
+| Steps 7, 9 and 10's conditions | Step 10 | 923 | the stated rollout of a change of the report schema |
+| Step 7's entry read | Step 7 | 632 | the read that shows an owner entry's status published after the bound |
+| Step 7's entry read | Step 7 | 641 | the read of the send the bound counts from |
 | Step 11's launch records | Required access | 12 | the access to each listed host's launch record |
-| Step 11's launch records | Step 11 | 956 | the read of a host's launch record |
+| Step 11's launch records | Step 11 | 973 | the read of a host's launch record |
 | Step 11's format sets | Required access | 12 | the release descriptor, the executables and the command that prints the sets, with their access |
-| Step 11's format sets | Step 11 | 1118 | the read of a release's listed sets and of a build's declared set |
+| Step 11's format sets | Step 11 | 1135 | the read of a release's listed sets and of a build's declared set |
 | Step 11's reconciler builds | Required access | 12 | the reconciler's builds and sets, and the read of a report-sealing build's revision, with their access |
-| Step 11's reconciler builds | Step 11 | 959 | the read of each zone's reconciler build and the set it declares |
-| Step 11's reconciler builds | Step 11 | 1025 | the read of the reconciler's running build, its executables and their sets |
-| Step 11's gate and controller evidence | Step 11 | 1150 | the evidence that each send carries the builds this step read |
-| Step 11's gate and controller evidence | Step 11 | 1177 | the controller's evidence that a sent descriptor equals, in every field, the descriptor the gate installed |
-| Step 11's gate and controller evidence | Step 11 | 1204 | the controller's evidence of a restart's target, and the read of a restarted owner's executable |
-| Step 11's gate and controller evidence | Step 11 | 1212 | the evidence that the checked builds hold through the tick that decides the queued command |
-| Step 11's gate and controller evidence | Step 11 | 1214 | the evidence that the shard record read holds until the sending step's hold ends |
-| Step 11's gate and controller evidence | Step 11 | 1221 | the evidence that the shard record read holds until a move has ended |
-| Step 11's executables | Step 11 | 1163 | the read that binds a deployed build's digest to its source revision |
-| Step 11's executables | Step 11 | 1047 | the read of the evaluator's readers for the status schema an executable seals |
-| Step 11's descriptor reads | Step 11 | 1225 | the reads of the descriptor, the comparison record and the deployment evidence |
-| Step 12's digest revisions | Step 12 | 1338 | the read that binds an executable's digest to its source revision (checks 12.1 and 12.14) |
-| Step 12's time source | Step 12 | 1509 | the read of a host's time source and its leap-second policy (check 12.6) |
+| Step 11's reconciler builds | Step 11 | 976 | the read of each zone's reconciler build and the set it declares |
+| Step 11's reconciler builds | Step 11 | 1042 | the read of the reconciler's running build, its executables and their sets |
+| Step 11's gate and controller evidence | Step 11 | 1167 | the evidence that each send carries the builds this step read |
+| Step 11's gate and controller evidence | Step 11 | 1194 | the controller's evidence that a sent descriptor equals, in every field, the descriptor the gate installed |
+| Step 11's gate and controller evidence | Step 11 | 1221 | the controller's evidence of a restart's target, and the read of a restarted owner's executable |
+| Step 11's gate and controller evidence | Step 11 | 1229 | the evidence that the checked builds hold through the tick that decides the queued command |
+| Step 11's gate and controller evidence | Step 11 | 1231 | the evidence that the shard record read holds until the sending step's hold ends |
+| Step 11's gate and controller evidence | Step 11 | 1238 | the evidence that the shard record read holds until a move has ended |
+| Step 11's executables | Step 11 | 1180 | the read that binds a deployed build's digest to its source revision |
+| Step 11's executables | Step 11 | 1064 | the read of the evaluator's readers for the status schema an executable seals |
+| Step 11's descriptor reads | Step 11 | 1242 | the reads of the descriptor, the comparison record and the deployment evidence |
+| Step 12's digest revisions | Step 12 | 1355 | the read that binds an executable's digest to its source revision (checks 12.1 and 12.14) |
+| Step 12's time source | Step 12 | 1526 | the read of a host's time source and its leap-second policy (check 12.6) |
 | Step 12's clock contract | Required access | 12 | the access to step 12's reads on each host (its architecture and daemon, the writer's reading, each executable's revision and repair, the segment's evidence, the bounds' sources and the preflight's reads) and to their reread at step 13's signature; checks 12.1 to 12.3 and 12.7 to 12.14 wait on it as well |
 | Step 12's clock contract | Required access | 12 | the access to each owner reader's reading, the read of the objects the paths resolve to, each host's time source, the contract records across the lineage and the maintainers' decision (checks 12.2 to 12.9) |
-| Step 12's clock contract | Step 12 | 1502 | the read of the contract's record across the lineage (check 12.5) |
-| Step 12's clock contract | Step 12 | 1503 | the read of that record for the writers' time namespaces (check 12.5) |
-| Step 12's clock contract | Step 12 | 1524 | the read of the maintainers' decision on the rate-error bound (check 12.7) |
-| Step 12's clock contract | Step 12 | 1537 | the read of a source for a daemon's declared values (check 12.8) |
-| Step 12's clock contract | Step 12 | 1551 | the read of a source for a host's suspends (check 12.9) |
-| Step 12's preflight reads | Step 12 | 1454 | the read of the objects the probe's paths and an owner's paths resolve to (check 12.2) |
-| Step 12's preflight reads | Step 12 | 1467 | the read of an owner reader's own reading (check 12.3) |
+| Step 12's clock contract | Step 12 | 1519 | the read of the contract's record across the lineage (check 12.5) |
+| Step 12's clock contract | Step 12 | 1520 | the read of that record for the writers' time namespaces (check 12.5) |
+| Step 12's clock contract | Step 12 | 1541 | the read of the maintainers' decision on the rate-error bound (check 12.7) |
+| Step 12's clock contract | Step 12 | 1554 | the read of a source for a daemon's declared values (check 12.8) |
+| Step 12's clock contract | Step 12 | 1568 | the read of a source for a host's suspends (check 12.9) |
+| Step 12's preflight reads | Step 12 | 1471 | the read of the objects the probe's paths and an owner's paths resolve to (check 12.2) |
+| Step 12's preflight reads | Step 12 | 1484 | the read of an owner reader's own reading (check 12.3) |
 | Step 12's owner hosts | Required access | 12 | the access to the read of the hosts that run or can start an owner process |
-| Step 12's owner hosts | Step 12 | 1563 | the read of the hosts that run or can start an owner process (check 12.10) |
-| Step 12's segment evidence | Step 12 | 1578 | the evidence that binds the segment's path and the marker device (check 12.11) |
-| Step 12's architecture condition | Step 12 | 1592 | a reader that trusts a reading on AArch64 (check 12.12) |
-| Step 12's architecture condition | Step 12 | 1614 | a reading of the daemon's writer in machine order on x86-64 (check 12.13) |
-| Step 12's architecture condition | Step 12 | 1624 | the commit of a reader that refuses a read spanning a daemon restart (check 12.14) |
+| Step 12's owner hosts | Step 12 | 1580 | the read of the hosts that run or can start an owner process (check 12.10) |
+| Step 12's segment evidence | Step 12 | 1595 | the evidence that binds the segment's path and the marker device (check 12.11) |
+| Step 12's architecture condition | Step 12 | 1609 | a reader that trusts a reading on AArch64 (check 12.12) |
+| Step 12's architecture condition | Step 12 | 1631 | a reading of the daemon's writer in machine order on x86-64 (check 12.13) |
+| Step 12's architecture condition | Step 12 | 1641 | the commit of a reader that refuses a read spanning a daemon restart (check 12.14) |
+| Step 5's switch | Step 5 | 491 | the act of a switch of the evaluator's build or of the catalog's SHA-256, with the one publication bound to both checked identities |
 
 ### Step 1: The supervisor backs off and keeps retrying
 
@@ -484,7 +485,23 @@ the deployment runs on AArch64.
   fails or its outcome is unknown, make no switch: the deployment keeps the last pair that this check verified,
   and where it verified none, activation stays blocked. A row that the candidate skips has no credit there. The
   entry displaces none of this step's provisions for a named monitor and waives no step of 11 to 13 that
-  applies to a change the switch comes with. A sealed refusal is not yet a ticket of `fresh-refused`: the row fires on
+  applies to a change the switch comes with.
+  At a switch the candidate pair passes the check itself: a named monitor stands in for the stall row only
+  where no pair was verified, and for no load of the catalog and no firing of an `again` row.
+  The act of a switch is `TBD - BLOCKS EXECUTION`: this tree defines neither which act is the switch nor the
+  one publication that is bound to both checked identities, and each pair that can run between the first act
+  and the last is a candidate pair of its own. Nor does it define how the candidate pair is run apart from the
+  deployed evaluator with the build that ran and the catalog it loaded read back, which read behind the switch
+  shows that each running evaluator runs the checked pair, or who checks the record of a switch taken alone
+  and where it is kept. The check, the kept pair and the record are those of each evaluator with each catalog
+  it loads, and a record of this step that names another pair, a signed one among them, is no evidence for the
+  candidate pair. This check is a condition of a switch and not the whole of it: it shows nothing of a plateau
+  at a served count of zero, of the rearm of `volume-lost` at its one clear status, of the runs, the baselines
+  and the latches that are open when input passes to the replacement, of the other rows that the deployment
+  credits to the evaluator, the retry loop of `fresh-refused` among them, of the states and the schemas that
+  the builds running or startable at the switch can write, also for a rollback to a pair that passed earlier,
+  or of the status readers that step 11 retains. The blocked act stays blocked until its procedure shows each.
+  A sealed refusal is not yet a ticket of `fresh-refused`: the row fires on
   three consecutive reports of the refusal, and a build that seals a refusal on each failed attempt and puts a
   report that reads the next attempt in flight, or one that omits the entry, between them ends the run of three
   each time, so its retry loop opens no ticket. So credit `fresh-refused` for the build and the configuration

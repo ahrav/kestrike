@@ -158,8 +158,9 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
   either case. Stop as stale there if it shows an exact request. If the shard record is unread or the evidence at
   `E + 1` does not distinguish the classes, stop here with the request unconfirmed and the volume retained. Record the
   known target, the shard record if read and any evidence kept for this request. Escalate to `{escalation_owner}` and
-  take neither exit. `Retirement::admit` refuses a stale request only where the request it is handed carries
-  that target (`failover/retire.rs`), so its refusal is no part of this proof. The entry carries no tenure, as
+  take neither exit. `Retirement::admit` compares the target, the volume and the role of the request it is handed
+  with the shard record (`failover/retire.rs`), and allows a recovering request at `E + 1`. It does not check
+  where that target came from, so its result is no part of this proof. The entry carries no tenure, as
   the parked entry of a fresh acquisition at `E = 0` does, so it
   names no `(g, E)` to hold against the record, and no read of the parked incarnation's exit text gives the request's
   `(g, owner, E)` ([RB-blocker step 2](RB-blocker.md#step-2-read-the-owners-recovery-fields) names that read and its
@@ -768,7 +769,11 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
   recovering request, with the request's volume active (`Retirement::admit` in `failover/retire.rs`), and names a
   spare whose control-plane attachment listing holds its standby host's instance alone (LISTED-SPARE, the caller's
   check of `Reconciler::flip_for`). The request's `(g, owner, E)` is the target that step 1 confirmed, and no
-  target read from the shard record at this step stands in for it. Read now as
+  target read from the shard record at this step stands in for it. That target is the paged request's only
+  where the entry that step 1 read is the entry of the alarm's series in the firing report, which the firing
+  names by writer host, writer boot and sequence; step 1 does not bind its target to that report, so the
+  release command stays `TBD - BLOCKS EXECUTION` on that ground as well, and a later entry that reads
+  `entries.flip` true is a request of its own. Read now as
   well, right before this attempt and before every retry of it,
   `replacement#<shard>` beside that shard record, and apply step 3's rule on the receipt to this read, the
   request's generation first and then `held` and the phase: the flip reads the receipt at call time and stops only
@@ -817,8 +822,9 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
   target from the shard record at call time. The release command must carry the approved spare (volume and host)
   and refuse, before any write, a shard read that names another spare, on the first round and on every retry; a
   mismatch needs a new LISTED-SPARE observation and a new approval. The release command must carry as well the
-  request's `(g, owner, E)` as step 1 confirmed it, and build from it the request that it hands
-  `flip_for`: `Retirement::admit` holds each record read against the target of the request it is given, so a
+  request's `(g, owner, E)` as step 1 confirmed it, with whether step 1's evidence showed one of the two
+  recovering cases, and build from them the request that it hands
+  `flip_for`, the exact request for a class that step 1 did not show: `Retirement::admit` holds each record read against the target of the request it is given, so a
   request built from the shard record at call time can be admitted by a record that
   the incarnation's request does not name. A command that does not hold that target refuses before any write.
   Behind a receipt at `Created` with the
