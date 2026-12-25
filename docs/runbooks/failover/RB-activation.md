@@ -37,8 +37,8 @@ reconciler unit or edit its configuration or the directory file run on this tree
 and approvals. A lab build is no production path: `HostGate::lab` and `StandbyGate::lab` compile only under the
 lab cfg `kestrike_lab`, which no manifest, Cargo configuration, workflow or unit file sets, so a constructor
 compiled only under that cfg is no production constructor. The binary `kestrike-owner` holds its refusal alone
-in a default build, so it is no shipped owner process or supervisor. Under the lab cfg it answers two words,
-`init` and `reset`, which construct no gate and reach no owner process, device or reconciler write: `init`
+in a default build, so it is no shipped owner process or supervisor. Under the lab cfg it answers three words,
+`init`, `reset` and `run`, which construct no gate and reach no owner process, device or reconciler write. `run` judges its command line, the configuration that line names and that configuration's key file, and ends there: it builds no start value, takes no lock and starts no owner. `init`
 writes a lab host's principal key file, its host key and an assignment the host signs itself, through a signer
 that compiles for tests and under the lab cfg alone, and `reset` empties a volume's
 store records, their watermark and its local records and seeds nothing. `reset` runs at the start of a lab
@@ -780,26 +780,26 @@ the deployment runs on AArch64.
     at a check of the metadata step in a drained tick, a tick whose pick ran with room, returned no completion and
     whose driver stated its queue empty (`Disk::drained`), on a valid sample of the platform's monotonic clock
     strictly more than `BOOTSTRAP_COMMAND_BOUND_US` (30,000,000 microseconds of awake time, so a suspend of the host
-    adds nothing; `storage/volume/metadata.rs`) past the stamp of a command still outstanding. An accepted submit leaves its command without a stamp, and the
-    command takes as its stamp, once, the first valid sample at or above the highest sample the bootstrap has observed that a check of the metadata step takes
-    in a drained tick behind that submit. The count starts at that check, behind the driver's poll of that tick, which on the SPDK driver rings the doorbell
-    of each queue entry written before it: it omits the awake time between the acceptance and the stamp, a stall of the owner ahead of that poll included, can
-    run short of the command's awake age and never over it, and is no admission age. A failed sample, and a sample below that highest one, starts no count and
-    shows no expiry, and nothing is rebased; while samples keep failing no count starts, no check reads an expiry and no finite time to a held exit holds,
-    while the count of a stamped command is the next valid sample less its stamp, so the time across failed samples counts in full at that check. The bound
+    adds nothing; `storage/volume/metadata.rs`) past the stamp of a command still outstanding, and only where one more pick, made behind that sample, also ran with room, returned
+    no completion and read the driver's queue empty. An accepted submit leaves its command without a stamp, and the command takes as its stamp, once, the first valid sample at or
+    above the highest sample the bootstrap has observed that a check of the metadata step takes in a drained tick behind that submit. The count starts at that check, behind the
+    driver's poll of that tick, which on the SPDK driver rings the doorbell of each queue entry written before it: it omits the awake time between the acceptance and the stamp, a
+    stall of the owner ahead of that poll included, can run short of the command's awake age and never over it, and is no admission age. A failed sample, and a sample below that
+    highest one, starts no count and shows no expiry, and nothing is rebased; while samples keep failing no count starts, no check reads an expiry and no finite time to a held
+    exit holds, while the count of a stamped command is the next valid sample less its stamp, so the time across failed samples counts in full at that check. The bound
     assumes faithful monotonic readings: a single false forward reading raises the highest sample, so every lower
     reading after it starts no count and shows no expiry until the clock reaches that reading, and a check in a
     drained tick that takes that reading compares every older stamp with it, while a check in any other tick
-    compares none. A terminal delivered in that tick is applied ahead of the deadline's check, so the deadline does
-    not act in that tick, while a loss the same pick observed still ends the bootstrap lost. No finite time to a
-    held exit holds without drained ticks and progress of the
-    clock: not while every tick skips its pick, its pick returns a completion, a stale one among them, or its driver
-    does not state the queue empty. A driver that states nothing reads no expiry. The measurement cell's capped
-    driver forwards its inner driver's statement, latched loss and loss word, and no run of the measurement cell
-    measures the deadline. With a standing authority, a stamp and valid advancing
-    samples, the open ends held at the first drained tick strictly past the bound with the command still
-    outstanding. The device command itself stays in the command table's custody. The bound of 30,000,000
-    microseconds is assumed and unmeasured; the condition below the list adopts it against a measured figure.
+    compares none. A terminal delivered in that tick is applied ahead of the deadline's check, so the deadline does not act in that tick,
+    while a loss the same pick observed still ends the bootstrap lost. A completion that the pick behind an overdue sample returns defers
+    the hold, and a later tick applies it ahead of its check; a loss that pick observes ends the bootstrap
+    lost. No finite time to a held exit holds without drained ticks and progress of
+    the clock: not while every tick skips its pick, its pick returns a completion, a stale one among them, or its driver does not state
+    the queue empty. A driver that states nothing reads no expiry. The measurement cell's capped driver forwards its inner driver's
+    statement, latched loss and loss word, and no run of the measurement cell measures the deadline. With a standing authority, a stamp
+    and valid advancing samples, the open ends held at the first drained tick strictly past the bound whose pick behind the sample is
+    empty and drained as well, with the command still outstanding. The device command itself stays in the command table's custody. The
+    bound of 30,000,000 microseconds is assumed and unmeasured; the condition below the list adopts it against a measured figure.
   - The caller hands the fallback the checkpoint its load refused as a value of its own. On this tree `fall_back`
     and `settle` take that checkpoint as a parameter and read none from the read the drop conditions on, and
     `incarnate` (module `host::incarnation`) hands `settle` the checkpoint the tenure's warm source names, read
