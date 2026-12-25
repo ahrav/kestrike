@@ -1124,6 +1124,8 @@ impl Admitted {
 struct Started {
     release: Release,
     authorization: Authorization,
+    /// `Gate::parted` sets `lapsed`, and `Gate::start` clears it at the next install. While it is set,
+    /// `authorization.until_us` and `highest_us` are times of the predecessor's clock.
     lapsed: bool,
     /// `highest_us` is the highest `until_us` among the authorizations that this release and wave have held.
     highest_us: u64,
@@ -3164,7 +3166,9 @@ impl Gate {
         rollback: bool,
     ) -> Head {
         let same = self.wave.as_ref().is_some_and(|started| {
-            started.release == *release && started.authorization == *authorization
+            (rollback || !started.lapsed)
+                && started.release == *release
+                && started.authorization == *authorization
         });
         if same {
             return Head::Decided(Decision::Accepted);

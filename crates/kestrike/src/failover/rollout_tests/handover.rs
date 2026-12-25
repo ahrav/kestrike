@@ -446,6 +446,8 @@ fn a_successor_admits_no_abandoned_restart_again_under_its_id() {
     world.later(20);
     let installed = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
     assert_eq!(installed.decisions, [Decision::Accepted]);
+    let waiting = (State::Verifying, Some(Reason::HostCap));
+    assert_eq!(read(&installed), waiting, "the wave is renewed");
     let (_, later) = run(&mut gate, &mut world, installed.admitted.clone(), 6);
     let admitted = [admitted_pairs(&installed), later].concat();
     assert_eq!(admitted, [], "shard 5 holds host 1's slot, abandoned");
@@ -485,6 +487,8 @@ fn a_successor_admits_no_restart_again_whose_retry_was_abandoned() {
         world.later(20);
         let installed = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
         assert_eq!(installed.decisions, [Decision::Accepted]);
+        let waiting = (State::Verifying, Some(Reason::HostCap));
+        assert_eq!(read(&installed), waiting, "the wave is renewed");
         let (_, later) = run(&mut gate, &mut world, installed.admitted.clone(), 6);
         let admitted = [admitted_pairs(&installed), later].concat();
         assert_eq!(admitted, [], "the log holds {held} rows");
@@ -1255,7 +1259,7 @@ fn a_gate_that_took_the_record_of_another_zone_installs_no_wave_of_its_own() {
 }
 
 fn two_ticks(record: Handover, log: &[Action], row: &Action, now_us: u64) -> (Gate, Gate) {
-    let wide = Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0).unwrap();
+    let wide = Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0, u64::MAX).unwrap();
     let mut gate = Gate::new(wide);
     let untouched = format!("{gate:?}");
     let refused = gate.rebuild(log.to_vec(), [], record.clone(), now_us);
@@ -1408,5 +1412,39 @@ fn a_record_in_flight_is_taken_only_under_bounds_it_fits() {
         settled,
         Ok(()),
         "a record with no halt, no unreleased action and no color in flight fits tighter bounds"
+    );
+}
+
+#[test]
+fn a_start_under_one_expiry_sent_to_a_gate_and_to_its_successor_renews_the_wave() {
+    let start = |until_us: u64| Command::Start {
+        authorization: Authorization {
+            wave: Wave {
+                zone: ZONE,
+                color: A,
+            },
+            target: NEW,
+            until_us,
+        },
+        release: release(1, NEW),
+    };
+    let mut world = solo();
+    let mut earlier = gate();
+    let restart = tick(&mut earlier, &mut world, vec![start(u64::MAX)]).admitted[0];
+    let mut gate = successor(&earlier, &world);
+    world.later(1);
+    let again = tick(&mut gate, &mut world, vec![start(u64::MAX)]);
+    assert_eq!(
+        (
+            read(&again),
+            again.decisions,
+            gate.deliverable(restart.id, &world.observation())
+        ),
+        (
+            (State::Verifying, Some(Reason::Canary)),
+            vec![Decision::Accepted],
+            Ok(())
+        ),
+        "the successor's clock is its own, and the fixtures' one expiry is still ahead of it"
     );
 }
