@@ -1320,26 +1320,40 @@ object's absence is accounted to it.
   prefix model's section states the same limit for its slots (`quint/README.md`, the prefix model: "With no"
   "in-tenure barrier, a tenure of `SLOTS` slots publishes at most `SLOTS` captures.").
 - **The pass at the open of a cold tenure.** This point states the behavior of the tree that holds this
-  record, and not that of the commit above or of 2026-12-15. A tenure that opens cold, over a record that
-  names no checkpoint,
-  owes its first publication from that open: the duties' settle of the written open sets the capture's
-  publication due, and a due publication makes a pass's start due whatever the policy's time ceiling
-  (`crates/kestrike/src/host/duties.rs`, `Duties::settle`, the sentence of its documentation on a written open
-  whose record names no checkpoint and the arm of its body that sets the flag;
+  record, and not that of the commit above or of 2026-12-15. A tenure whose duties hold a capture policy and
+  that opens cold, over a record that names no checkpoint,
+  owes its first publication from that open: the duties' settle of that open sets the capture's
+  publication due, and a due publication makes a pass's start due whatever the policy's time ceiling. Duties
+  with no capture policy set none due at a cold open, start no pass and report the field unavailable
+  (`crates/kestrike/src/host/duties.rs`, `Duties::settle`, the sentence of its documentation on an open that
+  settles over a record that names no checkpoint and the arm of its body that sets the flag;
   `crates/kestrike/src/host/duties_capture.rs`, `Duties::capturing`, the paragraph of its documentation on what
   makes a pass due; `Duties::start`, in its body:
   "Most turns end here: no start is due until the policy's triggers, a due publication or the roll say so." and
-  "A due publication counts as the byte trigger for this start, which clears it."). What that buys is the size of the pass: it starts when the open
-  settles, over what the tenure stored by then, and not at the policy's time ceiling, over what the tenure
-  stored until then. Where it publishes, the pass at the open is one of the tenure's K
-  captures, in the words of `QuarantineUntilBarrier` that the point on the limit quotes. The rule holds no
+  "A due publication counts as the byte trigger for this start, which clears it."). What that buys is the size of the pass: it is due when the open
+  settles and not at the policy's time ceiling. Where its start is admitted on that turn, it captures what
+  the tenure stored by then, and not what the tenure stored until the ceiling. A start that a busy capture
+  mutex defers, or that is refused, leaves the publication due, and the pass captures the membership at its
+  later start; a start refused on every try leaves no pass. Under a ceiling that is already due as the open
+  settles, the ceiling would start a pass on that turn as well, and the rule brings no start forward. Where it
+  publishes, the pass at the open is one of the tenure's K
+  captures, in the words of `QuarantineUntilBarrier` that the point on the limit quotes. A pass at the open
+  that ends unpublished behind a unit write of its stage leaves that stage's slot quarantined for the rest of
+  the tenure, and one that ends ahead of its first unit write leaves the slot free
+  (`crates/kestrike/src/host/duties_capture.rs`, the module's documentation:
+  "a pass that ends unpublished after a unit write abandons its stage, which quarantines"). The rule holds no
   fill at the open, and that is its limit. A fill that commits while the pass at the open runs, ahead of that
   pass's proof, commits with no
   suffix record, as the point on what the limit costs says of a log that nothing requires, and makes the pass
-  unpublishable (`crates/kestrike/src/storage/recovery/capture.rs`, `Capture::joined`:
-  "insertion while a pass is in flight makes the pass unpublishable. The member's step lies above the pass's").
+  unpublishable, as does the unrecorded removal of a member that the pass's snapshot holds
+  (`crates/kestrike/src/storage/recovery/capture.rs`, `Capture::joined`:
+  "insertion while a pass is in flight makes the pass unpublishable. The member's step lies above the pass's";
+  `Capture::left`:
+  "an unrecorded member of the snapshot makes the pass unpublishable. A recorded removal lies at or above the").
   The pass ends unpublished with the publication still due, and the retry starts no earlier than one view
-  period behind that end, one more behind each refused start; a start that a planned exit asks for inside that
+  period behind that end, one more behind each refused start, whatever the ceiling: under a ceiling that is
+  due at the open and shorter than one view period, the retry starts later than the ceiling alone would place
+  it. A start that a planned exit asks for inside that
   time waits behind the same bound
   (`crates/kestrike/src/host/duties_capture.rs`, `Duties::finish`:
   "A pass that started while a publication was due and ended with it still due, its Publish refused or never"
@@ -1355,15 +1369,20 @@ object's absence is accounted to it.
   `crates/kestrike/src/storage/capture.rs`, `cut_intact`, in its body:
   "A published proof makes the membership recoverable from its checkpoint, so every later change to it is"
   "recorded in the tenure's suffix or refused."), so the log refuses each
-  fill published from the retry's start until that open, behind the fill's whole record and ahead of any
+  fill published while the retry runs and, where the retry reaches its proof, from the retry's start until
+  that open, behind the fill's whole record and ahead of any
   change, and a PUT answers the
   refusal with the status `ObjectPressure` (`crates/kestrike/src/storage/publication.rs`, `FillPublishError`,
   the variants `Incomplete` and `History`:
   "A write of the record is outstanding or failed, or the record was never wholly submitted; no record was bound and no shard gate taken."
   and "The tenure's suffix refused the publication's record, its log full, stalled, past its certified bound, at its";
   `crates/kestrike/src/net/put.rs`, `publish_status`:
-  "FillPublishError::IndexFull | FillPublishError::History => Status::ObjectPressure,"). A pass at the open
-  that no fill races reaches its proof, and the log refuses the same way each fill published from that proof
+  "FillPublishError::IndexFull | FillPublishError::History => Status::ObjectPressure,"). A retry that ends
+  ahead of its proof, as on a refused stage, ends its hold with it: fills commit with no suffix record again
+  until the next retry starts, one view period or more later, and that retry holds the log again
+  (`crates/kestrike/src/storage/recovery/suffix.rs`, `SuffixLog::hold`:
+  "hold withdraws that requirement and leaves one that"). Where a pass at the open that no change releases
+  reaches its proof, the log refuses the same way each fill published from that proof
   until the open behind a committed Publish. The tree gives a
   floor for the retry's start and no upper bound. With `e` the turn time at which the released pass ends and
   `s` the turn time at which the retry starts, `s >= e + v` for the view period `v`, plus one view period for
@@ -1372,9 +1391,12 @@ object's absence is accounted to it.
   "capture.start_at = now.saturating_add(view_us);"). A view period is at most half the withholding window,
   `v <= 5,000,000 / 2 = 2,500,000` microseconds (`crates/kestrike/src/host/duties.rs`, `VIEW_US`:
   "The longest view period, half the availability withhold's `W_US`.";
-  `crates/kestrike/src/failover/withhold.rs`: "pub const W_US: u64 = 5_000_000;"). The refused span runs from
-  the retry's start until the open that runs again behind a committed Publish opens the log, and the tree sizes two
-  parts of it in work and bounds no part of it in time. The walk visits every slot of the pool, 41 a turn,
+  `crates/kestrike/src/failover/withhold.rs`: "pub const W_US: u64 = 5_000_000;"). Where the retry reaches its
+  proof, the refused span runs from
+  the retry's start until the open that runs again behind a committed Publish opens the log; the tree sizes two
+  parts of it in work, gives its unit writes a floor in time and gives no part of it an upper bound in time.
+  The walk visits every slot of the pool, at most 41 a turn and none on a turn whose visit the storage answers
+  unavailable,
   whatever the tenure stored (`crates/kestrike/src/host/duties_capture.rs`, `Pass::Walking`:
   "The walk visits [`UNIT_ENTRIES`] slots a turn into `cut`."). The pass writes and reads back its units
   one command at a time (the module's documentation:
@@ -1383,12 +1405,20 @@ object's absence is accounted to it.
   `U(4,100) = 100 + 1 = 101` (`crates/kestrike/src/storage/recovery/checkpoint.rs`, `units`:
   "The units a checkpoint of `rows` rows spans: unit 0 and one unit per [`UNIT_ENTRIES`] rows, the slot sizing of";
   `crates/kestrike/src/failover/records.rs`, `UNIT_ENTRIES`:
-  "The checkpoint entries one 4 KiB unit holds after its header: `q = (4096 - 128) / 96 = 41`."). No code holds
-  the time of one unit's write and read-back: that premise is unchecked, and no place of the tree states the
-  span in time. A test of the duties checks the pass at the open on a cold tenure under fills from its open: it
+  "The checkpoint entries one 4 KiB unit holds after its header: `q = (4096 - 128) / 96 = 41`."). The duties
+  stage each unit write once the capture policy says the unit is due, and the policy sets the next one due a
+  paced interval behind each submission, so a pass that stages all `U(N)` units spends `U(N) - 1` paced
+  intervals or more on the duties' turn clock between its first and its last unit write
+  (`crates/kestrike/src/storage/recovery/capture_policy.rs`, `CapturePolicy::submitted`:
+  "schedules the next unit one interval after the actual submission time"). No code holds
+  the time of one unit's write and read-back: that premise is unchecked, and no place of the tree states an
+  upper bound of the span in time. A test of the duties checks the pass at the open on a cold tenure under
+  fills from its open, on a fixture that admits the start on the open's turn: it
   asserts that no publication is due ahead of the open's settle, that the first pass starts on the turn the
   open settles and that the retry starts one view period or more behind the released pass's end, and it counts
   the fills refused `History` behind the retry's start and the span they fall in, on a scripted clock and a
-  simulated device
-  (`crates/kestrike/src/host/duties_capture_tests.rs`, the case
-  `a_cold_tenure_under_fills_starts_its_first_pass_when_its_open_settles`).
+  simulated device; a second test holds the same start and the same wait of the retry under a time ceiling
+  that is due at the open and shorter than one view period
+  (`crates/kestrike/src/host/duties_capture_tests.rs`, the cases
+  `a_cold_tenure_under_fills_starts_its_first_pass_when_its_open_settles` and
+  `a_cold_open_under_a_time_ceiling_already_due_serves_the_owed_publication_and_holds_its_retry`).
