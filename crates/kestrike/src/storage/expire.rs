@@ -76,7 +76,7 @@ use super::prefetch::hint;
 use super::probe::{self, Event};
 use super::slot::{Record, expired};
 use super::tables::{SlotState, Tables};
-use super::word::{self, ABANDONED, RESERVED, STATE, WRITE_FAILED};
+use super::word::{self, ABANDONED, RESERVED, STATE, WRITE_MARKS};
 
 /// One expiry step's exact counts, for this call only.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -319,7 +319,7 @@ fn is_resident(current: u64) -> bool {
 #[inline(always)]
 fn stop_bit(record: &Record, sample: u64) -> u32 {
     let current = record.ident.load(Ordering::Relaxed);
-    let other = (current & (ABANDONED | RESERVED | WRITE_FAILED) != 0)
+    let other = (current & (ABANDONED | RESERVED | WRITE_MARKS) != 0)
         | (word::refs(current) != 1)
         | expired(sample, record.expires_at_s());
     let malformed = current & STATE > SlotState::Quarantined.bits();
