@@ -27,7 +27,8 @@
 //! - FAILURE-ENDS-THE-SHELL: a child the shell holds no descriptor of, a refused `poll` and a refused wait
 //!   each end the supervision with an error, and the shell signals nothing on that way out. A child that
 //!   still stands then takes the signal its launch asked the kernel for at its starter's end, and the unit's
-//!   control group ends what remains ahead of the unit's next start.
+//!   control group ends what remains ahead of the unit's next start. A wait that an interruption cut short
+//!   is no refusal: the shell waits again.
 //! - LAST-END: where the caller's table reads a child's exit code as the volume's last end under this
 //!   supervisor, the shell gives the core that end as every other and then asks it to stop, once no
 //!   hand-over is pending, so no child starts behind it.
@@ -436,7 +437,11 @@ impl Shell<'_> {
             return Ok(self.end(child.incarnation, now_us, None));
         }
         let status = match ended {
-            true => descriptor::wait(&child.descriptor, false).map_err(Failed::Wait)?,
+            true => match descriptor::wait(&child.descriptor, false) {
+                // An interrupted wait that does not block read nothing: the turn pauses and waits again.
+                Err(interrupted) if interrupted.kind() == io::ErrorKind::Interrupted => None,
+                waited => waited.map_err(Failed::Wait)?,
+            },
             false => None,
         };
         let Some(status) = status else {
