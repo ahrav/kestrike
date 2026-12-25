@@ -221,8 +221,10 @@ fn the_recovery_cpus_are_the_permitted_cpus_less_the_threads_own() {
 /// 1,200 entries, and both key counts ask more delta blocks than the region's ceiling holds, so the layouts
 /// are equal, the storage of each holds 1,200 object slots and the index of each admits 1,200 entries. A
 /// volume record of that layout therefore names one slot count and one index limit for every plan it is vetted
-/// against, and what differs between the two plans is the free-slot floor: 602 slots for the 600 keys and 802
-/// for the 400, the slots the keys do not take and the cap's two PUTs.
+/// against. The two plans differ in their body caps, and with them in the largest first extent, the low-unit
+/// mark and the retired allowance, and in the free-slot floor: 602 slots for the 600 keys and 802 for the 400,
+/// the slots the keys do not take and the cap's two PUTs. The case holds the two counts and the floors, and no
+/// load of one plan's records under the other.
 #[test]
 fn two_sizings_of_an_equal_layout_hold_an_equal_slot_count_and_index_limit() {
     let sized = |keys_max, object_bytes| {
