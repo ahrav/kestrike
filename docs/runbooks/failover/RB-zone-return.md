@@ -62,7 +62,7 @@ blocker ahead of it where a successor is enrolled, as the wait rule's `NoEligibl
 `health` `unhealthy` on its last three accepted reports, or whose last report states a refused check of its
 host-local record for the shard, the loop makes the reading whatever the owner's report reads, so the row of a held
 owner then carries `StandbySilent` in place of `RestartHeld` for as long as that ground stands. The blocker of the
-successor's enrollment stays behind `StandbySilent`, but a `DeviceFailureHold` stands ahead of it: the hold of the row's `host`, or the one the device guard reads (`ShardPlan::name_silent`). That
+successor's enrollment stays behind `StandbySilent`, as the `DeviceFailureHold` of the row's `host` does; the hold the device guard reads stands ahead of it, on a row that reads `NoCandidate`. That
 host holds the shard's census slot from phase `Reserved` on, and in phase `Unreserved` it is the plan's candidate
 for the slot. The row reads `Enrolling` where the plan names a host for the
 shard's census slot and `StandbySilent` where it names none. `StandbyUnhealthy` is that last row for the loop's
@@ -612,7 +612,7 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   `Closed` row carries the enrollment's own blocker, and so does an `Enrolling` row whose enrollment set one:
   the plan adds the owner's hold only to a row with no blocker of its own (`assess` in
   `failover/zone_loop/plan.rs`), so such a row does not show an owner that came to hold since its batch was
-  verified. A row whose named standby the loop reads silent carries `StandbySilent` in place of each of them but `DeviceFailureHold`
+  verified. A row whose named standby the loop reads silent carries `StandbySilent` in place of each of them
   (`ShardPlan::name_silent`), in state `StandbySilent`, `StandbyUnhealthy` or `Enrolling`: that blocker shows neither host held, and
   the clearing is what lets the loop reserve and attach the standby's successor. For such a row this repetition
   reads the last report of the row's `host`, where the row prints one, and for a row that prints none the

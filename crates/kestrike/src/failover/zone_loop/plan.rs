@@ -445,9 +445,6 @@ impl ShardPlan {
     /// SILENT-STANDBY: the row of a shard whose named standby is silent carries `Blocker::StandbySilent`, and
     /// reads `StandbySilent` where no host holds or takes the census slot.
     fn name_silent(&mut self) {
-        if self.blocker == Some(Blocker::DeviceFailureHold) {
-            return;
-        }
         self.blocker = Some(Blocker::StandbySilent);
         if !matches!(self.state, ShardState::Enrolling { .. }) {
             (self.state, self.closed) = (ShardState::StandbySilent, None);
