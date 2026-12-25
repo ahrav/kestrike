@@ -2112,6 +2112,7 @@ fn read_if_present(path: &Path) -> Option<String> {
 
 struct Built {
     success: bool,
+    code: Option<i32>,
     cloned: bool,
     configure: Option<Vec<String>>,
     make: Option<Vec<String>>,
@@ -2189,6 +2190,7 @@ fn built_as(root: &Path, dir: &Path, prefix: &Path, midr: Option<&[u8]>, start: 
     };
     let built = Built {
         success: output.status.success(),
+        code: output.status.code(),
         cloned: read_if_present(&cloned).is_some(),
         configure: words("configure"),
         make: words("make"),
@@ -2512,6 +2514,9 @@ fn a_relative_path_a_destination_override_or_an_occupied_prefix_is_refused_befor
 }
 
 fn recording_git(stub: &Path) -> PathBuf {
+    for program in HOST_PROGRAMS {
+        executable(stub, program, &std::format!("echo 'stub {program} 1.0'\n"));
+    }
     executable(
         stub,
         "git",
@@ -4158,7 +4163,7 @@ fn a_term_of_the_shell_that_runs_the_build_ends_the_job_and_installs_nothing() {
         if unlisted(root, &built.stderr) {
             return;
         }
-        assert!(!built.success, "{case}: the stopped shell exited 0");
+        assert_eq!(built.code, Some(143), "{case}: {}", built.stderr);
         assert!(built.stderr.contains(line), "{case}: {}", built.stderr);
         assert_eq!(
             read_if_present(&dir.join("steps")).as_deref(),
@@ -4168,8 +4173,11 @@ fn a_term_of_the_shell_that_runs_the_build_ends_the_job_and_installs_nothing() {
         );
         let make = read_if_present(&dir.join("make-pid")).unwrap_or_default();
         let make = make.trim();
+        let stat = read_if_present(&Path::new("/proc").join(make).join("stat"));
+        let state = stat.as_deref().and_then(|stat| stat.rsplit_once(") "));
+        let ended = state.is_none_or(|(_, state)| state.starts_with('Z'));
         assert!(
-            !make.is_empty() && !Path::new("/proc").join(make).exists(),
+            !make.is_empty() && ended,
             "{case}: the stand-in make `{make}` runs behind the build's exit"
         );
         assert!(
@@ -6494,7 +6502,7 @@ fn each_archive_check_reads_the_staged_copy_of_its_archive() {
     let log = warm.tree.0.join("operands");
     for program in ["nm", "objdump"] {
         let body = std::format!(
-            "printf '{program} %s\\n' \"${{@: -1}}\" >> '{}'\nPATH=${{PATH#*:}} exec {program} \"$@\"\n",
+            "printf '{program} %s %s\\n' \"${{LC_ALL-unset}}\" \"${{@: -1}}\" >> '{}'\nPATH=${{PATH#*:}} exec {program} \"$@\"\n",
             log.display()
         );
         executable(&stub, program, &body);
@@ -6513,7 +6521,7 @@ fn each_archive_check_reads_the_staged_copy_of_its_archive() {
     ]
     .map(|(program, archive)| {
         let copy = staged.join(std::format!("libspdk_sys_checked_{archive}.a"));
-        std::format!("{program} {}", copy.display())
+        std::format!("{program} C {}", copy.display())
     });
     assert_eq!(read, checked.each_ref().map(String::as_str), "{operands}");
 }
@@ -6678,6 +6686,19 @@ fn the_build_holds_each_copy_it_links_to_the_lane_s_row_of_its_archive() {
             refused.stderr
         );
     }
+    warm.rows = None;
+    let alone = warm.cargo(&["build"], measure.as_str(), None);
+    assert!(alone.passed, "the digest alone builds:\n{}", alone.stderr);
+    warm.rows = Some(std::format!("{rows}\n"));
+    let changed = warm.cargo(&["build"], measure.as_str(), None);
+    assert!(
+        !changed.passed
+            && changed
+                .stderr
+                .contains("SPDK_SYS_ARCHIVE_ROWS holds rows with the SHA-256"),
+        "a change of the rows alone reruns the script: {}",
+        changed.stderr
+    );
     warm.rows = Some(rows);
     for (stated, named) in [(Some("measured"), "measured"), (None, "none")] {
         let refused = warm.cargo(&["build"], stated, None);

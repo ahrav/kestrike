@@ -1535,10 +1535,12 @@ when the step's test selection or the nightly pin changes.
   order of the names, each row ended by one line feed;
   [the tool `native-install`](tools.md#the-tool-native-install) states the
   form of a row. The digest names the archives as measured before the
-  lane's build, and that build links copies of them: the lane exports the
-  rows as `SPDK_SYS_ARCHIVE_ROWS` beside their SHA-256, and
-  `crates/spdk-sys/build.rs` fails for a copy it links whose SHA-256 is
-  another than its row's, or whose archive has no row. The
+  lane's build. That build links copies of the archives of its link plan:
+  the lane exports the rows as `SPDK_SYS_ARCHIVE_ROWS` beside their
+  SHA-256, and `crates/spdk-sys/build.rs` fails for such a copy whose
+  SHA-256 is another than its row's, or whose archive has no row. That
+  check holds with or without this member, and a library that the link
+  takes by a bare name with no copy is outside it. The
   reference's `archives` is the SHA-256 of `native-archives.txt`, which
   holds the `sha256sum` lines of the `libspdk_` archives and then of the
   `librte_` archives, with no `Archive: ` prefix. The lane

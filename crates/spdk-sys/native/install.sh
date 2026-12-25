@@ -71,8 +71,10 @@
 #
 # `build` runs `configure`, `make` and `make install` as one job in a process
 # group of its own and records the group's id. On HUP, INT or TERM, `build`
-# sends TERM to that group, waits for the group to end, removes its scratch
-# tree and exits with 128 plus the signal's number. A signal that arrives
+# sends TERM and CONT to that group, then sleeps for 0.1 seconds after each
+# successful probe, up to 50 times, sends KILL to a group that still holds a
+# process, waits for the job, removes its scratch tree and exits with 128
+# plus the signal's number. A signal that arrives
 # during another step takes effect when that step ends. The removal of the
 # scratch tree, and of the scratch directory of `record`, runs with HUP, INT
 # and TERM ignored.
@@ -418,25 +420,30 @@ build() {
     variables+=("$variable")
   done
   "${TOOL[@]}" scratch || exit
-  # The EXIT trap runs once the shell has left `build`, so `tree`, `group` and `stopped` are global.
-  group= stopped=
+  # The EXIT trap runs once the shell has left `build`, so `tree`, `group`, `starting` and `stopped` are global.
+  group= stopped= starting=
   tree=$(mktemp -d)
   # `group` identifies the process group shared by `configure`, `make` and `make install` while that job runs.
-  # The EXIT trap sends TERM to that group, waits for the job, polls for up to 5 seconds until the group is
-  # empty, and sends KILL to a group that still holds a process. `rm` inherits the ignored dispositions of HUP,
-  # INT and TERM.
-  trap 'trap "" HUP INT TERM
-    [ -z "$stopped" ] || echo "install.sh: the signal $stopped stops the build" >&2
-    if [ -n "$group" ]; then
+  # The EXIT trap sends TERM and CONT to the group and sleeps for 0.1 seconds after each successful probe, up to
+  # 50 times. It then sends KILL to a group that still holds a process and waits for the job. `rm` inherits the
+  # ignored dispositions of HUP, INT and TERM.
+  trap 'trap "" HUP INT TERM PIPE
+    [ -z "$starting" ] || group=${!-}
+    if [[ $group =~ ^[123456789][0123456789]*$ ]]; then
       kill -s TERM -- "-$group" 2>/dev/null || :
-      wait "$group" 2>/dev/null || :
-      for _ in {1..50}; do kill -s 0 -- "-$group" 2>/dev/null || { group=; break; }; sleep 0.1; done
-      [ -z "$group" ] || kill -s KILL -- "-$group" 2>/dev/null || :
+      kill -s CONT -- "-$group" 2>/dev/null || :
+      for _ in {1..50}; do
+        kill -s 0 -- "-$group" 2>/dev/null || { group=; break; }
+        sleep 0.1
+      done
+      [ -z "$group" ] || ! kill -s 0 -- "-$group" 2>/dev/null || kill -s KILL -- "-$group" 2>/dev/null || :
+      wait 2>/dev/null || :
     fi
-    rm -rf "$tree"' EXIT
-  trap 'stopped=HUP; exit 129' HUP
-  trap 'stopped=INT; exit 130' INT
-  trap 'stopped=TERM; exit 143' TERM
+    rm -rf "$tree" || :
+    [ -z "$stopped" ] || echo "install.sh: the signal $stopped stops the build" >&2 || :' EXIT
+  trap 'trap "" HUP INT TERM; stopped=HUP; exit 129' HUP
+  trap 'trap "" HUP INT TERM; stopped=INT; exit 130' INT
+  trap 'trap "" HUP INT TERM; stopped=TERM; exit 143' TERM
   git clone --quiet "${SPDK_URL:-https://github.com/spdk/spdk}" "$tree/spdk"
   git -C "$tree/spdk" checkout --quiet "$SPDK_COMMIT"
   git -C "$tree/spdk" submodule update --quiet --init dpdk isa-l isa-l-crypto
@@ -449,15 +456,16 @@ build() {
   stage=$tree/stage$prefix
   mkdir -p "$stage"
   # With `set -m`, the background subshell leads its process group, so `$!` is the process group ID.
+  starting=1
   set -m
   (cd "$tree/spdk" && "${TOOL[@]}" cleared -- ./configure "${CONFIGURE[@]}" "--prefix=$prefix" "$@" \
     && "${TOOL[@]}" cleared -- make -j"$(nproc)" "${variables[@]}" \
     && "${TOOL[@]}" cleared -- make install "DESTDIR=$tree/stage" setup_cmd=true) &
-  group=$!
+  group=$! starting=
   set +m
   wait "$group" || status=$?
-  group=
   [ "$status" -eq 0 ] || exit "$status"
+  group=
   (
     # The copy keeps the mode of each staged entry, and under a default ACL of the scratch directory `make
     # install` can stage an entry that its group can write. The read covers the entries below `stage`, the

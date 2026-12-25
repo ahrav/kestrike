@@ -674,7 +674,7 @@ fn an_ena_archive_whose_queue_release_holds_no_branch_on_a_64_bit_zero_test_is_r
             "jne    37 <ena_rx_queue_release+0x37>",
         ],
     ];
-    let unguarded: [&[&str]; 9] = [
+    let unguarded: [&[&str]; 13] = [
         &["ldr\tx0, [x19, #216]", "bl\t0 <rte_free>"],
         &["cbz\tw19, 74 <ena_tx_queue_release+0x74>"],
         &["cbnz\tw0, 20 <ena_rx_queue_release+0x20>"],
@@ -690,6 +690,13 @@ fn an_ena_archive_whose_queue_release_holds_no_branch_on_a_64_bit_zero_test_is_r
         &["test   %ebx,%ebx", "je     7e <ena_rx_queue_release+0x7e>"],
         &["test   %rbx,%rax", "je     7e <ena_rx_queue_release+0x7e>"],
         &["test   %rbx,%rbx", "mov    0x28(%rbx),%rdi"],
+        &["cmp    $0x1,%rax", "jne    37 <ena_rx_queue_release+0x37>"],
+        &["cmp    $0x0,%eax", "jne    37 <ena_rx_queue_release+0x37>"],
+        &[
+            "cmpq   $0x1,-0x18(%rbp)",
+            "jne    37 <ena_rx_queue_release+0x37>",
+        ],
+        &["cmpq   $0x0,-0x18(%rbp)", "mov    0x28(%rbx),%rdi"],
     ];
     let both = |first: (&str, &[&str]), second: (&str, &[&str])| {
         std::format!(

@@ -4468,14 +4468,19 @@ PREFIX that is its own resolved path, as `/usr/local`, adds no line to any file.
 
 `build` runs in the shell that starts it, and runs `configure`, `make` and `make install` as one
 background job under Bash's job control (`set -m`), so the job leads a process group of its own
-and `$!` is that group's id, which `build` records. On HUP, INT or TERM, `build` prints
-`install.sh: the signal NAME stops the build`, sends TERM to the recorded group, waits for the
-job, polls for up to 5 seconds until the group holds no process, sends KILL to a group that
-still holds one, removes its scratch tree and exits with 129, 130 or 143. A TERM of the script's
+and `$!` is that group's id, which `build` records. On HUP, INT or TERM, `build` sends TERM and
+CONT to the recorded group, probes the group up to 50 times at intervals of 0.1 seconds until
+it holds no process, sends KILL to a group that still holds one, waits for the job, removes its
+scratch tree, prints `install.sh: the signal NAME stops the build` and exits with 129, 130 or
+143. A TERM of the script's
 process therefore ends the build it started before the script exits, and nothing is copied into
-PREFIX behind it. A signal that reaches the script alone while another step runs, the clone, the
-copy into PREFIX or `record`, takes effect when that step ends; behind a copy that ended whole,
-`install.sh record PREFIX` writes the lineage. `build` and `record` remove the scratch tree and
+PREFIX behind it. A job that fails takes the same road at the job's own exit status. The stop
+reaches the recorded group: a process of the build that leads a group of its own, as a compile
+that Ninja starts, is ended by its starter. A signal that reaches the script alone while another
+step behind the first trap runs, the clone, the
+copy into PREFIX or `record`, takes effect when that step ends; behind a copy that ended whole
+and wrote `build.txt`, `install.sh record PREFIX` writes the lineage where `record`'s own checks
+pass, as the end of this section states. `build` and `record` remove the scratch tree and
 the scratch directory with HUP, INT and TERM ignored, and `rm` inherits those dispositions, so
 the removal ends whole under the signals of a closing terminal.
 
@@ -4585,7 +4590,7 @@ the lock.
 `git apply` and prints the `Patches` digest of that copy. Behind `measure`, which reads the
 checkout's patches through the word `patches`, it requires the `Patches` line of `build.txt` to be the digest of the copy,
 and stops with `install.sh: DIRECTORY holds other patches than the build applied` where a patch
-changed in between. `measure` exits 1, with no lineage on its standard output, where the patch
+changed in between. `measure` exits 1, with no measurement on its standard output, where the patch
 directory cannot be listed, a patch cannot be hashed, `build-inputs.txt` or the configure text
 cannot be read, an archive cannot be listed or hashed, or the sort of the compilers' names fails.
 A `native/patches` that names no entry
@@ -4623,7 +4628,8 @@ interpreter is missing, and 126 for every other error, as `EACCES` for a file wi
 bit or under a directory the user cannot search and `ENOEXEC` for a file with no interpreter
 line. Neither code alone tells whether the file exists. Each prints
 `native-install: COMMAND cannot be started: <error>`.
-`build` starts `configure`, `make` and the compiler probe of `build-inputs.txt` through the word,
+`build` starts `configure`, `make`, the compiler probe of `build-inputs.txt` and the version
+read of each host program through the word,
 and `record` starts `native/header-digest.sh` through it. `build` exports `CC`, `CFLAGS` and
 `LDFLAGS` ahead of its first start, so the three reach those programs as the script's shell
 holds them, which is how `build-inputs.txt` records them. No other variable and no exported
@@ -4641,7 +4647,9 @@ Python package: PREFIX holds no `bin/spdk-cli`, `bin/spdk-rpc` or `bin/spdk-sma`
 `lib/python*`, and a `spdk` package that an earlier install left in the interpreter's site
 directory stays as it is. The build still starts Python: Meson is a Python program, DPDK's build
 runs Python scripts, and `python/Makefile` asks `python3` for its library directory each time
-Make reads it. `PIP_CONFIG_FILE` and every other variable of pip reach no program of the build.
+Make reads it. `PIP_CONFIG_FILE` and every other variable of pip reach neither `configure` nor
+`make`. `build-inputs.txt` holds no line for `setup_cmd`, which changes no archive and no
+header, so an install built before this form keeps its `Build inputs` digest.
 The launcher and the
 tool run under the caller's environment without `BASH_ENV`, and `git`, `nproc` and the script's
 own commands under the caller's environment whole. `build` sets its umask to 022.

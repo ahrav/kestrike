@@ -418,16 +418,13 @@ fn main() {
     let rows = lane_rows(measured.as_deref()).unwrap_or_else(|reason| fail(&reason));
     if let Some(rows) = rows.filter(|_| withheld) {
         for (copy, name) in &copies {
-            let standing = copy.file_name().map(|file| staged.join(file));
-            let read = standing.and_then(|file| fs::read(file).ok());
-            let digest = read
-                .map(|archive| sha256::hex(&archive))
-                .unwrap_or_else(|| {
-                    fail(&format!(
-                        "the copy of {} cannot be read",
-                        libdir.join(name).display()
-                    ))
-                });
+            let archive = fs::read(copy).unwrap_or_else(|error| {
+                fail(&format!(
+                    "reading the copy of {}: {error}",
+                    libdir.join(name).display()
+                ))
+            });
+            let digest = sha256::hex(&archive);
             select::measured(&rows, &libdir, name, &digest).unwrap_or_else(|reason| fail(&reason));
         }
     }
@@ -522,15 +519,13 @@ fn main() {
 }
 
 /// `lane_rows` returns `Some(rows)` for validated `SPDK_SYS_ARCHIVE_ROWS` and `None` when the
-/// variable is unset. `measured` is the value of `SPDK_SYS_ARCHIVES`, which must be the SHA-256
-/// of the rows.
+/// variable is unset or contains invalid UTF-8. `measured` is the value of
+/// `SPDK_SYS_ARCHIVES`, which must be the SHA-256 of the rows.
 fn lane_rows(measured: Option<&std::ffi::OsStr>) -> Result<Option<String>, String> {
-    let Some(rows) = env::var_os("SPDK_SYS_ARCHIVE_ROWS") else {
+    let stated = env::var_os("SPDK_SYS_ARCHIVE_ROWS");
+    let Some(rows) = stated.and_then(|rows| rows.into_string().ok()) else {
         return Ok(None);
     };
-    let rows = rows
-        .into_string()
-        .map_err(|_| "SPDK_SYS_ARCHIVE_ROWS holds a value that is no UTF-8".to_string())?;
     let digest = sha256::hex(rows.as_bytes());
     match measured.and_then(std::ffi::OsStr::to_str) {
         Some(stated) if stated == digest => Ok(Some(rows)),
@@ -1143,6 +1138,7 @@ fn listing(
 ) -> Result<String, String> {
     let installed = archive.installed.display().to_string();
     let output = Command::new(program)
+        .env("LC_ALL", "C")
         .arg(bfd_target())
         .args(options)
         .arg(&archive.copy)
