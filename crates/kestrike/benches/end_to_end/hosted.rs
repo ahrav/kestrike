@@ -1,11 +1,10 @@
 //! The handle's side of the adapter's seam: each call of the seam that reaches a cache is one
-//! call of the hosted client's handle, a snapshot is the handle's counters under their names,
-//! and the wall clock is the host's.
+//! call of the hosted client's handle, a snapshot is the handle's counters under their names
+//! with the port's six counts and the instant of their read, and the wall clock is the host's.
 //!
-//! The handle's snapshot holds no row for a peer, no count of its port and no count of its
-//! polling thread's turns. So this side answers no peer row, six missing counts of the port
-//! with no instant of a read, and no count of turns, and each becomes one mapped member where
-//! the handle's snapshot gains it.
+//! The handle's snapshot holds no row for a peer and no count of its polling thread's turns.
+//! So this side answers no peer row and no count of turns, and each becomes one mapped member
+//! where the handle's snapshot gains it.
 
 use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -14,6 +13,7 @@ use kestrike::native::hosted::{Completion, Counters, Handle, Lent, Outcome, Refu
 use kestrike::net::{AdmissionRefusals, FetchReport, OutcomeCounts};
 
 use super::adapter::{Done, Hosted, Loan, Snapshot, Taken};
+use super::client::Port;
 
 impl Hosted for Handle {
     type Loan = Lent;
@@ -58,10 +58,7 @@ impl Hosted for Handle {
     }
 
     fn snapshot(&self) -> Snapshot {
-        Snapshot {
-            counters: named(&Handle::counters(self)),
-            ..Snapshot::default()
-        }
+        mapped(&Handle::counters(self))
     }
 }
 
@@ -121,34 +118,46 @@ impl Done for Completion {
     }
 }
 
-/// The handle's counters, each under its field path, with an array's places numbered from
-/// zero. The two members that are absent until a turn has finished give no name while they
-/// are: a counter the handle does not have is never a zero. Each pattern names every field of
-/// its type, so a member that the handle's snapshot gains is a member this function names.
-pub(crate) fn named(counters: &Counters) -> BTreeMap<String, u64> {
+/// The handle's counters as the seam's snapshot. The port's six counts and the instant of
+/// their read stand as the handle gives them, a count the port did not give absent. Every
+/// other count stands under its field path, with an array's places numbered from zero, and a
+/// member that is absent gives no name: a counter the handle does not have is never a zero.
+/// `last_failure` is an error number and no count, so it has no name. The handle counts no
+/// turn of its polling thread. Each pattern names every field of its type, so a member that
+/// the handle's snapshot gains is a member this function names.
+pub(crate) fn mapped(counters: &Counters) -> Snapshot {
     let Counters {
         fetch,
         refusals,
         entries_in_use,
         busy,
         late_results,
-        bw_in_allowance_exceeded: _,
-        bw_out_allowance_exceeded: _,
-        pps_allowance_exceeded: _,
-        conntrack_allowance_exceeded: _,
-        linklocal_allowance_exceeded: _,
-        rx_missed: _,
-        port_read_us: _,
-        failed_polls: _,
+        bw_in_allowance_exceeded,
+        bw_out_allowance_exceeded,
+        pps_allowance_exceeded,
+        conntrack_allowance_exceeded,
+        linklocal_allowance_exceeded,
+        rx_missed,
+        port_read_us,
+        failed_polls,
         last_failure: _,
-        port_resets: _,
-        port_recoveries: _,
+        port_resets,
+        port_recoveries,
     } = *counters;
     let mut names = BTreeMap::from([
         ("entries_in_use".to_owned(), entries_in_use),
         ("busy".to_owned(), busy),
         ("late_results".to_owned(), late_results),
     ]);
+    for (name, count) in [
+        ("failed_polls", failed_polls),
+        ("port_resets", port_resets),
+        ("port_recoveries", port_recoveries),
+    ] {
+        if let Some(count) = count {
+            names.insert(name.to_owned(), count);
+        }
+    }
     if let Some(report) = fetch {
         let FetchReport {
             get_retries,
@@ -220,5 +229,17 @@ pub(crate) fn named(counters: &Counters) -> BTreeMap<String, u64> {
             names.insert(format!("refusals.{name}"), count);
         }
     }
-    names
+    Snapshot {
+        counters: names,
+        port: Port {
+            bw_in_allowance_exceeded,
+            bw_out_allowance_exceeded,
+            pps_allowance_exceeded,
+            conntrack_allowance_exceeded,
+            linklocal_allowance_exceeded,
+            rx_missed_frames: rx_missed,
+        },
+        port_read_us,
+        turns: None,
+    }
 }

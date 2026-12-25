@@ -1,15 +1,23 @@
-//! The case of the handle's side of the seam that needs no runtime: the names of the handle's
-//! counters.
+//! The case of the handle's side of the seam that needs no runtime: the handle's counters as
+//! the seam's snapshot.
+
+use std::collections::BTreeMap;
 
 use kestrike::native::hosted::Counters;
 use kestrike::net::{AdmissionRefusals, FetchReport, OutcomeCounts};
 
-use super::hosted::named;
+use super::adapter::Snapshot;
+use super::client::Port;
+use super::hosted::mapped;
 
 /// The handle's counters stand under their field paths, an array's places numbered from zero,
 /// and a member the handle holds as absent gives no name: before a turn has finished the
 /// snapshot names the table's three counts alone, and never a zero in an engine's count's
-/// place. Each count below is another number, so two members named in each other's place show.
+/// place, and it holds no count of the port and no instant of a read. The port's six counts
+/// and the instant of their read stand as the handle gives them, a zero that a read gave
+/// among them, and under no name. The last failure's error number has no name, and no count
+/// of turns stands. Each count below is another number, so two members named in each other's
+/// place show.
 #[test]
 fn the_handle_s_counters_stand_under_their_field_paths_and_an_absent_member_has_no_name() {
     let table = Counters {
@@ -30,15 +38,12 @@ fn the_handle_s_counters_stand_under_their_field_paths_and_an_absent_member_has_
         port_resets: None,
         port_recoveries: None,
     };
-    let names = named(&table);
-    let listed: Vec<(&str, u64)> = names
-        .iter()
-        .map(|(name, count)| (&name[..], *count))
-        .collect();
-    assert_eq!(
-        listed,
-        [("busy", 4), ("entries_in_use", 3), ("late_results", 5)]
-    );
+    let three = [("busy", 4), ("entries_in_use", 3), ("late_results", 5)];
+    let absent = Snapshot {
+        counters: BTreeMap::from(three.map(|(name, count)| (name.to_owned(), count))),
+        ..Snapshot::default()
+    };
+    assert_eq!(mapped(&table), absent);
 
     let outcomes = OutcomeCounts {
         complete: 20,
@@ -69,14 +74,39 @@ fn the_handle_s_counters_stand_under_their_field_paths_and_an_absent_member_has_
         request_pressure: 32,
         unrouted: 33,
     };
-    let names = named(&Counters {
+    let read = mapped(&Counters {
         fetch: Some(fetch),
         refusals: Some(refusals),
+        bw_in_allowance_exceeded: Some(40),
+        bw_out_allowance_exceeded: Some(41),
+        pps_allowance_exceeded: Some(42),
+        conntrack_allowance_exceeded: Some(43),
+        linklocal_allowance_exceeded: Some(0),
+        rx_missed: Some(44),
+        port_read_us: Some(45),
+        failed_polls: Some(50),
+        last_failure: Some(Some(51)),
+        port_resets: Some(52),
+        port_recoveries: Some(53),
         ..table
     });
+    let port = Port {
+        bw_in_allowance_exceeded: Some(40),
+        bw_out_allowance_exceeded: Some(41),
+        pps_allowance_exceeded: Some(42),
+        conntrack_allowance_exceeded: Some(43),
+        linklocal_allowance_exceeded: Some(0),
+        rx_missed_frames: Some(44),
+    };
+    assert_eq!(
+        (read.port, read.port_read_us, read.turns),
+        (port, Some(45), None)
+    );
     // Three counts of the table, seven and one of the fetch report with its eight outcomes,
-    // eight places of one array and 24 of the other, and four refusals.
-    assert_eq!(names.len(), 3 + 7 + 1 + 8 + 8 + 24 + 4);
+    // eight places of one array and 24 of the other, four refusals, and the three further
+    // counts of the runtime's life.
+    let names = read.counters;
+    assert_eq!(names.len(), 3 + 7 + 1 + 8 + 8 + 24 + 4 + 3);
     for (name, count) in [
         ("fetch.get_retries", 10),
         ("fetch.ack_retries", 11),
@@ -103,6 +133,9 @@ fn the_handle_s_counters_stand_under_their_field_paths_and_an_absent_member_has_
         ("refusals.request_pressure", 32),
         ("refusals.unrouted", 33),
         ("entries_in_use", 3),
+        ("failed_polls", 50),
+        ("port_resets", 52),
+        ("port_recoveries", 53),
     ] {
         assert_eq!(names.get(name), Some(&count), "{name}");
     }
