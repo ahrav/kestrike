@@ -294,7 +294,8 @@ impl Workflow {
 
     /// # Panics
     ///
-    /// `text` holds white space other than a space or a line feed, or [`block_after`] panics on it.
+    /// `text` holds white space other than a space or a line feed, or no line `prompt: |`, or
+    /// [`scalar`] panics on the block under the first such line.
     pub fn of(text: String) -> Self {
         let odd = text
             .chars()
@@ -524,9 +525,9 @@ impl Workflow {
     ///
     /// # Panics
     ///
-    /// The workflow holds the text `claude_args` other than once, the mapping holds no such line or
-    /// several, [`scalar`] panics on the block, [`Argument::of`] panics on a line, or the flags read
-    /// differ from [`FLAGS`].
+    /// The workflow holds the text `claude_args` other than once, the mapping holds other than one such
+    /// line, trailing white space ignored, [`scalar`] panics on the block, [`Argument::of`] panics on a
+    /// line, or the flags read differ from [`FLAGS`].
     pub fn arguments(&self) -> Arguments {
         let named = self.text.matches("claude_args").count();
         assert_eq!(
@@ -658,12 +659,12 @@ pub fn content_depth(lines: &[String]) -> usize {
 }
 
 /// `scalar` returns the indices of the lines of the block scalar under the key line
-/// `lines[header]`, a line that ends `: |` or `: >-`. The scalar's content depth is the
-/// [`content_depth`] of the lines behind the header, and at least one space more than the header's
-/// indentation. The scalar holds each line behind the header up to the first nonblank line indented by
-/// fewer spaces than that depth, a comment as any other line, or up to the end of `lines`; a blank
-/// line ends no scalar. Where the first nonblank line behind the header is indented no deeper than
-/// the header, the scalar holds the blank lines ahead of it and no content.
+/// `lines[header]`, a line that ends `: |` or `: >-`, trailing white space ignored. The scalar's
+/// content depth is the [`content_depth`] of the lines behind the header, and at least one space more
+/// than the header's indentation. The scalar holds each line behind the header up to the first
+/// nonblank line indented by fewer spaces than that depth, a comment as any other line, or up to the
+/// end of `lines`; a blank line ends no scalar. Where the first nonblank line behind the header is
+/// indented no deeper than the header, the scalar holds the blank lines ahead of it and no content.
 ///
 /// # Panics
 ///

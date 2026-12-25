@@ -386,7 +386,8 @@ pub enum Claim {
 
 /// `tree` builds a scratch tree that holds `chaos/tools/validate_contract.py`, the file `target.md` with
 /// `target\n`, the file `staged.md` with `staged\n`, a link `chaos/READINESS.md.new` to `staged.md`,
-/// `claim` at `chaos/READINESS.md` and the `python3` stand-in under `bin/`.
+/// `claim` at `chaos/READINESS.md`, the `python3` stand-in under `bin/` and the stand-in of
+/// `scripts/tool.sh`.
 pub fn tree(claim: Claim) -> Tree {
     tree_under(scratch_root(), claim)
 }

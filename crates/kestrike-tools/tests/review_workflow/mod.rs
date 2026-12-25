@@ -596,12 +596,13 @@ fn fenced_reads(workflow: &Workflow) {
 }
 
 /// `after_run` returns the body of `step`: the lines of the [`workflow::scalar`] under the one line
-/// `run: |` among the step's keys, which stand two spaces deeper than the step's first line.
+/// `run: |` among the step's keys, which stand two spaces deeper than the step's first line, less an
+/// empty line that ends `step`.
 ///
 /// # Panics
 ///
-/// The step has no line, its keys hold no line `run: |` or several, or [`workflow::scalar`] panics on
-/// the block.
+/// The step has no line, its keys hold other than one line `run: |`, trailing white space ignored, or
+/// [`workflow::scalar`] panics on the block.
 fn after_run(step: &str) -> String {
     let lines = workflow::lines(step);
     let keys = workflow::indent(&lines[0]) + 2;
