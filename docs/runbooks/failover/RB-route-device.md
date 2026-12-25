@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 25 |
+| Revision | 26 |
 | Status | DRAFT |
 | Outcome | The operator knows whether the volume is lost or its reads fail checks, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `device` and whose `runbook` is this guide. `hold-device` and `hold-recorded-holder` name [RB-hold-device](RB-hold-device.md) directly. |
@@ -129,8 +129,8 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   object that fails its header or chunk check: each such read adds one, so a record that fails its check counts
   at each read of it, and neither an index miss nor a refill adds one. A tenure's first reading above zero is
   a rise where the monitor holds no earlier reading of the count and holds the report of the same writer boot
-  one sequence below it with no entry of the tenure, and in every other case it is the series' baseline,
-  which fires nothing and is defects of the tenure all the same.
+  one sequence below it with no entry of the tenure, and in every other case with no earlier reading held it
+  is the series' baseline, which fires nothing and is defects of the tenure all the same.
   A count that stands still across two
   readings of one tenure (`entries.tenure`) shows no newly counted read, not a healed volume, and the defects it
   counted stand; go to step G2.
