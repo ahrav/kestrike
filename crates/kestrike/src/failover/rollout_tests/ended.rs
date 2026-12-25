@@ -3,7 +3,6 @@ use super::handover::successor;
 use super::rules::handoff;
 use super::*;
 use crate::failover::report::{Ended, EndedExit, Phase, Restart};
-use crate::failover::rollout::Against;
 
 fn admitted() -> (World, Gate, Action) {
     let mut world = World::new();
@@ -252,9 +251,7 @@ fn a_gate_reopened_over_the_displacement_s_halt_keeps_the_halt_and_latches_none_
         assert_eq!(read(&mut gate, &mut world), (Some(Reason::Takeover), 1));
         let mut reopened = Gate::succeeding(bounds(), &gate);
         let log = gate.unreleased().copied();
-        reopened
-            .rebuild(log, [], gate.kept(), gate.members(), world.now_us)
-            .unwrap();
+        reopened.rebuild(log, [], None, world.now_us).unwrap();
         world.later(1);
         assert_eq!(read(&mut reopened, &mut world), (Some(Reason::Takeover), 1));
         tick(&mut reopened, &mut world, vec![Command::Resume]);
@@ -446,9 +443,7 @@ fn a_gate_reopened_over_a_displacement_s_halt_latches_none_behind_a_resume_that_
         assert_eq!(read(&mut gate, &mut world), (Some(Reason::Takeover), 1));
         let mut reopened = Gate::succeeding(bounds(), &gate);
         let log = gate.unreleased().copied();
-        reopened
-            .rebuild(log, [], gate.kept(), gate.members(), world.now_us)
-            .unwrap();
+        reopened.rebuild(log, [], None, world.now_us).unwrap();
         for at in [1, 3] {
             world.hosts.get_mut(&host(at)).unwrap().fresh = false;
         }
@@ -534,20 +529,6 @@ fn a_displacement_read_past_the_progress_bound_halts_takeover_ahead_of_the_bound
     }
 }
 
-fn successor_without_the_displacement(earlier: &Gate, world: &World) -> Gate {
-    let mut record = earlier.handover();
-    for reading in &mut record.readings {
-        if matches!(reading.against, Some(Against::Displaced { .. })) {
-            reading.against = None;
-        }
-    }
-    let mut gate = Gate::new(bounds());
-    let log = earlier.unreleased().copied();
-    gate.rebuild(log, [], earlier.kept(), record, world.now_us)
-        .unwrap();
-    gate
-}
-
 #[test]
 fn a_successor_of_a_gate_whose_displacement_halted_and_was_resumed_raises_no_second_halt() {
     for by_owner in [true, false] {
@@ -558,14 +539,7 @@ fn a_successor_of_a_gate_whose_displacement_halted_and_was_resumed_raises_no_sec
         assert_eq!(resumed.decisions, [Decision::Accepted]);
         world.later(1);
         assert_eq!(read(&mut gate, &mut world), (None, 1));
-        let handed = gate.handover().readings;
-        let paid = Some(Against::Displaced { halted: true });
-        assert_eq!(handed.iter().map(|r| r.against).collect::<Vec<_>>(), [paid]);
         let mut next = successor(&gate, &world);
-        let (mut unread, mut apart) = (
-            successor_without_the_displacement(&gate, &world),
-            world.clone(),
-        );
         for _ in 0..3 {
             world.later(1);
             assert_eq!(
@@ -574,12 +548,6 @@ fn a_successor_of_a_gate_whose_displacement_halted_and_was_resumed_raises_no_sec
                 "a new gate, by the owner's label {by_owner}"
             );
         }
-        apart.later(1);
-        assert_eq!(
-            read(&mut unread, &mut apart),
-            (Some(Reason::Takeover), 1),
-            "a record that leaves the displacement out, by the owner's label {by_owner}"
-        );
     }
 }
 
@@ -587,24 +555,14 @@ fn a_successor_of_a_gate_whose_displacement_halted_and_was_resumed_raises_no_sec
 fn a_successor_of_a_gate_whose_displacement_owes_its_halt_raises_it_once() {
     let (mut world, mut gate, action) = displaced(true, false);
     assert_eq!(read(&mut gate, &mut world), (Some(Reason::Takeover), 1));
-    let handed = gate.handover().readings;
-    let owed = Some(Against::Displaced { halted: false });
-    assert_eq!(handed.iter().map(|r| r.against).collect::<Vec<_>>(), [owed]);
     let withdrawn = waiting(&world, Some(kept(&action, ExitStatus::Withdrawn, 0)));
     leave(&mut world, withdrawn);
     world.later(1);
     let mut next = successor(&gate, &world);
-    let mut unread = successor_without_the_displacement(&gate, &world);
     world.later(20);
     world.renew(host(3));
-    let mut apart = world.clone();
     assert_eq!(read(&mut next, &mut world), (Some(Reason::Takeover), 1));
     resumed_reads_none(&mut next, &mut world, "the successor's one halt");
-    assert_eq!(
-        read(&mut unread, &mut apart),
-        (None, 0),
-        "a record that leaves the displacement out releases the displaced transfer"
-    );
 }
 
 #[test]
@@ -729,9 +687,7 @@ fn an_abandon_frees_the_slot_of_a_displaced_transfer_and_keeps_the_halt_it_owes(
 fn a_reopen_whose_log_leaves_a_displaced_transfer_out_keeps_the_halt_it_owes() {
     let (mut world, gate, _) = owed_under_the_store_s_halt();
     let mut reopened = Gate::succeeding(bounds(), &gate);
-    reopened
-        .rebuild([], [], gate.kept(), gate.members(), world.now_us)
-        .unwrap();
+    reopened.rebuild([], [], None, world.now_us).unwrap();
     world.later(1);
     let resumed = tick(&mut reopened, &mut world, vec![Command::Resume]);
     assert_eq!(resumed.decisions, [Decision::Accepted]);

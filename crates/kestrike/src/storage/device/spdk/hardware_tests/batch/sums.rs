@@ -304,8 +304,6 @@ impl<'o, O: Ops> Slotted<'o, O> {
 }
 
 impl<O: Ops> Ops for Slotted<'_, O> {
-    const COMPOSED: bool = O::COMPOSED;
-
     fn prepare(&mut self, request: Request) {
         self.ops.prepare(request);
     }
@@ -329,10 +327,6 @@ impl<O: Ops> Ops for Slotted<'_, O> {
 
     fn poll(&mut self) {
         self.ops.poll();
-    }
-
-    fn maintain(&mut self) {
-        self.ops.maintain();
     }
 
     fn failed(&self) -> Option<String> {

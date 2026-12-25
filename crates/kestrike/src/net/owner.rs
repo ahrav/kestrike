@@ -232,6 +232,7 @@ pub enum OwnerError {
     /// - `put.puts` exceeds the request slots;
     /// - `put.puts` times `put.window` exceeds the receive pool's data cap;
     /// - `put.publish_tries` or `put.publish_work` is zero, at any `put.puts`;
+    /// - `put.commands` is zero and the volume's `write_join` is nonzero;
     /// - with `put.puts` positive, `put.commands` is zero, `put.get_backlog` is zero, the volume's write share (its queue depth less the read, metadata and reservation shares) numbers fewer than the peers, `put.command_bytes` is below one segment, `put.copy_bytes` is below two maximum datagrams, or `put.window` lies outside `1..=MAX_WINDOW`.
     Puts,
     /// `put.puts` is positive and `put.run_waiters` lies outside `1..=put.puts`.
@@ -255,6 +256,11 @@ pub enum OwnerError {
     GetReserve,
     /// Joins are on and a follower cap or the wake allowance is zero.
     Followers,
+    /// Joins are on and `serve.replies` lies below `follow.peer_followers`: a peer's reply ring has fewer entries than the GETs that cap lets one peer hold parked, so the PARKED answers of that many GETs alone can fill it, and an answer that finds it full drops. The check compares the two values alone. It reads the cap as configured, also where `follow.followers` or the peer's request share holds a peer's parked GETs below it, and it leaves unchecked the room for the other replies the ring holds, the entries that emptied answers keep until the ring's head passes them, and the ring's drain.
+    ParkedAnswers {
+        replies: u32,
+        peer_followers: u32,
+    },
     Keys(KeyError),
     /// The PUT grant names a principal outside the peers, or one principal twice.
     Permits(KeyError),
@@ -1354,7 +1360,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// # Errors
     ///
     /// `start` refuses at the first failing check, in this order: `Foreign`, `Caps`, `Requests`, `Puts`, `RunWaiters`,
-    /// `FillCapacity`, `WatermarkFloor`, `GetReserve`, `Followers`, `Geometry`, `Capacity`, `Borrowed`, `Maintenance`, `Batch`, `Entropy`, `Keys`, `Permits`, then `Budget`.
+    /// `FillCapacity`, `WatermarkFloor`, `GetReserve`, `Followers`, `ParkedAnswers`, `Geometry`, `Capacity`, `Borrowed`, `Maintenance`, `Batch`, `Entropy`, `Keys`, `Permits`, then `Budget`.
     /// Each refusal returns `bundle` and `transport` with `budget` unchanged.
     /// `Keys` and `Permits` can also wrap budget failures during their own loads.
     pub fn start(
@@ -1419,10 +1425,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
         let write_cap = u64::from(bundle.volume.write_share());
         let segment_len = bundle.volume.segment_len();
-        if !config
-            .put
-            .fits((peers, slots), (receive.data_cap(), write_cap, segment_len))
-        {
+        let joins = bundle.volume.joins_writes();
+        if !config.put.fits(
+            (peers, slots),
+            (receive.data_cap(), write_cap, segment_len, joins),
+        ) {
             return refuse(OwnerError::Puts, bundle, transport);
         }
         let (puts, run_waiters) = (config.put.puts, config.put.run_waiters);
@@ -1461,6 +1468,17 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         if !config.follow.fits() {
             return refuse(OwnerError::Followers, bundle, transport);
         }
+        let (replies, peer_followers) = (config.serve.replies, config.follow.peer_followers);
+        if config.follow.followers > 0 && replies < peer_followers {
+            return refuse(
+                OwnerError::ParkedAnswers {
+                    replies,
+                    peer_followers,
+                },
+                bundle,
+                transport,
+            );
+        }
         if let Err(error) = FragmentGeometry::new(inputs(&shape)) {
             return refuse(OwnerError::Geometry(error), bundle, transport);
         }
@@ -1475,7 +1493,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             };
             return refuse(error, bundle, transport);
         }
-        // A read the volume was handed over with holds a read operation record after its buffers returned, so the count of live reads is checked beside the buffers: `read_backed` counts only records this owner's GETs get.
+        // A read the volume was handed over with holds a read operation record after its buffers returned, so the count of live reads is checked beside the buffers, and no read admitted ahead of the start holds a read operation record that `read_backed` counts.
         if shape.response_free != shape.response_buffers || shape.read_live != 0 {
             return refuse(OwnerError::Borrowed, bundle, transport);
         }
@@ -2055,6 +2073,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.serve.live_gets()
     }
 
+    /// The volume's read operation records a read holds now.
+    #[cfg(test)]
+    pub(super) fn read_live(&self) -> u32 {
+        self.volume.read_shape().read_live
+    }
+
     /// See [`ServeCore::lift_get_bound`].
     #[cfg(test)]
     pub(super) fn lift_get_bound(&mut self) {
@@ -2115,9 +2139,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         );
         // Runs opened during PUT progress can submit in the same turn while payload allowance remains.
         self.volume.flush_writes();
-        if self.volume.take_write_refused() {
+        // The refusal mark accumulates across flushes. `fail_refused` handles marked refusals after the turn's final flush and before its send round.
+        if self.volume.refusal_saved() {
             self.put
                 .fail_refused(&mut self.requests, &mut self.serve, &self.volume, now_us);
+            let _ = self.volume.take_refusal_saved();
         }
         self.put.flush_acks(&mut self.requests, &mut self.serve);
         if self.admission == Admission::Closed {
@@ -4283,7 +4309,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     ///
     /// # Errors
     ///
-    /// `receive_fill` returns `ReceiveError::Revoked` before consuming input when the installed fencing's `Fencing::admits` returns `false` for `fill`. At a nonzero `write_join` it returns `ReceiveError::TableFull` before consuming input while a remote PUT below its peer's share found no write command in the last turn: each run a local fill opens reserves a command of the next turn's allowance, so the waiting PUT takes that turn's command first. Otherwise, it follows [`WritableFill::receive`].
+    /// `receive_fill` returns `ReceiveError::Revoked` before consuming input when the installed fencing's `Fencing::admits` returns `false` for `fill`. At a nonzero `write_join` it returns `ReceiveError::TableFull` before consuming input after a turn in which a remote PUT below its peer's share recorded a wait for a write command or for room in the turn: each run a local fill opens reserves a command of the next turn's allowance, so the waiting PUT takes that turn's command first. A remote PUT's wait for a receive-write buffer refuses no call. Otherwise, it follows [`WritableFill::receive`].
     pub fn receive_fill(
         &mut self,
         fill: &mut WritableFill<'s, 'a, P>,

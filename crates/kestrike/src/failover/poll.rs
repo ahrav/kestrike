@@ -51,7 +51,7 @@
 //!   pair is a candidate: its caller drops it when the Report was submitted after the caller saw the pair ended.
 //! - POST-WITHDRAWAL-POLL: after the owner withdraws with no flip request, on a deposing status,
 //!   `Cause::RecordedHolder`, `Cause::Unheld` or [`Verdict::Withdraw`], its caller keeps this poll's cadence with a
-//!   Report and a listing read for each poll until one retires or deposes; the listing check is this poll's alone.
+//!   listing read for each poll until a poll retires or deposes; the listing check is this poll's alone.
 //!   After a withdrawal by `Cause::Planned`, `Volume::owner_poll` maps a retiring verdict to [`Verdict::Withdraw`]
 //!   and passes [`Verdict::Deposed`] through (`TransferRetainsVolume`). LAPSE-UNVERIFIED: after a withdrawal by
 //!   `Cause::Unverified`, which requests no flip, this poll is the judge of the lapsed pair: a Report inside its

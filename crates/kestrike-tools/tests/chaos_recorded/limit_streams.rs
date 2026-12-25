@@ -51,6 +51,13 @@ fn one(row: &Object, ledger: &str) {
     assert_eq!(helpers.len(), 3);
     for name in ["aws", "gh", "id"] {
         let body = text(member(helpers, name));
+        let body = match name {
+            "gh" => format!(
+                "case \"$4\" in --include) printf 'HTTP/2.0 200 OK\\nX-OAuth-Scopes: repo\\n\\n{{}}'; \
+                 exit;; esac\n{body}"
+            ),
+            _ => body.to_owned(),
+        };
         executable(&root.join("bin").join(name), &format!("#!/bin/sh\n{body}"));
     }
     let locale = field("locale");

@@ -148,7 +148,7 @@ fn open(zone_loop: &mut super::reconcile::Loop, hosts: u8, now: u64, deadline_us
     let deadline = NonZeroU32::new(deadline_us).expect("a nonzero deadline");
     let opened = zone_loop.open_deploy(&gate, bounds(hosts), deadline, STARTED_S);
     opened.expect("the deploy phase opens");
-    let rebuilt = zone_loop.rebuild_deploy(Vec::new(), Vec::new(), Vec::new(), None, now);
+    let rebuilt = zone_loop.rebuild_deploy(Vec::new(), Vec::new(), None, now);
     assert_eq!(rebuilt, Some(Ok(())), "the empty action log rebuilds");
 }
 
@@ -350,6 +350,12 @@ impl Waves {
     /// host.
     pub(super) fn exit_read(&self, status: crate::failover::report::ExitStatus) -> bool {
         (self.log.borrow().exits.iter()).any(|(.., read)| *read == status)
+    }
+
+    pub(super) fn first_transfer(&self) -> Option<(u32, u64, u64)> {
+        let log = self.log.borrow();
+        let transfer = log.transfers.first()?;
+        Some((transfer.shard, transfer.from, transfer.to))
     }
 
     /// The waves of a run that starts. The intake's bindings are a record of the thread, so the ones an earlier run
@@ -832,8 +838,8 @@ impl<'c> Fleet<'c> {
             return Ok(());
         };
         self.open_loss(live, vec![at], super::hosts::Ends::Takeover)?;
-        // The ended form scales every agent's restart grace as `Fleet::hand_off` does, so the parked target's silence
-        // drops its health bit inside the run; `Plant::UnscaledGrace` keeps the production grace.
+        // The ended form sets every agent's restart grace to `HANDOFF_GRACE_ROUNDS` rounds, as `Fleet::hand_off` does;
+        // `Plant::UnscaledGrace` keeps the production grace.
         if self.config.scenario.hands_off() == Some(true) {
             let unscaled = self.config.planted_at(super::Plant::UnscaledGrace, at);
             self.planted |= unscaled;
@@ -1583,7 +1589,7 @@ fn recovered_after<'r>(
 
 /// The ended form's witnesses after the transfer: the target's restart refused `Local(Ended)` with no device
 /// command and parked until a view period of its park read its role again, the loop designated a host other than
-/// the target for the shard's fresh need, and that host took the shard over after a nomination and served every
+/// the target for the shard's fresh need, and that host took the shard over behind the mark of the target and served every
 /// object its sweep asked for. The load read is the shard's recovery after the transfer ([`recovered_after`]): the
 /// boot tenure's recovery is on the outgoing host, which the loop may designate. A command inside a view period of
 /// the park fails `hosts::PARKED_PERIOD` ahead of these witnesses. They reuse the scripted ended handoff's witness
@@ -1627,7 +1633,10 @@ fn ended_witnesses(report: &super::Report, transfer: &Transfer) -> Vec<(bool, &'
         (true, HANDOFF_ADMITTED),
         (parked, TARGET_PARKED),
         (!designated.is_empty(), FRESH_DESIGNATED),
-        (log.nominations > 0 && recovered, DESIGNATED_RECOVERED),
+        (
+            super::hosts::marked(report, shard, to) && recovered,
+            DESIGNATED_RECOVERED,
+        ),
     ]
 }
 
