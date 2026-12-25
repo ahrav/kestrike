@@ -244,3 +244,7 @@ impl Composed {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "third_tests.rs"]
+mod tests;
