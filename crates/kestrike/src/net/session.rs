@@ -84,7 +84,7 @@ pub struct Bootstrap {
     /// The pending or active session epoch, zero on HELLO.
     pub epoch: u64,
     pub caps: Caps,
-    /// The sender's bootstrap sequence.
+    /// On a HELLO or a CONFIRM, the bootstrap sequence the client drew for that frame; on a CHALLENGE or a READY, the sequence of the frame it answers.
     pub sequence: u64,
 }
 
