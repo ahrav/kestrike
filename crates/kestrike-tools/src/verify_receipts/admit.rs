@@ -314,15 +314,15 @@ pub(crate) fn quint_gates(declared: &Value) -> Result<Object, Fault> {
 ///
 /// # Errors
 ///
-/// `quint_blocks` returns the crash of an unreadable declaration and the fault of
-/// [`quint_gates`]. It returns a `KeyError` fault for a catalog, a record or a control of a
-/// Quint record that lacks a member it reads, and a `TypeError` fault for one that is no
-/// object, and for `records`, or the `tests` or `controls` of a Quint record, that are neither
-/// a list, an empty object nor the empty text.
-pub(crate) fn quint_blocks(top: &Path, catalog: &Value) -> Result<Object, Fault> {
+/// `quint_blocks` propagates the first `Fault` from [`read_json`], [`quint_gates`], or
+/// [`records_of`].
+pub(crate) fn quint_blocks(top: &Path, catalog: &Value, fuzz: &[Text]) -> Result<Object, Fault> {
     let blocked = quint_gates(&read_json(&path(top, QUINT_DECLARATION))?)?;
     let mut result = Object::new();
-    for record in super::values::items(member(catalog, "records")?, "records")? {
+    let admitted = records_of(catalog)?
+        .iter()
+        .filter(|record| check_shape(record, fuzz).is_none());
+    for record in admitted {
         if !matches!(member(record, "job")?, Value::String(job) if *job == "quint") {
             continue;
         }
@@ -345,11 +345,6 @@ pub(crate) fn quint_blocks(top: &Path, catalog: &Value) -> Result<Object, Fault>
 
 /// `cited` is the names that the Quint record `record` cites: each of its tests and the test of
 /// each of its controls.
-///
-/// # Errors
-///
-/// `cited` returns the faults that [`quint_blocks`] names for a record's `tests` and `controls`
-/// and for a control's `test`.
 fn cited(record: &Value) -> Result<HashSet<Text>, Fault> {
     let mut names = HashSet::new();
     for test in super::values::items(member(record, "tests")?, "tests")? {
@@ -397,7 +392,8 @@ fn withheld<'a>(
 ///
 /// # Errors
 ///
-/// `quint_withheld` returns the faults of [`quint_blocks`], in the same order.
+/// `quint_withheld` propagates the first `Fault` from [`read_json`], [`quint_gates`], `member`
+/// or `items` on `catalog.records`, or [`withheld`], in that order.
 pub(crate) fn quint_withheld(top: &Path, catalog: &Value) -> Result<HashSet<Text>, Fault> {
     let declared = read_json(&path(top, QUINT_DECLARATION))?;
     let blocked = quint_gates(&declared)?;

@@ -790,7 +790,7 @@ pub(super) fn lane_command(top: &Path, values: &Values, environ: &Environ) -> Ou
         extra.insert("executions", get("executions"));
         extra.insert("completion", get("completion"));
         let blocked = (job == "quint")
-            .then(|| quint_blocks(top, &checkout.catalog))
+            .then(|| quint_blocks(top, &checkout.catalog, &checkout.fuzz))
             .transpose()?;
         if let Some(blocked) = &blocked {
             extra.insert("blocked", Value::Object(blocked.clone()));
