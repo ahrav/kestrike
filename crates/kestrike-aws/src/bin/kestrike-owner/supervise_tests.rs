@@ -109,6 +109,40 @@ fn the_supervisor_s_command_line_is_the_one_run_reads_back() {
     }
 }
 
+/// The command line the supervisor starts an incarnation with names the status descriptor behind the one
+/// form, `--status-fd` and the number, and `run` reads it back with that number, behind each label's word.
+/// A supervisor that named the descriptor in another place or spelling than `run` reads it would start a
+/// child that refuses its command line, which ends the supervision.
+#[test]
+fn the_supervisor_s_command_line_names_the_status_descriptor_as_run_reads_it() {
+    let held = Words {
+        config: PathBuf::from("/etc/owner.conf"),
+        incarnation: Incarnation::new(7).expect("an incarnation"),
+        ended: Some(Label::Held),
+    };
+    let line = [
+        "run",
+        "--config",
+        "/etc/owner.conf",
+        "--incarnation",
+        "7",
+        "--ended",
+        "held",
+        "--status-fd",
+        "12",
+    ];
+    assert_eq!(held.written_for(12), words(&line));
+    for (_, ended) in LABELS {
+        let started = Words {
+            ended,
+            ..held.clone()
+        };
+        let written = started.written_for(5);
+        assert_eq!(written[0], "run");
+        assert_eq!(Words::relayed(&written[1..]), Some((started, Some(5))));
+    }
+}
+
 /// A supervision's end names the word's status: 0 behind a stop request that was carried out; the child's
 /// own status behind an end that no start follows, 2 behind a refusal and 9 behind the end of a store cycle,
 /// each with the line that says what the next start waits for; and 1 behind a supervision that ended short,
@@ -215,10 +249,12 @@ fn a_refused_command_line_or_configuration_ends_both_words_with_status_2_ahead_o
     removed([other_files, other_state]);
 }
 
-/// `status` prints the newest start and the newest end of the record in the configuration's state directory
-/// and ends with status 0, beside a holder of the supervisor's lock; where no record stands it ends with
-/// status 1 and one line. A `status` that took the supervisor's lock would be refused beside a running
-/// supervisor.
+/// `status` prints, from the record in the configuration's state directory, the newest start with its
+/// latest phase, the newest end with the withdrawal label of the last tenure that withdrew ahead of it, and
+/// the lines the newest start's child printed, and ends with status 0, beside a holder of the supervisor's
+/// lock; where no record stands it ends with status 1 and one line. A `status` that took the supervisor's
+/// lock would be refused beside a running supervisor, and one that printed every kept line of the record
+/// would show the earlier start's line behind the later start.
 #[test]
 fn status_prints_the_record_s_newest_start_and_end_and_fails_where_no_record_stands() {
     let (files, state, config) = lab_host("supervise-status", None);
@@ -245,6 +281,30 @@ fn status_prints_the_record_s_newest_start_and_end_and_fails_where_no_record_sta
     let printed = concat!(
         "start volume=vol-0a incarnation=1120 at_us=1130 pid=43 phase=none\n",
         "end volume=vol-0a incarnation=7 at_us=120 signal=9 label=none withdrawal=none\n",
+    );
+    assert_eq!(
+        (String::from_utf8(out).as_deref(), err.as_slice()),
+        (Ok(printed), &b""[..])
+    );
+    // A record whose children wrote statuses and lines of another tag.
+    let record = concat!(
+        "start volume=vol-0a incarnation=7 at_us=100 pid=41 started=9 command=owner run\n",
+        "status volume=vol-0a incarnation=7 at_us=105 phase=Serving\n",
+        "line volume=vol-0a incarnation=7 at_us=108 text=registrant volume=vol-0a key=7\n",
+        "status volume=vol-0a incarnation=7 at_us=110 phase=Withdrawn withdrawal=Conflict\n",
+        "end volume=vol-0a incarnation=7 at_us=120 exit=5 label=deposed\n",
+        "start volume=vol-0a incarnation=1120 at_us=1130 pid=43 started=12 command=owner run\n",
+        "status volume=vol-0a incarnation=1120 at_us=1140 phase=Starting\n",
+        "line volume=vol-0a incarnation=1120 at_us=1150 text=retirement volume=vol-0a request=flip\n",
+        "status volume=vol-0a incarnation=1120 at_us=1160 phase=Parked\n",
+    );
+    std::fs::write(state.join(RECORD_NAME), record).expect("the record");
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    assert_eq!(status(&line, &mut out, &mut err), 0);
+    let printed = concat!(
+        "start volume=vol-0a incarnation=1120 at_us=1130 pid=43 phase=Parked\n",
+        "end volume=vol-0a incarnation=7 at_us=120 exit=5 label=deposed withdrawal=Conflict\n",
+        "line volume=vol-0a incarnation=1120 at_us=1150 text=retirement volume=vol-0a request=flip\n",
     );
     assert_eq!(
         (String::from_utf8(out).as_deref(), err.as_slice()),

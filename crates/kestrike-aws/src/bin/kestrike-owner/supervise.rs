@@ -8,16 +8,21 @@
 //!   state directory private to its user, reads the volume the state directory's mappings record, makes
 //!   the handoff in front of standard error, installs the stop guard and runs the shell over this
 //!   executable's word `run`, under the shell's policy. The shell starts each incarnation as
-//!   `run --config FILE --incarnation N --ended LABEL`, with the label of the volume's last end by the one
-//!   table of the labels' words, and reads each end against the table of the statuses of `run`
-//!   (`run::exited`). Every end is followed by the next start, behind the policy's backoff, but two: a
+//!   `run --config FILE --incarnation N --ended LABEL --status-fd D`, with the label of the volume's last
+//!   end by the one table of the labels' words and the number under which the shell leaves the write end of
+//!   that child's status pipe open, and reads each end against the table of the statuses of `run`
+//!   (`run::exited`). The volume's status cell is this process's own: the shell publishes each status of
+//!   the running child to it and hands a final status over to it, and no host agent of this tree takes
+//!   from it. Every end is followed by the next start, behind the policy's backoff, but two: a
 //!   refusal of the child's command line, configuration, key file or a value of its start, and the end of
 //!   its store cycle. Behind either the supervision ends with the child's status, and the next start is an
 //!   operator's. A child runs the executable that stands at this executable's path at that start. The shell
 //!   opens the state directory by its path once, behind the admission: a directory that the same user or
 //!   root exchanges between the two is not seen, as for the owner lock of the lab's other words.
-//! - `status --config FILE`: it loads the configuration as `supervise` does and prints the newest start and
-//!   the newest end of the supervisor's record. It takes no lock, so it reads while a supervisor runs and
+//! - `status --config FILE`: it loads the configuration as `supervise` does and prints, from the
+//!   supervisor's record, the newest start with its latest phase, the newest end with the withdrawal label
+//!   of the last tenure that withdrew ahead of it, and the lines of another tag that the newest start's
+//!   child printed, the newest sixteen. It takes no lock, so it reads while a supervisor runs and
 //!   while an owner is parked.
 //!
 //! The statuses of `supervise`, one table: [`STOPPED`] for a stop request that was carried out, with no child
@@ -51,6 +56,22 @@
 //! for the park's life. A park that publishes no parked status behind its `Starting` status leaves that
 //! status as its last: this wait passes the host agent's restart grace, the agent reads the process silent,
 //! and the host's standby may be nominated. The policy names no such wait, and this word adds none.
+//!
+//! What an operator reads of such a child: `status` shows the newest start with the phase of its last
+//! status, no later end, and the lines that child printed, a parked restart's request among them; a line
+//! of an earlier start is not shown behind a later one. A restart's refusal that recurs on every start
+//! parks every child the same way. On this tree a child killed inside a fresh first acquisition leaves such
+//! records: one killed between its acknowledged bump and its Acquire leaves a reservation nobody holds,
+//! over which each later restart refuses with no flip (NO-HOLDER-HOLD of the restart sequence), and one
+//! killed behind the rename of its refusal marker leaves a retained refusal that each later start reads.
+//! `status` tells none of these apart beyond the phase and the kept lines, and it does not show the two
+//! signatures of a predecessor's late landing. A header mismatch at a first extent under another key's
+//! record is answered as missing and counts among the read defects of the owner's report entry
+//! (`entries.read_defects`), on whose rise the alarm row `read-defect` fires; a fingerprint's collision
+//! raises the same count, so the count names the class and not the item. A first block header that a
+//! restart finds damaged in a suffix is a hole, classed by where it lies and by no predecessor session: the
+//! entry's retention account counts its suffix among those whose first hole is damage or ends their
+//! unflushed tail, which a torn write raises as well.
 
 use std::ffi::OsString;
 use std::fs::File;
@@ -211,13 +232,13 @@ impl Supervise<'_> {
             said(err, "supervise: the mappings record no volume");
             return FAILED;
         };
-        let words = |incarnation, ended, _status| {
+        let words = |incarnation, ended, status| {
             let words = Words {
                 config: path.to_owned(),
                 incarnation,
                 ended,
             };
-            words.written()
+            words.written_for(status)
         };
         let cell = StatusCell::default();
         let ended = supervise(Supervision {
@@ -266,8 +287,9 @@ pub(crate) fn ended_as(ended: &Result<Stopped, Failed>) -> (u8, Option<String>) 
     }
 }
 
-/// The word `status`: the newest start and the newest end of the record in the configuration's state
-/// directory, on `out`.
+/// The word `status`: from the record in the configuration's state directory, the newest start with its
+/// latest phase, the newest end with the withdrawal label of the last tenure that withdrew ahead of it, and
+/// the kept lines of the newest start, on `out`.
 pub(crate) fn status(words: &[OsString], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     let (_, config) = match configured("status", words, err) {
         Ok(configured) => configured,

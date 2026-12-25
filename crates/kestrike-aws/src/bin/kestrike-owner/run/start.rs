@@ -123,7 +123,7 @@ impl Words {
     }
 
     /// The command line of these words behind the binary's name, `run` first: the words [`read`](Self::read)
-    /// reads back, with the label by its word of [`LABELS`]. The supervisor starts each incarnation with it.
+    /// reads back, with the label by its word of [`LABELS`].
     pub(crate) fn written(&self) -> Vec<OsString> {
         let (config, incarnation) = (self.config.as_os_str(), self.incarnation.get());
         vec![
@@ -149,6 +149,14 @@ impl Words {
             words => (words, None),
         };
         Some((Self::read(words)?, status))
+    }
+
+    /// [`written`](Self::written) with the words that name the status descriptor `status` behind it: the
+    /// command line [`relayed`](Self::relayed) reads back. The supervisor starts each incarnation with it.
+    pub(crate) fn written_for(&self, status: RawFd) -> Vec<OsString> {
+        let mut words = self.written();
+        words.extend(["--status-fd".into(), status.to_string().into()]);
+        words
     }
 }
 
