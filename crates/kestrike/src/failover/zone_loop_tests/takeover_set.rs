@@ -222,7 +222,13 @@ fn behind_a_successor_that_stops_after_its_cas_the_loop_designates_a_fresh_host_
         until_us: u64::MAX,
     };
     let mut client = Client::open(cell.store().clone(), MemLog::default()).unwrap();
-    let stopping = Takeover::nominated(restart_of(&cell, standby), &witness, 0).unwrap();
+    let stopping = Takeover::nominated(
+        restart_of(&cell, standby),
+        &witness,
+        0,
+        takeover::tests::UNREAD,
+    )
+    .unwrap();
     let refused = stopping.run(&mut client, &local, &mut Stopped).unwrap_err();
     assert_eq!(refused.check, Check::Driver(Driver::LiveQueues));
     assert_eq!(

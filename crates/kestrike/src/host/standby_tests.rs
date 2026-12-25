@@ -12,6 +12,7 @@ use super::wait_tests::keyed;
 use super::{Exit, HostGate, Inputs, Rerun, role};
 use crate::failover::admission::AdmissionError;
 use crate::failover::assignment_tests::record as local_record;
+use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted};
 use crate::failover::detect::host::Revalidated;
 use crate::failover::fresh::tests::registrant;
 use crate::failover::fresh::tests::store as store_with_spare;
@@ -105,6 +106,7 @@ struct Stood {
     marks: Vec<usize>,
     /// The store requests issued when each `persist` call ran.
     persists: Vec<usize>,
+    listings: Vec<usize>,
     /// The part the volume's recovery status reads [`AGE_US`] after the run's last clock reading. Each run starts
     /// from the status its [`Standby::found`] names.
     recovery: crate::failover::report::Recovery,
@@ -176,6 +178,24 @@ struct Standby<'t> {
     step_us: u64,
     /// Runs at each read of the host's local record.
     on_local: Option<&'t dyn Fn()>,
+    listed: Option<&'t dyn Fn() -> Result<Vec<String>, Unlisted>>,
+}
+
+struct Asked<'t> {
+    listed: Option<&'t dyn Fn() -> Result<Vec<String>, Unlisted>>,
+    volume: VolumeId,
+    own: InstanceId,
+    issued: &'t dyn Fn() -> usize,
+    asked: &'t RefCell<Vec<usize>>,
+}
+
+impl ControlPlane for Asked<'_> {
+    fn attachments(&mut self, volume: &VolumeId) -> Result<Vec<String>, Unlisted> {
+        assert_eq!(*volume, self.volume, "the listed volume");
+        self.asked.borrow_mut().push((self.issued)());
+        let own = || Ok(vec![self.own.as_str().to_owned()]);
+        self.listed.map_or_else(own, |listed| listed())
+    }
 }
 
 /// What a fencer holds before the arm's first view period.
@@ -214,6 +234,7 @@ fn standby<'t>(
         refused: None,
         step_us: 0,
         on_local: None,
+        listed: None,
     }
 }
 
@@ -267,6 +288,14 @@ fn stood(
     let pending = Cell::new(None);
     let persists = RefCell::new(Vec::new());
     let marks = RefCell::new(Vec::new());
+    let asked = RefCell::new(Vec::new());
+    let mut plane = Asked {
+        listed: run.listed,
+        volume: run.volume,
+        own: instance_of(run.host),
+        issued: &issued,
+        asked: &asked,
+    };
     let holder = holder_on(run.volume, run.host, instance_of(run.host));
     let own_link = super::Link::default();
     let link = run.link.unwrap_or(&own_link);
@@ -278,7 +307,7 @@ fn stood(
         (&inputs, &|peer| {
             (Some(peer) != run.unresolved).then(|| instance_of(peer))
         }),
-        &mut traced,
+        (&mut traced, &mut plane),
         &Local {
             stored: Stored(Ok(run.local.clone())),
             on_local: run.on_local,
@@ -371,6 +400,7 @@ fn stood(
         },
         marks: marks.into_inner(),
         persists: persists.into_inner(),
+        listings: asked.into_inner(),
         recovery: attempts.recovery(run.now.get() + AGE_US),
         attempts,
     }
@@ -3635,3 +3665,6 @@ fn a_wait_behind_an_unwound_takeover_publishes_it_running_until_a_witness_starts
     assert_eq!(entries.first().map(read), Some(running), "{entries:?}");
     assert_eq!(entries.last().map(read), Some(refused), "{entries:?}");
 }
+
+#[path = "standby_listing_tests.rs"]
+mod listing;

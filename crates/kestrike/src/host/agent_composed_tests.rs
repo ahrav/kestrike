@@ -44,7 +44,7 @@ use crate::failover::report::{
 };
 use crate::failover::restart::tests::{host as a_host, shard_now, volume_id};
 use crate::failover::retire::Target;
-use crate::failover::sim::host;
+use crate::failover::sim::{Plane, host};
 use crate::failover::takeover::tests::{
     c_host, c_pair, fence_owner, holder_of, instance_of, stored_c,
 };
@@ -297,6 +297,11 @@ fn succeed_beside(
     standby.waiting.set(true);
     let standby = RefCell::new(standby);
     let mut attempts = RecoveryStatus::NO_ATTEMPT;
+    let own = instance_of(c_host()).as_str().to_owned();
+    let mut plane = Plane {
+        listed: [(volume_id(), vec![own])].into(),
+        down: 0,
+    };
     staged_by(
         (registry.clone(), c_pair(), false),
         (store.clone(), media.clone()),
@@ -306,7 +311,7 @@ fn succeed_beside(
             let recovery = stand_by(
                 (&HostGate::qualified(), &StandbyGate::qualified()),
                 (&inputs_of(c_host()), &instance),
-                &mut client(store),
+                (&mut client(store), &mut plane),
                 &stored_c(),
                 |_| panic!("the named standby persists nothing"),
                 fencer,

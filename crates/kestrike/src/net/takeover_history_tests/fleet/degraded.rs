@@ -430,6 +430,14 @@ fn waiting(
         };
         waits.push((step, host, seq));
     }
+    let marked = volume
+        .deposed(owner)
+        .filter(|_| waits.is_empty() && nominated);
+    let complete = standby.is_some_and(|standby| volume.fenced_beside(standby).is_ok());
+    if let Some((seq, _)) = marked.filter(|_| complete) {
+        let step = Step::ReleaseAttach { shard, host: owner };
+        waits.push((step, owner, seq));
+    }
     waits
 }
 

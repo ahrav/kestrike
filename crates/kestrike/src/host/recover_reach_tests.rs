@@ -3022,7 +3022,10 @@ fn an_unwind_inside_a_wait_reaches_the_caller_behind_the_separate_drop_of_each_l
             stand_by(
                 (&gate, &StandbyGate::qualified()),
                 (&inputs(), &|_| None),
-                &mut client(&store),
+                (
+                    &mut client(&store),
+                    &mut crate::failover::sim::Plane::default(),
+                ),
                 &restart::tests::sample(),
                 |_| panic!("a wait whose first view period unwinds persists nothing"),
                 fencer,

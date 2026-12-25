@@ -438,6 +438,14 @@ fn a_takeover_s_tenure_that_serves_ends_its_member_s_hold_and_device_hold() {
         };
         let host = fleet.topology.members[member].host;
         assert!(super::super::fence_ahead(&fleet.store, before.shard, host));
+        let owner = fleet
+            .member_of(before.owner)
+            .expect("the owner of the layout");
+        let instance = fleet.topology.members[owner].instance;
+        let zone = fleet.zone_of(at);
+        let double = fleet.double(zone).expect("the zone double of the layout");
+        double.detach(before.active, instance);
+        fleet.publish_listings();
         fleet.take_over(live, slots, member, (before.active, witness, 0))?;
         while !fleet.rises.is_empty() {
             fleet.turn(live);

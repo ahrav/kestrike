@@ -155,12 +155,12 @@
 //!
 //! [`Client::take_over`]: crate::storage::store::Client::take_over
 
-use crate::failover::attachments::InstanceId;
+use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted};
 use crate::failover::detect::host::Revalidated;
 use crate::failover::evidence::{NotSole, Pair, Registrant};
 use crate::failover::identity::Exhid;
 use crate::failover::poll::{Contradiction, contradiction};
-use crate::failover::records::{Layout, PastLimit, ShardRecord, VolumeRecord};
+use crate::failover::records::{Layout, PastLimit, ShardRecord, VolumeId, VolumeRecord};
 use crate::failover::restart::{
     Driver, Failed, Local, LocalSource, Restart, Restarted, bound, enrolled, exhausted,
     layout_holds, parse,
@@ -175,6 +175,34 @@ type StepOne = (
     Read<VolumeRecord>,
     Option<(u32, InstanceId)>,
 );
+
+pub const LISTING_BOUND_US: u64 = 1_000_000;
+
+/// The takeover propagates attachment listing errors and returns `Unlisted` when a successful listing takes more than
+/// `LISTING_BOUND_US` microseconds.
+#[derive(Clone, Copy)]
+pub struct Attachments<'a>(pub &'a dyn Fn(&VolumeId) -> Result<Vec<String>, Unlisted>);
+
+impl std::fmt::Debug for Attachments<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Attachments")
+    }
+}
+
+/// The caller waits for `plane.attachments` to return before `listed_within` checks [`LISTING_BOUND_US`]. A
+/// successful listing that exceeds the bound yields `Err(Unlisted)`.
+pub(crate) fn listed_within(
+    plane: &mut impl ControlPlane,
+    volume: &VolumeId,
+    mut now: impl FnMut() -> u64,
+) -> Result<Vec<String>, Unlisted> {
+    let asked = now();
+    let listed = plane.attachments(volume)?;
+    let elapsed_us = now().saturating_sub(asked);
+    (elapsed_us <= LISTING_BOUND_US)
+        .then_some(listed)
+        .ok_or(Unlisted)
+}
 
 /// The device half of the sequence. Each method issues its step's commands. An `Ok` return follows every command's
 /// terminal; an `Err` return may come while a command is outstanding, and the implementation keeps its custody.
@@ -242,6 +270,8 @@ pub enum Check {
     /// Step 1: the volume record records no pair for the predecessor (`VolumeRecord::records_pair_of`), so no
     /// Report can resolve its holder.
     Predecessor,
+    /// At step 1 or on a volume reread, the volume record marks fewer than all displaced hosts (TAKEOVER-FENCE), or
+    /// the takeover's listing identifies an instance other than this host's (LISTED-AT-TAKEOVER).
     Unfenced,
     /// Step 1 or a volume reread after a Report that ends this host's own entry (`Local::Ended`); step 2, or a volume
     /// reread whose entry for this host's live attach binds an instance other than the holder's (`Local::Binding`) or
@@ -310,6 +340,7 @@ pub struct Takeover<'a> {
     restart: Restart<'a>,
     /// The `(g, owner, E)` the nomination names.
     target: Target,
+    attachments: Attachments<'a>,
 }
 
 /// The standby's one step after a refused takeover. No variant flips or retires, so host loss keeps the volume
@@ -337,18 +368,29 @@ impl<'a> Takeover<'a> {
     /// the CAS of [`Takeover::run`] decides.
     ///
     /// [`Watch::revalidate`]: crate::failover::detect::host::Watch::revalidate
-    pub fn nominated(restart: Restart<'a>, witness: &Revalidated, now: u64) -> Option<Self> {
+    pub fn nominated(
+        restart: Restart<'a>,
+        witness: &Revalidated,
+        now: u64,
+        attachments: Attachments<'a>,
+    ) -> Option<Self> {
         (witness.shard == restart.shard && now < witness.until_us).then_some(Self {
             restart,
             target: witness.target,
+            attachments,
         })
     }
 
     /// `at_mark` accepts a matching-shard `witness` even at or after `witness.until_us`.
-    pub fn at_mark(restart: Restart<'a>, witness: &Revalidated) -> Option<Self> {
+    pub fn at_mark(
+        restart: Restart<'a>,
+        witness: &Revalidated,
+        attachments: Attachments<'a>,
+    ) -> Option<Self> {
         (witness.shard == restart.shard).then_some(Self {
             restart,
             target: witness.target,
+            attachments,
         })
     }
 
@@ -399,6 +441,9 @@ impl<'a> Takeover<'a> {
             own,
             volume.value().pinned_attach(self.restart.holder.host, own),
         );
+        if self.listing_refuses() {
+            return Err(before(Check::Unfenced));
+        }
         let taken = client
             .take_over(&shard, self.target, self.restart.holder.host)
             .map_err(|error| Refused {
@@ -555,6 +600,23 @@ impl<'a> Takeover<'a> {
         (volume.deposed(self.target.owner)).filter(|_| set.is_ok())
     }
 
+    fn listing_refuses(&self) -> bool {
+        let holder = &self.restart.holder;
+        let Ok(listed) = (self.attachments.0)(&holder.volume) else {
+            return false;
+        };
+        let mut whole = true;
+        let mut own = false;
+        for id in &listed {
+            match InstanceId::new(id) {
+                Some(id) if id == holder.instance => own = true,
+                Some(_) => return true,
+                None => whole = false,
+            }
+        }
+        whole && !own
+    }
+
     /// The poll's OWNER-EVENTS rule for this host over `self.restart.peers`, so the predecessor and each other live
     /// host is enrolled or bound.
     fn judge(
@@ -617,3 +679,7 @@ fn completable(record: &ShardRecord, layout: &Layout) -> Result<(), Check> {
 #[cfg(test)]
 #[path = "takeover_tests.rs"]
 pub(crate) mod tests;
+
+#[cfg(test)]
+#[path = "takeover_listing_tests.rs"]
+mod listing_tests;

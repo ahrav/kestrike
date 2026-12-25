@@ -83,7 +83,7 @@ use crate::failover::restart::{self, Check, Local, LocalSource};
 use crate::failover::retire::Target;
 use crate::failover::serving::State;
 use crate::failover::single_reach;
-use crate::failover::takeover::Next;
+use crate::failover::takeover::{Attachments, Next, listed_within};
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 use crate::storage::Labeled;
 use crate::storage::page_coverage::{FenceRefused, Fencing, FencingRefusal, Withdraw};
@@ -969,10 +969,10 @@ pub struct Signals<'w, W, N, T> {
     clippy::too_many_arguments,
     reason = "the arms take both gates, the standby's inputs, its two record sources, the fencer and the signals"
 )]
-pub fn stand_by<'a, P, D, C, S, L, R, W, N, T>(
+pub fn stand_by<'a, P, D, C, S, L, R, K, W, N, T>(
     (host, standby): (&HostGate, &StandbyGate),
     (inputs, instance): (&Inputs, &dyn Fn(Host) -> Option<InstanceId>),
-    client: &mut Client<S, L>,
+    (client, plane): (&mut Client<S, L>, &mut K),
     local: &R,
     mut persist: impl FnMut(ReservationKey) -> Result<LocalRecord, AdmissionError>,
     mut fencer: Fencer<'a, P, D, C>,
@@ -986,6 +986,7 @@ where
     S: Store,
     L: WatermarkLog,
     R: LocalSource,
+    K: ControlPlane,
     W: FnMut(u64) -> bool,
     N: FnMut() -> Option<Revalidated>,
     T: FnMut() -> u64,
@@ -1008,6 +1009,9 @@ where
     let holder = *inputs.holder();
     let now = RefCell::new(now);
     let now = || (now.borrow_mut())();
+    let plane = RefCell::new(plane);
+    let listed = |volume: &VolumeId| listed_within(&mut **plane.borrow_mut(), volume, now);
+    let attachments = Attachments(&listed);
     let publisher = Publisher {
         cell: status,
         last: Cell::new(None),
@@ -1116,12 +1120,13 @@ where
                 let peers = inputs::peers(&holder, &volume, instance)?;
                 let accepted_us = now();
                 let nominated = fresh.and_then(|fresh| {
-                    let takeover = inputs::takeover(inputs, &peers, &fresh, accepted_us)?;
+                    let takeover =
+                        inputs::takeover(inputs, &peers, &fresh, accepted_us, attachments)?;
                     Some((fresh, takeover))
                 });
                 let at_mark = || {
                     let mark = marked?;
-                    Some((mark, inputs::at_mark(inputs, &peers, &mark)?))
+                    Some((mark, inputs::at_mark(inputs, &peers, &mark, attachments)?))
                 };
                 let (witness, takeover) = nominated.or_else(at_mark)?;
                 recovery.start_takeover(witness.target, accepted_us);

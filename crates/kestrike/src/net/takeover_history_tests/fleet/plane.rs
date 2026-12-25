@@ -15,7 +15,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::failover::attachments::{ControlPlane, Unlisted};
-use crate::failover::records::VolumeId;
+use crate::failover::records::{AttachmentEvent, Record, VolumeId, VolumeRecord};
+use crate::storage::store::Key;
+use crate::storage::store::sim::Shared;
 
 /// What the control plane lists at the round the fleet last published, and the calls it answered.
 #[derive(Debug, Default)]
@@ -27,6 +29,15 @@ pub(crate) struct Listed {
     out: BTreeSet<u32>,
     /// The listing calls of every tenure's duties, by volume: those answered with a listing, then those that failed.
     calls: BTreeMap<VolumeId, (u64, u64)>,
+}
+
+impl Listed {
+    fn answer(&self, holder: Option<u32>, volume: &VolumeId) -> Result<Vec<String>, Unlisted> {
+        match holder.is_some_and(|holder| self.out.contains(&holder)) {
+            true => Err(Unlisted),
+            false => (self.volumes.get(volume).cloned()).unwrap_or(Err(Unlisted)),
+        }
+    }
 }
 
 /// The listings one fleet publishes and its tenures' planes read, behind a lock since a lane's plane is `Send`; the
@@ -69,6 +80,37 @@ impl Listings {
     }
 }
 
+pub(crate) struct TakeoverPlane {
+    pub(crate) listings: Listings,
+    pub(crate) holder: Option<u32>,
+    pub(crate) fenced: Option<Shared>,
+}
+
+impl TakeoverPlane {
+    fn detached(&self, volume: &VolumeId, id: &str) -> bool {
+        let Some(store) = &self.fenced else {
+            return false;
+        };
+        let store = store.0.borrow();
+        let record = (store.current(&Key::Volume(*volume)))
+            .and_then(|item| VolumeRecord::decode(&item.value).ok());
+        record.is_some_and(|record| {
+            let bound =
+                |event: &&AttachmentEvent| event.instance.is_some_and(|of| of.as_str() == id);
+            let mut events = record.events.iter().filter(bound);
+            events.any(|event| record.live(event.host).is_none())
+        })
+    }
+}
+
+impl ControlPlane for TakeoverPlane {
+    fn attachments(&mut self, volume: &VolumeId) -> Result<Vec<String>, Unlisted> {
+        let mut ids = self.listings.lock().answer(self.holder, volume)?;
+        ids.retain(|id| !self.detached(volume, id));
+        Ok(ids)
+    }
+}
+
 /// One tenure's [`ControlPlane::attachments`] over the fleet's published [`Listings`].
 pub(crate) struct FleetPlane {
     listings: Listings,
@@ -78,11 +120,7 @@ pub(crate) struct FleetPlane {
 impl ControlPlane for FleetPlane {
     fn attachments(&mut self, volume: &VolumeId) -> Result<Vec<String>, Unlisted> {
         let mut listed = self.listings.lock();
-        let out = (self.holder).is_some_and(|holder| listed.out.contains(&holder));
-        let answer = match out {
-            true => Err(Unlisted),
-            false => (listed.volumes.get(volume).cloned()).unwrap_or(Err(Unlisted)),
-        };
+        let answer = listed.answer(self.holder, volume);
         let calls = listed.calls.entry(*volume).or_default();
         match answer {
             Ok(_) => calls.0 += 1,

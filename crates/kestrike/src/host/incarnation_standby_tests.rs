@@ -157,9 +157,9 @@ fn paced(
     };
     let (arena, steps) = (arena_with(16, 9), Ticking::default());
     let mut local = fresh_tests::holding(&fresh_tests::Log::default(), local);
-    let mut plane = fresh_tests::plane();
     let (mut refusals, mut status) = (Refusals::default(), RecoveryStatus::NO_ATTEMPT);
     let holder = holder_on(volume_id(), host, instance_of(host));
+    let mut plane = fresh_tests::plane_of(&holder);
     let inputs =
         Inputs::new(shard(), holder, bounds_of(limits()), limits(), 4).expect("the inputs");
     let announce = Announce {
