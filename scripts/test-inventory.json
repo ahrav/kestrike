@@ -327,7 +327,8 @@
       "targets": [
         "campaign_monitor",
         "doc:campaign_monitor",
-        "pty"
+        "pty",
+        "streams"
       ]
     },
     "campaign-supervisor": {
