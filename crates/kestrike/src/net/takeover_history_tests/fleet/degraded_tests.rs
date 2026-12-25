@@ -189,7 +189,11 @@ fn step(kind: Kind, shard: u32) -> Step {
             host,
             target,
         },
-        Kind::End => Step::End { shard, host },
+        Kind::End => Step::End {
+            shard,
+            host,
+            fenced: false,
+        },
         Kind::Detach => Step::Detach { shard, host },
         Kind::ReleaseAttach => Step::ReleaseAttach { shard, host },
         Kind::Replace => Step::Replace {
@@ -2216,6 +2220,7 @@ fn refusing() -> (Report, Step, Key) {
     let end = Step::End {
         shard,
         host: retained,
+        fenced: false,
     };
     (report, end, key)
 }
