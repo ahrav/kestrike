@@ -388,6 +388,25 @@ fn the_table_holds_the_digests_the_daemon_s_readme_names_and_neither_build_that_
     let mut held: Vec<&str> = AUDITED_WRITERS.iter().map(|entry| entry.sha256).collect();
     held.sort_unstable();
     assert_eq!(held, named);
+    assert_eq!(
+        AUDITED_WRITERS,
+        [super::clock_writer::AuditedWriter {
+            sha256: "1bfd26ab3d8e509336e78ceca26ac4d777a1183c36f4a05573a983e81795af4b",
+            version: "2.0.3",
+            commit: "75b754b234c7001021300a3ee10876e98cdfbc71",
+        }]
+    );
+    let patch = include_bytes!(
+        "../../../clock-daemon/patches/0001-one-ordered-writer-keeps-the-segment.patch"
+    );
+    let patched: String = <sha2::Sha256 as sha2::Digest>::digest(patch)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    assert_eq!(
+        patched,
+        "dcc8967a8757a7737ab54bd5cf45a99c83b8be7a453faad0e40246315f5fce2c"
+    );
     for entry in AUDITED_WRITERS {
         let source = format!(
             "`aws/clock-bound` at `{}` (release {})",
