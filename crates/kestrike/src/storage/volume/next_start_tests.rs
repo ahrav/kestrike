@@ -1276,3 +1276,30 @@ fn a_table_depth_is_judged_against_the_next_driver_s_queue_depth() {
     assert_eq!(started(&past, &written), Err(refused));
     assert_eq!(admitted(&past, &written), Err(refused));
 }
+
+pub(crate) fn unchanged_at_the_least_budget(
+    fits: usize,
+    prices: [usize; 2],
+) -> (usize, [Result<(), StartRefusal>; 2]) {
+    let written = written();
+    let (storage, arena) = (
+        storage(1),
+        super::super::volume_fixture::arena_with(POOLS.0, POOLS.1),
+    );
+    let (volume, _control) = serving(&storage, &arena, &written);
+    let admit = |budget: usize, coverage: usize| {
+        let unchanged = Composition::fixture(POOLS, budget);
+        volume.admit_restart(&unchanged.start(), &written.record, Some(coverage))
+    };
+    let (mut refused, mut admitted) = (0, BUDGET);
+    assert_eq!(admit(admitted, fits), Ok(()), "the fixture's budget");
+    assert!(admit(refused, fits).is_err(), "a budget of no byte");
+    while admitted - refused > 1 {
+        let middle = refused + (admitted - refused) / 2;
+        match admit(middle, fits) {
+            Ok(()) => admitted = middle,
+            Err(_) => refused = middle,
+        }
+    }
+    (admitted, prices.map(|price| admit(admitted, price)))
+}
