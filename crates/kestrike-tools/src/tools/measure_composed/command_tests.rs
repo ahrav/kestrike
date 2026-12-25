@@ -946,7 +946,7 @@ fn restarted_fills_stand_in_the_load_alone_and_a_closed_load_acknowledges_the_po
             &whole.composed,
             2,
             "\"fill\":{\"acked\":8,\"error\":0,\"hit\":0,\"mismatched\":0,\"miss\":0,\"refused\":0}",
-            &match outcome {
+            match outcome {
                 "refused" => {
                     "\"fill\":{\"acked\":7,\"error\":0,\"hit\":0,\"mismatched\":0,\"miss\":0,\"refused\":1}"
                 }
