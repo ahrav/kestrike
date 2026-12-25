@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 use super::super::descriptor;
 use super::super::fixture::{make_fifo, temp_base};
 use super::super::mappings::STAGING_SUFFIX;
+use super::super::tool_tests::refuse;
 use super::child::{Child, Launch, launch};
 use super::record::Record;
 use super::shell::{DRAIN, LEFT, PLANT, Plant, reading};
@@ -712,6 +713,40 @@ fn a_start_that_makes_no_child_is_answered_under_the_label_it_carried() {
                 "{start}"
             );
             assert!(end.ends_with(" exit=4 label=held"), "{end}");
+        },
+    );
+}
+
+/// A `/proc` that cannot pass the descriptor module's checks makes no child (DESCRIPTOR-OR-NO-CHILD). With
+/// `openat2` answered `EACCES` on the case's thread, as a host's system call policy can answer it, the
+/// checks' first lookup beneath `/proc` is refused, and the launch answers as one that made no child: the
+/// program, which would make a file, has not run, and the process has no child to wait for. On the
+/// launch's path the descriptor module's lookups beneath `/proc` are the one caller of `openat2`: the spawn
+/// makes none, so a launch that checked `/proc` behind its spawn would make the child and answer as a
+/// launch that holds no descriptor of it.
+#[test]
+fn a_proc_that_refuses_the_descriptor_s_checks_makes_no_child() {
+    exact_child::run(
+        "bind::supervise::tests::a_proc_that_refuses_the_descriptor_s_checks_makes_no_child",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-proc");
+            let made = stage.dir.join("made");
+            let words = ["-c", ": > \"$1\"", "stub"].map(OsString::from);
+            let words: Vec<OsString> = (words.into_iter())
+                .chain([made.clone().into_os_string()])
+                .collect();
+            let first = Incarnation::new(1).unwrap();
+            refuse(libc::SYS_openat2, libc::EACCES);
+            let launched = launch(Path::new("/bin/sh"), &words, first, None);
+            let Launch::None(refused) = launched else {
+                panic!("a launch under a `/proc` that refuses the checks: {launched:?}");
+            };
+            // SAFETY: `waitpid` for any child, with `WNOHANG` and a null status pointer, writes nothing.
+            let waited = unsafe { libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) };
+            let no_child = io::Error::last_os_error().raw_os_error();
+            assert_eq!((waited, no_child), (-1, Some(libc::ECHILD)), "{refused}");
+            assert!(!made.exists(), "the program ran: {refused}");
         },
     );
 }
