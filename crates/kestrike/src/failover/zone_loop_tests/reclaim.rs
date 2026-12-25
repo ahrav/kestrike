@@ -2212,6 +2212,11 @@ fn a_shard_s_detach_under_another_shard_s_name_writes_its_own_record_back_behind
 /// no detach request for the candidate's instance on that volume. With `ends` set, each survey's plan takes an
 /// `End` of the candidate's entry before it runs, as a plan that asks the exit of no name would hold it: the
 /// planted control.
+///
+/// The three rows of the other shard's record and slot are judged behind the exit's own steps as well: the exit
+/// ends the candidate's entry, or ends it, detaches it and marks it gone and the instance is then attached to the
+/// volume again, and the change lands behind that. While it stands no `Detach` and no `ReleaseAttach` of the
+/// shard runs on the entry, the entry keeps its kind and the provider takes no further detach request.
 fn the_exit_leaves_an_entry_the_other_shard_names_or_that_holds_a_pair(ends: bool) {
     let standby = |cell: &Cell, candidate: Host| {
         plant_shard(cell, 2, |record| record.standby = Some(candidate));
@@ -2310,6 +2315,43 @@ fn the_exit_leaves_an_entry_the_other_shard_names_or_that_holds_a_pair(ends: boo
         assert_eq!(cell.volume(1).live(candidate), entry, "{row}");
         assert!(entry.is_some(), "{row}");
         assert_eq!(detach_requests(&cell, 1, candidate), 0, "{row}");
+    }
+    for (row, change, stands) in &rows[..3] {
+        for reached in [EventKind::Ended, EventKind::Gone] {
+            let (mut cell, candidate, _) = candidate_under_another_shard_s_name(|_, _| ());
+            let kind =
+                |cell: &Cell| (cell.volume(1).latest(candidate)).map(|(_, event)| event.kind);
+            run(&mut cell, 200, |cell| kind(cell) == Some(reached));
+            if reached == EventKind::Gone {
+                cell.fixture
+                    .world
+                    .attach(volume(1), instance(candidate.get()));
+            }
+            change(&cell, candidate);
+            let requests = detach_requests(&cell, 1, candidate);
+            let mut seen = Vec::new();
+            let mut judged = 0;
+            for _ in 0..30 {
+                let at = cell.now_us;
+                let stood = stands(&cell, candidate);
+                let (_, outcomes) = cell.tick();
+                if !(stood && stands(&cell, candidate)) {
+                    break;
+                }
+                judged += 1;
+                seen.extend(outcomes.into_iter().map(|outcome| (at, outcome)));
+            }
+            let state = format!("{row}, behind the {reached:?} entry");
+            assert!(judged >= 1, "{state}: the change stood through no tick");
+            assert_eq!(
+                entry_steps(&seen, candidate),
+                [],
+                "{state}: a step of the shard ran on the candidate's entry"
+            );
+            assert_eq!(kind(&cell), Some(reached), "{state}");
+            let sent = detach_requests(&cell, 1, candidate);
+            assert_eq!(sent, requests, "{state}");
+        }
     }
 }
 
