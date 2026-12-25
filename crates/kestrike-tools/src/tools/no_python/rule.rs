@@ -939,9 +939,6 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
     // ends it, how many brackets opened since that keyword are open, and the index behind the
     // last piece that the second reading of an import has read.
     let (mut import, mut nested, mut plain) = (false, 0_usize, 0_usize);
-    // Whether a `$(` opened the outermost bracket that is open since the import's keyword,
-    // and the index behind the `)` that closed such a bracket last.
-    let (mut repeating, mut closed) = (false, 0_usize);
     // The words that may end the path of a `use` with a repetition, and for each open
     // repetition what its `)` restores with the name behind an `as` that opens it, as the arm
     // of `use` holds them. Both serve every `use` of the source and are charged to the room as
@@ -1123,25 +1120,15 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                 }
             }
             // An import ends at its `;`: one that stands outside every bracket opened since
-            // the import's keyword and that is no separator of a repetition, between the `)`
-            // that closes a `$(` opened since that keyword and the repetition's mark. A `;`
-            // of the macro's text inside the import ends nothing: a call can leave the group
-            // that holds it out.
-            Piece::Mark(b'(' | b'[' | b'{') if import => {
-                if nested == 0 {
-                    repeating = mark(index, b'(') && index > 0 && mark(index - 1, b'$');
-                }
-                nested += 1;
-            }
-            Piece::Mark(b')' | b']' | b'}') if import => {
-                if nested == 1 && repeating && mark(index, b')') {
-                    closed = index + 1;
-                }
-                nested = nested.saturating_sub(1);
-            }
+            // the import's keyword and that is no separator of a repetition, between a `)`
+            // and its mark. A `;` of the macro's text inside the import ends nothing: a call
+            // can leave the group that holds it out.
+            Piece::Mark(b'(' | b'[' | b'{') if import => nested += 1,
+            Piece::Mark(b')' | b']' | b'}') if import => nested = nested.saturating_sub(1),
             Piece::Mark(b';') => {
                 let marks = matches!(at(index + 1), Some(Piece::Mark(b'*' | b'+' | b'?')));
-                import &= nested > 0 || (closed == index && marks);
+                let separates = index > 0 && mark(index - 1, b')') && marks;
+                import &= nested > 0 || separates;
             }
             // `'static` names a lifetime and declares nothing. The word `mut` behind `static`
             // is the keyword where the source spells it plain: `r#mut` is the declaration's
