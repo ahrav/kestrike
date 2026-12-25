@@ -184,8 +184,10 @@ fn tree(identity: &str, command: &str, expect: &str) -> Scratch {
     scratch
 }
 
-/// `stand_in` writes the text of the stand-in `name` into `top`.
-fn stand_in(top: &Path, name: &str, text: &str) {
+/// `scripted` writes the text of the stand-in `name` into `top` by a plain write. A row's string
+/// names such a file as the argument of the shell it starts, and that shell reads it, so no
+/// start takes the file itself.
+fn scripted(top: &Path, name: &str, text: &str) {
     fs::write(top.join(name), text).expect("the stand-in is written");
 }
 
@@ -477,7 +479,7 @@ fn a_refusal_is_read_from_the_output_a_receipt_keeps() {
     let fits = 4000 - EXPECT.len();
     let tree = tree(IDENTITY, "/bin/sh  long.sh", EXPECT);
     let script = format!("/bin/cat filler\nprintf '{EXPECT}' >&2\nexit 3\n");
-    stand_in(&tree.0, "long.sh", &script);
+    scripted(&tree.0, "long.sh", &script);
     let written = |filled: usize| {
         fs::write(tree.0.join("filler"), "\u{e9}".repeat(filled)).expect("the filler is written");
     };
@@ -692,7 +694,7 @@ fn a_command_that_stops_under_the_tool_s_trace_ends_the_tool_with_no_receipt() {
     let place = tree.0.join("traced");
     fs::create_dir(&place).expect("the stand-in's directory is made");
     fs::write(place.join(RECORD), "").expect("the record's file is made");
-    stand_in(&tree.0, "traced.sh", &traced_wrapper(&place));
+    scripted(&tree.0, "traced.sh", &traced_wrapper(&place));
     earlier(&tree.0);
     let _gate = Gate::at(&place.join(GATE));
     let ran = probed(&tree.0, FENCE);
@@ -729,7 +731,7 @@ fn a_signal_to_the_tool_ends_the_command_it_started_and_leaves_no_receipt() {
     adopting();
     for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
         let tree = tree(IDENTITY, "/bin/sh  gated.sh", EXPECT);
-        stand_in(&tree.0, "gated.sh", ANSWER);
+        scripted(&tree.0, "gated.sh", ANSWER);
         earlier(&tree.0);
         let mark = tree.0.join("gated.record");
         let mut command = Command::new(BINARY);
@@ -796,7 +798,7 @@ fn a_signal_ends_the_tool_whose_line_waits_on_a_pipe_that_takes_nothing() {
         ("a pipe the case reads", true),
     ] {
         let tree = tree("/bin/sh  gated.sh", REFUSED, EXPECT);
-        stand_in(&tree.0, "gated.sh", ANSWER);
+        scripted(&tree.0, "gated.sh", ANSWER);
         earlier(&tree.0);
         let mark = tree.0.join("gated.record");
         let (mut reader, writer) = io::pipe().expect("the pipe is made");
@@ -875,7 +877,7 @@ fn a_signal_ends_the_tool_whose_line_waits_on_a_pipe_that_takes_nothing() {
 fn the_line_of_a_probe_that_is_not_refused_holds_both_streams_as_a_receipt_keeps_them() {
     let tree = tree(IDENTITY, "/bin/sh  streams.sh", EXPECT);
     let script = "echo 'stand-in: denied' >&2\necho probed\nexit 3\n";
-    stand_in(&tree.0, "streams.sh", script);
+    scripted(&tree.0, "streams.sh", script);
     let ran = probed(&tree.0, FENCE);
     ended(&ran, &tree.0, 1, "a probe that exits 3 without the text");
     let cause = text(&ran.stderr);
@@ -895,7 +897,7 @@ const STOOD: &str = "receipt.stood";
 fn the_earlier_receipt_is_gone_when_the_identity_starts() {
     let tree = tree("/bin/sh  watching.sh", REFUSED, EXPECT);
     let script = format!(": > {ASKED}\n[ -e {PLACE} ] && : > {STOOD}\necho 'unix user stand-in'\n");
-    stand_in(&tree.0, "watching.sh", &script);
+    scripted(&tree.0, "watching.sh", &script);
     earlier(&tree.0);
     assert_eq!(probed(&tree.0, FENCE).status.code(), Some(0));
     assert!(tree.0.join(ASKED).exists(), "the identity started");
@@ -942,7 +944,7 @@ fn a_fences_directory_put_behind_a_link_while_the_probe_runs_takes_no_receipt() 
          echo 'stand-in: the caller {EXPECT}' >&2\nexit 3\n",
         shell_word(&outside.0)
     );
-    stand_in(&tree.0, "moving.sh", &script);
+    scripted(&tree.0, "moving.sh", &script);
     earlier(&tree.0);
     let name = "a link put at the fences' directory while the probe runs";
     stopped(&probed(&tree.0, FENCE), 2, name);
@@ -1105,7 +1107,7 @@ fn a_fences_directory_replaced_while_the_probe_runs_takes_no_receipt() {
         "/bin/mv {fences} {aside} && /bin/mkdir {fences} || exit 9\n\
          echo 'stand-in: the caller {EXPECT}' >&2\nexit 3\n"
     );
-    stand_in(&tree.0, "replacing.sh", &script);
+    scripted(&tree.0, "replacing.sh", &script);
     earlier(&tree.0);
     let name = "another directory put at the fences' directory while the probe runs";
     stopped(&probed(&tree.0, FENCE), 2, name);
