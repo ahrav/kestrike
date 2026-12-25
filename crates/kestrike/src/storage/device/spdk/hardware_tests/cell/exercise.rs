@@ -213,14 +213,23 @@ Optional:
                              earlier accepted open of this cell in the cycle. Behind the record rule 6
                              judges the former owner: it reads check:6 where a reply is an
                              acknowledgment, a hit or a mismatched read, where the peer's ledger holds a
-                             line behind last_seq, and where the record states silent. The record states
+                             line behind last_seq, where the record's last acknowledgment bears an instant
+                             behind the second listing's, and check:6-silent where the record states silent,
+                             which shows no reply and no acknowledgment. The record states
                              the store as carried: rule 2 then holds a hit to the former's lines at or
                              below last_seq ahead of the cell's own, and at the open that took the store
                              over rule 3 owes a warm open and a hit of each key whose last such line is
                              a fill, and check refills no key. Behind CLOCK check prints one line
                              INVALIDATED for each invalidation the former acknowledged at or below
                              last_seq: its key, its version and this cell's answer, miss, later or
-                             stale. fill reads the record's form, run and cycle alone
+                             stale. Beside them RESULT carries the member inherited: owed, the count of
+                             keys whose last line at or below last_seq is a fill and that this cell's
+                             ledger names in no line, hit, how many of them answered a hit, and missed
+                             and excused, the others by number, excused where the key is that of the
+                             former's first unrecorded act. A check behind this cell's own fill owes
+                             none, so the first check alone shows what the former acknowledged; the
+                             report's missed_fills counts the missed and excused keys too. fill reads
+                             the record's form, run and cycle alone
   KESTRIKE_ALLOW_NO_IOMMU=1  on a host with no guest IOMMU. Behind a stop that exits 1 there, reboot the
                              host before the next bind.
 Set by start for the owner alone:
@@ -1691,6 +1700,18 @@ pub(crate) fn judged_under(
     });
     if let Some(order) = case.order().filter(|_| failed.is_none()) {
         result["order"] = order.word().into();
+    }
+    if let Some(inherited) = case.inherited_under(arm)? {
+        if !scene.clean {
+            let missed = inherited.missed.len() + inherited.excused.len();
+            unanswered = unanswered.saturating_add(missed as u64);
+        }
+        result["inherited"] = json!({
+            "owed": inherited.owed,
+            "hit": inherited.hit,
+            "missed": inherited.missed,
+            "excused": inherited.excused,
+        });
     }
     Ok((result, unanswered, case.invalidated()))
 }

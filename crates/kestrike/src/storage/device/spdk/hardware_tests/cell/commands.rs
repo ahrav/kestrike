@@ -3341,7 +3341,8 @@ pub(crate) fn checked<'p, C: Call>(
         Ok(taken) => taken,
         Err(reason) => return usage(&reason),
     };
-    let former = peer.as_ref().map(|(_, ledger)| ledger);
+    let paths = exercise.peer.as_ref().map(|(_, ledger)| ledger.as_path());
+    let former = peer.as_ref().map(|(_, ledger)| ledger).zip(paths);
     let judged = (last, &opening);
     let boundary = marked
         .as_ref()

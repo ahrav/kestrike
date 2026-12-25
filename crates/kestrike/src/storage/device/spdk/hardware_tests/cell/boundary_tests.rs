@@ -15,7 +15,9 @@ pub(crate) const PROBED: &str = concat!(
     r#""former":{"cell":"i-0123456789abcdef0","session":8589934594},"#,
     r#""invalidated":[[3,1]],"#,
     r#""last_acknowledged":{"at":"2026-12-24T09:59:30Z","key":7,"seq":31},"last_seq":31,"#,
-    r#""limits":["store-carried","zone-loop-played","one-store-writer"],"#,
+    r#""ledger":{"bytes":2048,"sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},"#,
+    r#""limits":["store-carried","zone-loop-played","one-store-writer","no-invalidation-asked"],"#,
+    r#""listened":true,"marked":"2026-12-24T10:10:05Z","#,
     r#""replies":[["fill","refused"],["get","miss"]],"run":"made-run-1","store":"carried","#,
     r#""successor":{"cell":"i-0fedcba9876543210","session":12884901890}}"#,
     "\n"
@@ -38,6 +40,12 @@ pub(crate) fn probed() -> Record {
             "2026-12-24T10:05:00Z".to_owned(),
             "2026-12-24T10:10:00Z".to_owned(),
         ],
+        marked: "2026-12-24T10:10:05Z".to_owned(),
+        listened: true,
+        ledger: Some((
+            2048,
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".to_owned(),
+        )),
         replies: vec![(Op::Fill, Outcome::Refused), (Op::Get, Outcome::Miss)],
         silent: None,
     }
@@ -55,6 +63,7 @@ fn the_record_reads_from_its_canonical_line_and_writes_that_line() {
     assert_eq!(probed().line(), PROBED);
     let marked = Record {
         successor: (probed().successor.0, None),
+        ledger: None,
         replies: Vec::new(),
         ..probed()
     };
@@ -128,7 +137,10 @@ fn a_line_that_is_not_the_canonical_text_of_the_record_s_members_is_refused() {
         "invalidated",
         "last_acknowledged",
         "last_seq",
+        "ledger",
         "limits",
+        "listened",
+        "marked",
         "replies",
         "run",
         "store",
@@ -202,6 +214,11 @@ fn a_member_outside_its_form_is_refused() {
         json!(["2026-12-24T10:10:00Z", "2026-12-24T10:05:00Z"]),
         rise,
     );
+    refused("marked", json!("the mark"), "marked");
+    refused("ledger", json!(null), "ledger");
+    refused("ledger", json!({"bytes": 2048, "sha256": "e3b0"}), "ledger");
+    refused("ledger", json!({"bytes": "2048"}), "ledger");
+    refused("listened", json!("true"), "listened");
     refused("last_seq", json!(30), "last_seq");
     refused("last_seq", json!(null), "last_seq");
     refused("last_seq", json!("31"), "last_seq");
@@ -275,6 +292,7 @@ fn the_replies_are_the_fill_s_and_then_the_get_s_and_a_probed_record_with_fewer_
     let unprobed = |change: &dyn Fn(&mut Value)| {
         changed(|value| {
             value["successor"]["session"] = json!(null);
+            value["ledger"] = json!(null);
             value["replies"] = json!([]);
             change(value);
         })

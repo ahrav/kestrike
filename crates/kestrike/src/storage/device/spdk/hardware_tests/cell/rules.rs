@@ -433,6 +433,14 @@ pub(crate) enum Stood {
     Stale,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Inherited {
+    pub(crate) owed: u64,
+    pub(crate) hit: u64,
+    pub(crate) missed: Vec<u64>,
+    pub(crate) excused: Vec<u64>,
+}
+
 impl Stood {
     pub(crate) fn word(self) -> &'static str {
         match self {
@@ -902,6 +910,11 @@ impl Case<'_> {
         Ok(self.judged(arm)?.verdict(arm))
     }
 
+    pub(crate) fn inherited_under(&self, arm: Arm) -> Result<Option<Inherited>, String> {
+        let judged = self.judged(arm)?;
+        Ok(self.carried().map(|_| judged.owed()))
+    }
+
     /// Rule 5 passes a refused open that `returned` reads as `Some`: an open refused under a reason code its owner
     /// records for a start behind a later owner. The value states whether the ledger shows the order.
     fn returned(&self) -> Option<Order> {
@@ -934,6 +947,8 @@ impl Judged<'_> {
         let inherited = (case.peer)
             .filter(|_| case.event == Event::Successor && case.here() == Some(false))
             .map(|peer| index(&peer.ledger.lines, case.pattern.keys));
+        // Over a carried store, rule 1 credits `self.next` only once the successor's ledger holds a line.
+        let started = case.carried().is_none() || !case.ledger.lines.is_empty();
         case.hits().all(|(key, version, intact)| {
             let own = &own[key as usize];
             let former = (inherited.as_ref()).map_or(&[][..], |of| &of[key as usize][..]);
@@ -944,11 +959,37 @@ impl Judged<'_> {
                 key,
                 version,
             };
-            let credited = [self.next, inherited.as_ref().and(self.unwritten)];
+            let credited = [
+                self.next.filter(|_| started),
+                inherited.as_ref().and(self.unwritten),
+            ];
             let issued =
                 fills().any(|line| line.version == version) || credited.contains(&Some(lost));
             issued && version >= last && intact
         })
+    }
+
+    /// A key remains owed from the former's last held fill until the successor records a line for that key. `Inherited` counts owed keys and hits and lists missed and excused keys.
+    fn owed(&self) -> Inherited {
+        let case = self.case;
+        let held = case.held();
+        let written: std::collections::HashSet<u64> =
+            (case.ledger.lines.iter().map(|line| line.key)).collect();
+        let cut = self.unwritten.map(|act| act.key);
+        let mut inherited = Inherited::default();
+        for key in (0..case.pattern.keys).filter(|key| !written.contains(key)) {
+            let last = held[key as usize].last();
+            if last.is_none_or(|line| line.op != Op::Fill) {
+                continue;
+            }
+            inherited.owed += 1;
+            match case.answers.get(key as usize) {
+                Some(Answer::Hit(_)) => inherited.hit += 1,
+                _ if cut == Some(key) => inherited.excused.push(key),
+                _ => inherited.missed.push(key),
+            }
+        }
+        inherited
     }
 
     fn rule_2(&self, lines: &[Vec<&Line>]) -> bool {
@@ -965,7 +1006,7 @@ impl Judged<'_> {
         let skipped =
             (self.next.map(|act| act.key)).filter(|key| !tail.iter().any(|line| line.key == *key));
         // After takeover, only a nonempty ledger lets rule 3 excuse a miss on `self.next`'s key through `skipped`.
-        let skipped = skipped.filter(|_| !took_over || !case.ledger.lines.is_empty());
+        let skipped = skipped.filter(|_| !carried || !case.ledger.lines.is_empty());
         // The former's first unrecorded act may have taken effect, so rule 3 permits a miss for that key until the successor writes a line for it.
         let untouched = |key: &u64| !case.ledger.lines.iter().any(|line| line.key == *key);
         let cut = (self.unwritten.map(|act| act.key)).filter(|key| carried && untouched(key));
@@ -1084,7 +1125,10 @@ impl Judged<'_> {
                     && generation.zip(open).is_some_and(|(old, new)| new > old),
             ),
             Event::Return => ("5", false),
-            Event::Successor => ("6", self.rule_6().is_ok()),
+            Event::Successor => match self.rule_6() {
+                Err(Six::Silent) => ("6-silent", false),
+                part => ("6", part.is_ok()),
+            },
             Event::Cut => ("7", generation.is_some() && open == generation),
         };
         (!holds).then_some(rule)

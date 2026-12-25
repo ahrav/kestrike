@@ -1167,9 +1167,10 @@ in the order of their names:
 | `last_acknowledged` | null, or that line's `seq` and `key` with `at`, the ledger file's modification time as the case found it ahead of its lock: the last row's write, or a later open of the ledger, which writes its last row again |
 | `invalidated` | each invalidation of the ledger, in the ledger's order, as its key and version |
 | `detached`, `at` | the detach's instant, and the two listings' |
+| `marked`, `listened` | the case's own instant by this host's clock, and whether an owner listened at the state directory's socket then |
 | `replies` | empty until `probe` |
 | `excluded_by`, `store` | `listing` and `carried` |
-| `limits` | `store-carried`, `zone-loop-played` and `one-store-writer`: the successor opened a copy of the former's store, the caller detached the former and read the listings in the zone loop's place, and one writer at a time held each store |
+| `limits` | `store-carried`, `zone-loop-played`, `one-store-writer` and `no-invalidation-asked`: the successor opened a copy of the former's store, the caller detached the former and read the listings in the zone loop's place, one writer at a time held each store, and the former was asked for a fill and a get alone behind the boundary |
 
 It exits 2, with no record, for a word outside its form, instants that do not rise, a `FORMER` that is another
 host's or equals `SUCCESSOR`, a lifecycle lock another command holds, a ledger that another writer holds (a
@@ -1191,8 +1192,10 @@ and `replies`, each as its operation and the outcome the cell's channel reads fr
 replies are.
 
 Where the case got fewer than its two replies the record states `silent`: `ended` where nobody listened at the
-socket when the case looked behind the missing reply, `unanswered` where an owner still listened. Any other
-failure of the connection or of a reply exits 1 and leaves the record as `mark` left it. The case exits 2 for
+socket when the case looked behind the missing reply, `unanswered` where an owner still listened. A reply that
+stands is published whatever fails behind it, so an `acked` fill reaches the record where the get's reply
+does not read. A failure of the connection or of the first reply, other than a silence, exits 1 and leaves
+the record as `mark` left it. The case exits 2 for
 a session at or below the former's or one no tenure activated, for no record, a record of another host or
 open, a record that already names a successor session, a held lock, and a ledger with no fill at or below
 `last_seq`.
@@ -1210,7 +1213,8 @@ each refusal an exit of 2 ahead of any connect:
 | marks a `last_seq` the peer's ledger lacks, another key at that line, or other invalidations than the ledger holds at or below it | exit 2 |
 | names no successor session, or holds fewer than two replies with no `silent` | exit 2 |
 | holds an `acked` fill, a `hit` or a `mismatched` get, or the peer's ledger holds a line behind `last_seq` | `check:6` |
-| states `silent`, either word | `check:6` |
+| states a `last_acknowledged` whose instant lies behind the second listing's | `check:6`: that line counts as one behind the boundary |
+| states `silent`, either word | `check:6-silent`: no reply shows what the former would have answered, and none shows an acknowledgment |
 
 A reply of `error`, `refused` or `miss` is neither an acknowledgment nor a hit. Over the carried store the
 successor's first open owes a warm open and a hit of each key whose last line at or below `last_seq` is a
@@ -1220,8 +1224,11 @@ the successor for this: the peer's ledger states the seed and the key count. A l
 cell in the cycle, as behind a reboot, is judged by the same record: its session stands above the one the
 record names, and rule 3 reads it as a cell's own restart. Behind `CLOCK`, `check` prints one line
 `INVALIDATED` for each invalidation the former acknowledged at or below `last_seq`, with `key`, `version` and
-`answer`: `miss`, `later` for a hit at a later version, or `stale`.
+`answer`: `miss`, `later` for a hit at a later version, or `stale`. `RESULT` and the report carry `inherited`:
+`owed`, the count of keys whose last line at or below `last_seq` is a fill and that the successor's ledger
+names in no line, `hit`, and the keys `missed` and `excused` by number. Behind the successor's own fill `owed`
+reads 0: the caller takes the takeover's proof from the first check alone.
 
-A pass shows the former's two replies, its ledger and the successor's answers on this pair of hosts. The
-instants stand in the record for a reader: no rule compares them, since two hosts' clocks and the caller's
-state them. The check does not tell by which sequence the successor's open took the volume.
+A pass shows the former's two replies, its ledger and the successor's answers on this pair of hosts. One
+rule compares instants: the last acknowledgment's with the second listing's, the former host's clock with the
+caller's. The other instants stand in the record for a reader. The check does not tell by which sequence the successor's open took the volume.

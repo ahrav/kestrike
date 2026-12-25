@@ -79,6 +79,11 @@ fn marked_at(cell: &Cell, at: usize, replies: &[(Op, Outcome)]) -> Record {
             "2026-12-24T10:05:00Z".to_owned(),
             "2026-12-24T10:10:00Z".to_owned(),
         ],
+        marked: "2026-12-24T10:10:05Z".to_owned(),
+        listened: true,
+        ledger: Some(
+            super::super::boundary::closed(&cell.exercise.peer.as_ref().unwrap().1).unwrap(),
+        ),
         replies: replies.to_vec(),
         silent: None,
     }
@@ -180,6 +185,11 @@ fn a_former_that_acknowledged_or_served_behind_the_boundary_reads_check_6() {
     let last = former(&cell).lines.len() - 1;
     let record = marked_at(&cell, last - 1, &ANSWERED);
     given(&mut cell, &record);
+    let late = former(&cell).lines[last].clone();
+    match late.op {
+        Op::Fill => drop(mem.held.remove(&late.key)),
+        _ => drop(mem.held.insert(late.key, late.version)),
+    }
     let (exit, result, _) = judged(&cell, &mut mem);
     assert_eq!(
         (exit, result),
@@ -199,7 +209,11 @@ fn a_silent_former_reads_check_6_whichever_word_its_record_states() {
             };
             given(&mut cell, &record);
             let (exit, result, _) = judged(&cell, &mut mem);
-            assert_eq!((exit, result), (0, failed("6")), "{silent:?} {replies:?}");
+            assert_eq!(
+                (exit, result),
+                (0, failed("6-silent")),
+                "{silent:?} {replies:?}"
+            );
         }
     }
 }
@@ -271,7 +285,13 @@ fn refused(cell: &Cell, mem: &mut Mem, what: &str) {
 #[test]
 fn a_boundary_of_another_run_cycle_session_or_pair_of_cells_is_refused_ahead_of_any_connect() {
     type Change = fn(&mut Record);
-    let changes: [(&str, Change); 8] = [
+    let changes: [(&str, Change); 10] = [
+        ("another ledger length", |record| {
+            record.ledger.as_mut().unwrap().0 += 1;
+        }),
+        ("another ledger digest", |record| {
+            record.ledger.as_mut().unwrap().1 = "0".repeat(64);
+        }),
         ("another run", |record| record.run = "other-run".to_owned()),
         ("another cycle", |record| record.cycle = 9),
         ("another former session", |record| {
@@ -282,6 +302,7 @@ fn a_boundary_of_another_run_cycle_session_or_pair_of_cells_is_refused_ahead_of_
         }),
         ("no successor session", |record| {
             record.successor.1 = None;
+            record.ledger = None;
             record.replies.clear();
         }),
         ("the two cells in each other's place", |record| {
@@ -350,7 +371,8 @@ fn a_boundary_that_marks_a_line_the_peer_s_ledger_lacks_is_refused_in_the_rules_
     let (parsed, _) = opening(cell.dir(), 1, &base).unwrap().unwrap();
     let open = composed(cell.dir(), 1, parsed, &base, (SEED, KEYS)).unwrap();
     let read = read(&cell.exercise).unwrap().unwrap();
-    let marked = boundary(&read, &base, (1, &open), Some(&acknowledged)).unwrap();
+    let path = cell.exercise.peer.clone().unwrap().1;
+    let marked = boundary(&read, &base, (1, &open), Some((&acknowledged, &path))).unwrap();
     let former = Peer {
         open: &theirs,
         ledger: &acknowledged,
@@ -492,5 +514,76 @@ fn the_first_check_judges_the_successor_ahead_of_its_own_fill_and_a_second_check
         (exit, result),
         (0, Some((true, OPENED_WARM.to_owned()))),
         "a check behind the successor's fill meets the successor's own values"
+    );
+}
+
+#[test]
+fn the_result_states_how_many_of_the_former_s_keys_were_owed_and_how_many_hit() {
+    let (mut cell, mut mem) = taken_over(Opened::Warm, true);
+    let record = probed(&cell, &ANSWERED);
+    given(&mut cell, &record);
+    let filled = (0..KEYS)
+        .filter(|key| pattern().fate(*key) != Fate::Invalidated)
+        .count() as u64;
+    let lost = key_of(Fate::Once);
+    mem.held.remove(&lost);
+    let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+    let result = super::tagged(&out, "RESULT").unwrap();
+    let owed = json!({"owed": filled, "hit": filled - 1, "missed": [lost], "excused": []});
+    assert_eq!((exit, &result["inherited"]), (0, &owed), "{out}");
+    let report = super::check_reported(&cell);
+    assert_eq!(
+        report["missed_fills"], 1,
+        "the count holds the former's key"
+    );
+    assert_eq!(report["result"]["inherited"], owed);
+
+    mem.held.insert(lost, 1);
+    assert_eq!(cell.fill(&mut mem), 0);
+    let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+    let result = super::tagged(&out, "RESULT").unwrap();
+    let none = json!({"owed": 0, "hit": 0, "missed": [], "excused": []});
+    assert_eq!(
+        (exit, &result["inherited"]),
+        (0, &none),
+        "behind the successor's own fill no key of the former is owed: {out}"
+    );
+    drop(cell);
+    let plain = Cell::new(Opened::Warm);
+    let mut owner = Mem::new();
+    assert_eq!(plain.fill(&mut owner), 0);
+    let (_, out) = plain.check(&seen("b1", true), Some(&mut owner));
+    let result = super::tagged(&out, "RESULT").unwrap();
+    assert_eq!(
+        result.get("inherited"),
+        None,
+        "a check of no takeover: {out}"
+    );
+}
+
+#[test]
+fn a_last_acknowledgment_behind_the_second_listing_reads_check_6() {
+    let (mut cell, mut mem) = taken_over(Opened::Warm, true);
+    let mut record = probed(&cell, &ANSWERED);
+    record.last_acknowledged.as_mut().unwrap().at = "2026-12-24T10:10:01Z".to_owned();
+    given(&mut cell, &record);
+    let late = former(&cell).lines.last().unwrap().clone();
+    match late.op {
+        Op::Fill => drop(mem.held.remove(&late.key)),
+        _ => drop(mem.held.insert(late.key, late.version)),
+    }
+    let (exit, result, _) = judged(&cell, &mut mem);
+    assert_eq!((exit, result), (0, failed("6")));
+    drop(cell);
+    let (mut cell, mut mem) = taken_over(Opened::Warm, true);
+    let mut record = probed(&cell, &ANSWERED);
+    record.last_acknowledged.as_mut().unwrap().at = "2026-12-24T10:10:00Z".to_owned();
+    given(&mut cell, &record);
+    let (exit, result, _) = judged(&cell, &mut mem);
+    let passed = Some((true, OPENED_WARM.to_owned()));
+    assert_eq!(
+        (exit, result),
+        (0, passed),
+        "at the second listing's instant"
     );
 }
