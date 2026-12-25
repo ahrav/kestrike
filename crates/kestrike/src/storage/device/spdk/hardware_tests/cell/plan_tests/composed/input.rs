@@ -1,5 +1,6 @@
 use super::cell::inputs::Workload;
 use super::cell::json::{self, Field, Value};
+use super::cell::ops::Op;
 use super::cell::phases::Plan;
 use super::cell::shape::{self, Arena};
 use super::cell::timed::Row;
@@ -31,6 +32,14 @@ impl Member {
     pub(super) fn room(&self, population: u64) -> Option<usize> {
         let history = usize::try_from(population).ok()?.checked_mul(ENTRY_LEN)?;
         self.attach_budget.checked_sub(history)
+    }
+
+    pub(super) fn admits(&self, op: Op) -> bool {
+        match op {
+            Op::Get => true,
+            Op::Invalidate => self.invalidate_share.0 > 0,
+            Op::Fill => self.replace_share.0 > 0,
+        }
     }
 }
 
@@ -250,6 +259,11 @@ impl Composed {
         };
         let mut keys = population;
         for (at, row) in tape.open().iter().enumerate() {
+            if !self.member.admits(row.request.op) {
+                return Err(format!(
+                    "the tape: open row {at} holds an invalidate or a replace, and the member's share of that word is 0"
+                ));
+            }
             let new = tape.got(at) && row.request.key == keys;
             if new && self.misses && weighted(row.request.class) {
                 keys = keys.saturating_add(1);

@@ -12,6 +12,7 @@ use std::time::Instant;
 use super::super::Runtime;
 use super::super::runtime_tests::{Custody, Gate, link_config, link_up_over};
 use super::*;
+use crate::bind::fixture::Live;
 use crate::host::config::tests::Scratch;
 
 /// The seed of every case, the cycle of its puts, and the limit of its steps, far above a case's own run time.
@@ -596,6 +597,8 @@ fn negative_control_a_load_the_stop_met_ahead_of_its_first_turn_fails_the_reply(
 )]
 #[test]
 fn a_word_s_line_reaches_the_service_over_the_socket_and_its_reply_comes_back() {
+    // A child another case forks while the listener is open here would keep its socket listening until it executes, and the word behind the listener's drop would connect.
+    let _live = Live::enter();
     let scratch = Scratch::new("words");
     let state = scratch.path("");
     let gate = Arc::default();
@@ -661,7 +664,11 @@ fn a_word_s_line_reaches_the_service_over_the_socket_and_its_reply_comes_back() 
     drop(listener);
     let unserved =
         asked(&state, rule(), "status", LIMIT).expect_err("no service listens behind the stop");
-    assert!(unserved.contains("requests"), "{unserved}");
+    let refused = std::io::Error::from_raw_os_error(libc::ECONNREFUSED).to_string();
+    assert!(
+        unserved.contains("requests") && unserved.contains(&refused),
+        "{unserved}"
+    );
 }
 
 /// The service ends between two connections once its stop reads true, with no requests to hand on.
@@ -952,6 +959,8 @@ fn a_put_behind_a_history_that_fills_the_frame_is_refused_ahead_of_its_submit() 
 )]
 #[test]
 fn a_step_whose_asker_left_is_not_run() {
+    // A child another case forks while the asker's end is open here would keep that end open until it executes, and the service would read an asker that waits.
+    let _live = Live::enter();
     let scratch = Scratch::new("words");
     let state = scratch.path("");
     let gate = Arc::default();

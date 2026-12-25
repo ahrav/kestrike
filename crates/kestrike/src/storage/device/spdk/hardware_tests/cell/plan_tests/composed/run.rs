@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
-use super::cell::ops::{Drained, Local, STAGED_LIMIT, Written, overstaged};
+use super::cell::ops::{Drained, Local, Op, STAGED_LIMIT, Written, overstaged};
 use super::cell::owner::{
     Attach, CellRig, Cut, OpenRecord, Storages, Tenure, Turn, clean_stop, open, stop,
     warm_reads_peak, zero, zero_held,
@@ -102,6 +102,7 @@ impl Span {
 
 struct Looped {
     ran: Result<(u64, Turns), Cut>,
+    cpu: [Option<u64>; 2],
     drained: Drained,
     written: Written,
     counts: Option<(Tally, u64)>,
@@ -318,9 +319,11 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         let Some(lines) = self.lines.as_mut() else {
             let tape = (rows, classes);
             let mut take = |sample: Sample| samples.take(sample);
+            let ahead = processor();
             let ran = counted(&mut local, &mut turn_clock, tape, mode, bounds, &mut take);
             return Looped {
                 ran,
+                cpu: spent(ahead, processor()),
                 drained: local.drained(),
                 written: local.written(),
                 counts: None,
@@ -335,6 +338,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         let Some(mut ops) = Counted::over(local, of, &mut call_clock, &ended, retry) else {
             return Looped {
                 ran: Err(Cut::new("reader")),
+                cpu: [None; 2],
                 drained: Drained::default(),
                 written: Written::default(),
                 counts: None,
@@ -346,12 +350,14 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             None => Err(Cut::new("composed: a sample of no operation handed on")),
         };
         let tape = (rows, classes);
+        let ahead = processor();
         let ran = counted(&mut ops, &mut turn_clock, tape, mode, bounds, &mut take);
         Looped {
             ran: match ops.unread() {
                 true => Err(Cut::new("clock")),
                 false => ran,
             },
+            cpu: spent(ahead, processor()),
             drained: ops.ops.drained(),
             written: ops.ops.written(),
             counts: Some((ops.tally.clone(), ops.evicted())),
@@ -381,14 +387,13 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             ends: Ends::AtPoll,
         };
         let seed = tape.header().seed;
-        let ahead = processor();
         let Some(local) = Local::new(rig, &mut tenure, seed, &plan.shape.classes) else {
             return Err(halt(rig, tenure, Cut::new("reader")));
         };
         let looped = self.looped(local, storage, (rows, mode), bounds);
-        let [cpu_ns, owner_cpu_ns] = spent(ahead, processor());
         let Looped {
             ran,
+            cpu: [cpu_ns, owner_cpu_ns],
             drained,
             written,
             counts,
@@ -458,7 +463,11 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         if let Some((name, _)) = spans.iter().find(past) {
             return Err(Cut::new(format!("{name}: a span past the clock")));
         }
-        if !fits(plan, tape) {
+        let admitted = |row: &Row| match self.member {
+            Some(member) => member.admits(row.request.op),
+            None => row.request.op == Op::Get,
+        };
+        if !fits(plan, tape) || !tape.open().iter().all(admitted) {
             return Err(Cut::new("tape"));
         }
         let shaped = |refused: String| Cut::new(format!("shape {refused}"));
@@ -639,6 +648,6 @@ pub(super) fn five_phases<'a, B: Bench<'a>>(
             busy: runner.busy,
             cut,
         },
-        composed: runner.lines.map(|lines| lines.text().to_owned()),
+        composed: runner.lines.map(Lines::into_text),
     }
 }

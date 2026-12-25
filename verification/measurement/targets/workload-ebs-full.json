@@ -215,19 +215,19 @@
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/plan_tests/composed/file.rs",
-   "sha256": "53cef04e054c460c9660784d535f5023912f562e4695f0497e8b2e3d1efb1b59"
+   "sha256": "d9a76f9b4177592202a0ed4e311f09be08176b0378a7b51811dd2d899f14ca3c"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/plan_tests/composed/input.rs",
-   "sha256": "0f8f6a006416db2b11fcf0296254a5da308fa8f1cde125109aa0d1ff4d3f39ee"
+   "sha256": "2754994012cdc2638db4612c3541fbe4220c4bab905f30934b91cccc0acb615e"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/plan_tests/composed/measure.rs",
-   "sha256": "cb1021b25e1f0f6827d24bfc8b186fde56fd7dafa096dee675bd99f2bbbf160c"
+   "sha256": "2c0144012763a6d3f3c1442ea6bd021a2ea48702206daf30b1ff25950034c513"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/plan_tests/composed/mod.rs",
-   "sha256": "234ceed4de6b471f95493892041ec3f3bf0ba13c331f418ace00c77f23107bf2"
+   "sha256": "a3a02fa5392c42c5e3e2013e199a26c141f2e11318f1661d0ac9e10d7c060835"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/plan_tests/composed/ops.rs",
@@ -239,15 +239,15 @@
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/plan_tests/composed/rig.rs",
-   "sha256": "708b2fab8d6c93822219dc3d171a34a329c1de0783ad1285a949228e6586a587"
+   "sha256": "7e7a97ff33b843396846218d1087c5b7502dd1c78bf86d0a0cb2dda7a86c718c"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/plan_tests/composed/run.rs",
-   "sha256": "dd441fa8c605be0819a9c71c92ab5f7355cdd39dc47db1d933d2c13d47353a90"
+   "sha256": "36698540f35188c8d53809a40b7e0ac416bd685bc302fc34ef3b80bb2e9ce5a5"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/plan_tests/composed/tape.rs",
-   "sha256": "19766677d6493c59710636ca3cfa1c83c9385e9ae97901b3626415e078f627f3"
+   "sha256": "b980d4d73da1e47e00bd996338a8a7a286a2ca59a9e78f9d9fb24ca67175b185"
   },
   {
    "path": "crates/kestrike-tools/src/tools/measure_composed/command.rs",

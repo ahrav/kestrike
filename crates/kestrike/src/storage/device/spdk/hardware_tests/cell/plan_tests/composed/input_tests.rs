@@ -148,16 +148,20 @@ fn a_composed_file_names_its_own_digest_and_its_tape_s_new_keys_size_the_plan() 
         let tape = Taped::read(&text, None).unwrap();
         composed.sized(&plan, &tape).unwrap_err()
     };
-    let unfilled = "which is neither a filled key in its class nor a get of the next new key";
-    assert!(
-        moved(
-            "[166666,\"invalidate\",5,1,1]",
-            "[166666,\"invalidate\",8,0,1]"
+    let unfilled = |at: usize, key: u64, class: usize| {
+        format!(
+            "the tape: open row {at} reads key {key} in class {class}, which is neither a filled key in its class nor a get of the next new key under a miss share in a class with a weight"
         )
-        .contains(unfilled)
+    };
+    let invalidated = moved(
+        "[166666,\"invalidate\",5,1,1]",
+        "[166666,\"invalidate\",8,0,1]",
     );
-    assert!(moved("[0,\"replace\",0,0,2]", "[0,\"replace\",0,1,2]").contains(unfilled));
-    assert!(moved("[333333,\"get\",8,0,1]", "[333333,\"get\",9,0,1]").contains(unfilled));
+    assert_eq!(invalidated, unfilled(1, 8, 0), "the word's own row");
+    let replaced = moved("[0,\"replace\",0,0,2]", "[0,\"replace\",0,1,2]");
+    assert_eq!(replaced, unfilled(0, 0, 1));
+    let skipped = moved("[333333,\"get\",8,0,1]", "[333333,\"get\",9,0,1]");
+    assert_eq!(skipped, unfilled(2, 9, 0));
     assert!(moved("[null,\"get\",5,1,1]", "[null,\"get\",5,0,1]").contains("saturation row 0"));
 }
 
@@ -253,6 +257,135 @@ fn the_tape_reads_both_words_in_the_open_section_alone_and_in_their_written_form
         counted.contains("section open declares 18 rows"),
         "{counted}"
     );
+}
+
+#[test]
+fn a_share_of_zero_admits_no_row_of_its_word_and_the_least_share_admits_the_tape() {
+    let sized = |invalidate: &str, replace: &str| {
+        let member = MEMBER_TEXT
+            .replace("0.25", invalidate)
+            .replace("0.3", replace);
+        assert_ne!(member, MEMBER_TEXT);
+        let composed = Composed::parse(with_member(&member).as_bytes()).unwrap();
+        let tape = Taped::read(TAPE, Some(composed.workload.tape_rows())).unwrap();
+        let plan = composed.workload.plan("run", 1 << 30, u64::MAX);
+        composed.sized(&plan, &tape).map(|plan| plan.shape.keys)
+    };
+    let refused = |at: usize| {
+        Err(format!(
+            "the tape: open row {at} holds an invalidate or a replace, and the member's share of that word is 0"
+        ))
+    };
+    let taken = sized("0.250", "0.30");
+    assert!(taken.is_ok(), "{taken:?}");
+    assert_eq!(sized("0.000000001", "0.000000001"), taken);
+    for zero in ["0", "0.0", "0.000000000"] {
+        assert_eq!(sized(zero, "0.30"), refused(1), "the first invalidate");
+        assert_eq!(sized("0.250", zero), refused(0), "the first replace");
+    }
+    assert_eq!(sized("0", "0"), refused(0));
+    let none = Member {
+        invalidate_share: (0, 1),
+        replace_share: (0, 1),
+        ..Composed::parse(WORKLOAD.as_bytes()).unwrap().member
+    };
+    assert!(none.admits(Op::Get) && !none.admits(Op::Invalidate) && !none.admits(Op::Fill));
+}
+
+fn long_tape(rows: u64, unread: Option<u64>) -> String {
+    let mut text = format!("{}\n", TAPE.lines().next().unwrap());
+    text.push_str("{\"section\":\"load\",\"rows\":4}\n");
+    for key in 0..4 {
+        text.push_str(&format!("[null,\"fill\",{key},0,1]\n"));
+    }
+    text.push_str(&format!(
+        "{{\"section\":\"open\",\"rows\":{rows},\"rate\":1000}}\n"
+    ));
+    for at in 0..rows {
+        let (offset, key) = (at * 1000, at % 4);
+        let row = match (Some(at) == unread, at % 3) {
+            (true, _) => format!("[{offset},\"remove\",{key},0,1]\n"),
+            (false, 0) => format!("[{offset},\"invalidate\",{key},0,1]\n"),
+            (false, 1) => format!("[{offset},\"replace\",{key},0,{}]\n", at + 2),
+            (false, _) => format!("[{offset},\"get\",{key},0,1]\n"),
+        };
+        text.push_str(&row);
+    }
+    text.push_str("{\"section\":\"saturation\",\"rows\":4}\n");
+    for key in 0..4 {
+        text.push_str(&format!("[null,\"get\",{key},0,1]\n"));
+    }
+    text
+}
+
+#[test]
+fn the_tape_is_read_in_blocks_under_the_clock_and_a_late_reading_stands_ahead_of_a_later_row_s_refusal()
+ {
+    let rows = 12_000;
+    let whole = long_tape(rows, None);
+    assert!(
+        whole.len() > 4 << 16,
+        "the text spans more than four blocks"
+    );
+    let tape = Taped::timed(&whole, Some([4, rows, 4]), None).unwrap();
+    let count = |op: Op| {
+        tape.open()
+            .iter()
+            .filter(|row| row.request.op == op)
+            .count()
+    };
+    assert_eq!(
+        [count(Op::Invalidate), count(Op::Fill), count(Op::Get)],
+        [4000, 4000, 4000]
+    );
+    assert_eq!(tape.open()[4].request.version, 6);
+
+    let unread = long_tape(rows, Some(rows - 10));
+    let refused = Taped::timed(&unread, Some([4, rows, 4]), None).unwrap_err();
+    assert_eq!(refused, format!("line {}: a row", 8 + rows - 10));
+    let mut readings = 0;
+    let mut clock = || {
+        readings += 1;
+        Some(if readings < 3 { 99 } else { 100 })
+    };
+    let late = Taped::timed(&unread, Some([4, rows, 4]), Some((&mut clock, 100))).unwrap_err();
+    assert_eq!(late, "cell-tape: its parse reached the limit");
+    assert_eq!(
+        readings, 3,
+        "two blocks are read, and none behind the late reading"
+    );
+    let mut readings = 0;
+    let mut clock = || {
+        readings += 1;
+        (readings < 2).then_some(0)
+    };
+    let late = Taped::timed(&whole, Some([4, rows, 4]), Some((&mut clock, 100))).unwrap_err();
+    assert_eq!(late, "cell-tape: its parse reached the limit");
+    assert_eq!(
+        readings, 2,
+        "a failed reading ends the read as a late one does"
+    );
+
+    let mut timely = || Some(0);
+    let within = Taped::timed(&whole, Some([4, rows, 4]), Some((&mut timely, 100)));
+    assert_eq!(within, Ok(tape));
+}
+
+#[test]
+fn a_row_of_4096_bytes_is_read_as_a_row_and_one_byte_more_is_refused_for_its_length() {
+    let long = |bytes: usize| {
+        let row = "[166666,\"invalidate\",5,1,1]";
+        let padded = format!(
+            "[166666,\"invalidate\",5,1,{}]",
+            "1".repeat(bytes - row.len() + 1)
+        );
+        assert_eq!(padded.len(), bytes);
+        let text = TAPE.replacen(row, &padded, 1);
+        assert_ne!(text, TAPE);
+        Taped::read(&text, None).unwrap_err()
+    };
+    assert_eq!(long(4096), "line 13: a row");
+    assert_eq!(long(4097), "the tape: line 13 holds more than 4096 bytes");
 }
 
 #[test]

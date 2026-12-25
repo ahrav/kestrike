@@ -11,15 +11,15 @@ use super::cell::commands::{Var, own_euid};
 use super::cell::device::{Bound, Spdk};
 use super::cell::inputs::Inputs;
 use super::cell::measure::{
-    Admitted, Claim, Concluded, Kind, MARK_PAUSE, Standing, Tenures, Untenured, admitted_alone,
-    approved, begun, bind, clock_us, collides, concluded, device, ebs, finished_held, generator,
-    guarded, hugepaged, inside, kind_gate, load_of, mark_written, parted, published_pinned, queued,
-    regular, release, runnable, sealing_inputs, settled, shed, shown_attribute, stopped_in,
-    tenures, timely, unwound,
+    Admitted, Claim, Concluded, Device, Kind, MARK_PAUSE, Standing, Tenures, Untenured,
+    admitted_alone, approved, begun, bind, clock_us, collides, concluded, device, ebs,
+    finished_held, generator, guarded, hugepaged, inside, kind_gate, load_of, mark_written, parted,
+    published_pinned, queued, regular, release, runnable, sealing_inputs, settled, shed,
+    shown_attribute, stopped_in, tenures, timely, unwound,
 };
 use super::cell::owner::{Cpus, Cut, cpus, startable};
 use super::cell::phases::{self, Plan, Stretch};
-use super::cell::record::{LOAD_SOURCE, Provenance, busy_relayed, cell_ended};
+use super::cell::record::{Binding, LOAD_SOURCE, Provenance, busy_relayed, cell_ended};
 use super::cell::said::{entered, said};
 use super::cell::shape::{Arena, Record, VARIABLE};
 use super::cell::state;
@@ -55,27 +55,41 @@ of the restart holds the warm envelope to it. A history above attach_budget_byte
 holds sizes.population_objects to the largest count whose weighted mean charge fits a tenure's payload less its
 reserve.
 Each open makes two storages: the one the cell's open plans, which stays unused, and the one with the
-watermarks, which the tenure attaches and which stays mapped to the process's end. The second is made ahead of
-the session draw. A run makes three of them, and four where the restart falls back to a cold open.
-The tape is the output of measure-composed tape for the file and KESTRIKE_CELL_SEED. Its open section may hold
-invalidate rows, at version 1, and replace rows, at version 2 or more, of loaded keys in their class. The owner
-starts a replace as a fill at its version.
-Behind each turn's settle the run makes one maintenance call of the storage between two readings of the run's
-clock, ahead of the next start or the next poll. A fill of load that is refused starts again behind the next
-call until it ends otherwise or a cut ends the loop; a fill of load that ends in error cuts the run.
+watermarks, which the tenure attaches and which stays mapped to the process's end. The second is made at the
+session draw, ahead of the attach reading: warm at a restart of a shape that has a warm guard, cold otherwise.
+Where the owner then opens the other way, as a restart that falls back to a cold open does, the attach makes a
+further one behind that reading. A run makes three of them, and four where its restart does so.
+The tape is the output of measure-composed tape for the file and KESTRIKE_CELL_SEED, so KESTRIKE_CELL_TOOLS
+names a build that holds measure-composed with its words tape and judge; a build with measure-tape and
+measure-judge alone ends the run at its tape, behind the bind. The tape's open section may hold invalidate
+rows, at version 1, and replace rows, at version 2 or more, of loaded keys in their class, each only where the
+member's share of its word is above 0. The owner starts a replace as a fill at its version. The tape's text is
+held whole while it is read under the run's clock, and the rows of its open section are held twice for the
+five phases.
+Behind each turn's settle the run owes one maintenance call of the storage, made between two readings of the
+run's clock ahead of the next start or the next poll; behind a phase's last settle neither follows, and that
+call is not made. A fill of load that is refused starts again behind the next call until it ends otherwise or a
+cut ends the loop, and gives one row that spans every attempt; a fill of load that ends in error cuts the run.
 The run counts each refusal by its cause. For a refusal at a start the storage is asked once more and the
 cause is the call and its error: lookup, or read where the lookup passes; begin, admission or reserve for a
 fill or a replace, or unrepeated where the second call passes. A refused invalidation or publication counts as
 history where the storage's suffix is required and closed, as behind a warm open, and as invalidate or
 publication otherwise. A fill or a replace that ends in error behind an accepted invalidation of its key counts
 as refused with the cause revoked; a failed write of such a fill reads the same.
-cell-samples and cell-record hold what the cell's measure command writes: gets and fills alone. cell-composed
+cell-samples and cell-record hold what the cell's measure command writes. The samples hold gets and fills
+alone; the record's counts of payload writes count every write of a phase's storage, a replace's among them.
+cell-composed
 holds one line for the run (form, run, kind, seed, workload_sha256, retired_units, reserve_units, low_units,
 attach_budget_bytes), each replace and invalidation as a row of the samples' form, and behind a phase's rows
 one line for the phase: open, the index of its open among the record's opens; rows; issued and ended by word;
 refused by cause; history; absent, the acknowledged invalidations of keys the storage held no entry for;
 restarted; evicted, the evictions of the phase's storage; maintained, the calls and their microseconds by
-result; and elapsed_us, null where the phase did not close. An admitted run removes cell-composed of an earlier
+result; and elapsed_us, the phase's span in the samples, null where the phase's loop was cut. A restart's and a
+refill's span begins ahead of their open and the counts beside it begin behind it, and a phase whose open is
+refused has no line. The BUSY line counts the maintenance calls and the second calls behind a refusal in its
+busy_ns, since both run inside a turn. cell-composed holds at most 1073741824 bytes: a
+line that would pass them cuts the run, and the file of such a run can end in rows with no line for their
+phase. An admitted run removes cell-composed of an earlier
 run ahead of the bind. The judge is measure-composed judge over the workload file, the samples and
 cell-composed.
 Exit 0, 1 and 2 are the cell's measure command's; a cell-composed that is not published ends the run with exit 1.";
@@ -260,13 +274,34 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
 }
 
 pub(super) fn retired(state: &Path) -> Result<(), String> {
-    match fs::symlink_metadata(state.join(COMPOSED)) {
-        Ok(meta) if meta.is_file() => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Ok(_) => return Err(format!("{COMPOSED}: no regular file")),
-        Err(error) => return Err(format!("{COMPOSED}: {:?}", error.kind())),
+    let failed = |error: std::io::Error| format!("{COMPOSED}: {:?}", error.kind());
+    let Some(file) = state::unfollowed(state, COMPOSED).map_err(failed)? else {
+        return state::sync_directory(state).map_err(failed);
+    };
+    if !file.metadata().map_err(failed)?.is_file() {
+        return Err(format!("{COMPOSED}: no regular file"));
     }
-    state::remove(state, COMPOSED).map_err(|error| format!("{COMPOSED}: {:?}", error.kind()))
+    (state::unlinked(state, COMPOSED, &file).map(drop)).map_err(failed)
+}
+
+pub(super) fn begun_composed(
+    held: &Path,
+    device: &Device,
+    left: Option<String>,
+) -> Result<(), (String, Standing)> {
+    let began = begun(held, device, left);
+    let standing = match device.step {
+        Binding::Reuse => Standing::Unrestored,
+        Binding::Bind => Standing::None,
+        Binding::RemoveThenBind | Binding::Refuse => Standing::Stale,
+    };
+    let own = retired(held).map_err(|why| (format!("KESTRIKE_CELL_STATE: {why}"), standing));
+    began.and(own)
+}
+
+pub(super) fn tenured(composed: &Composed, plan: &Plan, tape: &Taped) -> Result<Plan, String> {
+    let plan = composed.sized(plan, tape)?;
+    composed.held(&plan).map(|()| plan)
 }
 
 pub(super) fn of_run(tape: &Taped, composed: &Composed, seed: u64) -> Result<(), String> {
@@ -302,10 +337,9 @@ fn taped(
     if code != 0 {
         return Err(format!("measure-composed tape exited {code}"));
     }
-    let tape = Taped::read(&text, Some(composed.workload.tape_rows()))?;
-    if !inside(clock(), limit_us) {
-        return Err(format!("{TAPE}: its parse reached the limit"));
-    }
+    let rows = Some(composed.workload.tape_rows());
+    let tape = Taped::timed(&text, rows, Some((&mut *clock, limit_us)))?;
+    drop(text);
     of_run(&tape, composed, inputs.seed).map(|()| tape)
 }
 
@@ -313,13 +347,14 @@ pub(super) fn published(held: &Path, text: &str) -> Result<Pinned, String> {
     let unpublished =
         |error: std::io::Error| format!("{COMPOSED} was not published: {:?}", error.kind());
     let copy = Pinned::of(text.as_bytes()).map_err(unpublished)?;
-    let written = state::publish(held, COMPOSED, text.as_bytes());
-    if let Err(error) = &written
-        && !state::replaced(error)
-    {
-        let _ = state::remove(held, COMPOSED);
+    match state::lodged_held(held, COMPOSED, text.as_bytes()) {
+        Ok(true) => Ok(copy),
+        Ok(false) => Err(unpublished(state::another(held, COMPOSED))),
+        Err(error) => {
+            let _ = state::remove_own(held, COMPOSED);
+            Err(unpublished(error))
+        }
     }
-    written.map(|()| copy).map_err(unpublished)
 }
 
 fn judged(
@@ -386,10 +421,7 @@ fn measured(var: Var<'_>, kind: Kind<'_>) -> i32 {
         Ok(admitted) => admitted,
         Err(reason) => return usage(&reason),
     };
-    if let Err(reason) = retired(&binding::held_state(&lock)) {
-        return usage(&format!("KESTRIKE_CELL_STATE: {reason}"));
-    }
-    let began = begun(&binding::held_state(&lock), &device, left);
+    let began = begun_composed(&binding::held_state(&lock), &device, left);
     let claim = match Claim::of(&lock) {
         Ok(claim) => claim,
         Err(error) => {
@@ -458,7 +490,7 @@ fn measured(var: Var<'_>, kind: Kind<'_>) -> i32 {
                     let late = "the limit passed ahead of the first tenure".to_owned();
                     return Err(Untenured::refused(late));
                 }
-                let plan = (composed.sized(&plan, &tape)).map_err(Untenured::refused)?;
+                let plan = tenured(&composed, &plan, &tape).map_err(Untenured::refused)?;
                 let of = Tenures {
                     state: &inputs.state,
                     admitted: claim.dir(),
@@ -502,8 +534,8 @@ fn measured(var: Var<'_>, kind: Kind<'_>) -> i32 {
     let text = ran.as_ref().ok().map(|ran| ran.samples.text());
     let (sealing, copy) = published_pinned(&inputs.state, &claim, &mut custody, text);
     provenance.samples_sha256 = copy.as_ref().ok().map(|copy| copy.sha256().to_owned());
-    let lines = match (sealing.as_ref(), third.as_deref(), &copy) {
-        (Some(lock), Some(text), Ok(_)) => published(&binding::held_state(lock), text),
+    let lines = match (sealing.as_ref(), third.take(), &copy) {
+        (Some(lock), Some(text), Ok(_)) => published(&binding::held_state(lock), &text),
         _ => Err(format!("{COMPOSED} was not published")),
     };
     let ran: Result<phases::Ran, String> = ran.map(shed);

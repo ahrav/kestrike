@@ -3,14 +3,14 @@ use std::cell::Cell;
 use serde_json::Value;
 
 use super::cell::ops::SHARDS;
-use super::cell::owner::{Opened, Shape};
+use super::cell::owner::{Cut, Opened, Shape};
 use super::cell::owner_tests::Scratch;
 use super::cell::phases::{self, PHASES, Plan};
 use super::cell::phases_tests::{FIRST_US, WARM_TAPE, planned};
 use super::cell::sim::Sim;
 use super::cell::tape::Tape;
 use super::cell::tools::sha256_of;
-use super::input::Composed;
+use super::input::{Composed, Member};
 use super::rig::made;
 use super::run::{Given, Ran, five_phases};
 use super::tape::Taped;
@@ -541,4 +541,144 @@ fn a_run_s_attaches_are_charged_against_the_budget_less_the_invalidation_history
     assert_eq!(ran.cell.cut, None);
     assert_eq!(composed.member.attach_budget, 268_435_456);
     assert_eq!(rig.budget, 268_435_456 - 8 * 48);
+}
+
+#[test]
+fn a_run_cuts_at_its_tape_where_a_row_s_word_has_a_share_of_zero_or_no_member_stands() {
+    use super::input_tests::{TAPE, WORKLOAD};
+    let composed = Composed::parse(WORKLOAD.as_bytes()).unwrap();
+    let tape = Taped::read(TAPE, Some(composed.workload.tape_rows())).unwrap();
+    let plan = (composed.workload).plan("made-run-1", FULL_BYTES, 3_600_000_000);
+    let plan = composed.sized(&plan, &tape).unwrap();
+    let cut = |member: Option<Member>| {
+        let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
+        let mut rig = Sim::shaped(&arena, &plan.shape);
+        let mut now = FIRST_US;
+        let given = Given {
+            plan: &plan,
+            tape: &tape,
+            member,
+        };
+        let ran = five_phases(&mut rig, Scratch::new().path(), &given, || {
+            now += STEP_US;
+            Some(now)
+        });
+        (ran.cell.cut.map(|cut| cut.what), ran.cell.opens.len())
+    };
+    let member = composed.member;
+    assert_eq!(cut(Some(member)).0, None);
+    let at_the_tape = (Some("tape".to_owned()), 0);
+    let unshared = Member {
+        invalidate_share: (0, 1),
+        ..member
+    };
+    assert_eq!(cut(Some(unshared)), at_the_tape);
+    let unshared = Member {
+        replace_share: (0, 10),
+        ..member
+    };
+    assert_eq!(cut(Some(unshared)), at_the_tape);
+    assert_eq!(cut(None), at_the_tape);
+}
+
+#[test]
+fn the_composed_text_takes_a_line_that_ends_at_its_limit_and_keeps_nothing_of_a_line_past_it() {
+    use super::cell::ops::{Op, Outcome};
+    use super::cell::timed::Sample;
+    use super::file::{Figures, Lines, Phased};
+    use super::ops::{Tally, Word};
+    let tape = Taped::read(super::input_tests::TAPE, None).unwrap();
+    let figures = Figures {
+        retired_units: 1,
+        reserve_units: 1,
+        low_units: 1,
+        attach_budget: 1,
+    };
+    let begun = |limit: usize| Lines::within(tape.header(), "run", &figures, limit);
+    let sample = Sample {
+        intended_us: 1,
+        start_us: 2,
+        end_us: 3,
+        op: Op::Fill,
+        key: 4,
+        bytes: 5,
+        outcome: Outcome::Acked,
+    };
+    let row = "[1,2,3,\"replace\",4,5,\"acked\"]\n";
+    let phased = Phased {
+        phase: "load",
+        open: 0,
+        tally: Tally::default(),
+        evicted: 0,
+        elapsed_us: Some(1),
+    };
+    let mut whole = begun(usize::MAX);
+    let head = format!("{}\n", lines_head(&tape));
+    assert_eq!(whole.row(Word::Replace, &sample), Ok(()));
+    assert_eq!(whole.phase(&phased), Ok(()));
+    let whole = whole.into_text();
+    assert!(whole.starts_with(&format!("{head}{row}")) && whole.ends_with("\"rows\":1}\n"));
+
+    let mut exact = begun(head.len() + row.len());
+    assert_eq!(exact.row(Word::Replace, &sample), Ok(()));
+    let over = |limit: usize| Cut::new(format!("composed: the file would pass {limit} bytes"));
+    assert_eq!(exact.phase(&phased), Err(over(head.len() + row.len())));
+    assert_eq!(exact.into_text(), format!("{head}{row}"));
+    let mut short = begun(head.len() + row.len() - 1);
+    assert_eq!(
+        short.row(Word::Replace, &sample),
+        Err(over(head.len() + row.len() - 1))
+    );
+    assert_eq!(short.into_text(), head);
+
+    let mut exact = begun(whole.len());
+    assert_eq!(exact.row(Word::Replace, &sample), Ok(()));
+    assert_eq!(exact.phase(&phased), Ok(()));
+    assert_eq!(exact.into_text(), whole);
+    let mut short = begun(whole.len() - 1);
+    assert_eq!(short.row(Word::Replace, &sample), Ok(()));
+    assert_eq!(short.phase(&phased), Err(over(whole.len() - 1)));
+    assert_eq!(short.into_text(), format!("{head}{row}"));
+}
+
+fn lines_head(tape: &Taped) -> String {
+    let header = tape.header();
+    format!(
+        "{{\"attach_budget_bytes\":1,\"form\":1,\"kind\":\"{}\",\"low_units\":1,\"reserve_units\":1,\"retired_units\":1,\"run\":\"run\",\"seed\":{},\"workload_sha256\":\"{}\"}}",
+        header.kind, header.seed, header.workload_sha256
+    )
+}
+
+#[test]
+fn a_run_with_a_member_that_its_limit_cuts_in_steady_ends_its_text_with_an_open_steady_line() {
+    use super::input_tests::{TAPE, WORKLOAD};
+    let composed = Composed::parse(WORKLOAD.as_bytes()).unwrap();
+    let tape = Taped::read(TAPE, Some(composed.workload.tape_rows())).unwrap();
+    let plan = (composed.workload).plan("made-run-1", FULL_BYTES, 6_000_000);
+    let plan = composed.sized(&plan, &tape).unwrap();
+    let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
+    let mut rig = Sim::shaped(&arena, &plan.shape);
+    let mut now = FIRST_US;
+    let given = Given {
+        plan: &plan,
+        tape: &tape,
+        member: Some(composed.member),
+    };
+    let ran = five_phases(&mut rig, Scratch::new().path(), &given, || {
+        now += STEP_US;
+        Some(now)
+    });
+    assert_eq!(
+        ran.cell.cut.as_ref().map(|cut| cut.what.as_str()),
+        Some("limit")
+    );
+    let lines = lines(&ran);
+    let phases: Vec<(&str, bool)> = (lines.iter())
+        .filter_map(|line| Some((line["phase"].as_str()?, line["elapsed_us"].is_null())))
+        .collect();
+    assert_eq!(phases, [("load", false), ("steady", true)]);
+    let steady = lines.last().unwrap();
+    let rows = lines.iter().filter(|line| line.is_array()).count() as u64;
+    assert!(rows > 0 && count(&steady["rows"]) == rows, "{steady}");
+    assert!(count(&steady["issued"]["get"]) > 0, "{steady}");
 }

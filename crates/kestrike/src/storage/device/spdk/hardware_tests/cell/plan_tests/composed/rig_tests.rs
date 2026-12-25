@@ -137,3 +137,28 @@ fn the_wrapper_s_planner_and_its_attach_take_the_member_s_budget() {
     stop(&mut rig, tenure.unwrap_or_else(|| panic!("{record:?}"))).unwrap();
     assert_eq!(sim.budget, doubled);
 }
+
+#[test]
+fn a_restart_of_a_shape_with_no_warm_guard_draws_its_session_over_one_cold_storage() {
+    let small = shape();
+    let unguarded = super::cell::owner::Shape {
+        bytes: 5 << 40,
+        ..shape()
+    };
+    assert_eq!(unguarded.guard(), Ok(None));
+    assert!(small.guard().unwrap().is_some());
+    let arena = small.arena(TestPlatform::heap(4096));
+    let mut sim = Sim::new(&arena, small.bytes);
+    let from = made();
+    let mut rig = Composed::over(&mut sim, &unguarded, member(ENGINE_BUDGET));
+    rig.opening(true);
+    let drawn = rig.authority();
+    assert!(
+        drawn.is_ok(),
+        "{:?}",
+        drawn.err().map(|refused| refused.reason)
+    );
+    assert_eq!(made(), from + 1, "one storage, made at the draw");
+    assert!(rig.authority().is_ok());
+    assert_eq!(made(), from + 1);
+}
