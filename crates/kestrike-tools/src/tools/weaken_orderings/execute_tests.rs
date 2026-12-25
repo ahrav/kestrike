@@ -540,9 +540,9 @@ const GRACE_KEPT: &str = "KESTRIKE_WEAKEN_EXECUTE_GRACE_KEPT";
 #[test]
 fn a_signal_recorded_by_the_deciding_poll_keeps_the_grace() {
     const NAME: &str = "a_signal_recorded_by_the_deciding_poll_keeps_the_grace";
-    if crate::restart::started_again(GRACE_KEPT).is_none() {
+    if started_again(GRACE_KEPT).is_none() {
         let executable = std::env::current_exe().expect("the test executable");
-        let launcher = std::process::Command::new(executable);
+        let launcher = Command::new(executable);
         crate::restart::rerun(launcher, module_path!(), NAME, GRACE_KEPT);
         return;
     }
