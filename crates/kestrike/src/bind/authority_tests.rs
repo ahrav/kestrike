@@ -1962,7 +1962,7 @@ fn records_at_e_2() -> [(&'static str, crate::failover::records::ShardRecord); 3
 
 /// The result of `run` over `store` and the state directory of `setup`, where `run` returns its result beside the
 /// device log it left. The run sent the store no write request and the device no command, and left each entry of
-/// the state directory, a refusal marker among them, with the bytes it held.
+/// the state directory, any refusal marker included, with the bytes it held.
 fn quiet<R>(
     row: &str,
     setup: &Setup,
@@ -2039,19 +2039,19 @@ fn state_with_the_marker_cut_short(row: &str, stored: &LocalRecord) -> Setup {
     setup
 }
 
-/// A restart requests the flip of the tenure it read only on a refusal marker that the attachment it runs for
-/// retained. The state directory holds the sample attachment's record beside the marker that attachment retained,
-/// and the restart reads both through the directory's own fresh records, over each record of [`records_at_e_2`].
-/// The records of the retaining attachment refuse `Local::Retained` with the flip of the read tenure and no
-/// recovery hint, over a record with either defect as over the one the restart completes on, and so do its records
-/// under a key of the same incarnation and another epoch: the records hold the stored record to the key's
-/// incarnation and to no epoch. The records of a
-/// replaced binding, of another key incarnation and of both refuse `Local::Binding` with neither target: the
-/// refusal they return for the same stored record with no marker beside it, and beside a marker cut short, which
-/// a read of it refuses as `Local::Unreadable`, so the restart refuses the mismatch with no read of the marker.
-/// The fresh records judge the caller's check ahead of the marker's read as well: the records of the retaining
-/// attachment, over a volume record that enrolls no pair for the host, refuse `Local::Unenrolled` with neither
-/// target beside a marker that reads whole and beside such a marker cut short.
+/// At its local-record step, a restart requests the flip of the tenure it read only on a refusal marker that the
+/// attachment it runs for retained. The state directory holds the sample attachment's record beside the marker
+/// that attachment retained, and the restart reads the directory through its own fresh records, over each record
+/// of [`records_at_e_2`]. The records of the retaining attachment refuse `Local::Retained` with the flip of the
+/// read tenure and no recovery hint, over a record with either defect as over the one the restart completes on,
+/// and so do its records under a key of the same incarnation and another epoch: the records hold the stored record
+/// to the key's incarnation and to no epoch. The records of a replaced binding, of another key incarnation and of
+/// both refuse `Local::Binding` with neither target. They return that refusal for the same stored record with no
+/// marker beside it, and beside a marker cut short, whose read refuses `Local::Unreadable`: the restart returns
+/// the mismatch and not that refusal. The caller's check decides ahead of the marker as well: the records of the
+/// retaining attachment, over a volume record that enrolls no pair for the host, refuse `Local::Unenrolled` with
+/// neither target beside a marker that reads whole and beside such a marker cut short. The rows hold the refusal
+/// a run returns, and none observes whether a run opens the marker.
 #[test]
 fn a_restart_flips_only_on_a_refusal_marker_that_the_attachment_it_runs_for_retained() {
     use crate::failover::identity::{Epoch, Incarnation, Key};
@@ -2167,11 +2167,13 @@ fn a_restart_flips_only_on_a_refusal_marker_that_the_attachment_it_runs_for_reta
 /// holds one record beside the marker that record's attachment retained, and the restart runs over each record of
 /// [`records_at_e_2`]. The holder's own enrolled record refuses `Local::Retained` with the flip of the read tenure
 /// and no recovery hint. So does a record of another attachment ID on the holder's instance and volume that carries
-/// the enrolled pair: the holder's check compares no attachment ID, the live attach entry stands in for it, and
-/// the refusal that record retained reads as the holder's own. A record bound to another volume or another
-/// instance, a record whose pair the volume record does not enroll or enrolls otherwise, and a record whose live
-/// attach entry binds another instance each refuse as they refuse with no marker, with neither target, and refuse
-/// the same beside a marker cut short, which the restart does not read.
+/// the pair enrolled for the holder's live attach, whose entry binds the holder's instance or none: the holder's
+/// check compares no attachment ID, the live attach entry stands in for it, and the refusal that record retained
+/// reads as the holder's own. A record bound to another volume or another instance, a record whose pair the volume
+/// record does not enroll or enrolls otherwise, and a record whose live attach entry binds another instance each
+/// refuse as they refuse with no marker, with neither target, and refuse the same beside a marker cut short, whose
+/// read refuses `Local::Unreadable`: the restart returns the mismatch and not that refusal. The rows hold the
+/// refusal a run returns, and none observes whether a run opens the marker.
 #[test]
 fn a_restart_over_the_owner_lock_judges_its_holder_and_its_enrollment_ahead_of_a_retained_refusal_marker()
  {
@@ -2298,7 +2300,8 @@ struct MarkedState {
 
 impl MarkedState {
     /// The state directory of [`state_of`] for `stored` and its marker. The marker stands and reads whole: the
-    /// lock's bare read, which judges no record, returns `Local::Retained`.
+    /// lock's bare read, which applies no holder, enrollment or expected-identity check to the stored record,
+    /// returns `Local::Retained`.
     fn directory(&self) -> Setup {
         use crate::failover::restart::LocalSource;
         let setup = state_of(&self.stored, true);
@@ -2323,16 +2326,22 @@ impl MarkedState {
 }
 
 /// The state directories that the takeover's and the single-reach restart's cases read, for a sequence whose own
-/// record is `own`. Four hold a refusal that reads as the one the sequence's attachment retained: `own` under the
-/// bare owner lock; `own` under the fresh records of its binding and key, and of its binding and a key of its
-/// incarnation under another epoch, since the records hold the stored record to the key's incarnation alone; and
-/// under the bare owner lock a record of another attachment ID on the instance and volume of `own` with the pair
-/// of `own`, since the holder's check compares no attachment ID and the live attach entry stands in for it. The
-/// others read as the record and the marker of another attachment: under the bare owner lock a record bound to
-/// another volume, one bound to another instance and the record of `own` where the volume record does not enroll
-/// its pair, and under the fresh records the record of `own` read for a replaced binding and for another key
-/// incarnation under the stored epoch. One more holds the record and the marker of `own` under the fresh records
-/// of its binding and key, where the volume record does not enroll its pair.
+/// record is `own`. Each holds one stored record beside the marker that record's attachment retained.
+///
+/// Four read as a refusal the sequence's attachment retained, `Local::Retained`: `own` under the bare owner lock;
+/// `own` under the fresh records of its binding and key, and of its binding and a key of its incarnation under
+/// another epoch, since the records hold the stored record to the key's incarnation alone; and under the bare
+/// owner lock a record of another attachment ID on the instance and volume of `own` with the pair of `own`, since
+/// the holder's check compares no attachment ID and the live attach entry, which binds the holder's instance or
+/// none, stands in for it.
+///
+/// Four refuse `Local::Binding` as the record and the marker of another attachment: under the bare owner lock a
+/// record bound to another volume and one bound to another instance, and under the fresh records the record of
+/// `own` read for a replaced binding and for another key incarnation under the stored epoch.
+///
+/// Two hold the record and the marker of `own` where the volume record enrolls no pair for the host, under the
+/// bare owner lock and under the fresh records of its binding and key, and refuse `Local::Unenrolled`: the
+/// caller's enrollment check decides ahead of the marker.
 fn marked_states(own: &LocalRecord) -> Vec<MarkedState> {
     use crate::failover::identity::{Epoch, Incarnation, Key};
     use crate::failover::record::Binding;
@@ -2388,7 +2397,7 @@ fn marked_states(own: &LocalRecord) -> Vec<MarkedState> {
             Local::Binding,
         ),
         lock(
-            "a record whose pair the volume record does not enroll",
+            "the holder's own record, where the volume record enrolls no pair for the host",
             own.clone(),
             false,
             Local::Unenrolled,
@@ -2408,7 +2417,7 @@ fn marked_states(own: &LocalRecord) -> Vec<MarkedState> {
         MarkedState {
             enrolled: false,
             ..fresh(
-                "the fresh records of the retaining attachment, whose pair the volume record does not enroll",
+                "the fresh records of the retaining attachment, where the volume record enrolls no pair for the host",
                 binding.clone(),
                 pair.key,
                 Local::Unenrolled,
@@ -2456,17 +2465,18 @@ fn takeover_refused(
     })
 }
 
-/// The takeover's step 2 reads the standby's host-local record as the restart's step 2 does, so it judges the
-/// stored record ahead of that record's refusal marker. Over the record the named standby's takeover completes on,
-/// each state directory of [`marked_states`] refuses as its row says, with no recovery tenure: a refusal that the
-/// standby's attachment retained as `Local::Retained`, and the record of another attachment as its mismatch,
-/// beside the marker that attachment retained, which reads whole in every row. Over a record with either defect,
+/// The takeover's step 2 reads the standby's host-local record as the restart's step 2 does, so the stored
+/// record's judgment decides ahead of that record's refusal marker. Over the record the named standby's takeover
+/// completes on, each state directory of [`marked_states`] refuses as its row says, with no recovery tenure: a
+/// record the judgment passes as `Local::Retained`, for the refusal it retained; the record of another attachment
+/// as `Local::Binding`; and the standby's own record, where the volume record enrolls no pair for the host, as
+/// `Local::Unenrolled`. The marker beside the record reads whole in every row. Over a record with either defect,
 /// a page cap one byte below the empty page or a named checkpoint at the layout's slot count, step 1 refuses the
-/// defect ahead of the local read, for every directory alike. Every store holds the predecessor's fence mark, so
-/// a takeover that passed its local read over the first record would go on to its compare-and-swap. Each run sends
-/// the store no write request and the device no command and leaves the state directory as it stood, the marker
-/// among its entries. No directory holds a signed assignment or a host key, so no refusal rests on a read of
-/// either.
+/// defect for every directory alike, whatever its local read would return. Every store holds the predecessor's
+/// fence mark, and its volume record names the owner and the standby alone, so a takeover that passed its local
+/// read over the first record would go on to its compare-and-swap. Each run sends the store no write request and
+/// the device no command and leaves the state directory as it stood, the marker among its entries. No directory
+/// holds a signed assignment or a host key, so no refusal rests on a read of either.
 #[test]
 fn a_takeover_refuses_the_stored_record_of_another_attachment_whatever_refusal_marker_stands_beside_it()
  {
@@ -2549,14 +2559,17 @@ fn single_reach_restart_refused(
     })
 }
 
-/// The single-reach restart reads its host-local record through the shared restart's `bound_record`, behind its
-/// checks of the named checkpoint and the page cap, so it judges the stored record ahead of that record's refusal
-/// marker. Over a record it completes on, each state directory of [`marked_states`] refuses as its row says, with
-/// the read tenure as the recovery hint of its local-record step: a refusal that the holder's attachment retained
-/// as `Local::Retained`, and the record of another attachment as its mismatch, beside the marker that attachment
-/// retained, which reads whole in every row. Each run sends the store no write request and the device no call and
-/// leaves the state directory as it stood, the marker among its entries. No directory holds a signed assignment or
-/// a host key, so no refusal rests on a read of either.
+/// The single-reach restart reads its host-local record through the shared restart's `bound_record`, so the
+/// stored record's judgment decides ahead of that record's refusal marker. Over a record it completes on, each
+/// state directory of [`marked_states`] refuses as its row says, with the read tenure as the recovery hint of its
+/// local-record step: a record the judgment passes as `Local::Retained`, for the refusal it retained; the record
+/// of another attachment as `Local::Binding`; and the holder's own record, where the volume record enrolls no pair
+/// for the host, as `Local::Unenrolled`. The marker beside the record reads whole in every row. The rows run over
+/// that one record: the restart's checks of the named checkpoint and the page cap stand ahead of this read and are
+/// held by its own cases, and no row here pairs either defect with a local record that refuses. Each run sends the
+/// store no write request and the device no command of `start`, `ready` or `mint`, the calls its scripted device
+/// logs, and leaves the state directory as it stood, the marker among its entries. No directory holds a signed
+/// assignment or a host key, so no refusal rests on a read of either.
 #[test]
 fn a_single_reach_restart_refuses_the_stored_record_of_another_attachment_whatever_refusal_marker_stands_beside_it()
  {
