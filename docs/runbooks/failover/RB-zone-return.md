@@ -108,7 +108,7 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   pass.
   Use for this compare only a `directory_version` read digit for digit as the document holds it and a `version`
   so recorded from the file on that locked pass; where either was not so read, count it as not read, record that
-  and stay paused on a fresh admitted true sample.
+  and stay paused on a fresh admitted true sample, which counts as a fresh document that cannot be read.
   If the locked digits are missing on such a sample, repeat this step when they can be read under the lock.
   Where the versions differ, go back to this step under the lock to read the hold and look for its setter
   again, whatever `holds.operator` reads.
@@ -130,6 +130,11 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   unless this run is still the run that set it.
   Once a fresh admitted sample reads `holds.operator` true without calling for another read under the lock,
   repeat step 2 before the next start or clearing.
+  Before the next start, whichever repeat of this step, directory repair or pause that sample followed, take
+  behind that sample the report reads of step 3's precondition for each changed owner, also where its takeover
+  was accepted and recorded before that repeat, repair or pause, and judge those reads, including the account
+  read repeated here for a recorded takeover, by whichever outcome that precondition states, without counting an
+  entry as still pending across its acceptance; start nothing until those reads pass.
   Before step 5 clears the hold or records completion, repeat that step's full precondition behind that sample,
   also where it had already passed.
   For each deciding report that step 3's changed-owner reads, step 4 (also where step 3 orders it for hosts
@@ -435,7 +440,11 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   On an admitted sample that sends the run back to step 1, start nothing and follow that step. Where a fresh
   document cannot be read, start nothing and stay paused as step 1 states. After any of these three
   interruptions, repeat step 2 once a fresh admitted sample reads true without calling for another read under
-  the lock.
+  the lock, and behind that sample, before the next start, take the Precondition's report reads for each changed
+  owner, also where its takeover was accepted and recorded before the interruption, and judge those reads,
+  including the account read repeated here for a recorded takeover, by whichever outcome the Precondition
+  states, without counting an entry as still pending across its acceptance; start nothing until those reads
+  pass.
   Keep already started hosts running. If any of this batch started,
   verify those hosts by step 4 and repeat step 2 again right before the next start. Order the remaining starts
   from that fresh pass, subject to the global aborts; do not start a host twice. Within a batch,
