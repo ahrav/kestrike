@@ -3002,14 +3002,24 @@ fn a_slot_whose_end_the_plan_refuses_takes_no_attach_and_moves_to_another_host_a
         host: candidate,
     };
     let attaching = |step: &Step| matches!(step, Step::Attach { host, .. } if *host == candidate);
+    let unit = |survey: &Survey| {
+        let mut rows = survey.plan().shards.iter();
+        rows.find(|row| row.shard == shard(1)).unwrap().unit
+    };
     while cell.now_us - restarted < stuck_us + 300 * S {
         let at = cell.now_us;
+        let kept = slot(&cell, 1).map(|slot| slot.host) == Some(candidate);
         let (survey, outcomes) = cell.tick();
         let plan = survey.plan();
         assert!(plan.inflight <= 1, "{at}: {:?}", plan.shards);
         if at - restarted >= stuck_us {
             assert_eq!(plan.refused, [end], "{at}");
             assert!(!plan.steps.iter().any(attaching), "{at}: {:?}", plan.steps);
+            assert!(
+                !kept || unit(&survey) == Unit::Absent,
+                "{at}: {:?}",
+                plan.shards
+            );
             let ran = outcomes.iter().find(|outcome| outcome.step == end);
             let ran = ran.map(|outcome| (outcome.verdict, outcome.reclaim));
             assert_eq!(ran, REFUSED, "{at}");
@@ -3071,8 +3081,9 @@ fn waiting_end_holds_no_unit(third: bool) {
             let ran = outcomes.iter().find(|outcome| outcome.step == end);
             let ran = ran.map(|outcome| (outcome.verdict, outcome.reclaim));
             assert_eq!(ran, Some((Verdict::Wait(Reason::Unlisted), None)), "{at}");
+            let moved = slot(&cell, 1).map(|slot| slot.host) != Some(candidate);
             let held =
-                third || (unit(&survey) == Unit::Absent && !plan.steps.iter().any(reserving));
+                moved || (unit(&survey) == Unit::Absent && !plan.steps.iter().any(reserving));
             assert!(held, "{at}: {:?} {:?}", plan.shards, plan.steps);
             waits += 1;
         }
