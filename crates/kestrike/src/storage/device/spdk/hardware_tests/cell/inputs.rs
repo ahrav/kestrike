@@ -58,7 +58,12 @@ Required variables:
   KESTRIKE_CELL_STATE        the state directory, an absolute path with no .. component (a path with one is
                              refused by the variable's name): mode 0700 under root-only ancestors,
                              outside /run, on a file system that gives an unnamed file (O_TMPFILE) with
-                             /proc mounted, since the identity record is linked from such a file
+                             /proc mounted, since the identity record is linked from such a file; the
+                             measure of the cell and of io2 also hold it, behind the owner lock and ahead of
+                             the device probe, to the soak store's rule for its state directory: owned by
+                             the command's user under ancestors only root or that user can write, outside
+                             /run and /var/run by path and by identity, on a file system whose type reads
+                             other than tmpfs and ramfs (io2's characterize applies no such rule)
   KESTRIKE_CELL_LIMIT_S      seconds of CLOCK_MONOTONIC the command may take, 1 to 604800
   KESTRIKE_CELL_WC_MANIFEST  the write-combining manifest a bind checks, an absolute path: a regular file
                              owned by root and writable by root alone, its last name no symbolic link
@@ -66,8 +71,9 @@ Required variables:
   KESTRIKE_CELL_SEED         one of the workload's seeds
   KESTRIKE_CELL_COMMIT       the commit the executable was built from, 40 lowercase hexadecimal digits
   KESTRIKE_CELL_TOOLS        the kestrike-tools binary, an ELF executable of at most 1 GiB, an absolute path:
-                             a build with both `measure-tape tape` and `measure-judge samples`; the judge
-                             first runs behind the phases and the release
+                             a build with both `measure-tape tape` and `measure-judge samples`,
+                             whose judge prints GETS lines only under its flag --gets; the judge first
+                             runs behind the phases and the release
   KESTRIKE_CELL_TOP          the checkout the tools binary runs on, an absolute path
   KESTRIKE_CELL_CLASS        baseline, noise, characterization or candidate
   KESTRIKE_CELL_TARGETS      the targets file, an absolute path, with the class candidate and no other:
@@ -107,9 +113,11 @@ with exactly the members read_ops, read_commands, read_ahead, buffer_bytes, tabl
 and optionally write_join, each a whole number of digits inside its type (u32, u32, u8, u32, u16, u32, u32); an
 absent write_join reads 0. A tenure's plan takes read_ops, read_commands, read_ahead, metadata_commands and
 write_join, and each of its recovery limits holds at least one read window:
-buffer_bytes, at most 256 KiB, in, and 24 times that out. The read, receive and maintenance pools hold buffers of
+buffer_bytes, at most 256 KiB, in, and 24 times that out; a warm plan's limits hold the smaller of 16 and
+table_depth such windows, beside two guards in. The read, receive and maintenance pools hold buffers of
 buffer_bytes, the read pool the larger of read_ops * (1 + read_ahead) and 4, plus 4, the receive pool twice that,
-and the maintenance pool metadata_commands. A clean stop writes its checkpoint in runs of consecutive units, one
+and the maintenance pool the larger of metadata_commands and the smaller of 16 and table_depth. A clean stop writes
+its checkpoint in runs of consecutive units, one
 command a run of at most the volume's checkpoint run: one unit at write_join 0, and otherwise the least of
 write_join, buffer_bytes and the recovery I/O share's bulk room, in 4096-byte units, at least one. Each attach's
 command table is table_depth deep over a requested SPDK
@@ -315,13 +323,21 @@ drained. RECORD counts such gets under gets_reported_from_draining for each of t
 other; a phase with none reads 0 for both. A phase that ran to its end with such a hit is cut behind its closing
 line as `<phase>: <count> of its hits reported from the draining state`: exit 1 and no MEASURE line. A get
 that ended in error or mismatched that way counts under other and cuts nothing.
+RECORD counts under payload_writes, for each of the five phases, the payload write commands the volume submitted
+in the phase's timed loop and the segments they carried, as commands and members; a phase that did not run reads
+0 for both.
 Exit 0: every phase ran, generator is of the probe's form, the samples file was published, and the judge
 exited 0 inside the limit with standard output the command takes, where none of the ends of exit 1 below stands.
 Where no end of exit 1 stands, a judge that exits 0 and prints no MEASURE line ends the command with exit 0, no
 MEASURE line and a RECORD whose measures is 0 and whose verdict is none.
-The command runs the judge without its flag --gets, so the judge prints MEASURE lines alone and the command
-takes no other line. A phase's gets and those of them that ended refused and error are read from a run of
-`measure-judge samples --gets` over the published samples file.
+The command runs the judge without its flag --gets. In that run a tools build that meets the condition under
+KESTRIKE_CELL_TOOLS prints MEASURE lines alone, and the command takes no other line: a GETS line there ends the
+command with exit 1. A tools build that takes --gets prints, in a run of `measure-judge samples --gets` over the
+published samples file that exits 0, one GETS line for each phase behind its MEASURE lines: the phase's gets and
+those of them that ended refused and error. A run of it that exits 1 gives no count, and it exits 1 for a file
+with a phase left open or absent, for one in which a get ended mismatched and for one in which one measure
+counts more than 2^25 rows, the judge's limit of rows of one measure. A GETS line counts every get row of its
+phase, and its counts are held to no limit of rows.
 A get ends mismatched in each of these states: its read handed off a chunk of other bytes than the pattern's,
 or more bytes than its class holds, whether the read then completed or failed; its read completed under another
 key than the one asked; it completed under another version than its first chunk's; it completed with another
@@ -356,10 +372,11 @@ sync is refused, the levels made ahead of it stay. Behind the creation the comma
 lifecycle lock, cell-lifecycle.lock, without waiting, and keeps it until its tenure holds the owner lock, or
 until it has handed the device back where no tenure does. While a start, a fill, a check, a stop or another
 measure command of the state directory holds that lock, the command exits 2 ahead of the owner lock and binds
-nothing. A refusal behind the creation (the directory's rule, the lifecycle lock, the owner lock, the device,
-the device's size, the identity record) leaves that directory; a refusal of the owner lock, of the device, of
-its size or of the identity record leaves its cell-lifecycle.lock, and a refusal of the device,
-of its size or of the identity record leaves its bind.lock too.
+nothing. A refusal behind the creation (the directory's rule, the lifecycle lock, the owner lock, the soak store's
+rule for the state directory, the device, the device's size, the identity record) leaves that directory; a
+refusal of the owner lock, of the store's rule, of the device, of its size or of the identity record leaves its
+cell-lifecycle.lock, and a refusal of the store's rule, of the device, of its size or of the identity record
+leaves its bind.lock too; the owner lock itself refuses a ramfs state directory, and the store's rule a tmpfs one.
 A command killed between its release's restore and the removal of its mappings record leaves a record of this
 boot over a controller on its kernel driver. Each later command of the boot refuses that device with exit 2
 (`<name> is a live node beside the bound volume`, or `the recorded controller <address> is off vfio-pci beside

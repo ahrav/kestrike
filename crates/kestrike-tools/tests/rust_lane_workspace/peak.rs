@@ -8,6 +8,7 @@ use crate::rust_lane::{Lane, tool};
 use crate::rust_lane_deadline::{cut, lane_script};
 
 const LIBRARY: &str = "#!/usr/bin/env bash\nprintf -v held '%*s' 67108864 ''\n";
+const OWN: &str = "[ \"$PPID\" != \"${PEAK_RSS_RUNNER-}\" ] || awk '/^VmHWM:/{print $2}' \"/proc/$$/status\" > \"$PEAK_RSS_OWN\"\n";
 
 #[test]
 fn the_peak_runner_records_a_binary_that_a_stop_of_cargo_s_group_ends() {
@@ -87,7 +88,7 @@ fn a_later_test_process_is_not_handed_the_peak_record_it_would_rewrite() {
     let evidence = lane.path("evidence");
     made(&evidence);
     let library = lane.path("kestrike-0123abcd");
-    executable(&library, LIBRARY);
+    executable(&library, &format!("{LIBRARY}{OWN}"));
     let later = lane.path("sim_worker-4567");
     executable(
         &later,
@@ -123,7 +124,7 @@ fn a_later_test_process_is_not_handed_the_peak_record_it_would_rewrite() {
     let bound = cut(&script, &["peak_bound"]);
     let mut bash = lane.command("bash");
     bash.current_dir(lane.dir()).args(["-c", &format!(
-        "fail() {{ echo \"$1\"; exit 1; }}\nsummary() {{ echo \"$1\"; }}\nLIBRARY_PEAK_MIB=32\nUNIT_TEST_PROCESSES=('kestrike-[0-9a-f]+')\n{bound}\npeak_bound\n"
+        "fail() {{ echo \"$1\"; exit 1; }}\nsummary() {{ echo \"$1\"; }}\nLIBRARY_PEAK_MIB=32\nLIBRARY_TREE_PEAK_MIB=256\nUNIT_TEST_PROCESSES=('kestrike-[0-9a-f]+')\n{bound}\npeak_bound\n"
     )]);
     let judged = lane.run(bash);
     assert_eq!(
@@ -132,7 +133,7 @@ fn a_later_test_process_is_not_handed_the_peak_record_it_would_rewrite() {
         "{judged:?}"
     );
     first(
-        r"\Athe library's test process kestrike-0123abcd \(exit 0\) peaked at \d+ MiB resident, above its bound of 32 MiB\n\z",
+        r"\Athe library's test process kestrike-0123abcd \(exit 0\) peaked at \d+ MiB resident, above its bound of 32 MiB, and the largest process of its tree at \d+ MiB resident, within that tree's bound of 256 MiB\n\z",
         &judged.stdout,
     );
     assert_eq!(seen, ["", "record None, beside kept\n"]);

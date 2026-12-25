@@ -38,7 +38,7 @@ use super::config::StorageConfig;
 use super::device::sim::{Fault, Unwind};
 use super::device::{CommandToken, DeviceStatus, IO_UNIT, Operation};
 use super::evict::Commit;
-use super::extent::ExtentLocator;
+use super::extent::{ExtentLocator, HOLD_LIMIT, HeldRun};
 use super::hit_tests::last_read;
 use super::ledger::EngineBudget;
 use super::lookup::LookupError;
@@ -287,9 +287,9 @@ impl Census {
         Self {
             words: Vec::with_capacity(geometry.slots),
             locators: Vec::with_capacity(geometry.slots),
-            extents: Vec::with_capacity(geometry.slots),
+            extents: Vec::with_capacity(geometry.slots + HOLD_LIMIT),
             occupied: Vec::with_capacity(geometry.words()),
-            complement: Vec::with_capacity(geometry.slots + 1),
+            complement: Vec::with_capacity(geometry.slots + HOLD_LIMIT + 1),
         }
     }
 
@@ -1383,7 +1383,7 @@ impl Churn {
         // runs.
         self.census.words.clear();
         self.census.locators.clear();
-        let (slots, raw, free_set) = {
+        let (slots, raw, free_set, holds) = {
             let mut access = live.lock().unwrap();
             for record in live.records().iter().take(geometry.slots) {
                 self.census.words.push(record.ident.load(Ordering::Relaxed));
@@ -1393,7 +1393,12 @@ impl Churn {
             let slots = tables.state.ledger;
             let extents = tables.extents();
             let (raw, free_set) = (extents.ledger(), extents.free_set());
-            (slots, raw, free_set)
+            let mut holds = ([HeldRun::default(); HOLD_LIMIT], 0);
+            for held in extents.holds() {
+                holds.0[holds.1] = *held;
+                holds.1 += 1;
+            }
+            (slots, raw, free_set, holds)
         };
         self.reconcile_objects();
         // One pass takes the slot census and reconstructs the raw categories
@@ -1432,6 +1437,16 @@ impl Churn {
                 start: locator.start_unit(),
                 len: u64::from(locator.len_units()),
                 charged: tracked.units as u64,
+            });
+        }
+        for held in &holds.0[..holds.1] {
+            derived.waste += held.len as usize * IO_UNIT;
+            derived.held += held.len as usize;
+            self.census.extents.push(Extent {
+                slot: usize::MAX,
+                start: held.start,
+                len: held.len,
+                charged: held.len,
             });
         }
         let reported = Reported {
@@ -4576,7 +4591,12 @@ fn a_successor_lookup_maps_only_informative_answers() {
 /// of `LARGER_FAULTS` affect an operation.
 #[test]
 fn larger_geometries_reconcile_every_seed() {
+    const RESERVE_CAP_THAT_FIRES_THE_FRAGMENTATION_REFUSAL: u64 = 16;
     for geometry in Geometry::LARGER {
+        let geometry = Geometry {
+            reserve: (geometry.reserve).min(RESERVE_CAP_THAT_FIRES_THE_FRAGMENTATION_REFUSAL),
+            ..geometry
+        };
         let (mut occupied, mut checks) = (0, 0);
         let mut reached = Witnesses::default();
         std::thread::scope(|scope| {
@@ -4869,6 +4889,51 @@ fn the_census_reconciles_word_crossing_extents_and_fails_each_planted_defect() {
         judged(one_record(original, 0, 63)),
         Err(CensusFault::ReserveSpent)
     );
+}
+
+/// Sixteen one-unit records and sixty-four one-unit hold entries that stand
+/// one unit apart leave eighty-one free runs: one ahead of each occupied
+/// unit and one behind the last.
+#[test]
+fn the_census_scratch_holds_the_free_runs_around_every_slot_and_every_hold_entry() {
+    let geometry = Geometry {
+        units: 1024,
+        ..Geometry::ORIGINAL
+    };
+    assert_eq!((geometry.slots, HOLD_LIMIT), (16, 64));
+    let occupied = (geometry.slots + HOLD_LIMIT) as u64;
+    let extents = (0..occupied)
+        .map(|at| Extent {
+            slot: if at < 16 { at as usize } else { usize::MAX },
+            start: 2 * at + 1,
+            len: 1,
+            charged: 1,
+        })
+        .collect();
+    let mut free_runs: Vec<(u64, u64)> = (0..occupied).map(|at| (2 * at, 1)).collect();
+    free_runs.push((160, 864));
+    assert_eq!(free_runs.len(), 81);
+    let mut counts = [0; 5];
+    counts[SlotState::Resident as usize] = 16;
+    let (resident, waste) = (16 * (IO_UNIT - 300), 16 * 300 + 64 * IO_UNIT);
+    let snapshot = Snapshot {
+        geometry,
+        extents,
+        derived: Derived {
+            counts,
+            resident,
+            waste,
+            held: 80,
+            ..Derived::default()
+        },
+        reported: Reported {
+            slots: counts,
+            raw: [944 * IO_UNIT, 0, resident, 0, waste, 16 * IO_UNIT],
+            total: Some(1040 * IO_UNIT),
+            free_runs,
+        },
+    };
+    assert_eq!(judged(snapshot), Ok(()));
 }
 
 #[test]

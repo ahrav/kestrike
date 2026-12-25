@@ -30,6 +30,8 @@ const CATALOG: &str = r#"{"records": [
      "controls": []},
     {"id": "open", "job": "quint", "tests": ["q1"], "controls": []},
     {"id": "withheld", "job": "quint", "tests": ["q2"], "controls": []},
+    {"id": "by-control", "job": "quint", "tests": ["q1"],
+     "controls": [{"test": "q2", "violation": "x"}]},
     {"id": "built", "job": "workspace", "tests": ["w::one"], "controls": []},
     {"id": "interpreted", "job": "miri", "tests": ["m::one"], "controls": []},
     {"id": "unkeyed", "job": "loom", "tests": ["l::one"], "controls": []}
@@ -44,7 +46,7 @@ const PINS: &str = "- rustc 1.99.0\n";
 const COMMITTED: &str = "verification/obligations.json";
 const MANIFEST: &str = "[workspace]\n";
 const CONTRACT: &str = "test contract::case ... ok\n";
-const PEAK: &str = "lib-0a\texited\t4194304\n";
+const PEAK: &str = "lib-0a\texited\t11534336\t4194304\n";
 
 fn parsed(text: &str) -> Value {
     json::parse(text).expect("the case's JSON")
@@ -239,6 +241,7 @@ fn judge(
             contract_case: "contract::case",
             processes: &[OsStr::new("lib-[0-9a-f]+")],
             peak_mib: &Integer::from(4096u64),
+            tree_mib: Some(&Integer::from(11264u64)),
             unheld_gap: &unheld_gap,
         },
     };
@@ -722,6 +725,29 @@ fn a_quint_lane_leaves_out_the_records_an_external_gate_withholds() {
     );
 }
 
+/// A Quint lane holds the declaration's `blocked` mapping to the declaration's rule: a mapping
+/// that names a case the declaration's `tests` do not hold is the lane's refusal of the
+/// declaration, and `credit` returns it as its fault and judges no record. The mapping here
+/// names `q3` beside the tests `q1` and `q2`, and no record of the catalog cites `q3`, so a
+/// rule that read the mapping and did not validate it would withhold nothing and judge all
+/// three Quint records.
+#[test]
+fn a_quint_lane_is_a_fault_where_the_blocked_mapping_names_an_undeclared_case() {
+    let world = World::new("credit-quint-undeclared");
+    fs::write(
+        world.top.0.join("verification/quint/expected.json"),
+        r#"{"tests": ["q1", "q2"], "blocked": {"q3": "gate 15"}}"#,
+    )
+    .unwrap();
+    let receipt = honest("quint", "null", "null");
+    let fault = judge(&world, ("quint", None), &receipt, None, &Cell::new(0))
+        .expect_err("the lane refuses the mapping");
+    assert_eq!(
+        fault.to_string(),
+        "Crash: the blocked mapping names an undeclared case or empty gate"
+    );
+}
+
 #[test]
 fn a_completed_workspace_receipt_needs_its_contract_line_its_peak_and_its_unheld_run() {
     let world = World::new("credit-workspace");
@@ -763,11 +789,12 @@ fn a_completed_workspace_receipt_needs_its_contract_line_its_peak_and_its_unheld
         )
     );
     rebind("contract.txt", CONTRACT);
-    let gap = "the library's test process has no peak within its bound of 4096 MiB in the \
-               peak-rss.txt the receipt binds";
-    let over = rebind("peak-rss.txt", "lib-0a\texited\t4194305\n");
+    let gap = "no peak-rss.txt that the receipt binds shows each library test process within its \
+               bounds";
+    let over = rebind("peak-rss.txt", "lib-0a\texited\t4194305\t4194305\n");
     let line = "the library's test process lib-0a (exited) peaked at 4097 MiB resident, above \
-                its bound of 4096 MiB";
+                its bound of 4096 MiB, and the largest process of its tree at 4097 MiB resident, \
+                within that tree's bound of 11264 MiB";
     assert_eq!(
         workspace(&[("inputs:peak-rss.txt", &over)], None),
         one("missing-result", &format!("{gap}: {line}"))

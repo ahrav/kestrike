@@ -33,8 +33,9 @@ pub const RUNNER_TEMP: &str = "/home/runner/work/_temp";
 pub const ACTION: &str = "anthropics/claude-code-action@";
 
 /// The flags of the review action's arguments, in the order of the block that passes them.
-pub const FLAGS: [&str; 7] = [
+pub const FLAGS: [&str; 8] = [
     "--model",
+    "--fallback-model",
     "--effort",
     "--allowedTools",
     "--json-schema",
@@ -90,7 +91,7 @@ pub const FRAME: [&str; 60] = [
     "        run: |",
     "        env:",
     "          GITHUB_SHA_HEAD: ${{ github.event.pull_request.head.sha }}",
-    "      - uses: anthropics/claude-code-action@2dca132ff0e0c4094ce6048b422c6915a071210b",
+    "      - uses: anthropics/claude-code-action@92108e372b32161ccd627db3f850fe4b36e58a10",
     "        id: review",
     "        with:",
     "          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}",
@@ -513,7 +514,7 @@ impl Workflow {
 
     /// `arguments` reads the block under the line `          claude_args: |` of the review action's
     /// `with:` mapping: each nonblank line of that line's [`scalar`], with its indentation cut. The
-    /// action reads the block as one text of shell words, and a word outside the block's seven lines
+    /// action reads the block as one text of shell words, and a word outside the block's eight lines
     /// can add to a list or replace a value.
     ///
     /// # Panics

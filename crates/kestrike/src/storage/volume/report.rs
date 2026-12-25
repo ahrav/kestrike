@@ -69,6 +69,8 @@ pub struct RecoveryReport {
     /// it opened.
     pub io_peak_bytes: u64,
     pub io_saturated_windows: u64,
+    /// `warm_reads_peak` records the maximum number of outstanding warm slot reads, or 0 if attach reads no slots.
+    pub warm_reads_peak: u32,
     /// The warm bootstrap's loss record.
     pub warm: WarmReport,
 }
@@ -93,6 +95,8 @@ pub struct WarmReport {
     pub suffix_unread: u64,
     /// `suffix_missed` counts suffix blocks whose decode returned `BlockHole::Unread`.
     pub suffix_missed: u64,
+    pub disputed_blocks: u64,
+    pub disputed_units: u32,
     /// `suffix_overlong` counts the suffixes recorded longer than their region.
     pub suffix_overlong: u64,
     /// The slot's entries a suffix entry superseded, and those withheld for a session the reader does not admit.
@@ -110,6 +114,7 @@ pub struct WarmReport {
     pub cause: Option<LoadCause>,
     /// `reason` can hold a `ClockReason` only when `cause` is `Some(LoadCause::Clock)`.
     pub reason: Option<ClockReason>,
+    /// `cold_root` records the cold attach decision and can be `false` even when the warm root gate passes.
     pub cold_root: bool,
 }
 
@@ -163,6 +168,7 @@ struct Record {
     peak_input_bytes: u64,
     peak_output_bytes: u64,
     held_units: u64,
+    warm_reads_peak: u32,
     suffix_missed: u64,
     suffix_overlong: u64,
     cause: Option<LoadCause>,
@@ -182,6 +188,8 @@ struct WarmRecord {
     suffix_tails: u32,
     suffix_dropped: u64,
     suffix_unread: u64,
+    disputed_blocks: u64,
+    disputed_units: u32,
     slot_superseded: u64,
     slot_withheld: u64,
     omitted: u64,
@@ -241,6 +249,10 @@ impl Recorder {
         self.report.held_units = units;
     }
 
+    pub(super) fn record_warm_reads(&mut self, outstanding: u32) {
+        self.report.warm_reads_peak = self.report.warm_reads_peak.max(outstanding);
+    }
+
     /// Records `load`'s damage and suffix report as the warm bootstrap's loss record.
     pub(super) fn warm_load(&mut self, load: &super::super::recovery::checkpoint::SlotLoad) {
         self.warm_loaded = true;
@@ -254,6 +266,8 @@ impl Recorder {
         warm.suffix_tails = load.suffix.tails.len() as u32;
         warm.suffix_dropped = load.suffix.dropped.len() as u64;
         warm.suffix_unread = load.suffix.unread.len() as u64;
+        warm.disputed_blocks = load.suffix.disputed.len() as u64;
+        warm.disputed_units = load.disputed_units;
         warm.slot_superseded = load.slot_superseded;
         warm.slot_withheld = load.slot_withheld;
         self.report.suffix_missed = load.suffix.missed;
@@ -266,7 +280,7 @@ impl Recorder {
 
     pub(super) fn warm_droppable(&self) -> bool {
         let report = &self.report;
-        let caused = matches!(report.cause, Some(LoadCause::Saved | LoadCause::Limit));
+        let caused = report.cause.is_some_and(LoadCause::droppable);
         caused && report.warm.unread_units == 0 && report.suffix_missed == 0
     }
 
@@ -301,6 +315,7 @@ impl Recorder {
             peak_input_bytes,
             peak_output_bytes,
             held_units,
+            warm_reads_peak,
             suffix_missed,
             suffix_overlong,
             cause,
@@ -317,6 +332,7 @@ impl Recorder {
             held_units,
             io_peak_bytes: 0,
             io_saturated_windows: 0,
+            warm_reads_peak,
             warm: WarmReport {
                 failed_units: warm.failed_units,
                 unread_units: warm.unread_units,
@@ -326,6 +342,8 @@ impl Recorder {
                 suffix_dropped: warm.suffix_dropped,
                 suffix_unread: warm.suffix_unread,
                 suffix_missed,
+                disputed_blocks: warm.disputed_blocks,
+                disputed_units: warm.disputed_units,
                 suffix_overlong,
                 slot_superseded: warm.slot_superseded,
                 slot_withheld: warm.slot_withheld,

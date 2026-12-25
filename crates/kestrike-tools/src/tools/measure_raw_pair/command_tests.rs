@@ -2,10 +2,13 @@
 //! with its sentence.
 
 use std::ffi::OsString;
+use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 
 use super::{USAGE, Word, admitted, arguments, decided};
 use crate::measure::bounds::COUNT_MAX;
+use crate::tools::measure_raw_pair::allowance::Given;
+use crate::tools::measure_raw_pair::allowance::tests::{GIVEN, given};
 use crate::tools::measure_raw_pair::plan;
 use crate::tools::measure_raw_pair::raw::LINE_MAX_BYTES;
 use crate::tools::measure_raw_pair::raw::tests::{WORKLOAD, paced};
@@ -15,12 +18,17 @@ fn words(args: &[&str]) -> Vec<OsString> {
 }
 
 /// Each word takes its flags once, in any order, and a missing word or flag, another word and another flag are
-/// usage faults.
+/// usage faults. `lines` takes the four values of the kind's value rules as given: each is required, a rate is
+/// a whole number of 1 or more and the share two whole numbers around one `/` with the second of 1 or more,
+/// each written in digits alone, and the name is one byte or more; a call that lacks one of the four or gives
+/// one in another form is a usage fault, with status 2. So is a peak rate under the sustained rate, where an
+/// equal pair is taken, a share whose first number is out of form, a value that begins with two hyphens,
+/// which the flags' reader refuses, and a value of bytes that are no UTF-8 text.
 #[test]
 fn each_word_takes_its_flags_and_another_form_is_a_usage_fault() {
     let plan = arguments(&words(&["plan", "--workload", "w.json"]));
     assert_eq!(plan, Ok((Word::Plan, PathBuf::from("w.json"))));
-    let given = [
+    let files = [
         "lines",
         "--wire",
         "b",
@@ -31,18 +39,43 @@ fn each_word_takes_its_flags_and_another_form_is_a_usage_fault() {
         "--workload",
         "w",
     ];
+    let passed = [&files[..], &GIVEN].concat();
     let word = Word::Lines {
         volume: PathBuf::from("a"),
         wire: PathBuf::from("b"),
         reference: PathBuf::from("h"),
+        given: given(),
         record: None,
     };
-    assert_eq!(arguments(&words(&given)), Ok((word, PathBuf::from("w"))));
-    let recorded = [&given[..], &["--record", "r.json"]].concat();
+    assert_eq!(arguments(&words(&passed)), Ok((word, PathBuf::from("w"))));
+    let recorded = [&passed[..], &["--record", "r.json"]].concat();
     let Ok((Word::Lines { record, .. }, _)) = arguments(&words(&recorded)) else {
         panic!("the record's flag is taken");
     };
     assert_eq!(record, Some(PathBuf::from("r.json")));
+    // Other values than the cases' move each member: the tool holds none of them.
+    let other = [
+        "--rule",
+        "another rule",
+        "--share",
+        "0/7",
+        "--peak-bits-per-s",
+        "18446744073709551615",
+        "--sustained-bits-per-s",
+        "1",
+    ];
+    let Ok((Word::Lines { given: taken, .. }, _)) =
+        arguments(&words(&[&files[..], &other].concat()))
+    else {
+        panic!("the four values are taken in any order");
+    };
+    let stated = Given {
+        sustained_bits: 1,
+        peak_bits: u64::MAX,
+        share: (0, 7),
+        rule: "another rule".to_owned(),
+    };
+    assert_eq!(taken, stated);
     let faults: [(&[&str], &str); 8] = [
         (&[], "the word is missing"),
         (&["tape", "--workload", "w"], "unknown word \"tape\""),
@@ -76,6 +109,87 @@ fn each_word_takes_its_flags_and_another_form_is_a_usage_fault() {
             2,
             "{args:?}"
         );
+    }
+    // A call without one of the four values, and one that gives a value in another form.
+    let digits = "takes a whole number of 1 or more, in digits alone";
+    let halves =
+        "--share takes two whole numbers around one /, in digits alone, the second of 1 or more";
+    for (flag, value, reason) in [
+        ("--sustained-bits-per-s", None, "is missing"),
+        ("--peak-bits-per-s", None, "is missing"),
+        ("--share", None, "is missing"),
+        ("--rule", None, "is missing"),
+        ("--sustained-bits-per-s", Some("0"), digits),
+        ("--sustained-bits-per-s", Some("+3750000000"), digits),
+        ("--peak-bits-per-s", Some("015000000000"), digits),
+        ("--peak-bits-per-s", Some("18446744073709551616"), digits),
+        ("--peak-bits-per-s", Some("15e9"), digits),
+        ("--share", Some("1/0"), halves),
+        ("--share", Some("1"), halves),
+        ("--share", Some("1/20/3"), halves),
+        ("--share", Some("0.05"), halves),
+        ("--share", Some("1/+20"), halves),
+        ("--share", Some("+1/20"), halves),
+        ("--share", Some("01/20"), halves),
+        (
+            "--peak-bits-per-s",
+            Some("3749999999"),
+            "takes a rate no lower than the sustained rate, and 3749999999 stands under 3750000000",
+        ),
+        (
+            "--rule",
+            Some(""),
+            "--rule takes a name of one byte or more",
+        ),
+    ] {
+        let mut args: Vec<&str> = files.to_vec();
+        for pair in GIVEN.chunks(2) {
+            match (pair[0] == flag, value) {
+                (false, _) => args.extend(pair),
+                (true, Some(value)) => args.extend([flag, value]),
+                (true, None) => {}
+            }
+        }
+        let fault = arguments(&words(&args)).expect_err("a usage fault");
+        assert!(
+            fault.starts_with(flag) && fault.contains(reason),
+            "{args:?}: {fault}"
+        );
+        let ended = decided("linux", "aarch64", &words(&args));
+        assert_eq!(ended.unwrap_err().0, 2, "{args:?}");
+    }
+    // A peak rate equal to the sustained rate is taken.
+    let level = [
+        "--sustained-bits-per-s",
+        "3750000000",
+        "--peak-bits-per-s",
+        "3750000000",
+        "--share",
+        "1/20",
+        "--rule",
+        "level",
+    ];
+    let Ok((Word::Lines { given: taken, .. }, _)) =
+        arguments(&words(&[&files[..], &level].concat()))
+    else {
+        panic!("a peak rate equal to the sustained rate is taken");
+    };
+    assert_eq!(
+        (taken.sustained_bits, taken.peak_bits),
+        (3_750_000_000, 3_750_000_000)
+    );
+    // A value that begins with two hyphens is refused by the flags' reader, a rule's name among them, and a
+    // value of bytes that are no UTF-8 text is no text.
+    let mut hyphens = words(&passed);
+    *hyphens.last_mut().expect("the rule's name") = "--named".into();
+    let mut bytes = words(&passed);
+    *bytes.last_mut().expect("the rule's name") = OsString::from_vec(vec![0xff]);
+    for (args, reason) in [
+        (hyphens, "\"--rule\" takes a value"),
+        (bytes, "--rule takes a text of UTF-8 bytes"),
+    ] {
+        assert_eq!(arguments(&args), Err(reason.to_owned()));
+        assert_eq!(decided("linux", "aarch64", &args).unwrap_err().0, 2);
     }
     let bounds = format!("at most {LINE_MAX_BYTES} bytes and a part at most {COUNT_MAX} rows");
     let usage: Vec<&str> = USAGE.split_whitespace().collect();
@@ -181,13 +295,14 @@ mod on_files {
     use crate::measure::workload::Workload;
     use crate::paths::tests::Scratch;
     use crate::restart::{rerun, started_again};
+    use crate::tools::measure_raw_pair::allowance::tests::{GIVEN, given};
     use crate::tools::measure_raw_pair::command::{
         Reference, USAGE, decided, judged, ran, recorded, stored,
     };
     use crate::tools::measure_raw_pair::derive::tests::{lost, printed};
     use crate::tools::measure_raw_pair::raw::tests::{
-        COMMIT, PATCHES, WORKLOAD, armed, held_open, plan_text, samples, samples_at, tape_sha256,
-        workload,
+        COMMIT, PATCHES, WORKLOAD, armed, bound, held_open, overdue, plan_text, samples,
+        samples_at, silent, silent_from, tape_sha256, unstated, workload,
     };
     use crate::tools::measure_raw_pair::raw::{
         Opened, QUEUE, QUEUE_PER_OBJECT, SPAN_GIB_MAX, Which,
@@ -233,6 +348,7 @@ mod on_files {
         args.push(paths[2].clone().into());
         args.push("--reference".into());
         args.push(paths[0].with_file_name("reference").into());
+        args.extend(words(&GIVEN));
         if let Some(record) = record {
             args.push("--record".into());
             args.push(record.into());
@@ -241,36 +357,43 @@ mod on_files {
     }
 
     /// `plan` writes the workload's plan, and `lines` the seven lines of the fixture files with one note for each
-    /// file's rows that count for no measure, behind them the arrival's form of the volume's open part, and, with
+    /// file's rows that count for no measure and, last of the notes ahead of the lines, the reference; behind
+    /// the lines stand its observations, the arrival's form of the volume's open part and, behind
+    /// that, the slot time that the rows of each of the wire's four rate parts occupied; and, with
     /// `--record`, the record for the path it names: the record is made only where the run asks for it. A record
     /// is created at a path that holds no entry alone, and one that is not created ends at status 1, a path under
     /// no directory among the causes. The arrival's form is one sentence on what it is and one for each of the
     /// fixture's four body sizes, in the classes' order: the counts of a size's four forms are its class's reads
     /// of the tape, 472, 577, 690 and 472, none of which ended otherwise; the tape's first row is a read of the
     /// second class, which lasts 2,000 microseconds from its intended send and 1,998 from its start, and is the
-    /// one read with no predecessor; and each fixture row starts 2 microseconds behind its intended send.
+    /// one read with no predecessor; and each fixture row starts 2 microseconds behind its intended send. The
+    /// four sentences of the wire's rate parts stand in the file's order behind the arrival's form, last of
+    /// the observations: each fixture part holds its rows at equal gaps over its second, each row for half its gap,
+    /// so each part's rows occupied 500,000 microseconds of its depth, 1 or 4, times 1,000,000.
     #[test]
     fn a_run_writes_the_plan_or_the_seven_lines_with_their_notes_and_the_record() {
         let (scratch, paths) = planted("raw-pair-written");
         let mut plan = words(&["plan", "--workload"]);
         plan.push(paths[0].clone().into());
-        let (text, notes, record) = decided("linux", "x86_64", &plan).unwrap();
+        let (text, [notes, observed], record) = decided("linux", "x86_64", &plan).unwrap();
         assert!(
             text.starts_with("object_bytes 8192 15743 241011 8076\n")
                 && text.ends_with("raw_flush false\n")
         );
-        assert_eq!((text.lines().count(), notes.len(), record), (8, 0, None));
-        let (text, notes, record) = decided("linux", "aarch64", &lines(&paths, None)).unwrap();
+        let sentences = notes.len() + observed.len();
+        assert_eq!((text.lines().count(), sentences, record), (8, 0, None));
+        let (text, [notes, observed], record) =
+            decided("linux", "aarch64", &lines(&paths, None)).unwrap();
         assert_eq!(
             text,
             printed(),
             "the seven lines the derivation's case computes by hand"
         );
-        assert_eq!((notes.len(), record), (8, None));
+        assert_eq!((notes.len(), observed.len(), record), (3, 9, None));
         assert!(notes[0].starts_with("volume: ") && notes[1].starts_with("wire: "));
-        assert!(notes[2].starts_with("arrival: the volume's open part by body size, "));
+        assert!(observed[0].starts_with("arrival: the volume's open part by body size, "));
         let sizes = [(8192, 472), (15743, 577), (241_011, 690), (8076, 472)];
-        for (note, (body, reads)) in notes[3..].iter().zip(sizes) {
+        for (note, (body, reads)) in observed[1..].iter().zip(sizes) {
             let figures = note.strip_prefix(&format!("arrival: {body} bytes: "));
             let figures = figures.unwrap_or_else(|| panic!("{note}"));
             let counted: usize = figures
@@ -286,14 +409,48 @@ mod on_files {
             let tail = "; ended otherwise 0; lag of a start behind its intended time, median 2 us, p99 2 us, greatest 2 us";
             assert!(figures.contains(first) && figures.ends_with(tail), "{note}");
         }
+        let parts = [("hit-1", 1), ("hit", 4), ("fill-1", 1), ("fill", 4)];
+        for (note, (name, depth)) in observed[5..].iter().zip(parts) {
+            let opening = format!(
+                "slots: the wire's part {name}: 500000 of {depth} times 1000000 slot-microseconds occupied "
+            );
+            assert!(note.starts_with(&opening), "{note}");
+        }
         let named = format!("reference: the commit {COMMIT} with the patch set {PATCHES}");
-        assert_eq!(notes[7], named, "the run states its reference last");
-        let output = judged(&workload(), &paths[1], &paths[2], &reference(), true).unwrap();
-        assert_eq!((&output.lines, &output.notes), (&text, &notes));
-        let unasked = judged(&workload(), &paths[1], &paths[2], &reference(), false).unwrap();
         assert_eq!(
-            (unasked.lines, unasked.notes, unasked.record),
-            (text, notes, None),
+            notes[2], named,
+            "the reference stands last of the notes ahead of the lines"
+        );
+        let output = judged(
+            &workload(),
+            &paths[1],
+            &paths[2],
+            &reference(),
+            &given(),
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            (&output.lines, &output.notes, &output.observed),
+            (&text, &notes, &observed)
+        );
+        let unasked = judged(
+            &workload(),
+            &paths[1],
+            &paths[2],
+            &reference(),
+            &given(),
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                unasked.lines,
+                unasked.notes,
+                unasked.observed,
+                unasked.record
+            ),
+            (text, notes, observed, None),
             "the same lines and notes, and no record where the run asks for none"
         );
         let held = output.record.expect("the record the run asks for");
@@ -316,6 +473,7 @@ mod on_files {
             &scratch.0.join("volume-5.samples"),
             &scratch.0.join("wire-5.samples"),
             &reference(),
+            &given(),
             false,
         );
         assert_eq!(
@@ -402,10 +560,13 @@ mod on_files {
     }
 
     /// What a run of `lines` writes on accepted files, in its order: the notes on standard error, the record at
-    /// its path, then the seven lines on standard output, at status 0. At a record path that holds an entry the
-    /// run ends at status 1 with the notes and its sentence on standard error, standard output unwritten and the
+    /// its path, then the seven lines on standard output and, behind them on standard error, the observations,
+    /// at status 0. At a record path that holds an entry the
+    /// run ends at status 1 with the notes, its sentence and the observations on standard error, standard
+    /// output unwritten and the
     /// entry's bytes kept. Where standard output takes no write the run ends at status 3 with the record written
-    /// whole. A usage fault ends at status 2 with the usage behind its sentence.
+    /// whole, and its sentence stands between the notes and the observations. A usage fault ends at status 2
+    /// with the usage behind its sentence.
     #[test]
     fn a_run_of_lines_writes_its_notes_then_the_record_then_the_lines() {
         let (scratch, paths) = planted("raw-pair-ran");
@@ -425,20 +586,35 @@ mod on_files {
                 String::from_utf8(err).expect("the sentences are UTF-8"),
             )
         };
-        let expected = judged(&workload(), &paths[1], &paths[2], &reference(), true).unwrap();
+        let expected = judged(
+            &workload(),
+            &paths[1],
+            &paths[2],
+            &reference(),
+            &given(),
+            true,
+        )
+        .unwrap();
         let held = expected.record.expect("the record the run asks for");
-        let notes: String = expected
-            .notes
-            .iter()
-            .map(|note| format!("measure-raw-pair: {note}\n"))
-            .collect();
+        let said = |sentences: &[String]| -> String {
+            let said = sentences.iter();
+            said.map(|note| format!("measure-raw-pair: {note}\n"))
+                .collect()
+        };
+        let (notes, observed) = (said(&expected.notes), said(&expected.observed));
         let fresh = scratch.0.join("record.json");
         let mut out = String::new();
-        assert_eq!(run(&fresh, &mut out, false), (0, notes.clone()));
+        assert_eq!(
+            run(&fresh, &mut out, false),
+            (0, format!("{notes}{observed}"))
+        );
         assert_eq!(out, printed());
         assert_eq!(fs::read_to_string(&fresh).unwrap(), held);
-        assert_eq!(notes.lines().count(), 8);
-        assert!(!notes.contains("MEASURE"), "no line on standard error");
+        assert_eq!((notes.lines().count(), observed.lines().count()), (3, 9));
+        assert!(
+            !notes.contains("MEASURE") && !observed.contains("MEASURE"),
+            "no line on standard error"
+        );
         let occupied = scratch.0.join("occupied.json");
         fs::write(&occupied, "an entry\n").unwrap();
         let mut out = String::new();
@@ -446,18 +622,22 @@ mod on_files {
         assert_eq!((status, out.as_str()), (1, ""));
         let sentence = format!("measure-raw-pair: {occupied:?}: the record is not created: ");
         assert!(
-            err.starts_with(&notes) && err[notes.len()..].starts_with(&sentence),
+            err.starts_with(&notes)
+                && err[notes.len()..].starts_with(&sentence)
+                && err.ends_with(&observed),
             "{err}"
         );
-        assert_eq!(err.lines().count(), 9);
+        assert_eq!(err.lines().count(), 13);
         assert_eq!(fs::read_to_string(&occupied).unwrap(), "an entry\n");
         let unwritten = scratch.0.join("unwritten.json");
         let mut out = String::new();
         let (status, err) = run(&unwritten, &mut out, true);
         assert_eq!((status, out.as_str()), (3, ""));
-        assert!(
-            err.ends_with("measure-raw-pair: the output is not written whole: no write\n"),
-            "{err}"
+        assert_eq!(
+            err,
+            format!(
+                "{notes}measure-raw-pair: the output is not written whole: no write\n{observed}"
+            )
         );
         assert_eq!(
             fs::read_to_string(&unwritten).unwrap(),
@@ -677,8 +857,10 @@ mod on_files {
         let opening = "{\"part\":\"hit\",\"depth\":4,\"begin_us\":";
         let at = text.lines().position(|line| line.starts_with(opening));
         let at = at.expect("the part's opening line");
-        let begin = text.lines().nth(at).and_then(|line| line.rsplit_once(':'));
-        let begin = begin.expect("the part's begin").1.trim_end_matches('}');
+        let line = text.lines().nth(at).expect("the part's opening line");
+        let (begin, _) = line[opening.len()..]
+            .split_once(',')
+            .expect("the part's counters");
         let rewritten = |(index, line): (usize, &str)| match index.checked_sub(at + 1) {
             Some(row) if row < rows => {
                 let rest = line.splitn(3, ',').nth(2).expect("a row's end");
@@ -772,6 +954,104 @@ mod on_files {
         );
     }
 
+    /// `lines` holds its printed throughput lines to the cap of the sustained rate it is given, and its record
+    /// states that rate and keeps the wire's rate uncapped. At 100,000,000 bits a second, 12,500,000 bytes a
+    /// second on the wire, the hits' cap is 12,129,739 body bytes a second (12,500,000 times 273,022 over
+    /// 281,356) and the fills' 12,089,520 (over 282,292): each throughput line of the fixture files, whose
+    /// figures all stand above its cap, prints the cap three times, and a note names each row's figures and
+    /// its cap. The five latency lines print as under the cases' own rates. The record states the given rate
+    /// and each direction's cap, and the wire's part `hit`, the slower of the two hit parts, keeps its rate
+    /// of 48,443,568, the value the line prints where no cap holds it.
+    #[test]
+    fn lines_prints_the_cap_of_the_given_sustained_rate_and_records_the_rate_uncapped() {
+        let (scratch, paths) = planted("raw-pair-capped");
+        let record = scratch.0.join("record.json");
+        let mut args = lines(&paths, Some(&record));
+        let flag = args.iter().position(|arg| arg == "--sustained-bits-per-s");
+        args[flag.expect("the flag") + 1] = "100000000".into();
+        let (text, [notes, _], written) = decided("linux", "aarch64", &args).unwrap();
+        let uncapped = printed();
+        let capped = [
+            r#"MEASURE {"target": "io2.hit-throughput", "value": 12129739, "low": 12129739, "high": 12129739}"#,
+            r#"MEASURE {"target": "io2.fill-throughput", "value": 12089520, "low": 12089520, "high": 12089520}"#,
+        ];
+        let expected: Vec<&str> = uncapped.lines().take(5).chain(capped).collect();
+        assert_eq!(text.lines().collect::<Vec<_>>(), expected);
+        for row in [
+            "hit-throughput: the value 48443568, the low 42239240 and the high 56059680 bytes a second are \
+             the part's figures, and each one above the cap of 12129739, the wire's limit at the sustained \
+             rate, prints as the cap",
+            "fill-throughput: the value 31073886, the low 22721330 and the high 41351490 bytes a second are \
+             the part's figures, and each one above the cap of 12089520, the wire's limit at the sustained \
+             rate, prints as the cap",
+        ] {
+            assert_eq!(notes.iter().filter(|note| *note == row).count(), 1, "{row}");
+        }
+        let (path, record) = written.expect("the record is asked");
+        assert_eq!(path, scratch.0.join("record.json"));
+        assert!(record.contains(
+            "\"allowance\":{\"rule\":\"regime-by-counter-and-tenths\",\"sustained_bits_per_s\":100000000,"
+        ));
+        let caps = |cap: u64| {
+            let stated = format!("\"cap_bytes_per_s\":{cap},\"regime\"");
+            record.matches(&stated).count()
+        };
+        assert_eq!((caps(12_129_739), caps(12_089_520)), (2, 2));
+        let wire = record.split_once("\"wire\":").expect("the wire's member").1;
+        let hit = wire
+            .split_once("{\"part\":\"hit\",")
+            .expect("the part hit")
+            .1;
+        let hit = hit
+            .split_once("{\"part\":\"fill-1\",")
+            .expect("the next part")
+            .0;
+        assert!(hit.contains("\"bytes_per_s\":48443568}"), "{hit}");
+    }
+
+    /// `lines` ends at a wire's file whose rate part holds no counters on a line, or holds them in another
+    /// form, at status 1 with the file's path, the line and the reader's sentence. A file that a raw wire case
+    /// wrote ahead of the member holds each line of its rate parts in the stamps' form alone, so it ends at the
+    /// opening line of its first rate part, line 3,004 of the fixture, as a file whose rate part lacks the
+    /// member; a client port's array of four counts on that line ends there as a member of another form. The
+    /// usage states both refusals.
+    #[test]
+    fn lines_ends_at_a_wire_s_file_whose_rate_part_lacks_the_counters_or_holds_another_form() {
+        let (scratch, paths) = planted("raw-pair-counters");
+        let judge = |name: &str, text: &str| {
+            let mut changed = paths.clone();
+            changed[2] = scratch.0.join(name);
+            fs::write(&changed[2], text).unwrap();
+            let ended = decided("linux", "aarch64", &lines(&changed, None));
+            (ended.unwrap_err(), changed[2].clone())
+        };
+        let wire = samples(Which::Wire, 3);
+        let member = bound(Which::Wire);
+        assert_eq!(
+            wire.matches(member).count(),
+            8,
+            "two lines of four rate parts"
+        );
+        let (ended, path) = judge("earlier.samples", &wire.replace(member, ""));
+        let lacks = "holds no counters of the two ports, which each line of a rate part of the wire holds: \
+                     the opening line of the part hit-1";
+        assert_eq!(ended, (1, format!("{path:?}: line 3004: {lacks}")));
+        let four = member.replacen("\"client\":[0,0,0,0,0]", "\"client\":[0,0,0,0]", 1);
+        let (ended, path) = judge("four.samples", &wire.replacen(member, &four, 1));
+        let formed = "holds counters that are not each port's five counts or null: the opening line of the \
+                      part hit-1";
+        assert_eq!(ended, (1, format!("{path:?}: line 3004: {formed}")));
+        let usage = usage();
+        for stated in [
+            "lines refuses a wire's file whose rate part lacks the member on either line, or holds it there \
+             in another form, with exit 1.",
+            "A wire's file that a raw wire case wrote ahead of the member is refused so, as a file whose \
+             rate part lacks it.",
+        ] {
+            assert!(usage.contains(stated), "the usage states: {stated}");
+        }
+    }
+
     /// The arrival's first sentence names a held read. A volume's file of a run that held a read gives the
     /// fixture's rows under its arm's header and the line of its held reads, so its sentences by body size are
     /// the default run's word for word, and its first sentence is the default run's with the clause that the
@@ -780,23 +1060,114 @@ mod on_files {
     #[test]
     fn the_arrival_s_first_sentence_names_the_held_read_of_a_run_that_held_one() {
         let (scratch, mut paths) = planted("raw-pair-held-arrival");
-        let plain = judged(&workload(), &paths[1], &paths[2], &reference(), false).unwrap();
+        let plain = judged(
+            &workload(),
+            &paths[1],
+            &paths[2],
+            &reference(),
+            &given(),
+            false,
+        )
+        .unwrap();
         paths[1] = scratch.0.join("held.samples");
         fs::write(&paths[1], armed(Some((7, 2)), false)).unwrap();
-        let held = judged(&workload(), &paths[1], &paths[2], &reference(), false).unwrap();
+        let held = judged(
+            &workload(),
+            &paths[1],
+            &paths[2],
+            &reference(),
+            &given(),
+            false,
+        )
+        .unwrap();
         // The held run's first note names its arm, ahead of the two notes on the files' rows.
-        assert_eq!((plain.notes.len(), held.notes.len()), (8, 9));
-        assert!(!plain.notes[2].contains("held"));
+        assert_eq!((plain.notes.len(), held.notes.len()), (3, 4));
+        assert_eq!(held.notes[1..], plain.notes[..]);
+        assert_eq!((plain.observed.len(), held.observed.len()), (9, 9));
+        assert!(!plain.observed[0].contains("held"));
         let clause = "; the run held one read in flight through the part, which is no row and stands in no \
                       form, so each form is of the rows alone and none says that the volume was idle";
-        assert_eq!(held.notes[3], format!("{}{clause}", plain.notes[2]));
-        assert_eq!(held.notes[4..], plain.notes[3..]);
+        assert_eq!(held.observed[0], format!("{}{clause}", plain.observed[0]));
+        assert_eq!(held.observed[1..], plain.observed[1..]);
+    }
+
+    /// The arrival's first sentence names the page lines that were not read. A volume's file whose failed
+    /// page lines hold no `state` is read for its rows: the reader reads no reading from it and states no
+    /// part of it as begun behind an unanswered reading, so its open part reads as that of a run with no
+    /// page command, also where the run's opening reading timed out. Here the volume's file is the one whose
+    /// first reading did not return inside the case's bound, with the `state` taken out of each failed
+    /// line: its first sentence is the common one with the clause that its failed page lines hold no state
+    /// and were not read, so that a page command may have stood unanswered beside the part's rows. The same
+    /// file with its states keeps the warning of the known timeout and names no unread line. The common
+    /// sentence says that none in flight is said of the sampled requests. A print that read the file with
+    /// no state as a run with no page command gives the common sentence alone.
+    ///
+    /// The clause is of the open part's own open reading, the run's first page request. In the file whose
+    /// fourth reading came out of sequence, with its states taken out, that reading returned a page, at
+    /// line 2, so no page command stood beside the open part's rows and the first sentence is the common
+    /// one alone. A print that names the unread lines for every file with no state gives that file the
+    /// clause.
+    #[test]
+    fn the_arrival_s_first_sentence_names_the_unread_page_lines_of_a_file_with_no_state() {
+        let (scratch, mut paths) = planted("raw-pair-stateless-arrival");
+        let plain = judged(
+            &workload(),
+            &paths[1],
+            &paths[2],
+            &reference(),
+            &given(),
+            false,
+        )
+        .unwrap();
+        let common = &plain.observed[0];
+        assert!(common.ends_with(
+            ", and none in flight says that no sampled request, a row of the part, was in flight"
+        ));
+        let late = "the reading asked at 994 did not return inside 1000000 microseconds";
+        let words = ["not ended", "ended", "ended", "ended"];
+        let timed_out = silent(&overdue(), ("unanswered", late), words);
+        let older = unstated(&timed_out);
+        assert!(older != timed_out && !older.contains("\"state\""));
+        paths[1] = scratch.0.join("timed-out.samples");
+        let first = |text: &str| {
+            fs::write(&paths[1], text).unwrap();
+            let output = judged(
+                &workload(),
+                &paths[1],
+                &paths[2],
+                &reference(),
+                &given(),
+                false,
+            );
+            output.unwrap().observed[0].clone()
+        };
+        let unread = "; the file's failed page lines hold no state and were not read, so a page command may \
+                      have stood unanswered beside the part's rows, which is no row and stands in no form: \
+                      each form is of the rows alone and none says that the volume was idle";
+        assert_eq!(first(&older), format!("{common}{unread}"));
+        let command = "; the part began behind a reading of the statistics page that did not return or came \
+                       out of sequence, so one page command may have stood unanswered beside its rows, which \
+                       is no row and stands in no form: each form is of the rows alone and none says that \
+                       the volume was idle";
+        assert_eq!(first(&timed_out), format!("{common}{command}"));
+        let stray = "the reading came out of sequence, as number 7 behind number 5";
+        let later = ["not ended", "not ended", "ended"];
+        let fourth = silent_from(
+            &samples(Which::Volume, 3),
+            3,
+            ("out-of-sequence", stray),
+            &later,
+        );
+        let returned = unstated(&fourth);
+        assert!(returned != fourth && returned.lines().nth(1).unwrap().contains("\"returned_us\""));
+        assert_eq!(&first(&returned), common);
     }
 
     /// A run whose wire's file holds no counting hit of the first class, where the volume's holds 472 counting
     /// reads of it, ends at status 0 with four lines on standard output: the three hit quantiles of the mix are
     /// not printed, and standard error names each with the class, the operations and both counts ahead of the
-    /// two sentences on the files' rows and the five of the arrival's form.
+    /// two sentences on the files' rows and the reference, with the five of the arrival's form and the four of
+    /// the wire's rate parts last.
     #[test]
     fn a_run_leaves_out_the_lines_of_a_class_with_no_transport_and_names_it() {
         let (scratch, mut paths) = planted("raw-pair-bare");
@@ -821,9 +1192,9 @@ mod on_files {
             sentences[..3],
             ["p50", "p90", "p99"].map(|row| format!("measure-raw-pair: hit-latency-{row}: {bare}"))
         );
-        assert_eq!(sentences.len(), 11);
+        assert_eq!(sentences.len(), 15);
         assert!(
-            sentences[5..10]
+            sentences[6..11]
                 .iter()
                 .all(|sentence| sentence.starts_with("measure-raw-pair: arrival: "))
         );
@@ -1132,7 +1503,8 @@ mod on_files {
     /// `lines` holds a pair of samples files to the run's reference, and agreement of the two files with each
     /// other is no fallback. The control: the fixture pair, whose files state the reference's commit and its
     /// patch set in both members, gives the seven lines as before, the record with the reference as its last
-    /// member, and the reference in the last sentence on standard error. The same pair with another digest
+    /// member, and the reference in the last sentence on standard error ahead of the observations. The same
+    /// pair with another digest
     /// in both members of both files, valid in every other respect, is refused with and without `--record`:
     /// status 1, the sentence with both paths, the commit and the digest the files state and the
     /// reference's commit and digest, no line and no record. So is a pair that states the reference's digest
@@ -1153,8 +1525,9 @@ mod on_files {
             (0, printed()),
             "the pair meets its reference"
         );
-        assert!(
-            err.ends_with(&format!("measure-raw-pair: {named}\n")),
+        assert_eq!(
+            err.lines().nth(2),
+            Some(format!("measure-raw-pair: {named}").as_str()),
             "{err}"
         );
         let member =

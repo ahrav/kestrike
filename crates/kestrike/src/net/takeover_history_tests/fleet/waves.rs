@@ -718,7 +718,8 @@ impl<'c> Fleet<'c> {
         let shown = !wide || self.waves.log.borrow().exiting.contains(&partner);
         // The apart case: once the zone's gate reads the first color done, the owner of `APART` runs a planned restart
         // no gate admitted, and the second color starts once the report the loop read last shows that exit. The
-        // controller sends that restart once no bring-up of the cell is listed ([`Fleet::rising_at`]). The gate
+        // controller sends the restart when [`Fleet::rising_at`] lists zero bring-ups for the cell and the cell's
+        // recovery sweep has zero GETs in flight. The gate
         // reads the color done behind the bring-up of each tenure it restarted, and a gate planted to read it done
         // earlier leaves the controller waiting: a cell at the start of its bring-up has no route, and a restart
         // handed to the new tenure inside its bring-up ends it under its recovery's sweep.
@@ -727,7 +728,10 @@ impl<'c> Fleet<'c> {
             && (self.reconcilers[r].zone_loop.as_ref())
                 .and_then(|zone_loop| zone_loop.deployed())
                 .is_some_and(|outcome| outcome.state == State::Done);
-        if apart && first_done && !self.controller(zone).injected && !self.rising_at(APART) {
+        let swept = !(self.flights.iter())
+            .any(|flight| flight.at == APART && matches!(flight.purpose, super::Purpose::Sweep));
+        let risen = !self.rising_at(APART) && swept;
+        if apart && first_done && !self.controller(zone).injected && risen {
             self.inject(APART);
             self.waves.controllers.entry(zone.0).or_default().injected = true;
         }
@@ -1050,20 +1054,25 @@ impl<'c> Fleet<'c> {
         self.waves.loading = (loading.into_iter())
             .filter(|&(_, _, at)| self.rising_at(at))
             .collect();
-        // The admitted restarts whose shard the report the loop read shows held or refused on the admitted host.
+        // The admitted restarts whose shard the report the loop read shows held or refused on the admitted host, by
+        // the gate's own predicate of a refused restart (`unhealthy` in `failover/rollout/grade.rs`): a hold, or a
+        // refused recovery but one of kind `fresh` on an entry that names no tenure, on which the gate does not halt.
         let held: Vec<u32> = match &survey.observation().zone {
             Ok(view) => (self.waves.pending.iter())
                 .filter(|(of, ..)| *of == zone.0)
                 .filter_map(|&(_, host, at, _)| {
+                    use crate::failover::report::{Hold, RecoveryKind, RecoveryOutcome};
                     let shard = self.cells[at].placement.shard;
                     let report = (view.hosts.iter())
                         .find(|seen| seen.entry.host.get() == host)
                         .and_then(|seen| seen.report.as_ref())?;
                     let refused = report.entries.iter().any(|entry| {
+                        let untenured_fresh = entry.recovery.kind == Some(RecoveryKind::Fresh)
+                            && entry.tenure.is_none();
                         entry.shard == shard
-                            && (entry.hold == Some(crate::failover::report::Hold::Held)
-                                || entry.recovery.outcome
-                                    == Some(crate::failover::report::RecoveryOutcome::Refused))
+                            && (entry.hold == Some(Hold::Held)
+                                || (entry.recovery.outcome == Some(RecoveryOutcome::Refused)
+                                    && !untenured_fresh))
                     });
                     refused.then_some(shard.get())
                 })

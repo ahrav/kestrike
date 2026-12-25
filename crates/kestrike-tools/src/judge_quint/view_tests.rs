@@ -149,7 +149,7 @@ fn the_native_properties_match_all_recorded_models() {
     for (model, expected) in rows.iter() {
         let model = model.to_str().unwrap();
         assert_eq!(
-            json::line_sorted(&properties::read(&top(), model).unwrap()),
+            json::line_sorted(&properties::read(&top(), &|_| true, model).unwrap()),
             json::line_sorted(expected),
             "{model}"
         );
