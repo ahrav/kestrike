@@ -216,9 +216,9 @@ coded!(fresh::Check = "fresh::Check":
     Records(error), Unobserved, Deposed, Restart, Reach(reach), PastLimit(past: fields), Volume(trigger), Origin,
     Exhausted(refusal),
     PageCap, Persist(error), EnrollWrite(error), EnrollRefused(refusal), Bump(error), Local(local), HostId(failed),
-    Register(failed), Acquire(failed), Report(failed), NotSole(refusal), Hold(error), Write(failed), Read(failed),
+    Register(failed), Acquire(failed), Report(failed), NotSole(refusal), Write(failed), Read(failed),
     Activation(fault), Confirm(error), Superseded, Named, Fencing(refusal), Fence(withdraw),
-    UnresolvedPage { page }, Release(error), Retention { original, error }
+    UnresolvedPage { page }, Retention { original, error }
 );
 coded!(takeover::Check = "takeover::Check":
     Records(error), Stale, Restart, PastLimit(past: fields), Exhausted(refusal), Volume(trigger), Predecessor,

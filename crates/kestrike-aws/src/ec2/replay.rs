@@ -178,7 +178,11 @@ impl Wire for Replay {
                 status,
                 body: body.into_bytes(),
             }),
-            Some(Answer::Lost(at, kind)) => Err(Lost { at, kind }),
+            Some(Answer::Lost(at, kind)) => Err(Lost {
+                at,
+                step: None,
+                kind,
+            }),
             None => panic!("request {} is past the script", state.sent.len()),
         }
     }
@@ -380,10 +384,12 @@ pub(crate) fn assert_each_fault_gives<O: Debug + PartialEq>(
             }),
             Expect::Lost(Stage::Connect, kind) => Err(Lost {
                 at: LostAt::Connect,
+                step: fault.step,
                 kind,
             }),
             Expect::Lost(Stage::Exchange, kind) => Err(Lost {
                 at: LostAt::Exchange,
+                step: None,
                 kind,
             }),
             Expect::Lost(Stage::Credentials, _) => panic!("{}: a credential fault", fault.name),
