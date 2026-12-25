@@ -1129,6 +1129,16 @@ fn tenure(
     parted && served && !latched
 }
 
+pub(super) fn launched_start(state: &Path, before: u64) -> Result<u64, String> {
+    let ordinal = before.saturating_add(1);
+    let last = last_start(state);
+    let last = last.map_err(|error| format!("the start history: {:?}", error.kind()))?;
+    match last == ordinal {
+        true => Ok(ordinal),
+        false => Err(format!("the launch left no start {ordinal}")),
+    }
+}
+
 /// `tenure_stopped_by` passes the pair to [`commands::tenure_stopped_by`] as idle only where `idle` is true and `ended` is `Clean` or `Unfinished`. Clean teardown preserves `ended`. If both teardown and `ended` report `Unproven`, the reason from `ended` takes precedence.
 pub(crate) fn tenure_stopped_by(
     idle: bool,
@@ -1414,17 +1424,6 @@ pub(super) fn ahead_of_launch(
 ) -> Result<(), String> {
     carried(exercise, workload_sha256, crash, None)?;
     instants::same_stream(&exercise.base.state, &exercise.base, crash)
-}
-
-pub(crate) fn launched_start(dir: &Path, before: u64) -> Result<u64, String> {
-    let ordinal = before.checked_add(1).ok_or("the start history is full")?;
-    match last_start(dir) {
-        Ok(last) if last == ordinal => Ok(ordinal),
-        Ok(last) => Err(format!(
-            "the state directory's last start is {last}, and this launch stood behind start {before}"
-        )),
-        Err(error) => Err(format!("the start history: {:?}", error.kind())),
-    }
 }
 
 /// `behind_launch` is the start's exit behind a launch that returned `exit`: [`armed`]'s exit behind a launch that
