@@ -128,6 +128,7 @@ pub struct ServingAuthority {
     pub(super) machine: Machine,
     pub(super) clock: Box<dyn ServingClock>,
     pub(super) now: u64,
+    pub(super) mark: std::cell::Cell<u64>,
     /// The latest deadline sample at the last clock fault, `None` before one. Every Report submitted before that
     /// fault carries a submission time at or below it, and [`Volume::submit_report`] submits only at a reading
     /// above it, so the owner's poll takes a Report as evidence only when it was submitted above it.
@@ -286,7 +287,7 @@ pub struct AuthorityReport {
     pub state: State,
     /// The `(g, a)` of the tenure's session.
     pub tenure: (ShardGeneration, ActivatedEpoch),
-    /// Report age measures serving-clock time since Report submission. The field is `None` when the serving window is absent or has [`Basis::Record`](super::fence::Basis::Record), or when the serving clock yields no reading or a value below the last deadline sample.
+    /// Report age measures serving-clock time since Report submission. The field is `None` when the serving window is absent or has [`Basis::Record`](super::fence::Basis::Record), or when the serving clock yields no reading or a value below the greatest reading the authority accepted.
     pub report_age_us: Option<u64>,
     /// What renews the tenure's serving window; `None` before the fencing boundary.
     pub basis: Option<super::fence::Basis>,
@@ -384,7 +385,15 @@ impl ServingAuthority {
 
     /// One serving-clock reading, `None` when it fails or lies before the latest deadline sample.
     pub(super) fn reading(&self) -> Option<u64> {
-        self.clock.now_us().filter(|now| *now >= self.now)
+        let floor = self.floor();
+        let now = self.clock.now_us().filter(|now| *now >= floor)?;
+        self.mark.set(now);
+        Some(now)
+    }
+
+    /// `floor` returns the later of the latest deadline sample and `mark`.
+    fn floor(&self) -> u64 {
+        self.now.max(self.mark.get())
     }
 
     /// A Report is eligible only if the clock range remaining after `reading` covers the saturating sum of `report_period` and `report_deadline`.
@@ -460,6 +469,7 @@ impl ServingAuthority {
             machine,
             clock,
             now: 0,
+            mark: std::cell::Cell::new(0),
             faulted_at: None,
             report: None,
             expired: None,
@@ -858,23 +868,28 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
     /// refusal through both and its stored Report through the deadline; the fault records its sample, which retires
     /// every earlier Report from the poll, and the deadline detaches the Report's command. Returns whether this pass
     /// recorded a clock fault.
+    ///
+    /// The pass reads through [`ServingAuthority::reading`], so a reading below a check's reading since the previous
+    /// pass is a clock fault. The fault records the last deadline sample as `faulted_at` and closes the window at
+    /// [`ServingAuthority::floor`], which becomes the sample.
     pub(crate) fn authority_deadlines(&mut self) -> bool {
         let a = &mut self.authority;
-        let now = a.clock.now_us();
-        let faulted = now.is_none_or(|now| now < a.now);
-        if faulted {
+        let now = a.reading();
+        if let Some(now) = now {
+            a.now = now;
+        } else {
             if a.machine.state() != State::Closed {
                 a.refusal = Some(AuthorityRefusal::Clock);
             }
             a.faulted_at = Some(a.now);
-            // The window closes at the latest sample before the fault is acknowledged, so a reading that unwinds below leaves it closed.
+            a.now = a.floor();
+            // The pass closes the window at the floor before it acknowledges the fault, so the window stays closed if the second clock read unwinds.
             a.machine.step(Event::Expire { now: a.now });
             a.clock.clear_suspend();
-            a.now = a.clock.now_us().map_or(a.now, |now| now.max(a.now));
+            a.now = a.reading().unwrap_or(a.now);
             a.machine.step(Event::Expire { now: a.now });
-        } else {
-            a.now = now.unwrap();
         }
+        let faulted = now.is_none();
         if let Some((command, _, submitted)) = self.authority.report
             && self.authority.now.saturating_sub(submitted)
                 > self.authority.bounds.report_deadline()
@@ -922,9 +937,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
 
     pub(crate) fn metadata_authorized(&self, kind: serving::MetadataKind) -> bool {
         self.authority
-            .clock
-            .now_us()
-            .filter(|now| *now >= self.authority.now)
+            .reading()
             .is_some_and(|now| self.metadata_admitted(kind, now))
     }
 
@@ -1410,6 +1423,8 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
     ///
     /// After the deadline pass and the [`Event::OwnHolder`] check, the dispatcher reads the fencing basis once. The record basis caps an [`Event::Expire`] stamp at the latest deadline sample. On the Report basis, if the stamp exceeds the sample, the dispatcher applies the expiry first at the sample to bound the window end, then at the stamp to keep the recorded close at or above the stamp.
     ///
+    /// For an [`Event::Metadata`] stamped above the deadline pass's sample, the dispatcher returns the machine's refusal at that sample or else at the stamp, and maps an admission at both to [`serving::Rejection::Unsupported`].
+    ///
     /// In `PreBoundary`, `Recovering` and `Serving`, a judged Report can open or renew a window. [`Machine::renew_after_close`] requires the Report's submission reading to exceed the recorded close for renewal. In `Withdrawn`, every judgment keeps the window closed.
     pub fn authority_event(&mut self, event: Event) -> Outcome {
         let faulted = self.authority_deadlines();
@@ -1420,9 +1435,19 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         }
         let record = self.record_basis();
         let event = match event {
-            Event::Metadata { token, now, kind } if faulted || record => Event::Metadata {
+            Event::Metadata { token, now, kind } if now > own => {
+                let machine = &self.authority.machine;
+                let refused = [own, now]
+                    .into_iter()
+                    .map(|at| machine.metadata(&token, at, kind))
+                    .find(|judged| !matches!(judged, Outcome::Admitted(_)));
+                let state = machine.state();
+                return refused
+                    .unwrap_or(Outcome::Rejected(serving::Rejection::Unsupported { state }));
+            }
+            Event::Metadata { token, kind, .. } if faulted || record => Event::Metadata {
                 token,
-                now: now.max(own),
+                now: own,
                 kind,
             },
             Event::Metadata { token, now, kind } => {
@@ -1737,7 +1762,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         };
         let a = &mut self.authority;
         // The reading follows the volume read that showed each newly seen ended pair.
-        let Some(seen) = a.clock.now_us().filter(|now| *now >= a.now) else {
+        let Some(seen) = a.reading() else {
             return Vec::new();
         };
         (a.ended).retain(|(pinned, _)| volume.ended_pairs().any(|held| held == pinned));
