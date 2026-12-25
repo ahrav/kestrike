@@ -11511,6 +11511,45 @@ fn control_an_owner_that_keeps_no_refused_invalidated_answers_eight_of_the_nine(
     );
 }
 
+/// One poll moves a kept answer into each slot of a reply ring that its send freed. Seventeen INVALIDATEs of peer 1 on one page are held when one page write begins, at the fixture's reply ring of 8: the ring takes eight answers and the owner keeps nine. The next poll sends the eight and leaves one answer kept: each of the eight slots its send freed took a kept answer. The seventeen INVALIDATED then leave in the order the owner offered them, and no reply is counted dropped.
+#[test]
+fn one_poll_moves_a_kept_invalidated_into_each_slot_its_send_freed() {
+    use super::owner_drain_tests::{invalidated, wire_invalidate};
+    use crate::storage::page_coverage::page_of;
+    use crate::storage::store_tests::record;
+    assert_eq!(OWNER.serve.replies, 8, "the fixture's reply ring");
+    scene(&PRINCIPALS, |mut scene| {
+        let store = crate::storage::store_tests::seeded_under(scene.owner.tenure());
+        let (fencing, mut client) = fenced_coverage(&store, scene.owner.tenure());
+        scene.owner.install_coverage(fencing).unwrap();
+        let pages = record().pages;
+        let names = (1..=u8::MAX).filter(|&n| page_of(&key(n), pages) == 0);
+        let asked: Vec<u64> = (1..=17)
+            .zip(names)
+            .map(|(slot, name)| wire_invalidate(&mut scene, slot, name).request)
+            .collect();
+        let mut acknowledged = Vec::new();
+        scene
+            .owner
+            .cover_pending(&mut client, &mut acknowledged, 0)
+            .unwrap();
+        assert_eq!(acknowledged.len(), 17, "one page write covers each");
+        let kept = |scene: &Scene<'_, '_>| scene.owner.kept_invalidated().len();
+        assert_eq!(kept(&scene), 9, "the ring of 8 took eight answers");
+        scene.turns(1);
+        let mut sent = invalidated(&mut scene);
+        assert_eq!(
+            (sent.len(), kept(&scene)),
+            (8, 1),
+            "one poll sends the ring's eight, and each slot it freed took a kept answer"
+        );
+        scene.turns(20);
+        sent.extend(invalidated(&mut scene));
+        assert_eq!(sent, asked, "the seventeen leave in the order offered");
+        assert_eq!(scene.owner.serve_report().dropped_replies, 0);
+    });
+}
+
 /// An INVALIDATE of an entry and session whose INVALIDATED the owner still keeps is a new pair. Sends toward peer 1 are blocked, so the ring stays full and the second INVALIDATE's answer stays kept while its entry is asked again. The owner holds the later INVALIDATE as a pair of its own and runs its removal, one step of the key's shard between two probing removals; the kept answer still names the earlier frame's session, request and sequence; and the new pair takes its own page write. Once sends resume, each answer leaves under its own request, in the order the owner offered them.
 #[test]
 fn an_invalidate_beside_a_kept_answer_of_its_entry_and_session_is_a_new_pair() {
@@ -11722,6 +11761,78 @@ fn a_kept_invalidated_waits_on_its_own_peer_s_ring_and_leaves_with_its_own_peer_
         let sent = scene.sent_of(0, Kind::Invalidated);
         let sent: Vec<u64> = sent.iter().map(|header| header.request).collect();
         assert_eq!(sent, asked[0], "another peer's retirement drops none");
+    });
+}
+
+/// Two peers that ask for one coverage entry each keep their own refused answer, at reply rings of one. Each peer first sends an INVALIDATE of a key of its own, and both then send an INVALIDATE of one shared key and interval under one request number. One page write acknowledges the shared entry once. Each ring takes its peer's first INVALIDATED, so the ring of each peer refuses the shared entry's answer, and the owner keeps one for each peer. Each peer then receives its two INVALIDATED whole, the shared entry's behind its own.
+#[test]
+fn two_peers_that_ask_for_one_entry_each_keep_their_own_refused_invalidated() {
+    use crate::storage::page_coverage::page_of;
+    use crate::storage::store_tests::record;
+    scene_with(ONE_REPLY_RING, &PRINCIPALS, |mut scene| {
+        let store = crate::storage::store_tests::seeded_under(scene.owner.tenure());
+        let (fencing, mut client) = fenced_coverage(&store, scene.owner.tenure());
+        scene.owner.install_coverage(fencing).unwrap();
+        let pages = record().pages;
+        let mut names = (1..=u8::MAX).filter(|&n| page_of(&key(n), pages) == 0);
+        let own = [names.next().unwrap(), names.next().unwrap()];
+        let shared = names.next().unwrap();
+        let interval = |header: &mut Header| {
+            header.allocation = 3;
+            header.offset = 5;
+        };
+        // Each peer's own key stands first, so its ring is full when the shared entry's answer is offered.
+        let mut asked = [Vec::new(), Vec::new()];
+        for slot in [1, 2] {
+            for peer in [0, 1] {
+                let name = if slot == 1 { own[peer] } else { shared };
+                let frame = scene.frame(peer, Kind::Invalidate, request(slot, 1), name, interval);
+                scene.inject(peer, &frame);
+                scene.turns(4);
+                asked[peer].push((request(slot, 1), key(name), 3, 5));
+            }
+        }
+        assert_eq!(
+            scene.owner.held_invalidations(),
+            4,
+            "each session holds the shared entry"
+        );
+        let entry = (key(shared), versions(3, 5));
+        let mut acknowledged = Vec::new();
+        scene
+            .owner
+            .cover_pending(&mut client, &mut acknowledged, 0)
+            .unwrap();
+        let of_shared = acknowledged.iter().filter(|held| **held == entry).count();
+        assert_eq!(
+            (acknowledged.len(), of_shared),
+            (3, 1),
+            "the shared entry is acknowledged once"
+        );
+        let kept = scene.owner.kept_invalidated().iter();
+        let kept: Vec<_> = kept
+            .map(|(asker, entry)| (asker.peer, asker.request, *entry))
+            .collect();
+        assert_eq!(
+            kept,
+            [
+                (PeerId(0), request(2, 1), entry),
+                (PeerId(1), request(2, 1), entry)
+            ],
+            "one kept answer of the shared entry for each peer"
+        );
+        scene.turns(4);
+        for peer in [0, 1] {
+            let sent = scene.sent_of(peer, Kind::Invalidated);
+            let sent: Vec<_> = sent
+                .iter()
+                .map(|header| (header.request, header.key, header.allocation, header.offset))
+                .collect();
+            assert_eq!(
+                sent, asked[peer],
+                "peer {peer} receives its two answers whole"
+            );
+        }
     });
 }
 
