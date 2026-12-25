@@ -295,16 +295,26 @@ fn file_at_its_limit() -> (PathBuf, std::fs::File, u64) {
 }
 
 /// A lab build's answer, as `main` gives it, in a child that starts with the default action for a write at the
-/// file size limit, whatever its parent's was, and whose standard error is a regular file at its soft size
-/// limit. The answer writes the lab line and then, for `reset` over a command line of another form, its usage
-/// with the status of a refused command line, and each write meets the limit: behind the answer's first act,
-/// which sets the write signals ignored, each fails as a write, the file keeps its size, and the word's status
-/// stands.
+/// file size limit and with that signal open on its thread, whatever action and mask it inherited, and whose
+/// standard error is a regular file at its soft size limit. The answer writes the lab line and then, for
+/// `reset` over a command line of another form, its usage with the status of a refused command line, and each
+/// write meets the limit: behind the answer's first act, which sets the write signals ignored, each fails as a
+/// write, the file keeps its size, and the word's status stands.
 fn unprotected() {
-    // An ignored signal stays ignored across the start of a process, so the child sets the default action.
+    // An ignored signal stays ignored across the start of a process, and a blocked one stays blocked on the
+    // thread that runs the case, so the child sets the default action and opens the signal on its thread.
     // SAFETY: sets one signal's action for this one-case child, which holds no handler of its own.
     let unset = unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_DFL) };
     assert_ne!(unset, libc::SIG_ERR, "the signal's default action is set");
+    // SAFETY: all-zero bytes are a valid set for `sigemptyset` to fill, `open` then holds `SIGXFSZ` alone,
+    // and a null old mask is valid.
+    let opened = unsafe {
+        let mut open: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut open);
+        libc::sigaddset(&mut open, libc::SIGXFSZ);
+        libc::pthread_sigmask(libc::SIG_UNBLOCK, &open, std::ptr::null_mut())
+    };
+    assert_eq!(opened, 0, "`SIGXFSZ` is open on the case's thread");
     let (path, file, size) = file_at_its_limit();
     let status = {
         let _filed = swapped(file.as_fd(), io::stderr().as_fd());
