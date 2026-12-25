@@ -864,8 +864,8 @@ fn a_wrong_figure_of_a_loads_report_over_a_right_set_fails_by_the_leg_that_names
 ///
 /// The note holds the blocks the load read below their suffix's certified end. Over an uncertified suffix, whose
 /// block the load read, it holds the earlier suffix's certified block alone. A certified block that the device
-/// delivered to no read is none of them. Neither is one below the record's cut, though the device delivered a read of
-/// its unit, nor one a region past its suffix's start, whose unit is that of the suffix's first block.
+/// delivered to no read is none of them, and neither is one below the record's cut, though the device delivered a
+/// read of its unit.
 #[test]
 fn a_refused_load_names_a_block_only_where_its_report_its_reads_and_a_recorded_fault_agree() {
     let region = region();
@@ -874,22 +874,17 @@ fn a_refused_load_names_a_block_only_where_its_report_its_reads_and_a_recorded_f
     let noted = serve_taken(&mut landed, c_host(), |_, serving, outcome| {
         assert_eq!(outcome, MetadataOutcome::Open);
         let (from, suffixes) = serving.journal;
-        let certified = |end| {
-            let mut earlier = suffixes.as_slice()[0];
-            (earlier.certified, earlier.end) = (end, end);
-            (from, Ancestry::new(&[earlier]).expect("one suffix"))
-        };
-        let (longer, lapped) = (certified(region + 2), certified(2 * region + 1));
-        [longer, lapped, (region + 1, suffixes)].map(|journal| {
+        let mut earlier = suffixes.as_slice()[0];
+        (earlier.certified, earlier.end) = (region + 2, region + 2);
+        let longer = Ancestry::new(&[earlier]).expect("one suffix");
+        [(from, longer), (region + 1, suffixes)].map(|journal| {
             serving.journal = journal;
             Load::noted(serving, Some(CUT), (0, &[]), 0, true).journal
         })
     });
     assert_eq!(landed.loads[0].journal, [replacement]);
-    let [unread, lapped, below] = noted;
+    let [unread, below] = noted;
     assert_eq!(unread, [replacement], "a certified block no read delivered");
-    let within = [replacement, removal];
-    assert_eq!(lapped, within, "a certified end one block past the region");
     assert_eq!(below, [0; 0], "a certified block below the cut");
 
     let (mut both, _) = suffixed(1, Suffix::Certified, Chain::Short);
@@ -898,11 +893,7 @@ fn a_refused_load_names_a_block_only_where_its_report_its_reads_and_a_recorded_f
     let damage = serve_taken(&mut both, c_host(), |_, serving, _| {
         serving.owner.recovery_report().warm.suffix_damage
     });
-    let rows = both.events.iter().filter_map(|event| match event {
-        Event::LoadRefused { unit, .. } => Some(*unit),
-        _ => None,
-    });
-    let rows: Vec<u32> = rows.collect();
+    let rows = refusals(&both);
     assert_eq!((damage, rows), (2, vec![replacement, removal]));
 
     let (mut world, _) = suffixed(1, Suffix::Certified, Chain::Short);
@@ -1027,6 +1018,66 @@ fn a_refused_load_names_a_block_only_where_its_report_its_reads_and_a_recorded_f
         };
         assert_eq!(load.refused_on(&rows, stale), named, "{what}");
     }
+}
+
+/// A load whose journal blocks the note cannot place, or whose suffix runs past the region, gets no refusal row: the
+/// history of each fails the retention rule by its rows alone, though the load read the damaged replacement block of
+/// a [`suffixed`] shard and a damage row names it.
+///
+/// In the first the fixture's layout becomes another one behind the attach, under which the removal's LSN has the unit
+/// of the replacement's block, so the note holds that unit under a wrong LSN. In the second A's certified suffix ends
+/// one block past the region from its start: the note holds each LSN of the region once and not the one behind it,
+/// which has the unit of the suffix's first block, and the load ends `Unloadable(Unreadable)`.
+#[test]
+fn a_load_of_another_layout_or_of_an_overlong_suffix_gets_no_refusal_row() {
+    use crate::storage::warm_sim::{regioned, shard_store_with};
+    let lost = (
+        Obligation::Restart,
+        "a retained entry outside every damage set was lost on host loss",
+    );
+    let region = region();
+    let replacement = block_unit(region);
+    let damaged = || {
+        let (mut world, _) = suffixed(1, Suffix::Certified, Chain::Short);
+        world.corrupt(replacement);
+        world
+    };
+
+    let mut world = damaged();
+    let (taken, _) = world.takeover(c_host());
+    let taken = taken.expect("the takeover");
+    let mut other = None;
+    let round = |_: &mut World, serving: &mut Serving<'_>| {
+        other.get_or_insert_with(|| regioned(2 * region - 1));
+        serving.step();
+    };
+    let ended = |_: &mut World, _: &mut Serving<'_>, outcome| outcome;
+    let outcome = serve_rounds(&mut world, taken, Source::Named, round, ended);
+    drop(other);
+    let stale = MetadataOutcome::Unloadable(LoadRefusal::StaleWrite);
+    assert_eq!(outcome, stale);
+    let load = &world.loads[0];
+    assert_eq!(load.slot, Err(OTHER_LAYOUT));
+    assert_eq!(load.journal, [replacement]);
+    assert_eq!(refusals(&world), [0; 0], "another layout");
+    assert_eq!(violated(world.judged_group(&[1, 4])), lost);
+
+    let mut world = damaged();
+    let record = restart_tests::shard_now(&world.records);
+    let mut suffixes = record.ancestry.as_slice().to_vec();
+    let own = suffixes.last_mut().expect("A's suffix");
+    let within = own.start..own.start + region;
+    (own.certified, own.end) = (within.end + 1, within.end + 1);
+    let journal = (record.cut, &suffixes[..]);
+    world.records = shard_store_with(world.a.named, false, record.attempts, journal);
+    fence_page_zero(&world.records);
+    let outcome = serve_taken(&mut world, c_host(), |_, _, outcome| outcome);
+    let unreadable = MetadataOutcome::Unloadable(LoadRefusal::Unreadable);
+    assert_eq!(outcome, unreadable);
+    let read: Vec<u32> = [region].into_iter().chain(within).map(block_unit).collect();
+    assert_eq!(world.loads[0].journal, read);
+    assert_eq!(refusals(&world), [0; 0], "an overlong suffix");
+    assert_eq!(violated(world.judged_group(&[1, 4])), lost);
 }
 
 /// A leg judges no load whose rows give it no ground, and the judgment stops on a note it cannot judge, on the

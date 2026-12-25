@@ -6634,6 +6634,15 @@ fn a_takeover_replays_the_suffixes_and_a_removal_that_never_landed_keeps_its_ent
     }
 }
 
+/// The units the refusal rows of `world` name, in row order.
+fn refusals(world: &World) -> Vec<u32> {
+    let rows = world.events.iter().filter_map(|event| match event {
+        Event::LoadRefused { unit, .. } => Some(*unit),
+        _ => None,
+    });
+    rows.collect()
+}
+
 /// A damaged certified journal block refuses the whole load, the ruled bound of a damaged journal history, and the
 /// history passes with every member of the refused cut excused by the block's recorded fault. The block is A's
 /// removal of object 3, on which no member depends, or the earlier tenure's replacement of object 2. The members are
@@ -6700,11 +6709,7 @@ fn a_damaged_certified_suffix_block_refuses_the_whole_load_and_excuses_every_mem
             *world.a.media.borrow() == damaged,
             "block {lsn}: every unit of the media is as the takeover found it"
         );
-        let refusals = world.events.iter().filter_map(|event| match event {
-            Event::LoadRefused { unit, .. } => Some(*unit),
-            _ => None,
-        });
-        let refusals: Vec<u32> = refusals.collect();
+        let refusals = refusals(&world);
         if !recorded {
             assert_eq!(Some(report), reported, "block {lsn}: the same report");
             assert_eq!(refusals, [0; 0], "block {lsn}: no recorded fault");
