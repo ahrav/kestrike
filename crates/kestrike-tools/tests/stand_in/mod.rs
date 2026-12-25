@@ -1,6 +1,7 @@
 //! Only the writer process holds a writable descriptor for the staged executable.
 
 use std::io::{self, Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -118,12 +119,22 @@ pub(crate) fn install_with(
         .stdout(Stdio::null())
         .stderr(log.try_clone()?);
     let dir = stage.directory().try_clone()?;
-    // SAFETY: the child inherits the directory fd and fchdir is async-signal-safe.
-    unsafe {
-        command.pre_exec(move || rustix::process::fchdir(&dir).map_err(Into::into));
-    }
+    let held = if cfg!(target_os = "linux") {
+        // The child resolves this path in its own descriptor table and enters the directory the
+        // stage holds open. The clone is above descriptor 2, which the redirections of the
+        // standard streams leave in place. Using `current_dir` lets the standard library use
+        // `posix_spawn` when eligible. The path requires procfs at `/proc`.
+        command.current_dir(format!("/proc/self/fd/{}", dir.as_raw_fd()));
+        Some(dir)
+    } else {
+        // SAFETY: the child inherits the directory fd and fchdir is async-signal-safe.
+        unsafe {
+            command.pre_exec(move || rustix::process::fchdir(&dir).map_err(Into::into));
+        }
+        None
+    };
     let mut child = Writer(Some(command.spawn()?));
-    drop(command);
+    drop((command, held));
     started(child.running())?;
     // The limit bounds the wait that follows the writer's start and the callback's return.
     let cutoff = Instant::now() + limit;
