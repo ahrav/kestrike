@@ -367,16 +367,17 @@ pub(super) fn read(bytes: Vec<u8>, workload: &Workload) -> Result<Run, String> {
         // those instants, so a later pair is held against the same error and the same passes,
         // or against an error that ended among those instants, whose second pass stands
         // behind every end among them.
-        let differ = turned(&mut ends, &due);
-        let mut among = ends.iter().copied().filter(|_| differ);
-        if let (Some(earlier), Some(later)) = (among.next(), among.next()) {
-            let held = |pass: u64| pass <= earlier;
-            let failed = errors.range(..later).next_back();
-            if failed.is_none_or(|failed| second_pass(rows, *failed).is_some_and(held)) {
-                return Err(refuse(
-                    "is first tried behind two ends of earlier samples that differ, at which \
-                     it was due",
-                ));
+        if turned(&mut ends, &due) {
+            let mut among = ends.iter().copied();
+            if let (Some(earlier), Some(later)) = (among.next(), among.next()) {
+                let held = |pass: u64| pass <= earlier;
+                let failed = errors.range(..later).next_back();
+                if failed.is_none_or(|failed| second_pass(rows, *failed).is_some_and(held)) {
+                    return Err(refuse(
+                        "is first tried behind two ends of earlier samples that differ, at \
+                         which it was due",
+                    ));
+                }
             }
         }
         if sample.stratum() == Stratum::Error {
