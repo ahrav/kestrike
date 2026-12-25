@@ -912,7 +912,7 @@
    "document": "docs/runbooks/failover/RB-handoff.md",
    "region": [{"step": "4", "field": "Deviation"}],
    "in": ["in schema 7 also from a `lineage` entry whose `entries.ended` reads `takeover` and from the owner's exit `overtaken` for the operation, each of which halts `takeover` once for the action and keeps its slot",
-          "A further change read under a standing `takeover` halt stays silent ([RB-wave](RB-wave.md) step 5)."],
+          "A further change read under a standing `takeover` halt stays silent ([RB-wave](RB-wave.md) step 6)."],
    "out": ["the kind is the grade's only reading of a takeover"]},
   {"case": "the_gate_releases_a_handoff_over_sealed_reports_only_where_the_transfer_moved_the_shard",
    "document": "docs/runbooks/failover/RB-handoff.md",

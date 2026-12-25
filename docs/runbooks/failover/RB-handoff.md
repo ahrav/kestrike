@@ -658,7 +658,7 @@
   halts `takeover` once for the action and keeps its slot (`took_over` in `failover/rollout/grade.rs`): a target
   that took the shard over there and reports no `entries.recovery.kind`, or
   that restarted after its takeover and reports `restart` or `lineage`, halts nothing on that reading alone. A
-  further change read under a standing `takeover` halt stays silent ([RB-wave](RB-wave.md) step 5). That restart reads `lineage` if it completed by
+  further change read under a standing `takeover` halt stays silent ([RB-wave](RB-wave.md) step 6). That restart reads `lineage` if it completed by
   preempting the former owner's recorded holder, or `restart` if it completed with the target's own pair holding
   at Report #1. A takeover from the owner's restarted tenure writes `E + 2`; the target's next restart bump at
   `E + 3` is too late for condition 6. A takeover from the admitted tenure writes `E + 1`; the next restart bump
