@@ -1149,9 +1149,21 @@ fn the_drain_behind_an_end_takes_what_the_child_left_whole_and_tells_where_its_b
 }
 
 /// The words of the shell's sources that would signal a process otherwise than through its descriptor, or
-/// with `SIGKILL`: a call of `kill`, the tool runner's signal by process ID, a wait by process ID.
+/// with `SIGKILL`, or wait for one by its process ID: a call of `kill`, `tgkill` or `killpg`, the tool
+/// runner's signal by process ID, the descriptor module's wait by process ID, the selector of such a wait,
+/// and the C library's `waitpid` and `waitid`, which the shell reaches through the descriptor module alone.
 fn signals_by_id(source: &str) -> Vec<&str> {
-    let by_id = ["kill", "kill_by_pid", "SIGKILL", "P_PID"];
+    let by_id = [
+        "kill",
+        "tgkill",
+        "killpg",
+        "kill_by_pid",
+        "SIGKILL",
+        "P_PID",
+        "wait_by_pid",
+        "waitpid",
+        "waitid",
+    ];
     let mut found = tokens(source);
     found.retain(|token| by_id.contains(token));
     found
@@ -1159,8 +1171,9 @@ fn signals_by_id(source: &str) -> Vec<&str> {
 
 /// Outside its cases the shell names no signal by process ID, no wait by process ID and no `SIGKILL`: its
 /// three sources hold none of those words outside comments, and the one signal they name is `SIGTERM`: in
-/// the hook's signal set, in its reset of the action, in its request and in the forward. A
-/// planted source that kills by process ID is told.
+/// the hook's signal set, in its reset of the action, in its request and in the forward. A planted source
+/// that waits by process ID through the descriptor module and through the C library, and kills by process
+/// ID, is told word for word.
 #[test]
 fn the_shell_s_sources_signal_by_no_process_id_and_name_no_sigkill() {
     let sources = [
@@ -1179,6 +1192,10 @@ fn the_shell_s_sources_signal_by_no_process_id_and_name_no_sigkill() {
         named, ["SIGTERM"; 4],
         "the hook's set, its reset and its request, and the forward"
     );
-    let planted = "fn stop(pid: i32) { unsafe { libc::kill(pid, libc::SIGKILL) }; }";
-    assert_eq!(signals_by_id(planted), ["kill", "SIGKILL"]);
+    let planted = "fn stop(child: &Child, pid: i32) { let _ = descriptor::wait_by_pid(child, true); \
+                   unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0); libc::kill(pid, libc::SIGKILL) }; }";
+    assert_eq!(
+        signals_by_id(planted),
+        ["wait_by_pid", "waitpid", "kill", "SIGKILL"]
+    );
 }
