@@ -6496,12 +6496,21 @@ fn a_finding_moved_away_is_stored_again_with_its_count_kept_and_no_second_line()
     let long = named("a claim", &"r".repeat(65));
     let twice = String::from_utf8(named("a claim", "r")).unwrap();
     let twice = twice.replacen('{', r#"{"run":0,"#, 1).into_bytes();
+    let outside = |member: &str, value: Value| {
+        let mut row: Value = serde_json::from_slice(&named("a claim", "r")).unwrap();
+        row[member] = value;
+        format!("{row}\n").into_bytes()
+    };
     for row in [
         bare.clone(),
         named("another claim", "r"),
         mangled,
         long,
         twice,
+        outside("build", json!("b")),
+        outside("rerun", json!("passed")),
+        outside("directory", json!("failures")),
+        outside("run", json!("0")),
     ] {
         std::fs::write(&list, &row).unwrap();
         repaired(session.root, &mut keys).unwrap();
@@ -6675,6 +6684,21 @@ fn a_start_that_ends_at_a_standing_run_directory_stores_that_run_as_refused() {
     );
     let last = read(&plan.root).unwrap().unwrap().last.unwrap();
     assert_eq!((last.run, last.refused), (3, vec!["3".to_owned()]));
+    let (appearing, mut absent) = (plan.root.join("runs/4/w0"), true);
+    let observe = move |step| {
+        if step == crate::step::Step::Rename && std::mem::take(&mut absent) {
+            left_at(&appearing, &claim);
+        }
+    };
+    let behind = opened(&plan, &worker, PEN, &locked).unwrap();
+    let held = crate::store::fixture::observed(observe, || behind.advance(None));
+    assert!(matches!(&held, Err(Error::Held(_))), "{held:?}");
+    drop(behind);
+    let last = read(&plan.root).unwrap().unwrap().last.unwrap();
+    assert_eq!((last.run, last.refused), (4, vec!["4".to_owned()]));
+    assert_eq!(started(&plan, &worker, PEN, &locked).unwrap().number, 5);
+    assert_eq!(names(&plan.root.join("runs/4/w0")), ["first-failure.claim"]);
+    assert!(findings(&plan.root).is_empty());
 }
 
 #[test]
@@ -6691,6 +6715,15 @@ fn a_root_that_counts_the_overflow_key_is_held_with_its_overflow_directory_moved
     );
     assert_eq!(read(&plan.root).unwrap().unwrap(), record);
     assert!(!plan.root.join("failures").exists());
+    record.keys.clear();
+    store(locked.dir(), &record).unwrap();
+    recorded_at(&plan.root, OTHER);
+    let uncounted = started(&plan, &worker, PEN, &locked).map(|session| session.number);
+    assert!(
+        matches!(&uncounted, Err(Error::Held(text)) if text.contains("past its 256 keys")),
+        "{uncounted:?}"
+    );
+    assert_eq!(count(&plan.root, OTHER), Some(1));
 }
 
 #[test]
@@ -7225,6 +7258,34 @@ fn a_change_at_the_stored_input_s_digest_read_keeps_or_holds_the_repeat() {
         }
         assert_eq!(count(&plan.root, "a claim"), Some(2), "{change}");
         assert_eq!(names(&artifacts), files.map(|(file, _)| file), "{change}");
+    }
+}
+
+#[test]
+fn a_host_fault_ahead_of_a_repeat_s_count_is_an_error_and_no_changed_input() {
+    use crate::step::{Outcome, Step};
+    session!(case, plan, worker, session);
+    let files = [
+        ("first-failure.claim", "a claim\n"),
+        ("first-failure.input", "the input"),
+    ];
+    filed(&session, &left(&session, "w0", &files)).unwrap();
+    let counted = left(&session, "w1", &files);
+    let (clean, reached) = crate::store::fixture::traced(|_| {}, || filed(&session, &counted));
+    assert!(!clean.unwrap().kept);
+    let store = reached
+        .iter()
+        .position(|step| *step == Step::Rename)
+        .unwrap();
+    let artifacts = left(&session, "w2", &files);
+    for (at, step) in reached[..store].iter().enumerate() {
+        let fault = Some((at, Outcome::Errno(libc::EIO)));
+        let filing = || filed(&session, &artifacts);
+        let (failed, _) = crate::store::fixture::scripted(fault, filing);
+        let failed = failed.unwrap();
+        assert!(failed.is_err(), "{at} {step:?}: {failed:?}");
+        assert_eq!(count(&plan.root, "a claim"), Some(2), "{at} {step:?}");
+        assert_eq!(names(&artifacts), files.map(|(file, _)| file), "{at}");
     }
 }
 
