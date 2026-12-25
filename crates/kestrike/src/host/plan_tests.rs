@@ -577,12 +577,13 @@ impl Volume {
         }
     }
 
-    /// The store and the media as they stand, over the same reservation table: what a restart behind a power cut
-    /// finds, since nothing the cut tenure does behind the copy reaches it.
+    /// The volume as a restart behind a power cut finds it: the store as it stands, copied, so that no record the
+    /// cut tenure writes on its way down reaches it, over the same media and the same reservation table. A cut
+    /// device lands its pending writes at the cut and writes nothing behind it, so the media need no copy.
     fn copied(&self) -> Self {
         Self {
             store: Shared(Rc::new(RefCell::new(self.store.0.borrow().clone()))),
-            media: Rc::new(RefCell::new(self.media.borrow().clone())),
+            media: Rc::clone(&self.media),
             registry: Rc::clone(&self.registry),
         }
     }
