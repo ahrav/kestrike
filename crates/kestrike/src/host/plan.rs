@@ -168,8 +168,7 @@
 //!   volume to the product of the two. Fewer rest while a PUT holds a slot. More than the count stay resident
 //!   for as long as maintenance cannot evict them: an object under a lease is not evicted, and a tenure whose
 //!   journal stands at its bound refuses each removal that needs a record, as the text on the delta region
-//!   says, until the tenure ends. A fresh tenure ahead of its first
-//!   publication records no removal and evicts.
+//!   says, until the tenure ends. A fresh tenure ahead of its first publication records no removal and evicts.
 //! - The plan refuses a sizing whose count by that rule is zero: beside one resident of `c` units the most
 //!   placeable units lie under the mark, so every placement of such an object reads short of units, and
 //!   maintenance evicts it once its lease ends. The check shows that one object of the largest size the
@@ -182,7 +181,8 @@
 //!   retirement and the return of its units: at one charge, one retired victim of the largest size stops every
 //!   claim until its units return. A case holds the admitted side of that window: a PUT whose claim arrives
 //!   beside one retired object of the largest charge is published under the cap's count. Outside that window
-//!   no case of this module tells the cap's count from one charge.
+//!   no case of this module shows a running owner's gain from the cap's count over one charge; the sizing
+//!   cases hold the allowance's value through the structural floor.
 //! - The retired allowance counts the units of every retired version until they return, whatever still holds
 //!   them: two retired objects of the largest charge stand at the allowance, and every claim beside them is
 //!   refused as storage pressure until the units of one return. An eviction's victim must fit the allowance
