@@ -1849,13 +1849,10 @@ fn candidate_under_another_shard_s_name(
     let candidate = hosts_of(&cell.volume(1))[1];
     cell.unenrolled.push(candidate.get());
     let entry = (volume(1), cell.volume(1).live(candidate).unwrap());
-    let slot_of = |cell: &Cell, number: u32| {
-        census_of(cell.store()).and_then(|census| census.slot(shard(number)))
-    };
     cell.run_until(40, |cell| {
-        cell.zone.requests.contains_key(&entry) && slot_of(cell, 2).is_some()
+        cell.zone.requests.contains_key(&entry) && slot(cell, 2).is_some()
     });
-    let slots = [1, 2].map(|number| slot_of(&cell, number).unwrap().host);
+    let slots = [1, 2].map(|number| slot(&cell, number).unwrap().host);
     assert_eq!(
         slots[0], candidate,
         "shard 1's slot stands on the candidate"
@@ -1972,8 +1969,7 @@ fn the_exit_under_another_shard_s_name_keeps_the_shard_s_census_slot_until_the_c
  {
     let moved = |cell: &Cell, _: Host| plant_shard(cell, 1, |record| record.attempts += 1);
     let (mut cell, candidate, _) = candidate_under_another_shard_s_name(moved);
-    let slot = |cell: &Cell| census_of(cell.store()).and_then(|census| census.slot(shard(1)));
-    let reserved = slot(&cell).unwrap();
+    let reserved = slot(&cell, 1).unwrap();
     assert_eq!(reserved.host, candidate);
     assert_ne!(reserved.target, Target::of(&cell.shard(1)));
     assert_eq!(cell.shard(1).standby, None);
@@ -1986,7 +1982,7 @@ fn the_exit_under_another_shard_s_name_keeps_the_shard_s_census_slot_until_the_c
             break;
         }
         assert_eq!(
-            slot(&cell),
+            slot(&cell, 1),
             Some(reserved),
             "the slot left ahead of the gone mark: {:?}",
             entry_steps(&seen, candidate)
@@ -2011,13 +2007,12 @@ fn the_exit_under_another_shard_s_name_keeps_the_shard_s_census_slot_until_the_c
 fn a_survey_that_cannot_read_the_named_shard_keeps_the_census_slot_of_an_exit_under_way() {
     let moved = |cell: &Cell, _: Host| plant_shard(cell, 1, |record| record.attempts += 1);
     let (mut cell, candidate, _) = candidate_under_another_shard_s_name(moved);
-    let slot = |cell: &Cell| census_of(cell.store()).and_then(|census| census.slot(shard(1)));
-    let reserved = slot(&cell).unwrap();
+    let reserved = slot(&cell, 1).unwrap();
     assert_ne!(reserved.target, Target::of(&cell.shard(1)));
     let kind = |cell: &Cell| (cell.volume(1).latest(candidate)).map(|(_, event)| event.kind);
     let mut seen = run(&mut cell, 20, |cell| kind(cell) == Some(EventKind::Ended));
     assert_eq!(kind(&cell), Some(EventKind::Ended));
-    assert_eq!(slot(&cell), Some(reserved));
+    assert_eq!(slot(&cell, 1), Some(reserved));
     cell.faults.borrow_mut().unread = Some(Key::Shard(shard(2)));
     let at = cell.now_us;
     let (survey, outcomes) = cell.tick();
@@ -2031,7 +2026,7 @@ fn a_survey_that_cannot_read_the_named_shard_keeps_the_census_slot_of_an_exit_un
     assert_eq!(entry_steps(&unread, candidate), []);
     assert_eq!(kind(&cell), Some(EventKind::Ended));
     assert_eq!(
-        slot(&cell),
+        slot(&cell, 1),
         Some(reserved),
         "the slot left on the survey that could not read the named shard: {unread:?}"
     );
@@ -2107,7 +2102,7 @@ fn the_exit_leaves_an_entry_the_other_shard_names_or_that_holds_a_pair(ends: boo
     let owner = |cell: &Cell, candidate: Host| {
         plant_shard(cell, 2, |record| record.owner = candidate);
     };
-    let slot = |cell: &Cell, candidate: Host| {
+    let reslot = |cell: &Cell, candidate: Host| {
         let mut census = reconciler_client(cell.store());
         let read = census.read::<Census>(Key::Standbys(ZONE)).unwrap();
         let moved = crate::failover::standbys::tests::rehosted(read.value(), shard(2), candidate);
@@ -2127,10 +2122,8 @@ fn the_exit_leaves_an_entry_the_other_shard_names_or_that_holds_a_pair(ends: boo
     type Stands<'a> = &'a dyn Fn(&Cell, Host) -> bool;
     let named = |cell: &Cell, candidate: Host| cell.shard(2).standby == Some(candidate);
     let owned = |cell: &Cell, candidate: Host| cell.shard(2).owner == candidate;
-    let slotted = |cell: &Cell, candidate: Host| {
-        let slot = census_of(cell.store()).and_then(|census| census.slot(shard(2)));
-        slot.is_some_and(|slot| slot.host == candidate)
-    };
+    let slotted =
+        |cell: &Cell, candidate: Host| slot(cell, 2).is_some_and(|slot| slot.host == candidate);
     let paired = |cell: &Cell, candidate: Host| cell.volume(1).enrolled(candidate).is_some();
     let unbind = |cell: &Cell, candidate: Host| {
         plant_volume(cell, 1, |held| {
@@ -2153,7 +2146,7 @@ fn the_exit_leaves_an_entry_the_other_shard_names_or_that_holds_a_pair(ends: boo
             &named,
         ),
         ("the other shard's record names it owner", &owner, &owned),
-        ("the other shard's slot stands on it", &slot, &slotted),
+        ("the other shard's slot stands on it", &reslot, &slotted),
         ("the entry holds an enrolled pair", &enrolled, &paired),
         ("the entry binds no instance", &unbind, &unbound),
     ];
