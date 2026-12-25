@@ -55,6 +55,8 @@ static NO_CASES: Value = Value::Array(Vec::new());
 ///   role's `env` declares, sorted; where the case's `inputs` holds a name of [`PATH_INPUTS`], no
 ///   [`mappings_identity`] and then the [`function_gap`] of the row; where it holds `CHANNEL[0]`, no
 ///   [`acknowledged_exchange`]; where the role's `after` is truthy, a falsy `ack`; a present `stop`;
+///   a present `device_stop`, the lane's word that the stop of the case's device functions is
+///   unproven, whatever its value;
 ///   the duration; a truthy `closed`; in a role that holds `kill`, a `killed` other than an object of
 ///   kind `killed` with an ordinal, or an `exit` other than -9, and in another role an `exit` other
 ///   than 0, an `executed` other than the case's `expected`, or no [`passing_summary`], read in that
@@ -422,6 +424,9 @@ impl Context<'_> {
                 str_of(stop),
                 "; its output is cut off"
             ));
+        }
+        if entry.get("device_stop").is_some() {
+            say(text!("records an unproven stop of its device functions"));
         }
         let seconds = read("seconds");
         let deadline = member(case, "the declared case", "deadline")?;

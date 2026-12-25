@@ -2384,22 +2384,22 @@ fn a_flip_onto_a_pending_transfer_s_target_halts_as_a_takeover_and_keeps_the_slo
     assert_eq!(gate.unreleased().count(), 1);
 }
 
-/// A fresh first acquisition's refusal is no refused restart. A restart of host 1 on shard 1 is admitted and stands
-/// unreleased. The shard then flips to its spare on the same host: the record names host 1 the owner of the
-/// replacement volume at the next generation with `E = 0`, and host 1's fresh first acquisition of that volume
-/// refuses and reruns. The host's report then holds the final entry of that refusal for the record's active
-/// volume: the role `owner`, no tenure, the kind `fresh` and the outcome `refused`. That entry states nothing of
-/// the restart the gate admitted on the volume before it, so the action grades `Inconclusive`, as an action does
-/// whose record left its generation with nothing unhealthy read, and the gate latches no halt on it. The kind
-/// `fresh` alone is left out: the same refusal under the kind `lineage`, under the kind `takeover`, which is no
-/// takeover of this action's on a record of another generation, and under no kind grades `RestartRefused`, and so
-/// does a hold beside the fresh refusal. The same entry under the kind `restart` is a refused restart, and the
-/// gate halts `RestartRefused` on it.
+/// A refused recovery of kind `fresh` on an entry with no tenure in the phase `starting` is no refused restart. A
+/// restart of host 1 on shard 1 is admitted and stands unreleased. The shard then flips to its spare on the same host:
+/// the record names host 1 the owner of the replacement volume at the next generation with `E = 0`, and host 1's fresh
+/// first acquisition of that volume refuses and reruns. The host's report then holds the final entry of that refusal
+/// for the record's active volume: the role `owner`, no tenure, the phase `starting`, the kind `fresh` and the outcome
+/// `refused`. That entry states nothing of the restart the gate admitted on the volume before it, so the action grades
+/// `Inconclusive`, as an action does whose record left its generation with nothing unhealthy read, and the gate
+/// latches no halt on it. The kind `fresh` alone is left out: the same refusal under the kind `lineage`, under the
+/// kind `takeover`, which is no takeover of this action's on a record of another generation, and under no kind grades
+/// `RestartRefused`, and so does a hold beside the fresh refusal. The same entry under the kind `restart` is a refused
+/// restart, and the gate halts `RestartRefused` on it.
 #[test]
 fn a_fresh_acquisition_s_refusal_on_a_replacement_volume_is_no_refused_restart() {
     use crate::failover::flip::flipped;
     use crate::failover::records::VolumeId;
-    use crate::failover::report::RecoveryKind;
+    use crate::failover::report::{Phase, RecoveryKind};
     let mut world = solo();
     let mut gate = super::gate();
     let restart = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]).admitted[0];
@@ -2426,6 +2426,7 @@ fn a_fresh_acquisition_s_refusal_on_a_replacement_volume_is_no_refused_restart()
             outcome: Some(RecoveryOutcome::Refused),
             ..Recovery::UNAVAILABLE
         },
+        phase: Some(Phase::Starting),
         ..bare("vol-0b", RecordedRole::Owner)
     };
     world.entries.insert(shard(1), refused);
@@ -2480,20 +2481,129 @@ fn a_fresh_acquisition_s_refusal_on_a_replacement_volume_is_no_refused_restart()
     );
 }
 
-/// The exemption of a fresh refusal is the untenured entry's alone. A restart of host 1 on shard 1 completes: the
+/// An untenured entry of a fresh refusal is exempt in the phase `starting` alone. As in the case above, a restart of
+/// host 1 on shard 1 stands unreleased and the shard flips to its spare on the same host. Host 1's report holds the
+/// final entry of a fresh first acquisition of the replacement volume that refused and reruns: the role `owner`, no
+/// tenure, the phase `starting`, the label `rerun` and the recovery part of an acquisition whose record read the store
+/// failed, as the alarm catalog's control `fresh_refused` states it: the kind `fresh`, the outcome `refused`, the
+/// check `records`, the next step `stop`, a store class, one attempt and an age. The action grades `Inconclusive` on
+/// it. The same entry with its phase alone changed grades `RestartRefused` in each other phase a report names,
+/// `recovering`, `held`, `standby`, `serving`, `withdrawn`, `closing` and `parked`, which states the gate's rule and
+/// no entry that a host builds. Those rows reject a predicate that holds the exemption in a second phase, one that
+/// denies it to `parked` and to no phase alone among them. Two more entries with no tenure, the kind `fresh` and the
+/// outcome `refused` grade `RestartRefused`: the entry in the phase `parked` with the label `retire` and the recovery
+/// part of the catalog's control `retirement_parked_fresh`, the form that control gives a fresh acquisition that
+/// refused with a request for the flip and parked, and the rerun's entry with its phase alone taken out. Last, the
+/// record stands one attempt up, as behind the acquisition's acknowledged bump, and the report holds the rerun's final
+/// entry for a Confirm read that the store failed there: the check `confirm` and the next step `restart`. It is the
+/// same exempt entry in the other form its builder gives it, and it grades `Inconclusive`: the next step is no part of
+/// the exemption. That row rejects a predicate that leaves an entry whose next step is `restart` out of the exemption.
+#[test]
+fn a_fresh_refusal_on_an_untenured_entry_in_another_phase_or_none_is_a_refused_restart() {
+    use crate::failover::flip::flipped;
+    use crate::failover::records::VolumeId;
+    use crate::failover::report::alarm_tests::controls;
+    use crate::failover::report::{Ended, Phase, RecoveryCheck, RecoveryNext};
+    let mut world = solo();
+    let mut gate = super::gate();
+    let restart = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]).admitted[0];
+    world.later(1);
+    let spare = VolumeId::new("vol-0b").unwrap();
+    let read = ShardRecord {
+        spare: Some((spare, host(1))),
+        ..world.records[&shard(1)]
+    };
+    world.records.insert(shard(1), flipped(&read).unwrap());
+    let rerun = VolumeEntry {
+        volume: spare,
+        shard: shard(1),
+        recovery: controls::fresh_refused().fault,
+        phase: Some(Phase::Starting),
+        ended: Some(Ended::Rerun),
+        ..bare("vol-0b", RecordedRole::Owner)
+    };
+    world.entries.insert(shard(1), rerun);
+    assert_eq!(
+        grade(&restart, &world.observation(), &bounds()),
+        Grade::Inconclusive,
+        "the final entry of a fresh acquisition that refused and reruns"
+    );
+    // Each phase but `Starting`, listed by hand: the report's table of its phases is private to its module.
+    let others = [
+        Phase::Recovering,
+        Phase::Held,
+        Phase::Standby,
+        Phase::Serving,
+        Phase::Withdrawn,
+        Phase::Closing,
+        Phase::Parked,
+    ];
+    for phase in others {
+        let moved = VolumeEntry {
+            phase: Some(phase),
+            ..rerun
+        };
+        world.entries.insert(shard(1), moved);
+        assert_eq!(
+            grade(&restart, &world.observation(), &bounds()),
+            Grade::Unhealthy(Reason::RestartRefused),
+            "the rerun's entry with its phase alone changed to {phase:?}"
+        );
+    }
+    let parked = VolumeEntry {
+        recovery: controls::retirement_parked_fresh().fault,
+        phase: Some(Phase::Parked),
+        ended: Some(Ended::Retire),
+        ..rerun
+    };
+    let unphased = VolumeEntry {
+        phase: None,
+        ..rerun
+    };
+    let grades = [parked, unphased].map(|entry| {
+        world.entries.insert(shard(1), entry);
+        grade(&restart, &world.observation(), &bounds())
+    });
+    assert_eq!(
+        grades,
+        [Grade::Unhealthy(Reason::RestartRefused); 2],
+        "the parked entry that asks to retire, then the rerun's entry with no phase"
+    );
+    world.records.get_mut(&shard(1)).unwrap().attempts = 1;
+    let bumped = VolumeEntry {
+        recovery: Recovery {
+            check: Some(RecoveryCheck::Confirm),
+            next: Some(RecoveryNext::Restart),
+            ..rerun.recovery
+        },
+        ..rerun
+    };
+    world.entries.insert(shard(1), bumped);
+    assert_eq!(
+        grade(&restart, &world.observation(), &bounds()),
+        Grade::Inconclusive,
+        "the rerun's final entry behind its bump, whose next step is a restart"
+    );
+}
+
+/// A fresh refusal is exempt on no entry that names a tenure. A restart of host 1 on shard 1 completes: the
 /// record stands one attempt above the admitted count and names a checkpoint of its tenure, and host 1's entry
 /// stands at the record's tenure, serving, with a served count of 10, so the tick grades `Healthy` and would release
-/// the restart. The same entry with the kind `fresh` and the outcome `refused` states a refused recovery at the
-/// record's tenure, which no early end's entry does (EARLY-END in `host::recover`): it grades `RestartRefused`
-/// ahead of basic evidence, the gate halts on it, and the restart keeps its slot.
+/// the restart. The entry reads the phase `starting`, the one phase in which an untenured fresh refusal is exempt, so
+/// its tenure alone denies the exemption. The same entry with the kind `fresh` and the outcome `refused` states a
+/// refused recovery at the record's tenure, which no early end's entry does (EARLY-END in `host::recover`): it grades
+/// `RestartRefused` ahead of basic evidence, the gate halts on it, and the restart keeps its slot. That grade rejects
+/// a predicate that exempts a fresh refusal in the phase `starting` whatever tenure its entry names: under it the
+/// refusal grades `Healthy`.
 #[test]
 fn a_fresh_refusal_on_an_entry_at_the_record_s_tenure_is_a_refused_restart_and_keeps_the_slot() {
-    use crate::failover::report::RecoveryKind;
+    use crate::failover::report::{Phase, RecoveryKind};
     let mut world = solo();
     let mut gate = super::gate();
     let restart = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]).admitted[0];
     world.later(20);
     world.complete(&restart);
+    world.entry(1).phase = Some(Phase::Starting);
     let record = world.records[&shard(1)];
     let entry = *world.entry(1);
     assert_eq!(

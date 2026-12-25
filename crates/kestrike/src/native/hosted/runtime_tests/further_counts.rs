@@ -556,13 +556,16 @@ fn the_port_s_two_stand_behind_the_stop_as_the_last_look_wrote_them() {
         begun: 3,
         left_up: 2,
     };
-    let started = spawn(Shell::new(Table::new(1, WORD_ONLY)), move |shell, tell| {
-        shell.port(None, written);
-        tell.send(Ok(Vec::new()));
-        Ok(ReleaseReport {
-            stages: vec![ReleaseStage::PortStop],
-        })
-    });
+    let started = spawn(
+        Shell::new(Table::new(1, WORD_ONLY), 1),
+        move |shell, tell| {
+            shell.port(None, written);
+            tell.send(Ok(Vec::new()));
+            Ok(ReleaseReport {
+                stages: vec![ReleaseStage::PortStop],
+            })
+        },
+    );
     let runtime = started.expect("a polling thread that tells its starter starts");
     let handle = runtime.handle();
     let two = || {
