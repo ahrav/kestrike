@@ -342,8 +342,9 @@ pub(super) fn read(bytes: Vec<u8>, workload: &Workload) -> Result<Run, String> {
             ));
         }
         // The instants at which the GET was due and not yet tried. The earlier first attempts
-        // stand in order, so the line before's is the last of them, and where another lies
-        // among these instants and that one does not, a line between the two was refused.
+        // stand in order, so the line before's is the last of them. Where another of them lies
+        // among these instants and the line before's does not, a line behind that other one
+        // was refused already, the line before itself where the two are neighbours.
         let due = sample.intended()..sample.attempted();
         let rows = &run.requests;
         while let Some(row) = rows.get(passed).filter(|row| row.start_us < due.start) {

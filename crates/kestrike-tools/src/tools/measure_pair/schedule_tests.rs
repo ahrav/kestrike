@@ -1168,14 +1168,16 @@ fn a_file_that_differs_in_several_points_is_refused_by_the_first() {
 
 /// The driver's open loop offers the steady GETs whose time has come in the tape's order and
 /// keeps each call's first offer, so the first attempts of the steady GET rows never run
-/// backwards. Two files are refused at the line of the later GET, with no line; with
+/// backwards. Four files are refused at the line of the later GET, with no line; with
 /// `--record` each ending is the same and no entry stands at the record's path. In the first a
 /// hit is first tried and started a microsecond behind the first attempt of the GET on the
 /// row behind it, ahead of its own end. In the second a miss is, and the GET stands two rows
 /// behind it, past the miss's fill: the rule keeps the first attempt of the GET before a fill
-/// and reads none of the fill's.
-/// A third file expects [`REVERSED`] on the later GET's line where `start_us` increases
-/// between the two GETs and `attempted_us` decreases.
+/// and reads none of the fill's. The third is the first with that GET ended in an error: the
+/// loop offers a GET in the tape's order whatever its outcome, and a rule that keeps the order
+/// over the hits and the misses alone passes over that GET and takes the file. The fourth is
+/// the first with the later GET started behind the earlier one's start: the starts of the two
+/// rows rise where their first attempts fall, and a rule that reads the starts takes the file.
 ///
 /// The controls are taken with the fixture's own seven lines, since no latency reads a first
 /// attempt or a start: the hit first tried and started at the first attempt of the GET behind
@@ -1193,14 +1195,14 @@ fn a_steady_get_first_tried_ahead_of_the_get_before_it_refuses_the_file() {
     );
     assert!(base[miss + 1].contains("\"fill\""), "{}", base[miss + 1]);
     let row = |at: usize| format!("line {}: {REVERSED}", at + 1);
-    let later_start = with(&base[hit + 1], 1, stamp(hit + 1, 8) + 2);
-    let rising = edited(&tried_at(&base, hit, stamp(hit + 1, 8) + 1), |lines| {
-        lines[hit + 1] = later_start
-    });
     let desk = Desk::new();
+    let late = tried_at(&base, hit, stamp(hit + 1, 8) + 1);
+    let later_start = with(&base[hit + 1], 1, stamp(hit + 1, 8) + 2);
+    let rising = edited(&late, |lines| lines[hit + 1] = later_start);
     for (lines, refusal) in [
-        (tried_at(&base, hit, stamp(hit + 1, 8) + 1), row(hit + 1)),
+        (late.clone(), row(hit + 1)),
         (tried_at(&base, miss, stamp(miss + 2, 8) + 1), row(miss + 2)),
+        (errored(&late, hit), row(hit + 1)),
         (rising, row(hit + 1)),
     ] {
         let ended = desk.lines(&lines, &[]);
