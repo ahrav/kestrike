@@ -1,31 +1,30 @@
 //! The mark of the boot: the entry [`BOOT_MARK_NAME`] of an owner's state directory, which holds the id of a
 //! boot in which a process may have taken the directory's device with no stop of it proven since. The
 //! measurement cell's owner lays it ahead of its attach or behind a stop it could not prove, so a mark can
-//! stand where no device was taken. A device
-//! with no IOMMU in front of it can go on writing the memory an ended process held, so a start that finds a
-//! mark of the running boot takes no memory for a device and touches none. The mark names a boot. The mark
-//! of the instance a bind bound ([`InstanceMark`](super::InstanceMark)) is another record: it names a kernel
-//! device object, and no file holds it. The boot id's form is the one the mappings record's boot field has.
+//! stand where no device was taken. A device with no IOMMU in front of it can go on writing the memory an
+//! ended process held, so a start that finds a mark of the running boot takes no memory for a device and
+//! touches none. The mark names a boot. The mark of the instance a bind bound
+//! ([`InstanceMark`](super::InstanceMark)) is another record: it names a kernel device object, and no file
+//! holds it. The boot id's form is the one the mappings record's boot field has.
 //!
 //! Invariants:
 //!
 //! - ONE-RECORD: the mark is the record the measurement cell's commands lodge and read under the same name.
 //!   [`MarkedBoot::of`] judges its bytes for an owner's admission and for the cell's checks of a stale mark,
-//!   which reach it through the cell's binding file. So an owner's
-//!   start and the cell's start, measure and stop read one record to learn that a driver of an earlier
-//!   process may still reach the device. Two other judgments of the same bytes stand, and a change of the
-//!   rule reaches them too: the one the cell's binding file holds for a tree whose bind module judges no
-//!   mark, and the one of the performance contract's check crate, which builds on the standard library
-//!   alone. The cell's install compares a mark with the boot's id byte for byte.
+//!   which reach it through the cell's binding file. So an owner's start and the cell's start, measure and
+//!   stop read one record to learn that a driver of an earlier process may still reach the device. Two other
+//!   judgments of the same bytes stand, and a change of the rule reaches them too: the one the cell's binding
+//!   file holds for a tree whose bind module judges no mark, and the one of the performance contract's check
+//!   crate, which builds on the standard library alone. The cell's install compares a mark with the boot's id
+//!   byte for byte.
 //! - REFUSED-BY-BOOT: [`OwnerLock::admit_boot`] refuses a mark that holds the running boot's id, a mark that
 //!   holds no boot's id, and any mark where the running boot's id is no boot's id or was not read. A mark that
 //!   holds the well-formed id of another boot is stale, and the admission removes it: the rule takes the end
 //!   of that boot, which a reboot of the host brings, as the end of every device's reach into the memory of
 //!   its processes. The two ids show another boot and nothing of a device. The admission takes the boot's id
-//!   and nothing else: no option,
-//!   environment word or flag of its caller lifts a mark of the running boot. The mark holds a boot's id and
-//!   no host's: a state directory is one host's own, and the admission judges a mark that another host laid
-//!   in it by its boot alone.
+//!   and nothing else: no option, environment word or flag of its caller lifts a mark of the running boot.
+//!   The mark holds a boot's id and no host's: a state directory is one host's own, and the admission judges
+//!   a mark that another host laid in it by its boot alone.
 //! - CREATE-ONLY: [`OwnerLock::lay_boot_mark`] writes and syncs a file that has no name and links it at the
 //!   mark's name, so the lay replaces no entry and stages none: an entry that stands at the name stays as it
 //!   stood, and the lay refuses. Behind the directory's sync the lay looks at the name once more and answers
@@ -34,28 +33,27 @@
 //!   one an admission read as stale, and never unlinks the mark's name. It looks at the name and, where the
 //!   name links another file, refuses with no rename. Else it renames the entry to a name of its own
 //!   process, with no entry replaced, compares the entry there with its file and, where they are one,
-//!   unlinks the process's name. An entry of another writer that reached the mark's name between the look
-//!   and the rename is not that file: the removal renames it back, with no entry replaced, and refuses.
+//!   unlinks the process's name. It renames the entry back, with no entry replaced, and refuses for two
+//!   reasons: the entry at the process's name is another file than its own, as an entry of another writer is
+//!   that reached the mark's name between the look and the rename, or its look at the process's name failed.
 //!   Where that return fails, as it does where a third entry took the mark's name meanwhile, the entry stays
 //!   at the process's name and the removal refuses with the return's error. An admission's removal also
-//!   reads its
-//!   file a second time, at the process's name, and renames the entry back and refuses where the bytes are
-//!   stale no longer.
+//!   reads its file a second time, at the process's name, and renames the entry back and refuses where that
+//!   read fails or finds the bytes stale no longer.
 //!
 //! Each of the three acts in the locked state directory, through the lock's held descriptor of it. The cell's
 //! commands write the same record by the directory's path, and a removal does not rest on every writer of the
 //! name holding the directory's lock at its write: it holds REMOVES-ITS-FILE. Its limits are the cell's: an
 //! entry that reaches the mark's name between a removal's look and its rename is absent from that name between
 //! the two renames; a process that ends between them, or a return that fails, leaves the entry at the
-//! process's name, where no admission reads it; an entry that
-//! stands at the process's name refuses the removal; the comparison at the process's name is one lookup, and
-//! the unlink and the return each take that name by another, so the removal rests on no other writer moving
-//! or replacing the entry at its process's name between them, and each writer of this tree renames to a name
-//! of its own process alone; and a stale mark whose bytes a writer changes in place
-//! behind the admission's second read is removed as that read found it. No writer of the mark changes its
-//! bytes in place: each
-//! replaces the entry, and the soak refuses a receipt under the mark's name, or under a name that opens with
-//! it, in the state directory whose lock it holds.
+//! process's name, where no admission reads it; an entry that stands at the process's name refuses the
+//! removal; the comparison at the process's name is one lookup, and the unlink and the return each take that
+//! name by another, so the removal rests on no other writer moving or replacing the entry at its process's
+//! name between them, and each writer of this tree renames to a name of its own process alone; and a stale
+//! mark whose bytes a writer changes in place behind the admission's second read is removed as that read
+//! found it. No writer of the mark changes its bytes in place: each replaces the entry, and the soak refuses
+//! a receipt under the mark's name, or under a name that opens with it, in the state directory whose lock it
+//! holds.
 //!
 //! When a start lays the mark and when it lifts it is its caller's rule: this module names no host and reads
 //! no configuration.
@@ -163,7 +161,8 @@ impl fmt::Display for BootMarkRefusal {
             ),
             Self::Displaced => write!(
                 f,
-                "{BOOT_MARK_NAME}: its name links another file than this process's, which stays as it stands"
+                "{BOOT_MARK_NAME}: its name links another file than the one this process laid or read, which \
+                 stays as it stands"
             ),
             Self::Step(step, error) => write!(f, "{BOOT_MARK_NAME}: {step}: {error}"),
         }
@@ -281,11 +280,11 @@ impl OwnerLock {
     /// [`BootMarkRefusal::Current`], [`BootMarkRefusal::Malformed`] or [`BootMarkRefusal::Unbooted`] by the
     /// mark's [`MarkedBoot`]; and [`BootMarkRefusal::Step`] for an entry that is no regular file or does not
     /// read. For a stale mark, the refusals of its removal: [`BootMarkRefusal::Displaced`] where the name
-    /// links another file than the one read, which stays; `Current`, `Malformed` or `Unbooted` where the
-    /// file, read a second time at the process's name, is stale no longer, with the entry back at the mark's
-    /// name; and `Step` for a step that failed, behind which
-    /// the stale mark stands at its name, stands at the process's name or is gone. Behind a return that
-    /// failed, the entry at the process's name is another writer's, which the mark's name no longer links.
+    /// links another file than the one read, which stays; `Current` or `Malformed` where the file, read a
+    /// second time at the process's name, is stale no longer, with the entry back at the mark's name; and
+    /// `Step` for a step that failed, behind which the stale mark stands at its name, stands at the
+    /// process's name or is gone. Behind a return that failed, the entry at the process's name can be another
+    /// writer's mark, which the mark's name no longer links.
     pub fn admit_boot(&self, boot: Option<&str>) -> Result<(), BootMarkRefusal> {
         let directory = self.directory();
         let file = match directory.regular(name(), false) {
@@ -302,25 +301,25 @@ impl OwnerLock {
     }
 
     /// Lays a mark that holds `boot`, the running boot's id, and syncs the directory behind it (CREATE-ONLY).
-    /// Its caller lays ahead of the first device it takes: a lay that fails leaves no mark of its own, and a
-    /// caller that held a device by then would stand with no mark to refuse the boot's later starts.
-    /// The file's mode is 0600, set on the file itself ahead of its first byte: the process's mask, and a
-    /// default ACL of the directory in the mask's place, take nothing from it, so the mark's owner reads it in
-    /// a later boot.
+    /// Its caller lays ahead of the first device it takes: a lay that fails removes its own mark where it
+    /// can, and a caller that held a device by then would stand with no mark to refuse the boot's later
+    /// starts. The file's mode is 0600, set on the file itself ahead of its first byte: the process's mask,
+    /// and a default ACL of the directory in the mask's place, take nothing from it, so the mark's owner reads
+    /// it in a later boot.
     ///
     /// # Errors
     ///
     /// With nothing linked: [`BootMarkRefusal::Unformed`] for a `boot` that is no boot's id, and
     /// [`BootMarkRefusal::Step`] for a file that could not be created, given its mode, written, synced or
-    /// linked.
-    /// [`BootMarkRefusal::Taken`] where the name links an entry, which stands as it stood. `Step` for a
-    /// directory sync that failed behind the link: the lay then removes its own mark and drops that removal's
-    /// answer. Where the removal fails too, the mark stands at its name, stands at the process's name or is
-    /// gone with its removal not synced, and only a mark at its own name refuses the boot's later starts.
-    /// Behind the directory's sync the lay looks
-    /// at the name once more and answers with the mark only where the name links the file it laid:
-    /// [`BootMarkRefusal::Displaced`] where it links another file, which stays, and `Step` where it links
-    /// nothing or the look fails, behind which the lay removes its own mark where that still stands.
+    /// linked. [`BootMarkRefusal::Taken`] where the name links an entry, which stands as it stood. `Step` for
+    /// a directory sync that failed behind the link: the lay then removes its own mark and drops that
+    /// removal's answer. Where the removal fails too, the mark stands at its name, stands at the process's
+    /// name or is gone with its removal not synced, and only a mark at its own name refuses the boot's later
+    /// starts. Behind the directory's sync the lay looks at the name once more and answers with the mark only
+    /// where the name links the file it laid: [`BootMarkRefusal::Displaced`] where it links another file,
+    /// which stays, and `Step` where it links nothing or the look fails, behind which the lay removes its own
+    /// mark where that still stands. The lay's cleanup is a removal: behind a return of its that failed, the
+    /// entry at the process's name can be another writer's mark, which the mark's name no longer links.
     pub fn lay_boot_mark(&self, boot: &str) -> Result<BootMark, BootMarkRefusal> {
         if !formed_boot_id(boot) {
             return Err(BootMarkRefusal::Unformed);
@@ -365,8 +364,8 @@ impl OwnerLock {
     ///
     /// [`BootMarkRefusal::Displaced`] where the name links another file, which stays;
     /// [`BootMarkRefusal::Step`] for a step that failed, behind which the mark stands at its name, stands
-    /// at the process's name or is gone. Behind a return that failed, the entry at the process's name is
-    /// another writer's, which the mark's name no longer links.
+    /// at the process's name or is gone. Behind a return that failed, the entry at the process's name can be
+    /// another writer's mark, which the mark's name no longer links.
     pub fn lift_boot_mark(&self, laid: BootMark) -> Result<(), BootMarkRefusal> {
         removed(self.directory(), &laid.0, None)
     }
