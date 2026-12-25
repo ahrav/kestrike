@@ -684,6 +684,7 @@ fn a_rebuild_refuses_kept_baselines_past_its_bound_and_a_shard_under_two_tenures
             generation: record.generation,
             attempts: record.attempts,
             marked: true,
+            taken: None,
         }
     };
     let rows = |count: usize| (1..=count as u32).map(move |at| row(at, 1));
@@ -1034,6 +1035,7 @@ fn the_gate_holds_at_most_max_kept_owners_through_a_rebuild_and_a_tick() {
             generation: record.generation,
             attempts: record.attempts,
             marked: true,
+            taken: None,
         }
     };
     let rows = || (100..100 + MAX_KEPT as u32).map(row);
