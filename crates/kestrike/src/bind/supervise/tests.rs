@@ -1,5 +1,7 @@
 //! The shell's cases, over stub children: each child is `sh` under one script, which marks itself as the
-//! volume's holder, prints what its act says and ends as its act says. A case that starts a child runs in a
+//! volume's holder, prints what its act says and ends as its act says. A child writes its line of `starts`
+//! last: once its lines stand written and, where it serves, its trap of `SIGTERM` stands, so a script that
+//! waits for that line signals or stops a child that is ready for it. A case that starts a child runs in a
 //! fresh process of the test executable (`exact_child`), on whose one test thread the shell runs, so the
 //! parent-death request of a child is tied to that thread and no other case's descriptors or locks stand in
 //! the process.
@@ -45,8 +47,8 @@ held=
 [ -r "$dir/holder" ] && read -r held < "$dir/holder"
 [ -n "$held" ] && [ -e "/proc/$held" ] && echo "$n beside $held" >> "$dir/beside"
 echo $$ > "$dir/holder"
-echo "$n $label $$" >> "$dir/starts"
-serve() { trap "$1" TERM; while :; do sleep 0.01; done; }
+began() { echo "$n $label $$" >> "$dir/starts"; }
+serve() { trap "$1" TERM; began; while :; do sleep 0.01; done; }
 case $act in
   serve) echo "open volume=vol-0a incarnation=$n opened-cold tenure=1.1"; serve 'exit 0' ;;
   linger) serve 'sleep 1; exit 0' ;;
@@ -55,7 +57,7 @@ case $act in
     echo "registrant volume=vol-0a key=7"
     echo "open volume=vol-0a incarnation=$n opened-cold tenure=2.1"
     serve 'exit 0' ;;
-  exit-*) exit "${act#exit-}" ;;
+  exit-*) began; exit "${act#exit-}" ;;
 esac
 "#;
 
