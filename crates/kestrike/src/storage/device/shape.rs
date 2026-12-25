@@ -62,24 +62,34 @@ pub enum ShapeRefusal {
 }
 
 impl AttachShape {
-    /// The `ebs` shape supports eight concurrent whole-object reads of single-extent objects.
+    /// The `ebs` shape serves 32 whole-object reads of single-extent objects that one client holds live at once.
     ///
     /// - `buffer_bytes` matches [`EXTENT_CHARGE_LIMIT`] (256 KiB), so one buffer holds a whole extent and one table
     ///   command of at most 256 KiB reads or writes it.
-    /// - `read_ops`, 8: one read operation record for each live read.
-    /// - `read_commands`, 8: each single-extent read needs one table slot. [`Volume::write_room`](crate::storage::Volume::write_room) counts lent read slots toward fill-write capacity.
+    /// - `read_ops`, 40: one read operation record for each live read. An owner admits a GET only while its live
+    ///   GET records, the draining ones among them, number fewer than the reads its volume backs, so the count of
+    ///   40 admits a client's 32 GETs in flight and 8 GET records that drain while its next GETs arrive. Nothing
+    ///   holds the draining records to 8: a GET that finds 40 GET records live is refused for request pressure.
+    /// - `read_commands`, 32: each single-extent read needs one table slot, so 32 reads hold a command at once and a read past them holds its read operation and waits for a slot. [`Volume::write_room`](crate::storage::Volume::write_room) counts lent read slots toward fill-write capacity: 37 table slots at the most on an idle volume that lends its read share under a driver of two reservation commands, with no read live and no metadata cell claimed.
     /// - `read_ahead`, 0: a read's one command carries its whole extent.
     /// - `metadata_commands`, 1: the least attach admits.
     /// - `write_join`, 0: disables write joining.
-    /// - `table_depth`, 16: eight read slots, one metadata slot, two reservation slots (the minimum
+    /// - `table_depth`, 40: 32 read slots, one metadata slot, two reservation slots (the minimum
     ///   [`ReservationLimits::new`](super::ReservationLimits::new) accepts) and five write slots, the
-    ///   `depth - read_commands - metadata_commands - report_commands` that attach gives fills' writes.
+    ///   `depth - read_commands - metadata_commands - report_commands` that attach gives fills' writes. A device
+    ///   whose grant selects this shape and whose queue grants fewer than 40 commands is refused before the attach.
+    ///
+    /// The cost stands in the arena: an owner's start holds [`BUFFERS_PER_READ`](crate::net::BUFFERS_PER_READ)
+    /// response buffers for each request slot a read backs ([`OwnerError::Capacity`](crate::net::OwnerError::Capacity)),
+    /// so the arena that backs the 40 read operations holds 80 read-response buffers, 20,971,520 bytes. A PUT's
+    /// record holds a slot of the owner's request table and no read operation record, so under an owner's request
+    /// table of 40 slots each PUT in flight leaves one slot fewer for GETs.
     pub const EBS: Self = Self {
-        read_ops: 8,
-        read_commands: 8,
+        read_ops: 40,
+        read_commands: 32,
         read_ahead: 0,
         buffer_bytes: EXTENT_CHARGE_LIMIT as u32,
-        table_depth: 16,
+        table_depth: 40,
         metadata_commands: 1,
         write_join: 0,
     };

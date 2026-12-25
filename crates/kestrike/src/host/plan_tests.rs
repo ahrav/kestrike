@@ -166,7 +166,7 @@ fn the_plan_of_the_lab_configuration_initializes_its_storage_and_validates_its_a
 }
 
 /// The serving gate admits the lab configuration's plan: its storage, its arena and its command table's depth
-/// hold the attach shape every serving gate compares, over a device that grants 16 queued commands of 256 KiB.
+/// hold the attach shape every serving gate compares, over a device that grants 40 queued commands of 256 KiB.
 #[test]
 fn the_serving_gate_admits_the_shape_of_the_lab_configurations_plan() {
     let plan = planned(&configured()).expect("the lab configuration plans");
@@ -183,7 +183,7 @@ fn the_serving_gate_admits_the_shape_of_the_lab_configurations_plan() {
     let (disk, _control) = attached(SimConfig {
         seed: 7,
         capacity: MEDIA,
-        queue_depth: 16,
+        queue_depth: 40,
         max_transfer: 262_144,
         form: StatusForm::Kernel,
         mode: Mode::Direct,
@@ -661,7 +661,7 @@ fn tenure(
     let sim = SimConfig {
         seed: 7,
         capacity: bytes,
-        queue_depth: 16,
+        queue_depth: 40,
         max_transfer: 262_144,
         form: StatusForm::Kernel,
         mode: Mode::Direct,

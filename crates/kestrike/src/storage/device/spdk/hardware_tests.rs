@@ -781,8 +781,11 @@ fn the_attached_driver_s_grant_selects_a_shape_that_attaches_again_at_its_table_
     };
     let refused = Refused::Stops(PATIENCE);
     let first = arena_on(TestPlatform::linux(), 16, 5);
-    let (registration, disk) = attach_as(&lock, &env, &first, config(24), (own, limits), refused)
-        .unwrap_or_else(|failure| panic!("{failure}"));
+    // The first attach asks for the table of `AttachShape::EBS`, the deeper of the two a grant selects, as the soak's first attach does.
+    let deepest = u32::from(AttachShape::EBS.table_depth);
+    let (registration, disk) =
+        attach_as(&lock, &env, &first, config(deepest), (own, limits), refused)
+            .unwrap_or_else(|failure| panic!("{failure}"));
     let facts = disk.attach_facts().expect("the attach's facts").clone();
     let depth = disk.geometry().queue_depth;
     let shape = AttachShape::granted(&disk, 8192);

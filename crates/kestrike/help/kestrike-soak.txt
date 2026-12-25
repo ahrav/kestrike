@@ -185,16 +185,17 @@ still land whole, so a receipt can end `passed` beside status 1 with
 seconds that its run line sets.
 
 The receipt grows by one cut line a window and is neither capped nor
-rotated. In a test build over the simulated device, three runs of 10
-seconds wrote 21.8 to 21.9 kB a second (764 to 767 lines a run, of 280 to
-308 bytes with the line feed): 79 MB an hour and 1.9 GB a day at that rate.
-A line grows with the digits of its window number and of the identities it
-lists. No run on a device has measured the rate there. Give the receipt's
-file system room for the run's windows times a line's length. From the
-first line of a new run on, the earlier receipt at that path is gone, and a
-run that is cut leaves a receipt with no `concluded` line. Keep a receipt
-by giving the next run a path that names another file: a symbolic link or a
-hard link to the earlier receipt names the same file, which the run empties.
+rotated. In a test build over the simulated device, nine runs of 10
+seconds wrote 22.2 to 22.5 kB a second (552 to 558 lines a run, of 280 to
+525 bytes with the line feed): 80 to 81 MB an hour and 1.9 GB a day at
+that rate. A line grows with the digits of its window number and of the
+identities it lists. No run on a device has measured the rate there. Give
+the receipt's file system room for the run's windows times a line's
+length. From the first line of a new run on, the earlier receipt at that
+path is gone, and a run that is cut leaves a receipt with no `concluded`
+line. Keep a receipt by giving the next run a path that names another
+file: a symbolic link or a hard link to the earlier receipt names the same
+file, which the run empties.
 
 The close reads back, once, each record the soak holds, ahead of its last
 cut, and judges each read as every read of the run. A pass therefore states
@@ -249,11 +250,11 @@ requests mode `0666`. The umask clears permission bits unless the directory
 has a default ACL, in which case the receipt inherits that ACL with
 permissions limited by `0666`.
 
-With 4 KiB reservation buffers, the soak run maps four 2 MiB hugepages on
+With 4 KiB reservation buffers, the soak run maps twelve 2 MiB hugepages on
 NUMA node 0 for its DMA arena. DPDK's own allocations draw from the same
 hugepage pool. Larger buffers require additional hugepages
-when the arena exceeds 8 MiB. In IOMMU mode the arena's registration
-requires a memlock limit of at least the arena's extent, 8 MiB for four
+when the arena exceeds 24 MiB. In IOMMU mode the arena's registration
+requires a memlock limit of at least the arena's extent, 24 MiB for twelve
 hugepages.
 
 The device acceptance mode:
