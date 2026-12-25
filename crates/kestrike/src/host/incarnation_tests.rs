@@ -36,7 +36,7 @@ use crate::failover::takeover::tests::{
     b_host, c_host, c_pair, instance_of, rewrite, rewrite_volume, stored_c, volume_now,
 };
 use crate::failover::withhold::Withhold;
-use crate::host::agent::tests::{boot_of, keys, projection, reader_key, reporting};
+use crate::host::agent::tests::{boot_of, directory, keys, reader_key, reporting};
 use crate::host::agent::{Agent, Inputs as Turn, RESTART_GRACE_US, STALE_US, Synced};
 use crate::host::cause::Cause;
 use crate::host::duties::tests::periods;
@@ -6603,9 +6603,7 @@ fn a_park_with_no_served_tenure_reads_silent_to_the_agent_past_the_restart_grace
         let statuses: Vec<Status> = link.status.take().into_iter().collect();
         let synced = Synced {
             records: &[shard_now(&store)],
-            version: 1,
-            placement: &placement,
-            keys: &projection(&placement),
+            directory: &directory(1, &placement),
         };
         let inputs = Turn {
             statuses: &statuses,
@@ -6668,9 +6666,7 @@ fn watching(
         let statuses: Vec<Status> = took.iter().copied().chain(sent).collect();
         let synced = Synced {
             records: &[record, named],
-            version: 1,
-            placement: &placement,
-            keys: &projection(&placement),
+            directory: &directory(1, &placement),
         };
         let inputs = Turn {
             statuses: &statuses,
@@ -7198,9 +7194,7 @@ fn a_park_whose_first_role_read_fails_takes_no_parked_status_at_a_later_read_of_
         let statuses: Vec<Status> = first.into_iter().chain(found).collect();
         let synced = Synced {
             records: &[shard_now(&behind)],
-            version: 1,
-            placement: &placement,
-            keys: &projection(&placement),
+            directory: &directory(1, &placement),
         };
         let inputs = Turn {
             statuses: &statuses,
@@ -7526,9 +7520,7 @@ fn a_name_that_lands_behind_a_park_s_judged_role_read_publishes_nothing_and_the_
             let statuses: Vec<Status> = first.into_iter().chain(found).collect();
             let synced = Synced {
                 records: &[shard_now(&behind)],
-                version: 1,
-                placement: &placement,
-                keys: &projection(&placement),
+                directory: &directory(1, &placement),
             };
             let inputs = Turn {
                 statuses: &statuses,
@@ -7665,9 +7657,7 @@ fn a_park_that_took_its_status_for_another_shard_s_name_ends_once_the_name_is_go
             let statuses: Vec<Status> = taken.take().into_iter().chain(found).collect();
             let synced = Synced {
                 records: &[shard_now(&behind)],
-                version: 1,
-                placement: &placement,
-                keys: &projection(&placement),
+                directory: &directory(1, &placement),
             };
             let inputs = Turn {
                 statuses: &statuses,
@@ -8107,9 +8097,7 @@ fn a_park_over_a_name_whose_shard_record_moved_to_another_owner_gives_the_agent_
         let statuses: Vec<Status> = first.into_iter().chain(found).collect();
         let synced = Synced {
             records: &[shard_now(&behind)],
-            version: 1,
-            placement: &placement,
-            keys: &projection(&placement),
+            directory: &directory(1, &placement),
         };
         let inputs = Turn {
             statuses: &statuses,
@@ -8289,9 +8277,7 @@ fn a_park_keeps_its_parked_status_in_the_agent_s_reports_across_the_staleness_bo
         let statuses: Vec<Status> = link.status.take().into_iter().collect();
         let synced = Synced {
             records: &[shard_now(&store)],
-            version: 1,
-            placement: &placement,
-            keys: &projection(&placement),
+            directory: &directory(1, &placement),
         };
         let inputs = Turn {
             statuses: &statuses,
@@ -8389,9 +8375,7 @@ fn a_living_park_publishes_through_store_outages_of_90_s_and_120_s_with_no_gap_p
             assert_eq!(parked.phase, Phase::Parked, "at {now} us");
             let synced = Synced {
                 records: &[record],
-                version: 1,
-                placement: &placement,
-                keys: &projection(&placement),
+                directory: &directory(1, &placement),
             };
             let inputs = Turn {
                 statuses: &[parked],
@@ -8786,9 +8770,7 @@ fn a_gate_reads_no_handled_exit_from_a_tenure_withdrawn_to_a_no_holder_hold_unde
     let (mut agent, placement) = agent_at(own);
     let synced = Synced {
         records: &[record],
-        version: 1,
-        placement: &placement,
-        keys: &projection(&placement),
+        directory: &directory(1, &placement),
     };
     let inputs = Turn {
         statuses: &[status],

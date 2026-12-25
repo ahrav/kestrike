@@ -4011,24 +4011,7 @@ impl<'c> Fleet<'c> {
         due && self.hosts[member].up == Up::Running
     }
 
-    /// The zone's placement as `member`'s agent syncs it.
-    fn placement(&self, member: usize) -> Vec<(Host, crate::failover::arbiter::Partition)> {
-        let zone = self.topology.members[member].zone;
-        (self.topology.members.iter())
-            .filter(|of| of.zone == zone)
-            .map(|of| (of.host, of.partition))
-            .collect()
-    }
-
-    fn agent_keys(&self, member: usize) -> Keys {
-        let of = self.topology.members[member];
-        Keys {
-            own: self.beat_keys[&of.host.get()],
-            probe: ProbeKey::derive(&host_key(of.host)),
-        }
-    }
-
-    fn host_projection(&self, zone: Zone) -> HostProjection {
+    fn host_directory(&self, zone: Zone) -> Directory<HostProjection> {
         let hosts: Vec<HostEntry> = (self.topology.members.iter())
             .filter(|of| of.zone == zone)
             .map(|of| HostEntry {
@@ -4059,11 +4042,7 @@ impl<'c> Fleet<'c> {
             hosts,
             shards: Vec::new(),
         };
-        let directory = Directory::<HostProjection>::new(listing, keys);
-        directory
-            .expect("the fleet's host directory")
-            .keys()
-            .clone()
+        Directory::new(listing, keys).expect("the fleet's host directory")
     }
 
     /// The build every agent's reports carry: in a scenario whose duties take planned requests, the wave's digest
@@ -4082,7 +4061,7 @@ impl<'c> Fleet<'c> {
     /// agent addressed its standby processes ([`Fleet::witnessed`]) are dropped: [`Fleet::unsent`] reads the running
     /// agent's alone.
     pub(super) fn boot_host(&mut self, member: usize) {
-        let keys = self.agent_keys(member);
+        let keys = Keys::of(&host_key(self.topology.members[member].host));
         let build = self.agent_build();
         let host = &mut self.hosts[member];
         host.boot += 1;
@@ -4149,8 +4128,8 @@ impl<'c> Fleet<'c> {
         self.beat_keys = (self.topology.members.iter())
             .map(|of| (of.host.get(), BeatKey::derive(&host_key(of.host))))
             .collect();
-        self.projections = (1..=self.config.shape.zones)
-            .map(|zone| (zone, self.host_projection(Zone(zone))))
+        self.directories = (1..=self.config.shape.zones)
+            .map(|zone| (zone, self.host_directory(Zone(zone))))
             .collect();
         if self.config.scenario.repairs() {
             self.seed_census();
@@ -4235,17 +4214,13 @@ impl<'c> Fleet<'c> {
         }
         let statuses = self.statuses(live, member, t);
         let resync = std::mem::take(&mut self.hosts[member].resync);
-        let placement = match resync {
-            true => self.placement(member),
-            false => Vec::new(),
-        };
         let zone = self.topology.members[member].zone;
         let headroom = self.headroom(live, member);
         let over_limit = !self.planted && self.config.planted_at(Plant::SampleOverLimit, member);
         let round = self.round;
         let since = round - self.host_start;
         let probe_keys = &self.probe_keys;
-        let keys = &self.projections[&zone.0];
+        let directory = &self.directories[&zone.0];
         let host = &mut self.hosts[member];
         let own = host.host;
         let (heartbeats, later): (Vec<_>, Vec<_>) =
@@ -4275,9 +4250,7 @@ impl<'c> Fleet<'c> {
         let probe_bytes: Vec<&[u8]> = probes.iter().map(|(_, b)| b.as_slice()).collect();
         let sync = resync.then_some(Synced {
             records: &host.records,
-            version: 1,
-            placement: &placement,
-            keys,
+            directory,
         });
         // The report codec carries a known gauge only at or below its limit, so the writer refuses a due report
         // of the planted sample.

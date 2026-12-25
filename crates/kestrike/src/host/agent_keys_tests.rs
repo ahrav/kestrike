@@ -3,22 +3,27 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::tests::{
-    OWN, REPORT_US, agent, beat_to, boot_of, dead_votes, fired, host_key, keys, nominations,
-    placement, planted, projection, projection_of, record, reporting, slices, status, synced,
-    votes_on,
+    OWN, REPORT_US, agent, at, beat_to, boot_of, dead_votes, directory, directory_keyed, fired,
+    host_key, keys, nominations, placement, planted, record, reporting, sent_request, slices,
+    status, synced,
 };
-use super::{Agent, Inputs, Outputs, Synced};
+use super::{Agent, Inputs, Keys, Outputs, Synced};
 use crate::failover::arbiter::Partition;
 use crate::failover::detect::Liveness;
 use crate::failover::detect::beat::{self, BeatError, BeatKey, Header};
-use crate::failover::detect::host::{ProbeRequest, WatchRefusal};
+use crate::failover::detect::host::{ProbeRequest, Reading, WatchRefusal};
 use crate::failover::detect::probe::{self, Message, ProbeError, ProbeKey};
 use crate::failover::detect::tests::{SILENT, bounds, clock, header, sealed};
-use crate::failover::records::{Host, ShardRecord};
+use crate::failover::records::{Host, ShardRecord, VolumeId};
 use crate::failover::report::Phase;
 use crate::failover::retire::Target;
 use crate::failover::sim::host;
-use crate::failover::zone_loop::directory::HostProjection;
+use crate::failover::sim::instance_of_host;
+use crate::failover::standbys::Zone;
+use crate::failover::zone_loop::directory::{
+    Color, DerivedKey, Directory, DirectoryRefusal, DirectoryState, HostEntry, HostProjection,
+    Listing, Placement,
+};
 use crate::host::HostGate;
 use crate::host::link::Status;
 
@@ -26,27 +31,23 @@ const OWNER: u64 = 11;
 const PROBERS: [u64; 2] = [21, 22];
 const STEP: u64 = 5;
 
-struct Listed {
-    version: u64,
-    placement: Vec<(Host, Partition)>,
-    keys: HostProjection,
-}
+struct Listed(Directory<HostProjection>);
 
 impl Listed {
     fn of(version: u64, placement: &[(Host, Partition)]) -> Self {
-        Self {
-            version,
-            placement: placement.to_vec(),
-            keys: projection(placement),
-        }
+        Self(directory(version, placement))
+    }
+
+    fn beside(version: u64, placement: &[(Host, Partition)], elsewhere: &[u64]) -> Self {
+        let elsewhere: Vec<Host> = elsewhere.iter().copied().map(host).collect();
+        let listed = (placement, &elsewhere[..]);
+        Self(directory_keyed(version, listed, host_key, host_key))
     }
 
     fn synced<'a>(&'a self, records: &'a [ShardRecord]) -> Synced<'a> {
         Synced {
             records,
-            version: self.version,
-            placement: &self.placement,
-            keys: &self.keys,
+            directory: &self.0,
         }
     }
 }
@@ -67,6 +68,17 @@ fn agent_of(own: u64) -> Agent {
     .unwrap()
 }
 
+fn agent_under(own: u64, host_key: &[u8; 32], boot: u8) -> Agent {
+    Agent::new(
+        &HostGate::qualified(),
+        (host(own), [boot; 16], 500 + u64::from(boot)),
+        bounds(),
+        Keys::of(host_key),
+        reporting(host(own), REPORT_US),
+    )
+    .unwrap()
+}
+
 #[derive(Default)]
 struct Mail {
     beats: Vec<Vec<u8>>,
@@ -77,7 +89,7 @@ struct Mail {
 struct Mesh {
     agents: BTreeMap<u64, Agent>,
     mail: BTreeMap<u64, Mail>,
-    nominated: Vec<Target>,
+    nominated: Vec<(VolumeId, Target)>,
     refused: BTreeSet<String>,
     suspecting: BTreeSet<u64>,
 }
@@ -90,8 +102,13 @@ impl Mesh {
     }
 
     fn step(&mut self, now: u64, listed: &Listed, records: &[ShardRecord]) {
+        self.step_each(now, |_| (listed, records));
+    }
+
+    fn step_each<'a>(&mut self, now: u64, view: impl Fn(u64) -> (&'a Listed, &'a [ShardRecord])) {
         let mut sent = Vec::new();
         for (own, agent) in &mut self.agents {
+            let (listed, records) = view(*own);
             let mail = self.mail.remove(own).unwrap_or_default();
             let waits = |r: &&ShardRecord| r.standby == Some(host(*own));
             let waiting = |r: &ShardRecord| Status {
@@ -111,8 +128,9 @@ impl Mesh {
                 },
             );
             if *own == OWN {
-                let targets = nominations(&out).into_iter().map(|(_, target, _)| target);
-                self.nominated.extend(targets);
+                let sent = nominations(&out).into_iter();
+                self.nominated
+                    .extend(sent.map(|(volume, target, _)| (volume, target)));
             }
             let refused = out.refused.iter().map(|refusal| format!("{refusal:?}"));
             let probes = out.probes_refused.iter().map(|r| format!("probe {r:?}"));
@@ -171,9 +189,10 @@ fn joined_standby() -> Mesh {
 #[test]
 fn a_shard_whose_standby_no_other_agent_can_hear_is_taken_over_when_its_owner_ends() {
     let mesh = joined_standby();
-    let target = Target::of(&zone(Some(OWN))[0]);
+    let record = zone(Some(OWN))[0];
+    let expected = (record.active, Target::of(&record));
     assert!(
-        !mesh.nominated.is_empty() && mesh.nominated.iter().all(|named| *named == target),
+        !mesh.nominated.is_empty() && mesh.nominated.iter().all(|named| *named == expected),
         "the owner ended at 100 and the run ends at 300: the standby's agent hands its process {:?}",
         mesh.nominated
     );
@@ -235,19 +254,26 @@ fn the_control_that_keeps_the_keys_of_its_first_sync_fails_both_joins() {
     );
 }
 
-const REKEYED: [u8; 32] = [0x5A; 32];
-
 fn rekeyed(version: u64, changed: u64) -> Listed {
-    let placement = placement();
-    let key = |h: Host| match h.get() == changed {
-        true => REKEYED,
+    rekeyed_in(version, &[changed], &[changed])
+}
+
+fn rekeyed_in(version: u64, beats: &[u64], probes: &[u64]) -> Listed {
+    let key = |changed: &[u64], h: Host| match changed.contains(&h.get()) {
+        true => rekeyed_key(h.get()),
         false => host_key(h),
     };
-    Listed {
+    let listed = (&placement()[..], &[][..]);
+    Listed(directory_keyed(
         version,
-        keys: projection_of(&placement, key),
-        placement,
-    }
+        listed,
+        |h| key(beats, h),
+        |h| key(probes, h),
+    ))
+}
+
+fn rekeyed_key(changed: u64) -> [u8; 32] {
+    [changed as u8 ^ 0x5A; 32]
 }
 
 fn sealed_under(header: &Header, host_key: &[u8; 32]) -> Vec<u8> {
@@ -316,13 +342,12 @@ fn a_key_that_changes_under_a_suspected_peer_ends_its_suspicion_and_leaves_the_o
     let (mut agent, nominated_at) = two_nominated();
     let changed = rekeyed(2, 11);
     let now = nominated_at + 10;
-    let votes = votes_on(&agent, |request| request.suspect == host(12));
-    let out = turned(&mut agent, now, Some(changed.synced(&records)), &[], &votes);
+    let out = turned(&mut agent, now, Some(changed.synced(&records)), &[], &[]);
     assert!(out.refused.is_empty(), "{:?}", out.refused);
     assert_eq!(
         owners(&out),
         [12],
-        "silence heard under host 11's earlier key nominates nothing; host 12 keeps its votes"
+        "silence heard under host 11's earlier key nominates nothing; host 12 is nominated on the votes it held"
     );
     let watch = agent.watch();
     assert_eq!(watch.liveness(host(11)), Some(Liveness::Alive));
@@ -373,7 +398,7 @@ fn a_heartbeat_sealed_under_a_peer_s_earlier_key_is_refused_by_its_tag_behind_th
         [WatchRefusal::Replay],
         "under the earlier key the floor refuses the heartbeat's second delivery"
     );
-    let changed = rekeyed(2, 11);
+    let changed = rekeyed_in(2, &[11], &[]);
     let out = turned(&mut agent, 5, Some(changed.synced(&records)), &[], &[]);
     assert!(out.refused.is_empty(), "{:?}", out.refused);
     let before = agent.watch().snapshot();
@@ -395,7 +420,7 @@ fn a_heartbeat_sealed_under_a_peer_s_earlier_key_is_refused_by_its_tag_behind_th
         (0, [0; 16]),
         "the agent acknowledges no heartbeat it admitted under the earlier key"
     );
-    let older_boot = sealed_under(&header(11, 4, 1), &REKEYED);
+    let older_boot = sealed_under(&header(11, 4, 1), &rekeyed_key(11));
     let out = turned(&mut agent, 11, None, &[older_boot], &[]);
     assert!(
         out.refused.is_empty(),
@@ -414,18 +439,19 @@ fn a_prober_whose_key_changes_votes_again_under_its_new_key() {
     let records = [record(1, 11, Some(OWN))];
     let mut agent = synced(&records, &[]);
     let mut now = 0;
-    loop {
+    let unanswered = loop {
         now += 10;
         assert!(
             now <= 90,
             "the silent owner is nominated inside nine windows"
         );
         let votes = dead_votes(&agent);
-        if owners(&turned(&mut agent, now, None, &[], &votes)) == [11] {
-            break;
+        let out = turned(&mut agent, now, None, &[], &votes);
+        if owners(&out) == [11] {
+            break sent_request(&out, PROBERS[1]);
         }
-    }
-    let changed = rekeyed(2, PROBERS[0]);
+    };
+    let changed = rekeyed_in(2, &[], &[PROBERS[0]]);
     now += 10;
     let out = turned(&mut agent, now, Some(changed.synced(&records)), &[], &[]);
     assert!(out.refused.is_empty(), "{:?}", out.refused);
@@ -433,6 +459,13 @@ fn a_prober_whose_key_changes_votes_again_under_its_new_key() {
         owners(&out),
         [0; 0],
         "the vote host 21 cast under its earlier key no longer counts toward the quorum"
+    );
+    let late = answer_under(unanswered, PROBERS[1], &host_key(host(PROBERS[1])));
+    let out = turned(&mut agent, now + 1, None, &[], &[late]);
+    assert_eq!(
+        (out.probes_refused, out.refused),
+        (vec![], vec![WatchRefusal::Stale]),
+        "host 22's reply to the request of the earlier cycle is bound and authentic, and that cycle is closed"
     );
     let mut refused = Vec::new();
     for _ in 0..6 {
@@ -466,7 +499,7 @@ fn a_prober_whose_key_changes_votes_again_under_its_new_key() {
         let votes: Vec<Vec<u8>> = (asked.iter())
             .flat_map(|request| {
                 [
-                    answer_under(*request, PROBERS[0], &REKEYED),
+                    answer_under(*request, PROBERS[0], &rekeyed_key(PROBERS[0])),
                     answer_under(*request, PROBERS[1], &host_key(host(PROBERS[1]))),
                 ]
             })
@@ -483,6 +516,11 @@ fn a_prober_whose_key_changes_votes_again_under_its_new_key() {
         [11],
         "host 21's votes under its new key complete the quorum"
     );
+}
+
+fn other_records() -> [Vec<ShardRecord>; 2] {
+    let more = vec![record(1, 11, Some(OWN)), record(2, 21, Some(OWN))];
+    [more, Vec::new()]
 }
 
 fn refused_whole(first: &Listed, refused: Synced<'_>) -> Vec<WatchRefusal> {
@@ -503,6 +541,11 @@ fn refused_whole(first: &Listed, refused: Synced<'_>) -> Vec<WatchRefusal> {
         "the turn sends the heartbeats of a turn with no sync, to the placement in force"
     );
     assert_eq!(subject.watch().snapshot(), twin.watch().snapshot());
+    assert_eq!(
+        (subject.version, &subject.roles, &subject.standby_named),
+        (twin.version, &twin.roles, &twin.standby_named),
+        "the version in force and the roles of the records in force"
+    );
     let next = sealed(&header(11, 5, 8), &[], OWN);
     for agent in [&mut *subject, &mut *twin] {
         let again = turned(
@@ -528,42 +571,54 @@ fn a_sync_below_the_version_in_force_changes_nothing() {
     let older = rekeyed(1, 11);
     let fewer = Listed::of(1, &placed(&[OWN, 11, 21]));
     for stale in [&older, &fewer] {
-        let records = [record(1, 11, Some(OWN)), record(2, 21, Some(OWN))];
-        assert_eq!(
-            refused_whole(&first, stale.synced(&records)),
-            [WatchRefusal::Version]
-        );
-        assert_eq!(
-            refused_whole(&first, stale.synced(&[])),
-            [WatchRefusal::Version]
-        );
+        for records in other_records() {
+            assert_eq!(
+                refused_whole(&first, stale.synced(&records)),
+                [WatchRefusal::Version]
+            );
+        }
     }
 }
 
 #[test]
-fn a_sync_whose_keys_lack_a_placed_host_is_refused() {
-    let first = Listed::of(1, &placement());
-    let records = [record(1, 11, Some(OWN))];
-    let lacking = Listed {
-        version: 2,
-        placement: placement(),
-        keys: projection(&placed(&[OWN, 11, 12, 13, 21, 22])),
+fn a_key_list_that_lacks_a_listed_host_builds_no_directory_to_sync() {
+    let entry = |&(host, partition): &(Host, Partition)| HostEntry {
+        host,
+        instance: instance_of_host(host),
+        placement: Placement {
+            zone: Zone(1),
+            partition,
+            color: Color(0),
+        },
+        state: DirectoryState::Active,
     };
+    let listing = Listing {
+        version: 2,
+        zone: Zone(1),
+        zone_hold: false,
+        host_roles_max: 1,
+        hosts: placement().iter().map(entry).collect(),
+        shards: Vec::new(),
+    };
+    let pair = |h: u64| {
+        let key = host_key(host(h));
+        [
+            (host(h), DerivedKey::Heartbeat(BeatKey::derive(&key))),
+            (host(h), DerivedKey::Probe(ProbeKey::derive(&key))),
+        ]
+    };
+    let keyed = |hosts: &[u64]| hosts.iter().copied().flat_map(pair).collect();
+    let lacking: Vec<(Host, DerivedKey)> = keyed(&[OWN, 11, 12, 13, 21, 22]);
+    let built = Directory::<HostProjection>::new(listing.clone(), lacking);
     assert_eq!(
-        refused_whole(&first, lacking.synced(&records)),
-        [WatchRefusal::Unkeyed(host(14))],
-        "hosts 14 and 31 are placed without keys, and host 14 stands first in the placement"
+        built.err(),
+        Some(DirectoryRefusal::MissingKey(host(14))),
+        "hosts 14 and 31 are listed without keys, and host 14 is the lower"
     );
-    let mut fresh = agent();
-    let out = turned(&mut fresh, 0, Some(lacking.synced(&records)), &[], &[]);
-    assert_eq!(out.refused, [WatchRefusal::Unkeyed(host(14))]);
-    assert_eq!(out.heartbeats, [], "the agent holds no placement");
-    let out = turned(&mut fresh, 10, Some(first.synced(&records)), &[], &[]);
-    assert!(
-        out.refused.is_empty(),
-        "the refused version is not in force, so a lower one is taken: {:?}",
-        out.refused
-    );
+    let mut one_kind: Vec<(Host, DerivedKey)> = keyed(&[OWN, 11, 12, 13, 14, 21, 22, 31]);
+    one_kind.pop();
+    let built = Directory::<HostProjection>::new(listing, one_kind);
+    assert_eq!(built.err(), Some(DirectoryRefusal::MissingKey(host(31))));
 }
 
 #[test]
@@ -601,45 +656,33 @@ fn a_sync_at_the_version_in_force_takes_its_records_over_the_same_placement_and_
 #[test]
 fn a_sync_that_names_the_version_in_force_with_another_placement_or_other_keys_is_refused() {
     let first = Listed::of(1, &placement());
-    let records = [record(1, 11, Some(OWN))];
     let moved: Vec<(Host, Partition)> = (placement().into_iter())
         .map(|(h, p)| (h, if h == host(31) { Partition(6) } else { p }))
         .collect();
-    let mut reordered = placement();
-    reordered.swap(4, 5);
-    let mut wider = placement();
-    wider.push((host(99), Partition(7)));
-    let placements = [moved, reordered, placed(&[OWN, 11, 12, 13, 14, 21, 22])];
-    for other in placements {
-        let listed = Listed {
-            version: 1,
-            placement: other,
-            keys: projection(&placement()),
-        };
-        assert_eq!(
-            refused_whole(&first, listed.synced(&records)),
-            [WatchRefusal::Divergent],
-            "another placement: {:?}",
-            listed.placement
-        );
-    }
-    let keys = [
-        rekeyed(1, 31).keys,
-        rekeyed(1, 11).keys,
-        projection(&placed(&[OWN, 11, 12, 13, 14, 21, 22])),
-        projection(&wider),
+    let fewer = placed(&[OWN, 11, 12, 13, 14, 21, 22]);
+    let others = [
+        ("host 31 in another partition", Listed::of(1, &moved)),
+        (
+            "host 31 in another zone, with its keys",
+            Listed::beside(1, &fewer, &[31]),
+        ),
+        ("host 31's keys", rekeyed(1, 31)),
+        ("host 11's heartbeat key", rekeyed_in(1, &[11], &[])),
+        ("host 11's probe key", rekeyed_in(1, &[], &[11])),
+        ("no host 31", Listed::of(1, &fewer)),
+        (
+            "a host 99 of another zone",
+            Listed::beside(1, &placement(), &[99]),
+        ),
     ];
-    for (at, other) in keys.into_iter().enumerate() {
-        let listed = Listed {
-            version: 1,
-            placement: placement(),
-            keys: other,
-        };
-        assert_eq!(
-            refused_whole(&first, listed.synced(&records)),
-            [WatchRefusal::Divergent],
-            "other keys, case {at}"
-        );
+    for (name, other) in &others {
+        for records in other_records() {
+            assert_eq!(
+                refused_whole(&first, other.synced(&records)),
+                [WatchRefusal::Divergent],
+                "{name}"
+            );
+        }
     }
 }
 
@@ -667,11 +710,8 @@ fn a_host_keeps_its_keys_while_a_version_lists_it_and_loses_them_with_its_listin
         1,
         "host 31's request about host 11 is answered"
     );
-    let unplaced = Listed {
-        version: 2,
-        placement: placed(&[OWN, 11, 12, 13, 14, 21, 22]),
-        keys: projection(&placement()),
-    };
+    let fewer = placed(&[OWN, 11, 12, 13, 14, 21, 22]);
+    let unplaced = Listed::beside(2, &fewer, &[31]);
     let out = turned(
         &mut agent,
         2,
@@ -684,9 +724,9 @@ fn a_host_keeps_its_keys_while_a_version_lists_it_and_loses_them_with_its_listin
     assert_eq!(
         out.probes.len(),
         1,
-        "version 2 lists host 31 outside the placement, and its request is answered"
+        "version 2 lists host 31 in another zone, outside the placement, and its request is answered"
     );
-    let unlisted = Listed::of(3, &unplaced.placement);
+    let unlisted = Listed::of(3, &fewer);
     let out = turned(
         &mut agent,
         3,
@@ -701,4 +741,337 @@ fn a_host_keeps_its_keys_while_a_version_lists_it_and_loses_them_with_its_listin
         "version 3 lists no host 31"
     );
     assert_eq!(out.probes, []);
+}
+
+#[test]
+fn a_probe_key_that_changes_alone_leaves_the_peer_s_heartbeat_floor_and_row() {
+    let records = [record(1, 11, Some(OWN))];
+    let mut agent = synced(&records, &[]);
+    let admitted = sealed(&header(11, 5, 7), &[], OWN);
+    let out = turned(&mut agent, 1, None, std::slice::from_ref(&admitted), &[]);
+    assert!(out.refused.is_empty(), "{:?}", out.refused);
+    let probe_alone = rekeyed_in(2, &[], &[11]);
+    let out = turned(&mut agent, 5, Some(probe_alone.synced(&records)), &[], &[]);
+    assert!(out.refused.is_empty(), "{:?}", out.refused);
+    assert!(
+        agent.watch().hears(host(11), 5),
+        "the heartbeat key stands, and so does the heartbeat admitted under it"
+    );
+    let older_boot = sealed(&header(11, 4, 9), &[], OWN);
+    let out = turned(&mut agent, 6, None, &[admitted, older_boot], &[]);
+    assert_eq!(
+        out.refused,
+        [WatchRefusal::Replay; 2],
+        "both still verify under the unchanged heartbeat key, and the kept floor refuses them"
+    );
+    let (sent, _) = beat_to(&turned(&mut agent, 10, None, &[], &[]), 11);
+    assert_eq!(
+        (sent.ack, sent.ack_boot),
+        (7, [5; 16]),
+        "the acknowledgment of the heartbeat stands with its key"
+    );
+}
+
+fn probing() -> (Agent, Outputs) {
+    let mut agent = synced(&[record(1, 11, Some(OWN))], &[]);
+    for now in [10, 20] {
+        at(&mut agent, now, &[]);
+    }
+    let out = at(&mut agent, 30, &[]);
+    (agent, out)
+}
+
+#[test]
+fn a_reply_to_a_request_sent_before_its_prober_s_probe_key_changed_is_unrequested() {
+    let records = [record(1, 11, Some(OWN))];
+    let (mut agent, out) = probing();
+    let request = sent_request(&out, PROBERS[0]);
+    assert_eq!(sent_request(&out, PROBERS[1]), request);
+    let changed = rekeyed_in(2, &[], &[PROBERS[0]]);
+    let late = [
+        answer_under(request, PROBERS[0], &rekeyed_key(PROBERS[0])),
+        answer_under(request, PROBERS[1], &host_key(host(PROBERS[1]))),
+    ];
+    let out = turned(&mut agent, 31, Some(changed.synced(&records)), &[], &late);
+    assert!(out.refused.is_empty(), "{:?}", out.refused);
+    assert_eq!(
+        out.probes_refused,
+        [ProbeError::Unrequested],
+        "host 21 was asked under its earlier key; host 22's binding stands"
+    );
+    assert_eq!(
+        owners(&at(&mut agent, 40, &[])),
+        [0; 0],
+        "one vote is no quorum"
+    );
+}
+
+fn vetoed_by(prober: u64) -> Agent {
+    let (mut agent, out) = probing();
+    assert_eq!(agent.watch().census().suspected, 1);
+    let alive = Message::Reply {
+        request: sent_request(&out, prober),
+        reading: Reading::Alive,
+    };
+    let (own, key) = (host(OWN), ProbeKey::derive(&host_key(host(prober))));
+    let reply = probe::encode(&alive, boot_of(own), host(prober), own, &key).to_vec();
+    let out = at(&mut agent, 31, &[reply]);
+    assert!(out.refused.is_empty() && out.probes_refused.is_empty());
+    assert_eq!(
+        agent.watch().census().suspected,
+        0,
+        "the ALIVE reply vetoes"
+    );
+    agent
+}
+
+#[test]
+fn a_veto_cast_under_a_prober_s_earlier_probe_key_ends_with_that_key() {
+    let records = [record(1, 11, Some(OWN))];
+    let mut kept = vetoed_by(PROBERS[0]);
+    let other = rekeyed_in(2, &[], &[PROBERS[1]]);
+    let out = turned(&mut kept, 32, Some(other.synced(&records)), &[], &[]);
+    assert!(out.refused.is_empty(), "{:?}", out.refused);
+    assert_eq!(
+        kept.watch().census().suspected,
+        0,
+        "the veto of host 21 stands while another prober's key changes"
+    );
+    assert!(
+        at(&mut kept, 40, &[]).probes.is_empty(),
+        "no new cycle opens"
+    );
+    let mut ended = vetoed_by(PROBERS[0]);
+    let changed = rekeyed_in(2, &[], &[PROBERS[0]]);
+    let out = turned(&mut ended, 32, Some(changed.synced(&records)), &[], &[]);
+    assert!(out.refused.is_empty(), "{:?}", out.refused);
+    assert_eq!(
+        ended.watch().census().suspected,
+        1,
+        "host 21's veto was authenticated under the key the sync replaced"
+    );
+    let asked = at(&mut ended, 40, &[]);
+    assert!(
+        !asked.probes.is_empty(),
+        "the suspect's next window opens a new probe cycle"
+    );
+}
+
+#[test]
+fn a_sync_the_detector_refuses_behind_the_agent_s_judgment_takes_no_key_and_no_version() {
+    let first = Listed::of(1, &placement());
+    let twice = [record(1, 11, Some(OWN)), record(1, 12, Some(OWN))];
+    assert_eq!(
+        refused_whole(&first, rekeyed(2, 11).synced(&twice)),
+        [WatchRefusal::Duplicate],
+        "version 2 holds every placed host's keys, and the detector refuses its two records of shard 1"
+    );
+    let unplaced = [record(1, 11, Some(OWN)), record(2, 99, Some(OWN))];
+    assert_eq!(
+        refused_whole(&first, rekeyed(2, 11).synced(&unplaced)),
+        [WatchRefusal::Placement]
+    );
+}
+
+#[test]
+fn the_version_in_force_is_the_last_accepted_one() {
+    let records = [record(1, 11, Some(OWN))];
+    let mut agent = agent();
+    let (first, second) = (Listed::of(1, &placement()), rekeyed(2, 31));
+    for (now, listed) in [(0, &first), (1, &second)] {
+        let out = turned(&mut agent, now, Some(listed.synced(&records)), &[], &[]);
+        assert!(out.refused.is_empty(), "{:?}", out.refused);
+    }
+    let out = turned(&mut agent, 2, Some(first.synced(&records)), &[], &[]);
+    assert_eq!(out.refused, [WatchRefusal::Version]);
+    let other = Listed::of(2, &placement());
+    let out = turned(&mut agent, 3, Some(other.synced(&records)), &[], &[]);
+    assert_eq!(
+        out.refused,
+        [WatchRefusal::Divergent],
+        "version 2 is in force with host 31's changed keys"
+    );
+    let out = turned(&mut agent, 4, Some(second.synced(&records)), &[], &[]);
+    assert!(out.refused.is_empty(), "{:?}", out.refused);
+}
+
+#[test]
+fn two_peers_whose_keys_change_in_one_sync_each_start_anew() {
+    let records = [record(1, 11, Some(OWN)), record(2, 12, Some(OWN))];
+    let (mut agent, nominated_at) = two_nominated();
+    let changed = rekeyed_in(2, &[11, 12], &[11, 12]);
+    let now = nominated_at + 10;
+    let out = turned(&mut agent, now, Some(changed.synced(&records)), &[], &[]);
+    assert!(out.refused.is_empty(), "{:?}", out.refused);
+    assert_eq!(owners(&out), [0; 0]);
+    let earlier = [11, 12].map(|peer| sealed(&header(peer, 5, 8), &[], OWN));
+    let out = turned(&mut agent, now + 1, None, &earlier, &[]);
+    assert_eq!(out.refused, [WatchRefusal::Beat(BeatError::Tag); 2]);
+    let older_boots = [11, 12].map(|peer| sealed_under(&header(peer, 4, 1), &rekeyed_key(peer)));
+    let out = turned(&mut agent, now + 2, None, &older_boots, &[]);
+    assert!(
+        out.refused.is_empty(),
+        "each peer's floor ended with its heartbeat key: {:?}",
+        out.refused
+    );
+    for peer in [11, 12] {
+        assert_eq!(
+            agent.watch().liveness(host(peer)),
+            Some(Liveness::Alive),
+            "{peer}"
+        );
+    }
+    let out = turned(&mut agent, now + 10, None, &[], &[]);
+    for peer in [11, 12] {
+        let (sent, _) = beat_to(&out, peer);
+        assert_eq!((sent.ack, sent.ack_boot), (1, [4; 16]), "{peer}");
+    }
+}
+
+fn key_change(observers_at: u64, owner_at: u64) -> Option<u64> {
+    let (before, after) = (Listed::of(1, &placement()), rekeyed(2, OWNER));
+    let records = zone(Some(OWN));
+    let mut mesh = Mesh::default();
+    mesh.start(&[OWN, OWNER, PROBERS[0], PROBERS[1], 31]);
+    mesh.run(0..=95, &before, &records);
+    assert_eq!(mesh.nominated, []);
+    for now in (100..=400).step_by(STEP as usize) {
+        if now == owner_at {
+            let rebuilt = agent_under(OWNER, &rekeyed_key(OWNER), 0xB7);
+            mesh.agents.insert(OWNER, rebuilt);
+        }
+        mesh.step_each(now, |own| {
+            let switched = match own == OWNER {
+                true => now >= owner_at,
+                false => now >= observers_at,
+            };
+            (if switched { &after } else { &before }, &records[..])
+        });
+        if !mesh.nominated.is_empty() {
+            return Some(now);
+        }
+    }
+    None
+}
+
+#[test]
+fn a_running_host_whose_key_changes_reads_silent_until_both_sides_hold_the_new_key() {
+    assert_eq!(
+        key_change(100, 120),
+        None,
+        "the observers take the new key at 100 and admit the owner's first heartbeat under it at 125, inside \
+         the third window"
+    );
+    assert_eq!(
+        key_change(100, 130),
+        Some(140),
+        "the owner's first heartbeat under the new key arrives at 135, behind three empty windows, and the \
+         running owner is nominated"
+    );
+    assert_eq!(
+        key_change(140, 100),
+        None,
+        "the owner seals under the new key from 100, and the observers take it at 140, ahead of that turn's tick"
+    );
+    assert_eq!(
+        key_change(145, 100),
+        Some(140),
+        "three windows read the owner silent under its earlier key, and its standby nominates it at the fourth"
+    );
+}
+
+#[test]
+fn a_prober_that_takes_the_join_s_version_later_answers_the_standby_from_then_on() {
+    let before = Listed::of(1, &placed(&[11, 12, 13, 14, 21, 22, 31]));
+    let after = Listed::of(2, &placement());
+    let (earlier, records) = (zone(None), zone(Some(OWN)));
+    let lagging = PROBERS[1];
+    let mut mesh = Mesh::default();
+    mesh.start(&[OWNER, PROBERS[0], lagging, 31]);
+    mesh.run(0..=20, &before, &earlier);
+    mesh.start(&[OWN]);
+    let late = |own: u64| match own == lagging {
+        true => (&before, &earlier[..]),
+        false => (&after, &records[..]),
+    };
+    for now in (25..=100).step_by(STEP as usize) {
+        mesh.step_each(now, late);
+    }
+    mesh.agents.remove(&OWNER);
+    for now in (105..=200).step_by(STEP as usize) {
+        mesh.step_each(now, late);
+    }
+    let record = records[0];
+    assert!(
+        mesh.nominated
+            .contains(&(record.active, Target::of(&record))),
+        "hosts 21 and 31, in two partitions, hold the standby's keys and answer it"
+    );
+    let by_sender = |mesh: &Mesh| {
+        let refused = mesh
+            .refused
+            .iter()
+            .filter(|refusal| refusal.contains("Sender"));
+        refused.cloned().collect::<Vec<String>>()
+    };
+    assert_eq!(
+        by_sender(&mesh),
+        ["Beat(Sender)", "probe Sender"],
+        "host 22, on version 1, refuses the standby's heartbeats and requests by their sender"
+    );
+    assert_eq!(mesh.agents[&lagging].watch().liveness(host(OWN)), None);
+    mesh.refused.clear();
+    mesh.run(205..=260, &after, &records);
+    assert_eq!(by_sender(&mesh), Vec::<String>::new());
+    assert!(
+        mesh.agents[&lagging].watch().hears(host(OWN), 260),
+        "host 22 takes version 2 at 205 and hears the standby"
+    );
+}
+
+#[test]
+fn a_directory_that_lists_other_keys_for_this_host_than_its_own_is_refused() {
+    let records = [record(1, 11, Some(OWN))];
+    let first = Listed::of(1, &placement());
+    let others = [
+        (
+            "the heartbeat key, at the version in force",
+            rekeyed_in(1, &[OWN], &[]),
+        ),
+        (
+            "the probe key, at the version in force",
+            rekeyed_in(1, &[], &[OWN]),
+        ),
+        (
+            "the heartbeat key, at a higher version",
+            rekeyed_in(2, &[OWN], &[]),
+        ),
+        (
+            "the probe key, at a higher version",
+            rekeyed_in(2, &[], &[OWN]),
+        ),
+    ];
+    for (name, other) in &others {
+        assert_eq!(
+            refused_whole(&first, other.synced(&records)),
+            [WatchRefusal::Miskeyed],
+            "{name}"
+        );
+        let mut fresh = agent();
+        let out = turned(&mut fresh, 0, Some(other.synced(&records)), &[], &[]);
+        assert_eq!(
+            out.refused,
+            [WatchRefusal::Miskeyed],
+            "a first sync: {name}"
+        );
+        assert_eq!(out.heartbeats, [], "the agent holds no placement");
+    }
+    let unlisted = Listed::beside(1, &placed(&[11, 12, 13, 14, 21, 22, 31]), &[]);
+    let mut fresh = agent();
+    let out = turned(&mut fresh, 0, Some(unlisted.synced(&records)), &[], &[]);
+    assert!(
+        out.refused.is_empty(),
+        "a directory that lists no entry of this host states no key for it, and its sync is taken: {:?}",
+        out.refused
+    );
 }

@@ -11,7 +11,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::agent::tests::{answer, keys, projection, reader_key, reporting, slices};
+use super::agent::tests::{answer, directory, keys, reader_key, reporting, slices};
 use super::agent::{Agent, Inputs, Outputs, RESTART_GRACE_US, STALE_US, Synced};
 use super::duties::tests::{periods, records};
 use super::duties::{Duties, Linked, Records};
@@ -827,9 +827,7 @@ fn resync(agent: &mut Agent, store: &Shared, now: u64) {
         Inputs {
             sync: Some(Synced {
                 records: &records,
-                version: 1,
-                placement: &placement,
-                keys: &projection(&placement),
+                directory: &directory(1, &placement),
             }),
             clock: clock(now),
             ..Inputs::NONE

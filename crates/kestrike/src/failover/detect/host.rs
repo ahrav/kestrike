@@ -159,8 +159,7 @@ pub enum WatchRefusal {
     Version,
     /// The host agent's sync names the version in force with a different placement or different keys.
     Divergent,
-    /// The first host in placement order for which the host agent's sync supplies fewer than its two keys.
-    Unkeyed(Host),
+    Miskeyed,
 }
 
 /// An indirect prober's reading of a suspect.
@@ -271,7 +270,7 @@ struct Watched {
     /// The latest issuance among votes evicted from this cycle; a prober with no vote replies to no earlier one.
     floor: Option<u64>,
     /// An ALIVE vote arrived and no DEAD vote of a later cycle has.
-    vetoed: bool,
+    vetoed: Option<Host>,
     /// The last observed window close.
     observed_at: u64,
     /// Healthy heartbeats of this boot sent with no outstanding work; each counts as progress.
@@ -534,13 +533,11 @@ impl Watch {
         placement: &[(Host, Partition)],
         now: u64,
     ) -> Result<(), WatchRefusal> {
-        self.sync_rekeyed(records, placement, &[], now)
+        self.sync_rekeyed(records, placement, (&[], &[]), now)
     }
 
-    /// [`Watch::sync`] with `rekeyed` listing the hosts whose keys the caller replaces during the sync. A tracked peer
-    /// among them gets a new row at `now`, as a host that left the records and returned does: a newer observation
-    /// generation in new-peer grace, an empty vote record, and admission of any authenticated boot. Each target it
-    /// owns reads unpublished. A peer that holds a vote of a rekeyed prober starts a new probe cycle.
+    /// [`Watch::sync`] with `beats` and `probes` listing the hosts whose heartbeat keys and probe keys the caller
+    /// replaces, respectively. Replacing a suspected peer's heartbeat key ends its suspicion.
     ///
     /// # Errors
     ///
@@ -550,26 +547,30 @@ impl Watch {
         &mut self,
         records: &[ShardRecord],
         placement: &[(Host, Partition)],
-        rekeyed: &[Host],
+        (beats, probes): (&[Host], &[Host]),
         now: u64,
     ) -> Result<(), WatchRefusal> {
         self.check(records, placement, now)?;
         let own = self.own;
         let (detector, roster) = (&mut self.detector, &self.roster);
         self.peers.retain(|p| {
-            let keep = roster.iter().any(|(h, _)| *h == p.host) && !rekeyed.contains(&p.host);
+            let keep = roster.iter().any(|(h, _)| *h == p.host) && !beats.contains(&p.host);
             if !keep {
                 detector.untrack(p.slot);
             }
             keep
         });
-        let stands = |h: Host| partition_of(placement, h).filter(|_| !rekeyed.contains(&h));
+        let stands = |h: Host| partition_of(placement, h).filter(|_| !probes.contains(&h));
         for p in &mut self.peers {
             let moved = p.probers[..p.count]
                 .iter()
                 .zip(&p.votes)
                 .any(|(h, v)| h.and_then(stands) != Some(v.partition));
-            if moved {
+            let unvetoed = p.vetoed.is_some_and(|h| probes.contains(&h));
+            if unvetoed {
+                p.vetoed = None;
+            }
+            if moved || unvetoed {
                 p.restart(Phase::Idle);
             }
         }
@@ -582,7 +583,7 @@ impl Watch {
                 .targets
                 .iter()
                 .find(|t| t.shard == r.shard && t.target == target)
-                .filter(|_| !rekeyed.contains(&r.owner));
+                .filter(|_| !beats.contains(&r.owner));
             self.scratch.push(StandbyTarget {
                 shard: r.shard,
                 target,
@@ -624,7 +625,7 @@ impl Watch {
                 issued: [0; MAX_PROBERS],
                 count: 0,
                 floor: None,
-                vetoed: false,
+                vetoed: None,
                 observed_at: now,
                 idle: 0,
                 changed: false,
@@ -643,7 +644,7 @@ impl Watch {
                 .expect("watched peers stay tracked")
                 .expect("check bounded the time and the generation is newer");
             p.liveness = Liveness::Alive;
-            p.vetoed = false;
+            p.vetoed = None;
             p.restart(Phase::Idle);
         }
         Ok(())
@@ -748,7 +749,7 @@ impl Watch {
         if reboot {
             p.liveness = Liveness::Alive;
             p.idle = 0;
-            p.vetoed = false;
+            p.vetoed = None;
             p.restart(Phase::Idle);
         }
         p.boot = Some(boot);
@@ -825,7 +826,7 @@ impl Watch {
         let failure = match reply.reading {
             Reading::Alive => {
                 p.restart(Phase::Vetoed(rounds));
-                p.vetoed = true;
+                p.vetoed = Some(reply.prober);
                 return Ok(());
             }
             Reading::Unknown => None,
@@ -913,7 +914,7 @@ impl Watch {
             }),
         };
         if failure.is_some() {
-            p.vetoed = false;
+            p.vetoed = None;
         }
         Ok(())
     }
@@ -973,7 +974,9 @@ impl Watch {
             match p.liveness {
                 Liveness::Dead(_) => {}
                 reading => {
-                    p.vetoed &= reading != Liveness::Alive;
+                    if reading == Liveness::Alive {
+                        p.vetoed = None;
+                    }
                     if p.phase != Phase::Idle {
                         p.restart(Phase::Idle);
                     }
@@ -1169,7 +1172,7 @@ impl Watch {
                 let declares = declares && !super::tests::plant("declared-counts");
                 #[cfg(test)]
                 let recovers = recovers && !super::tests::plant("recovering-counts");
-                !p.vetoed && peer.suspicion().is_some() && !declares && !recovers
+                p.vetoed.is_none() && peer.suspicion().is_some() && !declares && !recovers
             })
             .count()
     }

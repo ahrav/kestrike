@@ -150,7 +150,7 @@ use crate::failover::report::{
     Phase, RecordedRole, SealError, VolumeEntry, Writer, held_tenure, producer_missing,
 };
 use crate::failover::retire::Target;
-use crate::failover::zone_loop::directory::{HostProjection, Projection};
+use crate::failover::zone_loop::directory::{Directory, HostEntry, HostProjection, Projection};
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, VolumeState};
 
 /// The restart grace, 60 s.
@@ -218,9 +218,7 @@ pub trait ReportSink {
 #[derive(Debug, Clone, Copy)]
 pub struct Synced<'a> {
     pub records: &'a [ShardRecord],
-    pub version: u64,
-    pub placement: &'a [(Host, Partition)],
-    pub keys: &'a HostProjection,
+    pub directory: &'a Directory<HostProjection>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -338,12 +336,17 @@ struct Acked {
 }
 
 struct Prepared {
-    own: BeatKey,
-    probe: Keyed,
+    own: PeerKeys,
     peers: Vec<PeerKeys>,
 }
 
-#[derive(Clone, Copy)]
+impl Prepared {
+    fn peer(&self, host: Host) -> Option<&PeerKeys> {
+        let at = self.peers.binary_search_by_key(&host, |peer| peer.host);
+        at.ok().map(|at| &self.peers[at])
+    }
+}
+
 struct PeerKeys {
     host: Host,
     beat: BeatKey,
@@ -352,9 +355,26 @@ struct PeerKeys {
 }
 
 impl PeerKeys {
-    fn holds(&self, beat: &BeatKey, probe: &ProbeKey) -> bool {
-        bool::from(self.beat.0.ct_eq(&beat.0) & self.probe.0.ct_eq(&probe.0))
+    fn beats_under(&self, beat: &BeatKey) -> bool {
+        bool::from(self.beat.0.ct_eq(&beat.0))
     }
+
+    fn probes_under(&self, probe: &ProbeKey) -> bool {
+        bool::from(self.probe.0.ct_eq(&probe.0))
+    }
+}
+
+enum Judged {
+    Repeats,
+    Takes { beats: Vec<Host>, probes: Vec<Host> },
+}
+
+fn others(
+    keys: &HostProjection,
+    own: Host,
+) -> impl Iterator<Item = (Host, BeatKey, ProbeKey)> + '_ {
+    let others = keys.hosts().filter(move |host| *host != own);
+    others.filter_map(|host| Some((host, keys.heartbeat(host)?, keys.probe(host)?)))
 }
 
 pub struct Agent {
@@ -449,8 +469,12 @@ impl Agent {
             h: bounds.detect.h,
             watch: Watch::new(own, boot, bounds)?,
             keys: Prepared {
-                own: keys.own,
-                probe: keys.probe.keyed(),
+                own: PeerKeys {
+                    host: own,
+                    beat: keys.own,
+                    probe: keys.probe,
+                    keyed: keys.probe.keyed(),
+                },
                 peers: Vec::new(),
             },
             version: None,
@@ -553,16 +577,6 @@ impl Agent {
         out
     }
 
-    fn peer_keys(&self, host: Host) -> Option<&PeerKeys> {
-        let peers = &self.keys.peers;
-        let at = peers.binary_search_by_key(&host, |peer| peer.host);
-        at.ok().map(|at| &peers[at])
-    }
-
-    fn probe_key(&self, host: Host) -> Option<Keyed> {
-        self.peer_keys(host).map(|peer| peer.keyed)
-    }
-
     /// Decodes one received probe message, passes a bound reply to the detector and returns a request to answer.
     fn received_probe(
         &mut self,
@@ -570,7 +584,8 @@ impl Agent {
         now: u64,
         out: &mut Outputs,
     ) -> Option<(Host, [u8; 16], ProbeRequest)> {
-        let decoded = probe::open(bytes, self.own, |host| self.probe_key(host));
+        let keyed = |host: Host| self.keys.peer(host).map(|peer| peer.keyed);
+        let decoded = probe::open(bytes, self.own, keyed);
         let (prober, boot, request, reading) = match decoded {
             Err(refusal) => {
                 out.probes_refused.push(refusal);
@@ -631,7 +646,7 @@ impl Agent {
             reading => reading,
         };
         let reply = Message::Reply { request, reading };
-        let bytes = probe::seal(&reply, boot, self.own, requester, &self.keys.probe);
+        let bytes = probe::seal(&reply, boot, self.own, requester, &self.keys.own.keyed);
         out.probes.push((requester, bytes));
     }
 
@@ -687,7 +702,7 @@ impl Agent {
                 let message = Message::Request(request);
                 probes.push((
                     prober,
-                    probe::seal(&message, self.boot, self.own, prober, &self.keys.probe),
+                    probe::seal(&message, self.boot, self.own, prober, &self.keys.own.keyed),
                 ));
                 self.outstanding.push((request, prober, false));
             }
@@ -1001,65 +1016,83 @@ impl Agent {
         }
     }
 
-    fn judge(&self, sync: &Synced<'_>) -> Result<Option<Vec<Host>>, WatchRefusal> {
+    fn judge(
+        &self,
+        directory: &Directory<HostProjection>,
+        placement: &[(Host, Partition)],
+    ) -> Result<Judged, WatchRefusal> {
+        let (own, held) = (&self.keys.own, self.version);
+        if held.is_some_and(|held| directory.version() < held) {
+            return Err(WatchRefusal::Version);
+        }
+        let listed = directory.keys();
+        let keys = |host: Host| listed.heartbeat(host).zip(listed.probe(host));
+        let sealed =
+            |(beat, probe): (BeatKey, ProbeKey)| own.beats_under(&beat) && own.probes_under(&probe);
+        if !keys(own.host).is_none_or(sealed) {
+            return Err(WatchRefusal::Miskeyed);
+        }
+        if held == Some(directory.version()) {
+            let mut peers = self.keys.peers.iter();
+            let repeats = others(listed, own.host).all(|(host, beat, probe)| {
+                let peer = peers.next().filter(|peer| peer.host == host);
+                peer.is_some_and(|peer| peer.beats_under(&beat) && peer.probes_under(&probe))
+            });
+            let same = repeats && peers.next().is_none();
+            return match same && placement == self.watch.placement() {
+                true => Ok(Judged::Repeats),
+                false => Err(WatchRefusal::Divergent),
+            };
+        }
+        let (mut beats, mut probes) = (Vec::new(), Vec::new());
+        for peer in &self.keys.peers {
+            let next = keys(peer.host);
+            if next.is_some_and(|(beat, _)| !peer.beats_under(&beat)) {
+                beats.push(peer.host);
+            }
+            if next.is_none_or(|(_, probe)| !peer.probes_under(&probe)) {
+                probes.push(peer.host);
+            }
+        }
         #[cfg(test)]
-        if tests::first_keys(self.version.is_some()) {
-            return Ok(None);
+        if tests::first_keys(held.is_some()) {
+            return Ok(Judged::Repeats);
         }
-        let own = self.own;
-        let keys = |host: Host| sync.keys.heartbeat(host).zip(sync.keys.probe(host));
-        match self.version {
-            Some(version) if sync.version < version => return Err(WatchRefusal::Version),
-            Some(version) if sync.version == version => {
-                let mut held = self.keys.peers.iter();
-                let repeats = (sync.keys.hosts().filter(|host| *host != own)).all(|host| {
-                    let peer = held.next().filter(|peer| peer.host == host);
-                    (peer.zip(keys(host)))
-                        .is_some_and(|(peer, (beat, probe))| peer.holds(&beat, &probe))
-                });
-                let same = repeats && held.next().is_none();
-                if !same || sync.placement != self.watch.placement() {
-                    return Err(WatchRefusal::Divergent);
-                }
-                return Ok(None);
-            }
-            _ => {}
-        }
-        let mut rekeyed = Vec::new();
-        for &(host, _) in sync.placement.iter().filter(|(host, _)| *host != own) {
-            let (beat, probe) = keys(host).ok_or(WatchRefusal::Unkeyed(host))?;
-            if (self.peer_keys(host)).is_some_and(|peer| !peer.holds(&beat, &probe)) {
-                rekeyed.push(host);
-            }
-        }
-        Ok(Some(rekeyed))
+        Ok(Judged::Takes { beats, probes })
+    }
+
+    fn take(&mut self, directory: &Directory<HostProjection>, beats: &[Host]) {
+        self.version = Some(directory.version());
+        self.keys.peers.clear();
+        let taken = others(directory.keys(), self.own).map(|(host, beat, probe)| PeerKeys {
+            host,
+            beat,
+            probe,
+            keyed: probe.keyed(),
+        });
+        self.keys.peers.extend(taken);
+        (self.acked).retain(|acked| !beats.contains(&acked.host));
     }
 
     fn sync(&mut self, sync: Synced<'_>, now: u64) -> Result<(), WatchRefusal> {
-        let taken = self.judge(&sync)?;
-        let rekeyed = taken.as_deref().unwrap_or(&[]);
+        let placed = |entry: &HostEntry| (entry.host, entry.placement.partition);
+        let placement: Vec<(Host, Partition)> = sync.directory.zone_hosts().map(placed).collect();
+        let judged = self.judge(sync.directory, &placement)?;
+        let (beats, probes): (&[Host], &[Host]) = match &judged {
+            Judged::Repeats => (&[], &[]),
+            Judged::Takes { beats, probes } => (beats, probes),
+        };
         // Only a sent request reads its prober's partition before the sync.
         let before = match self.outstanding.is_empty() {
             true => Vec::new(),
             false => self.watch.placement().to_vec(),
         };
-        (self.watch).sync_rekeyed(sync.records, sync.placement, rekeyed, now)?;
-        let own = self.own;
-        if taken.is_some() {
-            self.version = Some(sync.version);
-            self.keys.peers.clear();
-            let listed = sync.keys.hosts().filter(|host| *host != own);
-            (self.keys.peers).extend(listed.filter_map(|host| {
-                let (beat, probe) = (sync.keys.heartbeat(host)?, sync.keys.probe(host)?);
-                let keyed = probe.keyed();
-                Some(PeerKeys {
-                    host,
-                    beat,
-                    probe,
-                    keyed,
-                })
-            }));
+        (self.watch).sync_rekeyed(sync.records, &placement, (beats, probes), now)?;
+        (self.outstanding).retain(|(_, prober, _)| !probes.contains(prober));
+        if matches!(judged, Judged::Takes { .. }) {
+            self.take(sync.directory, beats);
         }
+        let own = self.own;
         let partition = |placement: &[(Host, Partition)], prober: Host| {
             (placement.iter())
                 .find(|(host, _)| *host == prober)
@@ -1151,9 +1184,7 @@ impl Agent {
         self.roster.sort_unstable();
         self.roster.dedup();
         let roster = &self.roster;
-        (self.acked).retain(|acked| {
-            roster.binary_search(&acked.host).is_ok() && !rekeyed.contains(&acked.host)
-        });
+        (self.acked).retain(|acked| roster.binary_search(&acked.host).is_ok());
         (self.asked).retain(|suspect, _| roster.binary_search(suspect).is_ok());
         let targets: Vec<(Shard, Target)> = match self.kept.is_empty() {
             true => Vec::new(),
@@ -1172,11 +1203,8 @@ impl Agent {
     /// Admits one heartbeat through [`Watch::admit`], which authenticates it once under the agent's keys, and records
     /// the sender's boot and sequence for the acknowledgment of the next heartbeat to it.
     fn admit(&mut self, bytes: &[u8], now: u64) -> Result<(), WatchRefusal> {
-        let peers = &self.keys.peers;
-        let key = |host: Host| {
-            let at = peers.binary_search_by_key(&host, |peer| peer.host);
-            at.ok().map(|at| peers[at].beat)
-        };
+        let keys = &self.keys;
+        let key = |host: Host| keys.peer(host).map(|peer| peer.beat);
         let header = self.watch.admit(bytes, key, now)?;
         let acked = Acked {
             host: header.host,
@@ -1387,7 +1415,7 @@ impl Agent {
                 ack_boot: acked.map_or([0; 16], |acked| acked.boot),
                 healthy,
             };
-            match beat::encode(&header, &entries, peer, &self.keys.own, &mut bytes) {
+            match beat::encode(&header, &entries, peer, &self.keys.own.beat, &mut bytes) {
                 Ok(len) => out.heartbeats.push((peer, bytes[..len].to_vec())),
                 Err(refusal) => out.refused.push(WatchRefusal::Beat(refusal)),
             }

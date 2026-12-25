@@ -4007,8 +4007,12 @@ struct Fleet<'c> {
     /// Each host's heartbeat key, by host, which the fleet authenticates heartbeats under.
     beat_keys: std::collections::BTreeMap<u64, crate::failover::detect::beat::BeatKey>,
     /// Zone numbers key the host projections.
-    projections:
-        std::collections::BTreeMap<u16, crate::failover::zone_loop::directory::HostProjection>,
+    directories: std::collections::BTreeMap<
+        u16,
+        crate::failover::zone_loop::directory::Directory<
+            crate::failover::zone_loop::directory::HostProjection,
+        >,
+    >,
     losses: Vec<Loss>,
     host_start: u64,
     reader: crate::failover::report::Reader,
@@ -4381,7 +4385,7 @@ impl<'c> Fleet<'c> {
             readings: std::collections::BTreeMap::new(),
             probe_keys: std::collections::BTreeMap::new(),
             beat_keys: std::collections::BTreeMap::new(),
-            projections: std::collections::BTreeMap::new(),
+            directories: std::collections::BTreeMap::new(),
             losses: Vec::new(),
             host_start: 0,
             reader: crate::failover::report::Reader::default(),

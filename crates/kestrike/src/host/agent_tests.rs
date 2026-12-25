@@ -218,49 +218,54 @@ pub(crate) fn probe_key(h: Host) -> ProbeKey {
 }
 
 pub(crate) fn keys(own: Host) -> Keys {
-    Keys {
-        own: key(own).unwrap(),
-        probe: probe_key(own),
-    }
+    Keys::of(&host_key(own))
 }
 
-pub(crate) fn projection_of(
-    placement: &[(Host, Partition)],
-    host_key: impl Fn(Host) -> [u8; 32],
-) -> HostProjection {
-    let zone = Zone(1);
-    let entry = |&(host, partition): &(Host, Partition)| HostEntry {
+pub(crate) fn directory_keyed(
+    version: u64,
+    (placement, elsewhere): (&[(Host, Partition)], &[Host]),
+    beat_key: impl Fn(Host) -> [u8; 32],
+    probe_key: impl Fn(Host) -> [u8; 32],
+) -> Directory<HostProjection> {
+    let entry = |host: Host, zone: u16, partition: Partition| HostEntry {
         host,
         instance: instance_of_host(host),
         placement: Placement {
-            zone,
+            zone: Zone(zone),
             partition,
             color: Color(0),
         },
         state: DirectoryState::Active,
     };
+    let placed = placement
+        .iter()
+        .map(|&(host, partition)| entry(host, 1, partition));
+    let others = elsewhere.iter().map(|&host| entry(host, 2, Partition(0)));
     let listing = Listing {
-        version: 1,
-        zone,
+        version,
+        zone: Zone(1),
         zone_hold: false,
         host_roles_max: 1,
-        hosts: placement.iter().map(entry).collect(),
+        hosts: placed.chain(others).collect(),
         shards: Vec::new(),
     };
-    let derived = |&(host, _): &(Host, Partition)| {
-        let key = host_key(host);
+    let derived = |entry: &HostEntry| {
+        let beat = beat::BeatKey::derive(&beat_key(entry.host));
+        let probe = ProbeKey::derive(&probe_key(entry.host));
         [
-            (host, DerivedKey::Heartbeat(beat::BeatKey::derive(&key))),
-            (host, DerivedKey::Probe(ProbeKey::derive(&key))),
+            (entry.host, DerivedKey::Heartbeat(beat)),
+            (entry.host, DerivedKey::Probe(probe)),
         ]
     };
-    let keys = placement.iter().flat_map(derived).collect();
-    let directory = Directory::<HostProjection>::new(listing, keys).unwrap();
-    directory.keys().clone()
+    let keys = listing.hosts.iter().flat_map(derived).collect();
+    Directory::new(listing, keys).unwrap()
 }
 
-pub(crate) fn projection(placement: &[(Host, Partition)]) -> HostProjection {
-    projection_of(placement, host_key)
+pub(crate) fn directory(
+    version: u64,
+    placement: &[(Host, Partition)],
+) -> Directory<HostProjection> {
+    directory_keyed(version, (placement, &[]), host_key, host_key)
 }
 
 pub(crate) const BUILD: BuildIdentity = BuildIdentity {
@@ -334,9 +339,7 @@ pub(super) fn synced(records: &[ShardRecord], statuses: &[Status]) -> Agent {
             statuses,
             sync: Some(Synced {
                 records,
-                version: 1,
-                placement: &placement,
-                keys: &projection(&placement),
+                directory: &directory(1, &placement),
             }),
             clock: clock(0),
             ..Inputs::NONE
@@ -707,9 +710,7 @@ fn the_published_only_mutant_fires_only_when_its_clear_changes_the_kept_nominati
         .collect();
     let sync = Some(Synced {
         records: &records,
-        version: 2,
-        placement: &moved,
-        keys: &projection(&moved),
+        directory: &directory(2, &moved),
     });
     let out = agent.turn(
         50,
@@ -790,9 +791,7 @@ fn a_held_process_counts_only_while_its_shard_names_this_host_owner() {
         Inputs {
             sync: Some(Synced {
                 records: &moved,
-                version: 1,
-                placement: &placement,
-                keys: &projection(&placement),
+                directory: &directory(1, &placement),
             }),
             clock: clock(2 * H),
             ..Inputs::NONE
@@ -846,9 +845,7 @@ fn an_owned_role_with_no_status_past_the_restart_grace_makes_the_host_unhealthy(
             Inputs {
                 sync: Some(Synced {
                     records,
-                    version: 1,
-                    placement: &placement,
-                    keys: &projection(&placement),
+                    directory: &directory(1, &placement),
                 }),
                 clock: clock(now),
                 ..Inputs::NONE
@@ -974,9 +971,7 @@ fn a_sync_keeps_a_fresh_status_of_an_unlisted_role_and_its_progress_baseline() {
         Inputs {
             sync: Some(Synced {
                 records: &moved,
-                version: 1,
-                placement: &placement,
-                keys: &projection(&placement),
+                directory: &directory(1, &placement),
             }),
             clock: clock(H + 1),
             ..Inputs::NONE
@@ -1060,9 +1055,7 @@ fn a_kept_nomination_stays_until_a_sync_stops_listing_its_target() {
             Inputs {
                 sync: Some(Synced {
                     records,
-                    version: 1,
-                    placement,
-                    keys: &projection(placement),
+                    directory: &directory(1, placement),
                 }),
                 clock: clock(t),
                 ..Inputs::NONE
@@ -1108,9 +1101,7 @@ fn a_kept_nomination_is_sent_once_per_window_while_it_revalidates() {
             probes: &slices(&votes),
             sync: Some(Synced {
                 records: &unlisted,
-                version: 1,
-                placement: &placement,
-                keys: &projection(&placement),
+                directory: &directory(1, &placement),
             }),
             clock: clock(70),
             ..Inputs::NONE
@@ -1133,9 +1124,7 @@ fn a_new_observation_generation_ends_the_kept_nominations_messages() {
         Inputs {
             sync: Some(Synced {
                 records: &records,
-                version: 2,
-                placement: &moved,
-                keys: &projection(&moved),
+                directory: &directory(2, &moved),
             }),
             clock: clock(50),
             ..Inputs::NONE
@@ -1175,9 +1164,7 @@ fn a_nomination_of_a_new_observation_generation_replaces_the_kept_one() {
             statuses: &statuses,
             sync: Some(Synced {
                 records: &records,
-                version: 2,
-                placement: &moved,
-                keys: &projection(&moved),
+                directory: &directory(2, &moved),
             }),
             clock: clock(50),
             ..Inputs::NONE
@@ -1592,9 +1579,7 @@ fn each_peer_is_acknowledged_its_own_last_heartbeat_until_the_records_drop_it() 
             Inputs {
                 sync: Some(Synced {
                     records,
-                    version: 1,
-                    placement: &placement,
-                    keys: &projection(&placement),
+                    directory: &directory(1, &placement),
                 }),
                 clock: clock(t),
                 ..Inputs::NONE
@@ -1631,9 +1616,7 @@ fn a_second_sync_replaces_the_role_lists_of_the_first() {
         Inputs {
             sync: Some(Synced {
                 records: &second,
-                version: 1,
-                placement: &placement,
-                keys: &projection(&placement),
+                directory: &directory(1, &placement),
             }),
             clock: clock(1),
             ..Inputs::NONE
@@ -1700,9 +1683,7 @@ fn listed_then_unlisted_turns() -> (Outputs, Outputs) {
                 statuses: &statuses,
                 sync: Some(Synced {
                     records: &records,
-                    version: 1,
-                    placement: &placement,
-                    keys: &projection(&placement),
+                    directory: &directory(1, &placement),
                 }),
                 clock: clock(now),
                 ..Inputs::NONE
@@ -1806,9 +1787,7 @@ fn a_report_holds_one_entry_per_fresh_status_and_verifies_under_its_report_key()
     let placement = placement();
     let sync = Synced {
         records: &records,
-        version: 1,
-        placement: &placement,
-        keys: &projection(&placement),
+        directory: &directory(1, &placement),
     };
     let out = agent.turn(
         0,
@@ -1985,9 +1964,7 @@ fn probing_agent_bounded(
             statuses,
             sync: Some(Synced {
                 records,
-                version: 1,
-                placement,
-                keys: &projection(placement),
+                directory: &directory(1, placement),
             }),
             clock: clock(0),
             ..Inputs::NONE
@@ -2007,7 +1984,7 @@ fn probing() -> (Agent, Outputs) {
     (agent, out)
 }
 
-fn sent_request(out: &Outputs, to: u64) -> ProbeRequest {
+pub(super) fn sent_request(out: &Outputs, to: u64) -> ProbeRequest {
     let (_, bytes) = (out.probes.iter())
         .find(|(prober, _)| *prober == host(to))
         .unwrap_or_else(|| panic!("no request to {to}"));
@@ -2201,17 +2178,12 @@ fn keys_from_a_host_projection_check_a_peers_probe_tags() {
         reporting(host(1), REPORT_US),
     )
     .unwrap();
-    let placement: Vec<(Host, Partition)> = (directory.hosts().iter())
-        .map(|entry| (entry.host, entry.placement.partition))
-        .collect();
     let synced = agent.turn(
         0,
         Inputs {
             sync: Some(Synced {
                 records: &[],
-                version: directory.version(),
-                placement: &placement,
-                keys: directory.keys(),
+                directory: &directory,
             }),
             clock: clock(0),
             ..Inputs::NONE
@@ -2549,9 +2521,7 @@ fn a_retracked_prober_answers_unknown_until_it_admits_a_heartbeat_of_the_new_gen
             Inputs {
                 sync: Some(Synced {
                     records,
-                    version,
-                    placement,
-                    keys: &projection(placement),
+                    directory: &directory(version, placement),
                 }),
                 clock: clock(now),
                 ..Inputs::NONE
@@ -2676,9 +2646,7 @@ fn late_prober(at: u64, watch: WatchBounds) -> Agent {
         Inputs {
             sync: Some(Synced {
                 records: &records,
-                version: 1,
-                placement: &placement,
-                keys: &projection(&placement),
+                directory: &directory(1, &placement),
             }),
             clock: clock(at),
             ..Inputs::NONE
@@ -2973,9 +2941,7 @@ fn a_prober_stays_degraded_until_a_tick_at_or_after_its_self_suspicion_deadline(
         Inputs {
             sync: Some(Synced {
                 records: &records[..1],
-                version: 1,
-                placement: &probing_placement(),
-                keys: &projection(&probing_placement()),
+                directory: &directory(1, &probing_placement()),
             }),
             clock: clock(32),
             ..Inputs::NONE
@@ -3009,9 +2975,7 @@ fn a_reply_to_a_request_of_an_earlier_boot_never_binds() {
         .unwrap();
         let sync = Synced {
             records: &records,
-            version: 1,
-            placement: &placement,
-            keys: &projection(&placement),
+            directory: &directory(1, &placement),
         };
         let synced = Inputs {
             sync: Some(sync),
@@ -3190,9 +3154,7 @@ fn a_sync_that_moves_a_prober_drops_its_binding() {
         Inputs {
             sync: Some(Synced {
                 records: &records,
-                version: 2,
-                placement: &moved,
-                keys: &projection(&moved),
+                directory: &directory(2, &moved),
             }),
             clock: clock(31),
             ..Inputs::NONE
@@ -3216,9 +3178,7 @@ fn a_sync_that_keeps_a_probers_partition_keeps_its_binding() {
         Inputs {
             sync: Some(Synced {
                 records: &records,
-                version: 1,
-                placement: &placement,
-                keys: &projection(&placement),
+                directory: &directory(1, &placement),
             }),
             clock: clock(31),
             ..Inputs::NONE
@@ -3253,9 +3213,7 @@ fn a_moved_probers_alive_reply_still_vetoes() {
         Inputs {
             sync: Some(Synced {
                 records: &records,
-                version: 2,
-                placement: &moved,
-                keys: &projection(&moved),
+                directory: &directory(2, &moved),
             }),
             clock: clock(31),
             ..Inputs::NONE
@@ -3290,14 +3248,17 @@ fn the_detector_refuses_the_alive_reply_of_a_prober_a_sync_unplaced_or_moved_bes
                 (true, to) => to.map(|to| (h, to)),
             })
             .collect();
+        let elsewhere: &[Host] = match moved_to {
+            None => &[host(50)],
+            Some(_) => &[],
+        };
+        let listed = directory_keyed(2, (&placement, elsewhere), host_key, host_key);
         let synced = agent.turn(
             31,
             Inputs {
                 sync: Some(Synced {
                     records: &records,
-                    version: 2,
-                    placement: &placement,
-                    keys: &projection(&probing_placement()),
+                    directory: &listed,
                 }),
                 clock: clock(31),
                 ..Inputs::NONE
@@ -3417,9 +3378,7 @@ fn sync_at(agent: &mut Agent, now: u64, records: &[ShardRecord], statuses: &[Sta
             statuses,
             sync: Some(Synced {
                 records,
-                version: 1,
-                placement: &placement,
-                keys: &projection(&placement),
+                directory: &directory(1, &placement),
             }),
             clock: clock(now),
             ..Inputs::NONE
@@ -4055,16 +4014,14 @@ fn sealed_entries(
     records: Option<&[ShardRecord]>,
 ) -> Vec<VolumeEntry> {
     let placement = placement();
-    let keys = projection(&placement);
+    let listed = directory(1, &placement);
     let out = agent.turn(
         now,
         Inputs {
             statuses,
             sync: records.map(|records| Synced {
                 records,
-                version: 1,
-                placement: &placement,
-                keys: &keys,
+                directory: &listed,
             }),
             clock: clock(now),
             ..Inputs::NONE
@@ -4305,9 +4262,7 @@ fn a_final_held_status_is_judged_against_the_sync_of_its_own_turn() {
     }];
     let refused = Synced {
         records: &unplaced,
-        version: 1,
-        placement: &[],
-        keys: &projection(&[]),
+        directory: &directory(1, &[]),
     };
     let out = agent.turn(
         REPORT_US,
@@ -5517,7 +5472,7 @@ fn an_entry_whose_cause_and_class_do_not_pair_is_left_out_and_the_other_volume_s
         ),
     ];
     let placement = placement();
-    let keys = projection(&placement);
+    let listed = directory(1, &placement);
     let missing = Members::Known { used: 1, limit: 2 };
     for (name, status) in cases {
         let mut agent = agent();
@@ -5531,9 +5486,7 @@ fn an_entry_whose_cause_and_class_do_not_pair_is_left_out_and_the_other_volume_s
                 statuses,
                 sync: first.then_some(Synced {
                     records: &records,
-                    version: 1,
-                    placement: &placement,
-                    keys: &keys,
+                    directory: &listed,
                 }),
                 clock: clock(now),
                 ..Inputs::NONE
@@ -5555,14 +5508,12 @@ fn an_entry_whose_cause_and_class_do_not_pair_is_left_out_and_the_other_volume_s
 fn beside_a_sound_volume(status: Status) -> Outputs {
     let records = [record(1, OWN, Some(11)), record(2, OWN, Some(11))];
     let placement = placement();
-    let keys = projection(&placement);
+    let listed = directory(1, &placement);
     let inputs = Inputs {
         statuses: &[status, reporting_status(2)],
         sync: Some(Synced {
             records: &records,
-            version: 1,
-            placement: &placement,
-            keys: &keys,
+            directory: &listed,
         }),
         clock: clock(0),
         ..Inputs::NONE
