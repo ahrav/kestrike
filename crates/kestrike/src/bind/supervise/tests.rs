@@ -1205,7 +1205,8 @@ fn the_table_of_the_labels_words_holds_one_word_for_each_exit_label() {
 /// The words of the shell's sources that would signal a process otherwise than through its descriptor, or
 /// with `SIGKILL`, or wait for one by its process ID: a call of `kill`, `tgkill` or `killpg`, the tool
 /// runner's signal by process ID, the descriptor module's wait by process ID, the selector of such a wait,
-/// and the C library's `waitpid` and `waitid`, which the shell reaches through the descriptor module alone.
+/// the C library's `waitpid` and `waitid`, which the shell reaches through the descriptor module alone, and
+/// the standard library's `try_wait` on the child it spawned, a wait by process ID as well.
 fn signals_by_id(source: &str) -> Vec<&str> {
     let by_id = [
         "kill",
@@ -1217,6 +1218,7 @@ fn signals_by_id(source: &str) -> Vec<&str> {
         "wait_by_pid",
         "waitpid",
         "waitid",
+        "try_wait",
     ];
     let mut found = tokens(source);
     found.retain(|token| by_id.contains(token));
