@@ -828,26 +828,24 @@ fn diff_body(workflow: &Workflow) -> String {
 
 /// `shell_text` returns the body of `step` with its indentation cut: the lines of [`after_run`], each
 /// less the block's own depth, the [`workflow::content_depth`] of those lines. A line of fewer
-/// spaces than that depth is an empty line of the block. The text leaves off the line feed that ends
-/// the block's last line and keeps the empty lines behind that line, where YAML hands the shell the
-/// line feed and drops those lines (YAML 1.2.2, section 8.1.1.2). A block of blank lines alone gives
-/// the empty text.
+/// spaces than that depth is an empty line of the block, as is each line of spaces where the block
+/// has no nonblank one. The end of the text is not YAML's (YAML 1.2.2, section 8.1.1.2): its last
+/// line has no line feed, and empty lines behind the last nonblank one can stay.
 ///
 /// # Panics
 ///
-/// [`after_run`] panics, or a line with fewer spaces than the depth holds another character.
+/// [`after_run`] panics, or a line that the cut would read as empty holds another character than a
+/// space.
 #[cfg(target_os = "linux")]
 fn shell_text(step: &str) -> String {
     let body = after_run(step);
     let depth = workflow::content_depth(&workflow::lines(&body));
-    if depth == 0 {
-        return String::new();
-    }
     let margin = " ".repeat(depth);
     let cut: Vec<&str> = body
         .split('\n')
         .map(|line| {
-            line.strip_prefix(&margin).unwrap_or_else(|| {
+            let text = line.strip_prefix(&margin).filter(|_| depth > 0);
+            text.unwrap_or_else(|| {
                 assert!(
                     line.bytes().all(|byte| byte == b' '),
                     "the body's line {line:?} starts with the {depth} spaces of its block"
@@ -884,7 +882,7 @@ fn a_blank_line_of_fewer_spaces_than_the_bodys_depth_is_an_empty_line() {
     let step = "      - name: Blank\n        run: |\n    \n          one\n\n  \n            \n          two";
     assert_eq!(shell_text(step), "\none\n\n\n  \ntwo");
     let blank = "      - name: Blank\n        run: |\n    \n            ";
-    assert_eq!(shell_text(blank), "", "a block of blank lines alone");
+    assert_eq!(shell_text(blank), "\n", "a block of blank lines alone");
 }
 
 /// YAML counts spaces alone as indentation. A tab inside the block's depth is therefore another
