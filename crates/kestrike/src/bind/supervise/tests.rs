@@ -7,16 +7,20 @@
 //! the process.
 //!
 //! The holder mark is the lock the children show one at a time by: a child reads the process ID the mark
-//! holds and, where the process table still shows that process, running or ended and unreaped, writes that it
-//! stands beside it; then it writes its own ID as the mark.
+//! holds and, where the process table still shows that process as a child of the case's process, running or
+//! ended and unreaped, writes that it stands beside it; then it writes its own ID as the mark. The mark is
+//! read once the next child runs. The kill case also judges the reap at the start itself: it holds a
+//! descriptor of the first child and, when the shell asks for the second start's words, requires a wait
+//! that consumes nothing to read that child as reaped.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder};
 use std::io;
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -50,7 +54,7 @@ const STUB: &str = r#"
 dir=$1 n=$2 label=$3 act=$4
 held=
 [ -r "$dir/holder" ] && read -r held < "$dir/holder"
-[ -n "$held" ] && [ -e "/proc/$held" ] && echo "$n beside $held" >> "$dir/beside"
+[ -n "$held" ] && grep -qs "^PPid:[[:space:]]*$PPID\$" "/proc/$held/status" && echo "$n beside $held" >> "$dir/beside"
 echo $$ > "$dir/holder"
 began() { echo "$n $label $$" >> "$dir/starts"; }
 serve() { trap "$1" TERM; began; while :; do sleep 0.01; done; }
@@ -200,10 +204,22 @@ fn supervised(
     acts: &[&str],
     script: impl FnOnce(&Stage) + Send,
 ) -> (Result<Stopped, Failed>, String) {
+    supervised_with(stage, acts, &|_| (), script)
+}
+
+/// [`supervised`], with `ahead` called on the shell's thread each time the shell asks for a start's words,
+/// which is ahead of that start's launch, with the count of the starts before it.
+fn supervised_with(
+    stage: &Stage,
+    acts: &[&str],
+    ahead: &dyn Fn(usize),
+    script: impl FnOnce(&Stage) + Send,
+) -> (Result<Stopped, Failed>, String) {
     let stop = AtomicBool::new(false);
     let mut err = Vec::new();
     let started = Cell::new(0);
     let words = |incarnation: Incarnation, ended: Option<Ended>| {
+        ahead(started.get());
         let act = acts[started.get().min(acts.len() - 1)];
         started.set(started.get() + 1);
         let incarnation = incarnation.get().to_string();
@@ -233,10 +249,25 @@ fn supervised(
     (ended, String::from_utf8(err).unwrap())
 }
 
-/// Kills the process `pid` with `SIGKILL`, through a process descriptor of the case's own.
-fn kill(pid: u32) {
-    let process = kept_threads::descriptor::of_process(pid).unwrap();
-    descriptor::signal(&process, libc::SIGKILL).unwrap();
+/// The judge of a reap ahead of a start: a wait through `process` that consumes nothing answers `ECHILD`,
+/// as it does once the child was reaped. A child that still runs, or that has ended and stands unreaped, is
+/// told.
+fn reaped(process: &OwnedFd) -> Result<(), String> {
+    // SAFETY: all-zero bytes are a value of `siginfo_t`.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let id = libc::id_t::try_from(process.as_raw_fd()).expect("a descriptor's number");
+    let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+    // SAFETY: `waitid` writes only to `info`, which outlives the call, and `process` stays open across it.
+    let waited = unsafe { libc::waitid(libc::P_PIDFD, id, &raw mut info, options) };
+    let refused = io::Error::last_os_error();
+    // SAFETY: a `waitid` for `WEXITED` that returned 0 wrote the record's child fields.
+    let reported = waited == 0 && unsafe { info.si_pid() } != 0;
+    match waited {
+        -1 if refused.raw_os_error() == Some(libc::ECHILD) => Ok(()),
+        0 if reported => Err("the earlier child stood unreaped at the next start".to_owned()),
+        0 => Err("the earlier child still ran at the next start".to_owned()),
+        _ => Err(format!("the wait that consumes nothing: {refused}")),
+    }
 }
 
 /// Reaps the children a planted shell left, each through the descriptor the shell held of it.
@@ -257,9 +288,14 @@ fn one_at_a_time(stage: &Stage) -> Result<(), String> {
     }
 }
 
-/// The judge of a stop: the process table shows no child the stage started.
+/// The judge of a stop: the process table shows no child of this process among those the stage started. A
+/// process ID that another process took since is no child of this one.
 fn no_child_stands(stage: &Stage) -> Result<(), String> {
-    let stands = |began: &Began| Path::new(&format!("/proc/{}", began.pid)).exists();
+    let own = format!("PPid:\t{}", std::process::id());
+    let stands = |began: &Began| {
+        let status = fs::read_to_string(format!("/proc/{}/status", began.pid));
+        status.is_ok_and(|status| status.lines().any(|line| line == own))
+    };
     match stage.starts().iter().find(|began| stands(began)) {
         None => Ok(()),
         Some(began) => Err(format!(
@@ -269,14 +305,29 @@ fn no_child_stands(stage: &Stage) -> Result<(), String> {
     }
 }
 
-/// The history of a kill: the first child serves, the script kills it with `SIGKILL` and waits for the
-/// second start, and the supervision stops.
-fn killed(stage: &Stage) -> (Result<Stopped, Failed>, String) {
-    supervised(stage, &["serve"], |stage| {
-        let first = until("the first start", || stage.starts().first().cloned());
-        kill(first.pid);
+/// The history of a kill: the first child serves, the script kills it with `SIGKILL` through a descriptor of
+/// its own and waits for the second start, and the supervision stops. The third value is the judge of the
+/// reap ([`reaped`]) over that descriptor, taken on the shell's thread when the shell asks for the second
+/// start's words, ahead of that start's launch.
+fn killed(stage: &Stage) -> (Result<Stopped, Failed>, String, Result<(), String>) {
+    let first = Mutex::new(None);
+    let judged = Mutex::new(Err("no second start asked for its words".to_owned()));
+    let ahead = |starts: usize| {
+        if starts == 1 {
+            let held = first.lock().unwrap();
+            let process = held.as_ref().expect("a descriptor of the first child");
+            *judged.lock().unwrap() = reaped(process);
+        }
+    };
+    let (ended, said) = supervised_with(stage, &["serve"], &ahead, |stage| {
+        let began = until("the first start", || stage.starts().first().cloned());
+        let mut held = first.lock().unwrap();
+        let process = held.insert(kept_threads::descriptor::of_process(began.pid).unwrap());
+        descriptor::signal(process, libc::SIGKILL).unwrap();
+        drop(held);
         until("the second start", || stage.starts().get(1).cloned());
-    })
+    });
+    (ended, said, judged.into_inner().unwrap())
 }
 
 /// A clock of the tree's trait for the shell's reading: it reads `at_us`, refuses while it stands suspended,
@@ -343,7 +394,10 @@ fn the_shell_s_policy_states_the_two_bounds_and_sums_to_the_restart_grace() {
 
 /// A child killed with `SIGKILL` is read through its descriptor as a death by signal 9 with no label, and
 /// behind the backoff one child starts with a greater incarnation and no label of a last end, while the
-/// holder mark shows one child at a time. The stop then ends the second child, whose exit names its label.
+/// holder mark shows one child at a time and the first child reads as reaped when the shell asks for the
+/// second start's words. The stop then ends the second child, whose exit names its label. The first start's
+/// line holds the tick its process started in and its command line. A shell that started the second child
+/// and reaped the first right behind it would pass the holder mark and fail the read at the start.
 #[test]
 fn a_killed_child_s_end_is_read_as_signal_9_and_one_child_starts_with_the_next_incarnation() {
     exact_child::run(
@@ -353,7 +407,7 @@ fn a_killed_child_s_end_is_read_as_signal_9_and_one_child_starts_with_the_next_i
             let stage = Stage::new("supervise-kill");
             let clock = BootClock::default();
             let before_us = clock.now_us().expect("a reading ahead of the supervision");
-            let (ended, said) = killed(&stage);
+            let (ended, said, reaped_first) = killed(&stage);
             let behind_us = clock.now_us().expect("a reading behind the supervision");
             assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
             assert_eq!(said, "");
@@ -378,6 +432,15 @@ fn a_killed_child_s_end_is_read_as_signal_9_and_one_child_starts_with_the_next_i
             };
             assert!(start.starts_with(&head("start", first)), "{start}");
             assert_eq!(field(start, "pid="), first.pid.to_string());
+            let tick = field(start, "started=");
+            assert!(tick.parse::<u64>().is_ok(), "{start}");
+            assert!(start.contains(" command=/bin/sh -c "), "{start}");
+            let words = format!(
+                " stub {} {} none serve",
+                stage.dir.display(),
+                first.incarnation
+            );
+            assert!(start.ends_with(&words), "{start}");
             assert!(end.starts_with(&head("end", first)), "{end}");
             assert!(end.ends_with(" signal=9 label=none"), "{end}");
             assert!(restart.starts_with(&head("start", second)), "{restart}");
@@ -401,6 +464,7 @@ fn a_killed_child_s_end_is_read_as_signal_9_and_one_child_starts_with_the_next_i
             ];
             assert!(times.is_sorted(), "{times:?}");
             assert_eq!(one_at_a_time(&stage), Ok(()));
+            assert_eq!(reaped_first, Ok(()), "the first child at the second start");
             assert_eq!(no_child_stands(&stage), Ok(()));
             let opened = fs::read_to_string(stage.state.join(OPEN_NAME)).unwrap();
             let line = format!(
@@ -413,8 +477,8 @@ fn a_killed_child_s_end_is_read_as_signal_9_and_one_child_starts_with_the_next_i
 }
 
 /// Control: a shell that gives the core a child's end ahead of the wait that reaps it starts the next child
-/// while the killed one still stands in the process table, and the judge of one child at a time refuses the
-/// run.
+/// while the killed one still stands in the process table, and both judges refuse the run: the holder mark,
+/// and the read of the first child at the second start, which finds it ended and unreaped.
 #[test]
 fn control_a_shell_that_starts_ahead_of_the_wait_fails_one_child_at_a_time() {
     exact_child::run(
@@ -423,7 +487,7 @@ fn control_a_shell_that_starts_ahead_of_the_wait_fails_one_child_at_a_time() {
         || {
             let stage = Stage::new("supervise-unreaped");
             PLANT.set(Some(Plant::StartsUnreaped));
-            let (ended, _) = killed(&stage);
+            let (ended, _, reaped_first) = killed(&stage);
             PLANT.set(None);
             reap_left();
             assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
@@ -436,6 +500,8 @@ fn control_a_shell_that_starts_ahead_of_the_wait_fails_one_child_at_a_time() {
                 second.incarnation, first.pid
             );
             assert_eq!(one_at_a_time(&stage), Err(refusal));
+            let unreaped = "the earlier child stood unreaped at the next start".to_owned();
+            assert_eq!(reaped_first, Err(unreaped));
         },
     );
 }
