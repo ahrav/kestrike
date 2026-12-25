@@ -879,12 +879,20 @@ fn the_last_wait_runs_no_wait_until_a_left_start_s_thread_has_stopped_the_child_
 ///
 /// If SIGCHLD is ignored or carries `SA_NOCLDWAIT`, `held_true` returns an error before spawning.
 fn held_true(made: &Made, gate: &mpsc::Receiver<()>) -> io::Result<Child> {
-    held_true_at(made, || released(gate))
+    held_true_at(made, exiting, || released(gate))
 }
 
-fn held_true_at(made: &Made, gate: impl FnOnce() -> io::Result<()>) -> io::Result<Child> {
+fn exiting() -> io::Result<Child> {
+    Command::new("true").stdin(Stdio::null()).spawn()
+}
+
+fn held_true_at(
+    made: &Made,
+    spawn: impl FnOnce() -> io::Result<Child>,
+    gate: impl FnOnce() -> io::Result<()>,
+) -> io::Result<Child> {
     process::refuse_ignored_sigchld().map_err(io::Error::other)?;
-    let mut child = Command::new("true").stdin(Stdio::null()).spawn()?;
+    let mut child = spawn()?;
     made.pin(&mut child)?;
     if let Err(error) = gate() {
         let _ = made.reap();
@@ -1019,7 +1027,12 @@ fn a_start_held_at_its_gate_starts_no_child_under_a_sigchld_action_that_reaps_it
         let made = Made::default();
         let (release, gate) = mpsc::channel::<()>();
         release.send(()).expect("the gate stands");
-        let started = held_true(&made, &gate);
+        let spawned = std::cell::Cell::new(false);
+        let spawn = || {
+            spawned.set(true);
+            exiting()
+        };
+        let started = held_true_at(&made, spawn, || released(&gate));
         assert_eq!(
             started
                 .map(|child| child.id())
@@ -1027,6 +1040,7 @@ fn a_start_held_at_its_gate_starts_no_child_under_a_sigchld_action_that_reaps_it
             Err(sentence.to_owned()),
             "the fixture refuses ahead of its spawn"
         );
+        assert!(!spawned.get(), "{sentence}: the fixture ran its spawn");
         assert_eq!(
             made.held().expect("the kernel answers"),
             None,
@@ -1304,7 +1318,7 @@ fn a_gate_error_leaves_a_child_that_took_the_id_of_the_start_s_reaped_child() {
         decoy = Some(decoy_at(id, "sleep", &["600"]));
         Err(io::Error::from(io::ErrorKind::ConnectionAborted))
     };
-    let refused = held_true_at(&made, gate).expect_err("the gate errs");
+    let refused = held_true_at(&made, exiting, gate).expect_err("the gate errs");
     assert_eq!(refused.kind(), io::ErrorKind::ConnectionAborted);
     let decoy = decoy.expect("the gate ran");
     assert_eq!(
