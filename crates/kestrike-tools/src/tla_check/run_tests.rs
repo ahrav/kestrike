@@ -2150,9 +2150,10 @@ fn a_java_alive_at_the_limit_behind_a_failed_descriptor_wait_times_out() {
 const TRACED_STOP: &str = "KESTRIKE_TLC_TRACED_STOP";
 
 /// `waitpid` reports the exec stop of a traced child as a status. `end_by` returns the joined
-/// `TimedOut` while that child stays stopped. The other sleeper lives 30 seconds, and the traced
-/// child starts inside them: the case runs alone in a child process, where a start waits behind
-/// no fork of another case.
+/// `TimedOut` while that child stays stopped. The other sleeper requests a sleep of 30 seconds,
+/// and `end_by` must kill it before it ends by itself, so the traced child's start counts against
+/// that time: the case runs alone in a child process, where a start waits behind no fork of
+/// another case.
 #[test]
 fn a_stop_of_a_traced_java_behind_a_failed_descriptor_wait_is_no_reap() {
     const LIMIT: Duration = Duration::from_millis(300);
