@@ -57,6 +57,13 @@
 //!
 //! On 64-bit Linux, the [`net`] module holds the network GET and PUT endpoints' substrate: exclusive owner-thread leases over the arena's packet pools, generation-checked request slots with a conserved census, shared request admission and wire routing, the checked fragment-to-buffer geometry, the one datagram seam both endpoint roles drive, which holds transmit sources until the device returns them, the frame codec, authenticated sessions, the owner and client transfer cores, the run-to-completion client endpoint, and the owner endpoint serving GETs and PUTs from a cache, a registration and a volume. Both endpoints run over the DPDK transport, and the client on its caller's thread, which polls it.
 //!
+//! The [`failover`] module holds the ownership protocol: its pure decision cores, the sequences that run
+//! them (the same-host restart, the fresh first acquisition and the named standby's takeover), the
+//! reconciler's record writes and the host report. On 64-bit Linux, the [`host`] module composes those
+//! sequences into the owner process that serves one attached volume, the [`soak`] module is the
+//! production-volume soak that `kestrike-soak` runs, and the [`version`] module holds the answer a
+//! program prints for `--version` and `-V`.
+//!
 //! The [`instrument`] module exposes per-thread heap counters for crate tests.
 //!
 //! Outside the `miri`, `kani`, `loom` and `protocol_contract` configurations,

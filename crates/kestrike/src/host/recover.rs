@@ -965,6 +965,7 @@ pub struct Signals<'w, W, N, T> {
 /// [`Takeover::nominated`]: crate::failover::takeover::Takeover::nominated
 /// [`Takeover::run`]: crate::failover::takeover::Takeover::run
 /// [`Takeover::next`]: crate::failover::takeover::Takeover::next
+/// [`Takeover::at_mark`]: crate::failover::takeover::Takeover::at_mark
 #[expect(
     clippy::too_many_arguments,
     reason = "the arms take both gates, the standby's inputs, its two record sources, the fencer and the signals"

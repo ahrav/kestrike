@@ -18,7 +18,7 @@ use crate::storage::{
 
 /// The driver's part of one owner's entry.
 ///
-/// [`Owner::report_entry`]: crate::net::owner::Owner::report_entry
+/// [`Owner::report_entry`]: crate::net::Owner::report_entry
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Observed {
     /// The last enumeration outcome: the `failover::attachments::check` result of a listing the call returned, an
@@ -35,7 +35,7 @@ pub struct Observed {
     /// `now_us` of [`Owner::report_entry`] ages: [`RecoveryStatus::NO_ATTEMPT`] before any attempt, which reads a known
     /// zero attempt count, and `None` when the driver holds no status, which reads every recovery field unavailable.
     ///
-    /// [`Owner::report_entry`]: crate::net::owner::Owner::report_entry
+    /// [`Owner::report_entry`]: crate::net::Owner::report_entry
     pub recovery: Option<RecoveryStatus>,
     /// The tenure's capture refusals and abandonments.
     pub captures: Captures,
