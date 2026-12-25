@@ -21,6 +21,7 @@ trusted_base:
   - the models under quint/ and tla/, which are written by hand
 tools:
   - quint 0.33.0
+  - kani 0.68.0
   - formal 0.1.0
 judge_builds:
   - formal 0.1.0 aarch64-unknown-linux-gnu sha256:ea3cdb370018874081a34fb253f5d53b737f13879028ed5cf17bc2415b83fe08
