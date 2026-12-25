@@ -228,6 +228,31 @@ fn ran(row: &Row<'_>) -> Seen {
     )
 }
 
+/// Runs each of `rows` and holds what [`ran`] returns of it to what the row states.
+fn held_to_their_rows(rows: &[Row<'_>]) {
+    let seen: Vec<_> = rows.iter().map(ran).collect();
+    let expected: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            let refusal = row.refusal.map(|(kind, cause, _)| (kind, cause, true));
+            (
+                row.what,
+                refusal,
+                row.left,
+                row.staged,
+                row.steps.to_vec(),
+                false,
+            )
+        })
+        .collect();
+    assert_eq!(
+        seen, expected,
+        "each row: its name; its refusal's kind, its cause and whether its text holds the row's part; what \
+         the record's name and the displaced name link; whether an entry stands at the staging name; the \
+         steps behind the link; whether a seam was left untaken"
+    );
+}
+
 /// REPLACES-READ, row by row. The write returns its file only where the entry its exchange took from the
 /// record's name is the file its caller read, and it unlinks that file alone. Where another party's file
 /// stands at the record's name at the move or at the exchange, the write swaps the two names back and refuses
@@ -553,27 +578,7 @@ fn the_exchanging_write_replaces_the_file_read_alone_and_each_refusal_leaves_the
             )
         },
     ];
-    let seen: Vec<_> = rows.iter().map(ran).collect();
-    let expected: Vec<_> = rows
-        .iter()
-        .map(|row| {
-            let refusal = row.refusal.map(|(kind, cause, _)| (kind, cause, true));
-            (
-                row.what,
-                refusal,
-                row.left,
-                row.staged,
-                row.steps.to_vec(),
-                false,
-            )
-        })
-        .collect();
-    assert_eq!(
-        seen, expected,
-        "each row: its name; its refusal's kind, its cause and whether its text holds the row's part; what \
-         the record's name and the displaced name link; whether an entry stands at the staging name; the \
-         steps behind the link; whether a seam was left untaken"
-    );
+    held_to_their_rows(&rows);
 }
 
 /// Another party's file renamed over the entry at the record's displaced name, at each step of the write that
@@ -624,27 +629,7 @@ fn a_file_another_party_renames_over_the_displaced_entry_is_exchanged_swapped_ba
             PUBLISHED,
         ),
     ];
-    let seen: Vec<_> = rows.iter().map(ran).collect();
-    let expected: Vec<_> = rows
-        .iter()
-        .map(|row| {
-            let refusal = row.refusal.map(|(kind, cause, _)| (kind, cause, true));
-            (
-                row.what,
-                refusal,
-                row.left,
-                row.staged,
-                row.steps.to_vec(),
-                false,
-            )
-        })
-        .collect();
-    assert_eq!(
-        seen, expected,
-        "each row: its name; its refusal's kind, its cause and whether its text holds the row's part; what \
-         the record's name and the displaced name link; whether an entry stands at the staging name; the \
-         steps behind the link; whether a seam was left untaken"
-    );
+    held_to_their_rows(&rows);
 }
 
 /// The exchange is confined to the write with a file read. Each other form of the record write, the
