@@ -342,10 +342,12 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
 - **Precondition:** a restore is planned, or step 1 found a withdrawn client.
 - **Target proof:** every unit `kestrike-reconciler` whose configuration names `{store_table}`: the reconciler
   of each zone that shares the table, on its own `{reconciler_host}`.
-- **Action:** on each of them, in one shell on its host, take the unit's lock:
-  `exec 8<{hold_file} && flock --nonblock 8 && echo locked`. Go on only behind `locked`. Where the open
+- **Action:** on each of them, in one shell of root on its host, since root alone writes `{hold_file}`, take the unit's lock:
+  `exec 8<{hold_file} && flock --nonblock 8 && echo locked`. Read no hold and write no line without `locked`. Where the open
   fails, the file stands as a hold, as the rule below states. Where the `flock` exits 1,
-  take the lock again until the Timeout has passed (the Deviation).
+  take the lock again until the Timeout has passed. A unit whose lock is not taken is still disabled and
+  stopped: make the disable, its sync, the reads of the start paths and the stop below without the lock and
+  without a line, record each in the Evidence, and count the unit as not shown held (the Deviation).
 
   The hold's rule. `{hold_file}` is the lock of the unit `kestrike-reconciler` of its host and the record of
   that unit's holds. The unit's lock stands on descriptor 8 of the shell in every step that takes it, and
@@ -412,7 +414,8 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
   unit alone where no loaded unit pulls it in, and shows no timer, path or socket.
   `systemctl show -p TriggeredBy -p OnFailureOf -p OnSuccessOf kestrike-reconciler` prints three empty values
   where no loaded unit triggers it. Over the directories the service manager reads,
-  `units=$(systemctl show -p UnitPath --value)`,
+  `units=$(systemctl show -p UnitPath --value)`, which prints the directories on one line (where it prints
+  none, the start paths are not read),
   `find $units \( -name '*kestrike-reconciler*' -o -lname '*kestrike-reconciler*' \)` prints the unit's own
   file and its drop-in directory alone where no other unit has its name and no link names it, and
   `grep -rls kestrike-reconciler $units` prints the unit's own file and its drop-ins alone where no unit
@@ -458,9 +461,10 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
   program behind the stop, or were not listed.
 - **Retry or reconcile:** a run that lost its shell takes the unit's lock again and reads the file. Its
   `hold` line with no `held` line: make the disable and the stop of the Action and write the `held` line.
-  Its Rollback was under way and its `end` line is absent: where no other hold has opened since, take the
-  Rollback again from its read of the file; where another hold has opened, enable nothing, start nothing and
-  write `left`. Its `end` line stands: the Rollback is complete. A unit that reads `enabled` or runs under a
+  Its Rollback was under way and its `end` line is absent: take the Rollback again from its read of the
+  file, which shows whether another hold stands now. Where one stands, first undo what the cut Rollback
+  did: make the disable, its sync and the stop of the Action and read back `disabled` and `inactive` or
+  `failed`, and only behind those reads write `left`. Its `end` line stands: the Rollback is complete. A unit that reads `enabled` or runs under a
   hold with a `held` line can show a Rollback that was cut: a reader that is not that run changes nothing
   and escalates to `{escalation_store}`, which with `{oncall}` decides who ends the hold of a run that cannot
   be reached. The service manager reads neither the lock nor the file, so neither stops a boot or an
