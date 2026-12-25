@@ -7,7 +7,10 @@
 //!
 //! A run behind its plan binds its thread and installs the process's one stop guard. So each run of a case
 //! has a thread of its own, and the runs of this module go one at a time ([`ran_in`]). The cases need a
-//! thread that is permitted two CPUs: a thread of one has no recovery CPU, and its run ends there.
+//! thread that is permitted two CPUs: a thread of one has no recovery CPU, and its run ends there. Such a
+//! run also initializes the plan's storage on the host, so the cases need a base page of 4,096 bytes and
+//! memory on NUMA node 0, and each such run leaves the storage's mappings in the test process: the
+//! storage's drop unmaps none, by its own contract.
 //!
 //! No case runs the body of the dataplane, and none passes the assignment's admission: the host of a case
 //! shows no instance as the binder stamps one, and this target's test build links the kernel crate without
