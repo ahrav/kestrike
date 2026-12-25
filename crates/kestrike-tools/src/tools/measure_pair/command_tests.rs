@@ -960,7 +960,9 @@ fn a_latency_row_at_exactly_one_in_a_thousand_gives_its_line() {
 
 /// The record counts in flight for each phase a driver's file opens: a saturation phase that
 /// opens and closes with no row reads 0 there, beside 0 rows a second, and the load phase
-/// keeps its count.
+/// keeps its count. The command prints the six other rows and reports zero saturation
+/// requests at each of the four positive-weight record sizes as the reason for omitting
+/// `hit-throughput`.
 #[test]
 fn the_record_counts_in_flight_for_each_phase_a_driver_s_file_opens() {
     let desk = Desk::new();
@@ -975,7 +977,23 @@ fn the_record_counts_in_flight_for_each_phase_a_driver_s_file_opens() {
     let last = driver.len() - 1;
     let closing = counted(&driver[last], "hits", |all| all - hits);
     driver[last] = counted(&closing, "compared_bytes", |all| all - compared);
-    let (_, record) = recorded(&desk, &driver, "record.json");
+    let (ended, record) = recorded(&desk, &driver, "record.json");
+    let printed: Vec<&str> = ROWS.iter().copied().filter(|row| *row != ROWS[5]).collect();
+    assert_eq!(targets(&ended.out), kind_rows(&printed));
+    let misses = driver.iter().filter(|line| line.contains("\"miss\""));
+    let notes = [
+        format!(
+            "measure-pair: {} samples are neither a hit nor an acknowledged fill and count for \
+             no measure",
+            misses.count()
+        ),
+        "measure-pair: hit-throughput: of the requests the phase saturation started, by record \
+         size, 8076: 0 of 0, 8192: 0 of 0, 15743: 0 of 0, 241011: 0 of 0 ended with another \
+         outcome, above one in a thousand of a record size or with none started of a record \
+         size of positive weight"
+            .to_owned(),
+    ];
+    assert_eq!(noted(&ended), notes);
     for (path, expected) in [
         (&["rates"][..], r#"{"load": 95522, "saturation": 0}"#),
         (&["in_flight", "load"], "4"),
