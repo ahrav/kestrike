@@ -595,8 +595,8 @@ fn every_other_line_boundary_stays_inside_its_field() {
     }
 }
 
-/// The rows of the target check's cases. A `validate` row holds a mappings text and, in `want`,
-/// the check's answer for it.
+/// The rows of the fault controller's cases. A `validate` row holds the target check's answer in
+/// `want`, and some of those rows hold a mappings text.
 const ROWS: &str = include_str!("../../tests/fis_controller/rows.json");
 
 /// The check's record rule and the launch identity's facts take one volume from every `validate`
