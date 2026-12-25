@@ -3402,6 +3402,8 @@ struct Ticked {
     delivered: usize,
     stale: usize,
     flag: bool,
+    /// For the pick after an overdue reading, `again` records the native (limit, return) pair, the number of completions pushed, and the driver word read after the pick.
+    again: Option<((u32, i32), usize, bool)>,
 }
 
 fn ticked(volume: &mut NativeVolume<'_, '_, '_>) -> Ticked {
@@ -3413,17 +3415,34 @@ fn ticked(volume: &mut NativeVolume<'_, '_, '_>) -> Ticked {
     let mut out = Vec::with_capacity(16);
     let _ = volume.poll_storage(0, &mut out);
     drop(out);
+    let native = |at: usize| {
+        SCRIPT.with_borrow(|script| {
+            (
+                script.poll_limits[limits + at],
+                script.poll_returns[returns + at],
+            )
+        })
+    };
+    let recorded = RECORDED.with_borrow_mut(std::mem::take);
+    let (pick, word, again) = match &recorded[..] {
+        [Recorded::Pick(pick), Recorded::Word(word)] => (pick, word, None),
+        [
+            Recorded::Pick(pick),
+            Recorded::Word(word),
+            Recorded::Pick(behind),
+            Recorded::Word(proved),
+        ] => (pick, word, Some((native(1), behind.tokens.len(), *proved))),
+        _ => panic!(
+            "the tick makes one pick and reads the driver's word once behind it, and once more behind an overdue reading: {recorded:?}"
+        ),
+    };
+    let picks = 1 + usize::from(again.is_some());
     assert_eq!(
         polls(),
-        (limits + 1, returns + 1),
-        "the tick adds exactly one native limit and one native return to the trace"
+        (limits + picks, returns + picks),
+        "each pick of the tick adds exactly one native limit and one native return to the trace"
     );
-    let native =
-        SCRIPT.with_borrow(|script| (script.poll_limits[limits], script.poll_returns[returns]));
-    let recorded = RECORDED.with_borrow_mut(std::mem::take);
-    let [Recorded::Pick(pick), Recorded::Word(word)] = &recorded[..] else {
-        panic!("the tick makes one pick and reads the driver's word once behind it: {recorded:?}");
-    };
+    let native = native(0);
     let stale = usize::try_from(volume.report().stale - stale).unwrap();
     let delivered = (pick.tokens.len())
         .checked_sub(stale)
@@ -3434,6 +3453,10 @@ fn ticked(volume: &mut NativeVolume<'_, '_, '_>) -> Ticked {
         pick.limit > 0 && delivered + stale == 0 && *word,
         "the tick's flag is the conjunction over the report it consumed: {pick:?}, {delivered} delivered, {stale} stale, word {word}"
     );
+    assert!(
+        again.is_none() || flag,
+        "a tick picks once more only behind an empty, drained pick: {recorded:?}"
+    );
     Ticked {
         native,
         pick: pick.clone(),
@@ -3441,6 +3464,7 @@ fn ticked(volume: &mut NativeVolume<'_, '_, '_>) -> Ticked {
         delivered,
         stale,
         flag,
+        again,
     }
 }
 
@@ -3972,11 +3996,15 @@ fn ends_held_behind_a_proved_empty_poll(bdf: &str, qpair: Qpair) {
             before,
             "{entries} entries: premise: the control's deferral leaves the warm report, the failed count and the warm decision as they stood"
         );
-        SCRIPT.with_borrow_mut(|script| script.finished.push_back(0));
+        SCRIPT.with_borrow_mut(|script| script.finished.extend([0, 0]));
         let proved = ticked(volume);
         assert!(
             proved.native.0 > 0 && proved.native.1 == 0,
             "{entries} entries: premise: the native poll ran with a positive limit and returned nothing: {proved:?}"
+        );
+        assert!(
+            matches!(proved.again, Some(((limit, 0), 0, true)) if limit > 0),
+            "{entries} entries: behind the overdue reading the tick makes one more native poll, which returns nothing below its budget and reads the word true: {proved:?}"
         );
         assert_eq!(
             (
@@ -4094,13 +4122,17 @@ fn an_overdue_bootstrap_read_the_native_layer_never_completes_ends_the_open_held
             before,
             "premise: the deferral leaves the warm report, the failed count and the warm decision as they stood"
         );
-        SCRIPT.with_borrow_mut(|script| script.finished.push_back(0));
+        SCRIPT.with_borrow_mut(|script| script.finished.extend([0, 0]));
         let proved = ticked(volume);
         let (native, returned) = proved.native;
         assert!(
             native > 0 && returned == 0 && native.min(probe.cap) > 0,
             "premise: the native poll ran with a positive limit {native} and returned nothing, below its effective budget min({native}, {})",
             probe.cap
+        );
+        assert!(
+            matches!(proved.again, Some(((limit, 0), 0, true)) if limit > 0),
+            "behind the overdue reading the tick makes one more native poll, which returns nothing below its budget and reads the word true: {proved:?}"
         );
         assert_eq!(
             SCRIPT.with_borrow(|script| script.queued.len()),

@@ -2856,12 +2856,14 @@ fn refuse_armed_controls() {
     let shrinks = SHRINKS.with(std::cell::Cell::get);
     assert!(!shrinks, "the coverage merge's SHRINKS is armed: {shrinks}");
     use crate::storage::warm_sim::{
-        FLOORLESS, HOLD_SKIPS_RESTORE, NO_QUEUE, OVER_RESERVE, REFUSE_ABSENT, RETAIN_ABSENT,
+        FLOORLESS, HOLD_SKIPS_RESTORE, KEPT_PAIRS_ALONE, NO_QUEUE, OVER_RESERVE, REFUSE_ABSENT,
+        RETAIN_ABSENT,
     };
     let warm = [
         ("HOLD_SKIPS_RESTORE", &HOLD_SKIPS_RESTORE),
         ("REFUSE_ABSENT", &REFUSE_ABSENT),
         ("RETAIN_ABSENT", &RETAIN_ABSENT),
+        ("KEPT_PAIRS_ALONE", &KEPT_PAIRS_ALONE),
         ("OVER_RESERVE", &OVER_RESERVE),
     ];
     for (name, control) in warm {
