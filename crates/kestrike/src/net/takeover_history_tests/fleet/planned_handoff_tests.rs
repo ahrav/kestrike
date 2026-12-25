@@ -823,7 +823,11 @@ pub(super) fn a_planned_handoff_to_a_target_whose_attach_ends_parks_it_and_the_o
         (H0, true),
         "the fresh need prefers the host with a live attach, the outgoing owner"
     );
-    assert!(report.hosts.nominations > 0);
+    assert_eq!(
+        report.hosts.nominations, 0,
+        "the takeover starts at the mark"
+    );
+    assert!(hosts::marked(&report, S3, H5));
     let taken: Vec<(u32, u64)> = (report.hosts.takeovers.iter())
         .filter(|attempt| attempt.refused.is_none())
         .map(|attempt| (attempt.shard, attempt.host))
@@ -859,10 +863,19 @@ pub(super) fn a_planned_handoff_to_a_target_whose_attach_ends_parks_it_and_the_o
 }
 
 #[test]
-fn control_a_planned_handoff_to_an_ended_target_under_the_production_grace_leaves_its_shard_unsettled()
+fn control_a_planned_handoff_to_an_ended_target_with_no_takeover_at_the_mark_leaves_its_shard_unsettled()
  {
     let config = Config::planned_handoff_ended(1).hostile(Plant::UnscaledGrace, HANDED as u32);
-    let report = run_shared(&config).expect("a run inside the limits");
+    let marked = run_shared(&config).expect("a run inside the limits");
+    assert_eq!(
+        marked.verdicts.settles,
+        Verdict::Pass,
+        "{}",
+        marked.summary()
+    );
+    assert_eq!(marked.hosts.nominations, 0);
+    let _no_retry = crate::host::recover::NoRetry::set();
+    let report = super::run(&config).expect("a run inside the limits");
     assert_eq!(
         report.credit(),
         Verdict::Fail(super::oracles::UNSETTLED, format!("shard {S3}")),
@@ -1875,7 +1888,7 @@ pub(super) fn a_refused_transfer_s_target_takes_the_shard_over_behind_the_fence_
             && ended < detached
             && detached < marked
             && marked < taken
-            && taken < read,
+            && marked < read,
         "{order}: root {root}: withdrawal read at {withdrawn}, outage from {outage} to {healed}, crash at \
          {crash}, the restart's tenure read at {fenced}, End at {ended}, Detach at {detached}, mark at {marked}, \
          takeover at {taken}, H5 read at {read}"

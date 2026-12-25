@@ -730,22 +730,26 @@ fn the_binary_names_neither_the_state_directory_nor_the_table_in_or_ahead_of_its
     }
 }
 
-/// The arms of the dispatch in `fn main` that hand a configuration's path on with a function: the command's
-/// variant and the function's name, in the order of the source.
-fn dispatched(main: &str) -> Vec<(&str, &str)> {
-    fn arm(line: &str) -> Option<(&str, &str)> {
+/// The arms of the dispatch in `fn main` that hand a configuration's path on with a loader and a function: the
+/// command's variant and the two names, in the order of the source.
+fn dispatched(main: &str) -> Vec<(&str, &str, &str)> {
+    fn arm(line: &str) -> Option<(&str, &str, &str)> {
         let handed = line.trim().strip_prefix("Command::")?;
-        let (command, function) = handed.split_once(" { config } => (config, ")?;
-        Some((command, function.strip_suffix("),")?))
+        let (command, handed) = handed.split_once(" { config } => (config, ")?;
+        let (load, function) = handed.strip_suffix("),")?.split_once(", ")?;
+        Some((command, load, function))
     }
-    let opening = "    let (config, serve): (_, fn(&Service) -> u8) = match command {\n";
+    let opening =
+        "    let (config, load, serve): (_, Load, fn(&Service) -> u8) = match command {\n";
     let (_, rest) = main.split_once(opening).expect("the dispatch");
     let (arms, _) = rest.split_once("\n    };\n").expect("the dispatch's end");
     arms.lines().filter_map(arm).collect()
 }
 
 /// The dispatch arm, at the binary: `fn main` hands the `verdict` command to `fn verdict` and to no other
-/// function, hands `fn verdict` no other command, names the command's variant in that one arm alone, and calls
+/// function, with the loader of a command that opens no state directory (`config::load_unguarded`), hands
+/// `fn verdict` no other
+/// command, names the command's variant in that one arm alone, and calls
 /// what the dispatch bound over the loaded configuration as its last statement; and the body of `fn verdict` is
 /// its two statements and no other: it builds the zone's listings and ends in the call of `process::verdict`
 /// over the zone's bounds and the volume listing, so it hands the command on to no other function of the
@@ -755,7 +759,11 @@ fn dispatched(main: &str) -> Vec<(&str, &str)> {
 #[test]
 fn the_dispatch_hands_the_verdict_command_to_fn_verdict_alone() {
     let main = include_str!("main.rs");
-    let arms = [("Init", "init"), ("Run", "run"), ("Verdict", "verdict")];
+    let arms = [
+        ("Init", "config::load", "init"),
+        ("Run", "config::load", "run"),
+        ("Verdict", "config::load_unguarded", "verdict"),
+    ];
     assert_eq!(dispatched(main), arms);
     assert_eq!(main.matches("Command::Verdict").count(), 1);
     assert!(body(main, ENTRY).ends_with("\n    ExitCode::from(serve(&service))"));
@@ -765,8 +773,13 @@ fn the_dispatch_hands_the_verdict_command_to_fn_verdict_alone() {
         "    process::verdict(service.bounds(), &mut volumes)",
     ];
     assert_eq!(body(main, COMMAND), statements.join("\n"));
-    let arm = "Command::Verdict { config } => (config, verdict),";
-    let planted = main.replacen(arm, "Command::Verdict { config } => (config, run),", 1);
-    let wrong = [("Init", "init"), ("Run", "run"), ("Verdict", "run")];
+    let arm = "Command::Verdict { config } => (config, config::load_unguarded, verdict),";
+    let other = "Command::Verdict { config } => (config, config::load_unguarded, run),";
+    let planted = main.replacen(arm, other, 1);
+    let wrong = [
+        arms[0],
+        arms[1],
+        ("Verdict", "config::load_unguarded", "run"),
+    ];
     assert_eq!(dispatched(&planted), wrong);
 }
