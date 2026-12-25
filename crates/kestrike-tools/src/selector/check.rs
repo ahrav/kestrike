@@ -1515,6 +1515,18 @@ const RENAMED: &str = " under another name through #[path]";
 const BELOW_PATH: &str = " below a #[path] attribute, a mount this check does not read";
 const NO_FILE: &str = " by a mod line whose file does not exist";
 const MACRO_MOUNT: &str = ", whose expansion can declare a module this check does not read";
+const PLAIN_MOUNT: &str =
+    "; declare each module of its path by one mod line this check reads, or remove its unit_test!";
+
+fn unmounted(shown: &str, file: &str, link: Text) -> Text {
+    text!(
+        "the keeper ",
+        shown,
+        file,
+        " has no mount this check reads: ",
+        link
+    )
+}
 
 fn misplaced(path: &str, words: &str) -> Text {
     text!("the unit_test! of ", path, words)
@@ -3129,13 +3141,14 @@ fn loads(directory: &Path, parents: &mut Parents) -> Result<Loads, Error> {
 }
 
 /// `path_mounted` reads the files of `unreached`, the files below `directory` that [`may_keep`]
-/// accepts and [`chain`] classifies as `Absent`. It returns each one that defines a
-/// `unit_test!` and that the walk of [`loads`] identifies as a possible module target, with its
-/// definitions and the problem. `path_mounted` reads files only when `unreached` contains a
-/// candidate.
+/// accepts and [`chain`] classifies as `Absent`, each paired with the diagnostic of its chain. It
+/// returns each one that defines a `unit_test!`, with its definitions and one problem: the mount
+/// that the walk of [`loads`] finds for the file, the unresolved `path` of the walk, the macro
+/// call whose expansion can declare the file's module, or the diagnostic of its chain followed
+/// by `PLAIN_MOUNT`. `path_mounted` reads files only when `unreached` contains a candidate.
 fn path_mounted(
     directory: &Path,
-    unreached: Vec<String>,
+    unreached: Vec<(String, Text)>,
     parents: &mut Parents,
 ) -> Result<Vec<(String, Vec<UnitTest>, Text)>, Error> {
     if unreached.is_empty() {
@@ -3145,7 +3158,7 @@ fn path_mounted(
     let source = directory.parent().unwrap_or(directory);
     let mut cited = BTreeMap::new();
     let mut found = Vec::new();
-    for file in unreached {
+    for (file, link) in unreached {
         let name = stem(&file).rsplit('/').next().unwrap_or_default();
         let problem = if let Some((parent, words)) = loads.files.get(&file) {
             declares_keeper(&format!("{NET}{parent}"), name, words)
@@ -3176,18 +3189,18 @@ fn path_mounted(
                 }
                 call = Some((holder, called));
             }
-            let Some((holder, called)) = call else {
-                continue;
-            };
-            text!(
-                NET,
-                holder,
-                " calls the macro ",
-                called,
-                " beside or above the keeper ",
-                name,
-                MACRO_MOUNT
-            )
+            match call {
+                Some((holder, called)) => text!(
+                    NET,
+                    holder,
+                    " calls the macro ",
+                    called,
+                    " beside or above the keeper ",
+                    name,
+                    MACRO_MOUNT
+                ),
+                None => text!(unmounted(NET, &file, link), PLAIN_MOUNT),
+            }
         };
         let path = directory.join(&file);
         let items = unit_tests(&path, &rust_source(&path)?)?;
@@ -3390,15 +3403,7 @@ impl Split {
             Mount::Absent(problem) => Some(problem),
             Mount::Declared(problem) => problem,
         };
-        Ok(problem.map(|problem| {
-            text!(
-                "the keeper ",
-                shown,
-                file,
-                " has no mount this check reads: ",
-                problem
-            )
-        }))
+        Ok(problem.map(|problem| unmounted(&shown, file, problem)))
     }
 
     /// - `mod.rs` passes its tests to the dedicated target's macro and places its `unit_test!`
@@ -3664,8 +3669,8 @@ fn net_library(top: &Path) -> Result<Result<NetLibrary, Text>, Error> {
             return Ok(false);
         }
         Ok(match chain(&tree, stem(file), file, &mut parents)? {
-            Mount::Absent(_) => {
-                unreached.push(file.to_owned());
+            Mount::Absent(link) => {
+                unreached.push((file.to_owned(), link));
                 false
             }
             Mount::Declared(problem) => {
@@ -3762,7 +3767,9 @@ fn net_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
 
 /// `own_unit_tests` reads each `.rs` file below `directory` other than its `mod.rs` for which
 /// `mounted` returns true, and returns each matching relative path with its `unit_test!`
-/// definitions.
+/// definitions. The compiler follows a symbolic link and loads a module file of any name through
+/// `#[path]`, so the walk returns a fault for a symbolic link below `directory` and for a regular
+/// file with a non-`.rs` name whose text [`names_unit_test`] accepts.
 fn own_unit_tests(
     directory: &Path,
     mut mounted: impl FnMut(&str) -> Result<bool, Error>,
@@ -3773,7 +3780,23 @@ fn own_unit_tests(
         for (path, kind) in listed(&at_directory)? {
             if kind.is_dir() {
                 pending.push(path);
-            } else if rust_file(&path) && path != directory.join("mod.rs") {
+            } else if kind.is_symlink() {
+                return Err(fault(format!(
+                    "{}: a symbolic link, and this check reads the files of a module tree in place: replace the link with the file or the directory it names",
+                    path.display()
+                )));
+            } else if !rust_file(&path) {
+                let named = kind.is_file()
+                    && regular_bytes(&path)?.is_some_and(|bytes| {
+                        std::str::from_utf8(&bytes).is_ok_and(names_unit_test)
+                    });
+                if named {
+                    return Err(fault(format!(
+                        "{}: names a unit_test! in a file whose name does not end in .rs, and this check reads a module file by that ending: rename the file to end in .rs, or keep the words macro_rules and unit_test out of it",
+                        path.display()
+                    )));
+                }
+            } else if path != directory.join("mod.rs") {
                 let file = path.strip_prefix(directory).unwrap_or(&path);
                 let file = file.to_string_lossy().into_owned();
                 if mounted(&file)? {
