@@ -1668,7 +1668,11 @@ fn a_record_basis_authority_that_ends_while_loading_ends_the_bring_up_at_the_nex
     use crate::failover::serving::Event;
     let (rising, target, commands, readiness) = ended_while_loading(Event::Close, false);
     assert_eq!(rising, Rising::Short(Exit::Held { recovery: target }));
-    assert_eq!(readiness, Readiness::Loading, "premise: the load is open");
+    assert_eq!(
+        readiness,
+        Readiness::Withheld,
+        "the volume holds the load of the closed authority on that turn"
+    );
     assert_eq!(commands, 0, "premise: no naming read opened the window");
     let (rising, target, commands, readiness) = ended_while_loading(Event::Close, true);
     assert_eq!(rising, Rising::Short(Exit::Held { recovery: target }));
