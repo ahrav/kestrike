@@ -331,7 +331,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             let mut held = clock.borrow_mut();
             (*held)()
         };
-        let (of, retry) = ((storage, classes), bounds.filling);
+        let (of, retry) = ((storage, classes, bounds.cut_us), bounds.filling);
         let Some(mut ops) = Counted::over(local, of, &mut call_clock, &ended, retry) else {
             return Looped {
                 ran: Err(Cut::new("reader")),

@@ -36,8 +36,14 @@ impl Scripted {
 }
 
 impl Ops for Scripted {
+    fn prepare(&mut self, request: Request) {
+        let prepared = format!("prepare {}", named(&request));
+        self.log.borrow_mut().push(prepared);
+    }
+
     fn start(&mut self, id: u64, request: Request) -> Option<Outcome> {
-        self.log.borrow_mut().push(started(&request));
+        let started = format!("start {}", named(&request));
+        self.log.borrow_mut().push(started);
         let scripted = (self.answers.get_mut(&request.key)).and_then(VecDeque::pop_front);
         match scripted.unwrap_or(Answer::Later(1, Outcome::Acked)) {
             Answer::Now(outcome) => Some(outcome),
@@ -63,14 +69,14 @@ impl Ops for Scripted {
     }
 }
 
-fn started(request: &Request) -> String {
+fn named(request: &Request) -> String {
     let Request {
         op,
         key,
         version,
         class,
     } = request;
-    format!("start {} {key} v{version} c{class}", op.word())
+    format!("{} {key} v{version} c{class}", op.word())
 }
 
 const CLASSES: [Class; 1] = [Class {
@@ -94,10 +100,12 @@ fn row(op: Op, key: u64, version: u64) -> Row {
     }
 }
 
-fn bounds(filling: bool) -> Bounds {
+const CUT_US: u64 = 1_000;
+
+fn bounds(filling: bool, cut_us: u64) -> Bounds {
     Bounds {
         concurrency: NonZeroUsize::new(2).unwrap(),
-        cut_us: u64::MAX,
+        cut_us,
         cut: "limit",
         phase: "load",
         filling,
@@ -111,9 +119,20 @@ struct Looped {
     calls: Vec<(u64, u64)>,
     log: Vec<String>,
     tally: super::ops::Tally,
+    unread: bool,
 }
 
 fn looped(rows: &[Row], answers: &[(u64, &[Answer])], filling: bool) -> Looped {
+    cut(rows, answers, filling, None)
+}
+
+/// `late = Some((index, yielded))` sets `cut_us` to `CUT_US` and makes `call_clock` return `yielded` at zero-based index `index`. Each `read` event marks a `call_clock` call.
+fn cut(
+    rows: &[Row],
+    answers: &[(u64, &[Answer])],
+    filling: bool,
+    late: Option<(usize, Option<u64>)>,
+) -> Looped {
     let storage = substitute(&shape(), false, member(ENGINE_BUDGET).retired_units).unwrap();
     let log = Rc::new(RefCell::new(Vec::new()));
     let now = Cell::new(0u64);
@@ -122,18 +141,25 @@ fn looped(rows: &[Row], answers: &[(u64, &[Answer])], filling: bool) -> Looped {
         Some(now.get())
     };
     let readings = RefCell::new(Vec::new());
+    let read = Cell::new(0usize);
     let mut call_clock = || {
-        let at = tick();
+        log.borrow_mut().push("read".to_owned());
+        let at = match late {
+            Some((index, yielded)) if index == read.get() => {
+                now.set(yielded.unwrap_or(now.get()));
+                yielded
+            }
+            _ => tick(),
+        };
+        read.set(read.get() + 1);
         readings.borrow_mut().extend(at);
-        if readings.borrow().len() % 2 == 1 {
-            log.borrow_mut().push("call".to_owned());
-        }
         at
     };
     let mut turn_clock = tick;
     let ended = Ended::default();
     let scripted = Scripted::over(answers, &log);
-    let of = (storage, CLASSES.as_slice());
+    let cut_us = late.map_or(u64::MAX, |_| CUT_US);
+    let of = (storage, CLASSES.as_slice(), cut_us);
     let mut ops = Counted::over(scripted, of, &mut call_clock, &ended, filling).unwrap();
     let mut samples = Vec::new();
     let mut take = |sample: Sample| {
@@ -147,18 +173,21 @@ fn looped(rows: &[Row], answers: &[(u64, &[Answer])], filling: bool) -> Looped {
         &mut turn_clock,
         tape,
         Mode::Closed,
-        bounds(filling),
+        bounds(filling, cut_us),
         &mut take,
     );
-    let tally = ops.tally.clone();
+    let (tally, unread) = (ops.tally.clone(), ops.unread());
     drop(ops);
     let readings = readings.into_inner();
     Looped {
         ran: ran.map(|(end_us, _)| end_us),
         samples,
-        calls: readings.chunks(2).map(|pair| (pair[0], pair[1])).collect(),
+        calls: (readings.chunks_exact(2))
+            .map(|pair| (pair[0], pair[1]))
+            .collect(),
         log: Rc::try_unwrap(log).unwrap().into_inner(),
         tally,
+        unread,
     }
 }
 
@@ -206,7 +235,7 @@ fn a_maintenance_call_stands_outside_the_span_of_each_operation_that_ends_in_the
         settles - 1,
         "one call behind each settle but the last"
     );
-    let first = ran.log.iter().position(|event| event == "call").unwrap();
+    let first = ran.log.iter().position(|event| event == "read").unwrap();
     assert!(ran.log[..first].contains(&"settle".to_owned()));
 }
 
@@ -239,9 +268,9 @@ fn a_refused_fill_of_the_load_starts_again_behind_the_next_call_and_an_error_cut
     let between = &ran.log[starts[0]..starts[1]];
     assert!(between.contains(&"settle".to_owned()), "{between:?}");
     assert_eq!(
-        between.last().map(String::as_str),
-        Some("call"),
-        "{between:?}"
+        between[between.len() - 4..],
+        ["read", "read", "prepare fill 1 v1 c0", "read"],
+        "a restart follows the call's two readings, the fill's preparation and a reading of its own"
     );
 
     let passed = looped(&rows, &once, false);
@@ -267,7 +296,7 @@ fn a_refused_fill_of_the_load_starts_again_behind_the_next_call_and_an_error_cut
         &mut clock,
         tape,
         Mode::Closed,
-        bounds(true),
+        bounds(true, u64::MAX),
         &mut |_| Ok(()),
     );
     assert_eq!(cut.unwrap_err().what, "load: fill of key 1 refused");
@@ -469,4 +498,47 @@ fn an_error_of_a_restarted_fill_cuts_the_load_behind_an_invalidation_accepted_ah
         "an invalidation accepted behind the restart revokes the restarted fill"
     );
     assert_eq!(ran.tally.restarted, 2);
+}
+
+#[test]
+fn a_reading_of_the_wrapper_s_clock_that_fails_or_reaches_the_cut_ends_its_calls_its_restarts_and_its_forwarding()
+ {
+    let refused: &[Answer] = &[Answer::Now(Outcome::Refused)];
+    let slow: &[Answer] = &[Answer::Later(2, Outcome::Acked)];
+    let at_prepare = (vec![fill(1, 1), fill(2, 1), fill(3, 1)], vec![(1, refused)]);
+    let at_poll = (vec![fill(1, 1), fill(2, 1)], vec![(1, refused), (2, slow)]);
+    for (entry, (rows, answers)) in [("prepare", at_prepare), ("poll", at_poll)] {
+        let whole = cut(&rows, &answers, true, None);
+        let count = |ran: &Looped, event: &str| {
+            let logged = ran.log.iter().filter(|logged| *logged == event);
+            logged.count()
+        };
+        assert_eq!(whole.ran.as_ref().err(), None, "{entry}");
+        assert_eq!(whole.tally.restarted, 1, "{entry}");
+        assert_eq!(count(&whole, "start fill 1 v1 c0"), 2, "{entry}");
+        for reading in 0..3 {
+            for yielded in [Some(CUT_US), None] {
+                let ran = cut(&rows, &answers, true, Some((reading, yielded)));
+                let said = format!("{entry}, reading {reading} yields {yielded:?}");
+                let what = ran.ran.as_ref().err().map(|cut| cut.what.as_str());
+                let expected = match yielded {
+                    Some(_) => "limit",
+                    None => "read-step clock",
+                };
+                assert_eq!(what, Some(expected), "{said}: {:?}", ran.log);
+                assert_eq!(ran.unread, yielded.is_none(), "{said}");
+                assert_eq!(ran.tally.restarted, 0, "{said}");
+                assert_eq!(ran.tally.issued, [0, 2, 0, 0], "{said}");
+                assert_eq!(count(&ran, "start fill 1 v1 c0"), 1, "{said}");
+                assert_eq!(count(&ran, "prepare fill 3 v1 c0"), 0, "{said}");
+                assert_eq!(count(&ran, "start fill 3 v1 c0"), 0, "{said}");
+                assert_eq!(count(&ran, "poll"), 1, "{said}: {:?}", ran.log);
+                assert_eq!(count(&ran, "read"), reading + 1, "{said}");
+                let prepared = 1 + usize::from(reading == 2);
+                assert_eq!(count(&ran, "prepare fill 1 v1 c0"), prepared, "{said}");
+                let calls: u64 = ran.tally.maintained.values().map(|&(calls, _)| calls).sum();
+                assert_eq!(calls, u64::from(reading > 0), "{said}");
+            }
+        }
+    }
 }

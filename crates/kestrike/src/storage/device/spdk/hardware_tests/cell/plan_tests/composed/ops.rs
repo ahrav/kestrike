@@ -110,13 +110,15 @@ pub(super) struct Counted<'c, 's, O> {
     sequence: u64,
     evicted: u64,
     unread: bool,
+    cut_us: u64,
+    stopped: bool,
     pub(super) tally: Tally,
 }
 
 impl<'c, 's, O: Ops> Counted<'c, 's, O> {
     pub(super) fn over(
         ops: O,
-        (storage, classes): (&'s Storage<TestPlatform>, &'c [Class]),
+        (storage, classes, cut_us): (&'s Storage<TestPlatform>, &'c [Class], u64),
         clock: &'c mut dyn FnMut() -> Option<u64>,
         ended: &'c Ended,
         retry: bool,
@@ -137,6 +139,8 @@ impl<'c, 's, O: Ops> Counted<'c, 's, O> {
             sequence: 0,
             evicted: storage.maintain_totals().evicted,
             unread: false,
+            cut_us,
+            stopped: false,
             tally: Tally::default(),
         })
     }
@@ -148,6 +152,12 @@ impl<'c, 's, O: Ops> Counted<'c, 's, O> {
 
     pub(super) fn unread(&self) -> bool {
         self.unread
+    }
+
+    fn late(&mut self, at: Option<u64>) -> bool {
+        self.unread |= at.is_none();
+        self.stopped |= at.is_none_or(|at| at >= self.cut_us);
+        self.stopped
     }
 
     fn absent(&mut self, key: u64) -> bool {
@@ -257,10 +267,13 @@ impl<'c, 's, O: Ops> Counted<'c, 's, O> {
     }
 
     fn called(&mut self) {
-        if !std::mem::take(&mut self.owed) {
+        if self.stopped || !std::mem::take(&mut self.owed) {
             return;
         }
         let from = (self.clock)();
+        if self.late(from) {
+            return;
+        }
         let result = self.storage.maintain(&mut budget());
         let to = (self.clock)();
         let label = match result {
@@ -274,14 +287,23 @@ impl<'c, 's, O: Ops> Counted<'c, 's, O> {
             Err(MaintainError::Close(_)) => "Close",
         };
         let spent = from.zip(to).and_then(|(from, to)| to.checked_sub(from));
-        self.unread |= spent.is_none();
         let (calls, us) = self.tally.maintained.entry(label).or_default();
         *calls = calls.saturating_add(1);
         *us = us.saturating_add(spent.unwrap_or(0));
-        for id in std::mem::take(&mut self.again) {
+        if self.late(spent.and(to)) {
+            return;
+        }
+        let again = std::mem::take(&mut self.again);
+        for (at, &id) in again.iter().enumerate() {
             let Some(held) = self.flights.iter().position(|flight| flight.id == id) else {
                 continue;
             };
+            self.ops.prepare(self.flights[held].request);
+            let prepared = (self.clock)();
+            if self.late(prepared) {
+                self.again.extend_from_slice(&again[at..]);
+                return;
+            }
             let mut flight = self.flights.swap_remove(held);
             let (word, key) = (flight.word, flight.request.key);
             self.sequence += 1;
@@ -302,10 +324,16 @@ impl<'c, 's, O: Ops> Counted<'c, 's, O> {
 impl<O: Ops> Ops for Counted<'_, '_, O> {
     fn prepare(&mut self, request: Request) {
         self.called();
-        self.ops.prepare(request);
+        if !self.stopped {
+            self.ops.prepare(request);
+        }
     }
 
     fn start(&mut self, id: u64, request: Request) -> Option<Outcome> {
+        if self.stopped {
+            self.unread = true;
+            return None;
+        }
         let word = Word::of(&request);
         let issued = &mut self.tally.issued[word as usize];
         *issued = issued.saturating_add(1);
@@ -339,7 +367,9 @@ impl<O: Ops> Ops for Counted<'_, '_, O> {
 
     fn poll(&mut self) {
         self.called();
-        self.ops.poll();
+        if !self.stopped {
+            self.ops.poll();
+        }
     }
 
     fn found(&self) -> bool {
