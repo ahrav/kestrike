@@ -152,6 +152,7 @@ impl Recovery {
     }
 }
 
+/// `false` means the pair is present or malformed; [`malformed`] tells the two apart.
 pub(crate) fn absent((deadline_ns, lifetime_ms): (u64, u32)) -> bool {
     let pair = super::PortableExpiry {
         deadline_ns,

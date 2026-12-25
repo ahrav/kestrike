@@ -4626,8 +4626,11 @@ type Caused = (
     (u64, u64, u64),
 );
 
-fn caused_by(edit: impl FnOnce(&mut SlotLoad), untrusted: bool) -> Caused {
-    let (store, entries, _) = written(2);
+fn caused_by(edit: impl FnOnce(&mut SlotLoad), (untrusted, absent): (bool, bool)) -> Caused {
+    let (store, mut entries, _) = written(2);
+    for entry in entries.iter_mut().filter(|_| absent) {
+        (entry.deadline_ns, entry.lifetime_ms) = (0, 0);
+    }
     relaunch(
         &store,
         |storage, _| {
@@ -4888,17 +4891,22 @@ fn each_refusal_the_stage_chooses_records_its_cause_and_the_reason_prints_it() {
     for (name, edit, untrusted, refusal, cause, counts) in cases {
         // Cases starting with `untrusted == false` expect the same refusal under either clock verdict.
         for untrusted in [false, true].into_iter().skip(usize::from(untrusted)) {
-            let name = format!("{name}, clock untrusted: {untrusted}");
-            let (outcome, recorded, open, counted) = caused_by(edit, untrusted);
-            let clocked =
-                (cause == Some(Clock)).then_some(ClockReason::Other(ClockOther::Provider(
-                    crate::storage::portable::ProviderCause::new(Untrusted::NoSnapshot)
-                        .expect("a provider cause"),
-                )));
-            assert_eq!(outcome, MetadataOutcome::Unloadable(refusal), "{name}");
-            assert_eq!(recorded, (cause, clocked), "{name}");
-            assert_eq!(open, shown(refusal, cause, clocked), "{name}");
-            assert_eq!(counted, counts, "{name}: unread, missed and overlong");
+            for absent in [false, true]
+                .into_iter()
+                .take(1 + usize::from(cause != Some(Clock)))
+            {
+                let name = format!("{name}, clock untrusted: {untrusted}, pairs absent: {absent}");
+                let (outcome, recorded, open, counted) = caused_by(edit, (untrusted, absent));
+                let clocked =
+                    (cause == Some(Clock)).then_some(ClockReason::Other(ClockOther::Provider(
+                        crate::storage::portable::ProviderCause::new(Untrusted::NoSnapshot)
+                            .expect("a provider cause"),
+                    )));
+                assert_eq!(outcome, MetadataOutcome::Unloadable(refusal), "{name}");
+                assert_eq!(recorded, (cause, clocked), "{name}");
+                assert_eq!(open, shown(refusal, cause, clocked), "{name}");
+                assert_eq!(counted, counts, "{name}: unread, missed and overlong");
+            }
         }
     }
 }

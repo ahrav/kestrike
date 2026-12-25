@@ -121,8 +121,8 @@ use crate::storage::store::sim::Shared;
 use crate::storage::store::{Client as StoreClient, Store, WatermarkLog};
 use crate::storage::store_tests::{client as store_client, shard};
 use crate::storage::warm_sim::{
-    Appended, TenureA, acknowledged_invalidation, attach_successor, checkpoint_entries, object_key,
-    payload_unit, row_unit, shard_store, storage, tenure_a_with,
+    Appended, TenureA, acknowledged_invalidation, attach_successor_with, checkpoint_entries,
+    object_key, payload_unit, row_unit, shard_store, storage, tenure_a_with,
 };
 use crate::storage::write_guard::{self, Guarded};
 use crate::storage::{
@@ -742,6 +742,7 @@ struct World {
     /// [`open`] starts and no other: a tenure started beside it, as a fleet's is ([`Serving::started`]), keeps
     /// its device's own bound.
     capture_bound: Option<usize>,
+    untrusted: bool,
 }
 
 /// How the device answers a successor's bootstrap read of a listed unit: with success and other bytes than the
@@ -1027,6 +1028,7 @@ impl World {
             repairs: Vec::new(),
             image,
             capture_bound: None,
+            untrusted: false,
         }
     }
 
@@ -2755,6 +2757,7 @@ struct Serving<'w> {
     /// Whether a turn's `Commands` step read a lower count than `accepted` held then, as it does behind a rebase
     /// of the device ([`Serving::rebased`]).
     fell: bool,
+    readings: Option<crate::storage::portable::scripted::ClockScript>,
 }
 
 impl<'w> Serving<'w> {
@@ -3688,8 +3691,14 @@ fn open<'w>(
         drop(authority.take_warm());
     }
     let storage = &grounds.storage;
+    use crate::storage::portable::scripted::{ScriptedClock, TEST_EARLIEST};
+    let (clock, readings) = ScriptedClock::with_script();
+    if !world.untrusted {
+        readings.trusted(TEST_EARLIEST, TEST_EARLIEST + 2_000_000);
+    }
+    let attached = (authority, own);
     let (volume, control, registry) =
-        attach_successor(storage, &grounds.buffers, &world.a.media, authority, own);
+        attach_successor_with(storage, &grounds.buffers, &world.a.media, attached, clock);
     if let Some(bound) = world.capture_bound {
         control.set_capture_bound(bound);
     }
@@ -3733,6 +3742,7 @@ fn open<'w>(
         (client_end, net),
     );
     serving.restores = restores.filter(|_| source == Source::Named);
+    serving.readings = Some(readings);
     serving
 }
 
@@ -3823,6 +3833,7 @@ impl<'w> Serving<'w> {
             damaged: world.damaged().count(),
             accepted,
             fell: false,
+            readings: None,
         }
     }
 }
