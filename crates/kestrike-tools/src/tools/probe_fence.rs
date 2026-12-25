@@ -434,30 +434,23 @@ mod recorder {
     }
 
     /// `said` writes `line` to `stream` in slices of at most [`SLICE`] bytes, each behind a wait
-    /// until the stream can take a write, and returns whether it wrote the line whole. A signal
-    /// the tool has recorded ends that wait, and `said` then drops what is left of the line: the
-    /// handlers only record a signal, and a plain write retries an interrupted call, so a
-    /// stream that takes nothing, such as a pipe another writer filled and nobody reads, would
-    /// hold the tool behind its last command for good.
+    /// until the stream can take a write. A signal the tool has recorded ends that wait, and
+    /// `said` then drops what is left of the line: the handlers only record a signal, and a
+    /// plain write retries an interrupted call, so a stream that takes nothing, such as a pipe
+    /// another writer filled and nobody reads, would hold the tool behind its last command for
+    /// good.
     ///
     /// # Errors
     ///
     /// The write of a slice fails.
-    fn said(stream: BorrowedFd<'_>, line: &str) -> io::Result<bool> {
+    fn said(stream: BorrowedFd<'_>, line: &str) -> io::Result<()> {
         let mut rest = line;
-        while !rest.is_empty() {
-            if writable(stream, || INTERRUPT.check()).is_err() {
-                return Ok(false);
-            }
-            let mut end = rest.len().min(SLICE);
-            while !rest.is_char_boundary(end) {
-                end -= 1;
-            }
-            let (slice, after) = rest.split_at(end);
+        while !rest.is_empty() && writable(stream, || INTERRUPT.check()).is_ok() {
+            let (slice, after) = rest.split_at(rest.floor_char_boundary(SLICE));
             emit(stream, slice)?;
             rest = after;
         }
-        Ok(true)
+        Ok(())
     }
 
     /// `run` ends as the record of `args` under `top` ends: with 0 behind the record's line on
@@ -482,7 +475,7 @@ mod recorder {
             }
             Err(stop) => (stop.code, said(stderr.as_fd(), &stop.stderr)),
         };
-        written.map_or(120, |_| code)
+        written.map_or(120, |()| code)
     }
 }
 
