@@ -337,6 +337,8 @@ mod put_at_get_row_tests;
 #[cfg(test)]
 mod put_attempt_serials_tests;
 #[cfg(test)]
+mod put_buffer_wait_tests;
+#[cfg(test)]
 mod put_command_quota_tests;
 #[cfg(test)]
 mod put_conflict_tests;

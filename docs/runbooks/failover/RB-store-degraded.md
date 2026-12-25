@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 21 |
+| Revision | 23 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -261,7 +261,14 @@
   (`Refusal::Unsent`), so it rises on an owner whose credential refreshes or whose connects to the store fail.
   A new tenure starts each count from 0, and a same-host
   restart inside one boot starts one, so the first reading under a new tenure is a baseline and enters no
-  comparison. Read `entries.recovery.outcome` of held restarts: a rerun reads `running`, then completes.
+  comparison. The alarm counts otherwise: `store-unknown-rate` takes a new tenure's first reading of
+  `entries.store.unknown` as a rise from 0 where its monitor holds no earlier reading of the count and holds
+  the report of the same writer boot one sequence below it with no entry of the tenure, so the row can fire
+  on a first reading. No entry in that report does not show that the tenure is new, and such a reading can
+  carry outcomes from earlier in the tenure: by itself it does not show that writes still end unknown. A
+  later rise within the same tenure shows that, and so does a count above zero in a tenure that other
+  evidence shows to have started past the timeout.
+  Read `entries.recovery.outcome` of held restarts: a rerun reads `running`, then completes.
 - **Expected invariant:** no operator write was needed; before the timeout each of an owner's three counters,
   `entries.store.unknown`, `entries.store.unavailable` and `entries.store.refused`, stands still across
   consecutive reports of one tenure, on every owner.

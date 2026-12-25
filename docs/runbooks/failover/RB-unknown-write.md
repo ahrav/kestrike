@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 20 |
+| Revision | 22 |
 | Status | DRAFT |
 | Outcome | The operator knows which tenure the shard record names, and the writer reaches the step that record decides: its same-host restart when its next incarnation reads its volume active and itself owner at `E > 0`, or its standby wait on that volume when it still reads the predecessor owner and itself standby after a takeover write; after a transfer write the target that reads itself owner on the active volume reaches its restart on rerun, or the withdrawn owner's transfer calls for one rerun if a view issued after the unknown outcome still names its tenure (the next incarnation reads its role again); a fresh acquisition's unknown bump on a shard record of shared reach is handed to [RB-retirement](RB-retirement.md) while its request covers the record's tenure; on a shard record of single reach (`Reach::Instance` or `Reach::Attached`) it opens no retirement, and the writer reaches its fresh acquisition again on a rerun as owner of the active volume at `E = 0`, continues a fresh acquisition on its own acknowledged bump to `E = 1` while that incarnation runs, or reaches its same-host restart on a new incarnation as owner of the active volume at `E > 0`; where step 3 cannot compare the held bump, the recorded owner's entry passes step 4's serving check; or step 3 records its later-tenure deviation and stops, or the procedure stops at the indicated handoff or escalation, including the [recovery blocker procedure](RB-blocker.md). No write is retried. |
 | Applies to / excludes | A restart's attempt bump, a takeover's compare-and-swap, a fresh first acquisition's writes or a planned transfer write whose store reply was lost or timed out. Excludes a write the store refused (see [RB-hold-store](RB-blocker.md#a-restart-held-on-a-store-error)). |
@@ -502,7 +502,8 @@ values at equal versions as bytes by the `Item.val.B` strings of the two saved r
   a restart already running refuses `Deposed`, and a tenure withdrawn for a transfer of unknown outcome ends
   `Deposed` once its view shows the later tenure. When the
   predecessor's recorded registration still holds the reservation, the record-named owner's restart takes the
-  lineage arm: it bumps, registers its own pair when Report #1 did not list it, preempts the holder's key and
+  lineage arm where the predecessor's attach is live or its ended entry has the takeover fence's mark behind it,
+  refuses `unfenced` where that latest entry is ended with no mark, and otherwise refuses `recorded-holder` ([RB-blocker](RB-blocker.md#a-recorded-holder-hold)). The arm bumps, registers its own pair when Report #1 did not list it, preempts the holder's key and
   confirms with Report #2, with no operator step. At a full registrant table with its own pair unlisted the arm
   refuses before its bump (`Lineage::Full`, REGISTER-ROOM in `failover/restart.rs`).
 - **Timeout:** `{restart_wait}`, a parameter of the operator file: `TBD - BLOCKS EXECUTION` until the owner sets the
