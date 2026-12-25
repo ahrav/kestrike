@@ -1668,7 +1668,11 @@ fn a_record_basis_authority_that_ends_while_loading_ends_the_bring_up_at_the_nex
     use crate::failover::serving::Event;
     let (rising, target, commands, readiness) = ended_while_loading(Event::Close, false);
     assert_eq!(rising, Rising::Short(Exit::Held { recovery: target }));
-    assert_eq!(readiness, Readiness::Loading, "premise: the load is open");
+    assert_eq!(
+        readiness,
+        Readiness::Withheld,
+        "the volume holds the load of the closed authority on that turn"
+    );
     assert_eq!(commands, 0, "premise: no naming read opened the window");
     let (rising, target, commands, readiness) = ended_while_loading(Event::Close, true);
     assert_eq!(rising, Rising::Short(Exit::Held { recovery: target }));
@@ -2073,7 +2077,7 @@ fn a_volume_latched_before_the_crossing_gives_way_to_the_bump_s_volume_at_the_li
     });
 }
 
-fn no_instance(
+pub(crate) fn no_instance(
     _: crate::failover::records::Host,
 ) -> Option<crate::failover::attachments::InstanceId> {
     None
@@ -3034,7 +3038,7 @@ fn a_naming_read_of_shared_reach_extends_no_window_a_single_reach_read_opened() 
 }
 
 #[path = "serve_label_tests.rs"]
-mod label_tests;
+pub(crate) mod label_tests;
 
 #[path = "serve_reach_fallback_tests.rs"]
 mod reach_fallback_tests;

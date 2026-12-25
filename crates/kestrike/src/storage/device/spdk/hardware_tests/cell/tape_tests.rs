@@ -18,7 +18,6 @@ fn a_malformed_tape_is_refused() {
                     Op::Fill => "fill",
                     Op::Get => "get",
                     Op::Invalidate => "invalidate",
-                    Op::Replace => "replace",
                 };
                 let request = row.request;
                 serde_json::json!([
@@ -270,72 +269,5 @@ fn a_load_key_out_of_sequence_or_a_saturation_section_off_the_population_is_refu
     ] {
         assert_ne!(changed, TAPE);
         assert_eq!(refusal(&changed), refused, "{changed}");
-    }
-}
-
-const COMPOSED_TAPE: &str = include_str!("fixtures/composed-tape.jsonl");
-const COMPOSED_WORKLOAD: &str = include_str!("fixtures/composed-workload.json");
-
-#[test]
-fn the_writer_s_composed_tape_reads_with_both_words_in_its_open_section_and_a_replace_above_version_1()
- {
-    let tape = Tape::parse(COMPOSED_TAPE).unwrap();
-    let digest = super::tools::sha256_of(COMPOSED_WORKLOAD.as_bytes());
-    assert_eq!(tape.header().workload_sha256, digest);
-    let words = |rows: &[super::timed::Row]| -> Vec<Op> {
-        let mut words: Vec<Op> = rows.iter().map(|row| row.request.op).collect();
-        words.dedup();
-        words
-    };
-    assert_eq!(words(tape.load()), [Op::Fill]);
-    assert_eq!(words(tape.saturation()), [Op::Get]);
-    let mut counts = [0; 3];
-    for (at, row) in tape.open().iter().enumerate() {
-        let (word, version) = match row.request.op {
-            Op::Get => (0, 1),
-            Op::Invalidate => (1, 1),
-            Op::Replace => (2, at as u64 + 2),
-            Op::Fill => panic!("open row {at} is a fill"),
-        };
-        counts[word] += 1;
-        assert_eq!(row.request.version, version, "open row {at}");
-    }
-    assert_eq!(counts, [10, 3, 5]);
-    let workload = super::inputs::Workload::parse(COMPOSED_WORKLOAD.as_bytes()).unwrap();
-    let plan = workload.plan("made-run-1", 1 << 30, u64::MAX);
-    let sized = workload.sized(&plan, &tape).unwrap();
-    assert_eq!(sized.shape.keys, 8 + 3);
-}
-
-#[test]
-fn an_invalidate_or_a_replace_outside_the_open_section_or_at_another_version_is_refused() {
-    let replace = "[0,\"replace\",0,0,2]\n";
-    let invalidate = "[166666,\"invalidate\",5,1,1]\n";
-    for row in [replace, invalidate] {
-        assert_eq!(COMPOSED_TAPE.matches(row).count(), 1, "{row}");
-    }
-    let changed = |from: &str, to: &str| COMPOSED_TAPE.replacen(from, to, 1);
-    for admitted in [
-        changed(replace, "[0,\"replace\",0,0,3]\n"),
-        changed(replace, "[0,\"replace\",0,0,18446744073709551615]\n"),
-        changed(replace, "[0,\"invalidate\",0,0,1]\n"),
-        changed(replace, "[0,\"get\",0,0,1]\n"),
-    ] {
-        assert!(Tape::parse(&admitted).is_ok(), "{admitted}");
-    }
-    for refused in [
-        changed(replace, "[0,\"replace\",0,0,1]\n"),
-        changed(replace, "[0,\"replace\",0,0,0]\n"),
-        changed(invalidate, "[166666,\"invalidate\",5,1,2]\n"),
-        changed(invalidate, "[166666,\"invalidate\",5,1,0]\n"),
-        changed(invalidate, "[166666,\"invalidated\",5,1,1]\n"),
-        changed(replace, "[0,\"fill\",0,0,2]\n"),
-        changed("[null,\"fill\",0,0,1]\n", "[null,\"replace\",0,0,2]\n"),
-        changed("[null,\"fill\",0,0,1]\n", "[null,\"invalidate\",0,0,1]\n"),
-        changed("[null,\"get\",6,0,1]\n", "[null,\"replace\",6,0,2]\n"),
-        changed("[null,\"get\",6,0,1]\n", "[null,\"invalidate\",6,0,1]\n"),
-    ] {
-        assert_ne!(refused, COMPOSED_TAPE);
-        assert!(refusal(&refused).ends_with(": a row"), "{refused}");
     }
 }
