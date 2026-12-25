@@ -948,6 +948,10 @@ impl Provision {
     /// `HostKey` for one to read; `Assignment`. Then, for each file in the order written, `Taken` for a name
     /// that an entry took behind the look, or `Unwritten`, `Unconfirmed`, `Unsynced` for a kept file, or
     /// `Unread`.
+    /// `Unremoved` for a host key or an assignment to write whose staging sweep failed at its listing, a
+    /// user's read, an entry's open, read or unlink, or the directory's sync. It is returned in `Staged`'s
+    /// place in the order above. A staging file that the sweep unlinked ahead of the failure stays unlinked,
+    /// a kept entry stands, and the provision writes nothing.
     fn written_swept(
         &self,
         lock: &OwnerLock,
