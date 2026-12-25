@@ -213,6 +213,22 @@ fn a_row_is_refused_under_its_file_s_name_for_its_id_its_kind_and_its_fields() {
             r#"{"id": "thin", "kind": "escape", "class": "nuisance", "evidence": {}, "exclusion": "absent"}"#,
         ),
         ("told.json", r#"{"id": "told", "kind": "contract-change"}"#),
+        (
+            "blank.json",
+            r#"{"id": "blank", "kind": "contract-change", "changed": " \t", "property_action": {"action": "none", "reason": "a wording"}}"#,
+        ),
+        (
+            "listed.json",
+            r#"{"id": "listed", "kind": "contract-change", "changed": ["held"], "property_action": {"action": "none", "reason": "a wording"}}"#,
+        ),
+        (
+            "stated.json",
+            r#"{"id": "stated", "kind": "contract-change", "changed": "the invariant of held gains a clause", "property_action": {"action": "none", "reason": "a wording"}}"#,
+        ),
+        (
+            "event.json",
+            r#"{"id": "event", "kind": "incident", "property_action": {"action": "none", "reason": "no property changed"}}"#,
+        ),
     ]);
     assert_eq!(
         reasons(&judged, "renamed"),
@@ -233,7 +249,24 @@ fn a_row_is_refused_under_its_file_s_name_for_its_id_its_kind_and_its_fields() {
             "exclusion 'absent' names no file under verification/intake/exclusions/"
         ]
     );
-    assert_eq!(reasons(&judged, "told"), ["lacks property_action"]);
+    assert_eq!(
+        reasons(&judged, "told"),
+        ["lacks property_action", "lacks changed"]
+    );
+    for row in ["blank", "listed"] {
+        assert_eq!(
+            reasons(&judged, row),
+            ["changed is no nonblank text"],
+            "{row}"
+        );
+    }
+    for row in ["stated", "event"] {
+        assert_eq!(
+            reasons(&judged, row),
+            Vec::<String>::new(),
+            "{row}: a contract change that states what changed and an incident pass"
+        );
+    }
     assert!(
         judged.extra.contains(r#""open_escapes": []"#),
         "{}",

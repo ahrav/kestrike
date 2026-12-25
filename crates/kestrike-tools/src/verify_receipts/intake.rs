@@ -529,6 +529,17 @@ pub fn intake_judgment(
                 }
                 disagreement_gaps(row)
             }
+            "contract-change" => {
+                let mut gaps = judge.action_gaps(row.get("property_action"))?;
+                match row.get("changed") {
+                    None => gaps.push("lacks changed".into()),
+                    Some(changed) if !nonblank(changed) => {
+                        gaps.push("changed is no nonblank text".into());
+                    }
+                    Some(_) => {}
+                }
+                gaps
+            }
             _ => judge.action_gaps(row.get("property_action"))?,
         };
         for gap in gaps {

@@ -25,7 +25,7 @@ use super::fault::Fault;
 use super::records::{keyed, malformed, records_of};
 use super::register::{Files, register_rows, try_strict_json};
 use super::report::Refusal;
-use super::shared::{Crash, READ_LIMIT};
+use super::shared::{Crash, READ_LIMIT, nonblank};
 use crate::environ::{Environ, get, remove, set};
 use crate::json::{Object, Text, Unfit, Value};
 use crate::research_artifacts::{Entry, tree_entries};
@@ -54,12 +54,17 @@ fn beside(byte: Option<&u8>) -> bool {
     byte.is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'-')
 }
 
+/// `names_record` requires a nonblank `changed` string for either kind of match.
 /// `names_record` returns `true` when the `property_action` of `row` is an object whose `reference`
 /// equals `name` by [`python::equal`]. Otherwise it returns whether the `changed` text of `row`
 /// holds `name` at a code point boundary with no ASCII letter, ASCII digit or `-` in the byte
 /// before the match or in the byte after it.
 #[must_use]
 pub fn names_record(row: &Object, name: &Text) -> bool {
+    let Some(Value::String(changed)) = row.get("changed").filter(|changed| nonblank(changed))
+    else {
+        return false;
+    };
     let named = Value::String(name.clone());
     if let Some(Value::Object(action)) = row.get("property_action")
         && action
@@ -68,9 +73,6 @@ pub fn names_record(row: &Object, name: &Text) -> bool {
     {
         return true;
     }
-    let Some(Value::String(changed)) = row.get("changed") else {
-        return false;
-    };
     let (changed, name) = (changed.as_bytes(), name.as_bytes());
     let starts = |at: usize| changed.get(at).is_none_or(|byte| byte & 0xc0 != 0x80);
     (0..=changed.len().saturating_sub(name.len())).any(|at| {
