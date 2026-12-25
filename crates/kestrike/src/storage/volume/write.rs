@@ -604,12 +604,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if self.lost || self.table.recorded_loss() {
             return Err((buffer, Refusal::DeviceLost));
         }
-        let room =
-            if self.opening_claim.is_some() && self.turn_write_room() == 0 && self.claim_stands() {
-                0
-            } else {
-                self.write_room()
-            };
+        let claimed = self.turn_write_room() == 0 && self.claim_stands();
+        let room = self.write_room();
         let Some(record) = self.writes.get_mut(set.slot, set.generation) else {
             return Err((buffer, Refusal::Closed));
         };
@@ -646,7 +642,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 && ((run.start + u64::from(run.len) == range.start() && held >= total)
                     || (range.end() == run.start && capacity >= total))
         });
-        if joined.is_none() && (room == 0 || self.idle_runs.is_empty()) {
+        if joined.is_none() && (claimed || room == 0 || self.idle_runs.is_empty()) {
             return Err((
                 buffer,
                 Refusal::TableFull {
@@ -910,7 +906,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let record = self.writes.get(set.slot, set.generation);
         let stands = record.is_some_and(|record| {
             let word = record.attempt.load(Ordering::Relaxed);
-            !fill::ended(word, record.serial) && !fill::revoked(word)
+            record.flush_refusal == SavedRefusal::None
+                && !fill::ended(word, record.serial)
+                && !fill::revoked(word)
         });
         if !stands {
             self.opening_claim = None;

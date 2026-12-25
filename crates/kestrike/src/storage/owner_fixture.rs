@@ -439,10 +439,8 @@ pub(crate) fn storage_joining_filling(
     shape: Shape,
     fills: usize,
 ) -> Storage<TestPlatform> {
-    let mut config = StorageConfig {
-        lease_limit: (2 * fills).max(16),
-        ..sized_config((8, CHUNK_LEN, 0, 64), 4, shape)
-    };
+    let mut config = sized_config((8, CHUNK_LEN, 0, 64), 4, shape);
+    config.lease_limit = config.lease_limit.max(2 * fills);
     config.volume.write_join = write_join;
     sharded(
         &config,

@@ -7141,6 +7141,8 @@
             "storage::volume::write_join_tests::an_unwound_submit_in_the_flush_ahead_of_a_longer_segment_loses_the_volume_and_fails_the_run_behind_it",
             "storage::volume::write_join_tests::claims::a_claim_refuses_a_run_past_the_turn_s_allowance_and_admits_a_join_and_a_run_within_it",
             "storage::volume::write_join_tests::claims::a_longer_segment_refused_with_a_command_of_the_allowance_left_takes_no_claim",
+            "storage::volume::write_join_tests::claims::a_refusal_that_a_flush_saves_on_the_claim_s_set_ends_the_claim",
+            "storage::volume::write_join_tests::claims::a_second_longer_segment_neither_takes_nor_ends_the_claim_and_a_refused_submit_keeps_it",
             "storage::volume::write_join_tests::close_fails_every_open_run_before_the_quiesce_with_nothing_written",
             "storage::volume::write_join_tests::marks::a_device_or_short_failure_marks_every_member_and_each_other_ending_marks_none",
             "storage::volume::write_join_tests::marks::a_failed_command_marks_its_live_member_and_leaves_a_stale_member_s_slot_unmarked",
