@@ -1323,14 +1323,24 @@ fn a_designation_of_a_former_owner_goes_ahead_once_the_record_passed_its_planned
     let mut withheld = Vec::new();
     for attempts in [record.attempts, record.attempts - 1] {
         zone.bystander = Some(left(attempts));
-        let survey = zone.step();
-        let mut plan = survey.plan().clone();
-        plan.steps = vec![designate];
-        let deploy = zone.fixture.zone.deploy.as_ref();
-        crate::failover::zone_loop::deploy::withhold(deploy, survey.observation(), &mut plan);
-        withheld.push(plan.steps.is_empty());
+        for silent in [0, 4] {
+            for _ in 0..silent {
+                zone.step();
+            }
+            let survey = zone.step();
+            let loop_ = &zone.fixture.zone;
+            let silence = loop_.reports.silence(host(BYSTANDER), zone.now_us);
+            assert_eq!(silence.silent_us > loop_.bounds.fresh_us(), silent > 0);
+            let mut plan = survey.plan().clone();
+            plan.steps = vec![designate];
+            let deploy = zone.fixture.zone.deploy.as_ref();
+            crate::failover::zone_loop::deploy::withhold(deploy, survey.observation(), &mut plan);
+            withheld.push(plan.steps.is_empty());
+            zone.silent.push(BYSTANDER);
+        }
+        zone.silent.clear();
     }
-    assert_eq!(withheld, [true, false]);
+    assert_eq!(withheld, [true, true, false, false]);
 }
 
 #[test]

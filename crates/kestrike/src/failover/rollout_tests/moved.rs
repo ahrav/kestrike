@@ -4,6 +4,7 @@ use super::baseline::TAKEOVER;
 use super::host_move::ownerless;
 use super::rules::{gate_with, handoff, logged_transfer};
 use super::*;
+use crate::failover::records::ATTEMPTS_MAX;
 use crate::failover::report::Restart;
 use crate::net::ownership::ShardGeneration;
 
@@ -81,7 +82,7 @@ fn a_planned_exit_whose_shard_another_owner_holds_at_a_later_tenure_charges_its_
 #[test]
 fn a_planned_exit_short_of_one_condition_stays_in_progress_on_its_host() {
     type Spoil = fn(&mut World);
-    let cases: [(&str, Spoil); 14] = [
+    let cases: [(&str, Spoil); 16] = [
         ("the record names the reporting host", |world| {
             world.records.get_mut(&shard(3)).unwrap().owner = host(1);
         }),
@@ -95,6 +96,20 @@ fn a_planned_exit_short_of_one_condition_stays_in_progress_on_its_host() {
             "the record's attempt count has no activated epoch",
             |world| {
                 world.records.get_mut(&shard(3)).unwrap().attempts = u32::MAX;
+            },
+        ),
+        (
+            "the record's attempt count is one past the largest",
+            |world| {
+                world.records.get_mut(&shard(3)).unwrap().attempts = ATTEMPTS_MAX + 1;
+            },
+        ),
+        (
+            "the record has more attempts at an earlier generation",
+            |world| {
+                let (generation, epoch) = left(world).tenure.unwrap();
+                let next = ShardGeneration::new(generation.get() + 1).unwrap();
+                left(world).tenure = Some((next, epoch));
             },
         ),
         ("the tick read no record of the shard", |world| {
@@ -130,22 +145,60 @@ fn a_planned_exit_short_of_one_condition_stays_in_progress_on_its_host() {
             left(world).exit = exit(operation(9), ExitStatus::Restarting(Restart::Planned));
         }),
     ];
-    for (name, spoil) in cases {
-        let mut world = World::new();
-        handed(&mut world, 3, 1, 2, ExitStatus::Withdrawn);
-        spoil(&mut world);
-        let reported = left(&mut world).exit.unwrap();
-        let (flying, transfers, decision, detail) = read(&mut world);
-        assert!(flying && transfers == 1, "{name}: {flying} {transfers}");
-        assert_eq!(decision, Decision::Refused(Reason::Busy), "{name}");
-        let exit = Detail::Exit {
-            host: host(1),
-            shard: shard(3),
-            exit: reported,
-            fresh: true,
-        };
-        assert_eq!(detail, Some(exit), "{name}");
+    for status in [ExitStatus::Withdrawn, ExitStatus::Waiting] {
+        for (name, spoil) in cases {
+            let mut world = World::new();
+            handed(&mut world, 3, 1, 2, status);
+            spoil(&mut world);
+            let reported = left(&mut world).exit.unwrap();
+            let (flying, transfers, decision, detail) = read(&mut world);
+            assert!(flying && transfers == 1, "{status:?}, {name}");
+            assert_eq!(decision, Decision::Refused(Reason::Busy), "{name}");
+            let exit = Detail::Exit {
+                host: host(1),
+                shard: shard(3),
+                exit: reported,
+                fresh: true,
+            };
+            assert_eq!(detail, Some(exit), "{status:?}, {name}");
+        }
     }
+}
+
+#[test]
+fn a_moved_exit_in_a_stale_report_charges_its_host_nothing() {
+    let mut world = World::new();
+    handed(&mut world, 3, 1, 2, ExitStatus::Withdrawn);
+    world.hosts.get_mut(&host(1)).unwrap().fresh = false;
+    let (flying, transfers, decision, detail) = read(&mut world);
+    assert!(!flying && transfers == 0);
+    assert_eq!((decision, detail), (Decision::Refused(Reason::Stale), None));
+    left(&mut world).exit = exit(operation(9), ExitStatus::Draining);
+    let (flying, transfers, ..) = read(&mut world);
+    assert!(flying && transfers == 1);
+}
+
+#[test]
+fn a_live_exit_or_roll_reported_behind_a_moved_exit_holds_its_host() {
+    let mut world = World::new();
+    handed(&mut world, 3, 1, 2, ExitStatus::Withdrawn);
+    handed(&mut world, 4, 1, 2, ExitStatus::Draining);
+    let live = Detail::Exit {
+        host: host(1),
+        shard: shard(4),
+        exit: left(&mut world).exit.unwrap(),
+        fresh: true,
+    };
+    let busy = Decision::Refused(Reason::Busy);
+    assert_eq!(read(&mut world), (true, 1, busy, Some(live)));
+    let entry = left(&mut world);
+    (entry.exit, entry.roll_active) = (None, Some(true));
+    let roll = Detail::Roll {
+        host: host(1),
+        shard: shard(4),
+        fresh: true,
+    };
+    assert_eq!(read(&mut world), (true, 0, busy, Some(roll)));
 }
 
 #[test]

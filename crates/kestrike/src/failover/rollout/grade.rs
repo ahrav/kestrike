@@ -333,7 +333,8 @@ fn moved(entry: &VolumeEntry, host: Host, record: Option<&ShardRecord>) -> bool 
     let planned = entry.withdrawal == Some(Withdrawal::Planned);
     let later = |record: &ShardRecord, (generation, epoch): (ShardGeneration, ActivatedEpoch)| {
         let above = (record.attempts.checked_mul(2))
-            .is_some_and(|reached| (record.generation, reached) > (generation, epoch.get()));
+            .and_then(ActivatedEpoch::new)
+            .is_some_and(|reached| (record.generation, reached.get()) > (generation, epoch.get()));
         record.owner != host && above
     };
     let passed = (record.zip(entry.tenure)).is_some_and(|(record, tenure)| later(record, tenure));
