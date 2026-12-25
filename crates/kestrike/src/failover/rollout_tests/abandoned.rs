@@ -212,3 +212,43 @@ fn an_abandoned_restart_that_its_owner_then_runs_keeps_the_flight_within_a_host_
     assert_eq!(admitted_pairs(&returned), [(2, 2)]);
     assert_eq!(returned.admitted[0].shard.2, abandoned.shard.2 + 1);
 }
+
+#[test]
+fn a_rollback_behind_an_abandon_is_installed_and_restarts_the_held_host_only_behind_the_end() {
+    let mut world = solo();
+    let mut gate = gate();
+    let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    assert_eq!(admitted_pairs(&first), [(1, 1)]);
+    let action = first.admitted[0];
+    world.later(20);
+    let rollback = Command::Rollback {
+        authorization: Authorization {
+            wave: Wave {
+                zone: ZONE,
+                color: A,
+            },
+            target: OLD,
+            until_us: 1_000_000_000,
+        },
+        release: release(2, OLD),
+    };
+    let abandon = Command::Abandon { id: action.id };
+    let both = tick(&mut gate, &mut world, vec![abandon, rollback]);
+    assert_eq!(both.decisions, [Decision::Accepted, Decision::Accepted]);
+    let waiting = (State::Verifying, Some(Reason::Busy), Vec::new());
+    assert_eq!((both.state, both.reason, admitted_pairs(&both)), waiting);
+    for _ in 0..3 {
+        world.later(20);
+        let held = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!((held.state, held.reason, admitted_pairs(&held)), waiting);
+        assert_eq!(held.abandoned, [action]);
+    }
+    cancel_resumed(&mut world, &action);
+    world.later(20);
+    let freed = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(admitted_pairs(&freed), [(1, 1)]);
+    assert_eq!(freed.admitted[0].release(), Some(2));
+    assert_eq!(freed.admitted[0].shard, action.shard);
+    assert_ne!(freed.admitted[0].id, action.id);
+    assert_eq!(freed.abandoned, []);
+}

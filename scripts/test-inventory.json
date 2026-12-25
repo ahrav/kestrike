@@ -3800,6 +3800,7 @@
             "failover::rollout::tests::abandoned::a_reading_short_of_an_end_keeps_an_abandoned_action_in_the_flight",
             "failover::rollout::tests::abandoned::a_host_held_by_an_abandoned_action_takes_no_action_and_is_no_transfer_s_target",
             "failover::rollout::tests::abandoned::an_abandoned_restart_that_its_owner_then_runs_keeps_the_flight_within_a_host_cap_of_one",
+            "failover::rollout::tests::abandoned::a_rollback_behind_an_abandon_is_installed_and_restarts_the_held_host_only_behind_the_end",
             "failover::zone_loop::tests::deploy::the_phase_that_decides_an_abandon_sends_the_owner_a_transfer_toward_itself_and_resends_it_until_an_end",
             "failover::zone_loop::tests::deploy::a_cancel_request_the_owner_s_report_names_received_is_sent_no_second_time",
             "failover::zone_loop::tests::deploy::the_cancel_request_goes_out_under_a_latched_halt_while_no_command_arrives",
