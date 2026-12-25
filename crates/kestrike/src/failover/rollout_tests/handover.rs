@@ -138,7 +138,7 @@ fn a_successor_grades_a_canary_it_took_and_holds_on_an_abandoned_one() {
     let (earlier, mut world, _) = canary_on_basic();
     let mut taken = successor(&earlier, &world);
     world.later(20);
-    let installed = tick(&mut taken, &mut world, vec![start(A, release(1, NEW))]);
+    let installed = tick(&mut taken, &mut world, vec![renewal(A, release(1, NEW), 1)]);
     assert_eq!(installed.decisions, [Decision::Accepted]);
     assert_eq!(installed.admitted, []);
     assert_eq!(read(&installed), (State::Verifying, None));
@@ -172,7 +172,7 @@ fn a_successor_grades_a_canary_it_took_and_holds_on_an_abandoned_one() {
     for held in [&mut earlier, &mut after] {
         let mut world = world.clone();
         world.later(20);
-        let again = tick(held, &mut world, vec![start(A, release(1, NEW))]);
+        let again = tick(held, &mut world, vec![renewal(A, release(1, NEW), 1)]);
         assert_eq!(again.decisions, [Decision::Accepted]);
         assert_eq!(again.admitted, []);
         let waiting = (State::Verifying, Some(Reason::Canary));
@@ -190,7 +190,7 @@ fn a_successor_on_a_clock_below_its_canary_s_admission_grades_the_canary_from_th
     world.now_us = canary.admitted_us - 500;
     let mut taken = successor(&earlier, &world);
     world.later(5);
-    let installed = tick(&mut taken, &mut world, vec![start(A, release(1, NEW))]);
+    let installed = tick(&mut taken, &mut world, vec![renewal(A, release(1, NEW), 1)]);
     assert_eq!(installed.decisions, [Decision::Accepted]);
     assert_eq!(installed.admitted, []);
     assert_eq!(read(&installed), (State::Verifying, None));
@@ -226,7 +226,7 @@ fn a_successor_on_a_clock_ahead_of_a_handed_admission_grades_the_row_over_a_wind
     let mut taken = successor(&earlier, &world);
     checkpoint_shard_1(&mut world);
     world.later(5);
-    let installed = tick(&mut taken, &mut world, vec![start(A, release(1, NEW))]);
+    let installed = tick(&mut taken, &mut world, vec![renewal(A, release(1, NEW), 1)]);
     assert_eq!(installed.decisions, [Decision::Accepted]);
     assert_eq!(
         read(&installed),
@@ -596,7 +596,7 @@ fn a_restored_replaced_restart_spaces_no_copy_of_its_own_retry() {
         let rebuilt = gate.rebuild(log, [], record, world.now_us);
         assert_eq!(rebuilt, Ok(()), "{name}");
         world.later(1);
-        let started = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+        let started = tick(&mut gate, &mut world, vec![renewal(A, release(1, NEW), 1)]);
         assert_eq!(started.decisions, [Decision::Accepted], "{name}");
         assert_eq!(
             gate.deliverable(retry.id, &world.observation()),
@@ -935,7 +935,7 @@ fn a_successor_counts_a_row_s_progress_bound_from_its_rebuild_and_holds_the_wave
         ((State::Held, Some(Reason::Authorization)), 0),
         "the wave stands and admits nothing"
     );
-    let renewed = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    let renewed = tick(&mut gate, &mut world, vec![renewal(A, release(1, NEW), 1)]);
     assert_eq!(renewed.decisions, [Decision::Accepted]);
     assert_eq!(gate.deliverable(restart.id, &world.observation()), Ok(()));
     world.later(9_999);
@@ -1042,4 +1042,81 @@ fn a_successor_answers_a_handoff_under_a_replaced_restart_s_id_from_the_row_it_t
     let mut heir = Gate::new(bounds());
     let rebuilt = heir.rebuild(gate.logged(), [], gate.handover(), world.now_us);
     assert_eq!(rebuilt, Ok(()));
+}
+
+#[test]
+fn a_copy_of_the_installed_rollback_installs_nothing_on_a_successor_and_leaves_its_halt() {
+    let rollback = |until_us: u64| Command::Rollback {
+        authorization: Authorization {
+            wave: Wave {
+                zone: ZONE,
+                color: A,
+            },
+            target: NEW,
+            until_us,
+        },
+        release: release(1, NEW),
+    };
+    let mut world = solo();
+    let mut earlier = gate();
+    let installed = tick(&mut earlier, &mut world, vec![rollback(1_000_000_000)]);
+    assert_eq!(installed.decisions, [Decision::Accepted]);
+    world.later(1);
+    take_over(&mut world, 2, 4);
+    let halted = tick(&mut earlier, &mut world, Vec::new());
+    assert_eq!(read(&halted), TAKEOVER);
+    for (name, mut gate) in [
+        ("the gate itself", earlier.clone()),
+        ("its successor", successor(&earlier, &world)),
+    ] {
+        let mut world = world.clone();
+        world.later(1);
+        let copy = tick(&mut gate, &mut world, vec![rollback(1_000_000_000)]);
+        assert_eq!(
+            (copy.decisions, gate.halt()),
+            (vec![Decision::Accepted], Some(Reason::Takeover)),
+            "{name}: a copy of the installed command"
+        );
+        world.later(1);
+        let renewed = tick(&mut gate, &mut world, vec![rollback(1_000_000_001)]);
+        assert_eq!(
+            (renewed.decisions, gate.halt()),
+            (vec![Decision::Accepted], None),
+            "{name}: a rollback under a later expiry installs and ends the halt"
+        );
+    }
+}
+
+#[test]
+fn a_successor_delivers_a_row_it_took_beside_a_verified_row_of_its_host() {
+    let spaced = Bounds::new(1, 1, 10, 10_000, 5_000, 100, 1_000).unwrap();
+    let mut world = solo();
+    let mut earlier = Gate::new(spaced);
+    earlier.rebuild([], [], None, world.now_us).unwrap();
+    let canary = tick(&mut earlier, &mut world, vec![start(A, release(1, NEW))]).admitted[0];
+    world.later(20);
+    world.complete(&canary);
+    tick(&mut earlier, &mut world, Vec::new());
+    world.later(1_000);
+    let second = tick(&mut earlier, &mut world, Vec::new()).admitted;
+    assert_eq!(admitted_pairs_of(&second), [(1, 5)]);
+    let observation = world.observation();
+    assert_eq!(earlier.deliverable(second[0].id, &observation), Ok(()));
+    let mut gate = Gate::new(spaced);
+    let rebuilt = gate.rebuild(earlier.logged(), [], earlier.handover(), world.now_us);
+    assert_eq!(rebuilt, Ok(()));
+    world.later(1);
+    let renewed = tick(&mut gate, &mut world, vec![renewal(A, release(1, NEW), 1)]);
+    assert_eq!(renewed.decisions, [Decision::Accepted]);
+    assert_eq!(
+        gate.deliverable(second[0].id, &world.observation()),
+        Ok(()),
+        "the verified restart of shard 1, stamped at the same rebuild, spaces no copy of shard 5's"
+    );
+}
+
+fn admitted_pairs_of(admitted: &[Action]) -> Vec<(u64, u32)> {
+    (admitted.iter())
+        .map(|action| (action.host.get(), action.shard.0.get()))
+        .collect()
 }

@@ -60,7 +60,7 @@ fn a_successor_halts_on_a_fault_of_its_restored_canary_ahead_of_the_start() {
         world.omitted.clear();
         checkpoint_shard_1(&mut world);
         world.later(20);
-        let started = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+        let started = tick(&mut gate, &mut world, vec![renewal(A, release(1, NEW), 1)]);
         let halted = Decision::Refused(Reason::Halted);
         assert_eq!(started.decisions, [halted], "refused {refused}");
         let (reads, order) = run(&mut gate, &mut world, Vec::new(), 4);
@@ -130,7 +130,7 @@ fn a_successor_follows_a_restored_member_ahead_of_its_color_s_install() {
     assert_eq!(owing(&gate, 5), Some((host(2), false)));
     world.omitted = vec![shard(5)];
     world.later(20);
-    let commands = vec![Command::Resume, start(A, release(1, NEW))];
+    let commands = vec![Command::Resume, renewal(A, release(1, NEW), 1)];
     let installed = tick(&mut gate, &mut world, commands);
     assert_eq!(installed.decisions, [Decision::Accepted; 2]);
     let (reads, _) = run(&mut gate, &mut world, installed.admitted, 14);
@@ -282,7 +282,7 @@ fn a_tick_reads_a_blocker_and_a_takeover_against_the_canary_its_grading_complete
         assert_eq!(canary, None, "the canary holds full evidence");
         world.states.insert(shard(1), (ShardState::Protected, None));
         world.later(20);
-        let started = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+        let started = tick(&mut gate, &mut world, vec![renewal(A, release(1, NEW), 1)]);
         let halted = Decision::Refused(Reason::Halted);
         assert_eq!(started.decisions, [halted], "blocked {blocked}");
     }

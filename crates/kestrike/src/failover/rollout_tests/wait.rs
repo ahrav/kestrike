@@ -41,7 +41,7 @@ fn a_seeded_gate_in_its_rebuild_wait_latches_a_fault_of_a_watched_row() {
         checkpoint_shard_1(&mut world);
         gate.rebuild([], [], None, world.now_us).unwrap();
         world.later(20);
-        let started = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+        let started = tick(&mut gate, &mut world, vec![renewal(A, release(1, NEW), 1)]);
         let halted = Decision::Refused(Reason::Halted);
         assert_eq!(started.decisions, [halted], "refused {refused}");
         assert_eq!(read(&started), LOAD_DAMAGE, "refused {refused}");
@@ -112,7 +112,7 @@ fn a_seeded_gate_in_its_rebuild_wait_latches_a_takeover_ahead_of_its_canary_s_fu
         let (behind, _) = run(&mut gate, &mut world, Vec::new(), 1);
         assert_eq!(behind, [TAKEOVER], "refused {refused}");
         world.later(20);
-        let started = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+        let started = tick(&mut gate, &mut world, vec![renewal(A, release(1, NEW), 1)]);
         let halted = Decision::Refused(Reason::Halted);
         assert_eq!(started.decisions, [halted], "refused {refused}");
     }

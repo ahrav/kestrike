@@ -1060,12 +1060,8 @@ fn the_gate_holds_at_most_max_kept_owners_through_a_rebuild_and_a_tick() {
     }
     let mut ticked = Gate::new(bounds());
     tick(&mut ticked, &mut world, Vec::new());
-    let taken = ticked.rebuild([], [], Handover::owning(rows()), world.now_us);
-    assert_eq!(
-        (taken, ticked.kept().count()),
-        (Ok(()), MAX_KEPT),
-        "the record's owners fill the bound, and the owners of the gate's own ticks have no place"
-    );
+    let past = ticked.rebuild([], [], Handover::owning(rows()), world.now_us);
+    assert_eq!(past, Err(RebuildError::Length));
     let mut gate = Gate::new(bounds());
     assert_eq!(
         gate.rebuild([], [], Handover::owning(rows()), world.now_us),

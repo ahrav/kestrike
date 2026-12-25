@@ -4779,7 +4779,11 @@ fn a_restored_retry_stands_as_the_canary_in_its_parent_s_place_wherever_the_log_
             let rebuilt = heir.rebuild(earlier.logged(), [], handed, world.now_us);
             assert_eq!(rebuilt, Ok(()), "succession {succession} of {order:?}");
             world.later(1);
-            let started = tick(&mut heir, &mut world, vec![start(A, release(1, NEW))]);
+            let started = tick(
+                &mut heir,
+                &mut world,
+                vec![renewal(A, release(1, NEW), succession)],
+            );
             assert_eq!(started.decisions, [Decision::Accepted]);
             let observation = world.observation();
             let rows = [first, retry, second];

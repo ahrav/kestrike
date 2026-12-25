@@ -1097,6 +1097,7 @@ impl Admitted {
 struct Started {
     release: Release,
     authorization: Authorization,
+    lapsed: bool,
     /// The colors of the release that read done on a tick with whole store reads, no halt and no unreleased action of
     /// the release, in the order they were recorded. A recorded color stays done whatever ownership later reads;
     /// a `Start` or `Rollback` of another release id starts an empty list.
@@ -1117,6 +1118,10 @@ fn owner_of(observation: &Observation<'_>, shard: Shard, color: Color) -> Option
 }
 
 impl Started {
+    fn current(&self, now_us: u64) -> bool {
+        !self.lapsed && now_us < self.authorization.until_us
+    }
+
     /// Whether the release's last color is recorded done.
     fn finished(&self) -> bool {
         (self.release.colors.last()).is_some_and(|last| self.done.contains(last))
@@ -1479,6 +1484,10 @@ impl Gate {
         let taken =
             (earlier.filter(|_| !self.seeded)).map(|earlier| self.succeed(*earlier, now_us));
         let staged = (taken.as_ref().unwrap_or(&*self)).stage(log, moves, now_us);
+        let staged = staged.and_then(|staged| match &taken {
+            Some(next) if self.outgrows(next, &staged.2) => Err(RebuildError::Length),
+            _ => Ok(staged),
+        });
         match staged {
             Ok(((actions, restored), moves, kept)) => {
                 let own = taken.map(|taken| std::mem::replace(self, taken));
@@ -1546,7 +1555,7 @@ impl Gate {
             admitted.resumed_us = admitted.resumed_us.map(|_| now_us);
         }
         if let Some(started) = self.wave.as_mut() {
-            started.authorization.until_us = 0;
+            started.lapsed = true;
         }
         Self {
             rebuilt: false,
@@ -1564,11 +1573,18 @@ impl Gate {
         }
     }
 
+    fn outgrows(&self, next: &Gate, kept: &BTreeMap<Shard, (Host, ShardGeneration, u32)>) -> bool {
+        let held = |shard: &&Shard| next.owners.contains_key(shard);
+        let added = kept.keys().filter(|shard| !held(shard)).count();
+        let own = (self.owners.keys())
+            .filter(|shard| !held(shard) && !kept.contains_key(shard))
+            .count();
+        next.owners.len().saturating_add(added).saturating_add(own) > MAX_KEPT
+    }
+
     fn keep(&mut self, own: Gate) {
         for (shard, tenure) in own.owners {
-            if self.owners.len() < MAX_KEPT {
-                self.owners.entry(shard).or_insert(tenure);
-            }
+            self.owners.entry(shard).or_insert(tenure);
         }
         let marked = (own.kept.into_iter()).filter(|shard| self.owners.contains_key(shard));
         self.kept.extend(marked.collect::<Vec<Shard>>());
@@ -3208,6 +3224,7 @@ impl Gate {
         self.wave = Some(Started {
             release,
             authorization,
+            lapsed: false,
             done,
             finished_hosts,
             members,
@@ -3384,7 +3401,7 @@ impl Gate {
         }
         if let Some(release) = action.release() {
             let authorized = (self.wave.as_ref()).is_some_and(|started| {
-                started.release.id == release && observation.now_us < started.authorization.until_us
+                started.release.id == release && started.current(observation.now_us)
             });
             if !authorized {
                 return Err(Reason::Authorization);
@@ -3494,6 +3511,7 @@ impl Gate {
             };
         };
         let (release, authorization) = (&started.release, started.authorization);
+        let current = started.current(observation.now_us);
         if started.settled() {
             return self.done(observation);
         }
@@ -3517,7 +3535,7 @@ impl Gate {
             }
             return (State::Done, None);
         }
-        if observation.now_us >= authorization.until_us {
+        if !current {
             return (State::Held, Some(Reason::Authorization));
         }
         let flight = self.flight(observation);
@@ -3611,7 +3629,7 @@ impl Gate {
         }
         if let Some(release) = action.release() {
             let authorized = (self.wave.as_ref()).is_some_and(|started| {
-                started.release.id == release && observation.now_us < started.authorization.until_us
+                started.release.id == release && started.current(observation.now_us)
             });
             if !authorized {
                 return (State::Held, Some(Reason::Authorization));
@@ -4005,9 +4023,12 @@ impl Gate {
         // A held retry satisfied host spacing before admission. Its parent still counts toward spacing for
         // other actions on that host.
         let own = |admitted: &Admitted| replaces.is_none() && replaced_by(admitted, action);
+        let held = self.find(action.id).is_some();
+        let beside =
+            |admitted: &Admitted| held && admitted.action.admitted_us == action.admitted_us;
         let last = (self.actions.iter())
             .filter(|admitted| admitted.action.host == host && admitted.action.id != action.id)
-            .filter(|admitted| !own(admitted))
+            .filter(|admitted| !own(admitted) && !beside(admitted))
             .map(|admitted| admitted.action.admitted_us)
             .max();
         if last.is_some_and(|last| observation.now_us < last.saturating_add(self.bounds.spacing_us))
