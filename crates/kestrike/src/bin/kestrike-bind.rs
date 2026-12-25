@@ -646,6 +646,16 @@ fn identity_slip(error: &IdentityError, arguments: &Arguments) -> Option<Slip> {
             ),
             "give --serial with the serial the controller reports",
         ),
+        IdentityError::InotifyInstance(_) => Slip::of(
+            "the kernel granted the check of the volume's use no inotify instance, which it \
+             watches its configfs readings with; the kernel bounds the instances of one user \
+             across all of that user's processes (fs.inotify.max_user_instances), and the \
+             error Too many open files also stands for this process's own descriptor limit",
+            "run the bind again once instances of the user are free: \
+             /proc/sys/fs/inotify/max_user_instances reads the bound, and a descriptor whose \
+             link under /proc/<pid>/fd reads anon_inode:inotify is one instance (RB-bind-volume \
+             step 3, for a bind of an ebs volume)",
+        ),
         IdentityError::VolumeId
         | IdentityError::SerialGrammar
         | IdentityError::KindModel { read: None, .. }
@@ -3547,6 +3557,31 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_inotify_instance_names_the_user_s_bound_the_read_and_the_further_bind() {
+        let refused = BindError::Identity(IdentityError::InotifyInstance(Some(libc::EMFILE)));
+        assert_slip(
+            &bind_lines(&refused, &bind_request(&[]), None),
+            "kestrike-bind: identity: inotify-instance bound=fs.inotify.max_user_instances \
+             error=Too many open files (os error 24)",
+            &[
+                "the kernel granted the check of the volume's use no inotify instance",
+                "across all of that user's processes (fs.inotify.max_user_instances)",
+                "this process's own descriptor limit",
+            ],
+            &[
+                "run the bind again once instances of the user are free",
+                "/proc/sys/fs/inotify/max_user_instances reads the bound",
+                "anon_inode:inotify",
+            ],
+        );
+        let unverifiable = BindError::Identity(IdentityError::Unverifiable("configfs"));
+        assert_eq!(
+            bind_lines(&unverifiable, &bind_request(&[]), None),
+            ["kestrike-bind: identity: unverifiable what=configfs"]
+        );
+    }
+
+    #[test]
     fn a_refused_local_ipv4s_names_the_address_rule_the_listing_and_the_escalation() {
         let eni = eni_request();
         let refused = BindError::Eni(EniError::Attribute("local-ipv4s"));
@@ -3864,7 +3899,7 @@ mod tests {
         }
     }
 
-    const NAMED: [(&str, &str); 47] = [
+    const NAMED: [(&str, &str); 48] = [
         ("`Lock(", "Lock("),
         ("`OtherOwner {", "OtherOwner { bdf: "),
         ("`RecordChanged {", "RecordChanged { state_dir: "),
@@ -3927,6 +3962,10 @@ mod tests {
             "`<step> failed: <error>; device now <device>` and `<step> did not take effect; device now <device>`",
             "; device now DeviceState { bdf: ",
         ),
+        (
+            "`inotify-instance bound=fs.inotify.max_user_instances error=<error>`",
+            "identity: inotify-instance bound=fs.inotify.max_user_instances error=",
+        ),
     ];
 
     const fn named(error: &BindError) -> Result<usize, &'static str> {
@@ -3959,6 +3998,7 @@ mod tests {
             BindError::Identity(IdentityError::Attribute(_)) => Ok(16),
             BindError::Identity(IdentityError::InUse(_)) => Ok(17),
             BindError::Identity(IdentityError::Unverifiable(_)) => Ok(18),
+            BindError::Identity(IdentityError::InotifyInstance(_)) => Ok(47),
             BindError::Identity(IdentityError::Substituted(_)) => Ok(19),
             BindError::Identity(IdentityError::OpenFile(_)) => Ok(20),
             BindError::Eni(EniError::Id) => {
@@ -4040,6 +4080,7 @@ mod tests {
             IdentityError::Attribute("serial"),
             IdentityError::InUse("nvme1n1".into()),
             IdentityError::Unverifiable("canary"),
+            IdentityError::InotifyInstance(Some(libc::EMFILE)),
             IdentityError::Substituted("nvme1n1".into()),
             IdentityError::OpenFile("nvme1n1".into()),
         ];

@@ -3254,6 +3254,58 @@ fn a_locked_device_refuses_the_bind_and_a_bind_holds_its_locks_through_the_moves
     assert_eq!(observed(&fixture, BDF).0.as_deref(), Some("nvme"));
 }
 
+#[test]
+fn a_refused_inotify_instance_refuses_the_check_with_the_kernel_s_error() {
+    let id =
+        "bind::binder_tests::a_refused_inotify_instance_refuses_the_check_with_the_kernel_s_error";
+    crate::exact_child::run(id, std::time::Duration::from_secs(60), || {
+        let checked = |fixture: &Fixture| fixture.host.check_unused("nvme1n1").map(drop);
+        let unverifiable = Err(IdentityError::Unverifiable("configfs"));
+        let mut unpinned = Fixture::new(4096);
+        fs::remove_dir_all(unpinned.host.sys.join("kernel")).unwrap();
+        let mut fixture = Fixture::new(4096);
+        assert_eq!(
+            [checked(&fixture), checked(&unpinned)],
+            [Ok(()), unverifiable.clone()],
+            "premise: over the fixture's stand-in the idle host is admitted, and a configfs \
+             reading that cannot be verified refuses with its label"
+        );
+        fixture.host.unwatched = false;
+        unpinned.host.unwatched = false;
+        for errno in [libc::EMFILE, libc::ENFILE, libc::ENOMEM] {
+            super::tool_tests::refuse(libc::SYS_inotify_init1, errno);
+            let refused = IdentityError::InotifyInstance(Some(errno));
+            assert_eq!(checked(&fixture), Err(refused.clone()), "errno {errno}");
+            assert_eq!(
+                checked(&unpinned),
+                unverifiable,
+                "errno {errno}: an unverifiable configfs reading keeps its own label"
+            );
+            let binder = new_binder(&fixture);
+            let bound = bind_volume(&binder, VOLUME, ALLOWLISTED).map(drop);
+            let line = bound.as_ref().map_err(BindError::to_string);
+            let kernel = io::Error::from_raw_os_error(errno);
+            assert_eq!(
+                line,
+                Err(format!(
+                    "identity: inotify-instance bound=fs.inotify.max_user_instances error={kernel}"
+                )),
+                "errno {errno}"
+            );
+            assert!(
+                matches!(bound, Err(BindError::Identity(found)) if found == refused),
+                "errno {errno}"
+            );
+            assert!(without_effects(&binder), "errno {errno}: no driver write");
+        }
+        assert_eq!(
+            checked(&Fixture::new(4096)),
+            Ok(()),
+            "a fixture's stand-in asks the kernel for no instance"
+        );
+    });
+}
+
 /// Whether the binder's kernel saw no driver write and no neighbor change, and
 /// its state directory holds no record.
 fn without_effects(binder: &Binder<FakeKernel>) -> bool {

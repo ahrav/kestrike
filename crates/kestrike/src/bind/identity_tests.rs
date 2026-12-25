@@ -4626,7 +4626,7 @@ struct BackstoreCheck {
 fn check_beside_a_moving_backstore(moves: bool) -> BackstoreCheck {
     const PADDING: u32 = 20_000;
     const PROCESSES: u32 = 2_000;
-    let fixture = Fixture::new(4096);
+    let fixture = Fixture::watched(4096);
     let core = fixture.host.sys.join("kernel/config/target/core");
     for adapter in 0..3 {
         fs::create_dir_all(core.join(format!("fileio_{adapter}"))).unwrap();
@@ -4935,7 +4935,7 @@ fn check_beside_a_use_handed_over(
 ) -> Result<(), IdentityError> {
     use std::io::Write;
     use std::os::unix::fs::symlink;
-    let fixture = Fixture::new(4096);
+    let fixture = Fixture::watched(4096);
     for (entry, text) in idle {
         match text {
             Some(text) => fixture.file(entry, text),
@@ -5197,7 +5197,7 @@ fn checked_across_lun_moves(every_pass: bool) -> ([Result<(), IdentityError>; 3]
     use std::sync::atomic::{AtomicBool, Ordering};
     const FUNCTION: &str = "sys/kernel/config/usb_gadget/g1/functions/mass_storage.usb0";
     const USED: &str = "/dev/nvme1n1\n";
-    let fixture = Fixture::new(4096);
+    let fixture = Fixture::watched(4096);
     let function = fixture.root.join(FUNCTION);
     for lun in ["lun.0", "lun.1", "lun.2"] {
         fixture.file(&format!("{FUNCTION}/{lun}/file"), "\n");
@@ -5315,7 +5315,7 @@ fn checked_across_target_moves(every_pass: bool) -> ([Result<(), IdentityError>;
     const NAMESPACES: &str =
         "sys/kernel/config/nvmet/subsystems/nqn.2026-11.test:export/namespaces";
     const USED: &str = "/dev/nvme1n1\n";
-    let fixture = Fixture::new(4096);
+    let fixture = Fixture::watched(4096);
     let namespaces = fixture.root.join(NAMESPACES);
     for nsid in ["1", "2", "3"] {
         fixture.file(&format!("{NAMESPACES}/{nsid}/enable"), "0\n");
@@ -5438,7 +5438,7 @@ fn checked_across_heartbeat_moves(every_pass: bool) -> ([Result<(), IdentityErro
     use std::sync::atomic::{AtomicBool, Ordering};
     const HEARTBEAT: &str = "sys/kernel/config/cluster/c1/heartbeat";
     const USED: &str = "nvme1n1\n";
-    let fixture = Fixture::new(4096);
+    let fixture = Fixture::watched(4096);
     let heartbeat = fixture.root.join(HEARTBEAT);
     for region in ["0123ABCD", "4567EF01", "89AB2345"] {
         fixture.file(&format!("{HEARTBEAT}/{region}/dev"), "");

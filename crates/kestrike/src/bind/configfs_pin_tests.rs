@@ -135,6 +135,7 @@ fn checked_under(root: &Path) -> i32 {
     }
     let host = Host {
         file_nodes: true,
+        unwatched: true,
         ..Host::system()
     };
     match host.check_unused("nvme1n1").map(drop) {

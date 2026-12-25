@@ -30,6 +30,8 @@ const ADDITIONS: u32 = libc::IN_CREATE | libc::IN_MOVED_TO | libc::IN_MODIFY;
 pub(super) struct Changes {
     queue: File,
     reported: RefCell<Vec<i32>>,
+    #[cfg(test)]
+    unwatched: bool,
 }
 
 /// The directories one pass over a listing watches, and the place in the
@@ -61,7 +63,20 @@ impl Changes {
         Ok(Self {
             queue,
             reported: RefCell::new(Vec::new()),
+            #[cfg(test)]
+            unwatched: false,
         })
+    }
+
+    #[cfg(test)]
+    pub(super) fn unwatched() -> Self {
+        Self {
+            queue: File::from(std::os::fd::OwnedFd::from(
+                io::pipe().expect("premise: the kernel grants a pipe").0,
+            )),
+            reported: RefCell::new(Vec::new()),
+            unwatched: true,
+        }
     }
 
     /// A pass that begins now, with no directory watched: an event queued
@@ -85,6 +100,10 @@ impl Changes {
         /// The bytes of an event before its name: the watch, the mask, the
         /// cookie and the name's length, four bytes each.
         const HEADER: usize = 16;
+        #[cfg(test)]
+        if self.unwatched {
+            return Ok(());
+        }
         let mut events = [0u8; 4096];
         let mut reported = self.reported.borrow_mut();
         loop {
@@ -115,6 +134,16 @@ impl Pass<'_> {
     /// `NotFound` when `dir` does not exist, and otherwise the kernel's
     /// error when it adds no watch.
     pub(super) fn watch(&self, dir: &Path) -> io::Result<()> {
+        #[cfg(test)]
+        if self.changes.unwatched {
+            let found = dir.metadata().map(drop);
+            if let Err(error) = &found
+                && error.kind() == io::ErrorKind::NotFound
+            {
+                self.absent.borrow_mut().push(dir.to_owned());
+            }
+            return found;
+        }
         let path = CString::new(dir.as_os_str().as_bytes())?;
         // SAFETY: `path` is a NUL-terminated string that outlives the call,
         // and the descriptor is the instance the pass borrows.

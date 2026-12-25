@@ -271,10 +271,14 @@ pub enum IdentityError {
     },
     /// The operator stated a serial and the matched row's serial is the
     /// volume ID: the EBS identity, under `ebs` or `hdd`.
-    SerialStated { kind: DeviceKind },
+    SerialStated {
+        kind: DeviceKind,
+    },
     /// The matched row takes a stated serial and the operator stated none:
     /// the instance storage model, under `nvme` or `hdd`.
-    SerialMissing { kind: DeviceKind },
+    SerialMissing {
+        kind: DeviceKind,
+    },
     /// The controller holds no namespace, or more than one.
     Namespaces(usize),
     /// An identity or geometry attribute is missing or malformed.
@@ -297,6 +301,7 @@ pub enum IdentityError {
     /// answer carries the label of its cause, as
     /// [`Host::check_unused`] lists them.
     Unverifiable(&'static str),
+    InotifyInstance(Option<i32>),
     /// The descriptor the exclusive open returned is not the block device
     /// the namespace's sysfs entry names, or an open the count made is not
     /// the device the check claimed; the string names the namespace.
@@ -353,6 +358,13 @@ impl fmt::Display for IdentityError {
             Self::Attribute(name) => write!(f, "attribute name={name}"),
             Self::InUse(device) => write!(f, "in-use device={device}"),
             Self::Unverifiable(what) => write!(f, "unverifiable what={what}"),
+            Self::InotifyInstance(errno) => {
+                f.write_str("inotify-instance bound=fs.inotify.max_user_instances error=")?;
+                match errno {
+                    Some(errno) => write!(f, "{}", io::Error::from_raw_os_error(*errno)),
+                    None => f.write_str("unknown"),
+                }
+            }
             Self::Substituted(namespace) => write!(f, "substituted namespace={namespace}"),
             Self::OpenFile(namespace) => write!(f, "open-file namespace={namespace}"),
         }
@@ -746,8 +758,7 @@ impl Host {
     /// covers, so no directory shows its listings, or lists a mount strictly
     /// inside a configfs directory the check reads, or lists no configfs
     /// mount on a kernel whose `proc/filesystems` names configfs or cannot
-    /// be read, or the kernel grants no inotify instance to watch the
-    /// configfs listings with (`"configfs"`), or
+    /// be read (`"configfs"`), or
     /// when a mount of another type, or any mount strictly below `sys`,
     /// covers (`Host::shown`) the Xen backend listing, the RNBD
     /// server's export listing or the block layout driver's use count under
@@ -810,6 +821,14 @@ impl Host {
     /// # Panics
     ///
     /// As [`check_unused`](Self::check_unused).
+    fn changes(&self) -> Result<Changes, IdentityError> {
+        #[cfg(test)]
+        if self.unwatched {
+            return Ok(Changes::unwatched());
+        }
+        Changes::new().map_err(|error| IdentityError::InotifyInstance(error.raw_os_error()))
+    }
+
     pub(crate) fn check_unused_through(
         &self,
         namespace: &str,
@@ -882,7 +901,7 @@ impl Host {
             // counter between the two loop readings. A ring's registered
             // files, an RNBD session and a holder change with no such
             // report, so their two readings are the whole guard.
-            let changes = Changes::new().map_err(|_| IdentityError::Unverifiable("configfs"))?;
+            let changes = self.changes()?;
             let (mut luns, lun_watch) = self.gadget_lun_files(&mounts, &configfs, &changes)?;
             let mut rnbd = self.rnbd_exports(&mounts)?;
             let (mut heartbeats, heartbeat_watch) = self.heartbeat_devices(&configfs, &changes)?;

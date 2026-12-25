@@ -708,6 +708,12 @@ statements, and what does not:
   line. The reads ran 0 times as root, 0
   times on the lock file of a state directory, 0 times on a `kestrike-soak` process and 0 times beside a lock
   of a file with the same inode number on another file system.
+- The read of the user's inotify instances (step 3's Deviation): its `find` ran once on one aarch64 host
+  (Linux 6.12), as an unprivileged user with that user's name in place of `root`, and printed a count beside
+  each of that user's three processes that held an instance; with `root` it printed no line there, since that
+  user lists no descriptor of a root process. It ran 0 times as root and 0 times behind a refused bind. The
+  line itself is held by a case that has the kernel refuse the instance with each of the three errors, where
+  the bind wrote no driver attribute.
 - The reads of a client (Entry conditions; step 3's Deviation and Rollback): they ran 0 times on a
   client. No run has read a client's journal or a line of a park, and no run has applied the Entry
   conditions' rule on a host that runs a client. That a start takes the lock of its mappings'
@@ -1604,6 +1610,21 @@ What the read does not see:
     the line is a refusal: the check had no answer, the controller is still on `nvme`, and no later step follows
     it. Run step 2 and this step again, and where the refusal stays escalate to `{escalation_owner}` with the
     output.
+  - `kestrike-bind: identity: inotify-instance bound=fs.inotify.max_user_instances error=<error>`: the kernel
+    granted the tool no inotify instance, which its check of the volume's use watches its configfs readings
+    with, and `<error>` is the kernel's. `Too many open files (os error 24)` stands for the bound the line
+    names, which the kernel holds across all the processes of one user, and for the tool's own descriptor limit;
+    `Too many open files in system (os error 23)` for the host's limit of open files; and
+    `Cannot allocate memory (os error 12)` for kernel memory. The line is a refusal ahead of every driver write:
+    the check had no answer, the controller is still on `nvme`, and no later step follows it. Read the bound,
+    `cat /proc/sys/fs/inotify/max_user_instances`, and the instances that root's processes hold, each a
+    descriptor whose link reads `anon_inode:inotify`:
+    `find /proc/[0-9]*/fd -lname anon_inode:inotify -user root 2>/dev/null | cut -d/ -f3 | sort | uniq -c | sort -rn`
+    prints a count beside each process ID, the largest first; an instance that two processes share counts in
+    both, so the counts sum to the user's instances or above. Leave each of those processes as it is. Once the
+    counts sum below the bound, run step 2 and this step again: a further bind is the act once instances are
+    free. Where they stay at the bound through `{bind_wait}`, or the refusal stays, escalate to
+    `{escalation_owner}` with the output and the two reads.
   - The tool has printed no line by `{bind_wait}`: it can still be waiting in a reading, with its locks held, and
     can still move the controller. `{bind_wait}` is the point at which a bind that has printed no line is escalated,
     and no proof that the tool has ended. Each of the second check's three readings of the processes waits for a

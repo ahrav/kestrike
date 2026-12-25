@@ -689,6 +689,8 @@ pub struct Host {
     /// namespace's sysfs `dev`.
     #[cfg(test)]
     pub(crate) file_nodes: bool,
+    #[cfg(test)]
+    pub(crate) unwatched: bool,
 }
 
 impl Host {
@@ -703,6 +705,8 @@ impl Host {
             controller: ControllerIdentity::EBS,
             #[cfg(test)]
             file_nodes: false,
+            #[cfg(test)]
+            unwatched: false,
         }
     }
 

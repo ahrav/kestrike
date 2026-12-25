@@ -718,7 +718,8 @@ format than this build writes (`Mappings(Version)`), at a release and,
 for the record of an `--other-state-dir`, at a bind as well; a record of
 another instance or of another boot at a release (`Mappings(Instance)`,
 `Mappings(Boot)`); the identity codes
-`not-found`, `duplicate`, `serial-stated` and `serial-missing`, and
+`not-found`, `duplicate`, `serial-stated`, `serial-missing` and
+`inotify-instance`, and
 `kind-model` and `kind-pci` with the model or pair they read; and
 `Eni(NotFound)`, `Eni(Primary)`, `Eni(NextHop(..))`, `Eni(Management)`,
 `Eni(Attribute("local-ipv4s"))`
@@ -839,7 +840,14 @@ these codes:
   `in-use device=<name>`: the namespace or a partition of it is mounted,
   swapped on, held or open. `unverifiable what=<label>`: a check of the
   volume's identity or use had no answer, and `<label>` names the
-  reading. `substituted namespace=<name>`: the device
+  reading.
+  `inotify-instance bound=fs.inotify.max_user_instances error=<error>`:
+  the kernel granted the check no inotify instance, which it watches its
+  configfs readings with, and `<error>` is the kernel's. The kernel
+  bounds the instances of one user across all of that user's processes
+  by that setting; the refusal comes ahead of any driver write, and a
+  further bind is the act once instances are free.
+  `substituted namespace=<name>`: the device
   the bind's claim opened is another than the namespace's sysfs entry
   names. A kernel count of an open file prints
   `Identity(OpenFile("<namespace>"))` with its words.

@@ -643,6 +643,15 @@ impl Fixture {
         Self::under(&temp_base(), sector)
     }
 
+    pub(super) fn watched(sector: u32) -> Self {
+        if let Err(refused) = super::changes::Changes::new() {
+            panic!("{}", inotify_premise(refused));
+        }
+        let mut fixture = Self::new(sector);
+        fixture.host.unwatched = false;
+        fixture
+    }
+
     /// [`new`](Self::new) with the fixture's tree under `base`, for a test
     /// whose premise depends on the filesystem that holds the tree.
     pub(super) fn under(base: &Path, sector: u32) -> Self {
@@ -1053,6 +1062,7 @@ pub(super) fn host_at(root: &Path) -> Host {
         proc: root.join("proc"),
         dev: root.join("dev"),
         file_nodes: true,
+        unwatched: true,
         ..Host::system()
     }
 }
