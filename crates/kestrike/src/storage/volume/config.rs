@@ -59,8 +59,10 @@ pub struct VolumeConfig {
 
 impl VolumeConfig {
     /// Whether the read, metadata and reservation shares of a command table of `depth` slots leave a write a slot:
-    /// together they stay under the depth. Attach refuses [`AttachError::MetadataCommandsOutOfRange`] where they do
-    /// not, and code that sizes a table ahead of an attach holds its shares to this rule.
+    /// together they stay under the depth. An attach that reaches this check refuses
+    /// [`AttachError::MetadataCommandsOutOfRange`] where they do not; its earlier checks refuse some such shares
+    /// with other values, a read or a reservation share at the depth among them, and a true answer here admits
+    /// no share those checks refuse. Code that sizes a table ahead of an attach holds its shares to this rule.
     pub(crate) fn leaves_writes_a_slot(
         read_commands: u32,
         metadata_commands: u32,
