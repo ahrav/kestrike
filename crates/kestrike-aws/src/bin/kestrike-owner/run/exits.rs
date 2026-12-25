@@ -2,7 +2,8 @@
 //!
 //! Each end of a `run` has one status, and the usage text lists them from the same table, so the status a
 //! starter reads and the text an operator reads cannot differ. The table holds the ends this build's word
-//! reaches and no other.
+//! reaches and no other. An open, in the table's words, is an open of a start: of the owner lock, a device,
+//! a store or a port. The reads of the configuration and of the key file, which judge the start, are none.
 
 use kestrike::failover::report::Ended as Label;
 
@@ -10,7 +11,8 @@ use kestrike::failover::report::Ended as Label;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub(crate) enum End {
-    /// The start ended short behind an accepted command line, configuration and key file, ahead of every open.
+    /// The start ended short behind an accepted command line, configuration and key file, ahead of every open
+    /// of a start: both files were read, and no lock, device, store or port was opened.
     Failed = 1,
     /// The command line, the configuration or the key file is refused.
     Refused = 2,
