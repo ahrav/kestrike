@@ -2824,6 +2824,7 @@ pub(super) fn logged(world: &World, id: u8, at: u32) -> Action {
         seen: Some(([1; 16], 1)),
         admitted_us: world.now_us,
         retry: 0,
+        saved: record.checkpoint.is_some(),
     }
 }
 
@@ -5753,6 +5754,69 @@ fn a_renewed_tenure_that_reports_a_read_defect_halts_the_load() {
         (State::Halted, Some(Reason::LoadDamage))
     );
     assert!(gate.unreleased().any(|held| held.id == action.id));
+}
+
+fn saved_world() -> World {
+    let mut world = solo();
+    let record = world.records.get_mut(&shard(1)).unwrap();
+    let session = session_of(record.generation.get() as u32, record.attempts * 2);
+    record.checkpoint = Some(NamedCheckpoint {
+        session,
+        ..NamedCheckpoint::default()
+    });
+    world
+}
+
+#[test]
+fn a_renewed_tenure_that_opened_cold_halts_the_load_where_the_admitted_record_named_a_checkpoint() {
+    use crate::failover::report::Metadata;
+    for named in [true, false] {
+        let mut world = if named { saved_world() } else { solo() };
+        let mut gate = gate();
+        let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+        let action = first.admitted[0];
+        assert_eq!(action.saved, named);
+        world.later(20);
+        world.complete(&action);
+        world.entry(1).retention = None;
+        let (cold, unread) = match named {
+            true => (Grade::Unhealthy(Reason::LoadDamage), Grade::Inconclusive),
+            false => (Grade::Healthy { full: true }, Grade::Healthy { full: true }),
+        };
+        world.entry(1).metadata = None;
+        assert_eq!(
+            grade(&action, &world.observation(), &bounds()),
+            unread,
+            "an entry with no metadata outcome and no account, named {named}"
+        );
+        world.entry(1).metadata = Some(Metadata::Open);
+        assert_eq!(
+            grade(&action, &world.observation(), &bounds()),
+            cold,
+            "an open entry with no account, named {named}"
+        );
+        let ticked = tick(&mut gate, &mut world, Vec::new());
+        let halted = (ticked.state, ticked.reason) == (State::Halted, Some(Reason::LoadDamage));
+        assert_eq!(halted, named);
+        assert_eq!(gate.unreleased().any(|held| held.id == action.id), named);
+    }
+}
+
+#[test]
+fn a_retry_keeps_the_checkpoint_reading_of_the_action_it_replaces() {
+    let mut world = saved_world();
+    let mut gate = gate();
+    let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    let action = first.admitted[0];
+    assert!(action.saved);
+    world.later(1);
+    world.entry(1).exit = exit(action.id, resumed());
+    tick(&mut gate, &mut world, Vec::new());
+    world.records.get_mut(&shard(1)).unwrap().checkpoint = None;
+    world.later(100);
+    let retried = tick(&mut gate, &mut world, Vec::new());
+    let retry = retried.admitted[0];
+    assert_eq!((retry.retry, retry.saved), (1, true));
 }
 
 #[test]

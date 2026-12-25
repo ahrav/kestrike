@@ -8666,6 +8666,7 @@ fn a_gate_reads_no_handled_exit_from_a_tenure_withdrawn_to_a_no_holder_hold_unde
             seen: Some((admission.writer.boot, admission.sequence)),
             admitted_us: zone.now_us,
             retry: 0,
+            saved: record.checkpoint.is_some(),
         };
         let mut gate = Gate::new(fixture::bounds());
         gate.rebuild([action], [], None, zone.now_us).unwrap();

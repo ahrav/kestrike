@@ -235,6 +235,7 @@ pub enum ActionKind {
 /// retry carries its parent's (BOUND).
 /// `seen` holds the `(boot, sequence)` of the serving host's report at admission: the host itself for a restart, the
 /// target for a transfer.
+/// `saved` holds whether the record at admission named a checkpoint; a retry keeps its parent's `true`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Action {
     pub id: ExitOperation,
@@ -245,6 +246,7 @@ pub struct Action {
     pub seen: Option<([u8; 16], u64)>,
     pub admitted_us: u64,
     pub retry: u8,
+    pub saved: bool,
 }
 
 impl Action {
@@ -3348,6 +3350,7 @@ impl Gate {
             seen: seen(observation, target),
             admitted_us: observation.now_us,
             retry: 0,
+            saved: saved(record),
         };
         let flight = self.flight(observation);
         match self.check(&action, observation, &flight, &observation.pairs()) {
@@ -3658,6 +3661,10 @@ impl Gate {
         }
         let (shard, generation, attempts) = action.shard;
         let record = observation.shard(shard).and_then(|fact| fact.record);
+        let retry = Action {
+            saved: action.saved || record.is_some_and(saved),
+            ..retry
+        };
         let standing = record.is_some_and(|record| {
             record.owner == action.host
                 && record.generation == generation
@@ -3733,9 +3740,9 @@ impl Gate {
                 .filter(|record| self.verified(release.id, fact.host, record).is_none())
                 .map(|record| {
                     let shard = (record.shard, record.generation, record.attempts);
-                    (shard, record.active)
+                    (shard, record.active, saved(record))
                 })
-                .map(|(shard, volume)| Action {
+                .map(|(shard, volume, saved)| Action {
                     id: identity(release.id, fact.host, shard),
                     host: fact.host,
                     shard,
@@ -3747,6 +3754,7 @@ impl Gate {
                     seen: seen(observation, fact.host),
                     admitted_us: observation.now_us,
                     retry: 0,
+                    saved,
                 })
                 .find(|action| self.row(action.id, |row| replaces(action, row)).is_none());
             out.extend(next);
@@ -4461,6 +4469,14 @@ impl Passed {
 fn seen(observation: &Observation<'_>, host: Host) -> Option<([u8; 16], u64)> {
     let report = observation.host(host)?.report?;
     Some((report.writer.boot, report.sequence))
+}
+
+fn saved(record: &ShardRecord) -> bool {
+    #[cfg(test)]
+    if super::tests::planted(super::tests::Plant::SavedUnread) {
+        return false;
+    }
+    record.checkpoint.is_some()
 }
 
 /// Whether the action host's fresh report holds, on one entry of the action's shard, the action's exit as

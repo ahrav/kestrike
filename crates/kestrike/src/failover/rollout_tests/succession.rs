@@ -26,6 +26,7 @@ enum Step {
         row: usize,
         full: bool,
     },
+    Cold(usize),
     Refuse(usize),
     InPlace(usize),
     Clear(u32),
@@ -106,6 +107,7 @@ fn step(draw: &mut Draw, crowded: bool) -> Step {
         84..=87 => Step::Alarm(draw.below(2) == 0),
         88..=93 if crowded => Step::Crowd(draw.below(3) != 0),
         94..=95 => Step::Removed(at),
+        96..=97 => Step::Cold(row),
         _ => Step::Wait,
     }
 }
@@ -339,6 +341,12 @@ impl Run {
                     if !full && action.release().is_some() {
                         world.records.get_mut(&action.shard.0).unwrap().checkpoint = None;
                     }
+                }
+            }
+            Step::Cold(row) => {
+                if let Some(action) = pick(row) {
+                    world.complete(&action);
+                    world.entry(action.shard.0.get()).retention = None;
                 }
             }
             Step::Refuse(row) => {

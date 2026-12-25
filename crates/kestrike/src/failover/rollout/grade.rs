@@ -2,8 +2,8 @@
 
 use crate::failover::records::{Host, ShardRecord};
 use crate::failover::report::{
-    Exit, ExitStatus, Hold, HostReport, Phase, RecordedRole, RecoveryKind, RecoveryOutcome,
-    VolumeEntry, Withdrawal,
+    Exit, ExitStatus, Hold, HostReport, Metadata, Phase, RecordedRole, RecoveryKind,
+    RecoveryOutcome, VolumeEntry, Withdrawal,
 };
 use crate::failover::rollout::gate::{Action, ActionKind, Bounds, Observation, Reason, ShardFact};
 use crate::failover::serving::State as Serving;
@@ -101,7 +101,7 @@ pub(crate) fn graded(
             }
         };
     let renewed = moved && at_record(entry, record);
-    if let Some(reason) = unhealthy(entry, renewed) {
+    if let Some(reason) = unhealthy(entry, renewed, action.saved) {
         return (Grade::Unhealthy(reason), lineage);
     }
     let later = action
@@ -117,6 +117,7 @@ pub(crate) fn graded(
         && entry.refusal.is_none()
         && entry.withdrawal.is_none()
         && entry.served.is_some_and(|served| served > 0)
+        && (!action.saved || entry.retention.is_some())
         && standby_of(fact, record, observation).is_ok()
         && windowed;
     let grade = match basic {
@@ -289,6 +290,8 @@ fn at_tenure(entry: &VolumeEntry, generation: ShardGeneration, attempts: u32) ->
 /// The reason a serving host's entry grades unhealthy, by precedence: a refused restart or a hold; a withdrawal other
 /// than the planned one; then, on a `renewed` tenure, load damage, which is a retention account with slot damage, a
 /// damaged suffix or omitted entries, or a warm load that ended refused.
+/// A cold open of a `renewed` tenure counts as load damage when `saved` shows that the record named a checkpoint at
+/// admission.
 ///
 /// A refused recovery of kind `fresh` on an entry that names no tenure and reads the phase `Starting` is no refused
 /// restart. It is a fresh first acquisition's, of the volume the record names now, and states nothing of the
@@ -297,7 +300,7 @@ fn at_tenure(entry: &VolumeEntry, generation: ShardGeneration, attempts: u32) ->
 /// on an entry that names a tenure, which no early end's entry does, or that reads another phase or none, one of
 /// kind `restart` or `lineage`, one of kind `takeover` that [`took_over`] did not end the grade on, and one that
 /// names no kind. So no entry that states a refused recovery at the record's tenure reaches basic evidence.
-fn unhealthy(entry: &VolumeEntry, renewed: bool) -> Option<Reason> {
+fn unhealthy(entry: &VolumeEntry, renewed: bool, saved: bool) -> Option<Reason> {
     let untenured_fresh =
         entry.recovery.kind == Some(RecoveryKind::Fresh) && entry.tenure.is_none();
     let starting = entry.phase == Some(Phase::Starting);
@@ -313,11 +316,13 @@ fn unhealthy(entry: &VolumeEntry, renewed: bool) -> Option<Reason> {
     if withdrawn {
         return Some(Reason::Withdrawal);
     }
+    let cold = saved && entry.metadata == Some(Metadata::Open) && entry.retention.is_none();
     let damaged = renewed
         && ((entry.retention).is_some_and(|kept| {
             kept.first_damage.is_some() || kept.suffix_damage > 0 || kept.omitted > 0
         }) || entry.load_refusal.is_some()
-            || entry.read_defects.is_some_and(|defects| defects > 0));
+            || entry.read_defects.is_some_and(|defects| defects > 0)
+            || cold);
     match damaged {
         true => Some(Reason::LoadDamage),
         false => None,

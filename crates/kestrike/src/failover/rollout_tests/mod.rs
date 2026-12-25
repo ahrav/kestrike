@@ -9,8 +9,9 @@ use crate::failover::records::Host;
 use crate::failover::records::{ERA, NamedCheckpoint, ShardRecord, VolumeId};
 use crate::failover::report::tests::{bare, unavailable_headroom, unobserved};
 use crate::failover::report::{
-    BuildIdentity, Exit, ExitOperation, ExitStatus, Gauge, Headroom, HostReport, RecordedRole,
-    Recovery, RecoveryKind, RecoveryOutcome, Resume, Retention, VolumeEntry, Withdrawal, WriterId,
+    BuildIdentity, Exit, ExitOperation, ExitStatus, Gauge, Headroom, HostReport, Metadata,
+    RecordedRole, Recovery, RecoveryKind, RecoveryOutcome, Resume, Retention, VolumeEntry,
+    Withdrawal, WriterId,
 };
 use crate::failover::serving::State as Serving;
 use crate::failover::sim::{host, instance_of_host};
@@ -72,6 +73,7 @@ pub(crate) enum Plant {
     /// The admission checks pass every host the volume listing leaves attached to a volume of a shard the view
     /// omits, where the host's own report lists none.
     ListingUnread,
+    SavedUnread,
 }
 
 thread_local! {
@@ -220,6 +222,8 @@ pub(crate) fn serving_entry(record: &ShardRecord) -> VolumeEntry {
         )),
         serving: Some(Serving::Serving),
         served: Some(10),
+        metadata: Some(Metadata::Open),
+        retention: kept(),
         recovery: Recovery {
             outcome: Some(RecoveryOutcome::Completed),
             ..Recovery::UNAVAILABLE
@@ -534,6 +538,13 @@ pub(crate) fn damaged() -> Option<Retention> {
         suffix_unread: 0,
         slot_superseded: 0,
         slot_withheld: 0,
+    })
+}
+
+pub(crate) fn kept() -> Option<Retention> {
+    damaged().map(|account| Retention {
+        first_damage: None,
+        ..account
     })
 }
 
