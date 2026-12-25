@@ -650,6 +650,7 @@ impl Scripted {
 // controller, namespace, qpair and PCI device pointers as opaque handles.
 // `Scripted::entering` blocks the calling thread on `paused` until the test
 // resumes the call.
+// `process_completions` panics under `poll_unwinds` ahead of its first `run_io`.
 unsafe impl Native for Scripted {
     unsafe fn connect_options(opts: &mut sys::spdk_nvme_ctrlr_opts, exhid: Option<[u8; 16]>) {
         record(Call::ConnectOptions, 0);
