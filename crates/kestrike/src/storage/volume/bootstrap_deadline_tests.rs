@@ -1414,7 +1414,7 @@ fn a_loss_latched_behind_the_expirys_check_ends_lost_with_the_outcome_bootstrapp
     assert_eq!(
         seen,
         (HELD, true, true),
-        "the expiry ends the open held and the expiry's own read of the driver latches the loss in the same tick"
+        "the pick behind the overdue sample records the loss the sample's hook latched, and the bootstrap ends lost in the same tick"
     );
 }
 
@@ -1607,6 +1607,56 @@ fn a_loss_the_pick_behind_the_overdue_reading_reads_ends_the_bootstrap_lost() {
         (MetadataOutcome::Bootstrapping, true, true),
         "the loss ends the bootstrap lost with the outcome it had: {seen:?}"
     );
+}
+
+#[test]
+fn a_loss_latched_behind_a_pick_that_filled_scratch_is_read_ahead_of_the_waiting_terminal() {
+    for terminals_call in [false, true] {
+        let seen = cold(&media(MEDIA), |storage, volume, control| {
+            unformatted(volume, control);
+            let last = hold_first(volume, control, |_, before, submitted| {
+                later_write(before, submitted)
+            });
+            first_check(volume, control);
+            volume.tick.terminal_burst = 1;
+            volume.scratch = Vec::with_capacity(1);
+            at(storage, Some(T0 + BOUND + 1));
+            let device = control.clone();
+            IN_SAMPLE.with(|slot| {
+                slot.set(Some(Box::new(move || {
+                    device.release(last);
+                    device.tick(64);
+                })))
+            });
+            let mut out = Vec::with_capacity(16);
+            let _ = volume.poll_storage(0, &mut out);
+            let parked = (
+                volume.scratch.len(),
+                volume.scratch.capacity(),
+                end(ended(storage, volume)),
+            );
+            control.set_gone();
+            if terminals_call {
+                volume.poll_terminals(0, &out);
+            } else {
+                let _ = volume.poll_storage(0, &mut out);
+            }
+            (parked, volume.lost, end(ended(storage, volume)))
+        });
+        assert_eq!(
+            seen.0,
+            (1, 1, LOADING),
+            "terminals call {terminals_call}: premise: the pick behind the overdue reading took the last RESET write's terminal and left scratch with no spare slot"
+        );
+        assert_eq!(
+            (seen.1, seen.2),
+            (
+                true,
+                (MetadataOutcome::Bootstrapping, State::Withheld, true)
+            ),
+            "terminals call {terminals_call}: the next call reads the loss latched behind that pick ahead of the waiting terminal, so the write's terminal opens no lost volume"
+        );
+    }
 }
 
 #[test]

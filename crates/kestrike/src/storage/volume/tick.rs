@@ -161,7 +161,8 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     /// A call with no room for a poll asks the driver here (`CommandTable::lost`), so a call of a turn asks an open table's driver whether or not its output has room.
     #[inline]
     fn lost_at_turn(&self, out: &Vec<ReadEvent<'a>>) -> bool {
-        self.table.recorded_loss() || (spare(out) < 2 && self.table.lost())
+        self.table.recorded_loss()
+            || (((spare(out) < 2) | (spare(&self.scratch) == 0)) && self.table.lost())
     }
 
     /// When `observe_recorded_loss` first observes a recorded loss, it sets `self.lost` and calls `halt_metadata`. Later calls return `true` immediately.

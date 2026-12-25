@@ -4708,6 +4708,7 @@
         "storage::volume::bootstrap_deadline_tests::a_command_with_no_completion_behind_the_overdue_reading_ends_held_in_that_tick",
         "storage::volume::bootstrap_deadline_tests::a_pick_behind_the_overdue_reading_that_proves_nothing_defers_the_hold_to_the_next_drained_tick",
         "storage::volume::bootstrap_deadline_tests::a_loss_the_pick_behind_the_overdue_reading_reads_ends_the_bootstrap_lost",
+        "storage::volume::bootstrap_deadline_tests::a_loss_latched_behind_a_pick_that_filled_scratch_is_read_ahead_of_the_waiting_terminal",
         "storage::volume::bootstrap_deadline_tests::a_stale_entry_alone_in_the_pick_behind_the_overdue_reading_defers_the_hold",
         "storage::volume::bootstrap_deadline_tests::a_stall_between_the_readiness_checks_sample_and_the_step_is_judged_by_the_pick_behind_it",
         "storage::volume::bootstrap_deadline_tests::terminals_the_pick_behind_the_overdue_reading_took_keep_every_check_off_the_bound_until_they_apply",
