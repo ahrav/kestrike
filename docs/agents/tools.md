@@ -473,7 +473,7 @@ A child that the standard library starts through `posix_spawn`, a
 process that left its starter's group and a child of a process that forked and ran on without `exec`
 are outside the arrangement. The stand-in writer of `crates/kestrike-tools/tests/stand_in/`, which
 this executable builds too, is such a child on Linux where the standard library starts it through
-`posix_spawn`; the writer's own limit of 60 seconds, behind which its starter stops and reaps it,
+`posix_spawn`; the writer's own limit of 10 seconds, behind which its starter stops and reaps it,
 is then its one bound. So is a start inside `crate::restart::exempt`: use it for a child that
 must outlive the process that starts it, and for a child whose own parent-death setting the case
 observes. The cases of `restart::watcher::tests` that end a role and require its stand-ins' end need
