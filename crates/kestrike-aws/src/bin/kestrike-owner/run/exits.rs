@@ -10,14 +10,18 @@ use kestrike::failover::report::Ended as Label;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub(crate) enum End {
-    /// The start ended short behind an accepted command line, configuration and key file, ahead of every open.
+    /// The start ended short behind an accepted command line, configuration, key file and plan, ahead of
+    /// every open.
     Failed = 1,
-    /// The command line, the configuration or the key file is refused.
+    /// The command line, the configuration, the key file or a value the start is planned from is refused.
     Refused = 2,
+    /// A mark of the boot stands in the state directory that the start cannot tell stale: no memory was
+    /// taken and no device touched.
+    Marked = 10,
 }
 
 /// Each end with its status and the words the usage text gives it, in status order.
-pub(crate) const ENDS: [(End, u8, &str); 2] = [
+pub(crate) const ENDS: [(End, u8, &str); 3] = [
     (
         End::Failed,
         End::Failed.status(),
@@ -26,7 +30,13 @@ pub(crate) const ENDS: [(End, u8, &str); 2] = [
     (
         End::Refused,
         End::Refused.status(),
-        "the command line, the configuration or the key file is refused",
+        "the command line, the configuration, the key file or a value the start is planned from is refused",
+    ),
+    (
+        End::Marked,
+        End::Marked.status(),
+        "a mark of the boot stands in the state directory: a process took its device in this boot and no \
+         stop of it was proven, or the mark cannot be told stale; reboot the host before the next start",
     ),
 ];
 
@@ -68,5 +78,9 @@ pub(crate) fn usage() -> String {
     for (_, status, words) in ENDS {
         usage.push_str(&format!("\n  {status}  {words}"));
     }
+    usage.push_str(
+        "\n  behind a start or a stop that leaves a device unproven the process does not end: it keeps its \
+         custody and waits to be contained",
+    );
     usage
 }

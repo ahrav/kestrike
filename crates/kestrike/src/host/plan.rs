@@ -15,10 +15,9 @@
 //!   storage that [`Plan::storage`] initialized, which is the engine's memory and no device, store or port.
 //! - KEYS-NAMED: a refusal carries what the refusing constructor returned, in that constructor's own words,
 //!   beside the configuration keys whose values the plan handed it ([`Refused`]). Where the plan itself
-//!   refuses, the words are the plan's: a configuration that puts its host on the no-IOMMU allowlist and, in
-//!   the plan's joining arithmetic, a value that passes its type, a prefix that leaves the volume no payload
-//!   unit for the allocator's bound, a warm load's guard above the plan's own limit, and a reservation report
-//!   above the storage driver's largest command.
+//!   refuses, the words are the plan's: in the plan's joining arithmetic, a value that passes its type, a
+//!   prefix that leaves the volume no payload unit for the allocator's bound, a warm load's guard above the
+//!   plan's own limit, and a reservation report above the storage driver's largest command.
 //! - ONE-BODY-A-RULE: each range is its constructor's: [`StorageConfig::validate`], [`IndexConfig::validate`],
 //!   [`BufferConfig::validate`], [`EndpointConfig::validate`], [`Wire::new`] and the prefix floor of the records'
 //!   layout. The plan adds the arithmetic that joins them, each step checked, and restates no range. The
@@ -37,10 +36,11 @@
 //! shape's own ([`AttachShape::EBS`]). No run on a device has shown that an attach admits them; the storage's
 //! own constructors, its engine budget and the gate's comparison of the shape are what a build checks. The
 //! recovery's I/O share is the whole host's, for a host of one owner. The storage is sized for a base page of
-//! 4 KiB, and on a host of another page size the storage's initialization refuses. The plan turns back every
-//! configuration that sets `no_iommu`, since the DMA policy it builds admits no host without an IOMMU. That
-//! takes a listed host that has an IOMMU with it. The refusal is lifted in the change that carries the rule of
-//! the boot's mark, which `docs/agents/hosted-client.md` states ahead of its code, into the owner's start path.
+//! 4 KiB, and on a host of another page size the storage's initialization refuses. The plan keeps the
+//! configuration's `no_iommu` as it reads and hands it to the DMA policy of [`Plan::dataplane`]: a host the
+//! configuration lists may run with no IOMMU, and no other host may. The plan lays no mark of the boot and
+//! reads none: a start whose policy admits a host without an IOMMU keeps the mark's rule
+//! (`bind::boot_mark`) ahead of its first hugepage.
 //! [`Plan::of`] judges the storage's initialization charge against the engine budget and not the warm attach's
 //! charge. The terms of that charge that follow from the plan's sizing, its entry cap and its payload units,
 //! are bounded with them by the engine budget and the guard's limit, below the start's budget by arithmetic
@@ -129,8 +129,6 @@ const RESERVATIONS: [&str; 1] = ["registrant_max"];
 const WIRE: [&str; 2] = ["port", "client"];
 /// The key the endpoint's peers are counted from, a peer for each `client.<n>`.
 const CLIENTS: [&str; 1] = ["client"];
-/// The key that puts the host on the no-IOMMU allowlist.
-const NO_IOMMU: [&str; 1] = ["no_iommu"];
 
 /// The inclusive metadata length cap of an object.
 const METADATA_CAP: usize = 64;
@@ -418,6 +416,8 @@ pub struct Plan {
     port: u16,
     peers: Vec<(Ipv4Addr, u16)>,
     hugepages: PathBuf,
+    /// Whether the configuration puts its host on the no-IOMMU allowlist, for the dataplane's DMA policy.
+    no_iommu: bool,
     owner: OwnerConfig,
 }
 
@@ -426,21 +426,15 @@ impl Plan {
     ///
     /// # Errors
     ///
-    /// In this order, each with the keys it names (KEYS-NAMED): the `no_iommu` key for a configuration that sets
-    /// it, in the plan's words; the sizing keys for a layout, a storage configuration with its maintenance
-    /// watermarks, an index or an engine charge its constructor refuses, a structural floor above the placeable
+    /// In this order, each with the keys it names (KEYS-NAMED): the sizing keys for a layout, a storage
+    /// configuration with its maintenance watermarks, an index or an engine charge its constructor refuses, a
+    /// structural floor above the placeable
     /// ceiling and a free-slot floor that leaves no slot among them; the reservation pool's key for a report
     /// above the storage driver's largest command, in the plan's words, and for arena pools
     /// [`BufferConfig::validate`] refuses, which no value of that key reaches behind the first; the clients' key
     /// for an endpoint shape [`EndpointConfig::validate`] refuses; and the wire's keys for a port or a client
     /// address [`Wire::new`] refuses.
     pub fn of(config: &Config, recovery: CpuSet) -> Result<Self, Refused> {
-        // The DMA policy of `dataplane` admits no host without an IOMMU, so the plan turns back the
-        // configuration that puts its host on the no-IOMMU allowlist, and keeps nothing of the key.
-        if config.no_iommu {
-            let words = "no host without an IOMMU is admitted yet";
-            return Err(refused(&NO_IOMMU)(words.to_owned()));
-        }
         let sizing = refused(&SIZING);
         let words = |words: &str| sizing(words.to_owned());
         let body = usize::try_from(config.object_bytes);
@@ -516,6 +510,7 @@ impl Plan {
                 .map(|client| (*client.address.ip(), client.address.port()))
                 .collect(),
             hugepages: config.hugepages.clone(),
+            no_iommu: config.no_iommu,
             owner: caps,
         };
         let reservations = refused(&RESERVATIONS);
@@ -628,8 +623,9 @@ impl Plan {
 
     /// The dataplane's configuration: the plan's pools on 2 MiB pages of node 0, the port and the clients'
     /// addresses the wire's constructor judged, the hugepage directory of the plan's configuration, and a DMA
-    /// policy that admits no host without an IOMMU. No plan stands for a configuration that sets `no_iommu`
-    /// ([`Plan::of`] refuses it), so the policy is closed for every plan.
+    /// policy that admits a host without an IOMMU where the plan's configuration lists its host (`no_iommu`)
+    /// and nowhere else. A start that hands such a policy to the bring-up lays the mark of the boot ahead of
+    /// it.
     ///
     /// # Errors
     ///
@@ -644,7 +640,7 @@ impl Plan {
             port: self.port,
             hugepage_dir: &self.hugepages,
             dma: DmaPolicy {
-                allow_no_iommu: false,
+                allow_no_iommu: self.no_iommu,
             },
             recovery: Duration::from_secs(30),
             teardown: Duration::from_secs(60),

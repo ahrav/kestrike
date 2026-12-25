@@ -22,9 +22,10 @@
 //! its lab line. The two construct no gate, serve no volume and open no device; each loads the configuration its
 //! command line names and works on the files and the store records that the lab module's documentation lists.
 //! The third word, `run` of the module `run`, judges the command line of one incarnation of an owner, the
-//! configuration that line names and that configuration's key file, and ends there: it builds no start value,
-//! takes no lock, constructs no gate and opens no device, store or port, so no build of this binary starts an
-//! owner.
+//! configuration that line names, that configuration's key file and the values its start is planned from.
+//! Behind them it reads the mark of the boot under the state directory's owner lock, brings the dataplane up
+//! with the owner's stage and releases it. It constructs no gate, opens no store and runs no incarnation, so
+//! no build of this binary starts an owner.
 
 use std::io::Write;
 use std::process::ExitCode;

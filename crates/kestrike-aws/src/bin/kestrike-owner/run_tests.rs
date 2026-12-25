@@ -1,22 +1,32 @@
 //! The cases of the word `run`: its usage and status table, its command line, the refusals that end it with
-//! status 2, its end behind an accepted command line, configuration and key file, with no lock taken and no
-//! entry changed, and the binary's answer to a lab word in a child process whose standard error is a regular
-//! file at its size limit.
+//! status 2 ahead of the owner lock, the bind of its thread to the owner's CPU, the rule of the boot's mark
+//! around the dataplane's start, what keeps the process behind that start, the lab configuration's object
+//! size, and the binary's answer to a lab word in a child process whose standard error is a regular file at
+//! its size limit.
+//!
+//! A run behind its plan binds its thread and installs the process's one stop guard. So each run of a case
+//! has a thread of its own, and the runs of this module go one at a time ([`ran`]). The cases need a thread
+//! that is permitted two CPUs: a thread of one has no recovery CPU, and its run ends there.
 
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use kept_threads::child::{self, ExactChild};
-use kestrike::bind::OwnerLock;
+use kestrike::bind::{Host, OwnerLock};
 use kestrike::failover::report::Ended as Label;
+use kestrike::host::config::Config;
 use kestrike::host::link::Incarnation;
+use kestrike::native::{Cause, Ended, Held, ReleaseReport, ReleaseStage, StartError};
+use kestrike::storage::CpuSet;
 
 use super::exits::{ENDS, End, LABELS, usage, word};
-use super::start::{Words, run};
+use super::hold::in_reach;
+use super::start::{Custody, Start, Words, guarded};
 use crate::lab_tests::{lab_host, locking, snapshot, spawning};
 
 /// The usage text, whole.
@@ -27,21 +37,30 @@ const USAGE: &str = concat!(
     "retired, fault\n",
     "exit status:\n",
     "  1  the start ended short behind an accepted configuration, ahead of every open\n",
-    "  2  the command line, the configuration or the key file is refused",
+    "  2  the command line, the configuration, the key file or a value the start is planned from is ",
+    "refused\n",
+    "  10  a mark of the boot stands in the state directory: a process took its device in this boot and ",
+    "no stop of it was proven, or the mark cannot be told stale; reboot the host before the next start\n",
+    "  behind a start or a stop that leaves a device unproven the process does not end: it keeps its ",
+    "custody and waits to be contained",
 );
 
-/// The usage text and the statuses are one table: the text is exact, the statuses are 1 and 2 in the table's
-/// order with each end listed once under its own status, and the labels' words are `none` and the eight
-/// labels of the closed set, each read back as its word.
+/// The usage text and the statuses are one table: the text is exact, the statuses are 1, 2 and 10 in the
+/// table's order with each end listed once under its own status, and the labels' words are `none` and the
+/// eight labels of the closed set, each read back as its word.
 #[test]
 fn the_usage_text_and_the_statuses_are_one_table() {
     assert_eq!(usage(), USAGE);
     let statuses: Vec<u8> = ENDS.iter().map(|(_, status, _)| *status).collect();
-    assert_eq!(statuses, [1, 2]);
+    assert_eq!(statuses, [1, 2, 10]);
     assert_eq!(
-        [End::Failed.status(), End::Refused.status()],
-        [1, 2],
-        "a start that ended short, and a refusal"
+        [
+            End::Failed.status(),
+            End::Refused.status(),
+            End::Marked.status()
+        ],
+        [1, 2, 10],
+        "a start that ended short, a refusal, and a mark of the boot"
     );
     for (at, (end, status, _)) in ENDS.iter().enumerate() {
         assert_eq!(end.status(), *status);
@@ -151,14 +170,41 @@ fn the_one_command_line_reads_into_its_words_and_every_other_reads_as_none() {
     }
 }
 
-/// The status and the lines of one run of `line`.
+/// The boot the cases' host reads as its own.
+const BOOT: &str = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+/// Another boot's id.
+const EARLIER: &str = "f0e1d2c3-b4a5-4968-8776-5a4b3c2d1e0f";
+/// The mark's name in a state directory.
+const MARK: &str = "cell-unstopped";
+
+/// Held across each run of this module: a run installs the process's one stop guard.
+static RUNS: Mutex<()> = Mutex::new(());
+
+/// The status and the lines of one run of `line` on a thread of its own, on a host whose boot reads as
+/// `boot`, and the CPUs that thread was permitted ahead of the run and behind it.
+fn ran_in(line: &[&str], boot: Option<&str>) -> (u8, String, [CpuSet; 2]) {
+    let _one = RUNS.lock().unwrap_or_else(PoisonError::into_inner);
+    let run = || {
+        let before = CpuSet::current().expect("the thread's affinity mask");
+        let (host, mut lines) = (Host::system(), Vec::new());
+        let identity = || boot.map(|boot| ("i-0123456789abcdef0".to_owned(), boot.to_owned()));
+        let start = Start {
+            host: &host,
+            identity: &identity,
+            err: &mut lines,
+        };
+        let status = start.run(&words(line));
+        let behind = CpuSet::current().expect("the thread's affinity mask");
+        let lines = String::from_utf8(lines).expect("the lines are text");
+        (status, lines, [before, behind])
+    };
+    std::thread::scope(|scope| scope.spawn(run).join().expect("the run's thread"))
+}
+
+/// The status and the lines of one run of `line` in the boot [`BOOT`].
 fn ran(line: &[&str]) -> (u8, String) {
-    let mut lines = Vec::new();
-    let status = run(&words(line), &mut lines);
-    (
-        status,
-        String::from_utf8(lines).expect("the lines are text"),
-    )
+    let (status, lines, _) = ran_in(line, Some(BOOT));
+    (status, lines)
 }
 
 /// The command line that runs the configuration at `config` as incarnation `incarnation` behind the last end
@@ -197,16 +243,42 @@ fn a_command_line_of_another_form_ends_with_the_usage_and_status_2() {
     assert_eq!((status, lines), (2, format!("kestrike-owner: {USAGE}\n")));
 }
 
-/// A configuration that does not load and a key file that does not load each end the run with status 2 and
-/// one line, the loader's refusal: an absent configuration, an absent key file, and a key file that holds a
-/// key for one of the configuration's two clients alone, which the key source refuses for the client without
-/// one. Behind a key file that holds both, the run ends with status 1 and the one line that says where the
-/// word ends, with the incarnation and the label its command line names. The case holds the state
-/// directory's owner lock throughout, so a run that took it would end otherwise, and no entry of the two
-/// directories changes behind the key files the case itself writes.
+/// The lab host of one case with a key file for both of its configuration's clients: its files' directory,
+/// its state directory and its configuration.
+fn keyed_host(row: &str) -> (PathBuf, PathBuf, PathBuf) {
+    let (files, state, config) = lab_host(row, None);
+    let keys = format!("11={}\n12={}\n", "1a".repeat(32), "2b".repeat(32));
+    private(&files.join("principals.1"), &keys);
+    (files, state, config)
+}
+
+/// The configuration at `config` with `from` replaced by `to`, as the private file `name` beside it.
+fn changed(config: &Path, name: &str, from: &str, to: &str) -> PathBuf {
+    let text = std::fs::read_to_string(config).expect("the configuration's text");
+    assert!(text.contains(from), "{from:?} stands in the configuration");
+    let path = config.with_file_name(name);
+    private(&path, &text.replace(from, to));
+    path
+}
+
+fn removed(dirs: [PathBuf; 2]) {
+    for dir in dirs {
+        std::fs::remove_dir_all(dir).expect("the directory's removal");
+    }
+}
+
+/// The line a run ends with where the dataplane's bring-up refuses the mappings of another instance, as it
+/// does on every host of these cases, ahead of every acquisition.
+const UNSTARTED: &str = "kestrike-owner: run: the dataplane did not start: Inventory(";
+
+/// REFUSE-BEFORE-ACCESS: a configuration that does not load, a key file that does not load, a key file that
+/// holds a key for one of the configuration's two clients alone, and a configuration whose port the wire's
+/// constructor refuses each end the run with status 2 and one line, the refusal. The case holds the state
+/// directory's owner lock throughout: behind accepted values a run ends at that lock with status 1, so each
+/// status 2 above was given ahead of the lock, and no entry of the two directories changes. A run that takes
+/// the lock ahead of its plan fails it at the refused port.
 #[test]
-fn a_refused_configuration_or_key_file_ends_with_status_2_and_an_accepted_one_ends_the_word_with_status_1()
- {
+fn a_refused_configuration_key_file_or_port_ends_with_status_2_ahead_of_the_owner_lock() {
     let _locks = locking();
     let (files, state, config) = lab_host("run-front", None);
     let held = OwnerLock::acquire(&state).expect("the case holds the owner lock");
@@ -224,21 +296,307 @@ fn a_refused_configuration_or_key_file_ends_with_status_2_and_an_accepted_one_en
         &keys,
         &format!("11={}\n12={}\n", "1a".repeat(32), "2b".repeat(32)),
     );
+    // The owner's source ports run from its base port, and none lies past 65535.
+    let unwired = changed(&config, "unwired.conf", "port=4000\n", "port=65535\n");
     let before = snapshot([&files, &state]);
-    let ended = |incarnation: &str, label: &str| {
-        format!(
-            "kestrike-owner: run: incarnation {incarnation} behind the last end {label}: the command line, \
-             the configuration and the key file are accepted, and this build's word ends there: it builds no \
-             start value, takes no lock and opens no device, store or port\n"
-        )
-    };
-    assert_eq!(ran(&line(&config, "1", "none")), (1, ended("1", "none")));
-    assert_eq!(ran(&line(&config, "7", "rerun")), (1, ended("7", "rerun")));
+    let (status, lines) = ran(&line(&unwired, "1", "none"));
+    let refused = "kestrike-owner: run: the configuration is refused: the values of port, client are refused: ";
+    assert!(
+        status == 2 && lines.starts_with(refused),
+        "{status}: {lines}"
+    );
+    let locked = "kestrike-owner: run: refused: the state directory's lock is held\n";
+    assert_eq!(ran(&line(&config, "7", "rerun")), (1, locked.to_owned()));
     assert_eq!(snapshot([&files, &state]), before);
     drop(held);
-    for dir in [files, state] {
-        std::fs::remove_dir_all(dir).expect("the directory's removal");
+    removed([files, state]);
+}
+
+/// ONE-CPU: a run behind its plan leaves its thread permitted one CPU, one of those it was permitted ahead
+/// of the run, and a run that a refusal ends ahead of its plan leaves its thread's CPUs as they were. The
+/// bound run goes on to the bring-up, which refuses the mappings of another instance with nothing acquired:
+/// status 1, and no entry of the two directories changes. A start that binds no thread fails it.
+#[test]
+fn a_run_behind_its_plan_binds_its_thread_to_one_cpu_it_was_permitted() {
+    let _locks = locking();
+    let (files, state, config) = keyed_host("run-cpu");
+    drop(OwnerLock::acquire(&state).expect("the lock's entry is made"));
+    let before = snapshot([&files, &state]);
+    let absent = files.join("absent.conf");
+    let (status, _, [ahead, behind]) = ran_in(&line(&absent, "1", "none"), Some(BOOT));
+    let cpus = |set: &CpuSet| set.cpus().collect::<Vec<usize>>();
+    assert_eq!((status, cpus(&behind)), (2, cpus(&ahead)));
+    assert!(ahead.len() >= 2, "the cases need a thread of two CPUs");
+    let (status, lines, [ahead, behind]) = ran_in(&line(&config, "1", "none"), Some(BOOT));
+    assert!(
+        status == 1 && lines.starts_with(UNSTARTED),
+        "{status}: {lines}"
+    );
+    assert_eq!(behind.len(), 1, "{:?}", cpus(&behind));
+    assert!(cpus(&behind).iter().all(|&cpu| ahead.contains(cpu)));
+    assert_eq!(snapshot([&files, &state]), before);
+    removed([files, state]);
+}
+
+/// MARK-BEFORE-MEMORY through a whole run. A mark of the running boot ends the run with status 10 and the
+/// admission's line: the mark stands, no other entry changes, and the owner lock is free behind the run. So
+/// does every mark where the host's boot does not read. A mark of another boot is removed, and the run goes
+/// on to the bring-up. On a host its configuration lists as one that may run without an IOMMU, a run whose
+/// boot does not read ends with status 1 ahead of the bring-up, since it can lay no mark, where the same run
+/// on an unlisted host goes on; and behind a bring-up that acquired nothing the listed run leaves no mark.
+/// A run that reads no mark, or one that starts a listed host with no boot id, fails it.
+#[test]
+fn a_run_reads_the_mark_of_the_boot_under_the_owner_lock_ahead_of_the_bring_up() {
+    let _locks = locking();
+    let (files, state, config) = keyed_host("run-mark");
+    drop(OwnerLock::acquire(&state).expect("the lock's entry is made"));
+    let mark = state.join(MARK);
+    let run = |config: &Path, boot| {
+        let (status, lines, _) = ran_in(&line(config, "3", "stopped"), boot);
+        (status, lines)
+    };
+
+    std::fs::write(&mark, BOOT).expect("a mark of the running boot");
+    let before = snapshot([&files, &state]);
+    let current = "kestrike-owner: run: cell-unstopped holds this boot's id: a process took this state \
+                   directory's device in this boot and no stop of it was proven; reboot the host before the \
+                   next start\n";
+    assert_eq!(run(&config, Some(BOOT)), (10, current.to_owned()));
+    let unread = "kestrike-owner: run: cell-unstopped stands and the host's boot id cannot be read; reboot \
+                  the host before the next start\n";
+    assert_eq!(run(&config, None), (10, unread.to_owned()));
+    assert_eq!(snapshot([&files, &state]), before);
+    drop(OwnerLock::acquire(&state).expect("the lock is free behind a refused run"));
+
+    std::fs::write(&mark, EARLIER).expect("a mark of another boot");
+    let (status, lines) = run(&config, Some(BOOT));
+    assert!(
+        status == 1 && lines.starts_with(UNSTARTED),
+        "{status}: {lines}"
+    );
+    assert!(!mark.exists(), "the stale mark is removed");
+
+    let listed = changed(&config, "listed.conf", "no_iommu=0\n", "no_iommu=1\n");
+    let unlaid = "kestrike-owner: run: the host's boot id cannot be read, so no mark of the boot is laid, \
+                  and this host may run without an IOMMU\n";
+    assert_eq!(run(&listed, None), (1, unlaid.to_owned()));
+    let (status, lines) = run(&config, None);
+    assert!(
+        status == 1 && lines.starts_with(UNSTARTED),
+        "{status}: {lines}"
+    );
+    let (status, lines) = run(&listed, Some(BOOT));
+    assert!(
+        status == 1 && lines.starts_with(UNSTARTED),
+        "{status}: {lines}"
+    );
+    assert!(
+        !mark.exists(),
+        "a start that acquired nothing leaves no mark"
+    );
+    removed([files, state]);
+}
+
+/// MARK-BEFORE-MEMORY around the bring-up, which each row gives as a closure that reads the mark at its call.
+/// On an unlisted host no mark stands at the bring-up or behind it. On a listed host the mark holds the
+/// running boot's id at the bring-up; it is gone behind a release, and it stands behind a kept custody. The
+/// boot's next start is then refused as marked with the bring-up not called, on a listed host and on an
+/// unlisted one, and the next boot's start removes the mark and reaches its bring-up. A listed start whose
+/// boot does not read ends ahead of the bring-up. A rule that lays the mark behind the bring-up, that lifts
+/// it behind a kept custody, or that calls the bring-up of a marked boot fails it.
+#[test]
+fn the_mark_stands_from_ahead_of_a_listed_bring_up_until_a_release_and_refuses_the_boot_s_next_start()
+ {
+    let _locks = locking();
+    let (files, state, _) = lab_host("run-guarded", None);
+    let lock = OwnerLock::acquire(&state).expect("the case's owner lock");
+    let mark = state.join(MARK);
+    let read = || std::fs::read_to_string(&mark).ok();
+    // What the bring-up read at the mark's name where it was called, and what stands there behind the rule.
+    let ruled = |boot: Option<&str>, listed: bool, kept: bool| {
+        let mut at_bring_up = None;
+        let up = || {
+            at_bring_up = Some(read());
+            match kept {
+                true => Custody::Kept("a device in reach".to_owned()),
+                false => Custody::Released(7),
+            }
+        };
+        let ended = match guarded(&lock, boot, listed, up) {
+            Ok((Custody::Released(seven), None)) => format!("released {seven}"),
+            Ok((Custody::Kept(why), None)) => format!("kept: {why}"),
+            Ok((_, Some(unlifted))) => format!("unlifted: {unlifted}"),
+            Err((end, line)) => format!("{end:?}: {line}"),
+        };
+        (ended, at_bring_up, read())
+    };
+    let (released, kept) = (
+        "released 7".to_owned(),
+        "kept: a device in reach".to_owned(),
+    );
+    let marked = Some(BOOT.to_owned());
+
+    assert_eq!(
+        ruled(Some(BOOT), false, false),
+        (released.clone(), Some(None), None)
+    );
+    assert_eq!(
+        ruled(Some(BOOT), false, true),
+        (kept.clone(), Some(None), None)
+    );
+    assert_eq!(
+        ruled(Some(BOOT), true, false),
+        (released.clone(), Some(marked.clone()), None)
+    );
+    let unread = "Failed: the host's boot id cannot be read, so no mark of the boot is laid, and this host \
+                  may run without an IOMMU";
+    assert_eq!(ruled(None, true, false), (unread.to_owned(), None, None));
+    assert_eq!(
+        ruled(Some(BOOT), true, true),
+        (kept, Some(marked.clone()), marked.clone())
+    );
+    let current = "Marked: cell-unstopped holds this boot's id: a process took this state directory's \
+                   device in this boot and no stop of it was proven; reboot the host before the next start";
+    for listed in [true, false] {
+        let refused = (current.to_owned(), None, marked.clone());
+        assert_eq!(ruled(Some(BOOT), listed, false), refused, "listed {listed}");
     }
+    assert_eq!(
+        ruled(Some(EARLIER), true, false),
+        (released, Some(Some(EARLIER.to_owned())), None),
+        "the next boot"
+    );
+    drop(lock);
+    removed([files, state]);
+}
+
+/// KEPT-IN-REACH, by the stage a start was refused at and by what its release shows. A start refused at its
+/// claim, or as a second start or for an unreadable core, reached no device. A start refused at its attach,
+/// behind the environment's probe, with a release that stopped no port, left one in reach, though the
+/// release ran to its end. A start whose release ran through the port's stop left none, whether its body ran
+/// or a stage behind the port's attach refused. A held release leaves a device in reach where it is held at
+/// the caller's stop, at the port's stop or at the registration's undo, and none where it is held behind the
+/// undo. A rule that reads a release that ran to its end as proof, or a held release as none, fails it.
+#[test]
+fn a_start_leaves_a_device_in_reach_unless_it_ended_ahead_of_the_environment_or_its_stops_are_proven()
+ {
+    use ReleaseStage::{
+        ArenaRelease, CallerDetach, CallerStop, EnvironmentFinish, HeaderPool, PayloadPool,
+        PortBack, PortClose, PortStop, ReceivePool, Undo, ViewDrop,
+    };
+    type Start = Ended<(), String>;
+    let whole = |stages: &[ReleaseStage]| {
+        Ok(ReleaseReport {
+            stages: stages.to_vec(),
+        })
+    };
+    let held = |stage, cause, ran: &[ReleaseStage]| {
+        Err(Held {
+            stage,
+            cause,
+            ran: ran.to_vec(),
+        })
+    };
+    let refused = |refused: StartError<String>, release| Start {
+        body: Err(refused),
+        release,
+    };
+    let ran = |release| Start {
+        body: Ok(()),
+        release,
+    };
+    let words = || "refused".to_owned();
+    // A release in the order the one release path runs its stages, for a start with a controller and a port.
+    let down = [
+        PortBack,
+        CallerStop,
+        PortStop,
+        ReceivePool,
+        HeaderPool,
+        PayloadPool,
+        Undo,
+        PortClose,
+        CallerDetach,
+        EnvironmentFinish,
+        ViewDrop,
+        ArenaRelease,
+    ];
+    // Behind a refused attach: the controller's stop and detach with no port, and the registration's undo.
+    let portless = [
+        CallerStop,
+        Undo,
+        CallerDetach,
+        EnvironmentFinish,
+        ArenaRelease,
+    ];
+    let rows: [(&str, Start, bool); 10] = [
+        (
+            "the claim",
+            refused(StartError::CallerClaim(words()), whole(&[])),
+            false,
+        ),
+        (
+            "a second start",
+            refused(StartError::Second, whole(&[])),
+            false,
+        ),
+        ("the core", refused(StartError::Core, whole(&[])), false),
+        (
+            "the attach",
+            refused(StartError::CallerAttach(words()), whole(&portless)),
+            true,
+        ),
+        (
+            "the check",
+            refused(StartError::CallerCheck(words()), whole(&down)),
+            false,
+        ),
+        ("a body that ran", ran(whole(&down)), false),
+        (
+            "held at the caller's stop",
+            ran(held(CallerStop, Cause::Caller(words()), &down[..1])),
+            true,
+        ),
+        (
+            "held at the port's stop",
+            ran(held(PortStop, Cause::Unproven, &down[..2])),
+            true,
+        ),
+        (
+            "held at the undo",
+            ran(held(Undo, Cause::Expired, &down[..6])),
+            true,
+        ),
+        (
+            "held at the port's close",
+            ran(held(PortClose, Cause::Expired, &down[..7])),
+            false,
+        ),
+    ];
+    for (what, start, reach) in rows {
+        assert_eq!(in_reach(&start), reach, "{what}");
+    }
+}
+
+/// An extent's payload is 253,952 bytes, 62 units of 4,096, and an object's metadata takes at most 64 of
+/// them, so the largest body that rests in one extent holds 253,888 bytes.
+const ONE_EXTENT_BODY: u64 = 62 * 4096 - 64;
+
+/// The lab configuration, which a lab host's owner starts from, names a largest object that rests in one
+/// extent: the plan builds no sequence arena, and the storage refuses each fill of two extents or more. The
+/// expected size is the layout's extent payload less the metadata cap, worked by hand above. A lab
+/// configuration whose largest object spans two extents fails it.
+#[test]
+fn the_lab_configuration_s_largest_object_rests_in_one_extent() {
+    let (files, state, config) = lab_host("run-extent", None);
+    let loaded = Config::load(&config).expect("the lab configuration loads");
+    assert_eq!(ONE_EXTENT_BODY, 253_888);
+    assert!(
+        loaded.object_bytes <= ONE_EXTENT_BODY,
+        "{} bytes",
+        loaded.object_bytes
+    );
+    removed([files, state]);
 }
 
 /// The case whose child answers a lab word with its standard error a regular file at its soft size limit.

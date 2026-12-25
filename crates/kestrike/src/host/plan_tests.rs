@@ -290,28 +290,24 @@ fn a_client_count_the_endpoint_refuses_is_refused_with_the_clients_key() {
     assert_eq!(refusal(&crowded), (vec!["client"], words));
 }
 
-/// A configuration that puts its host on the no-IOMMU allowlist is refused with that key and the plan's words,
-/// ahead of every other refusal: the same configuration with an object whose length passes its type, which
-/// the first check of the sizing refuses, is refused for the key and not for the sizing. With the key unset
-/// the configuration plans, and its dataplane's DMA policy admits no host without an IOMMU.
+/// The dataplane's DMA policy admits a host without an IOMMU exactly where the configuration lists its host:
+/// with `no_iommu` unset the plan's policy is closed, and with it set the policy is open, each read from the
+/// plan with no second look at the configuration. A listed host plans as an unlisted one does, with the same
+/// layout, so the key moves nothing but the policy. A plan that hands the policy a constant, either one, fails
+/// it.
 #[test]
-fn a_host_on_the_no_iommu_allowlist_is_refused_with_its_key() {
+fn the_dma_policy_admits_a_host_without_an_iommu_only_where_the_configuration_lists_it() {
     let unlisted = configured();
     assert!(!unlisted.no_iommu);
-    let plan = planned(&unlisted).expect("a host that is not listed plans");
-    let dataplane = plan.dataplane().expect("node 0");
-    assert!(!dataplane.dma.allow_no_iommu);
+    let closed = planned(&unlisted).expect("a host that is not listed plans");
+    assert!(!closed.dataplane().expect("node 0").dma.allow_no_iommu);
     let listed = Config {
         no_iommu: true,
         ..configured()
     };
-    let words = "no host without an IOMMU is admitted yet".to_owned();
-    assert_eq!(refusal(&listed), (vec!["no_iommu"], words.clone()));
-    let endless = Config {
-        object_bytes: u64::MAX,
-        ..listed
-    };
-    assert_eq!(refusal(&endless), (vec!["no_iommu"], words));
+    let open = planned(&listed).expect("a listed host plans");
+    assert!(open.dataplane().expect("node 0").dma.allow_no_iommu);
+    assert_eq!(open.layout(), closed.layout());
 }
 
 /// A registrant bound whose report passes the storage driver's largest command is refused in the plan's
