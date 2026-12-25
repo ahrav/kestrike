@@ -252,7 +252,9 @@ fn swapped(target: BorrowedFd<'_>, stream: BorrowedFd<'_>) -> Swapped {
     let own = stream.try_clone_to_owned();
     let own = own.expect("the standard stream duplicates");
     let stream = stream.as_raw_fd();
-    // SAFETY: both descriptors are open, and the case's child is the one process that writes to the stream.
+    // SAFETY: both descriptors are open. The caller is the case's one-test child, in which no other thread
+    // writes to `stream` while the case runs, so no thread uses the stream between this call and the guard's
+    // drop.
     assert_eq!(unsafe { libc::dup2(target.as_raw_fd(), stream) }, stream);
     Swapped(own, stream)
 }
@@ -283,13 +285,13 @@ fn file_at_its_limit() -> (PathBuf, std::fs::File, u64) {
         rlim_cur: 0,
         rlim_max: 0,
     };
-    // SAFETY: `limit` is a valid place for the limit the first call reads and the second sets, which lowers
-    // the soft limit of this one-case child alone.
-    let set = unsafe {
-        libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit);
-        limit.rlim_cur = size;
-        libc::setrlimit(libc::RLIMIT_FSIZE, &limit)
-    };
+    // SAFETY: `limit` is a valid place for the call to fill.
+    let read = unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) };
+    assert_eq!(read, 0, "the file size limit is read");
+    limit.rlim_cur = size;
+    // SAFETY: `limit` is a valid limit for the call to read, and the call lowers the soft limit of this
+    // one-case child alone.
+    let set = unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &limit) };
     assert_eq!(set, 0, "the soft file size limit is set");
     (path, file, size)
 }
