@@ -491,6 +491,7 @@ thread_local! {
 
 /// `unreserved` takes the thread's note: whether a read of a model's text on this thread was
 /// refused a reservation of its buffer since the last call. The call clears the note.
+#[cfg(target_os = "linux")]
 pub(super) fn unreserved() -> bool {
     UNRESERVED.replace(false)
 }
