@@ -96,7 +96,7 @@ pub(super) fn cases() -> Vec<Case> {
                     ..loss_fence("LfNoRestartedAlarm", &live, Some(&[])) });
     let write_back = ("       THEN /\\ bph' = \"back\"\n            /\\ Written(None)\n",
                       "       THEN /\\ bph' = \"back\"\n            /\\ UNCHANGED << cur, pkCur, bcur, seen, open >>\n");
-    let mutations: [Mutant<'_>; 14] = [
+    let mutations: [Mutant<'_>; 15] = [
         ("binder-without-write-back", "FlipUnreachable", &["BLand", "Land"], write_back),
         ("binder-commits-beside-flip", "BinderOrFlip", &["Land"], write_back),
         ("detach-without-barrier", "FlipUnreachable", &["Land"],
@@ -106,6 +106,8 @@ pub(super) fn cases() -> Vec<Case> {
          ("IF moved THEN Max(origin[l], At(l) + Floor) ELSE origin[l]]", "origin[l]]")),
         ("bar-hides-the-moved-version", "FlipBehindDetaches", &["Land"],
          ("                moved == held[l] /\\ ~cur[l]\n", "                moved == held[l] /\\ ~cur[l] /\\ ~due[l]\n")),
+        ("first-listing-a-tick-later", "FlipBehindDetaches", &["Land"],
+         ("dmax # None /\\ kept[l] < dmax + Settle]", "dmax # None /\\ kept[l] < dmax + 1 + Settle]")),
         ("fresh-fence-without-floor", "FlipBehindDetaches", &["Land"],
          ("Made(l) == IF held[l] THEN origin[l] ELSE Max(origin[l], At(l) + Floor)", "Made(l) == origin[l]")),
         ("barrier-skips-receipt", "DetachUnheld", &["Detach"],
