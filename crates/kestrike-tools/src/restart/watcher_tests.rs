@@ -2717,6 +2717,48 @@ fn resident(id: u32) -> Option<usize> {
     size.trim().strip_suffix(" kB")?.parse().ok()
 }
 
+/// `role_s_end` gives the exit status of the role `name` on a line of its own and then the
+/// role's standard output and standard error as the blocks of [`crate::restart::reported`] under
+/// the role's case id. A libtest summary that the role printed stands quoted there, so it reads
+/// as no summary of the case that prints the text.
+#[cfg(target_env = "gnu")]
+fn role_s_end(name: &str, output: &Output) -> String {
+    let report = crate::restart::reported(
+        &case_id(module_path!(), name),
+        &String::from_utf8_lossy(&output.stdout),
+        &String::from_utf8_lossy(&output.stderr),
+    );
+    format!("{}\n{report}", output.status)
+}
+
+/// A failed libtest summary of a role goes into the text of [`role_s_end`] quoted: the status
+/// stands on the first line, the summary's words stand in the text, and no line of the text
+/// starts as a summary does. The case turns down a text that copies the role's output as it
+/// stands, which gives the report of the case that prints it a second summary.
+#[cfg(target_env = "gnu")]
+#[test]
+fn a_role_s_failed_summary_stands_quoted_in_the_text_of_its_end() {
+    const SUMMARY: &str = "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured";
+    let output = Output {
+        status: ExitStatus::from_raw(101 << 8),
+        stdout: format!("running 1 test\ntest a ... FAILED\n\n{SUMMARY}\n").into_bytes(),
+        stderr: b"error: test failed\n".to_vec(),
+    };
+    let text = role_s_end("a", &output);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.first(), Some(&"exit status: 101"), "{text}");
+    let quoted = |line: &str| line.ends_with(SUMMARY) && !line.starts_with("test result:");
+    assert_eq!(
+        lines.iter().filter(|line| quoted(line)).count(),
+        1,
+        "{text}"
+    );
+    assert!(
+        !lines.iter().any(|line| line.starts_with("test result:")),
+        "{text}"
+    );
+}
+
 /// A process of the test executable returns to the system a run of chunks it frees at the top of
 /// an arena, also behind the free of a large mapped block. The role frees a block of [`RUN`]
 /// bytes and then holds and frees [`RUN`] bytes of chunks; the case reads the role's resident
@@ -2806,14 +2848,14 @@ fn the_role_s_freed_run_read_from_outside() {
             let output = settled(child, input);
             panic!(
                 "the role did not pass its reading {phase}: {}",
-                shown(&output)
+                role_s_end(NAME, &output)
             );
         };
         sizes.push(size);
     }
     running.released();
     let output = settled(child, input);
-    assert!(output.status.success(), "{}", shown(&output));
+    assert!(output.status.success(), "{}", role_s_end(NAME, &output));
     start.expect_taken();
     let (before, with, behind) = (sizes[0], sizes[1], sizes[2]);
     assert!(
