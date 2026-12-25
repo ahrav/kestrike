@@ -140,7 +140,7 @@ recorded as unread.
 ## Reading `owner-attach-ended` beside `need-fresh`
 
 The named owner of a shard whose attach of the active volume ended cannot restart: its restart refuses
-`Local::Ended`, and it parks and publishes nothing behind its `Starting` status. A planned transfer can commit to a target whose attach just
+`Local::Ended`, and it parks and publishes nothing behind its `Starting` status, or a parked status with no entry under another shard's name on the volume. A planned transfer can commit to a target whose attach just
 ended, and a takeover leaves the same record: `transferred` and `taken_over` in `failover/flip.rs` both name the
 new owner, raise `E` by one and clear the standby. So the shard and volume records do not show which write named
 an owner whose attach has ended, and this guide routes the row by the state alone. In either case a third host

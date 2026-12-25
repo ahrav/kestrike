@@ -1317,7 +1317,7 @@
    "region": [{"step": "5", "field": "Action"}],
    "in": ["A park ahead of a served tenure is one more such state, and none of the five.",
           "No report entry shows such a silent park and no row of the alarm catalog opens a procedure on it, so the gate stays closed until a row or a named monitor stands for each silent park the change's build can run.",
-          "The one park ahead of a served tenure that a row reads is that of a restart refused for want of a holder: its parked status carries an owner entry, and `hold-no-holder` pages on it"]},
+          "The one park ahead of a served tenure that a row reads is that of a restart refused for want of a holder: behind a proven stop its parked status carries an owner entry, and `hold-no-holder` pages on the first report that carries it"]},
   {"case": "a_committed_activation_names_the_five_owner_state_rows_and_the_stall_row_s_window",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"step": "5", "field": "Evidence"}],

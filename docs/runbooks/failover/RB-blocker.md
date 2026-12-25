@@ -35,7 +35,9 @@ A restart refusal requests a retirement, holds, or does neither (`fn disposition
   the shard record names a standby on another host, the host's health bit reads false, so the standby's detector
   reads a declared failure and can take the shard over once (HOST-HEALTH in `host/agent.rs`).
 - A **park** (`Exit::Retire`, `Exit::Refused`, `Exit::Retired`) keeps the process running with no device,
-  rereading its role; it leaves when a role read returns another role than the one it waits in, a retired role
+  rereading its role. An exit of these kinds asks for a park, and `incarnate` runs one only behind a stop of the
+  incarnation's custody that was proven: an end whose stop is not proven is followed by no park and no parked
+  status (`host/incarnation.rs`). A park leaves when a role read returns another role than the one it waits in, a retired role
   excepted, when a role read fails on a withdrawn store client
   (`Rerun::Records`), when a role read unwinds (`Rerun::Unwound`) or on a stop request (`host/exit.rs`). A park
   that published a parked status for another shard's name on its volume also leaves at its first role read whose
@@ -144,9 +146,9 @@ status), in either case built from the same process's recovery status for this v
   class: the shard reads the class its state fixes, `fresh` for a lost owner, the class of a successor's entry,
   or `silent`, and `hold-store` is its page
   ([A restart held on a store error](#a-restart-held-on-a-store-error)). A record at
-  `E = 0` reads class `fresh`, and no report entry shows a fresh acquisition that parked: its park publishes a
-  parked status labelled `retire` with no entry for a request to retire, and nothing behind its `Starting` status
-  for every other refusal.
+  `E = 0` reads class `fresh`, and no report entry shows a fresh acquisition that parked: its park offers a
+  parked status labelled `retire` with no entry for a request to retire, and for every other refusal nothing
+  behind its `Starting` status, or a parked status with no entry under another shard's name on the volume.
 - **Expected invariant:** one state and at most one blocker per shard (ONE-STATE).
 - **Timeout:** none for the reads; for every wait of this step for a next document, a row's or that of an alarm
   that names no shard, the window of the alarm row `status-absent`, 60 s, counted from the read of the last
@@ -345,7 +347,8 @@ under ended keys. The restart issues no Register or Acquire, so every rerun refu
 host's takeover refuses `Holder(Unresolved)`. The host exit parks the
 process (`Exit::Refused`, `host/recover.rs`).
 
-The park publishes a parked status as it begins and again ahead of each status period (`parked` in
+The park offers a parked status to the host's link as it begins and again ahead of each wait of at most one
+status period, one try each time (`parked` in
 `host/incarnation.rs`; `unheld_status` in `host/recover.rs` builds the status). A report of the host seals one
 entry of the shard from that status only while the agent's last receipt of it is at most `STALE_US` (3 s) old:
 `entries.phase` `parked`, `entries.ended` `refused`, `entries.role` `owner`, a null tenure, a null serving state,
