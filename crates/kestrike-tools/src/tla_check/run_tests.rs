@@ -1088,31 +1088,15 @@ fn an_invalid_kill_outcome_or_empty_action_set_stops_before_java() {
 /// both.
 const STARTED: Duration = Duration::from_secs(600);
 
-const JAVA_DEADLINE: &str = "KESTRIKE_TLC_JAVA_DEADLINE";
-
 /// The held clock returns its first reading until a read observes the stalled stand-in's `java.pid`
 /// or records expiry, [`STARTED`] behind the hold's making. If the read observes `java.pid` before
 /// expiry, the stalled step's 500 ms timeout runs from that observation. The stand-in sleeps an
 /// hour, so that no start beside other cases outlasts it, and the case requires the run to return
 /// within four seconds of that observation: the stalled step's start stands ahead of the
-/// observation, and the run starts nothing behind it.
-///
-/// The four seconds hold the stop and the end of the capture's thread, so the case runs alone in a
-/// child process, where they wait behind no other case's use of the address space. The rerun's
-/// limit, `restart::RERUN`, is shorter than [`STARTED`] and than the control row's step limits.
-/// Where a stamp never stands or the control stand-in hangs, the rerun ends the child once its
-/// limit has passed, ahead of the hold's expiry and of the step's own limit.
+/// observation, and the run starts nothing behind it. The four seconds hold the stop and the end of
+/// the capture's thread.
 #[test]
 fn a_java_deadline_retains_only_the_files_reached_before_it() {
-    if crate::restart::started_again(JAVA_DEADLINE).is_none() {
-        crate::restart::rerun(
-            Command::new("/proc/self/exe"),
-            module_path!(),
-            "a_java_deadline_retains_only_the_files_reached_before_it",
-            JAVA_DEADLINE,
-        );
-        return;
-    }
     for stalled in [None, Some("tla2sany.SANY"), Some("tlc2.TLC")] {
         let scratch = Scratch::new("tlc-deadline");
         let (source, output) = made_source(&scratch.0);
@@ -2176,25 +2160,13 @@ fn a_java_alive_at_the_limit_behind_a_failed_descriptor_wait_times_out() {
     other_pin.released();
 }
 
-const TRACED_STOP: &str = "KESTRIKE_TLC_TRACED_STOP";
-
 /// `waitpid` reports the exec stop of a traced child as a status. `end_by` returns the joined
 /// `TimedOut` while that child stays stopped. The other sleeper requests a sleep of 30 seconds,
 /// and `end_by` must kill it before it ends by itself, so the traced child's start counts against
-/// that time: the case runs alone in a child process, where a start waits behind no fork of
-/// another case.
+/// that time.
 #[test]
 fn a_stop_of_a_traced_java_behind_a_failed_descriptor_wait_is_no_reap() {
     const LIMIT: Duration = Duration::from_millis(300);
-    if crate::restart::started_again(TRACED_STOP).is_none() {
-        crate::restart::rerun(
-            Command::new("/proc/self/exe"),
-            module_path!(),
-            "a_stop_of_a_traced_java_behind_a_failed_descriptor_wait_is_no_reap",
-            TRACED_STOP,
-        );
-        return;
-    }
     let (mut other, other_pin, descriptor) = sleeper_behind_another_descriptor();
     let (child, pin) = trapped(Command::spawn);
     let mut java = LaunchedJava {

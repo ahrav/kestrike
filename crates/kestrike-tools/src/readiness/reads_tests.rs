@@ -861,20 +861,11 @@ fn a_middle_component_that_is_no_directory_ends_the_walk_at_its_own_open() {
     }
 }
 
-const LONG_PATH: &str = "KESTRIKE_READINESS_LONG_PATH";
-
 /// The walk of a path of 524,288 `a/` parts and a closing `..` returns `Other` within [`DEADLINE`] and
 /// calls no step. The case waits [`DEADLINE`] for the answer from the return of `thread::spawn`, so
-/// the wait holds the thread's first run as well as its walk. The case runs alone in a child process,
-/// where neither waits behind another case's use of the address space.
+/// the wait holds the thread's first run as well as its walk.
 #[test]
 fn a_long_path_is_split_within_the_deadline() {
-    const NAME: &str = "a_long_path_is_split_within_the_deadline";
-    if crate::restart::started_again(LONG_PATH).is_none() {
-        let launcher = std::process::Command::new("/proc/self/exe");
-        crate::restart::rerun(launcher, module_path!(), NAME, LONG_PATH);
-        return;
-    }
     let path = Text::from(format!("{}..", "a/".repeat(1 << 19)).as_str());
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {

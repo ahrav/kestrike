@@ -1084,22 +1084,11 @@ fn a_signal_recorded_ahead_of_the_lines_or_by_their_write_s_return_refuses_them(
     assert_eq!(unsignalled(far, quiet(), |_| Ok(())), Ok(()));
 }
 
-const SAID_ROLE: &str = "KESTRIKE_MEASURE_RAW_SAID_ROLE";
-
 /// Each call writes on a thread of its own. The first call waits to [`SAID`] and the second to the
 /// earlier end the case gives it, 200 ms behind its start; a write that still blocks there stays
-/// on its thread. The case checks how long those two calls take and the bytes of the third. It
-/// runs alone in a child process, where a thread's start and end wait behind no other case's use
-/// of the address space.
+/// on its thread. The case checks how long those two calls take and the bytes of the third.
 #[test]
 fn a_diagnostic_to_a_standard_error_that_takes_no_byte_is_left_behind_at_its_bound() {
-    const NAME: &str =
-        "a_diagnostic_to_a_standard_error_that_takes_no_byte_is_left_behind_at_its_bound";
-    if crate::restart::started_again(SAID_ROLE).is_none() {
-        let launcher = std::process::Command::new("/proc/self/exe");
-        crate::restart::rerun(launcher, module_path!(), NAME, SAID_ROLE);
-        return;
-    }
     let (reader, writer) = full_pipe();
     let begun = Instant::now();
     said_to(Ok(writer), "a line\n".to_owned(), None);

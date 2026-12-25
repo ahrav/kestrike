@@ -797,15 +797,9 @@ fn hands_over_at_the_pending_signal_limit(near: &OwnedFd) -> libc::c_int {
 /// At a pending-signal limit of 0 the kernel strips the record of a queued acknowledgment, and the
 /// handoff ends on the stripped record. The case waits [`ANSWER_MS`] for each of the role's two
 /// answers and for the handed record, and [`BOUND`] for the role's end; the role waits ten seconds
-/// for its first acknowledgment, and `handed` waits [`ANSWER_MS`] for its own. The case runs alone
-/// in a child process, where none of these waits stands behind a fork of another case.
+/// for its first acknowledgment, and `handed` waits [`ANSWER_MS`] for its own.
 #[test]
 fn a_handoff_ends_on_the_record_the_kernel_strips_at_the_pending_signal_limit() {
-    const NAME: &str = "a_handoff_ends_on_the_record_the_kernel_strips_at_the_pending_signal_limit";
-    if started_again(START).is_none() {
-        again(NAME, |_| ());
-        return;
-    }
     let [far, near] = pair().expect("the record socket is made");
     let role = Owned::forked(forked(|| hands_over_at_the_pending_signal_limit(&near)));
     assert_eq!(
