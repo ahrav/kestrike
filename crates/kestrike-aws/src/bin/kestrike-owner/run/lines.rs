@@ -56,7 +56,10 @@ impl Lines {
     }
 
     /// The handoffs over duplicates of the process's standard output and standard error, which the drain
-    /// threads own: no write of a run takes a lock of the process's standard streams.
+    /// threads own: no line a handoff takes is written under a lock of the process's standard streams. The
+    /// lines of a run that ends ahead of its handoffs, the usage text, the cause of a kept process and the
+    /// text of a panic that passed every boundary of the run go to the process's standard error itself,
+    /// each under that stream's lock for its own write.
     ///
     /// # Errors
     ///

@@ -122,8 +122,10 @@ impl Words {
 /// ends ahead of its handoffs, and the maker of the two handoffs. The process's own invocation gives the
 /// reader the binder stamps its record by (`Host::shown_instance_and_boot`) as the read of the pair, and the
 /// plan's own sample (`plan::recovery_cpus`) as the sample. The start judges the mark against the boot of
-/// that pair and holds the mappings to the pair itself, ahead of the assignment's read and of the bring-up,
-/// whose own check of the inventory reads the host a second time by the same reader.
+/// that pair and holds the mappings to the pair itself, ahead of the assignment's admission and of the
+/// bring-up. Each of those two reads the host again for itself, by the same reader: the admission to hold
+/// the assignment and the mappings to the running instance and boot, and the bring-up for its own check of
+/// the inventory.
 pub(crate) struct Start<'a> {
     pub(crate) host: &'a Host,
     pub(crate) identity: &'a dyn Fn() -> Option<(String, String)>,
