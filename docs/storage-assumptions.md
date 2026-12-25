@@ -6,7 +6,7 @@ and the deployment assumption. A row restates what its cited places say and deci
 promise that the places do not make. Eight rows are the exception, DETACH-RELEASE, DETACHED-STATUS,
 FENCE-EXCLUSION, UNWRITTEN-BYTES, ROW-PER-CONTROLLER, RECORD-FORMAT, ONE-PREFIX and REGISTRATION-END, which the
 next seven paragraphs describe. The cited places were read at commit
-`252a45c39c2b848a56ea502e1038a3b0fbca1f37`, for the device kind `ebs`. One change adds this record,
+`49d336a6233a69dc3c5c8876c0cf43d0b39e1732`, for the device kind `ebs`. One change adds this record,
 `docs/durability-guarantees.md` and the section of decisions that names them, so a citation of one of the three
 resolves in the tree that holds the citing text, and every other place resolves at the commit above.
 `bash scripts/tool.sh record-places pinned` holds each quotation of this record and of
