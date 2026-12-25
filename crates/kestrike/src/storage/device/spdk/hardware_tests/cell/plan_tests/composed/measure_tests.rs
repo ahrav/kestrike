@@ -1,19 +1,26 @@
 use std::collections::HashMap;
 
-use super::cell::binding::{RecordStep, Scripted};
+use super::cell::binding::{self, BOOT, OwnerLock, RecordStep, Scripted};
+use super::cell::binding_tests::{Bound, RESTORED, SERIAL};
 use super::cell::commands_tests::listed;
 use super::cell::inputs::Inputs;
 use super::cell::inputs_tests::{admitted, given};
+use super::cell::measure::{
+    Admitted, Claim, Device, admit_by, claimed, clock_us, finished, published_pinned,
+    sealing_inputs, unwound,
+};
 use super::cell::measure_steps_tests::identity_of;
 use super::cell::measure_tests::{
-    clock, inputs, invocations, on_low_cpus, sh, shell_word, stand_in,
+    clock, inputs, invocations, on_low_cpus, provenance, sh, shell_word, stand_in,
 };
 use super::cell::owner_tests::{Scratch, scripted};
+use super::cell::record::{Binding, Unjudged, cell_ended, identity};
+use super::cell::state;
 use super::cell::tools::sha256_of;
 use super::file::COMPOSED;
 use super::input::Composed;
 use super::input_tests::{TAPE, WORKLOAD};
-use super::measure::{USAGE, checked, judged, of_run, published, retired, taped};
+use super::measure::{USAGE, begun_composed, checked, judged, of_run, published, retired, taped};
 use super::tape::Taped;
 
 const PLAIN: &str = include_str!("../../fixtures/workload.json");
@@ -209,6 +216,70 @@ fn a_failed_publication_removes_its_own_file_and_leaves_one_that_took_the_compos
     assert_eq!(identity_of(&named), theirs, "by its inode");
     assert!(refused.is_err(), "{refused:?}");
     assert_eq!(listed(dir), [COMPOSED]);
+}
+
+#[test]
+fn a_reuse_that_cannot_retire_the_composed_file_hands_its_binding_back_and_ends_1_with_a_record() {
+    let _quiet = binding::spawn_quiet();
+    let bound = Bound::on("nvme");
+    let state = bound.state.as_path();
+    let inputs = inputs(state);
+    let line = identity(&inputs.base(), SERIAL, "nvme1n1");
+    std::fs::write(state.join("cell-identity"), &line).unwrap();
+    for name in ["cell-record", "cell-samples"] {
+        std::fs::write(state.join(name), "an earlier run's\n").unwrap();
+    }
+    std::fs::create_dir(state.join(COMPOSED)).unwrap();
+    let reused = |_: &OwnerLock| {
+        Ok(Device {
+            serial: SERIAL.to_owned(),
+            namespace: "nvme1n1".to_owned(),
+            size: inputs.bytes + 4096,
+            step: Binding::Reuse,
+            bound: Some(bound.recorded.clone()),
+            resolved: None,
+            boot: BOOT.to_owned(),
+        })
+    };
+    let user = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(state).unwrap());
+    let Admitted { device, lock, left } = admit_by(&inputs.base(), user, reused, claimed).unwrap();
+    assert_eq!(left, None, "the admission");
+    let began = begun_composed(&binding::held_state(&lock), &device, left);
+    let claim = Claim::of(&lock).unwrap();
+    drop(lock);
+    let (cut, standing) = began.expect_err("the beginning is refused");
+    assert!(
+        bound.record().is_some(),
+        "premise: the reused record stands"
+    );
+
+    let limit_us = clock_us().unwrap() + 200_000;
+    let released = unwound(&device, standing, &bound.binder(), limit_us);
+    assert_eq!(
+        bound.record(),
+        None,
+        "the release removed the reused record"
+    );
+    assert_eq!(bound.overrides().0, RESTORED, "and restored the override");
+    let why = format!("KESTRIKE_CELL_STATE: {COMPOSED}: no regular file");
+    assert_eq!(cut, why);
+
+    let (sealing, copy) = published_pinned(&inputs.state, &claim, &mut None, None);
+    assert!(sealing.is_some() && copy.is_err());
+    let judge = || -> Result<Vec<String>, Unjudged> { panic!("the judge started") };
+    let run = (&inputs, "made-composed");
+    let end = cell_ended(run, Err(cut), released.clone(), judge, provenance());
+    let sealed_in = sealing_inputs(&inputs, sealing.as_ref());
+    assert_eq!(finished(&sealed_in, end, true, &mut Vec::new()), 1);
+    let saved = state::read(state, "cell-record").unwrap().unwrap();
+    let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    let ended = (saved["exit"].as_i64(), saved["cut"].as_str());
+    assert_eq!(ended, (Some(1), Some(why.as_str())));
+    let handed = (saved["kernel_read"].as_str(), saved["release"].as_str());
+    let returned = released.as_ref().map_err(String::as_str);
+    assert_eq!(handed, (returned.ok().map(String::as_str), returned.err()));
+    assert!(state.join(COMPOSED).is_dir(), "the directory stays");
+    assert!(!state.join("cell-samples").exists(), "the earlier samples");
 }
 
 #[test]
