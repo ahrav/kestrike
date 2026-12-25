@@ -512,9 +512,10 @@ impl Taking {
         }
         let (standby, former) = (holder.host, target.owner);
         let shown = &words.listings[0].rows;
-        let ended = (steps.deposition(gate, shard, target, standby, former, &peers)).and_then(
-            |witness| steps.end_deposed(gate, &witness, Some(words.former), &peers, shown),
-        );
+        let ended =
+            (steps.deposition(gate, shard, target, standby, former, &peers)).and_then(|witness| {
+                steps.end_deposed(gate, &witness, Some(words.former), &peers, shown)
+            });
         self.act("end", ended)?;
         if self.unmarked.get() {
             return Ok(());

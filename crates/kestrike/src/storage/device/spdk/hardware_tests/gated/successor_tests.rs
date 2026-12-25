@@ -840,6 +840,30 @@ fn the_successor_restarts_on_the_store_it_wrote_and_its_record_keeps_its_first_r
         ),
         "the takeover's start with its boot and tenure, and the restart's own boot: {value}"
     );
+    let open = opening(&again.setup.state, 2);
+    for stated in [serde_json::json!(7), serde_json::json!(2)] {
+        let mut elsewhere = value.clone();
+        elsewhere["behind"]["ordinal"] = stated;
+        let elsewhere = Record::parse(&format!("{elsewhere}\n")).unwrap();
+        assert_eq!(
+            elsewhere.held_to(&open),
+            Err("the restart names no takeover at the start before its own".to_owned())
+        );
+    }
+    let mut alone = value.clone();
+    alone["behind"] = serde_json::Value::Null;
+    alone["boot_id"] = serde_json::Value::Null;
+    let alone = Record::parse(&format!("{alone}\n")).unwrap();
+    assert!(
+        alone.held_to(&open).is_err(),
+        "an accepted restart names its takeover"
+    );
+    let mut halved = value.clone();
+    halved["boot_id"] = serde_json::Value::Null;
+    assert!(
+        Record::parse(&format!("{halved}\n")).is_err(),
+        "the takeover's start is stated with the restart's own boot or not at all"
+    );
     let dir = &again.setup.state;
     assert_eq!(
         (
