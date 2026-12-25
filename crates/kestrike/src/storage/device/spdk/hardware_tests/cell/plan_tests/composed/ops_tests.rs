@@ -440,29 +440,31 @@ fn an_invalidation_that_ends_in_error_at_its_start_revokes_no_write_of_its_key()
         assert!(ran.tally.refused.is_empty(), "{:?}", ran.tally.refused);
 
         let rows = [older, row(Op::Invalidate, 1, 1), row(Op::Invalidate, 1, 1)];
-        let accepted: [(u64, &[Answer]); 1] = [(
-            1,
-            &[
-                Answer::Later(3, Outcome::Error),
-                Answer::Later(1, Outcome::Acked),
-                Answer::Now(Outcome::Error),
-            ],
-        )];
-        let ran = looped(&rows, &accepted, false);
-        assert_eq!(ran.ran.as_ref().err(), None, "{word:?}");
-        assert_eq!(ended(&ran, word), [Outcome::Refused]);
-        assert_eq!(
-            ended(&ran, Word::Invalidate),
-            [Outcome::Acked, Outcome::Error]
-        );
-        let causes: Vec<(&str, u64)> = (ran.tally.refused.iter())
-            .map(|(cause, &times)| (cause.as_str(), times))
-            .collect();
-        assert_eq!(
-            causes,
-            [("revoked", 1)],
-            "{word:?}: the accepted invalidation stays on record behind the one that failed"
-        );
+        for acknowledged in [
+            Answer::Later(1, Outcome::Acked),
+            Answer::Now(Outcome::Acked),
+        ] {
+            let accepted: [(u64, &[Answer]); 1] = [(
+                1,
+                &[
+                    Answer::Later(3, Outcome::Error),
+                    acknowledged,
+                    Answer::Now(Outcome::Error),
+                ],
+            )];
+            let ran = looped(&rows, &accepted, false);
+            assert_eq!(ran.ran.as_ref().err(), None, "{word:?}");
+            assert_eq!(ended(&ran, word), [Outcome::Refused]);
+            assert_eq!(
+                ended(&ran, Word::Invalidate),
+                [Outcome::Acked, Outcome::Error]
+            );
+            assert_eq!(
+                causes(&ran.tally),
+                [("revoked", 1)],
+                "{word:?}: the accepted invalidation stays on record behind the one that failed"
+            );
+        }
     }
 }
 
