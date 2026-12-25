@@ -159,6 +159,10 @@ Each line below holds before step 1. A line that holds a command is a read and c
 
 ## Steps
 
+Steps 1 and 2 read, and step 3 binds. Step U1 stands apart, for an upgrade of the binaries. A `kestrike-soak` run behind
+the bind has its inputs, its refusals and its verdict in
+[The soak's inputs, refusals and verdict](#the-soaks-inputs-refusals-and-verdict), behind the steps.
+
 ### Step 1: Read the volume's type and name the controller and the namespace
 
 - **Effect:** READ-ONLY
