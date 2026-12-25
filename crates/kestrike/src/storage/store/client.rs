@@ -941,7 +941,13 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         let results = self.batch(|client| {
             let mut results = Vec::with_capacity(keys.len());
             let mut ended = false;
-            for group in keys.chunks(AT_ONCE) {
+            let mut rest = keys;
+            while !rest.is_empty() {
+                // The loop judges each read of a key before it issues another read of that key.
+                let most = rest.len().min(AT_ONCE);
+                let repeat = (1..most).find(|&at| rest[..at].contains(&rest[at]));
+                let (group, later) = rest.split_at(repeat.unwrap_or(most));
+                rest = later;
                 let issued = client.admit().is_ok();
                 let mut items = match issued {
                     true => whole(client.store.read_all(group), group.len()).into_iter(),
@@ -1190,52 +1196,52 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         &mut self,
         writes: impl IntoIterator<Item = (&'r Read<R>, R)>,
     ) -> Vec<Result<(Read<R>, bool), StoreError>> {
+        let mut writes = writes.into_iter().peekable();
         let mut results = Vec::new();
-        let (mut issued, mut passed) = (Vec::new(), Vec::new());
-        for (read, mut next) in writes {
-            let lent = self
-                .permits(read, &next)
-                .and_then(|()| self.namespaced(&next))
-                .and_then(|()| {
-                    next.lend(&read.key, sealed::Loan(()))
-                        .map_err(StoreError::Codec)
-                });
-            match lent {
-                Ok(value) => {
-                    let expect = read.version;
-                    issued.push((read.key, Write::Exact { expect, value }));
-                    passed.push((results.len(), next));
-                    results.push(None);
+        let (mut issued, mut passed) = (Vec::with_capacity(AT_ONCE), Vec::with_capacity(AT_ONCE));
+        loop {
+            while issued.len() < AT_ONCE
+                && let Some((read, mut next)) =
+                    writes.next_if(|(read, _)| !issued.iter().any(|(key, _)| *key == read.key))
+            {
+                let lent = self
+                    .permits(read, &next)
+                    .and_then(|()| self.namespaced(&next))
+                    .and_then(|()| {
+                        next.lend(&read.key, sealed::Loan(()))
+                            .map_err(StoreError::Codec)
+                    });
+                match lent {
+                    Ok(value) => {
+                        let expect = read.version;
+                        issued.push((read.key, Write::Exact { expect, value }));
+                        passed.push((results.len(), next));
+                        results.push(Err(StoreError::Unknown));
+                    }
+                    Err(error) => results.push(Err(error)),
                 }
-                Err(error) => results.push(Some(Err(error))),
             }
-        }
-        let mut passed = passed.into_iter();
-        for group in issued.chunks_mut(AT_ONCE) {
+            if issued.is_empty() {
+                break;
+            }
             let mut outcomes = match self.admit() {
-                Ok(()) => Some(whole(self.store.write_all(group), group.len()).into_iter()),
+                Ok(()) => Some(whole(self.store.write_all(&issued), issued.len()).into_iter()),
                 Err(_) => None,
             };
-            for (key, write) in group {
-                let Some((at, mut next)) = passed.next() else {
-                    break;
-                };
+            for ((key, write), (at, mut next)) in issued.drain(..).zip(passed.drain(..)) {
                 let judged = match &mut outcomes {
                     Some(outcomes) => {
                         let outcome = outcomes.next().unwrap_or(Outcome::Unknown);
-                        self.judge(key, write, outcome)
+                        self.judge(&key, &write, outcome)
                     }
                     None => Err(StoreError::Withdrawn),
                 };
                 let (Write::Create(value) | Write::Exact { value, .. }) = write;
-                next.restore(std::mem::take(value), sealed::Loan(()));
-                results[at] = Some(judged.and_then(|version| self.adopt(*key, version, next)));
+                next.restore(value, sealed::Loan(()));
+                results[at] = judged.and_then(|version| self.adopt(key, version, next));
             }
         }
         results
-            .into_iter()
-            .map(|result| result.unwrap_or(Err(StoreError::Unknown)))
-            .collect()
     }
 
     /// `replace_one` leaves raised marks in memory for the settle step to persist.

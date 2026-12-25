@@ -3360,6 +3360,180 @@ fn batched_calls_make_their_raised_marks_durable_with_one_log_write() {
     assert_eq!(&log.log.held(), owner.watermark());
 }
 
+/// `Grouped` records each `read_all` and `write_all` call's keys and the value of `taken` at entry.
+struct Grouped {
+    store: Shared,
+    calls: std::rc::Rc<std::cell::RefCell<Vec<(Vec<Key>, usize)>>>,
+    taken: std::rc::Rc<std::cell::Cell<usize>>,
+    reversed: bool,
+}
+
+impl Grouped {
+    fn over(store: &Shared, reversed: bool) -> Self {
+        Self {
+            store: store.clone(),
+            calls: std::rc::Rc::default(),
+            taken: std::rc::Rc::default(),
+            reversed,
+        }
+    }
+
+    fn order(&self, len: usize) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..len).collect();
+        if self.reversed {
+            order.reverse();
+        }
+        order
+    }
+}
+
+impl Store for Grouped {
+    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+        self.store.read(key)
+    }
+
+    fn read_all(&mut self, keys: &[Key]) -> Vec<Result<Option<Item>, Unavailable>> {
+        let call = (keys.to_vec(), self.taken.get());
+        self.calls.borrow_mut().push(call);
+        let mut items = vec![Err(Unavailable); keys.len()];
+        let mut served = Vec::new();
+        for at in self.order(keys.len()) {
+            if served.contains(&keys[at]) {
+                advance(&self.store, keys[at]);
+            }
+            served.push(keys[at]);
+            items[at] = self.store.read(&keys[at]);
+        }
+        items
+    }
+
+    fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+        self.store.write(key, write)
+    }
+
+    fn write_all(&mut self, writes: &[(Key, Write)]) -> Vec<Outcome> {
+        let keys = writes.iter().map(|(key, _)| *key).collect();
+        self.calls.borrow_mut().push((keys, self.taken.get()));
+        let mut outcomes = vec![Outcome::Unknown; writes.len()];
+        for at in self.order(writes.len()) {
+            outcomes[at] = self.store.write(&writes[at].0, &writes[at].1);
+        }
+        outcomes
+    }
+
+    fn namespace(&self) -> crate::failover::records::Namespace {
+        self.store.namespace()
+    }
+}
+
+/// A call that names page 0 twice reaches the store as two calls with one write of page 0 each, and the first pair
+/// commits under either order in which the store applies a call's writes.
+#[test]
+fn a_key_named_twice_in_one_call_is_written_in_two_store_calls_and_its_first_pair_commits() {
+    for reversed in [false, true] {
+        let store = Shared::new();
+        let keys = paged(&store, 3);
+        let grouped = Grouped::over(&store, reversed);
+        let calls = std::rc::Rc::clone(&grouped.calls);
+        let mut owner = Client::open(grouped, MemLog::default()).unwrap();
+        let reads: Vec<_> = owner
+            .read_all::<CoveragePage>(&keys)
+            .into_iter()
+            .map(Result::unwrap)
+            .collect();
+        calls.borrow_mut().clear();
+        let fenced = |read: &Read<CoveragePage>, by: u64| CoveragePage {
+            fence: read.value().fence + by,
+            ..read.value().clone()
+        };
+        let (first, second) = (fenced(&reads[0], 1), fenced(&reads[0], 2));
+        let written = owner.replace_all([
+            (&reads[0], first.clone()),
+            (&reads[1], fenced(&reads[1], 1)),
+            (&reads[0], second),
+            (&reads[2], fenced(&reads[2], 1)),
+        ]);
+        let issued: Vec<Vec<Key>> = (calls.borrow().iter())
+            .map(|(keys, _)| keys.clone())
+            .collect();
+        assert_eq!(
+            issued,
+            [vec![keys[0], keys[1]], vec![keys[0], keys[2]]],
+            "{reversed}"
+        );
+        let results: Vec<Result<(), StoreError>> =
+            written.into_iter().map(|result| result.map(drop)).collect();
+        let condition = Err(StoreError::Refused(Refusal::Condition));
+        assert_eq!(results, [Ok(()), Ok(()), condition, Ok(())], "{reversed}");
+        assert_eq!(page(&store, 0), first, "{reversed}");
+        assert_eq!(owner.alarm(), super::store::Alarm::Clear, "{reversed}");
+    }
+}
+
+/// A call that reads page 0 twice reaches the store as two calls with one read of page 0 each, and both reads
+/// return the same version under either order in which the store serves a call's reads.
+#[test]
+fn a_key_named_twice_in_one_call_is_read_in_two_store_calls() {
+    for reversed in [false, true] {
+        let store = Shared::new();
+        let keys = paged(&store, 3);
+        let grouped = Grouped::over(&store, reversed);
+        let calls = std::rc::Rc::clone(&grouped.calls);
+        let mut owner = Client::open(grouped, MemLog::default()).unwrap();
+        let read = owner.read_all::<CoveragePage>(&[keys[0], keys[1], keys[0], keys[2]]);
+        let issued: Vec<Vec<Key>> = (calls.borrow().iter())
+            .map(|(keys, _)| keys.clone())
+            .collect();
+        assert_eq!(
+            issued,
+            [vec![keys[0], keys[1]], vec![keys[0], keys[2]]],
+            "{reversed}"
+        );
+        let versions: Vec<_> = (read.iter())
+            .map(|result| result.as_ref().map(Read::version).map_err(|&error| error))
+            .collect();
+        assert!(
+            versions.iter().all(Result::is_ok),
+            "{reversed}: {versions:?}"
+        );
+        assert_eq!(versions[0], versions[2], "{reversed}");
+        assert_eq!(owner.alarm(), super::store::Alarm::Clear, "{reversed}");
+    }
+}
+
+/// For 40 page writes, `replace_all` enters its three store calls after the caller's iterator has yielded 16, 32,
+/// and 40 pairs, respectively.
+#[test]
+fn a_batch_takes_its_pairs_from_the_caller_one_group_at_a_time() {
+    let store = Shared::new();
+    let keys = paged(&store, 40);
+    let grouped = Grouped::over(&store, false);
+    let (calls, taken) = (
+        std::rc::Rc::clone(&grouped.calls),
+        std::rc::Rc::clone(&grouped.taken),
+    );
+    let mut owner = Client::open(grouped, MemLog::default()).unwrap();
+    let reads: Vec<_> = owner
+        .read_all::<CoveragePage>(&keys)
+        .into_iter()
+        .map(Result::unwrap)
+        .collect();
+    calls.borrow_mut().clear();
+    let written = owner.replace_all(reads.iter().map(|read| {
+        taken.set(taken.get() + 1);
+        let next = CoveragePage {
+            fence: 5,
+            ..read.value().clone()
+        };
+        (read, next)
+    }));
+    assert!(written.iter().all(Result::is_ok));
+    let seen: Vec<(usize, usize)> = (calls.borrow().iter())
+        .map(|(keys, taken)| (keys.len(), *taken))
+        .collect();
+    assert_eq!(seen, [(AT_ONCE, 16), (AT_ONCE, 32), (8, 40)]);
+}
+
 #[test]
 fn a_single_call_makes_its_raised_mark_durable_with_one_log_write() {
     let store = seeded();
