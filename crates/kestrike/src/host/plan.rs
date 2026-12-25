@@ -87,17 +87,23 @@
 //! holds no suffix, so it does not roll either, whatever the record names.
 //!
 //! The delta region holds a block for each of four changes a key, no fewer than the 256 blocks of the suffix
-//! bounds' margins and no more than 1,024. A tenure's suffix holds at most the region's blocks from its own
-//! start, whatever the tenure publishes, and under the plan's flush interval of one nanosecond a block is
-//! sealed at the poll behind its first record: the changes one poll records share a block, and one client's
-//! changes, a round trip apart, take a block each. A publication, an invalidation, an eviction and an expiry
-//! are each a change. At the bound a PUT ends as failed for object pressure, and maintenance's removals are
-//! refused, until the tenure ends: by its roll, where a standby is named, and otherwise by the process's stop,
-//! behind which the next incarnation's tenure holds the region's blocks again. A sizing of 256 keys or fewer
-//! therefore holds four changes a key in one tenure. A larger sizing, the lab configuration's 1,024 keys among
-//! them, takes 1,024 changes a tenure and up to three more, the blocks by which the root's unit rounds the
-//! prefix up, and four changes a key take it one tenure for each 256 keys. The ceiling stands where the warm
-//! attach's bounds fit the start's budget, as the text on that charge above states.
+//! bounds' margins and no more than 1,024, and for every sizing three blocks more, by which the root's unit
+//! rounds the prefix up. A tenure's suffix holds at most the region's blocks from its own start, whatever the
+//! tenure publishes, and under the plan's flush interval of one nanosecond a block is sealed at the poll behind
+//! its first record: the records that one poll gathers, or that wait behind a journal write in flight, share a
+//! block, and one client's changes, a round trip apart, take a block each. A publication, an invalidation, an
+//! eviction and an expiry are each a change, and each is recorded only behind the suffix's opening: the changes
+//! of a fresh tenure ahead of its first publication take no block. So the region bounds the blocks a tenure
+//! records and, for one client's changes behind the opening, their count. At the bound a PUT ends as failed for
+//! object pressure, and maintenance's removals are refused, until the tenure ends: by a roll, which is due 32
+//! blocks ahead of the bound, where one starts, and otherwise by the process's stop. The next incarnation's log
+//! opens behind a checkpoint of its own, which the capture policy starts for the publication the suffix asks,
+//! and its tenure then holds the region's blocks again from the predecessor's end, as far as the shard's
+//! sequence of blocks reaches; a case of this module holds a restart at the bound that takes a PUT again. A
+//! sizing of 256 keys or fewer therefore holds four changes a key of one client in one tenure that does not
+//! roll. A larger sizing, the lab configuration's 1,024 keys among them, takes 1,027 such changes a tenure, and
+//! four changes a key take it one tenure for each 256 keys. The ceiling stands where the warm attach's bounds
+//! fit the start's budget, as the text on that charge above states.
 //!
 //! A session holds four request slots and a peer's share of the owner's table of eight is four, so the owner
 //! admits each request a client's session lets it send, and two peers take the whole table.
@@ -187,19 +193,21 @@ const NO_IOMMU: [&str; 1] = ["no_iommu"];
 
 /// The inclusive metadata length cap of an object.
 const METADATA_CAP: usize = 64;
-/// The fewest delta blocks of a layout: the margins of the suffix bounds a tenure runs under ([`SUFFIX`]), twice a
-/// reservation's step and the margin ahead of its end, and the blocks a tenure keeps above its certified end. The
-/// duties open a tenure's suffix only where one step fits the region.
+/// The fewest delta blocks a layout asks, ahead of the three by which the root's unit rounds every prefix up: the
+/// margins of the suffix bounds a tenure runs under ([`SUFFIX`]), twice a reservation's step and the margin ahead
+/// of its end, and the blocks a tenure keeps above its certified end. The duties open a tenure's suffix only
+/// where one step fits the region.
 const JOURNAL_MIN: u64 = 2 * (SUFFIX.step + SUFFIX.margin) + SUFFIX.limits.uncertified;
 /// The changes of one tenure that the delta region is sized for, for each key of the configuration. A tenure's
 /// suffix holds at most the region's blocks from its own start, whatever it publishes, and under [`SUFFIX`] a
-/// block is sealed at the poll behind its first record, so one client's changes take a block each.
+/// block is sealed at the poll behind its first record, so one client's changes behind the suffix's opening take
+/// a block each.
 const CHANGES_A_KEY: u64 = 4;
-/// The most delta blocks of a layout. A warm attach charges the start's budget ([`BUDGET`]) the storage's replay
-/// bound for each block between the record's cut and the end of its last suffix, and a tenure that fills its
-/// region behind its last publication leaves all of them, so the region stays where that bound, the warm
-/// attach's other bounds and the capture policy's side list fit the budget together; a case of this module holds
-/// the sum with the storage's own bound for a block.
+/// The most delta blocks a layout asks, ahead of those three. A warm attach charges the start's budget
+/// ([`BUDGET`]) the storage's replay bound for each block between the record's cut and the end of its last
+/// suffix, and a tenure that fills its region behind its last publication leaves all of them, so the region
+/// stays where that bound, the warm attach's other bounds and the capture policy's side list fit the budget
+/// together; a case of this module holds the sum with the storage's own bound for a block.
 const JOURNAL_MAX: u64 = 1024;
 /// The widest guard a warm load's input holds, in bytes.
 const GUARD_LIMIT: usize = 1 << 26;
@@ -322,7 +330,9 @@ pub fn recovery_cpus() -> Result<CpuSet, String> {
 
 /// The volume record's layout for `keys` keys whose largest object holds `largest` bytes: [`SLOTS`] checkpoint
 /// slots for the entry cap and, beyond them, a delta block for each of [`CHANGES_A_KEY`] changes a key, held
-/// between [`JOURNAL_MIN`] and [`JOURNAL_MAX`], rounded up to the root's unit.
+/// between [`JOURNAL_MIN`] and [`JOURNAL_MAX`], rounded up to the root's unit. The rounding adds three blocks for
+/// every sizing: the slots end one unit past a multiple of the root's four, and the blocks asked are a multiple
+/// of four.
 fn layout(keys: u64, largest: u64) -> Result<Layout, String> {
     let extents = largest.div_ceil(EXTENT_PAYLOAD) + 1;
     let cap = (keys.checked_mul(extents)).ok_or("the entry cap passes its type")?;
