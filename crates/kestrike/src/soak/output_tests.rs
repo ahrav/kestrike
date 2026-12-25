@@ -551,12 +551,13 @@ fn a_line_over_a_stalled_probe(say: fn(BorrowedFd<'_>) -> std::io::Result<()>) {
     drop(release);
     at_the_bound(waited);
     timed_out(stalled);
+    // The pipe hangs up once the output thread has closed its descriptor, so every report of a probe stands by then.
+    assert_eq!(drained(reader), b"");
     assert_eq!(
         named.try_iter().collect::<Vec<_>>(),
         [Some("soak-output".to_owned())],
         "the output thread alone reads the kind, once"
     );
-    assert_eq!(drained(reader), b"");
 }
 
 #[test]
