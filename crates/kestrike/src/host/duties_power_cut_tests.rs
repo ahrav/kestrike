@@ -1490,11 +1490,11 @@ enum Base {
     Blank(Kind),
 }
 
-type Kind = (Reach, BlockWrite);
+pub(crate) type Kind = (Reach, BlockWrite);
 
-const INSTANCE: Kind = (Reach::Instance, BlockWrite::Sealed);
+pub(crate) const INSTANCE: Kind = (Reach::Instance, BlockWrite::Sealed);
 
-const ATTACHED: Kind = (Reach::Attached, BlockWrite::Atomic);
+pub(crate) const ATTACHED: Kind = (Reach::Attached, BlockWrite::Atomic);
 
 const ATOMIC_UNIT: u32 = 16_384;
 
@@ -3271,19 +3271,19 @@ impl SingleReach {
     }
 }
 
-fn kind_of(reach: Reach) -> (Kind, &'static str) {
-    match reach {
-        Reach::Instance => (INSTANCE, ""),
-        Reach::Attached => (ATTACHED, "Attached "),
+fn named(kind: Kind) -> &'static str {
+    match kind.0 {
+        Reach::Instance => "",
+        Reach::Attached => "Attached ",
         Reach::Shared => panic!("a single-reach history runs no record of shared reach"),
     }
 }
 
 pub(crate) fn single_reach_cuts(
-    reach: Reach,
+    kind: Kind,
     seeds: std::ops::RangeInclusive<u64>,
 ) -> Result<Vec<String>, String> {
-    let (kind, named) = kind_of(reach);
+    let named = named(kind);
     let mut lines = Vec::new();
     let (mut total, mut chained) = (0, 0);
     for seed in seeds.clone() {

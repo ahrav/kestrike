@@ -908,10 +908,10 @@ fn replacement(kind: Kind, seed: u64) -> Result<Replaced, String> {
 }
 
 pub(crate) fn single_reach_replacements(
-    reach: Reach,
+    kind: Kind,
     seeds: std::ops::RangeInclusive<u64>,
 ) -> Result<Vec<String>, String> {
-    let (kind, named) = kind_of(reach);
+    let named = named(kind);
     let mut lines = Vec::new();
     let mut totals = [0; 9];
     for seed in seeds.clone() {
@@ -948,9 +948,9 @@ pub(crate) fn single_reach_replacements(
     Ok(lines)
 }
 
-fn four_seeds_pass(reach: Reach) {
+fn four_seeds_pass(kind: Kind) {
     let lines =
-        single_reach_replacements(reach, 1..=4).unwrap_or_else(|failure| panic!("{failure}"));
+        single_reach_replacements(kind, 1..=4).unwrap_or_else(|failure| panic!("{failure}"));
     let reached = [
         [
             "ended Deposed behind a view;",
@@ -985,12 +985,12 @@ fn four_seeds_pass(reach: Reach) {
 
 #[test]
 fn a_replacement_on_instance_reach_deposes_the_old_owner_and_refuses_the_old_device() {
-    four_seeds_pass(Reach::Instance);
+    four_seeds_pass(INSTANCE);
 }
 
 #[test]
 fn a_replacement_on_attached_reach_deposes_the_old_owner_and_refuses_the_old_device() {
-    four_seeds_pass(Reach::Attached);
+    four_seeds_pass(ATTACHED);
 }
 
 fn marks_under(plant: Planted, mark: &str) -> Vec<String> {

@@ -6053,8 +6053,8 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
 
     #[ignore = "seeded power cuts of an Instance-reach tenure over a sealed metadata area, 16 seeds of four sweeps and a chain of 8 tenures each; the long-run lane runs it with --ignored"]
     fn seeded_cuts_of_an_instance_reach_tenure_restart_on_a_durable_prefix() -> Result<(), String> {
-        use crate::host::duties::step_tests::power_cut_tests::single_reach_cuts;
-        for line in single_reach_cuts(crate::failover::records::Reach::Instance, 1..=16)? {
+        use crate::host::duties::step_tests::power_cut_tests::{INSTANCE, single_reach_cuts};
+        for line in single_reach_cuts(INSTANCE, 1..=16)? {
             println!("{line}");
         }
         Ok(())
@@ -6062,8 +6062,10 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
 
     #[ignore = "seeded replacements of an Instance-reach shard's device with the old owner running, 16 seeds of one replacement each; the long-run lane runs it with --ignored"]
     fn seeded_replacements_depose_the_old_owner_and_refuse_the_old_device() -> Result<(), String> {
-        use crate::host::duties::step_tests::power_cut_tests::single_reach_replacements;
-        for line in single_reach_replacements(crate::failover::records::Reach::Instance, 1..=16)? {
+        use crate::host::duties::step_tests::power_cut_tests::{
+            INSTANCE, single_reach_replacements,
+        };
+        for line in single_reach_replacements(INSTANCE, 1..=16)? {
             println!("{line}");
         }
         Ok(())
@@ -6071,8 +6073,8 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
 
     #[ignore = "seeded power cuts of an Attached-reach tenure over an atomic metadata area, 16 seeds of four sweeps and a chain of 8 tenures each; the long-run lane runs it with --ignored"]
     fn seeded_cuts_of_an_attached_reach_tenure_restart_on_a_durable_prefix() -> Result<(), String> {
-        use crate::host::duties::step_tests::power_cut_tests::single_reach_cuts;
-        for line in single_reach_cuts(crate::failover::records::Reach::Attached, 1..=16)? {
+        use crate::host::duties::step_tests::power_cut_tests::{ATTACHED, single_reach_cuts};
+        for line in single_reach_cuts(ATTACHED, 1..=16)? {
             println!("{line}");
         }
         Ok(())
@@ -6081,8 +6083,10 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
     #[ignore = "seeded replacements of an Attached-reach shard's device with the old owner running, 16 seeds of one replacement each; the long-run lane runs it with --ignored"]
     fn seeded_replacements_on_attached_reach_depose_the_old_owner_and_refuse_the_old_device()
     -> Result<(), String> {
-        use crate::host::duties::step_tests::power_cut_tests::single_reach_replacements;
-        for line in single_reach_replacements(crate::failover::records::Reach::Attached, 1..=16)? {
+        use crate::host::duties::step_tests::power_cut_tests::{
+            ATTACHED, single_reach_replacements,
+        };
+        for line in single_reach_replacements(ATTACHED, 1..=16)? {
             println!("{line}");
         }
         Ok(())
