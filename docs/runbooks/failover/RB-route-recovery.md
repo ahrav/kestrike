@@ -314,8 +314,8 @@ clock: where the slot's verdict refuses nothing, a load with an unread unit and 
 and a load whose slot decode withheld an entry reads `unrestorable` with the cause `saved`.
 [RB-activation step 12](RB-activation.md#step-12-a-warm-restart-reads-a-trusted-clock) states the clock's
 prerequisite and its preflight. At this revision the shipped reader reads untrusted on AArch64 with the daemon or
-without it. A load there of absent pairs and no failed data unit opens empty with no operator, each kept entry
-`omitted`, never `expired`; a present pair, from another host or provider, or a failed data unit holds it
+without it. Where no earlier refusal stands, a load there of absent pairs and no failed data unit opens empty
+with no operator, each kept entry `omitted`, never `expired`; a present pair or a failed data unit holds it
 `unrestorable` with the cause `clock`. While an owner's reader reads the clock untrusted, the owner acknowledges and
 serves each FILL with no portable expiry pair (`Absent::Untrusted` of `portable` in
 `storage/portable/expiry.rs`), no object written in that span is installed at the next load, and no report row shows

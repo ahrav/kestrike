@@ -1561,9 +1561,9 @@ the deployment runs on AArch64.
     The text of the reader's AArch64 case in `storage/portable/segment_v2_tests.rs` says that on AArch64 the
     daemon's release store of its odd generation orders only the accesses before it, so its body stores can
     reach the reader first, and the module doc of `storage/portable/segment_v2.rs` says that the reader
-    therefore marks every reading that passes its other checks untrusted there. A restart there opens empty
-    with no operator, since no entry written under this reader survives; a present pair, from another host or
-    provider, or a failed data unit ends it unloadable and held.
+    therefore marks every reading that passes its other checks untrusted there. A restart there that no earlier
+    refusal ends opens empty with no operator, since no entry written under this reader survives; a present
+    pair or a failed data unit ends it unloadable and held.
     - Pass: no host that runs an owner process of a deployment enabled for warm recovery runs on AArch64.
     - Blocked: a warm deployment on AArch64, whatever executable of the daemon runs: `TBD - BLOCKS EXECUTION`.
   - 12.13 x86-64, the daemon's writer: the trusted reading rests on a premise that the repository does not
