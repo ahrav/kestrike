@@ -7,7 +7,8 @@ use std::path::PathBuf;
 
 use kestrike_tools::gameday::{FILE_LIMIT, Refusal};
 use kestrike_tools::host_stop::{
-    Departure, Number, Request, check_reviewed, check_stopped, encoded, read_bytes, steps_tail,
+    Departure, Number, Request, check_reviewed, check_stopped, encoded, kept_outside,
+    package_placed, read_bytes, steps_tail,
 };
 use kestrike_tools::json::{Object, Text, Value};
 use kestrike_tools::python::hexdigest;
@@ -883,6 +884,32 @@ fn a_review_through_a_link_a_loop_or_a_pipe_or_an_unreadable_mark_is_refused() {
         *refusal.message(),
         "injection/stopped.json is not strict JSON: expected a value at byte 0"
     );
+}
+
+#[test]
+fn an_evidence_directory_named_through_a_link_is_compared_in_both_of_its_spellings() {
+    use std::os::unix::fs::symlink;
+    let scratch = scratch("two-spellings");
+    let resolved = scratch.0.join("evidence");
+    std::fs::create_dir(&resolved).expect("the evidence directory is made");
+    symlink(&scratch.0, scratch.0.join("through")).expect("the link is made");
+    let named = scratch.0.join("through/evidence");
+    std::fs::write(resolved.join("package.json"), b"{}").expect("the copy is written");
+    symlink("package.json", resolved.join("again.json")).expect("the link is made");
+    let away = write(&scratch, "away.json", b"{}");
+    symlink(&away, resolved.join("out.json")).expect("the link is made");
+    let inside = " lies inside the evidence directory, where the judge admits no file outside its \
+                  layout; keep it outside";
+    for top in [&resolved, &named] {
+        let refusal = kept_outside(&named, &[(&top.join("out.json"), "the record")])
+            .expect_err("a link inside the directory that leads out of it");
+        assert_eq!(*refusal.message(), format!("the record{inside}").as_str());
+        let refusal = package_placed(&named, &top.join("again.json"))
+            .expect_err("a link inside the directory that leads to its copy");
+        assert_eq!(*refusal.message(), format!("the package{inside}").as_str());
+        package_placed(&named, &top.join("package.json")).expect("the directory's copy");
+    }
+    kept_outside(&named, &[(&away, "the record")]).expect("a file outside");
 }
 
 /// The end of an abort's detail is the SHA-256 of the steps' UTF-8 bytes, outer white space and a
