@@ -24,11 +24,12 @@ pub(in super::super) fn own_key() {
     let (lock, mappings) = locked();
     let host = Host::system();
     let behind = start_behind(|| recorded_pair(&lock, &host), || started(&mappings));
-    let (own, env) = behind.unwrap_or_else(|refusal| panic!("{refusal}"));
+    let (recorded, env) = behind.unwrap_or_else(|refusal| panic!("{refusal}"));
     assert!(
         connect::file_size_signal_blocked(),
         "the case blocks the file size signal on its thread"
     );
+    let own = recorded.pair();
     let limits = ReservationLimits::new(2, 2, 1_000_000, 1_000_000).unwrap();
     let pace = Wall(Instant::now());
     let names = (Form::OwnKey, "own-key");

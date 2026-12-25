@@ -1723,12 +1723,14 @@ fn a_poll_admitted_at_the_collections_bound_keeps_its_terminals_where_it_returns
 }
 
 /// The admission of the recorded pair over `setup`'s owner lock and host double, with a stand-in for the
-/// attach behind it: the stand-in runs only under an admitted pair, as the bring-up of the own key's case
-/// and of the restart's case does, and keeps each pair it is called with. Returns what the admission gave
-/// and the pairs the stand-in was called with.
+/// attach behind it: the stand-in runs only under the pair of what the admission gave, as the bring-up of the
+/// own key's case and of the restart's case does, and keeps each pair it is called with. Returns the pair the
+/// admission gave, or its refusal, and the pairs the stand-in was called with.
 fn admitted(setup: &Setup) -> (Result<Pair, String>, Vec<Pair>) {
     let mut connected = Vec::new();
-    let admitted = recorded_pair(&setup.lock, setup.host()).inspect(|own| connected.push(*own));
+    let admitted = recorded_pair(&setup.lock, setup.host())
+        .map(|recorded| recorded.pair())
+        .inspect(|own| connected.push(*own));
     (admitted, connected)
 }
 
@@ -1785,12 +1787,19 @@ fn a_local_record_of_another_instance_or_volume_is_refused_with_nothing_connecte
 /// A local record that the host's mappings admit gives the pair the case attaches under. The state
 /// directory's local record names the instance the host double shows and the volume of the mappings file's
 /// device entry: the admission gives that record's pair, and the stand-in for the attach is called once,
-/// with that pair.
+/// with that pair. What the admission hands the case holds that pair with what it was admitted on: the sample
+/// record whole, and the device entry of the sample mappings file.
 #[test]
 fn a_local_record_the_mappings_admit_gives_the_pair_the_case_attaches_under() {
     let setup = Setup::new();
     let own = record().pair();
     assert_eq!(admitted(&setup), (Ok(own), vec![own]));
+    let recorded = recorded_pair(&setup.lock, setup.host()).expect("an admitted record");
+    let entry = crate::bind::mappings_tests::sample(None).nvme;
+    assert_eq!(
+        (recorded.record(), Some(recorded.mapped())),
+        (&record(), entry.as_ref())
+    );
 }
 
 /// The start of a case that attaches under the recorded pair, over `setup`'s owner lock and host double: the
@@ -1803,7 +1812,7 @@ fn begun(setup: &Setup) -> (Result<Pair, String>, usize) {
         || recorded_pair(&setup.lock, setup.host()),
         || starts.set(starts.get() + 1),
     );
-    (behind.map(|(own, ())| own), starts.get())
+    (behind.map(|(recorded, ())| recorded.pair()), starts.get())
 }
 
 /// A local record that the admission refuses starts no environment. Each record of [`elsewhere`] is refused in
