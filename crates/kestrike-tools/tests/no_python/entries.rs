@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::os::unix::fs::symlink;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use kestrike_tools::tools::no_python::{LEFT_PATH, NAME, tips};
@@ -1263,11 +1263,11 @@ fn a_root_with_a_long_header_and_a_long_message_is_read_as_a_root() {
     );
 }
 
-/// The tool's run in a clone of the scratch repository, made in a directory of its own. `tip`
-/// and `base` are the words that `git clone` and the fetch of the branch `base` take ahead of
-/// the source, a depth among them. The source is the repository's path with `--no-local`:
-/// Git copies a local source whole otherwise, whatever depth the clone names.
-fn cloned(repo: &Repo, name: &str, tip: &[&str], base: &[&str], args: &[&str]) -> Run {
+/// A clone of the scratch repository, made in a directory of its own. `tip` and `base` are the
+/// words that `git clone` and the fetch of the branch `base` take ahead of the source, a depth
+/// among them. The source is the repository's path with `--no-local`: Git copies a local
+/// source whole otherwise, whatever depth the clone names.
+fn clone_of(repo: &Repo, name: &str, tip: &[&str], base: &[&str]) -> PathBuf {
     let clone = repo.temp.join(name);
     let path = clone.to_str().expect("the scratch path is UTF-8");
     let source = repo.repo.to_str().expect("the scratch path is UTF-8");
@@ -1275,13 +1275,23 @@ fn cloned(repo: &Repo, name: &str, tip: &[&str], base: &[&str], args: &[&str]) -
     repo.git(&[first, tip, &[source, path]].concat());
     let second: &[&str] = &["-C", path, "fetch", "-q"];
     repo.git(&[second, base, &["origin", "base:base"]].concat());
+    clone
+}
+
+/// The tool's run with `clone` as its working directory.
+fn run_in(repo: &Repo, clone: &Path, args: &[&str]) -> Run {
     let mut command = repo.command(BINARY);
     command
-        .current_dir(&clone)
+        .current_dir(clone)
         .arg(&repo.temp)
         .arg(NAME)
         .args(args);
     finished(spawn_with_input(&mut command, ""))
+}
+
+/// The tool's run in a clone that [`clone_of`] makes.
+fn cloned(repo: &Repo, name: &str, tip: &[&str], base: &[&str], args: &[&str]) -> Run {
+    run_in(repo, &clone_of(repo, name, tip, base), args)
 }
 
 /// A shallow history leaves out the parents of its boundary commits, and Git then gives such a
@@ -1379,6 +1389,33 @@ fn a_range_above_the_cut_of_a_shallow_base_keeps_its_verdict() {
     assert_eq!(read(tool(&repo, &range, "")), judged);
     let depth = ["--depth", "2"];
     assert_eq!(read(cloned(&repo, "above", &depth, &depth, &range)), judged);
+}
+
+/// A file of the working directory takes no verdict from a range by its name. The clone here
+/// is that of the case above, cut below the place where the range leaves its base, and its
+/// working directory holds a file named as the range's head and one named as its base. The
+/// range gives the tip's fault at exit 1, as it does with no such file. Git refuses a revision
+/// that is a file's name as well where no `--` ends the revisions: a listing of the range
+/// without it gives the range no verdict by the first file, and a read of the commits at
+/// which the base's history ends without it by the second.
+#[test]
+fn a_file_named_as_the_head_or_the_base_of_a_range_takes_no_verdict_from_it() {
+    let repo = passing("no-python-range-named-ends");
+    repo.git(&["checkout", "-q", "-b", "base"]);
+    let base = repo.commit(&[("notes.txt", "m\n")]);
+    repo.git(&["checkout", "-q", "-"]);
+    let tip = repo.commit(&[("tools/helper.sh", "echo done\n")]);
+    let depth = ["--depth", "2"];
+    let clone = clone_of(&repo, "named", &depth, &depth);
+    for name in [&tip, &base] {
+        fs::write(clone.join(name), "a file\n").expect("the clone's directory takes a file");
+    }
+    let range = ["--commit", "HEAD", "--since", "base"];
+    let fault = lines(&tip, &["tools/helper.sh: the commit adds a shell file"]);
+    assert_eq!(
+        read(run_in(&repo, &clone, &range)),
+        (Some(1), String::new(), fault)
+    );
 }
 
 /// A base's history may be cut at more than one commit, and a commit may then descend from

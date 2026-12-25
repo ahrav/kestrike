@@ -103,6 +103,8 @@ pub fn chain(
     base: &str,
 ) -> Result<Vec<(String, Option<String>)>, String> {
     let excluded = format!("^{base}");
+    // Each question of `chain` that names a commit ends its revisions with `--`: without it
+    // Git refuses an operand that names a commit and a file of the working directory alike.
     let args = [
         "rev-list",
         "--first-parent",
@@ -110,6 +112,7 @@ pub fn chain(
         "--reverse",
         head,
         &excluded,
+        "--",
     ];
     // Git lists the range in answer to this one question, which a range that holds a commit
     // is asked twice.
@@ -164,7 +167,7 @@ pub fn chain(
         let ends = match shallow.strip_suffix(b"\n").unwrap_or(&shallow) {
             b"false" => Vec::new(),
             b"true" => {
-                let ends = output(start, &["rev-list", "--max-parents=0", base])?;
+                let ends = output(start, &["rev-list", "--max-parents=0", base, "--"])?;
                 if ends.trim_ascii().is_empty() {
                     return Err(format!(
                         "git rev-list --max-parents=0: the reply names no commit at which the \
@@ -219,9 +222,7 @@ pub fn chain(
             ));
         }
         // Git answers a question about the range as a count, which a reply of nothing does
-        // not answer: `true` for a count of `0`. Each count ends its revisions with `--`:
-        // without it Git refuses an operand that names a commit and a file of the working
-        // directory alike.
+        // not answer: `true` for a count of `0`.
         let none = |args: &[&str]| {
             let reply = output(start, args)?;
             let count = reply.strip_suffix(b"\n").unwrap_or(&reply);

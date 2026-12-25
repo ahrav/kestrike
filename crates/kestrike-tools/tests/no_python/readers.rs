@@ -1103,7 +1103,7 @@ for word in "$@"; do
   case "$word" in
     --is-shallow-repository) echo true; exit 0;;
     --max-parents=0)
-      for base in "$@"; do :; done
+      for last in "$@"; do [ "$last" = -- ] || base=$last; done
       printf '%s\n' "$base"
       head -c 33554432 /dev/zero | tr '\0' '\n'
       exit 0;;
