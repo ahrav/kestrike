@@ -4293,6 +4293,23 @@ fn an_unreleased_transfer_whose_owner_and_target_both_read_lost_holds_no_shard()
         BTreeSet::from([record.shard]),
         "a live owner's transfer holds its shard while the owner reports its exit and its target reads lost"
     );
+    zone.exit = None;
+    zone.silent.push(OWNER);
+    let unread = (0..12).map(|_| zone.step()).find(|survey| {
+        let view = survey.observation().zone.as_ref().unwrap();
+        let owner = view
+            .hosts
+            .iter()
+            .find(|view| view.entry.host == host(OWNER));
+        owner.unwrap().verdict == crate::failover::zone_loop::evidence::HostEvidence::Unknown
+    });
+    assert_eq!(
+        held_on(&zone, &unread.expect("the silent owner reads unknown")),
+        BTreeSet::from([record.shard]),
+        "an owner that reads unknown shows no report to judge, so its transfer holds the shard"
+    );
+    zone.silent.retain(|&number| number != OWNER);
+    zone.step();
     let survey = read_lost(&mut zone, OWNER);
     let standing = zone.record();
     assert_eq!(
