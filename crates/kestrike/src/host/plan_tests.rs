@@ -1173,7 +1173,8 @@ fn a_power_cut_behind_an_acknowledged_put_on_a_fresh_volume_restarts_warm_on_the
 /// each publication is one change in a block of its own. The 1,027th is the last: the next PUT ends as failed
 /// for object pressure, and so does the one sent 600 rounds later, more than a step period of the suffix; a PUT
 /// published behind a refusal fails the case. With the suffix log idle and its head durable the power is cut,
-/// and the stored record names the whole region for replay.
+/// and the stored record names the whole region for replay. A tenure whose suffix has not opened a thousand
+/// rounds behind the ceiling is stopped, and the case fails for the PUTs it did not publish.
 ///
 /// The restart from the same plan carries a warm source into its bring-up and serves each of the eight keys
 /// with the bytes of its last version. Its own log stays closed behind the full region until it publishes a
@@ -1200,10 +1201,16 @@ fn a_tenure_at_its_journals_bound_refuses_puts_and_restarts_warm_on_its_objects(
     };
     let (mut upload, mut published, mut refused) = (None, 0_u64, 0_u32);
     let (mut open, mut rest, mut cut) = (false, 0_u32, None::<Volume>);
+    let mut rounds = 0_u64;
     let script = &mut |round: &mut Round<'_, '_>| {
+        rounds += 1;
         if !open {
             let record = volume.shard();
             open = record.checkpoint.is_some() && !record.ancestry.as_slice().is_empty();
+            // A tenure whose suffix stands closed a thousand rounds behind the ceiling is stopped, no PUT sent.
+            if !open && rounds == CEILING_ROUNDS + 1_000 {
+                round.stop.store(true, Ordering::Relaxed);
+            }
         }
         if !open || cut.is_some() {
             return;
