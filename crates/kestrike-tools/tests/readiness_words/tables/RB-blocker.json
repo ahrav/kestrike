@@ -1259,7 +1259,7 @@
    "in": ["`duties: the holder names another volume than the bump committed`"]},
   {"case": "the_committed_blocker_runbook_quotes_each_fault_text_of_the_duties_and_the_serve_code_where_its_section_reads_it",
    "document": "docs/runbooks/failover/RB-blocker.md",
-   "region": [{"section": "## A volume whose stored format this build refuses"}],
+   "region": [{"section": "## A volume whose stored format this build refuses"}, {"before": "### Step M1:"}],
    "in": ["`serve: a single-reach tenure found a foreign format and requests no flip`"]},
   {"case": "the_committed_blocker_runbook_quotes_each_fault_text_of_the_duties_and_the_serve_code_where_its_section_reads_it",
    "document": "docs/runbooks/failover/RB-blocker.md",

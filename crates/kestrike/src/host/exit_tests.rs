@@ -139,7 +139,6 @@ fn runbooks(dir: &std::path::Path) -> Result<Vec<(String, String)>, String> {
         let text = String::from_utf8(bytes).map_err(|error| named(&path, &error))?;
         found.push((entry.file_name().to_string_lossy().into_owned(), text));
     }
-    found.sort();
     Ok(found)
 }
 

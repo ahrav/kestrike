@@ -3008,7 +3008,7 @@ fn the_fresh_admission_refuses_a_recorded_geometry_that_no_attach_accepts_ahead_
     use crate::bind::authority_tests::{Placement, owner_setup};
     use crate::failover::admission::AdmissionError;
     use crate::failover::records::Reach;
-    let bdf = "0000:5e:13.5";
+    let bdf = "0000:5e:1f.0";
     let setup = owner_setup();
     let remap = |geometry: Option<(u32, u64)>| {
         let mut mappings = setup.lock.mappings().unwrap();
