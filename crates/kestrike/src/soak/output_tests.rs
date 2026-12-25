@@ -526,9 +526,11 @@ fn stalled_probe() -> (
     (release, named)
 }
 
-/// The caller's wait on a line whose probe stalls ends at the line's bound: no sooner, and short of [`SLACK`], the
-/// time the stand-in holds a probe that no one releases. The lower bound's message names `ended`, the line's result,
-/// since a line that ends ahead of its bound ends with the error that cut it short.
+/// The caller's wait on a line whose probe stalls is no shorter than the line's bound and short of [`SLACK`], the
+/// time the stand-in holds a probe that no one releases. The two bounds tell a caller that the stand-in held from one
+/// that it did not hold; they do not compare the instant the caller waits on with the one the output thread is given.
+/// The lower bound's message names `ended`, the line's result, since a line that ends ahead of its bound ends with
+/// the error that cut it short.
 fn at_the_bound(waited: Duration, ended: &std::io::Result<()>) {
     assert!(
         waited >= BOUND,
@@ -541,7 +543,8 @@ fn at_the_bound(waited: Duration, ended: &std::io::Result<()>) {
 }
 
 /// One line that `say` gives to a sink over a pipe whose probe of its kind is armed to stall. The caller's wait
-/// runs from ahead of the sink's build to the line's end, and the probe is released behind the line.
+/// runs from ahead of the sink's build to the line's end. The sender whose drop ends the probe's wait is dropped
+/// behind the line; a probe that `say` makes on the calling thread has by then waited out [`SLACK`].
 fn a_line_over_a_stalled_probe(say: fn(BorrowedFd<'_>) -> std::io::Result<()>) {
     let (release, named) = stalled_probe();
     let (reader, writer) = pipe();
@@ -557,7 +560,7 @@ fn a_line_over_a_stalled_probe(say: fn(BorrowedFd<'_>) -> std::io::Result<()>) {
     assert_eq!(
         named.try_iter().collect::<Vec<_>>(),
         [Some("soak-output".to_owned())],
-        "the output thread alone reads the kind, once"
+        "the output thread alone reaches the writer's hook ahead of the read of the kind, once"
     );
 }
 
