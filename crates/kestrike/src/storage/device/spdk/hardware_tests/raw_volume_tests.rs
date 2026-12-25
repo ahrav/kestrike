@@ -4572,7 +4572,8 @@ fn a_service_call_that_latches_the_loss_across_the_bound_keeps_both_in_the_refus
 /// the request is followed, at the clock's read across the bound, by two readings the case did not ask, an
 /// injected control, the latest reading is number 3 behind number 0 and answers no request of the case: the
 /// reason is the timeout alone, the run's reading refuses with that line, and the look's baseline is that
-/// number 3, the later of the two.
+/// number 3, the later of the two, which counts the driver's failure for the request, number 1, among the
+/// numbers up to it.
 #[test]
 fn a_timeout_s_reason_holds_the_lost_driver_s_failure_for_the_request_alone() {
     let line = "{\"page\":\"open\",\"state\":\"unanswered\",\"failed\":\"the reading asked at 5 did not return inside 1000000 microseconds\"}";
@@ -4916,6 +4917,92 @@ fn a_look_behind_a_late_reading_reads_not_ended_on_a_publication_the_case_did_no
         ("ended", Some(3))
     );
     assert_eq!(asked(), 1, "the one page command, which the case asked");
+}
+
+/// PAGE, a limit of the look: its number names no request, and the baseline can count the case's own
+/// answer. The driver answers the case's page command at the service call across the bound and publishes it
+/// as number 1, the next, and at that stamp the driver's own publisher publishes one reading the case did not
+/// ask, an injected control, as number 2: the latest stands behind the next, so the baseline is number 2.
+/// The script's record shows that the page command ended: one callback of the admin queue has run, the one
+/// page command's, ahead of every poll of the list read. Each later look finds number 2 still the latest and
+/// reads `not ended` for that command, as it would until the driver published again.
+#[test]
+fn a_look_reads_not_ended_for_an_answered_command_that_the_baseline_counts() {
+    let (arena, mut disk) = scripted("look-counted", 256 << 10);
+    let (mut rig, mut pages) = paged_rig(&mut disk, &arena);
+    let (other, stamps) = (pages.handle.clone(), RefCell::new(vec![5, 6, 1_000_005]));
+    let clock = || {
+        let stamp = stamps.borrow_mut().remove(0);
+        if stamp > 6 {
+            other.0.publish(Err(StatisticsFailure::DeviceGone(None)));
+        }
+        stamp
+    };
+    assert_eq!(
+        rig.page(&mut pages, "close", &clock),
+        "{\"page\":\"close\",\"state\":\"unanswered\",\"failed\":\"the reading asked at 5 did not return inside 1000000 microseconds\"}\n"
+    );
+    let answered = SCRIPT.with_borrow(|script| {
+        let admin = script.origins.iter().filter(|ran| ran.submission.is_none());
+        admin.count()
+    });
+    assert_eq!(
+        (asked(), answered),
+        (1, 1),
+        "the page command ended: its callback ran"
+    );
+    let latest = |pages: &Pages| pages.handle.latest().map(|reading| reading.sequence);
+    assert_eq!((pages.silent, latest(&pages)), (Some(2), Some(2)));
+    let clock = stepped();
+    for _ in 0..2 {
+        let lines = rig.page(&mut pages, "open", &clock);
+        let look: serde_json::Value = serde_json::from_str(lines.lines().next().unwrap()).unwrap();
+        assert_eq!(look["page_look"]["command"], "not ended");
+    }
+    assert_eq!(
+        (asked(), latest(&pages)),
+        (1, Some(2)),
+        "no page command and no reading behind the two"
+    );
+}
+
+/// PAGE, the look's other limit: one reading the case did not ask under the next number is not told from
+/// the case's own. The script holds the one page command, and at the stamp across the bound the driver's own
+/// publisher publishes one reading the case did not ask, an injected control, as number 1, the next: the
+/// baseline stays number 0, as it does for the case's own reading that the call across the bound published.
+/// The look behind it finds number 1 and reads `ended`, while the script's record shows the command
+/// outstanding: the driver took the one page command, and no callback of the admin queue has run.
+#[test]
+fn a_look_reads_ended_for_a_held_command_behind_one_reading_under_the_next_number() {
+    let (arena, mut disk) = scripted("look-next", 256 << 10);
+    SCRIPT.with_borrow_mut(|script| script.log_page_held = true);
+    let (mut rig, mut pages) = paged_rig(&mut disk, &arena);
+    let (other, stamps) = (pages.handle.clone(), RefCell::new(vec![5, 6, 1_000_005]));
+    let clock = || {
+        let stamp = stamps.borrow_mut().remove(0);
+        if stamp > 6 {
+            other.0.publish(Err(StatisticsFailure::DeviceGone(None)));
+        }
+        stamp
+    };
+    assert_eq!(
+        rig.page(&mut pages, "close", &clock),
+        "{\"page\":\"close\",\"state\":\"unanswered\",\"failed\":\"the reading asked at 5 did not return inside 1000000 microseconds\"}\n"
+    );
+    let latest = |pages: &Pages| pages.handle.latest().map(|reading| reading.sequence);
+    assert_eq!((pages.silent, latest(&pages)), (Some(0), Some(1)));
+    let lines = rig.page(&mut pages, "open", &stepped());
+    let look: serde_json::Value = serde_json::from_str(lines.lines().next().unwrap()).unwrap();
+    assert_eq!(look["page_look"]["command"], "ended");
+    let answered = SCRIPT.with_borrow(|script| {
+        let admin = script.origins.iter().filter(|ran| ran.submission.is_none());
+        admin.count()
+    });
+    assert_eq!(
+        (asked(), answered),
+        (1, 0),
+        "the page command stands outstanding"
+    );
 }
 
 /// A sink that keeps what the run wrote and hands the count of each flush, from 1, to `flushed`: a case

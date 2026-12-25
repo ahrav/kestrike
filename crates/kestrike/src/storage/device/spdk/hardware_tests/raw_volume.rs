@@ -857,6 +857,11 @@ struct Pages {
     /// publishes a reading of a greater number. A reading out of sequence shows a publication the case did
     /// not ask: a reading behind the number the case saw can be another such publication, and no reading
     /// tells that from the case's own command's. While this is set the case asks no page.
+    /// The number names no request, so it is a bound and no witness. A latest reading that stands behind
+    /// the next can already count the case's own reading among the numbers up to it, and each later look
+    /// then reads the command as not ended although it ended. One reading the case did not ask under the
+    /// next number is not told from the case's own, and the look then reads the command as ended although
+    /// it stands.
     silent: Option<u64>,
 }
 
@@ -1514,7 +1519,10 @@ impl<D: Disk> Rig<'_, '_, D> {
             if now_us.saturating_sub(asked_us) >= PAGE_BOUND_US {
                 // The look's baseline is the later of two numbers: the one read ahead of the request, and
                 // the latest reading's where that stands behind the next, a publication the case did not
-                // ask. A reading behind it is then the first that can be the case's own command's.
+                // ask. The number names no request, so the baseline is a bound and no witness: it can
+                // already count the case's own reading, published under the next number ahead of the
+                // other, and one reading the case did not ask under the next number is not told from the
+                // case's own.
                 let seen = published(pages);
                 pages.silent = Some(if seen > before + 1 { seen } else { before });
                 // The call across the bound can be the one in which the driver latched the loss of its device
