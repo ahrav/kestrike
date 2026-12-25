@@ -1,4 +1,5 @@
 use super::exit::{Exit, Refusal, Rerun};
+use crate::failover::report::Ended;
 use crate::failover::restart::Check;
 use crate::failover::retire::Target;
 use crate::storage::store_tests::record;
@@ -51,6 +52,14 @@ fn each_exit_kind_either_parks_or_ends_the_process() {
     }
     for cause in RERUNS {
         assert!(!Exit::Rerun(cause).parks(), "{cause:?}");
+    }
+}
+
+/// Every kind of rerun converts to the one report label, so a status tells no kind of rerun from another.
+#[test]
+fn every_kind_of_rerun_reports_the_one_label() {
+    for cause in RERUNS {
+        assert_eq!(Ended::from(&Exit::Rerun(cause)), Ended::Rerun, "{cause:?}");
     }
 }
 
