@@ -227,10 +227,15 @@
   1000 statuses a page of `DescribeVolumeStatus` and 1000 instances a page of `DescribeInstanceStatus`). That
   comparison reads `pages` of `{config}` as the file
   stands at the read; the unit lists with the `pages` it loaded at its start. So the value read is the unit's
-  only where `{config}` is shown unchanged since that start: take the readings of the Deviation's comparison
-  with the start, the two change times, the resolution of the path and the start, behind the read of `pages`,
-  and take no earlier reading of them for it. Where they do not show `{config}` unchanged since the start, or
-  a run of `verdict` refused `{config}`, hold `pages` as not read: compare no count with it, name no page
+  only where `{config}` is shown unchanged since that start, by the readings of the Deviation's comparison
+  with the start, taken in this order: the unit's state, `InvocationID` and start in one reply first, the
+  read of `pages` behind it, the two change times and the resolution of the path behind the value, and the
+  same reply again last. Take no earlier reading of the value, of the times or of the path for it: a change
+  of `{config}` between a reading of the times and the read of the value passes the comparison, and so does
+  a change with a restart of the unit between the read of the value and a first reading of the start. Where
+  the two replies do not read `active` with one `InvocationID` and one start, where the readings do not
+  show `{config}` unchanged since that start, or where a run of `verdict` refused `{config}`, hold `pages`
+  as not read: compare no count with it, name no page
   bound as a cause from the counts alone and record that `pages` was not read. A first-item probe shows less: it
   can pass while a later page fails. The
   instance listing needs `--include-all-instances`: the loop lists stopped instances too
