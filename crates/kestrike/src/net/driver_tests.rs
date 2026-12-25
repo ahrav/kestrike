@@ -2393,6 +2393,52 @@ fn a_cancel_standing_on_a_waiting_operation_at_its_deadline_changes_no_ending() 
     );
 }
 
+/// A put the engine admitted in the turn ahead of its deadline's, of which no frame was yet offered to a send call, ends `Expired` in the first turn at or after that deadline, with its admission and by no endpoint, and no PUT BEGIN leaves for it. The deadline's `NotStarted` is said of a put the engine never admitted, and a due operation takes no ending from the engine, which settles such a put `NotStarted` at its cancel: so a cancel that stands on the put when that turn comes changes nothing. The deadline stands one round out, on the deciding turn's time, and one microsecond out, where that turn comes late.
+#[test]
+fn an_admitted_put_due_ahead_of_its_first_frame_ends_expired_with_or_without_a_cancel() {
+    for (wait_us, cancelled) in [(ROUND_US, false), (ROUND_US, true), (1, false), (1, true)] {
+        scene(0x2B, |mut scene| {
+            scene.open(1);
+            scene.silent = true;
+            let (put, sent) = sessions::put_of(20_000, 4);
+            let admitted_us = scene.now();
+            let id = scene.submit(key(2), put, &sent, wait_us);
+            // The round's offer admits the put, and no poll has run behind it to send its BEGIN.
+            scene.round();
+            assert_eq!(
+                (
+                    scene.take(id),
+                    scene.driver.admitted_us(id),
+                    scene.begins.len()
+                ),
+                (Taken::Pending, Some(admitted_us), 0),
+                "premise: admitted, and no BEGIN left"
+            );
+            if cancelled {
+                assert!(scene.cancel(id), "a pending put takes its cancel");
+            }
+            let ended = scene.end(id, 1);
+            assert_eq!(
+                (
+                    ended.outcome,
+                    ended.admitted_us,
+                    ended.endpoint,
+                    ended.decided_us
+                ),
+                (
+                    Outcome::Expired,
+                    Some(admitted_us),
+                    None,
+                    admitted_us + ROUND_US
+                ),
+                "a wait of {wait_us}, cancelled: {cancelled}"
+            );
+            assert_eq!(scene.begins.len(), 0, "no BEGIN left for the put");
+            scene.drain();
+        });
+    }
+}
+
 /// An invalidate that no send call was offered a frame of at its deadline ends `Expired`, never admitted and by no endpoint: the deadline's `NotStarted` is a put's alone. Under a silent owner the first invalidate of a key and an interval is sent and stays pending; a second of that key and interval waits unoffered behind it to its deadline five rounds out, and the driver sends no datagram for it.
 #[test]
 fn an_invalidate_held_unoffered_to_its_deadline_ends_expired() {
