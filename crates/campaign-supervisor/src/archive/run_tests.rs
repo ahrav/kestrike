@@ -90,14 +90,18 @@ fn a_child_or_stream_past_its_deadline_is_stopped() {
         format!("sleep 30 & echo $! > {descendant:?}; exit 0"),
         format!("sleep 30 >/dev/null & echo $! > {descendant:?}; exit 0"),
     ] {
-        let started = Instant::now();
         let before = pipes();
+        let started = Instant::now();
         let (failed, child) = run_child(shell(&script), Some(deadline));
+        let elapsed = started.elapsed();
         assert!(
             matches!(failed, Err(Failure::Deadline)),
             "{script}: {failed:?}"
         );
-        assert!(started.elapsed() < Duration::from_secs(10), "{script}");
+        assert!(
+            (deadline..Duration::from_secs(10)).contains(&elapsed),
+            "{script}: {elapsed:?}"
+        );
         reaped(child);
         assert_eq!(pipes(), before);
         if descendant.exists() {
