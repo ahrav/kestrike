@@ -438,15 +438,15 @@ the deployment runs on AArch64.
   survey state of the shard classes it `blocked`
   ([RB-blocker](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). An entry that reads
   `unsupported` in phase `starting`, `standby` or `closing` would class the shard the same way, and no row reads
-  it. No code of this tree publishes such an entry, and it is none of the five: a change whose build can publish
+  it. The host code builds such an entry in phase `closing`, for a bring-up that held over a root of an unsupported version with its authority closed (`unsupported_status` in `host/recover.rs`), and it is none of the five: a change whose build can publish
   one names a row or a monitor for it, or the gate stays closed. A park ahead of a served tenure is one more such state, and none of the five. Through `incarnate` (`host/incarnation.rs`) it publishes nothing behind its `Starting` status, or a parked status with no entry, in each of these cases: a restart that parks on a refusal other than the want of a holder, or on its request to retire; a fresh acquisition that parks on a refusal or on its request; a restart or a fresh role over a record of single reach; a retired role; and a bring-up short of `Live` that parks on its request. No report entry shows such a silent park and no row of the alarm catalog opens a procedure on it, so the gate stays closed until a row or a named monitor stands for each silent park the change's build can run. The one park ahead of a served tenure that a row reads is that of a restart refused for want of a holder: its parked status carries an owner entry, and `hold-no-holder` pages on it ([RB-blocker](RB-blocker.md#a-restart-that-finds-nobody-holding)). Of the five rows, `owner-stalled` reads an
   entry that code of this tree publishes: the serving duties publish a serving owner's entry, and the host agent
   seals it. Three rows, `retirement-parked-fresh`, `fresh-refused` and `metadata-unsupported`, read an entry
-  that no production code of this tree publishes and seals: a fresh acquisition's park publishes its exit's
-  label with no entry, a refusal that reruns publishes
-  nothing behind its `Starting` status, and the supervisor that sets the entry and the exit label of a bring-up
-  that parked, held or faulted ships on no tree. None of the three fires in a deployment until a build seals its
-  entry. The fifth row's entry is published for a serving successor alone: the next incarnation carries its
+  that no default build publishes and seals. A fresh acquisition's park publishes its exit's
+  label with no entry, so the first row has no entry of that park to read. The host code builds the entries of the other two and hands each over in a final status:
+  a fresh refusal that reruns hands over its recovery part (`fresh_rerun_status` in `host/recover.rs`), and a bring-up that held over a root of an unsupported version hands over that label (`unsupported_status`).
+  Both go through `incarnate`, which no default build calls (step 1). None of the three fires in a deployment until a build seals its
+  entry. The fifth row's entry is published in two cases. A bring-up that ends on a setup fault hands over a final status whose entry reads the label in phase `starting` (`setup_fault_status` in `host/recover.rs`), through `incarnate` as well. And the next incarnation carries its
   predecessor's exit label on every status, the serving duties publish it and the host agent seals it, so
   `owner-ended-fault`, which reads the label and no phase, fires on the first report that carries the entry of a
   successor that serves behind a faulted incarnation. The row reads no tenure: it fires once on a run of
@@ -454,8 +454,8 @@ the deployment runs on AArch64.
   behind a report that omits the entry or carries it under another role or with another exit label or none, and
   raises nothing more for a second successor whose entry reads the label on the next report, which continues the
   run ([RB-blocker](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A firing on a serving
-  successor's entry reports a fault a rerun cured; it is no alarm for a bring-up that keeps
-  faulting, whose own entry no code of this tree publishes, and that state keeps the gate closed until a build
+  successor's entry reports a fault a rerun cured. A bring-up that keeps
+  faulting at a setup step hands over its own entry at each incarnation, through `incarnate`, which no default build calls, and that state keeps the gate closed until a build
   seals that entry. A row opens its procedure only where the alarm evaluator the deployment runs evaluates it.
   `owner-stalled` is the one row under the condition `flat`, which a reader of the catalog's conditions as they
   stood before it does not hold, and the catalog's `version` reads 1 with and without the condition, so the
