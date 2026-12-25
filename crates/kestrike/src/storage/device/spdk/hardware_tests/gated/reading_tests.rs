@@ -7958,7 +7958,7 @@ fn a_report_through_the_driver_that_is_neither_cut_nor_removed_ends_the_owner_be
         // The scope the owner's command holds: the cell's owner entry opens with it, and the gated owner's
         // command runs its tenure through that entry.
         let cell = include_str!("../cell/commands.rs");
-        let owned = &cell[cell.find("\npub(crate) fn owned(").expect("the entry")..];
+        let owned = &cell[cell.find("\npub(crate) fn owned<").expect("the entry")..];
         let owned = &owned[..owned.find("\n}\n").unwrap()];
         let scope = "-> i32 {\n    let _said = super::said::Deferred::begin();\n";
         assert_eq!(owned.matches(scope).count(), 1, "{owned}");
@@ -7967,7 +7967,7 @@ fn a_report_through_the_driver_that_is_neither_cut_nor_removed_ends_the_owner_be
             gated.contains(" = commands::owner_held("),
             "the gated owner's tenure"
         );
-        let held = &cell[cell.find("\npub(crate) fn owner_held(").expect("the hold")..];
+        let held = &cell[cell.find("\npub(crate) fn owner_held<").expect("the hold")..];
         let held = &held[..held.find("\n}\n").unwrap()];
         assert!(
             held.contains("\n    let exit = owned(base, ordinal, tenure);\n"),
@@ -8763,6 +8763,7 @@ fn each_cycle_held_in_its_first_start_runs_through_its_second_start_and_the_chec
             let records = Records {
                 host: stood.host,
                 metadata: stood.metadata,
+                successor: None,
             };
             assert_eq!(
                 LocalSource::local(&local_records(&setup.lock, &records)),

@@ -7,6 +7,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::super::super::disk::{SpdkAttachError, SpdkConfig, SpdkDisk};
+#[cfg(test)]
+use super::super::super::native::Native;
 use super::super::{CONFIG, PATIENCE, TICK, Unreachable, address};
 use super::binding::{Host, OwnerLock, Recorded, admitted_volume, attach, private_state_dir};
 use super::cap::Capped;
@@ -22,6 +24,8 @@ use crate::failover::evidence::Pair;
 use crate::native::{
     ArenaRegistration, DmaPolicy, EnvConfig, Environment, RegistrationError, Watchdog,
 };
+#[cfg(test)]
+use crate::storage::ControllerEvent;
 use crate::storage::test_platform::TestPlatform;
 #[cfg(test)]
 use crate::storage::warm_cycle::Captured;
@@ -35,6 +39,22 @@ const HUGEPAGES: &str = "/dev/hugepages";
 const TEARDOWN: Duration = Duration::from_secs(30);
 pub(crate) const DEVICE_DIR: &str = "/var/lib/kestrike-cell";
 const HOST_ROOT: &str = "/proc/1/root";
+
+#[cfg(test)]
+thread_local! {
+    static HALTED: std::cell::Cell<Option<ControllerEvent>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn held<N: Native>(disk: &SpdkDisk<'_, N>) {
+    HALTED.set(disk.controller_event());
+}
+
+/// `halted_event` returns the `controller_event()` value that `Spdk::halt` sampled through [`held`] before its latest quiesce on this thread, and `None` after a later driver start.
+#[cfg(test)]
+pub(crate) fn halted_event() -> Option<ControllerEvent> {
+    HALTED.get()
+}
 
 /// `Viewed` reads the device number, the inode number and the mount id of the entry a path names.
 pub(crate) type Viewed<'v> = &'v dyn Fn(&Path) -> std::io::Result<(u64, u64, u64)>;
@@ -670,6 +690,8 @@ impl<'a, 'l> Spdk<'a, 'l> {
     }
 
     fn halt(&mut self, disk: SpdkDisk<'l>) -> Result<(), Cut> {
+        #[cfg(test)]
+        held(&disk);
         let halted = self.halted(disk);
         self.unstopped |= halted.is_err();
         halted
@@ -763,6 +785,8 @@ impl<'a, 'l> Spdk<'a, 'l> {
             ReservationLimits,
         ) -> Result<SpdkDisk<'l>, SpdkAttachError>,
     ) -> Result<Capped<SpdkDisk<'l>>, Refused> {
+        #[cfg(test)]
+        HALTED.set(None);
         let policy = DmaPolicy {
             allow_no_iommu: no_iommu_allowed(),
         };
