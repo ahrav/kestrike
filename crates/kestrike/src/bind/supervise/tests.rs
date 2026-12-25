@@ -721,16 +721,18 @@ fn a_second_supervisor_of_one_state_directory_is_refused_ahead_of_its_first_chil
 
 /// At the record's name the open takes a regular file of the state directory alone (HELD-STATE): a link to
 /// a regular file, a directory and a FIFO that no reader holds are each refused with the error the held
-/// directory's open of a record gives for that entry, and the record then opens over a regular file that
-/// stands. An open by the record's path that follows no final link refuses the first two as well and waits
-/// on the FIFO for a reader.
+/// directory's open of a record gives for that entry, and a regular file that has a second name is refused
+/// as a record with more than one link, with that second name's file left as it stood. The record then
+/// opens over a regular file that stands. An open by the record's path that follows no final link refuses
+/// the first two as well and waits on the FIFO for a reader, and a record that took a file with a second
+/// name would append its lines to the file both names link.
 #[test]
 fn the_record_s_name_opens_as_a_regular_file_of_the_state_directory_alone() {
     let stage = Stage::new("supervise-entry");
     let volume = VolumeId::new("vol-0a").unwrap();
     let named = stage.state.join(RECORD_NAME);
     let elsewhere = stage.dir.join("elsewhere");
-    fs::write(&elsewhere, b"").unwrap();
+    fs::write(&elsewhere, b"kept\n").unwrap();
     let told = |opened: std::io::Result<Record>| match opened {
         Ok(_) => "opened".to_owned(),
         Err(error) => match error.raw_os_error() {
@@ -747,6 +749,14 @@ fn the_record_s_name_opens_as_a_regular_file_of_the_state_directory_alone() {
     make_fifo(&named);
     let fifo = told(Record::open(&stage.state, volume));
     fs::remove_file(&named).unwrap();
+    fs::hard_link(&elsewhere, &named).unwrap();
+    let linked = Record::open(&stage.state, volume).expect_err("a record with a second name");
+    assert_eq!(linked.kind(), io::ErrorKind::InvalidData, "{linked}");
+    assert!(
+        linked.to_string().contains("more than one link"),
+        "{linked}"
+    );
+    fs::remove_file(&named).unwrap();
     fs::write(&named, b"").unwrap();
     let regular = told(Record::open(&stage.state, volume));
     assert_eq!(
@@ -759,7 +769,11 @@ fn the_record_s_name_opens_as_a_regular_file_of_the_state_directory_alone() {
         ],
         "(a link, a directory, a FIFO, a regular file) at the record's name"
     );
-    assert_eq!(fs::read(&elsewhere).unwrap(), b"", "the link's file");
+    assert_eq!(
+        fs::read(&elsewhere).unwrap(),
+        b"kept\n",
+        "the file a link and a second name led to"
+    );
 }
 
 /// The status flags the kernel reports, in `fdinfo`, for this process's one descriptor of the file at `path`.

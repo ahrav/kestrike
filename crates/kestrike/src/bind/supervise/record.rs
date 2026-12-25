@@ -33,7 +33,8 @@
 //! - HELD-STATE: [`Record::open`] holds the state directory by a descriptor: the record's file, the open
 //!   file and its staging name resolve in it, whatever its path names by then, and the record's file is
 //!   opened as each record of a held directory is, pinned and regular (`HeldDirectory::regular_placed`),
-//!   and then set to append.
+//!   refused where it has more than one link, since the record is appended to in place, and then set to
+//!   append.
 //! - ONE-SPELLING: [`LABELS`] is the one table of the exit labels' words. The record's `label=`, the word a
 //!   starter gives a child for the volume's last end and a reader of the record all take a label's word
 //!   from it.
@@ -47,7 +48,7 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::FileExt;
+use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::Path;
 
 use super::super::held_directory::HeldDirectory;
@@ -112,7 +113,7 @@ impl Record {
     ///
     /// The error of the directory's open and of the create, other than for an entry that stands; each
     /// refusal of `HeldDirectory::regular_placed`, as for a link, a directory or a FIFO at the record's
-    /// name; the error of [`appending`]; `WouldBlock` where another process holds the lock, a
+    /// name; `InvalidData` for a record whose file has more than one link; the error of [`appending`]; `WouldBlock` where another process holds the lock, a
     /// supervisor of the same directory; and the error of [`unterminated`].
     pub(super) fn open(state: &Path, volume: VolumeId) -> io::Result<Self> {
         let state = HeldDirectory::open(state)?;
@@ -124,6 +125,11 @@ impl Record {
             _ => {}
         }
         let file = state.regular_placed(name, true)?;
+        // The record is appended to in place, so a second name of its file would take its lines.
+        if file.metadata()?.nlink() != 1 {
+            let linked = "the supervisor's record has more than one link";
+            return Err(io::Error::new(io::ErrorKind::InvalidData, linked));
+        }
         appending(&file)?;
         file.try_lock().map_err(|refused| match refused {
             std::fs::TryLockError::WouldBlock => io::ErrorKind::WouldBlock.into(),
