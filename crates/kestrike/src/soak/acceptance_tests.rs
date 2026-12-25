@@ -3720,6 +3720,30 @@ fn the_owner_lock_refuses_a_state_directory_whose_owner_reads_as_the_overflow_us
 }
 
 #[test]
+fn the_owner_lock_names_the_overflow_user_id_file_it_could_not_read_and_the_error() {
+    let base = owner_lock_scratch("no-overflow");
+    let state = state_dir(&base, 0o700);
+    let absent = base.join("overflowuid");
+    let locked = {
+        let _stand_in = crate::bind::fixture::StandInOverflow::reading(&absent);
+        super::bound::owner_lock(&state.join("mappings")).map(drop)
+    };
+    let listed = entries(&state);
+    std::fs::remove_dir_all(&base).unwrap();
+    let cause = std::io::Error::from_raw_os_error(libc::ENOENT);
+    assert_eq!(
+        locked,
+        Err(format!(
+            "state directory: {}: {}: {cause}",
+            state.display(),
+            absent.display()
+        )),
+        "the refusal names the file the overflow user ID is read from and the read's error"
+    );
+    assert_eq!(listed, ["mappings"], "the refused start made no lock file");
+}
+
+#[test]
 fn the_exit_status_is_0_accepted_1_refused_2_for_an_error_and_3_for_a_failed_print_with_their_lines()
  {
     assert_eq!(exit_status(Ok(Judged::Accepted)), (0, None));
