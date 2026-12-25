@@ -68,21 +68,22 @@
 //!
 //! The tool records SIGINT, SIGTERM and SIGHUP through the handlers of the crate's module
 //! `process`, which it installs ahead of its first thread and which leave a signal that was
-//! ignored at the tool's start ignored. It reads the record at four places: ahead of the removal,
-//! ahead of each command's start, while a command runs and ahead of the write. A signal that a
-//! read finds ends the tool with 128 plus the signal's number, one line that names the place of
-//! that read and no receipt written: where the read ahead of the removal finds it the earlier
-//! receipt stands as it was, and behind that read the fence has none. A signal recorded between
-//! a read and the act behind it takes effect at the next read, so the removal or a command's
-//! start can stand behind it. An ending that the tool reaches ahead of a read keeps its own exit:
-//! an exit 2 ahead of the removal that the tool finds before its first read, and the capture's
-//! own error, of its look at the command or of its kill, which stands ahead of the signal and
-//! can leave that command running. While a command runs, the tool first stops that command,
-//! and no process below it, and ends once the kernel has ended it; a command whose stop under
-//! the tool's trace the capture has read it leaves as it is, at a signal as at the deadline,
-//! since the capture skips its kill once it holds a status. A signal that arrives behind the
-//! last of those reads ends nothing: the write goes on, and the tool ends as the write ends,
-//! with exit 0 behind the receipt.
+//! ignored at the tool's start ignored. Four reads of the record can end the tool: ahead of
+//! the removal, ahead of each command's start, while a command runs and ahead of the write. A
+//! signal that one of the four finds ends the tool with 128 plus the signal's number, one line
+//! that names the place of that read and no receipt written: where the read ahead of the removal
+//! finds it the earlier receipt stands as it was, and behind that read the fence has none. The
+//! wait of the tool's line looks at the record as well, and a signal that it finds changes no
+//! exit. A signal recorded between a read and the act behind it takes effect at the next read,
+//! so the removal or a command's start can stand behind it. An ending that the tool reaches
+//! ahead of a read keeps its own exit, such as an exit 2 ahead of the removal that the tool
+//! finds before its first read, and the capture's own error, of its look at the command or
+//! of its kill, which stands ahead of the signal and can leave that command running. While
+//! a command runs, the tool first stops that command, and no process below it, and ends once
+//! the kernel has ended it; a command whose stop under the tool's trace the capture has read
+//! it leaves as it is, at a signal as at the deadline, since the capture skips its kill once
+//! it holds a status. A signal that arrives behind the last of the four reads ends nothing:
+//! the write goes on, and the tool ends as the write ends, with exit 0 behind the receipt.
 //!
 //! The tool writes its one line in slices of at most 512 bytes, each behind a wait until the
 //! stream can take a write. A signal the tool has recorded ends that wait, so a stream that
@@ -117,7 +118,7 @@
 //! or write, a removal it cannot sync, a command that does not start, that it does not see end
 //! within 120 seconds or whose end gives no exit status, and an identity command that fails
 //! or prints nothing, which ends the tool ahead of the probe. It exits 128 plus the signal's
-//! number for a SIGINT, SIGTERM or SIGHUP that a read of its record found. Each of those exits
+//! number for a SIGINT, SIGTERM or SIGHUP that one of those four reads found. Each of those exits
 //! writes one line on standard error, which a recorded signal drops where the line's stream has
 //! no room. The line of exit 1 holds the probe's output, and the line of an identity command
 //! that fails or prints nothing the identity's, each cut as a receipt keeps it and written as

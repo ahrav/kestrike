@@ -161,11 +161,11 @@ probe was not refused, exit 2 that the tool could not read the row or write the
 receipt, that a command did not start, ran past 120 seconds, was ended by a signal or
 stopped under the tool's trace, or that the identity command failed, and exit 128 plus a
 signal's number that the tool found a SIGINT, SIGTERM or SIGHUP in its record of signals
-at one of the four places where it reads that record: ahead of its removal, ahead of a
+at one of four places: ahead of its removal, ahead of a
 command's start, while a command ran and ahead of its write. The tool then ended the
 command it had started, where one ran; a command whose stop under the tool's trace it
 had read is left as it is, at a signal as at 120 seconds. An ending that the tool
-reaches ahead of such a read keeps its own exit, also where a signal is recorded by
+reaches ahead of one of those four keeps its own exit, also where a signal is recorded by
 then. Each writes one line of cause on standard error; the line of
 exit 1 holds what the probe printed, and the line of a failed identity what the identity
 printed. Where the stream of that line stays without room, such as a full pipe that nobody reads,
