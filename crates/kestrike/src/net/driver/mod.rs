@@ -623,7 +623,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         &self.clients[0]
     }
 
-    /// The engine client of endpoint 0, for a test that sets its session's send sequence or the request field of its last INVALIDATE.
+    /// The engine client of endpoint 0, for a test that sets a count of its session or the request field of its invalidates.
     #[cfg(test)]
     pub(super) fn client_mut(&mut self) -> &mut Client<'m, Port<'m, D>> {
         &mut self.clients[0]

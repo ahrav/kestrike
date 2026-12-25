@@ -1,6 +1,6 @@
 //! The request field of the engine client's INVALIDATEs at its last value: the client uses `u64::MAX` once and refuses every later invalidate with a result of its own, which sends nothing and takes nothing of the session.
 //!
-//! Each case runs a client under an active session over a [`Throttled`] end, whose send calls the case limits and counts, with the request field of the client's last INVALIDATE set one below `u64::MAX`, so the next offer is the final one.
+//! Each case runs a client over a [`Throttled`] end, whose send calls the case limits and counts. It reads the refusal of a client with no session first, at the field's last value, and then, under an active session, sets the request field that the client's last invalidate call took one below `u64::MAX`, so the next offer is the final one.
 
 use super::*;
 use crate::net::client::PutRefused;
