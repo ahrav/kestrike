@@ -1464,3 +1464,27 @@ fn prepare() {
 fn check() {
     commands::run(super::check::check_command);
 }
+
+#[test]
+#[ignore = "needs a cell: root, the state directory of a gated start whose volume the provider detached, the KESTRIKE_CELL_* variables of the usage text and the five words of the gated guide's takeover section; the exercise's step mark runs it on the former owner's host behind the second listing"]
+fn mark() {
+    commands::run(super::boundary::mark_command);
+}
+
+#[test]
+#[ignore = "needs a cell: root, a state directory in which mark left the boundary record, the KESTRIKE_CELL_* variables of the usage text and KESTRIKE_CELL_SUCCESSOR_SESSION of the gated guide's takeover section; the exercise's step probe runs it on the former owner's host behind the successor's open"]
+fn probe() {
+    commands::run(super::boundary::probe_command);
+}
+
+#[test]
+#[ignore = "needs a cell: root, the state directory of a start on a volume one host alone reaches whose owner serves, the KESTRIKE_CELL_* variables of the usage text and the three words of the gated guide's refused successor section; the exercise's step refused runs it on the owner's host behind the provider's refusal of the second host's attach"]
+fn refused() {
+    commands::run(super::boundary::refused_command);
+}
+
+#[test]
+#[ignore = "needs a cell: root, a state directory whose last gated start stopped cleanly with its device handed back, a second disposable EBS volume attached to this instance at KESTRIKE_CELL_DEVICE, and the variables of the gated guide's step replace; the exercise's step replace runs it once a cycle, between stop and the second gated start"]
+fn replace() {
+    commands::run(super::replace::replace_command);
+}

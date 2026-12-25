@@ -266,6 +266,13 @@ makes ahead of `fill` and `check`. In `cell/binding.rs` it returns the serial of
 `cell/binding_start.rs`, whose record holds no kind, it is `recorded_serial`. The `ebs` owner's preflight reads
 through `recorded_serial` in both forms.
 
+Beside it stands the function `single_reach`, the read of the mappings record that `cell/boundary.rs` makes
+ahead of a check of a refused successor. In `cell/binding.rs` it returns whether the recorded volume's kind and
+PCI pair map to a reach that one host alone holds, as the kind `hdd` on the EBS controller does. In
+`cell/binding_start.rs`, whose record holds no kind, it returns false for each record that `recorded_serial`
+reads, so a check in the start tree refuses the record of a refused successor with exit 2. Both forms refuse a
+state directory that holds no mappings record.
+
 ## The install tick
 
 The warm load installs at most `INSTALL_RUN` entries a lane, and publishes as many pairs a destination, in one

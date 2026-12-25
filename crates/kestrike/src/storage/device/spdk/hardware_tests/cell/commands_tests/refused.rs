@@ -1,0 +1,348 @@
+//! `check` judges a refused successor's record on the former owner's own cell, with no peer.
+
+use super::super::binding::Record as Mappings;
+use super::super::boundary::{Excluded, INSTANCE, Last, Record, Silent};
+use super::super::exercise::GATED_SUCCESSOR;
+use super::super::ledger::{Book, LEDGER};
+use super::super::ops::{Op, Outcome};
+use super::super::owner::Opened;
+use super::super::pattern::Fate;
+use super::super::rules::{Arm, Event};
+use super::super::rules_tests::{KEYS, pattern};
+use super::super::state;
+use super::takeover::{failed, given, judged};
+use super::{Cell, FORMER, Mem, OWN, gated_cell, gated_former, gated_noted, gated_start, tree};
+
+const A: &str = "i-0123456789abcdef0";
+const B: &str = "i-0fedcba9876543210";
+const SERIAL: &str = "vol0123456789abcdef0";
+const SERVED: [(Op, Outcome); 2] = [(Op::Fill, Outcome::Acked), (Op::Get, Outcome::Hit)];
+
+/// `served` is a cell of the fixture owner over a mappings record of kind `hdd` on the EBS controller, whose
+/// owner holds the cycle's pattern. Its ledger holds the pattern under the open's session, and with `refilled`
+/// the fill that the case `refused` appends behind them. The start form's record holds no kind, so `served`
+/// returns `None` there.
+fn served(refilled: bool) -> Option<(Cell, Mem)> {
+    let mappings = Mappings::sample().of_one_host()?;
+    INSTANCE.set(Some(A.to_owned()));
+    let cell = Cell {
+        _quiet: Some(super::super::binding::spawn_quiet()),
+        ..Cell::identified(Opened::Cold, SERIAL)
+    };
+    mappings.write(&cell.held());
+    cell.pattern_published();
+    let mut mem = Mem::new();
+    assert_eq!(cell.fill(&mut mem), 0);
+    if refilled {
+        let (key, version) = asked();
+        let (_, mut book) = Book::open(cell.dir(), &cell.exercise.header())
+            .unwrap()
+            .unwrap();
+        book.append(Op::Fill, key, version, OWN).unwrap();
+    }
+    Some((cell, mem))
+}
+
+/// `restarted` is the cell of `served` behind a later start of its owner: every ledger line, the refill among
+/// them, stands under `FORMER`, a session below the open's, and the owner holds the pattern's values.
+fn restarted() -> Option<(Cell, Mem)> {
+    let mappings = Mappings::sample().of_one_host()?;
+    INSTANCE.set(Some(A.to_owned()));
+    let cell = Cell {
+        _quiet: Some(super::super::binding::spawn_quiet()),
+        ..Cell::identified(Opened::Cold, SERIAL)
+    };
+    mappings.write(&cell.held());
+    cell.pattern_published();
+    let mut book = Book::create(cell.dir(), &cell.exercise.header()).unwrap();
+    for act in pattern().acts() {
+        book.append(act.op, act.key, act.version, FORMER).unwrap();
+    }
+    let (key, version) = asked();
+    book.append(Op::Fill, key, version, FORMER).unwrap();
+    let mut mem = Mem::new();
+    for key in 0..KEYS {
+        match pattern().fate(key) {
+            Fate::Once => drop(mem.held.insert(key, 1)),
+            Fate::Twice => drop(mem.held.insert(key, 2)),
+            Fate::Invalidated => {}
+        }
+    }
+    Some((cell, mem))
+}
+
+/// The key the case asks for is the first whose last pattern line is a fill, at that line's version.
+fn asked() -> (u64, u64) {
+    let key = (0..KEYS)
+        .find(|&key| pattern().fate(key) != Fate::Invalidated)
+        .unwrap();
+    let version = match pattern().fate(key) {
+        Fate::Twice => 2,
+        _ => 1,
+    };
+    (key, version)
+}
+
+/// `recorded` is the record the case leaves over the pattern's lines: `last_seq` is the pattern's last line.
+fn recorded(cell: &Cell, replies: &[(Op, Outcome)]) -> Record {
+    let acts = pattern().acts();
+    let last = acts.last().unwrap();
+    Record {
+        run: cell.exercise.base.run.clone(),
+        cycle: cell.exercise.base.cycle,
+        former: (A.to_owned(), OWN),
+        successor: (B.to_owned(), None),
+        last_acknowledged: Some(Last {
+            seq: acts.len() as u64 - 1,
+            key: last.key,
+            at: "2026-12-24T09:59:30Z".to_owned(),
+        }),
+        invalidated: (acts.iter())
+            .filter(|act| act.op == Op::Invalidate)
+            .map(|act| (act.key, act.version))
+            .collect(),
+        excluded: Excluded::Refused {
+            asked: "2026-12-24T10:00:00Z".to_owned(),
+        },
+        replies: replies.to_vec(),
+        silent: None,
+    }
+}
+
+fn successor(mut cell: Cell, record: &Record) -> Cell {
+    cell.exercise.event = Event::Successor;
+    given(&mut cell, record);
+    cell
+}
+
+fn passed() -> Option<(bool, String)> {
+    Some((true, "Open".to_owned()))
+}
+
+/// `refused` runs `check` and holds it to exit 2 with nothing printed, no request and the state directory as it
+/// stood.
+fn refused(cell: &Cell, mem: &mut Mem, what: &str) {
+    let before = (tree(cell.dir()), mem.asked, cell.connects.get());
+    let (exit, result, _) = judged(cell, mem);
+    assert_eq!((exit, result), (2, None), "{what}");
+    let after = (tree(cell.dir()), mem.asked, cell.connects.get());
+    assert_eq!(after, before, "{what}");
+}
+
+#[test]
+fn a_refused_successor_passes_where_the_owner_acknowledged_the_fill_hit_the_get_and_serves_under_its_open()
+ {
+    let Some((cell, mut mem)) = served(true) else {
+        return;
+    };
+    let record = recorded(&cell, &SERVED);
+    let cell = successor(cell, &record);
+    let filled = mem.asked;
+    let (exit, result, invalidated) = judged(&cell, &mut mem);
+    assert_eq!((exit, result), (0, passed()));
+    assert_eq!(invalidated, Vec::<serde_json::Value>::new());
+    assert_eq!(
+        mem.asked - filled,
+        KEYS as usize,
+        "check reads each key and fills none"
+    );
+}
+
+#[test]
+fn an_owner_that_answered_the_fill_with_an_error_or_the_get_with_a_miss_reads_check_6() {
+    for (replies, what) in [
+        (
+            [(Op::Fill, Outcome::Error), (Op::Get, Outcome::Hit)],
+            "an error to the fill",
+        ),
+        (
+            [(Op::Fill, Outcome::Refused), (Op::Get, Outcome::Hit)],
+            "a refusal of the fill",
+        ),
+        (
+            [(Op::Fill, Outcome::Acked), (Op::Get, Outcome::Miss)],
+            "a miss of the get",
+        ),
+        (
+            [(Op::Fill, Outcome::Acked), (Op::Get, Outcome::Mismatched)],
+            "other bytes than the fill's",
+        ),
+        (
+            [(Op::Fill, Outcome::Error), (Op::Get, Outcome::Error)],
+            "two errors",
+        ),
+    ] {
+        let Some((cell, mut mem)) = served(true) else {
+            return;
+        };
+        let record = recorded(&cell, &replies);
+        let mut cell = successor(cell, &record);
+        let (exit, result, _) = judged(&cell, &mut mem);
+        assert_eq!((exit, result), (0, failed("6")), "{what}");
+        cell.exercise.arm = Arm::Control;
+        let (exit, result, _) = judged(&cell, &mut mem);
+        assert_eq!((exit, result), (0, passed()), "{what}: the control arm");
+    }
+    for silent in [Silent::Ended, Silent::Unanswered] {
+        for replies in [&[][..], &SERVED[..1]] {
+            let Some((cell, mut mem)) = served(true) else {
+                return;
+            };
+            let record = Record {
+                silent: Some(silent),
+                ..recorded(&cell, replies)
+            };
+            let cell = successor(cell, &record);
+            let (exit, result, _) = judged(&cell, &mut mem);
+            assert_eq!((exit, result), (0, failed("6")), "{silent:?} {replies:?}");
+        }
+    }
+}
+
+#[test]
+fn an_owner_started_again_behind_the_refusal_and_a_ledger_without_the_fill_read_check_6() {
+    let Some((cell, mut mem)) = restarted() else {
+        return;
+    };
+    let earlier = Record {
+        former: (A.to_owned(), FORMER),
+        ..recorded(&cell, &SERVED)
+    };
+    let cell = successor(cell, &earlier);
+    let (exit, result, _) = judged(&cell, &mut mem);
+    assert_eq!(
+        (exit, result),
+        (0, failed("6")),
+        "an open of a later session than the record's former and the ledger's lines"
+    );
+    drop(cell);
+
+    let Some((cell, mut mem)) = served(false) else {
+        return;
+    };
+    let record = recorded(&cell, &SERVED);
+    let cell = successor(cell, &record);
+    let (exit, result, _) = judged(&cell, &mut mem);
+    assert_eq!((exit, result), (0, failed("6")), "no line behind last_seq");
+    drop(cell);
+
+    let Some((cell, mut mem)) = served(true) else {
+        return;
+    };
+    let mut early = recorded(&cell, &SERVED);
+    let fills = KEYS - 1;
+    assert_eq!(pattern().acts()[KEYS as usize].op, Op::Invalidate);
+    early.last_acknowledged = Some(Last {
+        seq: fills,
+        key: fills,
+        at: "2026-12-24T09:59:30Z".to_owned(),
+    });
+    early.invalidated = Vec::new();
+    let cell = successor(cell, &early);
+    let (exit, result, _) = judged(&cell, &mut mem);
+    assert_eq!(
+        (exit, result),
+        (0, failed("6")),
+        "an invalidation behind last_seq"
+    );
+}
+
+#[test]
+fn a_refused_successor_s_record_is_refused_beside_a_peer_on_shared_reach_and_under_the_gated_owner()
+{
+    let Some((cell, mut mem)) = served(true) else {
+        return;
+    };
+    let record = recorded(&cell, &SERVED);
+    let mut cell = successor(cell, &record);
+    gated_former(&mut cell);
+    refused(&cell, &mut mem, "a peer beside the record");
+    cell.exercise.peer = None;
+
+    INSTANCE.set(Some(B.to_owned()));
+    refused(
+        &cell,
+        &mut mem,
+        "a record of another former cell than this host",
+    );
+    INSTANCE.set(Some(A.to_owned()));
+
+    let lodged = recorded(&cell, &[]);
+    given(&mut cell, &lodged);
+    refused(&cell, &mut mem, "a record with no reply and no word");
+    let other = Record {
+        cycle: record.cycle + 1,
+        ..record.clone()
+    };
+    given(&mut cell, &other);
+    refused(&cell, &mut mem, "a record of another cycle");
+    let path = given(&mut cell, &record);
+    let sessioned =
+        record
+            .line()
+            .replacen(r#""session":null"#, &format!(r#""session":{}"#, OWN + 2), 1);
+    std::fs::write(&path, sessioned).unwrap();
+    refused(&cell, &mut mem, "a session of a successor");
+    let coded = record.line().replacen("VolumeInUse", "IncorrectState", 1);
+    std::fs::write(&path, coded).unwrap();
+    refused(&cell, &mut mem, "another code of the provider");
+    let varied = record.line().replacen("SingleReach", "Conflict", 1);
+    std::fs::write(&path, varied).unwrap();
+    refused(&cell, &mut mem, "another variant of the product");
+    given(&mut cell, &record);
+
+    let shared = Mappings::sample().restated(SERIAL).unwrap();
+    shared.write(&cell.held());
+    refused(&cell, &mut mem, "a volume of shared reach");
+    std::fs::remove_file(super::super::binding::mappings_path(&cell.held())).unwrap();
+    refused(&cell, &mut mem, "no mappings record");
+    Mappings::sample()
+        .of_one_host()
+        .unwrap()
+        .write(&cell.held());
+    std::fs::remove_file(cell.held().join("cell-pattern")).unwrap();
+    refused(&cell, &mut mem, "no pattern record");
+    cell.pattern_published();
+    let (exit, result, _) = judged(&cell, &mut mem);
+    assert_eq!(
+        (exit, result),
+        (0, passed()),
+        "the record on one host's reach"
+    );
+    drop(cell);
+
+    let (mut gated, mut mem) = gated_cell(Opened::Warm);
+    gated_noted(&gated, &gated_start(&gated, true));
+    gated.pattern_published();
+    let record = recorded(&gated, &SERVED);
+    gated.exercise.event = Event::Successor;
+    given(&mut gated, &record);
+    let workload = gated.exercise.snapshot().unwrap();
+    assert_eq!(
+        super::super::commands::last_open(&gated.exercise, &workload).map(drop),
+        Err(GATED_SUCCESSOR.to_owned())
+    );
+    refused(&gated, &mut mem, "a gated open");
+}
+
+#[test]
+fn a_takeover_s_record_with_no_peer_is_refused() {
+    let Some((cell, mut mem)) = served(true) else {
+        return;
+    };
+    let listed = Record {
+        successor: (B.to_owned(), Some(OWN + (1 << 32))),
+        excluded: Excluded::Listing {
+            detached: "2026-12-24T10:00:00Z".to_owned(),
+            at: [
+                "2026-12-24T10:05:00Z".to_owned(),
+                "2026-12-24T10:10:00Z".to_owned(),
+            ],
+        },
+        replies: vec![(Op::Fill, Outcome::Refused), (Op::Get, Outcome::Miss)],
+        ..recorded(&cell, &[])
+    };
+    let cell = successor(cell, &listed);
+    refused(&cell, &mut mem, "a takeover's record with no peer");
+    assert!(state::read(cell.dir(), LEDGER).unwrap().is_some());
+}

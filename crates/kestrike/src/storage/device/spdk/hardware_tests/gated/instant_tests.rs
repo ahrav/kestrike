@@ -1170,3 +1170,30 @@ fn the_gated_owner_of_a_later_tenure_exits_2_ahead_of_every_custody_step_beside_
         },
     );
 }
+
+/// The six words of the fixture owner's fill holds are words of neither gated reader. The crash's reader,
+/// which a gated start and a gated owner call first under either arm, refuses each, and the writes record's
+/// reader refuses each under the event arm.
+#[test]
+fn the_gated_readers_refuse_the_fixture_owner_s_six_words() {
+    let six = [
+        "data-begun",
+        "data-sent",
+        "data-written",
+        "published",
+        "ack-begun",
+        "acked",
+    ];
+    for word in six {
+        for arm in [None, Some("event"), Some("control")] {
+            let var = words(arm, Some(word));
+            let crash = Given::read(&crash_words(&var)).unwrap_err();
+            assert!(
+                crash.starts_with("KESTRIKE_CELL_INSTANT: "),
+                "{word}: {crash}"
+            );
+        }
+        let refused = named(&words(None, Some(word))).unwrap_err();
+        assert!(refused.ends_with(WORDS), "{word}: {refused}");
+    }
+}
