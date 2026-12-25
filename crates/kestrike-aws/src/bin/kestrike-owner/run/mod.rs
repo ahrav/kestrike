@@ -35,11 +35,11 @@
 //! - A mark of the running boot is lifted by a proven stop of this process alone, and a mark of another boot
 //!   by the admission that reads it stale. The run reads no option, no environment word and no operator's
 //!   word for a mark.
-//! - Behind a start or a stop that leaves a device in reach of memory, on a host with an IOMMU and on one
-//!   without, the process does not end: it prints the cause once, keeps its custody, its arena and the owner
-//!   lock, and waits to be contained. So no status of the table names such an end. On a listed host the mark
-//!   stands beside the held process, and where that process is ended from outside the boot's next start is
-//!   refused with status 10.
+//! - Behind a start or a stop that leaves a device in reach of memory, and behind a bring-up that unwinds,
+//!   on a host with an IOMMU and on one without, the process does not end: it prints the cause once, keeps
+//!   its custody, its arena and the owner lock, and waits to be contained. So no status of the table names
+//!   such an end. On a listed host the mark stands beside the held process, and where that process is ended
+//!   from outside the boot's next start is refused with status 10.
 //! - The statuses stand in one table (`exits`), which the usage text prints.
 
 mod exits;

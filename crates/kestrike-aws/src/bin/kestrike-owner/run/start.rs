@@ -24,7 +24,8 @@
 //!   read, or whose mappings are another instance's or another boot's, ends there, on a listed host and on
 //!   an unlisted one.
 //! - KEPT-IN-REACH: an end that left a device in reach keeps the process (`hold`) and returns no status, on
-//!   a host with an IOMMU and on one without.
+//!   a host with an IOMMU and on one without, and so does a bring-up that unwinds, which ran no release. A
+//!   kept process keeps what its stage held: the stage is never dropped.
 //!
 //! Behind a dataplane that came up, the word ends in this build: its body hands the transport back at once,
 //! the release runs, and one line names the incarnation and the label the command line gave.
@@ -32,6 +33,7 @@
 use std::ffi::OsString;
 use std::fmt::Display;
 use std::io::{self, Write};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -42,7 +44,7 @@ use kestrike::host::keys::PrincipalKeys;
 use kestrike::host::lab::LabStop;
 use kestrike::host::link::Incarnation;
 use kestrike::host::plan::{self, Plan};
-use kestrike::native::{Returned, bring_up};
+use kestrike::native::{Ended, Returned, bring_up};
 use kestrike::storage::{CpuSet, EngineBudget, LinuxPlatform};
 
 use super::exits::{End, LABELS, usage, word};
@@ -113,6 +115,44 @@ pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
 pub(crate) enum Custody<T> {
     Released(T),
     Kept(String),
+}
+
+/// What `up`, the bring-up with its release, left behind it for a run of `words` (KEPT-IN-REACH): the custody
+/// of its end, or of its unwind, which stops here. An unwind is kept, since it ran no release and where it
+/// began cannot be told, and so is an end that left a device in reach of memory (`hold::in_reach`), each with
+/// its cause. Every other end is released, with the run's last line.
+pub(crate) fn left(words: &Words, up: impl FnOnce() -> Ended<(), String>) -> Custody<String> {
+    let ended = match catch_unwind(AssertUnwindSafe(up)) {
+        Ok(ended) => ended,
+        Err(unwound) => {
+            // The payload is neither read nor dropped: its drop is code of the frame that unwound.
+            std::mem::forget(unwound);
+            let why = "the dataplane's start unwound and ran no release; a device may be left in reach of \
+                       memory";
+            return Custody::Kept(why.to_owned());
+        }
+    };
+    let reach = in_reach(&ended);
+    let release = match ended.release {
+        Ok(_) => String::new(),
+        Err(held) => {
+            let (stage, cause, ran) = (held.stage, held.cause, held.ran);
+            format!("; its release is held at {stage:?} behind {ran:?}: {cause:?}")
+        }
+    };
+    let line = match ended.body {
+        Err(refused) => format!("the dataplane did not start: {refused:?}{release}"),
+        Ok(()) => format!(
+            "incarnation {} behind the last end {}: the dataplane came up under the owner's stage and this \
+             build's word ends there: it runs no incarnation{release}",
+            words.incarnation.get(),
+            word(words.ended)
+        ),
+    };
+    match reach {
+        true => Custody::Kept(format!("{line}; a device is left in reach of memory")),
+        false => Custody::Released(line),
+    }
 }
 
 /// Runs `up`, the bring-up and its release, under the rule of the boot's mark (MARK-BEFORE-MEMORY), in the
@@ -230,7 +270,7 @@ impl Start<'_> {
         let identity = (self.identity)();
         let boot = identity.as_ref().map(|(_, boot)| boot.as_str());
         let listed = dataplane.dma.allow_no_iommu;
-        // The bring-up and its release, to the line of an end that left no device in reach.
+        // The bring-up and its release, to the custody they left.
         let up = || {
             let mappings = match lock.mappings() {
                 Ok(mappings) => mappings,
@@ -250,37 +290,24 @@ impl Start<'_> {
             }
             let mut stage = Stage::new(self.host, &lock, &mappings, config.limits);
             let mut budget = EngineBudget::new(plan::BUDGET);
-            let ended = bring_up(
-                &dataplane,
-                &mappings,
-                &lock,
-                Arc::new(Parked),
-                LinuxPlatform,
-                &mut budget,
-                &mut stage,
-                |dataplane, _| (Returned::Transport(dataplane.transport), ()),
-            );
-            let reach = in_reach(&ended);
-            let release = match ended.release {
-                Ok(_) => String::new(),
-                Err(held) => {
-                    let (stage, cause, ran) = (held.stage, held.cause, held.ran);
-                    format!("; its release is held at {stage:?} behind {ran:?}: {cause:?}")
-                }
-            };
-            let line = match ended.body {
-                Err(refused) => format!("the dataplane did not start: {refused:?}{release}"),
-                Ok(()) => format!(
-                    "incarnation {} behind the last end {}: the dataplane came up under the owner's stage \
-                     and this build's word ends there: it runs no incarnation{release}",
-                    words.incarnation.get(),
-                    word(words.ended)
-                ),
-            };
-            match reach {
-                true => Custody::Kept(format!("{line}; a device is left in reach of memory")),
-                false => Custody::Released(line),
+            let custody = left(words, || {
+                bring_up(
+                    &dataplane,
+                    &mappings,
+                    &lock,
+                    Arc::new(Parked),
+                    LinuxPlatform,
+                    &mut budget,
+                    &mut stage,
+                    |dataplane, _| (Returned::Transport(dataplane.transport), ()),
+                )
+            });
+            if let Custody::Kept(_) = custody {
+                // What the stage holds stays with the kept process: a bound claim's device lock, and a
+                // controller no stop was proven for.
+                std::mem::forget(stage);
             }
+            custody
         };
         let (mut line, unlifted) = match guarded(&lock, boot, listed, up) {
             Ok((Custody::Released(line), unlifted)) => (line, unlifted),
