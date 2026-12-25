@@ -2291,6 +2291,7 @@
             "failover::zone_loop::tests::replace::attach_host::a_rejected_replacement_whose_attach_host_is_lost_keeps_its_attempt_for_the_operator",
             "failover::zone_loop::tests::replace::attach_host::a_lost_attach_host_ends_no_attempt_on_a_tick_that_reads_the_active_volume_healthy",
             "failover::zone_loop::tests::replace::barrier::a_hold_or_a_same_volume_takeover_behind_the_witness_s_reads_takes_no_detach",
+            "failover::zone_loop::tests::replace::barrier::a_flip_marks_each_ended_host_whichever_of_them_stands_first_in_the_record",
             "failover::zone_loop::tests::replace::barrier::order::a_flip_whose_witness_read_the_takeover_s_mark_refuses_ahead_of_every_write",
             "failover::zone_loop::tests::replace::barrier::order::one_deferred_end_past_both_bounds_is_told_once_a_tick",
             "failover::zone_loop::tests::replace::barrier::order::a_second_displaced_host_waits_under_a_hold_for_the_owner_s_mark_and_is_marked_behind_it",

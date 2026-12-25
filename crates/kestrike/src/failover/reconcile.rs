@@ -4603,13 +4603,8 @@ fn deposed_end(held: &VolumeRecord, seq: u32, lookup: Option<InstanceId>) -> Opt
 /// flip still reads the owner's entry as live. If `witness` identifies an instance for the owner's live unbound
 /// entry, `marked` returns `None` if `held` already binds that instance or `given` contains it. Otherwise, `marked`
 /// binds the entry to that instance for retirement. `marked` preserves live entries for hosts in `kept`.
-/// At [`MAX_EVENTS`] entries a `Detach` replaces a gone entry that `removable_gone`
-/// yields for its host; `marked` relies on the caller's successful `fenced` check with two empty listings when it
-/// replaces a gone entry.
-///
-/// `marked` returns `None` to refuse the flip if a required `Detach` would exceed [`MAX_EVENTS`] and
-/// `removable_gone` finds no entry to replace, if the sequence numbers are exhausted, or if a live unbound attach's
-/// looked-up instance matches one bound to another `Attach` or `Ended` entry.
+/// `marked` returns `None` when a live, unbound attach looks up an instance that `held` already binds or that an
+/// earlier entry of the scan took.
 fn marked(
     held: &VolumeRecord,
     witness: &Displacement,
@@ -4662,15 +4657,9 @@ fn marked(
         (entry.kind, entry.instance) = (EventKind::Ended, Some(instance));
         ended.push((entry.host, entry.seq, entry.era));
     }
-    for (host, seq, era) in ended {
-        if next.latest(host).is_none_or(|(latest, _)| latest != seq) {
-            continue;
-        }
-        if next.events.len() >= MAX_EVENTS {
-            let shed = next.removable_gone(host).next()?;
-            next.events.remove(shed);
-        }
-        next.push(EventKind::Detach, host, era)?;
+    ended.retain(|&(host, seq, _)| next.latest(host).is_some_and(|(latest, _)| latest == seq));
+    for (at, &(host, _, era)) in ended.iter().enumerate() {
+        next = with_mark(&next, (host, era), ended.len() - at, |_| true)?;
     }
     Some(next)
 }

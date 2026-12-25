@@ -1081,6 +1081,42 @@ fn a_flip_s_mark_keeps_a_gone_entry_whose_older_attach_the_flip_ends() {
     }
 }
 
+#[test]
+fn a_flip_marks_each_ended_host_whichever_of_them_stands_first_in_the_record() {
+    use crate::failover::records::MAX_EVENTS;
+    use EventKind::{Attach, Detach, Ended, Gone};
+    for own_first in [true, false] {
+        let (cell, lost) = flip_tick();
+        let free = unrecorded_hosts(&cell, lost.active);
+        let (own, third) = (free[0], free[1]);
+        let bound = |host: Host| Some(instance(host.get()));
+        plant_record(&cell, lost.active, |held| {
+            let era = held.events[0].era;
+            let mut ended = [(Ended, own, bound(own)), (Ended, third, bound(third))];
+            if !own_first {
+                ended.reverse();
+            }
+            let older = [(Attach, own, None), (Gone, own, bound(own))];
+            for (kind, host, bound) in older.into_iter().chain(ended) {
+                held.push(kind, host, era).unwrap();
+                held.events.last_mut().unwrap().instance = bound;
+            }
+            while held.events.len() < MAX_EVENTS - 1 {
+                held.push(Detach, host(910), era).unwrap();
+            }
+        });
+        let flip = looked_up_flip(&cell);
+        let row = format!("the host with its own gone entry first {own_first}");
+        assert!(matches!(flip, Ok(Flip::Flipped(_))), "{row}: {flip:?}");
+        let held = record_of(&cell, lost.active);
+        for host in [own, third] {
+            let entry = held.marked(host).map(|(_, instance)| instance);
+            assert_eq!(entry, bound(host), "{row}: {host:?}: {held:?}");
+        }
+        assert_eq!(held.events.len(), MAX_EVENTS, "{row}");
+    }
+}
+
 /// Before each pairing opportunity, `moved_each_settle_period` writes one record back unchanged to move its version,
 /// cycling through `keys`. It returns the fence's start time and the time of the first `Fence` alarm.
 fn moved_each_settle_period(cell: &mut Cell, lost: &Lost, keys: &[Key]) -> (u64, u64) {
