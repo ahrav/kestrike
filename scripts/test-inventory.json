@@ -360,6 +360,7 @@
             "storage::device::spdk::hardware_tests::cell::binding::forward_tests::a_clean_stop_whose_last_run_lands_in_the_pick_that_latches_the_loss_leaves_no_owner_file",
             "storage::device::spdk::hardware_tests::cell::binding::forward_tests::the_capped_driver_and_its_table_read_the_loss_the_inner_driver_latches",
             "storage::device::spdk::hardware_tests::cell::binding::quiet_tests::a_hugepage_count_above_0_refuses_the_environment_on_a_host_with_no_iommu_and_refuses_the_proof",
+            "storage::device::spdk::hardware_tests::cell::binding::quiet_tests::a_mark_that_holds_other_bytes_at_the_proof_s_end_stands_and_refuses_the_start_at_the_removal",
             "storage::device::spdk::hardware_tests::cell::binding::quiet_tests::a_second_incarnation_and_a_bind_each_keep_the_proof_from_the_controller",
             "storage::device::spdk::hardware_tests::cell::binding::quiet_tests::a_start_under_a_mark_of_this_boot_starts_its_environment_behind_the_proof_that_lifts_the_mark",
             "storage::device::spdk::hardware_tests::cell::binding::quiet_tests::a_start_whose_proof_is_refused_keeps_the_mark_and_starts_no_environment",

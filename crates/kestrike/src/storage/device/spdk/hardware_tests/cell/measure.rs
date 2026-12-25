@@ -324,17 +324,12 @@ pub(crate) fn hugepages_pooled(host: &Host) -> Result<(), String> {
         Some(count) => Err(format!("hugepages: {name} reads {count}, above 0")),
         None => Err(format!("hugepages: {name} cannot be read as a count")),
     };
-    let setting = shown(
-        proc,
-        libc::PROC_SUPER_MAGIC,
-        &proc.join(OVERCOMMIT),
-        ATTRIBUTE_BYTES,
-    );
-    let setting = setting.and_then(|bytes| String::from_utf8(bytes).ok());
-    refused(
-        &OVERCOMMIT,
-        setting.and_then(|text| text.trim().parse().ok()),
-    )?;
+    let counted = |root: &Path, own: libc::c_long, path: &Path| -> Option<u64> {
+        let bytes = shown(root, own, path, ATTRIBUTE_BYTES)?;
+        std::str::from_utf8(&bytes).ok()?.trim().parse().ok()
+    };
+    let setting = counted(proc, libc::PROC_SUPER_MAGIC, &proc.join(OVERCOMMIT));
+    refused(&OVERCOMMIT, setting)?;
     let sizes = sys.join(HUGEPAGE_SIZES);
     let listed = shown_directory(sys, &sizes).and_then(|()| fs::read_dir(&sizes));
     let mut names: Vec<_> = match listed.and_then(Iterator::collect::<io::Result<Vec<_>>>) {
@@ -347,9 +342,9 @@ pub(crate) fn hugepages_pooled(host: &Host) -> Result<(), String> {
     }
     for size in names {
         for count in OUTSIDE_POOL {
-            let read = shown_attribute(sys, &sizes.join(&size).join(count));
+            let read = counted(sys, libc::SYSFS_MAGIC, &sizes.join(&size).join(count));
             let named = format!("{}/{count}", size.to_string_lossy());
-            refused(&named, read.and_then(|text| text.parse().ok()))?;
+            refused(&named, read)?;
         }
     }
     Ok(())

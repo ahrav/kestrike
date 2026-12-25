@@ -1155,8 +1155,9 @@ A refused step leaves the mark, nothing mapped and no environment. The start's l
 `reboot the host before the next bind`: the cell then reboots the host, by a platform reset and no kexec,
 behind which the mark reads stale and is removed. A function with a function-level reset is refused, and so
 is a host whose hugepage overcommit setting, or whose overcommit or surplus count of a size, reads above 0 or
-as no count; such a host is refused at every start with no IOMMU, a mark or none, by a reason that starts
-with `hugepages`. A release under the mark stays refused until a start has made the proof and ended clean.
+as no count; such a host is refused at every start with no IOMMU, a mark or none: by a reason that starts
+with `hugepages` where no mark stands, and under a mark by the mark's line with that reason inside it. A
+release under the mark stays refused until a start has made the proof and ended clean.
 
 The proof covers what the controller writes from then on and undoes no write made before it. The stretch at
 the kill, from the release of the dead owner's memory to the close of its device file, is closed by an IOMMU

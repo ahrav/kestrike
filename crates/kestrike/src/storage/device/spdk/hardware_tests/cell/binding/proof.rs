@@ -37,11 +37,11 @@ pub(crate) fn quiet(host: &Host, nvme: &Recorded, state: &Path, boot: &str) -> R
     )
 }
 
-/// `proved` reads the stop mark of `state` ahead of an environment, and lifts a mark of this boot behind the proof that `controller`, the volume's controller at `bdf`, is quiet while it cannot write memory, and by nothing else. Its caller holds the owner lock of `state` and has started no environment. A mark of this boot is the mark a killed owner leaves: for it `proved` reads the host's hugepage counts, takes the lock of the controller's address as the driver's attach takes it, and walks the proof under both locks; the proof's last step is [`lifted`]. The address lock is given back with the return, ahead of the driver's own. Every other reading is [`marked`]'s, with no call of `controller`: no mark and a stale mark pass, and a malformed one refuses.
+/// `proved` reads the stop mark of `state` ahead of an environment, and lifts a mark of this boot behind the proof that `controller`, the volume's controller at `bdf`, is quiet while it cannot write memory, and by nothing else. Its caller holds the owner lock of `state` and has started no environment. A mark of this boot is the mark a killed owner leaves: for it `proved` takes the lock of the controller's address as the driver's attach takes it, reads the host's hugepage counts, and walks the proof, all under both locks; the proof's last step is [`lifted`]. The address lock is given back with the return, ahead of the driver's own. Every other reading is [`marked`]'s, with no call of `controller`: no mark and a stale mark pass, and a malformed one refuses.
 ///
 /// # Errors
 ///
-/// [`marked`]'s line for a malformed mark. Under a mark of this boot, one line that names what refused, a hugepage count, the address lock or the proof's step, and ends with the standing words on the reboot. The mark stands behind every refusal but that of the proof's last step, the removal's own.
+/// [`marked`]'s line for a malformed mark. Under a mark of this boot, one line that names what refused, the address lock, a hugepage count or the proof's step, and ends with the standing words on the reboot. The mark stands behind every refusal, that of the proof's last step included: the removal takes an entry only while it holds this boot's id.
 pub(crate) fn proved<C: Controller>(
     host: &Host,
     controller: &C,
@@ -58,12 +58,12 @@ pub(crate) fn proved<C: Controller>(
             "a driver's stop was unproven in this boot, and no proof of a quiet controller lifts its mark: {why}: {REBOOT}"
         )
     };
-    hugepages_pooled(host).map_err(|why| refused(&why))?;
     let locks = host.0.under_root(Path::new(bind::DEVICE_LOCKS));
     let _address = bind::DeviceLock::acquire(&locks, bdf).map_err(|error| {
         let held = format_args!("the lock of the controller's address: {:?}", error.kind());
         refused(&held)
     })?;
+    hugepages_pooled(host).map_err(|why| refused(&why))?;
     admitted(controller, pause, |proof| lifted(state, boot, proof))
         .map_err(|refusal| refused(&refusal))
 }
