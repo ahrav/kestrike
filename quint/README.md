@@ -3622,8 +3622,8 @@ medium still holds under the earlier sessions, and it stays unnamed until the
 tenure's first publish. A cold tenure that is lost before that publish opens
 cold again.
 The model keeps `recover` on a damaged history beside the fallback, so both
-the fault-local load the accepted contract states and the refusal the Rust
-load takes today are in its scheduler. The fallback empties the durable
+the fault-local load that `Retained` states and the whole-load refusal that
+the ruled bound accepts are in its scheduler. The fallback empties the durable
 evidence `Retained` reads, so a cold open is held to `DroppedNeverReturns`
 and loses the whole set by design. The refusal's other causes, the drop's
 conditions and the record's version are outside this model; the Rust tests
