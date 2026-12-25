@@ -192,7 +192,7 @@
   {"case": "a_committed_handoff_releases_a_moved_shard_on_its_targets_lineage_recovery_read_at_its_own_bump",
    "document": "crates/kestrike/src/failover/rollout/gate.rs",
    "region": [],
-   "count": {"shown.handled = shown.handled || handled(exits(action, observation));": 1, "shown.ended = shown.ended || handled(ended_exits(action, observation));": 1, "let (grade, lineage) = graded(action, observation, bounds);": 1, "shown.recovered |= lineage == Lineage::Unlabeled;": 1, "shown.labeled |= lineage == Lineage::Transfer;": 1, "(shown.handled && (shown.recovered || shown.labeled)) || (shown.ended && shown.labeled)": 1, "false => (row.latched).read(&row.action, observation, bounds),": 1, "&& (restart || row.latched.releases())": 1, "latched: Latched::default(),": 3}},
+   "count": {"shown.handled = shown.handled || handled(exits(action, observation));": 1, "shown.ended = shown.ended || handled(ended_exits(action, observation));": 1, "let (grade, lineage) = graded(action, observation, bounds);": 1, "shown.recovered |= lineage == Lineage::Unlabeled;": 1, "shown.labeled |= lineage == Lineage::Transfer;": 1, "(shown.handled && (shown.recovered || shown.labeled)) || (shown.ended && shown.labeled)": 1, "false => (row.latched).read(&row.action, observation, bounds),": 1, "&& (restart || row.latched.releases())": 1, "latched: Latched::default(),": 2}},
   {"case": "a_committed_handoff_releases_a_moved_shard_on_its_targets_lineage_recovery_read_at_its_own_bump",
    "document": "crates/kestrike/src/failover/restart.rs",
    "region": [],

@@ -1455,7 +1455,7 @@
   {"case": "a_committed_activation_compares_each_release_entry_with_the_format_set_its_artifact_declares",
    "document": "crates/kestrike/src/failover/rollout/formats.rs",
    "region": [{"after": "pub fn compatible("}],
-   "order": ["if !new.reads_all(&old) {", "return Err(FormatRefusal::TargetReads(family));"]},
+   "order": ["let (reads, read) = (old.reads_all(&new), new.reads_all(&old));", "let newest = family == Family::Link && (reads || read);", "if !read && !newest {", "return Err(FormatRefusal::TargetReads(family));"]},
   {"case": "a_committed_activation_blocks_a_warm_restart_on_a_clock_the_shipped_reader_cannot_trust",
    "document": "crates/kestrike/src/storage/volume/clock.rs",
    "region": [{"after": "fn recovery_sample("}, {"before": "fn pair_serves("}],
