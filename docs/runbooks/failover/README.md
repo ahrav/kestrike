@@ -911,8 +911,10 @@ two `sync` commands write out the file and its directory entry, which holds
 across a power cut on a file system that honors them. A new unit starts
 behind those three exits of 0. On a host whose unit ran before the file
 existed, the provisioning carries each hold of step R1 that the evidence of
-earlier runs shows standing: behind the first line it appends one `hold`
-line for each, the first with the unit's recorded state ahead of the holds.
+earlier runs shows standing: the one `printf` of the provisioning command
+takes, behind the first line, one `hold` line for each as a further
+argument, the first with the unit's recorded state ahead of the holds, so
+that the file never stands with its first line alone on such a host.
 Where that evidence does not show which holds stand, and where a provisioned
 file is lost, the file stays absent, which stands as a hold, and the
 escalation contact of the runbook that reads it decides the lines of a new

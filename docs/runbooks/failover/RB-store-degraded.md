@@ -343,8 +343,9 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
 - **Target proof:** every unit `kestrike-reconciler` whose configuration names `{store_table}`: the reconciler
   of each zone that shares the table, on its own `{reconciler_host}`.
 - **Action:** on each of them, in one shell of root on its host, since root alone writes `{hold_file}`, take the unit's lock:
-  `exec 8<{hold_file} && flock --nonblock 8 && echo locked`. Read no hold and write no line without `locked`. Where the open
-  fails, the file stands as a hold, as the rule below states. Where the `flock` exits 1,
+  `exec 8<{hold_file} && flock --nonblock 8 && [ /dev/fd/8 -ef {hold_file} ] && echo locked`. Read no hold and write no line without `locked`. Where the open
+  fails, the file stands as a hold, as the rule below states, and so does a name that no longer names
+  the locked file, where the comparison behind the `flock` fails. Where the `flock` exits 1,
   take the lock again until the Timeout has passed. A unit whose lock is not taken is still disabled and
   stopped: make the disable, its sync, the reads of the start paths and the stop below without the lock and
   without a line, record each in the Evidence, and count the unit as not shown held (the Deviation).

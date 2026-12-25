@@ -612,7 +612,7 @@
   [RB-store-degraded step R1](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore) stands for
   this unit, under the unit's lock and by the rule in that step's Action, which states the lock, when a hold
   stands, when it has ended and what a file that cannot be read shows:
-  `exec 8<{hold_file} && flock --nonblock 8 && echo locked`, then `cat /dev/fd/8`, then `exec 8<&-`. A repair
+  `exec 8<{hold_file} && flock --nonblock 8 && [ /dev/fd/8 -ef {hold_file} ] && echo locked`, then `cat /dev/fd/8`, then `exec 8<&-`. A repair
   of the directory file takes `{directory_lock}` first, by part 1 of
   [the directory-file edit rules](README.md#editing-the-directory-file), and the unit's lock second, and then
   runs the edit as a caller that holds the directory lock. The
