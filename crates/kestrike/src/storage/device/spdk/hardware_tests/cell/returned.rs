@@ -4,9 +4,9 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use super::exercise::{Exercise, blank_book, identity_serial, ordinals};
+use super::exercise::{Exercise, identity_serial, ordinals};
 use super::inputs::Base;
-use super::ledger::{Book, Header, Ledger};
+use super::ledger::{Book, Ledger};
 use super::owner::Opened;
 use super::pattern::Pattern;
 use super::replace::{Change, GENERATION, changed, session_of};
@@ -29,19 +29,19 @@ fn former(ledger: &Ledger, successor: u64) -> usize {
     ledger.lines.iter().take_while(earlier).count()
 }
 
-/// `Some(written)` counts the ledger lines the returned pattern follows. It requires an `opening` accepted at the recorded successor generation and a nonempty ledger whose lines all predate that generation and match the prefix of `pattern` by `op`, `key`, and `version`.
+/// The returned `Book` is the open ledger that the returned pattern follows. It requires an `opening` accepted at the recorded successor generation and a nonempty ledger whose lines all predate that generation and match the prefix of `pattern` by `op`, `key`, and `version`.
 pub(crate) fn second(
     exercise: &Exercise,
     opening: &Opening,
     pattern: Pattern,
-) -> Result<(Pattern, Option<usize>), String> {
+) -> Result<(Pattern, Option<Book>), String> {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let successor = change_of(dir, base)?.map(|change| change.successor.generation);
     let succeeded = opening.open != Opened::Refused && opening.generation == successor;
     let Some(successor) = successor.filter(|_| succeeded) else {
         return Ok((pattern, None));
     };
-    let Some((ledger, _)) = Book::open(dir, &exercise.header())? else {
+    let Some((ledger, book)) = Book::open(dir, &exercise.header())? else {
         return Ok((pattern, None));
     };
     let written = ledger.lines.len();
@@ -53,17 +53,7 @@ pub(crate) fn second(
         return Ok((pattern, None));
     }
     let base = pattern.above(written)?;
-    Ok((pattern.starting_at(base)?, Some(written)))
-}
-
-pub(crate) fn book(dir: &Path, header: &Header, follows: Option<usize>) -> Result<Book, String> {
-    let Some(written) = follows else {
-        return blank_book(dir, header);
-    };
-    match Book::open(dir, header)? {
-        Some((ledger, book)) if ledger.lines.len() == written => Ok(book),
-        _ => Err("the ledger changed behind fill's read of its first pattern".to_owned()),
-    }
+    Ok((pattern.starting_at(base)?, Some(book)))
 }
 
 pub(crate) fn patterned(exercise: &Exercise, pattern: Pattern) -> Result<Pattern, String> {
@@ -92,7 +82,11 @@ pub(crate) enum Former {
 }
 
 /// `recorded` returns `Ok(None)` immediately for non-`Return` events. For `Return` on `Arm::Control`, it propagates `change_of` errors before returning `Ok(None)`. A fixture refusal with reason `SUPERSEDED` qualifies as `Tenured` when the identity serial matches `former.serial`, `open.generation` matches `former.generation`, `open.session` matches the session derived from `former.generation` and `former.attempts`, and every ledger line in the pre-successor prefix belongs to the former generation at or below that session.
-pub(crate) fn recorded(exercise: &Exercise, open: &Opening) -> Result<Option<Former>, String> {
+pub(crate) fn recorded(
+    exercise: &Exercise,
+    open: &Opening,
+    ledger: &Ledger,
+) -> Result<Option<Former>, String> {
     if exercise.event != Event::Return {
         return Ok(None);
     }
@@ -114,10 +108,7 @@ pub(crate) fn recorded(exercise: &Exercise, open: &Opening) -> Result<Option<For
             let named = identity_serial(dir, base).is_ok_and(|serial| serial == former.serial);
             let tenured = open.generation == Some(former.generation)
                 && tenure.is_some_and(|tenure| open.session == Some(tenure));
-            let ledger = Book::open(dir, &exercise.header())?.map(|(ledger, _)| ledger);
-            let first = ledger.as_ref().map_or(&[][..], |ledger| {
-                &ledger.lines[..self::former(ledger, successor)]
-            });
+            let first = &ledger.lines[..self::former(ledger, successor)];
             let under = first.iter().all(|line| {
                 line.session >> 32 == former.generation
                     && tenure.is_some_and(|tenure| line.session <= tenure)

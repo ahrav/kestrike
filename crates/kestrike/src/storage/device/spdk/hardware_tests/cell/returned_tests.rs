@@ -18,7 +18,7 @@ use super::pattern::{Act, Fate, Pattern};
 use super::record::{Binding, IDENTITY, identity};
 use super::replace::{Change, GENERATION, Held, Report, Side, change_record};
 use super::replace_tests::{BOOT, device, listed, open_of, publish, session, started};
-use super::returned::{Former, SUPERSEDED, book, patterned, readmitted, recorded, refused, ruled};
+use super::returned::{Former, SUPERSEDED, patterned, readmitted, recorded, refused, ruled};
 use super::rules::{Arm, Event, Opening};
 use super::rules_tests::{KEYS, SEED, pattern};
 use super::state;
@@ -370,6 +370,7 @@ fn saved(pattern: &Pattern) -> HashMap<u64, u64> {
 
 #[test]
 fn a_second_fill_behind_a_generation_change_writes_a_pattern_above_the_first_under_the_successor() {
+    let _quiet = super::binding::spawn_quiet();
     for reach in REACHES {
         let (cycle, pattern) = (replaced(reach), pattern());
         let first = cycle.ledger();
@@ -411,6 +412,7 @@ fn a_second_fill_behind_a_generation_change_writes_a_pattern_above_the_first_und
 
 #[test]
 fn a_second_fill_with_no_generation_record_of_the_cycle_exits_2_and_writes_nothing() {
+    let _quiet = super::binding::spawn_quiet();
     let pattern = pattern();
     let unrecorded = |cycle: &Cycle| cycle.unrecorded();
     let elsewhere = |cycle: &Cycle| drop(cycle.recorded_elsewhere());
@@ -444,6 +446,7 @@ fn a_second_fill_with_no_generation_record_of_the_cycle_exits_2_and_writes_nothi
 
 #[test]
 fn a_second_fill_behind_a_cut_first_fill_starts_above_the_act_the_former_may_hold_unacknowledged() {
+    let _quiet = super::binding::spawn_quiet();
     for reach in REACHES {
         let (cycle, pattern) = (Cycle::new(reach), pattern());
         let acts = pattern.acts();
@@ -476,6 +479,7 @@ fn a_second_fill_behind_a_cut_first_fill_starts_above_the_act_the_former_may_hol
 
 #[test]
 fn a_first_pattern_followed_by_refills_or_a_refused_open_takes_no_second_fill() {
+    let _quiet = super::binding::spawn_quiet();
     let (pattern, reach) = (pattern(), REACHES[0]);
     let refilled = replaced(reach);
     let once = (0..KEYS).find(|&key| pattern.fate(key) == Fate::Once);
@@ -504,6 +508,7 @@ fn a_first_pattern_followed_by_refills_or_a_refused_open_takes_no_second_fill() 
 
 #[test]
 fn the_successor_s_first_fill_is_the_first_pattern_and_its_own_cut_fill_takes_no_second() {
+    let _quiet = super::binding::spawn_quiet();
     let pattern = pattern();
     let acts = pattern.acts();
     for reach in REACHES {
@@ -537,22 +542,8 @@ fn the_successor_s_first_fill_is_the_first_pattern_and_its_own_cut_fill_takes_no
 }
 
 #[test]
-fn a_second_fill_s_book_is_the_ledger_of_the_line_count_that_fill_read() {
-    let cycle = replaced(REACHES[0]);
-    let (dir, header) = (cycle.held(), cycle.exercise.header());
-    let written = cycle.ledger().lines.len();
-    assert!(book(&dir, &header, Some(written)).is_ok());
-    let changed = "the ledger changed behind fill's read of its first pattern";
-    for other in [written - 1, written + 1] {
-        let refused = book(&dir, &header, Some(other)).map(drop);
-        assert_eq!(refused, Err(changed.to_owned()));
-    }
-    let held = "the ledger holds acts: a cycle's pattern is written once";
-    assert_eq!(book(&dir, &header, None).map(drop), Err(held.to_owned()));
-}
-
-#[test]
 fn a_return_refused_by_the_store_passes_with_its_order_shown_behind_the_successor_s_fill() {
+    let _quiet = super::binding::spawn_quiet();
     for reach in REACHES {
         let unfilled = replaced(reach);
         unfilled.give_back(&reach.superseded(), Some(Ended::Failed));
@@ -574,6 +565,7 @@ fn a_return_refused_by_the_store_passes_with_its_order_shown_behind_the_successo
 
 #[test]
 fn each_other_open_of_the_former_disk_behind_the_change_reads_check_5() {
+    let _quiet = super::binding::spawn_quiet();
     let pattern = pattern();
     let (none, served) = (HashMap::new(), saved(&pattern));
     type Row<'r> = (
@@ -659,6 +651,7 @@ fn each_other_open_of_the_former_disk_behind_the_change_reads_check_5() {
 
 #[test]
 fn a_store_s_refusal_that_the_records_of_the_cycle_do_not_hold_reads_check_5() {
+    let _quiet = super::binding::spawn_quiet();
     let (pattern, failed) = (pattern(), (false, "check:5", None));
     for reach in REACHES {
         let unchanged = Cycle::new(reach);
@@ -704,6 +697,7 @@ fn a_store_s_refusal_that_the_records_of_the_cycle_do_not_hold_reads_check_5() {
 
 #[test]
 fn a_stale_session_return_reads_unshown_with_no_generation_change_and_beside_one() {
+    let _quiet = super::binding::spawn_quiet();
     let pattern = pattern();
     let stale = refusal("StaleSession", Some((1, 1)));
     let unshown = (true, "StaleSession", Some("unshown"));
@@ -731,6 +725,7 @@ fn a_stale_session_return_reads_unshown_with_no_generation_change_and_beside_one
 
 #[test]
 fn a_second_pattern_at_or_below_a_version_of_the_first_is_a_ledger_check_refuses() {
+    let _quiet = super::binding::spawn_quiet();
     for reach in REACHES {
         let (cycle, pattern) = (replaced(reach), pattern());
         let low = pattern.clone().starting_at(2).unwrap();
@@ -769,6 +764,7 @@ fn another() -> Result<(), Unclaimed> {
 
 #[test]
 fn the_former_disk_under_return_takes_the_identity_record_and_no_other_entry_changes() {
+    let _quiet = super::binding::spawn_quiet();
     for reach in REACHES {
         let cycle = stopped(reach);
         let a = device(cycle.base(), reach.a.0);
@@ -793,6 +789,7 @@ fn the_former_disk_under_return_takes_the_identity_record_and_no_other_entry_cha
 
 #[test]
 fn any_other_disk_event_or_directory_leaves_the_identity_record_and_start_refuses_as_it_did() {
+    let _quiet = super::binding::spawn_quiet();
     for reach in REACHES {
         let cycle = stopped(reach);
         let (a, b) = (
@@ -832,6 +829,7 @@ fn any_other_disk_event_or_directory_leaves_the_identity_record_and_start_refuse
 
 #[test]
 fn a_return_start_exits_2_with_nothing_written_where_its_directory_does_not_admit_the_bind() {
+    let _quiet = super::binding::spawn_quiet();
     let staged = |cycle: &Cycle| {
         let name = format!("{IDENTITY}.tmp");
         std::fs::write(cycle.held().join(name), b"").unwrap();
@@ -885,6 +883,7 @@ fn stored(generation: u64, attempts: u32, active: &str) -> Held {
 
 #[test]
 fn the_store_s_refusal_reads_superseded_with_the_last_tenure_of_the_former_generation() {
+    let _quiet = super::binding::spawn_quiet();
     let sessions = [4_294_967_300, 4_294_967_298];
     for (reach, session) in REACHES.into_iter().zip(sessions) {
         let cycle = returned(reach);
@@ -903,7 +902,8 @@ fn the_store_s_refusal_reads_superseded_with_the_last_tenure_of_the_former_gener
         assert_eq!(record, superseded, "{reach:?}");
         let line = open_record(cycle.base(), reach.recorded() + 1, &record);
         let open = Opening::parse(&line).expect("an open record of the form");
-        assert_eq!(recorded(&exercise, &open), Ok(Some(Former::Tenured)));
+        let tenured = recorded(&exercise, &open, &cycle.ledger());
+        assert_eq!(tenured, Ok(Some(Former::Tenured)));
 
         type Read<'r> = &'r dyn Fn() -> Result<Held, String>;
         let unread: Read<'_> = &|| Err("soak store: shard 1 does not decode".to_owned());
@@ -1016,21 +1016,24 @@ fn the_store_s_refusal_reads_superseded_with_the_last_tenure_of_the_former_gener
 
 #[test]
 fn a_return_s_check_reads_the_generation_record_in_both_arms_and_rules_in_the_event_arm() {
+    let _quiet = super::binding::spawn_quiet();
     for reach in REACHES {
         let cycle = returned(reach);
         let line = open_record(cycle.base(), reach.recorded() + 1, &reach.superseded());
         let open = Opening::parse(&line).unwrap();
-        assert_eq!(recorded(&cycle.returning(Arm::Control), &open), Ok(None));
+        let ledger = cycle.ledger();
+        let control = recorded(&cycle.returning(Arm::Control), &open, &ledger);
+        assert_eq!(control, Ok(None));
         for event in [Event::Plain, Event::Replace, Event::Successor, Event::Cut] {
             let other = Exercise {
                 event,
                 ..cycle.returning(Arm::Event)
             };
-            assert_eq!(recorded(&other, &open), Ok(None), "{event:?}");
+            assert_eq!(recorded(&other, &open, &ledger), Ok(None), "{event:?}");
         }
         let unread = cycle.recorded_elsewhere();
         for arm in [Arm::Event, Arm::Control] {
-            let refused = recorded(&cycle.returning(arm), &open);
+            let refused = recorded(&cycle.returning(arm), &open, &ledger);
             assert_eq!(refused, Err(unread.clone()), "{arm:?}");
             assert_eq!(cycle.check(arm, None), (2, None), "{arm:?}, {reach:?}");
         }

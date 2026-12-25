@@ -19,10 +19,10 @@ use super::exercise::{
     CHECK_RESERVE, FILL_RESERVE, OWNER_REMAINDER, OWNER_RESERVE, START_RESERVE, reserved,
 };
 use super::exercise::{
-    Ended, Exercise, Scene, USAGE, clean, composed, end_record, end_status, identity_serial,
-    in_host_time, last_start, last_start_of_all, open_record, open_row, opening, record_name,
-    serial_held, serial_named, serve, start_reading, start_record, started, successor_pattern,
-    tenure_record, unopened,
+    Ended, Exercise, Scene, USAGE, blank_book, clean, composed, end_record, end_status,
+    identity_serial, in_host_time, last_start, last_start_of_all, open_record, open_row, opening,
+    record_name, serial_held, serial_named, serve, start_reading, start_record, started,
+    successor_pattern, tenure_record, unopened,
 };
 use super::extend::Extending;
 use super::inputs::{Base, Launch, Reader};
@@ -3082,7 +3082,8 @@ pub(crate) fn filled_by<C: Call>(
     let filled = connect(exercise, &pattern, &opening).map_err(|error| (1, error));
     let filled = filled.and_then(|mut call| {
         let admitted = roomed(&exercise.base, "fill", FILL_RESERVE)?;
-        let written = (super::returned::book(dir, &exercise.header(), follows)).and_then(|book| {
+        let held = follows.map_or_else(|| blank_book(dir, &exercise.header()), Ok);
+        let written = held.and_then(|book| {
             let (record, standing) = patterned(exercise, &workload)?;
             if !standing {
                 state::publish(dir, PATTERN, record.as_bytes())
@@ -3406,14 +3407,14 @@ pub(crate) fn checked<'p, C: Call>(
         Ok(changed) => changed,
         Err(reason) => return usage(&reason),
     };
-    let returned = match super::returned::recorded(exercise, &opening) {
-        Ok(returned) => returned,
-        Err(reason) => return usage(&reason),
-    };
     let (ledger, mut book, strayed) = match ledgered(exercise, &pattern, &opening, peered) {
         Ok(read) => read,
         Err((2, reason)) => return usage(&reason),
         Err((_, reason)) => return failed(&reason),
+    };
+    let returned = match super::returned::recorded(exercise, &opening, &ledger) {
+        Ok(returned) => returned,
+        Err(reason) => return usage(&reason),
     };
     if let Some(why) = strayed {
         return failed(&why);
