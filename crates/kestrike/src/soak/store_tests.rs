@@ -5477,7 +5477,7 @@ fn a_reset_over_a_store_with_no_shard_record_refuses_a_plan_that_removes_a_stagi
 /// bytes that stood at the displaced name. Beside a watermark of the format this build writes, which no open
 /// converts, the same entry refuses no plan: the reset completes, and the next run is a first run. Where the
 /// look's load of that watermark fails at the lookup of the log's user, the look reads no format and refuses
-/// the plan over the entry, as over a watermark the open converts.
+/// the plan, reports the lookup error, and directs the operator to keep both files in place.
 #[test]
 fn a_reset_over_a_store_with_no_shard_record_refuses_a_plan_that_removes_the_entry_a_conversion_of_the_watermark_refuses_over()
  {
@@ -5499,7 +5499,7 @@ fn a_reset_over_a_store_with_no_shard_record_refuses_a_plan_that_removes_the_ent
     let saved = aside.join("watermark.displaced");
     plan_refused_then(
         "reset-plan-displaced",
-        interrupted,
+        &interrupted,
         displaced,
         (
             "the displaced name \"watermark.displaced\" holds an entry",
@@ -5513,6 +5513,18 @@ fn a_reset_over_a_store_with_no_shard_record_refuses_a_plan_that_removes_the_ent
         "the entry moved out of the store directory, behind the reset"
     );
     remove(&aside);
+    let (state, mut lock) = shardless("reset-plan-displaced-step");
+    interrupted(&state, &state.join(STORE_DIR));
+    let (ended, _) = reset_stopped_behind_its_first_removal(&mut lock);
+    drop(lock);
+    remove(&state);
+    assert!(
+        ended
+            .as_ref()
+            .is_err_and(|line| line.contains(displaced) && line.contains(out)),
+        "beside a watermark the open converts, the line tells the entry's move out of the store directory: \
+         {ended:?}"
+    );
     let (state, mut lock) = shardless("reset-plan-displaced-unconverted");
     let store = state.join(STORE_DIR);
     fs::write(state.join("authority"), b"a local record").unwrap();
@@ -5521,10 +5533,13 @@ fn a_reset_over_a_store_with_no_shard_record_refuses_a_plan_that_removes_the_ent
     OWNER_ERRNO.set(Some(libc::ENOENT));
     let (ended, removal) = reset_stopped_behind_its_first_removal(&mut lock);
     assert_eq!(OWNER_ERRNO.take(), None, "the look's load ran the lookup");
-    let ended = ended.unwrap_err();
-    assert!(
-        ended.contains(displaced) && ended.contains("so nothing is removed") && ended.contains(out),
-        "{ended}"
+    assert_eq!(
+        ended.unwrap_err(),
+        "soak store: the watermark's read failed and told no format version: No such file or directory (os \
+         error 2); with no shard record the entry that the displaced name \"watermark.displaced\" of the \
+         watermark resolves to may be for another build to judge, so nothing is removed: keep both files in \
+         place, start no owner over the store, and run the reset again once the watermark reads",
+        "the look's line where the load of the watermark failed at the lookup of the log's user"
     );
     assert!(!removal, "the refused plan reached no removal");
     assert_eq!([names(&store), names(&state)], stood, "every entry stands");
@@ -5843,11 +5858,11 @@ fn a_reset_s_look_behind_a_watermark_of_an_unread_version_refuses_a_plan_over_a_
     }
 }
 
-/// With a version-4 watermark, the look leaves an entry at the watermark's displaced name to the build that
-/// wrote the watermark: the reset refuses the plan with the load's cause and the writer's step before the
-/// first removal.
+/// With a version-4 watermark, the reset refuses the plan for an entry at the watermark's displaced name before
+/// the first removal. The error lists the versions this build reads (2 and 3) and directs the operator to run
+/// the reset with a lab build that reads version 4.
 #[test]
-fn a_reset_s_look_behind_a_watermark_of_an_unread_version_leaves_an_entry_at_the_displaced_name_to_the_writing_build()
+fn a_reset_s_look_behind_a_watermark_of_an_unread_version_leaves_an_entry_at_the_displaced_name_to_a_build_that_reads_it()
  {
     let (state, mut lock) = shardless("reset-unread-displaced");
     let store = state.join(STORE_DIR);
@@ -5862,12 +5877,12 @@ fn a_reset_s_look_behind_a_watermark_of_an_unread_version_leaves_an_entry_at_the
     let stood = (inodes(), [contents(&store), contents(&state)]);
     let (ended, removal) = reset_stopped_behind_its_first_removal(&mut lock);
     let told = ended.is_err_and(|line| {
-        line.contains("format version 4, this build reads versions 2 and 3")
-            && line.contains("the displaced name \"watermark.displaced\"")
-            && line.contains("the writing build's to judge")
-            && line.contains("so nothing is removed")
-            && line.contains("run the binary that wrote the watermark")
-            && !line.contains("move that entry out of the store directory")
+        line == "soak store: watermark: format version 4, this build reads versions 2 and 3; with no shard \
+                 record the entry that the displaced name \"watermark.displaced\" of the watermark resolves to \
+                 is for a build that reads that version to judge; a reset that stopped behind its removal \
+                 would leave a store the next open takes for a first run beside the volume's local records, \
+                 so nothing is removed: keep both files in place, start no owner over the store, and run the \
+                 reset of a lab build that reads that version"
     });
     let stands = (inodes(), [contents(&store), contents(&state)]) == stood;
     drop(lock);
@@ -5875,8 +5890,8 @@ fn a_reset_s_look_behind_a_watermark_of_an_unread_version_leaves_an_entry_at_the
     assert_eq!(
         (told, removal, stands),
         (true, false, true),
-        "(the look refuses the plan for the entry with the writer's step, the reset reached a removal, the \
-         watermark and the entry hold their inodes and every entry its bytes)"
+        "(the look refuses the plan for the entry with the step of a build that reads the version, the reset \
+         reached a removal, the watermark and the entry hold their inodes and every entry its bytes)"
     );
 }
 

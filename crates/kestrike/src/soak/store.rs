@@ -2071,15 +2071,16 @@ fn unguarded(
                 }
             }
     });
-    let held_back = |name: &str| match reading {
+    let held_back = |entry: &str| match reading {
         Some((LogReading::Unread(cause), _)) => Some(format!(
-            "soak store: watermark: {cause}; with no shard record the staging entry {name:?} of the watermark is for a build that reads that version to judge; {stopped}: keep both files in place, start no owner over the store, and run the reset of a lab build that reads that version"
+            "soak store: watermark: {cause}; with no shard record {entry} is for a build that reads that version to judge; {stopped}: keep both files in place, start no owner over the store, and run the reset of a lab build that reads that version"
         )),
         Some((LogReading::Failed, error)) => Some(format!(
-            "soak store: the watermark's read failed and told no format version: {error}; with no shard record the staging entry {name:?} of the watermark may be for another build to judge, so nothing is removed: keep both files in place, start no owner over the store, and run the reset again once the watermark reads"
+            "soak store: the watermark's read failed and told no format version: {error}; with no shard record {entry} may be for another build to judge, so nothing is removed: keep both files in place, start no owner over the store, and run the reset again once the watermark reads"
         )),
         _ => None,
     };
+    let staging_entry = |name: &str| format!("the staging entry {name:?} of the watermark");
     if kept && held_back("").is_none() {
         return Ok(());
     }
@@ -2090,7 +2091,7 @@ fn unguarded(
             nonempty,
         } = staging_kept(store, name, loads)?;
         if (staged || nonempty)
-            && let Some(line) = held_back(name)
+            && let Some(line) = held_back(&staging_entry(name))
         {
             return Err(line);
         }
@@ -2117,7 +2118,7 @@ fn unguarded(
             let (names, listed) = stored;
             let exact = |(name, entry): (&String, &(u64, u64))| *name == staging && *entry == file;
             if !names.iter().zip(listed).any(exact) {
-                return Err(held_back(&staging).unwrap_or_else(|| format!(
+                return Err(held_back(&staging_entry(&staging)).unwrap_or_else(|| format!(
                     "soak store: with no shard record the staging name {staging:?} of the watermark resolves to an entry that the store directory lists under no such name, over which the next open cannot stage a record of the watermark; {stopped}: remove that entry, with no owner started over the store meanwhile, and run the reset again"
                 )));
             }
@@ -2140,14 +2141,12 @@ fn unguarded(
         }) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Ok(_) => {
-                return Err(match reading {
-                    Some((LogReading::Unread(cause), _)) => format!(
-                        "soak store: watermark: {cause}; with no shard record the entry that the displaced name {displaced:?} of the watermark resolves to is the writing build's to judge; {stopped}: keep both files in place, run the binary that wrote the watermark, and run the reset again"
-                    ),
-                    _ => format!(
+                let entry = format!(
+                    "the entry that the displaced name {displaced:?} of the watermark resolves to"
+                );
+                return Err(held_back(&entry).unwrap_or_else(|| format!(
                         "soak store: with no shard record the next open refuses this store for the entry that the displaced name {displaced:?} of its watermark resolves to, over which the conversion of the watermark refuses; {stopped}: with no owner started over the store, move that entry out of the store directory, to a place this reset does not empty, where the watermark is the file the store's owner last wrote and holds every mark that owner raised, and run the reset again; where that is not shown, keep both files"
-                    ),
-                });
+                    )));
             }
             Err(error) => {
                 return Err(format!(
@@ -2277,10 +2276,10 @@ pub(crate) fn emptied(lock: &mut OwnerLock, kept: &[((u64, u64), &str)]) -> Resu
         let entry = (entry.dev(), entry.ino());
         (kept.iter()).find_map(|(file, what)| (*file == entry).then_some(*what))
     };
+    let (dir, owner) = store_dir(lock)?;
     let held = crate::bind::HeldDirectory::duplicate(dir.0.as_fd()).map_err(|error| {
         format!("soak store: the store directory cannot be held for the reset's read of its entries, and nothing is removed: {error}")
     })?;
-    let (dir, owner) = store_dir(lock)?;
     let mut names = dir.names().map_err(|error| {
         format!("soak store: the store directory cannot be listed, and nothing is removed: {error}")
     })?;
@@ -2301,12 +2300,12 @@ pub(crate) fn emptied(lock: &mut OwnerLock, kept: &[((u64, u64), &str)]) -> Resu
             return Err(format!(
                 "soak store: the entry {name:?} of the store directory is {what} under another name, which a reset keeps; nothing is removed"
             ));
+        }
         held.placed(std::ffi::OsStr::new(name)).map_err(|error| {
             format!(
                 "soak store: the entry {name:?} cannot be held to the store directory's mount, and nothing is removed: {error}"
             )
         })?;
-        }
         listed.push((entry.dev(), entry.ino()));
     }
     // The local records are read ahead of the first removal, each through the held directory with no link
@@ -2336,12 +2335,12 @@ pub(crate) fn emptied(lock: &mut OwnerLock, kept: &[((u64, u64), &str)]) -> Resu
             return Err(format!(
                 "local records: the entry {name:?} of the state directory is {what} under another name, which a reset keeps; nothing is removed"
             ));
+        }
         state.placed(name).map_err(|error| {
             format!(
                 "local records: the entry {name:?} cannot be held to the state directory's mount, and nothing is removed: {error}"
             )
         })?;
-        }
         recorded.push((name.clone(), (entry.dev(), entry.ino())));
     }
     // The authority record and its staging entry, and what was retained for the record.
