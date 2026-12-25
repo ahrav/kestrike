@@ -314,7 +314,23 @@ fn dependency_findings(files: &Files, pinned: &[(&str, &[&str])]) -> Vec<String>
     findings
 }
 
-fn optional_forms(manifest: &str) -> Vec<(String, bool)> {
+fn commented(line: &str) -> bool {
+    let (mut quote, mut escaped) = (None, false);
+    for character in line.chars() {
+        match quote {
+            Some('"') if escaped => escaped = false,
+            Some('"') if character == '\\' => escaped = true,
+            Some(open) if character == open => quote = None,
+            Some(_) => {}
+            None if character == '"' || character == '\'' => quote = Some(character),
+            None if character == '#' => return true,
+            None => {}
+        }
+    }
+    false
+}
+
+fn optional_forms(manifest: &str, refused: &mut Vec<String>) -> Vec<(String, bool)> {
     let mut found = Vec::new();
     let mut table: Option<Option<String>> = None;
     let mut entries: Vec<(String, bool)> = Vec::new();
@@ -341,6 +357,10 @@ fn optional_forms(manifest: &str) -> Vec<(String, bool)> {
         let (Some(owner), Some((key, _))) = (&table, line.split_once('=')) else {
             continue;
         };
+        if commented(line) {
+            refused.push(line.to_owned());
+            continue;
+        }
         let key = match owner {
             Some(key) => key.clone(),
             None => {
@@ -359,7 +379,7 @@ fn optional_forms(manifest: &str) -> Vec<(String, bool)> {
     found
 }
 
-fn feature_entries(manifest: &str) -> BTreeMap<String, Vec<String>> {
+fn feature_entries(manifest: &str, refused: &mut Vec<String>) -> BTreeMap<String, Vec<String>> {
     let mut found: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let (mut inside, mut open) = (false, None::<String>);
     let lines = manifest.lines().map(str::trim);
@@ -369,6 +389,10 @@ fn feature_entries(manifest: &str) -> BTreeMap<String, Vec<String>> {
             continue;
         }
         if !inside {
+            continue;
+        }
+        if commented(line) {
+            refused.push(line.to_owned());
             continue;
         }
         let (name, listed) = match (&open, line.split_once('=')) {
@@ -392,8 +416,18 @@ fn form_findings(files: &Files, optional: &[(&str, &str)]) -> Vec<String> {
         return vec![format!("{GUARDED} is no workspace member")];
     };
     let manifest = format!("{dir}/Cargo.toml");
-    let declared = optional_forms(&files[&manifest]);
-    let features = feature_entries(&files[&manifest]);
+    let mut refused = Vec::new();
+    let declared = optional_forms(&files[&manifest], &mut refused);
+    let features = feature_entries(&files[&manifest], &mut refused);
+    if !refused.is_empty() {
+        let finding = |line: &String| {
+            format!(
+                "{manifest}: the line `{line}` holds a `#` behind its value, outside a quoted \
+                 text, and the form rule reads no comment there"
+            )
+        };
+        return refused.iter().map(finding).collect();
+    }
     let mut findings = Vec::new();
     for (key, set) in &declared {
         let pinned = optional.iter().find(|(named, _)| named == key);
@@ -1029,4 +1063,39 @@ fn two_members_that_hold_one_package_name_fail_the_census_by_both_manifests() {
     assert_eq!(members(&twin), Err(finding.to_owned()));
     assert_eq!(dependency_findings(&twin, DEPENDENCIES), [finding]);
     assert_eq!(form_findings(&twin, OPTIONAL), [finding]);
+}
+
+#[test]
+fn a_comment_behind_a_value_fails_the_form_rule_by_its_line() {
+    const MANIFEST: &str = "crates/kestrike/Cargo.toml";
+    const SERDE: &str = "serde = { version = \"1.0\", features = [\"derive\"], optional = true }\n";
+    let files = workspace();
+    let finding = |line: &str| {
+        format!(
+            "{MANIFEST}: the line `{line}` holds a `#` behind its value, outside a quoted text, \
+             and the form rule reads no comment there"
+        )
+    };
+    let rows = [
+        (SERDE, "serde = \"1\" # optional = true"),
+        (
+            "\n[features]\n",
+            "\n[features]\nplanted = [] # \"dep:serde\"",
+        ),
+    ];
+    for (from, to) in rows {
+        let plant = edited(files.clone(), MANIFEST, |text| {
+            assert_eq!(text.matches(from).count(), 1, "{from}");
+            text.replacen(from, &format!("{to}\n"), 1)
+        });
+        assert_eq!(
+            form_findings(&plant, OPTIONAL),
+            [finding(to.lines().last().expect("the plant holds a line"))],
+            "{to}"
+        );
+    }
+    let quoted = edited(files, MANIFEST, |text| {
+        text.replacen(SERDE, &format!("{SERDE}subtle-twin = \"1 # one\"\n"), 1)
+    });
+    assert_eq!(form_findings(&quoted, OPTIONAL), [""; 0]);
 }
