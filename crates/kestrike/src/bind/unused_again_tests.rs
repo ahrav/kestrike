@@ -777,7 +777,8 @@ fn a_use_found_in_a_try_whose_listing_never_settled_is_in_use_with_no_retry() {
         fixture.file("sys/class/nvme/nvme1/ng1n1/dev", "241:1\n");
         node
     };
-    let uses: [(&str, Box<dyn Fn(&Fixture)>, Listing); 8] = [
+    type Plant = Box<dyn Fn(&Fixture)>;
+    let uses: [(&str, Plant, Listing); 8] = [
         (
             "a mount",
             Box::new(|fixture| fixture.mounts(&format!("{STOCK}/dev/nvme1n1 /mnt xfs rw 0 0\n"))),
