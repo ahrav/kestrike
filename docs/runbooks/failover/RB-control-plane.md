@@ -157,7 +157,7 @@
   running process; the escalation goes to `{escalation_owner}` with the journal and the replies; and the
   reading classifies: it gives no leave to restart a unit under the hold of step 3. The unit runs and prints
   a line every tick, `status.json` is
-  fresh and `complete.instances` and `complete.volumes` read true, and `status-absent` still fires: the sealed
+  fresh and `complete.instances` and `complete.volumes` read true, and `status-late` or `status-absent` still fires: the sealed
   status does not reach the evaluator, and step 2 does not apply. Read the journal for the tick's seal error (a
   tick whose seal fails names it on standard error and leaves no `status.sealed`; a clock that stepped back
   across a restart makes a verifier refuse the run's statuses,
@@ -199,7 +199,7 @@
   A service started on another
   build can seal another schema than the evaluator's reader accepts; that reader refuses each status by name,
   `Schema { found: <n> }`, while the unit, the line and `status.json` read as on any other day, and from that
-  start `status-absent` is the one row of the status that fires
+  start, in a zone whose status the evaluator accepted before, `status-late` and `status-absent` are the two rows of the status that fire, behind their windows from the last accepted status
   ([the sealed status's schema](../../agents/reconciler.md#the-sealed-statuss-schema)). Record the line,
   the start's count with its time in UTC, which `date -u -d @<seconds>` prints, and whether the start
   followed a change of the binary, with the time of that change held to the start as a count of the same

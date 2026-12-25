@@ -1406,10 +1406,13 @@ among them, until a later tick replaces or removes it.
 A start on a build that seals another schema than the evaluator's reader
 accepts runs as every other start: the unit starts, prints its line at
 every tick and writes a fresh and complete `status.json`. The evaluator
-accepts no status of the zone from that start on, so `status-late` and
+accepts no status of the zone from that start on, so in a zone whose status
+it accepted before `status-late` and
 `status-absent` fire after their windows, each at severity `ticket`, and
 every other row that reads the status stays quiet, the pages among them,
-as each row's `missing` member states. The service keeps running.
+as each row's `missing` member states. A zone whose status the evaluator
+never accepted has no series that the two rows read absent, so neither fires
+there. The service keeps running.
 
 An executable names the schema it seals without a run: `--version`, run
 from the file, prints the line `family=status.sealed writes=<n>-<n>`,

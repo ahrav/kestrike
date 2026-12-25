@@ -3175,7 +3175,7 @@
           "Exactly one printed line is the read: a run prints the line once",
           "Where the match prints two lines or more, record the schema as unread with the lines",
           "that reader refuses each status by name, `Schema { found: <n> }`",
-          "from that start `status-absent` is the one row of the status that fires",
+          "`status-late` and `status-absent` are the two rows of the status that fire, behind their windows from the last accepted status",
           "leave the unit running"],
    "out": ["`journalctl -u kestrike-reconciler | grep status_schema=`", "| grep status_schema=; echo", "the journal's last `status_schema=<n>` line", "$(systemctl show -p InvocationID --value kestrike-reconciler)", "_SYSTEMD_INVOCATION_ID=<InvocationID>"]},
   {"case": "a_committed_control_plane_runbook_keeps_the_unit_stopped_where_the_watermark_s_mount_is_unread",
