@@ -749,6 +749,7 @@
             "failover::reconcile_tests::add_spare_refuses_a_volume_whose_record_names_no_shard",
             "failover::reconcile_tests::add_spare_returns_a_shard_record_that_already_names_the_spare_whatever_shard_its_record_names",
             "failover::reconcile_tests::an_attempt_issued_before_another_spare_flipped_is_recorded_before_a_later_receipt",
+            "failover::reconcile_tests::an_attempt_reopened_over_a_layout_the_created_rule_refuses_is_refused_at_its_issue",
             "failover::reconcile_tests::an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_listings",
             "failover::reconcile_tests::an_ended_entry_that_names_no_instance_takes_no_witness_no_gone_mark_and_no_instance",
             "failover::reconcile_tests::an_enrollment_under_another_instance_than_its_entrys_refuses_before_persist",

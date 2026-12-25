@@ -1026,10 +1026,14 @@ pub enum BoundsRefusal {
     Region { step: u64, margin: u64, region: u64 },
 }
 
+fn region_over(span: u64) -> u64 {
+    span + 1
+}
+
 impl SuffixBounds {
     /// [`SuffixBounds::admitted`] requires `step` to exceed `widest_span()` by at least one delta block.
     pub fn least_region() -> u64 {
-        widest_span() + 1
+        region_over(widest_span())
     }
 
     /// # Errors
@@ -1037,15 +1041,14 @@ impl SuffixBounds {
     /// If several checks fail, `admitted` returns the first error in this order: [`BoundsRefusal::Limits`],
     /// [`BoundsRefusal::Margin`], [`BoundsRefusal::Step`].
     pub fn admitted(&self) -> Result<(), BoundsRefusal> {
-        let (margin, step, least) = (self.margin, self.step, Self::least_region());
-        let span = least - 1;
+        let (margin, step, span) = (self.margin, self.step, widest_span());
         if !self.limits.bounded() {
             return Err(BoundsRefusal::Limits);
         }
         if margin < span {
             return Err(BoundsRefusal::Margin { margin, span });
         }
-        if step < least {
+        if step < region_over(span) {
             return Err(BoundsRefusal::Step { step, span });
         }
         Ok(())

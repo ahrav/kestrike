@@ -7103,73 +7103,81 @@ fn an_issued_receipt_of_a_layout_the_created_rule_refuses_settles_its_token() {
 /// issue applies `Layout::check_created`.
 #[test]
 fn an_attempt_reopened_over_a_layout_the_created_rule_refuses_is_refused_at_its_issue() {
-    use crate::failover::records::prefix_floor;
+    use crate::failover::records::{LayoutRefusal, prefix_floor};
     let gate = StandbyGate::qualified();
     let floor = prefix_floor(u64::from(layout().slots), u64::from(layout().entries)).unwrap();
-    let refused = Layout {
-        units: floor,
-        ..layout()
-    };
-    let clause = refused.check_created().unwrap_err();
-    let issued = Receipt {
-        layout: refused,
-        phase: Phase::Issued,
-        ..crate::failover::loss::tests::receipt()
-    };
-    let reopened = |attempt: u32| Receipt {
-        attempt,
-        phase: Phase::Open,
-        ..issued.clone()
-    };
+    for units in [floor, floor + 5] {
+        let refused = Layout { units, ..layout() };
+        let clause = LayoutRefusal::TooFewDeltaBlocks {
+            units,
+            least: floor + 6,
+        };
+        let issued = Receipt {
+            layout: refused,
+            phase: Phase::Issued,
+            ..crate::failover::loss::tests::receipt()
+        };
+        let reopened = |attempt: u32| Receipt {
+            attempt,
+            phase: Phase::Open,
+            ..issued.clone()
+        };
 
-    let store = world();
-    bump(&store);
-    client(&store)
-        .create(Key::Replacement(sid()), issued.clone())
-        .unwrap();
-    let mut failing = Provisioner {
-        failed: vec![issued.token()],
-        ..Provisioner::default()
-    };
-    assert_eq!(
-        create(&store, &mut failing),
-        Err(ReconcileError::Create(CreateError::Failed))
-    );
-    assert_eq!(stored_receipt(&store), reopened(2));
-    assert_eq!(
-        create(&store, &mut failing),
-        Err(ReconcileError::Layout(clause)),
-        "the attempt a refused create reopened"
-    );
-    assert_eq!(failing.calls, 1);
-    assert_eq!(stored_receipt(&store), reopened(2));
-    assert_eq!(commits(&store, Key::Replacement(sid())), 2);
+        let store = world();
+        bump(&store);
+        client(&store)
+            .create(Key::Replacement(sid()), issued.clone())
+            .unwrap();
+        let mut unseen = Provisioner::default();
+        assert_eq!(unseen.admits(&refused), Ok(()), "{units}: premise");
+        assert_eq!(
+            create(&store, &mut unseen),
+            Err(ReconcileError::Create(CreateError::Failed)),
+            "{units}: the issued token holds no volume"
+        );
+        assert_eq!((unseen.calls, unseen.reads), (0, 1), "{units}");
+        assert_eq!(stored_receipt(&store), reopened(2), "{units}");
+        assert_eq!(
+            create(&store, &mut unseen),
+            Err(ReconcileError::Layout(clause)),
+            "{units}: the attempt an empty settling read reopened"
+        );
+        assert_eq!((unseen.calls, unseen.reads), (0, 1), "{units}");
+        assert_eq!(stored_receipt(&store), reopened(2), "{units}");
+        assert_eq!(commits(&store, Key::Replacement(sid())), 2, "{units}");
 
-    let store = world();
-    bump(&store);
-    client(&store)
-        .create(Key::Replacement(sid()), issued.clone())
-        .unwrap();
-    let mut provider = Provisioner::default();
-    assert_eq!(
-        create(&store, &mut provider).map(|made| made.value().volume),
-        Err(ReconcileError::Layout(clause)),
-        "the issued attempt's volume, whose layout the created rule refuses"
-    );
-    let observed = stored_receipt(&store);
-    let witness = retired(&store, observed.phase.volume().unwrap());
-    let next = reconciler(&store)
-        .abandon(&gate, sid(), &observed, &witness, 0)
-        .unwrap();
-    assert_eq!(next.value(), &reopened(2));
-    assert_eq!(
-        create(&store, &mut provider),
-        Err(ReconcileError::Layout(clause)),
-        "the attempt an abandon reopened"
-    );
-    assert_eq!(provider.calls, 1);
-    assert_eq!(stored_receipt(&store), reopened(2));
-    assert_eq!(commits(&store, Key::Replacement(sid())), 3);
+        let store = world();
+        bump(&store);
+        client(&store)
+            .create(Key::Replacement(sid()), issued.clone())
+            .unwrap();
+        let made = vol("vol-0c0");
+        let mut provider = Provisioner {
+            created: vec![(issued.token(), made)],
+            ..Provisioner::default()
+        };
+        assert_eq!(
+            create(&store, &mut provider).map(|made| made.value().volume),
+            Err(ReconcileError::Layout(clause)),
+            "{units}: the issued token's volume, whose layout the created rule refuses"
+        );
+        assert_eq!((provider.calls, provider.reads), (0, 1), "{units}");
+        let observed = stored_receipt(&store);
+        assert_eq!(observed.phase, Phase::Created(made), "{units}");
+        let witness = retired(&store, made);
+        let next = reconciler(&store)
+            .abandon(&gate, sid(), &observed, &witness, 0)
+            .unwrap();
+        assert_eq!(next.value(), &reopened(2), "{units}");
+        assert_eq!(
+            create(&store, &mut provider),
+            Err(ReconcileError::Layout(clause)),
+            "{units}: the attempt an abandon reopened"
+        );
+        assert_eq!((provider.calls, provider.reads), (0, 1), "{units}");
+        assert_eq!(stored_receipt(&store), reopened(2), "{units}");
+        assert_eq!(commits(&store, Key::Replacement(sid())), 3, "{units}");
+    }
 }
 
 /// CORRELATED-HOLD latches. A loss beside another impaired volume writes a held receipt, and the create refuses
