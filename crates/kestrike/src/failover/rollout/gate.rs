@@ -166,8 +166,8 @@ use crate::failover::report::{
 };
 use crate::failover::rollout::formats::{Family, FormatSet, compatible};
 use crate::failover::rollout::grade::{
-    Grade, active, admitted_entries, entry_of, exiting, exiting_entry, grade, graded, owner_entry,
-    standby_of, target,
+    Grade, admitted_entries, entry_of, exiting, exiting_entry, grade, graded, in_progress,
+    owner_entry, records, standby_of, target,
 };
 use crate::failover::serving::State as Serving;
 use crate::failover::standbys::{MAX_SLOTS, Zone};
@@ -3063,7 +3063,8 @@ impl Gate {
         }
         let occupied =
             (self.unreleased()).any(|action| action.host == host || target(action) == Some(host));
-        if occupied || fact.report.is_some_and(exiting) {
+        let exits = |report| exiting(report, host, records(observation));
+        if occupied || fact.report.is_some_and(exits) {
             return Err(Reason::Busy);
         }
         let caps = (self.bounds.hosts.get(), self.bounds.handoffs.get());
@@ -3354,7 +3355,7 @@ impl Gate {
             Ok(()) => Ok(action),
             Err(reason @ Reason::Busy) => {
                 let owner = observation.host(action.host);
-                let fact = owner.and_then(|fact| self.busy(&action, fact));
+                let fact = owner.and_then(|fact| self.busy(&action, fact, observation));
                 Err((reason, fact))
             }
             Err(reason) => Err(plain(reason)),
@@ -3913,11 +3914,11 @@ impl Gate {
         let mut foreign: BTreeSet<(u64, u32, [u8; 16])> = BTreeSet::new();
         for fact in &observation.hosts {
             let Some(report) = fact.report else { continue };
-            if exiting(report) {
+            if exiting(report, fact.host, records(observation)) {
                 hosts.push(fact.host);
             }
             for entry in &report.entries {
-                let Some(exit) = entry.exit.filter(active) else {
+                let Some(exit) = in_progress(entry, fact.host, records(observation)) else {
                     continue;
                 };
                 let known =
@@ -4057,7 +4058,7 @@ impl Gate {
             }
         }
         let fact = observation.host(host).ok_or(Reason::Stale)?;
-        if self.busy(action, fact).is_some() {
+        if self.busy(action, fact, observation).is_some() {
             return Err(Reason::Busy);
         }
         // A held retry satisfied host spacing before admission. Its parent still counts toward spacing for
@@ -4184,7 +4185,12 @@ impl Gate {
     /// host or as its transfer's target; then one that has the transfer's target so. `fact` is the view's row of
     /// the action's host. The check refuses `Busy` exactly where this returns a fact, so the order stands here
     /// alone.
-    fn busy(&self, action: &Action, fact: &HostFact<'_>) -> Option<Detail> {
+    fn busy(
+        &self,
+        action: &Action,
+        fact: &HostFact<'_>,
+        observation: &Observation<'_>,
+    ) -> Option<Detail> {
         // A host under a move outside the gate takes no action of the gate, as owner or as a transfer's target,
         // until the move's `HostMoved`: the controller may be restarting it.
         let moving = |host: Host| {
@@ -4192,9 +4198,9 @@ impl Gate {
             Some(Detail::Move { host, id })
         };
         let reporting = || {
-            let entry = exiting_entry(fact.report?)?;
+            let entry = exiting_entry(fact.report?, fact.host, records(observation))?;
             let (host, shard, fresh) = (fact.host, entry.shard, fact.fresh);
-            Some(match entry.exit.filter(active) {
+            Some(match in_progress(entry, host, records(observation)) {
                 Some(exit) => Detail::Exit {
                     host,
                     shard,

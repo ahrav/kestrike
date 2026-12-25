@@ -44,6 +44,7 @@ enum Step {
     Alarm(bool),
     Crowd(bool),
     Removed(u32),
+    Linger(bool),
     Wait,
 }
 
@@ -106,6 +107,7 @@ fn step(draw: &mut Draw, crowded: bool) -> Step {
         84..=87 => Step::Alarm(draw.below(2) == 0),
         88..=93 if crowded => Step::Crowd(draw.below(3) != 0),
         94..=95 => Step::Removed(at),
+        96 => Step::Linger(at.is_multiple_of(2)),
         _ => Step::Wait,
     }
 }
@@ -370,6 +372,15 @@ impl Run {
                 false => world.omitted.clear(),
             },
             Step::Removed(at) => return vec![removal(world, at)],
+            Step::Linger(waiting) => {
+                let status = match waiting {
+                    true => ExitStatus::Waiting,
+                    false => ExitStatus::Withdrawn,
+                };
+                if let Some((_, left)) = world.departed.last_mut() {
+                    left.exit = left.exit.map(|exit| Exit { status, ..exit });
+                }
+            }
             Step::Wait => {}
         }
         Vec::new()

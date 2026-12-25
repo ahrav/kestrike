@@ -1289,6 +1289,51 @@ fn a_designation_that_pairs_an_unreleased_host_with_an_owner_in_flight_by_report
 }
 
 #[test]
+fn a_designation_of_a_former_owner_goes_ahead_once_the_record_passed_its_planned_exit() {
+    let mut zone = Zone::new();
+    zone.open(100);
+    let record = zone.record();
+    let row = crate::failover::rollout::Action {
+        id: ExitOperation::new([8; 16]).unwrap(),
+        host: host(OWNER),
+        shard: (record.shard, record.generation, record.attempts),
+        volume: record.active,
+        kind: crate::failover::rollout::ActionKind::Transfer {
+            target: host(TARGET),
+        },
+        seen: Some(([1; 16], 1)),
+        admitted_us: zone.now_us,
+        retry: 0,
+    };
+    zone.rebuild(vec![row]);
+    let designate = Step::Designate {
+        shard: record.shard,
+        host: host(BYSTANDER),
+        target: crate::failover::retire::Target::of(&record),
+    };
+    let left = |attempts: u32| VolumeEntry {
+        serving: Some(Serving::Withdrawn),
+        withdrawal: Some(Withdrawal::Planned),
+        exit: Some(Exit {
+            operation: ExitOperation::new([9; 16]).unwrap(),
+            status: ExitStatus::Withdrawn,
+        }),
+        ..entry(volume(1).as_str(), 1, record.generation.get(), attempts)
+    };
+    let mut withheld = Vec::new();
+    for attempts in [record.attempts, record.attempts - 1] {
+        zone.bystander = Some(left(attempts));
+        let survey = zone.step();
+        let mut plan = survey.plan().clone();
+        plan.steps = vec![designate];
+        let deploy = zone.fixture.zone.deploy.as_ref();
+        crate::failover::zone_loop::deploy::withhold(deploy, survey.observation(), &mut plan);
+        withheld.push(plan.steps.is_empty());
+    }
+    assert_eq!(withheld, [true, false]);
+}
+
+#[test]
 fn a_release_past_its_table_bounds_is_refused_before_it_queues() {
     use crate::failover::rollout::{Authorization, Release, Wave};
     use crate::failover::zone_loop::directory::MAX_HOSTS;
