@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 30 |
+| Revision | 31 |
 | Status | DRAFT |
 | Outcome | The operator knows why a shard lacks a standby and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `standby-capacity` and whose `runbook` is this guide. The census rows and `attach-closed` name their procedures directly ([RB-census](RB-census.md), [RB-attach-slots](RB-attach-slots.md)). |
@@ -72,7 +72,7 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
 ## Reading `need-fresh` beside `owner-attach-ended`
 
 When the named owner's attach of the active volume has ended, whichever write named it owner, the owner parks
-and publishes no status; no row names it. `need-fresh` fires for its shard, beside `owner-attach-ended` from the
+and publishes no entry; no row names it. `need-fresh` fires for its shard, beside `owner-attach-ended` from the
 recovery route, while `E` is above 0 and the record names no standby, one the loop reads lost (its host's verdict
 reads lost, or it holds no live attach of the active volume), or one whose live attach of the active volume holds
 no enrolled pair (`need` in `failover/standbys.rs`, under `need_of`); the shard waits for a fresh host's attach
