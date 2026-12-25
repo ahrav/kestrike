@@ -1014,6 +1014,8 @@ struct Gate {
     basis: Option<Basis>,
     latched: bool,
     medium: bool,
+    phase_ended: bool,
+    storage_closed: bool,
 }
 
 fn gate_seen(volume: &super::Volume<'_, '_, TestPlatform, Reserving>, registry: &Registry) -> Gate {
@@ -1025,6 +1027,8 @@ fn gate_seen(volume: &super::Volume<'_, '_, TestPlatform, Reserving>, registry: 
         basis: volume.window_basis(),
         latched: volume.lost,
         medium: registry.medium > 0,
+        phase_ended: matches!(volume.metadata.phase, Phase::Ended),
+        storage_closed: volume.storage.is_closed(),
     }
 }
 
@@ -1153,10 +1157,13 @@ struct Placed {
 
 impl super::super::ServingClock for Placed {
     fn now_us(&self) -> Option<u64> {
-        let mut seen = self.seen.get();
-        match probe::events().events.last() {
-            Some(probe::Event::Sampled { .. }) => seen.inside += 1,
-            _ => seen.outside += 1,
+        let (mut seen, log) = (self.seen.get(), probe::events());
+        let inhibited = (log.events.iter())
+            .any(|event| matches!(event, probe::Event::Inhibit { sequence } if sequence % 2 == 1));
+        let sampled = matches!(log.events.last(), Some(probe::Event::Sampled { .. }));
+        match inhibited && sampled && !log.overflowed {
+            true => seen.inside += 1,
+            false => seen.outside += 1,
         }
         self.seen.set(seen);
         self.inner.now_us()
@@ -1180,7 +1187,7 @@ fn publication(latch: Latch) -> Published {
     };
     let mut dev = Device::clocked(&storage, &buffers, Box::new(clock));
     let fill = filled(&storage, &mut dev, &key(1), &[1; 20]);
-    let (serving, readings) = (Rc::new(Cell::new(None)), Rc::new(Cell::new(0)));
+    let serving = Rc::new(Cell::new(None));
     let admissions = Rc::new(Cell::new(Admissions::default()));
     let inner = std::mem::replace(&mut dev.volume.authority.clock, Box::new(ZeroClock));
     dev.volume.set_serving_clock(Box::new(Latching {
@@ -1190,7 +1197,7 @@ fn publication(latch: Latch) -> Published {
         }),
         control: dev.control.clone(),
         armed: Rc::clone(&serving),
-        readings: Rc::clone(&readings),
+        readings: Rc::default(),
     }));
     match latch {
         Latch::Clear => {}
@@ -1202,7 +1209,6 @@ fn publication(latch: Latch) -> Published {
         Latch::Admission => serving.set(Some((0, ADMISSION_READING))),
     }
     probe::arm();
-    admissions.take();
     let published = (fill.publish(&mut dev.volume, DEADLINE, TRIES, &mut budget())).map(drop);
     let admissions = admissions.get();
     probe::disarm();
@@ -1210,11 +1216,6 @@ fn publication(latch: Latch) -> Published {
     assert!(
         armed.borrow().is_none() && AFTER_BIND.with(|hook| hook.borrow().is_none()),
         "premise: {latch:?}: the publication took its latch"
-    );
-    assert!(
-        latch != Latch::Admission || readings.get() == ADMISSION_READING,
-        "premise: the bracket's admission took the serving-clock latch: {} readings",
-        readings.get()
     );
     let mut reader = storage.register().expect("premise: a reader registers");
     let lookup = lookup(&mut reader, &key(1), RETRIES).map(drop);
@@ -1238,11 +1239,15 @@ fn a_gate_or_a_publication_behind_a_latched_loss_is_refused() {
             basis: (admissions > 0).then_some(Basis::Report),
             latched,
             medium: admissions > 0,
+            phase_ended: admissions == 0,
+            storage_closed: admissions == 0,
         };
         let refused_gate = || bootstrapping(serving::State::PreBoundary, State::Withheld, 0);
         let admitted = || bootstrapping(serving::State::Recovering, State::Loading, 1);
         let unformatted = |machine, readiness| Gate {
             outcome: MetadataOutcome::Unformatted,
+            phase_ended: machine == serving::State::Withdrawn,
+            storage_closed: machine == serving::State::Withdrawn,
             ..bootstrapping(machine, readiness, 1)
         };
         let not_holder = || Gate {

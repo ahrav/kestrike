@@ -1,5 +1,5 @@
 {
-  "id": "contract-change-lifecycle-publication-needs-a-volume-that-is-not-lost",
+  "id": "contract-change-remote-put-publishes-only-complete-current-bytes",
   "kind": "contract-change",
   "changed": "The invariant PublishedComplete of tla/Lifecycle.tla also needs a volume that is not lost where the PUT's serial is published, and the invariant of the obligation record remote-put-publishes-only-complete-current-bytes states the same. OPublish already held the guard, and no invariant failed where the guard was taken out. No action of the model changes, so its state counts stand. The OPublish row of verification/models/links.json states that a published PUT's queued RESULT can miss the transport.",
   "property_action": {
