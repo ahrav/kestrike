@@ -14,8 +14,8 @@ use super::dataplane::{
 use super::dma::{DmaMode, DmaReport, IovaMode};
 use super::ena::{Llq, PortError, PortReport};
 use super::env::PciAddress;
-use super::pci::{BUS_MASTER, Command};
-use super::pci_tests::{BDF, Dir, Scratch, function_files};
+use super::pci::Command;
+use super::pci_tests::{BDF, Dir, Scratch, command_at, function_files};
 use crate::bind::{
     DeviceKind, Eni, EniBinding, Host, Mappings, NetState, NvmeBinding, VFIO, WcManifest, WcModule,
 };
@@ -121,8 +121,7 @@ fn the_environment_allows_exactly_the_recorded_devices() {
 /// The stop of a start that attached no port tries every function and is proven only where every clear reads back. Behind a function whose command register reads all zeroes, so that its clear is refused, and behind one that did not open, the last function's bus mastering is cleared, and the stop is unproven: a stop that ended at its first refusal would leave that function enabled. A refusal behind a clear leaves the stop unproven too, so no one function's outcome stands for the others'. Over two functions that both clear, the stop is proven and both read clear.
 #[test]
 fn the_stop_of_the_allowed_functions_tries_each_and_is_proven_only_where_every_clear_reads_back() {
-    let live = 0x0406;
-    let (dead, behind) = (Dir::new(0, None), Dir::new(live, None));
+    let (dead, behind) = (Dir::new(0, None), Dir::new(LIVE, None));
     let unopened = Err(io::ErrorKind::NotFound.into());
     let tried = [
         Command::file_backed(&dead.0),
@@ -132,27 +131,38 @@ fn the_stop_of_the_allowed_functions_tries_each_and_is_proven_only_where_every_c
     assert_eq!(stop_functions(tried), Err(Unproven));
     assert_eq!(
         behind.command(),
-        live & !BUS_MASTER,
+        QUIET,
         "the function behind two refusals is stopped"
     );
-    let (ahead, refusing) = (Dir::new(live, None), Dir::new(0, None));
+    let (ahead, refusing) = (Dir::new(LIVE, None), Dir::new(0, None));
     let tried = [&ahead, &refusing].map(|dir| Command::file_backed(&dir.0));
     assert_eq!(
         stop_functions(tried),
         Err(Unproven),
         "a refusal behind a clear"
     );
-    let both = [Dir::new(live, None), Dir::new(live, None)];
+    let both = [Dir::new(LIVE, None), Dir::new(LIVE, None)];
     let opened = both.each_ref().map(|dir| Command::file_backed(&dir.0));
     assert_eq!(stop_functions(opened), Ok(()));
     let commands = both.each_ref().map(Dir::command);
-    assert_eq!(commands, [live & !BUS_MASTER; 2]);
+    assert_eq!(commands, [QUIET; 2]);
 }
 
-/// The command register of the scratch host's function at `bdf`, read from its `config`; `None` where no function stands there.
-fn command(host: &Host, bdf: &str) -> Option<u16> {
-    let config = std::fs::read(host.pci(bdf).join("config")).ok()?;
-    Some(u16::from_le_bytes([config[4], config[5]]))
+/// The judged open of the command register, for the rows that show its refusal of a scratch host's ordinary files. It hands that refusal on. Where the open succeeds it drops the handle and fails the case, so the stop writes through nothing the judged open gave.
+fn judged(host: &Host, bdf: &str) -> io::Result<Command> {
+    let opened = Command::open(host, bdf).map(drop);
+    Err(opened.expect_err("the judged open refuses a scratch host's ordinary file"))
+}
+
+/// Sets the command register of the scratch host's function at `bdf` as a probe leaves it, with bus mastering on.
+fn enable(host: &Host, bdf: &str) {
+    function_files(&host.pci(bdf), LIVE, None);
+}
+
+/// Writes the scratch host's mount table with one mount more, at the attribute `entry` of its function at `bdf`. A case calls it behind [`bound`], which writes the plain table.
+fn cover(host: &Host, bdf: &str, entry: &str) {
+    let line = format!("tmpfs /sys/bus/pci/devices/{bdf}/{entry} tmpfs rw 0 0\n");
+    mounted(host, &format!("{TABLE}{line}"));
 }
 
 /// The native stop clears a recorded function that stands on `vfio-pci` or on no driver and writes no other. Each row is the scratch host's one function, which the fixture's inventory records as its ENI, by its driver link, its command register ahead of the stop, whether the mount table reads, and its opener.
@@ -161,14 +171,14 @@ fn command(host: &Host, bdf: &str) -> Option<u16> {
 /// - On the kernel's own driver: no write, and the stop is proven.
 /// - On no driver with no function at the address: nothing to write, and the stop is proven.
 /// - Under a mount table that cannot be read, on `vfio-pci` and on the kernel's driver alike: no write, and the stop is unproven.
-/// - On `vfio-pci` and on no driver alike, through the judged open, which refuses the scratch host's ordinary files: no write, and the stop is unproven.
+/// - On `vfio-pci` and on no driver alike, through the judged open, which refuses the scratch host's ordinary files: no write, and the stop is unproven. Those two rows' opener fails the case where the judged open succeeds.
 /// - On no driver with a command register that reads all zeroes, which the clear refuses ahead of its write: the stop is unproven.
 ///
-/// A function on `vfio-pci` that shows no `reset` entry is opened and cleared: the stop opens the command register alone.
+/// A function on `vfio-pci` that shows no `reset` entry, and one whose `reset` a mount covers, are each opened and cleared: the stop opens the command register alone and asks no judgment of `reset`.
 ///
-/// Under a mount the table lists at the function's `driver` link, over a function on the kernel's driver, the link cannot be read; under one at its `config`, over a function that shows none, the function cannot be judged gone from the bus. The stop is unproven under each.
+/// Under a mount the table lists at the function's `driver` link, over a function on the kernel's driver, the link cannot be read; under one at its `config`, over a function that shows none and over one whose `config` stands, the function cannot be judged. The stop is unproven under each, and a register that stands reads as it did.
 ///
-/// Over an owner's inventory, whose controller stands on the kernel's driver ahead of its ENI on `vfio-pci`, the controller takes no write and the ENI is cleared. A record whose address parses to the ENI's and names the controller's directory, and one whose address parses to the ENI's and names no directory, are no canonical addresses: the stop reads no link through either, writes nothing and is unproven. An inventory that records no device has nothing to stop and is proven.
+/// Over an owner's inventory, whose controller stands on the kernel's driver ahead of its ENI on `vfio-pci`, the controller takes no write and the ENI is cleared; under a mount at the controller's driver link the stop is unproven, and the ENI behind that controller is cleared all the same. With the controller on `vfio-pci` too, the stop over a client's inventory clears the ENI and leaves the controller, which that inventory does not record, and the stop over the owner's clears both. A record whose address parses to the ENI's and names the controller's directory, and one whose address parses to the ENI's and names no directory, are no canonical addresses: the stop reads no link through either, writes nothing and is unproven. An inventory that records no device has nothing to stop, is proven and writes no function, though one stands enabled on `vfio-pci`.
 ///
 /// The case rejects a stop that clears nothing and reports the opens alone; one that goes by the recorded address alone, which writes a function on the kernel's driver; one that leaves a function with no driver enabled; one that counts a function with no driver that did not open, or whose `config` it cannot judge, as gone from the bus; one that reads a link without the mount table's judgment or ahead of the judgment of its address, which passes over a function whose link reads as another's; and one whose walk ends at the first function it passes over.
 #[test]
@@ -190,14 +200,15 @@ fn the_stop_of_the_allowed_functions_clears_one_on_vfio_pci_or_on_no_driver_and_
         (None, None, true, file_backed, Ok(()), None),
         (Some(VFIO), live, false, file_backed, Err(Unproven), live),
         (Some("ena"), live, false, file_backed, Err(Unproven), live),
-        (Some(VFIO), live, true, Command::open, Err(Unproven), live),
-        (None, live, true, Command::open, Err(Unproven), live),
+        (Some(VFIO), live, true, judged, Err(Unproven), live),
+        (None, live, true, judged, Err(Unproven), live),
         (None, Some(0), true, file_backed, Err(Unproven), Some(0)),
     ];
     let recorded = mappings(false);
+    let register = |host: &Host, bdf: &str| command_at(&host.pci(bdf));
     for (row, (driver, starts, readable, open, stopped, ends)) in rows.into_iter().enumerate() {
         let scratch = Scratch::new("");
-        let host = &scratch.host;
+        let host = scratch.host();
         match starts {
             None => std::fs::remove_dir_all(host.pci(BDF)).unwrap(),
             Some(command) => function_files(&host.pci(BDF), command, Some(true)),
@@ -208,31 +219,50 @@ fn the_stop_of_the_allowed_functions_clears_one_on_vfio_pci_or_on_no_driver_and_
         if !readable {
             std::fs::remove_file(host.proc.join("thread-self/mountinfo")).unwrap();
         }
-        let seen = (stop_allowed(host, &recorded, open), command(host, BDF));
+        let seen = (stop_allowed(host, &recorded, open), register(host, BDF));
         assert_eq!(seen, (stopped, ends), "row {row}: on {driver:?}");
     }
 
-    let scratch = Scratch::new("");
-    let host = &scratch.host;
-    std::fs::remove_file(host.pci(BDF).join("reset")).unwrap();
-    bound(host, BDF, VFIO);
-    let seen = (
-        stop_allowed(host, &recorded, file_backed),
-        command(host, BDF),
-    );
-    assert_eq!(seen, (Ok(()), Some(QUIET)), "a function with no `reset`");
-
-    for (attribute, driver) in [("driver", Some("ena")), ("config", None)] {
+    for covered in [false, true] {
         let scratch = Scratch::new("");
-        let host = &scratch.host;
-        match driver {
-            Some(driver) => bound(host, BDF, driver),
-            None => std::fs::remove_file(host.pci(BDF).join("config")).unwrap(),
+        let host = scratch.host();
+        bound(host, BDF, VFIO);
+        match covered {
+            true => cover(host, BDF, "reset"),
+            false => std::fs::remove_file(host.pci(BDF).join("reset")).unwrap(),
         }
-        let cover = format!("{TABLE}tmpfs /sys/bus/pci/devices/{BDF}/{attribute} tmpfs rw 0 0\n");
-        mounted(host, &cover);
-        let unjudged = stop_allowed(host, &recorded, file_backed);
-        assert_eq!(unjudged, Err(Unproven), "under a cover of `{attribute}`");
+        let seen = (
+            stop_allowed(host, &recorded, file_backed),
+            register(host, BDF),
+        );
+        let reset = if covered { "a covered" } else { "no" };
+        assert_eq!(
+            seen,
+            (Ok(()), Some(QUIET)),
+            "a function with {reset} `reset`"
+        );
+    }
+
+    for (attribute, driver, stands) in [
+        ("driver", Some("ena"), true),
+        ("config", None, false),
+        ("config", None, true),
+    ] {
+        let scratch = Scratch::new("");
+        let host = scratch.host();
+        if let Some(driver) = driver {
+            bound(host, BDF, driver);
+        }
+        if !stands {
+            std::fs::remove_file(host.pci(BDF).join("config")).unwrap();
+        }
+        cover(host, BDF, attribute);
+        let seen = (
+            stop_allowed(host, &recorded, file_backed),
+            register(host, BDF),
+        );
+        let unwritten = (Err(Unproven), stands.then_some(LIVE));
+        assert_eq!(seen, unwritten, "under a cover of `{attribute}`");
     }
 
     let owner = mappings(true);
@@ -243,31 +273,51 @@ fn the_stop_of_the_allowed_functions_clears_one_on_vfio_pci_or_on_no_driver_and_
         .bdf
         .clone();
     let scratch = Scratch::new("");
-    let host = &scratch.host;
+    let host = scratch.host();
     std::fs::create_dir_all(host.pci(&controller)).unwrap();
-    function_files(&host.pci(&controller), LIVE, None);
+    enable(host, &controller);
     bound(host, &controller, "nvme");
     bound(host, BDF, VFIO);
+    let both = |host: &Host| (register(host, &controller), register(host, BDF));
     let detour = format!("{BDF}/../{controller}");
     for address in [detour, BDF.replace('.', ":")] {
         let mut misnamed = mappings(false);
         misnamed.eni.as_mut().expect("an ENI").eni.bdf = address.clone();
         let seen = (
             stop_allowed(host, &misnamed, file_backed),
-            command(host, BDF),
+            register(host, BDF),
         );
         assert_eq!(seen, (Err(Unproven), live), "the address {address:?}");
     }
-    let seen = (
-        stop_allowed(host, &owner, file_backed),
-        command(host, &controller),
-        command(host, BDF),
+
+    cover(host, &controller, "driver");
+    let seen = (stop_allowed(host, &owner, file_backed), both(host));
+    let behind_a_refusal = (Err(Unproven), (live, Some(QUIET)));
+    assert_eq!(
+        seen, behind_a_refusal,
+        "the ENI behind an unjudged controller"
     );
-    assert_eq!(seen, (Ok(()), live, Some(QUIET)));
+    mounted(host, TABLE);
+    enable(host, BDF);
+
+    let seen = (stop_allowed(host, &owner, file_backed), both(host));
+    assert_eq!(seen, (Ok(()), (live, Some(QUIET))));
+
+    bound(host, &controller, VFIO);
+    std::fs::write(host.pci(&controller).join("device"), "0x8061\n").unwrap();
+    enable(host, BDF);
+    let seen = (stop_allowed(host, &recorded, file_backed), both(host));
+    assert_eq!(seen, (Ok(()), (live, Some(QUIET))), "a client's inventory");
+    enable(host, BDF);
+    let seen = (stop_allowed(host, &owner, file_backed), both(host));
+    let cleared = (Ok(()), (Some(QUIET), Some(QUIET)));
+    assert_eq!(seen, cleared, "an owner's inventory, both on `vfio-pci`");
 
     let mut empty = mappings(false);
     empty.eni = None;
-    assert_eq!(stop_allowed(host, &empty, file_backed), Ok(()));
+    enable(host, BDF);
+    let seen = (stop_allowed(host, &empty, file_backed), both(host));
+    assert_eq!(seen, (Ok(()), (Some(QUIET), live)), "an empty inventory");
 }
 
 /// This host and each peer get eight source ports at their base port, the peer through its recorded next hop; a peer without one is refused.

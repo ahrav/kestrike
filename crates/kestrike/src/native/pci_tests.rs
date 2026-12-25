@@ -187,7 +187,7 @@ pub(super) const BDF: &str = "0000:00:06.0";
 /// The scratch host of the dataplane's cases, in a directory of the test user's own under the crate's checked scratch base. Its `sys` also shows the function at [`BDF`] as two ordinary files: a `config` whose command register holds memory decoding, bus-master enable and interrupt disable and whose capability list advertises function-level reset, and a write-only `reset`.
 /// This `Scratch` stays apart from the tools crate's checked helper: that helper is a module of the tools crate's test executable, which this crate's library tests cannot take, and this type holds the dataplane cases' host, whose directory stands under this crate's own checked scratch base.
 pub(super) struct Scratch {
-    pub(super) host: Host,
+    host: Host,
 }
 
 impl Scratch {
@@ -204,6 +204,11 @@ impl Scratch {
         let records = crate::bind::fixture::mountinfo(&table, "/");
         fs::write(host.proc.join("thread-self/mountinfo"), records).unwrap();
         Self { host }
+    }
+
+    /// The scratch host. A case reads it and cannot replace it: the guard's drop removes this host's root.
+    pub(super) fn host(&self) -> &Host {
+        &self.host
     }
 
     /// What `open` of the function came to: `Ok` where it gave a function, which the case drops with no act on it, or the open's refusal by its kind and its text. A case never clears or resets what an opener hands it: an opener that opened another function than the scratch host's would have a live device take the act.
@@ -223,8 +228,8 @@ fn refusal(refused: io::Error) -> (io::ErrorKind, String) {
     (refused.kind(), refused.to_string())
 }
 
-/// What opens the function at an address of a host for a case: the port's opener, the planted opener of a control, or a case's opener over a scratch host's ordinary files.
-pub(super) type Opener = fn(&Host, &str) -> io::Result<Function>;
+/// What opens the function at an address of a host for a case: the port's opener, or the planted opener of a control.
+type Opener = fn(&Host, &str) -> io::Result<Function>;
 
 /// The planted opener of the controls over a covered attribute: the port's opener with its call of [`Host::function_attributes`] removed. It opens `config` and `reset` by their unjudged paths through the opener's own [`attribute`], drops the two descriptors that would give, and builds the function through [`Function::file_backed`]. On a scratch host it ends at its first call, which refuses the ordinary `config`.
 fn open_with_no_door(host: &Host, bdf: &str) -> io::Result<Function> {

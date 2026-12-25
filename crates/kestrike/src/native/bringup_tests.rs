@@ -155,6 +155,8 @@ pub(super) enum Plant {
     /// The port's stop stage refuses, as a stop repeated behind a proven one
     /// does where its write to the function fails.
     NoRepeat,
+    /// The port's stop stage of a start that attached no port records its call and reports the functions stopped with no clear made: a stop that reports a function it left enabled.
+    UnclearedStop,
     /// The burst's hand-back stops the port, as a burst that settles a
     /// quarantined chain does.
     SettledBack,
@@ -857,8 +859,12 @@ impl Stages<TestPlatform> for Scripted {
             allowed_devices(&inventory),
             "the functions to stop are the ones the environment was allowed"
         );
+        let refused = self.script.down(ReleaseStage::PortStop);
+        if self.script.plants(Plant::UnclearedStop) {
+            return Some(Ok(()));
+        }
         let function = Command::file_backed(&self.pci.0).unwrap();
-        if self.script.down(ReleaseStage::PortStop) {
+        if refused {
             let config = OpenOptions::new()
                 .write(true)
                 .open(self.pci.0.join("config"))
@@ -1654,20 +1660,13 @@ struct Left {
     release: Release<Refused>,
 }
 
-/// A start under [`admitting`] whose `fail` stage refuses, under `plant`:
+/// A start of `process`, which has made none, under [`admitting`], whose
+/// `fail` stage refuses, under `plant`:
 /// what it left, the release stages its script was called for, in order,
 /// and its process. The scripted function stands for one the environment's
 /// probe enabled: its command register reads bus mastering enabled ahead of
 /// the start.
 fn left_behind_the_probe(
-    fail: Option<Stage>,
-    plant: Option<Plant>,
-) -> (Left, Vec<ReleaseStage>, Process) {
-    left_by(Process::new(), fail, plant)
-}
-
-/// [`left_behind_the_probe`] for `process`, which has made no start.
-fn left_by(
     mut process: Process,
     fail: Option<Stage>,
     plant: Option<Plant>,
@@ -1702,7 +1701,7 @@ fn stops_the_function_it_leaves_probed(
     plant: Option<Plant>,
     stages: &[ReleaseStage],
 ) {
-    let (left, called, process) = left_behind_the_probe(Some(stage), plant);
+    let (left, called, process) = left_behind_the_probe(Process::new(), Some(stage), plant);
     let stopped = Left {
         mastering: false,
         release: Ok(ReleaseReport {
@@ -1750,7 +1749,7 @@ fn a_refused_registration_of_a_start_that_claimed_its_function_runs_no_stop_of_t
     let mut process = Process::new();
     Stages::<TestPlatform>::claim(&mut process.stages, &process.inventory)
         .expect("the scripted function is claimed");
-    let (left, called, process) = left_by(process, Some(Stage::Registration), None);
+    let (left, called, process) = left_behind_the_probe(process, Some(Stage::Registration), None);
     let stages = [ReleaseStage::EnvironmentFinish, ReleaseStage::ArenaRelease];
     let unstopped = Left {
         mastering: true,
@@ -1813,7 +1812,7 @@ fn a_refused_port_attach_stops_the_function_the_probe_enabled() {
 )]
 #[test]
 fn an_admitted_start_under_that_configuration_releases_through_its_port_s_one_stop() {
-    let (left, called, process) = left_behind_the_probe(None, None);
+    let (left, called, process) = left_behind_the_probe(Process::new(), None, None);
     let down = DOWN.map(|(stage, _)| stage);
     let stopped = Left {
         mastering: false,
@@ -1852,7 +1851,7 @@ fn a_clear_that_does_not_read_back_holds_the_release_at_the_port_s_stop() {
     ];
     for (stage, ran) in arms {
         let unread = Some(Plant::Refuse(stop));
-        let (left, called, process) = left_behind_the_probe(Some(stage), unread);
+        let (left, called, process) = left_behind_the_probe(Process::new(), Some(stage), unread);
         let held = Left {
             mastering: true,
             release: Err(Held {
@@ -1875,18 +1874,20 @@ fn a_clear_that_does_not_read_back_holds_the_release_at_the_port_s_stop() {
 }
 
 /// The control of record `b-refused-start-stops-its-probed-functions`: over
-/// a function that sets its bus mastering again ahead of the clear's
-/// read-back, the check of the refused port attach fails at its comparison
-/// of what the start left, on a function that reads enabled behind a
-/// release held as unproven.
+/// a stop that reports the functions stopped and clears none, the check of
+/// the refused port attach fails at its comparison of what the start left.
+/// The release is the one that check expects, stage for stage, and reads
+/// complete; the function alone differs, which reads enabled. That is the
+/// defect the check is for: a release that reads complete over a function
+/// left as the probe left it.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
-#[should_panic(expected = "mastering: true, release: Err(Held { stage: PortStop, cause: Unproven")]
-fn negative_control_a_clear_that_does_not_read_back_fails_the_refused_attach_s_check() {
-    let unread = Some(Plant::Refuse(ReleaseStage::PortStop));
+#[should_panic(expected = "mastering: true, release: Ok(ReleaseReport { stages: [CallerStop,")]
+fn negative_control_a_stop_that_clears_nothing_fails_the_refused_attach_s_check() {
+    let uncleared = Some(Plant::UnclearedStop);
     let stages = [
         ReleaseStage::CallerStop,
         ReleaseStage::PortStop,
@@ -1895,7 +1896,7 @@ fn negative_control_a_clear_that_does_not_read_back_fails_the_refused_attach_s_c
         ReleaseStage::EnvironmentFinish,
         ReleaseStage::ArenaRelease,
     ];
-    stops_the_function_it_leaves_probed(Stage::PortAttach, unread, &stages);
+    stops_the_function_it_leaves_probed(Stage::PortAttach, uncleared, &stages);
 }
 
 /// A start that reaches its body and gets its transport back, under `plant`:
