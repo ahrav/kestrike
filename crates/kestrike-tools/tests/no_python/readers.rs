@@ -946,7 +946,8 @@ fn a_range_has_no_verdict_behind_a_reply_that_shows_neither_a_whole_history_nor_
 /// the range has no verdict, where a reader that asks nothing about that parent judges the
 /// range without its oldest commit. With a reply of nothing to that count the range has
 /// none either, where a reader that takes such a reply for a count of `0` gives the
-/// verdict.
+/// verdict. The stand-in tells the two counts apart by their third word, so each reply of
+/// nothing reaches one count and Git answers the other.
 /// The fourth gives an empty listing: Git does not confirm that the base reaches the tip,
 /// where a reader that takes each empty list for such a base judges the tip's tree alone.
 /// The fifth answers that the repository is shallow and names the base, whose header names
@@ -995,8 +996,13 @@ fn a_range_has_no_verdict_behind_a_listing_or_a_count_that_lost_its_lines() {
     let arm = format!(r#"{listing} git "$@" | sed '1d';;"#);
     assert_eq!(since(&arm), Err(short));
     let uncounted = "git rev-list --count: the reply is no count, so the range has no verdict";
-    let silent = r#""rev-list --count") exit 0;;"#;
-    assert_eq!(since(silent), Err(uncounted.to_owned()));
+    let silent = |parent: &str, descent: &str| {
+        format!(
+            "\"rev-list --count\") case \"$3\" in --first-parent) {parent};; *) {descent};; esac;;"
+        )
+    };
+    let (git, nothing) = (r#"exec git "$@""#, "exit 0");
+    assert_eq!(since(&silent(nothing, git)), Err(uncounted.to_owned()));
     let unconfirmed = format!(
         "Git lists no commit of the range and does not confirm that the base {base} reaches \
          {tip}, so the range has no verdict: git merge-base --is-ancestor {tip} {base}: exit \
@@ -1009,8 +1015,30 @@ fn a_range_has_no_verdict_behind_a_listing_or_a_count_that_lost_its_lines() {
     );
     assert_eq!(since(&ends), judged);
     assert_eq!(
-        since(&format!("{ends}\n{silent}")),
+        since(&format!("{ends}\n{}", silent(git, nothing))),
         Err(uncounted.to_owned())
+    );
+}
+
+/// A file of the working directory takes no verdict from a range by its name. The tip and
+/// the base here are two children of one commit, so the count about the first parent of the
+/// oldest listed commit names that commit, which no other question of the range names, and
+/// a file of its name stands in the working directory. The range has the tip's verdict,
+/// which passes. Git refuses a revision that is a file's name as well where no `--` ends the
+/// revisions, so a count without it gives the range no verdict.
+#[test]
+fn a_file_named_as_the_first_parent_of_the_oldest_commit_takes_no_verdict_from_a_range() {
+    let repo = passing("no-python-range-named");
+    let fork = repo.git(&["rev-parse", "HEAD"]);
+    let base = repo.commit(&[("notes.txt", "m\n")]);
+    repo.git(&["checkout", "-q", "--detach", &fork]);
+    let tip = repo.commit(&[("notes.txt", "o\n")]);
+    repo.write(fork.as_bytes(), b"a file\n");
+    let started = Cell::new(0);
+    let start = scripted(&repo, r#"exec git "$@""#, &started);
+    assert_eq!(
+        ranged(&start, &tip, &base, usize::MAX, &mut { FOUND }),
+        Ok(vec![(tip.clone(), Vec::new())])
     );
 }
 
@@ -1019,12 +1047,15 @@ fn a_range_has_no_verdict_behind_a_listing_or_a_count_that_lost_its_lines() {
 /// history: Git lists the first commit, which holds `old.py`, in the tip's range. The
 /// stand-in answers the question of a shallow repository as the clone stands, with `true`,
 /// and completes the history behind that answer, ahead of the read of the commits at which
-/// the base's history ends. The range then has the verdict of the whole history, the tip
-/// alone, which passes. A `chain` that judges a listing taken ahead of the read of the
-/// base's side finds no cut behind it and reports `old.py`, a file of a commit below the
-/// old cut, as a fault of this range.
+/// the base's history ends. The second listing then holds the tip alone and differs from
+/// the first, and the range has no verdict, in the line that says the list changed. A
+/// `chain` that judges the first listing finds no cut behind it and reports `old.py`, a
+/// file of a commit below the old cut, as a fault of this range, and one that judges the
+/// second gives the range a verdict from a run that saw two histories. A second run, on the
+/// history as it then stands, has the verdict of the whole history: the tip alone, which
+/// passes.
 #[test]
-fn a_history_that_deepens_behind_the_shallow_question_is_listed_as_it_then_stands() {
+fn a_history_that_deepens_between_the_two_listings_of_a_range_gives_it_no_verdict() {
     let repo = passing("no-python-range-deepens");
     repo.git(&["checkout", "-q", "--orphan", "whole"]);
     repo.commit(&[("old.py", "x = 1\n")]);
@@ -1049,10 +1080,61 @@ fn a_history_that_deepens_behind_the_shallow_question_is_listed_as_it_then_stand
     );
     let started = Cell::new(0);
     let start = scripted(&repo, &script, &started);
+    let changed = format!(
+        "git rev-list --first-parent --parents: the list of the range {base}..{tip} changed \
+         while the history of its base was read, so the range has no verdict: run again"
+    );
+    assert_eq!(
+        ranged(&start, &tip, &base, usize::MAX, &mut { FOUND }),
+        Err(changed)
+    );
+    let settled = format!("cd '{path}' && exec git \"$@\"");
+    let start = scripted(&repo, &settled, &started);
     assert_eq!(
         ranged(&start, &tip, &base, usize::MAX, &mut { FOUND }),
         Ok(vec![(tip.clone(), Vec::new())])
     );
+}
+
+const ENDLESS_GIT: &str = r#"#!/bin/sh
+PATH=$STAND_PATH
+export PATH
+for word in "$@"; do
+  case "$word" in
+    --is-shallow-repository) echo true; exit 0;;
+    --max-parents=0)
+      for base in "$@"; do :; done
+      printf '%s\n' "$base"
+      head -c 33554432 /dev/zero | tr '\0' '\n'
+      exit 0;;
+  esac
+done
+exec git "$@"
+"#;
+
+/// A reply that names the commits at which a shallow base's history ends is checked line by
+/// line as it is read, so a long reply of another form ends the run at its first such line.
+/// The stand-in answers that the repository is shallow and names the base and, behind it,
+/// 32 MiB of empty lines. Under a limit of 400,000 KiB of memory the tool ends at exit 2
+/// with the line on the reply's form. A reader that gathers every line ahead of the check
+/// asks for 16 bytes a line, more than the limit holds, and is ended with no such line.
+#[test]
+fn a_long_reply_of_another_form_on_a_shallow_base_s_ends_is_refused_within_the_tool_s_memory() {
+    let repo = passing("no-python-range-endless");
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    let tip = repo.commit(&[("notes.txt", "m\n")]);
+    let mut command = limited(&repo, "400000");
+    command.args(["--commit", &tip, "--since", &base]);
+    stood(&mut command, &repo, ENDLESS_GIT);
+    let run = finished(spawn_with_input(&mut command, ""));
+    assert_eq!(
+        (run.code, run.stdout.as_str()),
+        (Some(2), ""),
+        "{}",
+        &run.stderr[..200.min(run.stderr.len())]
+    );
+    let form = "no-python: git rev-list --max-parents=0: a line has another form\n";
+    assert_eq!(run.stderr, form);
 }
 
 /// The commits at which a shallow base's history ends are read as Git lists them and as the
