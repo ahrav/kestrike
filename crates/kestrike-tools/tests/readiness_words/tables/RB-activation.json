@@ -1432,7 +1432,7 @@
    "in": ["until a successor serves; the final status of a bring-up held on a `collided` or `metadata-failed` load takes no status row, so the agent counts that end as held for host health only if it keeps a successor row carrying the inherited `held` label and the row's phase is not `Serving`."]},
   {"case": "a_committed_activation_lists_each_blocked_read_ahead_of_step_1_and_numbers_step_12_s_checks",
    "hand": "marks",
-   "words": {"document": "docs/runbooks/failover/RB-activation.md", "mark": "TBD - BLOCKS EXECUTION", "head": "| What the mark waits for | Step | Line | The read, proof or condition |", "others": [["Global abort", 11], ["Global abort", 11], ["Ahead of step 1", 35], ["Step 5", 406], ["Step 5", 489], ["Step 8", 712], ["Step 11", 941], ["Step 11", 1244], ["Step 13", 1835]]}},
+   "words": {"document": "docs/runbooks/failover/RB-activation.md", "mark": "TBD - BLOCKS EXECUTION", "head": "| What the mark waits for | Step | Line | The read, proof or condition |", "others": [["Global abort", 11], ["Global abort", 11], ["Ahead of step 1", 35], ["Step 5", 403], ["Step 5", 486], ["Step 8", 709], ["Step 11", 938], ["Step 11", 1241], ["Step 13", 1832]]}},
   {"case": "a_committed_activation_counts_the_restart_grace_of_a_role_with_no_status_from_its_first_sync",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"step": "1", "field": "Action"}],
