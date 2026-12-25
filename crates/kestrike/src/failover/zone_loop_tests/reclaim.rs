@@ -2015,6 +2015,7 @@ fn the_exit_stands_where_the_other_shard_s_record_names_the_volume_active_as_wel
     );
     assert_eq!(reclaimed[0].0, named_us, "the end at the first survey");
     assert_eq!(detach_requests(&cell, 1, candidate), 1);
+    cell.clean();
 }
 
 /// The exit keeps the shard's census slot. The scene is the one above with the shard record's attempt count
@@ -2132,6 +2133,7 @@ fn the_exit_keeps_the_census_slot_of_a_lost_candidate_from_the_plan_that_ends_it
         "the stale slot of a lost candidate stands twenty ticks behind the gone mark"
     );
     assert!(gone(&cell, 1, candidate));
+    cell.clean();
 }
 
 /// The slot's hold ends where the survey refutes the exit. The scene is the slot's scene above: the slot stands
@@ -2165,6 +2167,7 @@ fn the_exit_s_hold_of_the_census_slot_ends_where_the_other_shard_s_record_comes_
     assert_eq!(entry_steps(&seen, candidate), []);
     assert_eq!(kind(&cell), Some(EventKind::Ended));
     assert_eq!(detach_requests(&cell, 1, candidate), 0);
+    cell.clean();
 }
 
 /// A survey that could not read the named shard plans no step of the candidate's entry and keeps the slot. The
@@ -2227,6 +2230,7 @@ fn a_survey_that_cannot_read_the_named_shard_keeps_the_census_slot_of_an_exit_un
         entry_steps(&seen, candidate)
     );
     assert_eq!(detach_requests(&cell, 1, candidate), 1);
+    cell.clean();
 }
 
 /// The write-back ahead of a detach where two shards act on entries of one volume: the loop's kept confirmation
@@ -2270,6 +2274,7 @@ fn a_shard_s_detach_under_another_shard_s_name_writes_its_own_record_back_behind
         "the shard's own write-back in the tick of its detach request"
     );
     assert_eq!(cell.zone.confirmed.get(&entry), Some(&shard(1)));
+    cell.clean();
 }
 
 /// The plan's own pair test asks every entry of the host. The scene is the exit's with the candidate's entries
@@ -2324,6 +2329,7 @@ fn the_exit_leaves_a_candidate_for_which_an_earlier_entry_of_the_volume_holds_a_
     assert_eq!(cell.volume(1).live(candidate), entry);
     assert!(entry.is_some());
     assert_eq!(detach_requests(&cell, 1, candidate), 0);
+    cell.clean();
 }
 
 /// The exit stays shut under the name of a shard that the directory lists and that has no record. The scene is
@@ -2358,6 +2364,7 @@ fn the_exit_stays_shut_under_the_name_of_a_listed_shard_that_has_no_record() {
     assert!(entry.is_some());
     assert_eq!(detach_requests(&cell, 1, candidate), 0);
     assert_eq!(cell.volume(1).shard, Some(shard(3)));
+    cell.clean();
 }
 
 /// What keeps an entry from the exit under HOLD-UNDER-NAMED-SHARD, each in a row of the scene above with one
@@ -2475,6 +2482,7 @@ fn the_exit_leaves_an_entry_the_other_shard_names_or_that_holds_a_pair(ends: boo
         assert_eq!(cell.volume(1).live(candidate), entry, "{row}");
         assert!(entry.is_some(), "{row}");
         assert_eq!(detach_requests(&cell, 1, candidate), 0, "{row}");
+        cell.clean();
     }
     for (row, change, stands) in &rows[..3] {
         for reached in [EventKind::Ended, EventKind::Gone] {
@@ -2511,6 +2519,7 @@ fn the_exit_leaves_an_entry_the_other_shard_names_or_that_holds_a_pair(ends: boo
             assert_eq!(kind(&cell), Some(reached), "{state}");
             let sent = detach_requests(&cell, 1, candidate);
             assert_eq!(sent, requests, "{state}");
+            cell.clean();
         }
     }
 }
