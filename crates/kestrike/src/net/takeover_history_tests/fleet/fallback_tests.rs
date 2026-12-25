@@ -2823,15 +2823,14 @@ pub(super) fn committed_drop() -> &'static Report {
 #[test]
 fn a_hosted_drop_that_commits_behind_an_unknown_reply_is_recorded_and_the_next_incarnation_serves_cold()
  {
-    let lost = "a retained entry outside every damage set was lost on host loss";
     let (passes, unanswered) = drop_write();
     let boot = unanswered.shards[FAULTED].recoveries[0];
     assert_eq!(unanswered.evidence.drops, []);
     assert_eq!(unanswered.shards[FAULTED].recoveries, [boot]);
-    assert_eq!(
-        unanswered.evidence.retention[FAULTED].judged,
-        Judged::Violated(lost)
-    );
+    // No drop row stands behind the uncommitted write: the seeded fault of the certified block that the load read
+    // excuses the members of the refused cut.
+    let judged = unanswered.evidence.retention[FAULTED].judged;
+    assert_eq!(judged, Judged::Passed);
     for (arm, report) in [
         (COMMITTED, committed_drop()),
         (Arm::Hold, &hosted_drop(Arm::Hold, Then::Release, passes)),

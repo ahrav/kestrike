@@ -2793,7 +2793,8 @@ fn windowed(
         if event.object().is_some_and(|n| !group.contains(&n)) {
             continue;
         }
-        assert!(!matches!(event, Event::Dropped { .. }), "{UNWINDOWED_DROP}");
+        let left = matches!(event, Event::Dropped { .. } | Event::LoadRefused { .. });
+        assert!(!left, "{UNWINDOWED}");
         if at >= window.start {
             event.record(&mut script, true);
             continue;
@@ -2813,7 +2814,8 @@ fn windowed(
     script.finish()
 }
 
-const UNWINDOWED_DROP: &str = "a seeded cycle's world records no checkpoint drop";
+const UNWINDOWED: &str =
+    "a seeded cycle's world records no checkpoint drop and no load refused on a journal block";
 
 /// The oracle's judgment of a run.
 struct Judgment {

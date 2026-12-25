@@ -97,7 +97,8 @@ pub(crate) struct Row {
     pub(crate) cut: Option<CutId>,
     /// A captured entry's row unit and payload unit.
     pub(crate) captured_units: Option<(u32, u32)>,
-    /// The unit a damage row names; `None` names the whole volume.
+    /// The unit a damage row names; `None` names the whole volume. On a
+    /// `LoadRefused` row, the damaged journal block's unit.
     pub(crate) damaged_unit: Option<u32>,
     /// The load cause a `Dropped` row names.
     pub(crate) load_cause: Option<LoadCause>,
@@ -277,6 +278,7 @@ impl Row {
                     | ActionKind::Captured
                     | ActionKind::CutRecorded
                     | ActionKind::Dropped
+                    | ActionKind::LoadRefused
             )
         {
             return Some(Field::Cut);
@@ -284,7 +286,9 @@ impl Row {
         if self.captured_units.is_some() && self.kind != ActionKind::Captured {
             return Some(Field::CapturedUnits);
         }
-        if self.damaged_unit.is_some() && self.kind != ActionKind::Damaged {
+        if self.damaged_unit.is_some()
+            && !matches!(self.kind, ActionKind::Damaged | ActionKind::LoadRefused)
+        {
             return Some(Field::DamagedUnit);
         }
         if self.load_cause.is_some() && self.kind != ActionKind::Dropped {

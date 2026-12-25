@@ -770,7 +770,7 @@ fn required_fields_match_the_vocabulary_table() {
     let label = Field::Label;
     let outcome = Field::Outcome;
     let subject = Field::Subject;
-    let expected: [(ActionKind, &[Field]); 37] = [
+    let expected: [(ActionKind, &[Field]); 38] = [
         (
             ActionKind::Fill,
             &[
@@ -952,6 +952,16 @@ fn required_fields_match_the_vocabulary_table() {
                 Episode,
             ],
         ),
+        (
+            ActionKind::LoadRefused,
+            &[
+                Field::Cut,
+                Field::Tenure,
+                Field::DamagedUnit,
+                Response,
+                Episode,
+            ],
+        ),
     ];
     for (kind, fields) in expected {
         assert_eq!(kind.required(), fields, "{kind:?}");
@@ -1005,6 +1015,7 @@ fn every_all_array_lists_each_variant_once() {
         ActionKind::Damaged => 34,
         ActionKind::CutRecorded => 35,
         ActionKind::Dropped => 36,
+        ActionKind::LoadRefused => 37,
     });
     distinct(&NoInformation::ALL, |n| match n {
         NoInformation::Contended => 0,

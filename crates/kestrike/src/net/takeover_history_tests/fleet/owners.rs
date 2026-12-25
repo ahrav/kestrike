@@ -927,6 +927,7 @@ impl Fleet<'_> {
         let mut budget = EngineBudget::new(1 << 26);
         let cell = &mut self.cells[at];
         let restores = tenure.warm().map(crate::storage::WarmSource::named);
+        let suffixes = tenure.named().map(|read| read.value().ancestry);
         // The owner's boot nonce is the one of the count this tenure takes once it has started.
         let nonce = super::super::boot_nonce(cell.world.served + 1, 1);
         let started = host::serve::start_up_with_nonce(
@@ -967,6 +968,7 @@ impl Fleet<'_> {
         );
         serving.rising = Some(target);
         serving.restores = restores;
+        serving.suffixes = suffixes.unwrap_or_default();
         live[at] = Some(serving);
         Some(tenure)
     }

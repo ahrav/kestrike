@@ -2,8 +2,9 @@
 //! keeps a miss legal, so a recovery that restores its retained set and then
 //! answers every lookup with a miss passes it. [`preserved`] judges the
 //! stronger claim a retention witness needs: every member of an activation's
-//! retained set is served, or is accounted to recorded damage on one of its
-//! own units.
+//! retained set is served, or is accounted to recorded damage: on one of its
+//! own units, or on a journal block for which the activation's load refused
+//! the whole cut.
 //!
 //! The retained set is the one [`retention`](super::retention) judges: the
 //! entries the activation's cut captured, less those an acknowledged
@@ -37,7 +38,10 @@
 //! hits its label, and that lookup's delivery completes, with the client
 //! accepting both wherever the history records its decision; `check` has
 //! judged the delivered bytes against the label's content. A member is
-//! excused when a damage row names its row unit or its payload unit, is
+//! excused when a damage row names its row unit or its payload unit, or a
+//! journal block's unit for which a `LoadRefused` row records that the
+//! activation's load refused the cut whole (the retention module states the
+//! rule, [`damages`]), is
 //! recorded after its capture, is tagged at or below the activated tenure,
 //! and precedes the first lookup of the member's key answered at or above
 //! that tenure after the activation, or the tenure's first such lookup when
@@ -50,7 +54,8 @@
 //! no unit states the loss of the whole volume, which a cut-naming
 //! activation contradicts, so it excuses nothing. The caller records damage
 //! rows from the faults it injected, so recovery's own loss report excuses
-//! nothing.
+//! nothing: a `LoadRefused` row excuses no member without the damage row of
+//! the unit it names.
 //!
 //! A lookup counts as a lookup of the member's key when the lookup asks for
 //! that key, or acquires an entry of that key as a colliding candidate. Only
