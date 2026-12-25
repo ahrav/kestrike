@@ -1146,7 +1146,8 @@ measure, a bind and a release under the mark are refused as before. The owner re
 environment, and that read removes the mark only behind the owner's proof that the volume's
 controller is quiet while it cannot write memory. The owner makes it under the owner lock and the lock of the
 controller's address, ahead of its environment's start, of the first hugepage and of any step that sets bus
-mastering, in this order: it reads the host's hugepage counts; it opens the function by its `config` file
+mastering, in this order: it holds the PCI pair of the function at the recorded address to the record's pair, and
+refuses another function untouched; it reads the host's hugepage counts; it opens the function by its `config` file
 alone; it refuses a function whose shape has a function-level reset; it opens the function's device file
 through its group, at which the kernel clears bus mastering; it reads the command register, with memory
 decoding set and bus mastering clear; it reads the controller's capabilities, configuration and status; where

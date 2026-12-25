@@ -308,7 +308,8 @@ mark every release of the boot is refused, and every run of the boot is refused 
 any tenure, by the mark's standing line. Behind its admission a tenure reads the mark once more, ahead of its
 environment, and that read removes a mark of this boot only behind a proof that the volume's controller is
 quiet while it cannot write memory; a run meets it only where the mark appears behind its admission. Under
-the owner lock and the lock of the controller's address the tenure reads the hugepage
+the owner lock and the lock of the controller's address the tenure holds the PCI pair of the function at the
+recorded address to the record's pair, reads the hugepage
 counts above, opens the function by its config file, refuses a function that has a function-level reset,
 opens the function's device file through its group, at which the kernel clears bus mastering, reads the
 command register and the controller's capabilities, configuration and status, and where the enable bit reads

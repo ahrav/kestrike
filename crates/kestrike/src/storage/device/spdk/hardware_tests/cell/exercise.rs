@@ -340,7 +340,8 @@ goes on only with the reuse of the standing binding: any other step is refused b
 so no bind runs under the mark, and a release under it is refused by its own read. The owner reads the mark ahead of its environment, and that
 read removes the mark only behind a proof that the volume's
 controller is quiet
-while it cannot write memory: under the owner lock and the lock of the controller's address it reads the
+while it cannot write memory: under the owner lock and the lock of the controller's address it holds the PCI
+pair of the function at the recorded address to the record's pair, reads the
 hugepage counts, opens the function by its config file, refuses a function that has a function-level reset,
 opens the function's device file through its group, at which the kernel clears bus mastering, reads the
 command register and the controller's registers, disables an enabled controller and reads the disable back

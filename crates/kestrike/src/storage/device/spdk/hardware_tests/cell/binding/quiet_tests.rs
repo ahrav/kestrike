@@ -1,10 +1,11 @@
 //! The cell's start under a stop mark of this boot: the proof of a quiet controller ahead of the environment, the mark's lift by that proof alone, and the host's hugepage counts.
 //!
-//! The cases run the start path's own function, `unmarked`, with the read a start makes of the mark, [`proved`], over the scripted controller of the proof's own cases, and with the environment's start behind [`pooled`], on a host rooted in a scratch directory. They hold five obligations:
+//! The cases run the start path's own function, `unmarked`, with the read a start makes of the mark, [`proved`], over the scripted controller of the proof's own cases, and with the environment's start behind [`pooled`], on a host rooted in a scratch directory. They hold six obligations:
 //!
 //! - ADMITTED-BEHIND-THE-PROOF: a start under a mark of this boot starts its environment only behind the proof's whole order, with the mark removed by the proof's last step and the lock of the controller's address given back.
 //! - REFUSED-WITH-THE-MARK: each refusal, of a step of the proof, of a competing lock or of a hugepage count, leaves the mark with its bytes and starts no environment, in a line that names what refused and ends with the standing words on the reboot.
 //! - COMPETING-LOCK: a second incarnation, which holds the owner lock, and a bind, which holds the lock of the controller's address, each keep the proof from its first call of the controller.
+//! - IDENTITY: a function at the recorded address whose PCI pair is not the record's, or cannot be read, is refused ahead of any call of it, with the mark kept.
 //! - HUGEPAGE-COUNTS: a count of hugepages outside a reserved pool that reads above 0, or reads as no count, refuses the proof, and refuses the environment of a start on a host with no IOMMU, which writes no mark.
 //! - STANDING-READS: every other reading of the mark is as it was: no mark and another boot's mark pass with the mark untouched, a malformed mark refuses, and nothing but the proof's certificate reaches the removal of a mark of this boot.
 
@@ -54,6 +55,10 @@ impl Place {
         let locks = host.0.under_root(Path::new(bind::DEVICE_LOCKS));
         let mut private = fs::DirBuilder::new();
         private.recursive(true).mode(0o700).create(&locks).unwrap();
+        let function = host.0.pci(held.bdf());
+        fs::create_dir_all(&function).unwrap();
+        fs::write(function.join("vendor"), "0x1d0f\n").unwrap();
+        fs::write(function.join("device"), "0x8061\n").unwrap();
         Self {
             _scratch: scratch,
             state,
@@ -66,6 +71,16 @@ impl Place {
 
     fn marker(&self) -> PathBuf {
         self.state.join(UNSTOPPED)
+    }
+
+    /// The recorded controller's address and its recorded PCI pair.
+    fn at(&self) -> At<'_> {
+        (self.held.bdf(), self.held.0.pci)
+    }
+
+    /// The entry of the function at the recorded address that holds one half of its PCI pair.
+    fn pair(&self, half: &str) -> PathBuf {
+        self.host.0.pci(self.held.bdf()).join(half)
     }
 
     /// Plants the mark of this boot, as a killed owner leaves it.
@@ -101,7 +116,7 @@ impl Place {
             ahead.set(Some(double.log().len()));
             Ok(nvme.clone())
         };
-        let read = |held: &Path, boot: &str| read(&self.host, double, self.held.bdf(), held, boot);
+        let read = |held: &Path, boot: &str| read(&self.host, double, self.at(), held, boot);
         let began = freed(|| {
             match unmarked(
                 &self.host,
@@ -119,14 +134,18 @@ impl Place {
 }
 
 /// A start's read of the mark over the scripted controller: the host, the controller, its address, the directory the owner lock holds, and the boot.
-type Read = fn(&Host, &Double, &str, &Path, &str) -> Result<(), String>;
+/// A controller's address with the PCI pair its record holds.
+type At<'a> = (&'a str, (u16, u16));
+
+/// A start's read of the mark over the scripted controller: the host, the controller, its address with its recorded pair, the directory the owner lock holds, and the boot.
+type Read = fn(&Host, &Double, At<'_>, &Path, &str) -> Result<(), String>;
 
 /// The start's read: [`proved`] on the scripted clock.
-fn proof(host: &Host, double: &Double, bdf: &str, state: &Path, boot: &str) -> Result<(), String> {
+fn proof(host: &Host, double: &Double, at: At<'_>, state: &Path, boot: &str) -> Result<(), String> {
     proved(
         host,
         double,
-        bdf,
+        at,
         |interval| double.paused(interval),
         state,
         boot,
@@ -134,21 +153,27 @@ fn proof(host: &Host, double: &Double, bdf: &str, state: &Path, boot: &str) -> R
 }
 
 /// The planted read of the control: it removes the mark on its own word, with no call of the controller.
-fn worded(_: &Host, _: &Double, _: &str, state: &Path, _: &str) -> Result<(), String> {
+fn worded(_: &Host, _: &Double, _: At<'_>, state: &Path, _: &str) -> Result<(), String> {
     fs::remove_file(state.join(UNSTOPPED)).map_err(|error| error.to_string())
 }
 
 /// The start's read with a probe at each pause of the proof: a try of the lock of the controller's address, as a bind makes it. The read is refused where a try took the lock, which is free only where the proof walks outside it.
-fn locked(host: &Host, double: &Double, bdf: &str, state: &Path, boot: &str) -> Result<(), String> {
+fn locked(
+    host: &Host,
+    double: &Double,
+    at: At<'_>,
+    state: &Path,
+    boot: &str,
+) -> Result<(), String> {
     let locks = host.0.under_root(Path::new(bind::DEVICE_LOCKS));
     let (tries, taken) = (Cell::new(0u32), Cell::new(0u32));
     let pause = |interval| {
         double.paused(interval);
         tries.set(tries.get() + 1);
-        let took = bind::DeviceLock::acquire(&locks, bdf).is_ok();
+        let took = bind::DeviceLock::acquire(&locks, at.0).is_ok();
         taken.set(taken.get() + u32::from(took));
     };
-    let proved = proved(host, double, bdf, pause, state, boot);
+    let proved = proved(host, double, at, pause, state, boot);
     match (tries.get(), taken.get()) {
         (3, 0) => proved,
         (tries, taken) => Err(format!(
@@ -164,7 +189,7 @@ const OTHER: &str = "6f2a9a1c-0000-4000-8000-000000000009";
 fn restamped(
     host: &Host,
     double: &Double,
-    bdf: &str,
+    at: At<'_>,
     state: &Path,
     boot: &str,
 ) -> Result<(), String> {
@@ -172,7 +197,7 @@ fn restamped(
         double.paused(interval);
         fs::write(state.join(UNSTOPPED), OTHER).unwrap();
     };
-    proved(host, double, bdf, pause, state, boot)
+    proved(host, double, at, pause, state, boot)
 }
 
 /// What a case changes of a killed owner's scene.
@@ -323,6 +348,31 @@ fn a_second_incarnation_and_a_bind_each_keep_the_proof_from_the_controller() {
     assert_eq!((behind, started, lifted), (Ok(()), 1, true), "behind it");
 }
 
+/// IDENTITY: under a mark of this boot the proof touches only the function its record names. A function at the recorded address whose PCI pair is another, and one whose pair cannot be read, are refused under the address lock ahead of any call of the controller, by a line that names the pair read; the mark stands with its bytes and no environment starts. With the recorded pair back the same start is admitted.
+#[test]
+fn a_function_of_another_pair_at_the_recorded_address_is_refused_ahead_of_any_call_of_it() {
+    let _quiet = spawn_quiet();
+    let place = Place::new();
+    place.killed();
+    let double = Double::over(Scene::killed());
+    let device = place.pair("device");
+    fs::write(&device, "0x8062\n").unwrap();
+    let other = place.begin(&double, true);
+    fs::remove_file(&device).unwrap();
+    let unread = place.begin(&double, true);
+    let left = (double.log().len(), place.marked());
+    fs::write(&device, "0x8061\n").unwrap();
+    let recorded = place.begin(&double, true);
+    drop((double, place));
+    let other_pair = "the function at the recorded address: its PCI pair reads 1d0f:8062, and the record holds 1d0f:8061";
+    let no_pair = "the function at the recorded address: its PCI pair cannot be read, and the record holds 1d0f:8061";
+    let refused = |why: &str| (Err(Untenured::marked(line(why))), 0, None);
+    assert_eq!(other, refused(other_pair));
+    assert_eq!(unread, refused(no_pair));
+    assert_eq!(left, (0, true), "the controller's calls and the mark");
+    assert_eq!(recorded, (Ok(()), 1, Some(16)), "the recorded pair");
+}
+
 /// HUGEPAGE-COUNTS: the counts refuse at both of their reads. With the host's overcommit setting, a size's overcommit count or a size's surplus count above 0, or a count that reads as no number: a start with no mark is refused ahead of its environment on a host with no IOMMU, by the count's line and with no mark written, and starts its environment where an IOMMU stands; and a start under a mark of this boot is refused ahead of the proof's first call of the controller, with the mark kept and no environment. With every count at 0 both starts are admitted.
 #[test]
 fn a_hugepage_count_above_0_refuses_the_environment_on_a_host_with_no_iommu_and_refuses_the_proof()
@@ -413,8 +463,8 @@ fn the_start_s_read_of_the_mark_takes_the_proof_for_a_mark_of_this_boot_alone() 
     let double = Double::over(Scene::killed());
     let read = || {
         let pause = |interval| double.paused(interval);
-        let bdf = place.held.bdf();
-        proved(&place.host, &double, bdf, pause, &place.state, &place.boot)
+        let at = place.at();
+        proved(&place.host, &double, at, pause, &place.state, &place.boot)
     };
     let none = (read(), place.marker().exists());
     fs::write(place.marker(), OTHER).unwrap();
@@ -423,8 +473,8 @@ fn the_start_s_read_of_the_mark_takes_the_proof_for_a_mark_of_this_boot_alone() 
     fs::write(place.marker(), unformed).unwrap();
     let malformed = (read(), fs::read(place.marker()).ok());
     let pause = |interval| double.paused(interval);
-    let bdf = place.held.bdf();
-    let same = proved(&place.host, &double, bdf, pause, &place.state, unformed);
+    let at = place.at();
+    let same = proved(&place.host, &double, at, pause, &place.state, unformed);
     let same = (same, fs::read(place.marker()).ok());
     let calls = double.log().len();
     place.killed();

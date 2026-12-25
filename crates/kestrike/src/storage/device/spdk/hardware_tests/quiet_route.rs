@@ -155,7 +155,8 @@ fn the_proof_lifts_a_mark_of_this_boot_on_a_controller_no_owner_holds_and_the_dr
     let lock = OwnerLock::acquire(path.parent().unwrap()).unwrap();
     super::locked_as_read(&lock, &mappings).unwrap_or_else(|why| panic!("{why}"));
     let nvme = mappings.nvme.as_ref();
-    let bdf = &nvme.expect("the mappings record a volume").bdf;
+    let nvme = nvme.expect("the mappings record a volume");
+    let bdf = &nvme.bdf;
     let host = CellHost::system();
     let (_, boot) = host.0.instance_and_boot().unwrap();
     let marks = std::env::temp_dir().join(format!("kestrike-quiet-{}", std::process::id()));
@@ -172,7 +173,8 @@ fn the_proof_lifts_a_mark_of_this_boot_on_a_controller_no_owner_holds_and_the_dr
         },
         began,
     );
-    let proof = proved(&host, &controller, bdf, std::thread::sleep, &marks, &boot);
+    let at = (bdf.as_str(), nvme.pci);
+    let proof = proved(&host, &controller, at, std::thread::sleep, &marks, &boot);
     let proof_took = began.elapsed();
     let kept = std::fs::read(marks.join(UNSTOPPED)).is_ok();
     std::fs::remove_dir_all(&marks).unwrap();
