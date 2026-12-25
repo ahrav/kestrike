@@ -28,6 +28,93 @@ const RECORDED: &str = include_str!("tenure_recorded.json");
 const MODEL: &str = "quint/tenure.qnt";
 const OWN_INIT: Option<&str> = Some("action caseInit");
 
+const ADDED: [[&str; 5]; 12] = [
+    [
+        "tenure-run-unheldTakeoverSuccessorExits",
+        "runSafety",
+        "recipe",
+        "426d7a39db3d7a6457c36d3fd08488513cc0899ee29abdedb4803049b0caca00",
+        "3185d0d91da44fd073c0165c84743c73c0a23007b57752850b2f710b2e0955ae",
+    ],
+    [
+        "tenure-run-unheldTakeoverSuccessorExits-reached",
+        "runWitness",
+        "recipe",
+        "29d7c43462228bfd9fff9bfbb43519914e756fe3cf74733d13c6c61a38a5f857",
+        "73aa8b435409cfa0dcea55acac4e80e0dce0992b71dfc018151fa1925bc2f2a6",
+    ],
+    [
+        "tenure-run-unheldExitRereadRefusesALaterAttach",
+        "runSafety",
+        "recipe",
+        "55b941d4d7cee704bd09faef989058962fdd8ff170dca07282069e53c0a357de",
+        "0cfaa2251c77ebc7c99b4b4f5fb371427cdbccefa7163b43575238e0dea6457a",
+    ],
+    [
+        "tenure-run-unheldExitRereadRefusesALaterAttach-reached",
+        "runWitness",
+        "recipe",
+        "358846464f1744f7d005bb5806cc293e188d41f47d7bda9414c4cc552d0fd032",
+        "30d24e091559f4cc11e175a78cc23119c7c46b9dc19dbc1d7978b56cbf7cd22e",
+    ],
+    [
+        "tenure-run-unheldExitMeetsASecondSuccessorsHolding",
+        "runSafety",
+        "recipe",
+        "8db2a66667434274a47e212e7abe737b75bc679ba49e392b4cfe3c8c3b17c72e",
+        "3f79adae4812bfc655abf03bca89c5bd2a4289efaa51b0320033ebfe28bb979e",
+    ],
+    [
+        "tenure-run-unheldExitMeetsASecondSuccessorsHolding-reached",
+        "runWitness",
+        "recipe",
+        "0fe5267d61851e8020215ffab9b8e141ea76a4eaae80d9eb8465d6643b7c362b",
+        "5736767c68f3c368395f42475df935a232000bb2d536ba83f8bd0268e899630e",
+    ],
+    [
+        "tenure-unheldExit-safety",
+        "exitSafety",
+        "prefixed",
+        "35e7b771fbe73a3730572c0c864f1ef7d7c48c68f58786739f92aadba93a8517",
+        "d985c34ab6bfe206614d070fb159763b89b47196ebe94487e8b2abe0bf79399a",
+    ],
+    [
+        "tenure-reach-witnessUnheldExitFb",
+        "unreached",
+        "prefixed",
+        "f992b50b9cb2b66df239ac53bafaf05e5f45e52c0cbfb6c8ee234f690e5b2b7c",
+        "dca89258911e4071299b077eee5237abd67b04693550f7a2fc2e5bb320c186a1",
+    ],
+    [
+        "tenure-mutant-unheld-exit-skips-mark",
+        "UnheldExitBehindFence",
+        "recipe",
+        "e76c6faf895e2ae01b4dfb2511e470ff68564424cf5014570fc402c7d755e95b",
+        "93f8192b1f731cec0951b19af4a8ece3bc88f16ada8eb0114ace94330da7b094",
+    ],
+    [
+        "tenure-mutant-unheld-exit-reread-skips-fence",
+        "UnheldExitBehindFence",
+        "recipe",
+        "ba956797e2f47185ca4ea54d2edd24455b4955092ccfb950f1abd15b32b926be",
+        "4e264067b295ad8947f5c8d8d9cc7d57e68c7e757e2d46c90126b25262af2258",
+    ],
+    [
+        "tenure-mutant-unheld-exit-without-carrier",
+        "UnheldExitBehindOwnTakeover",
+        "recipe",
+        "f56f36af16a93e02520d9b6a13638091f8ceae1256992aaca4ff2c6d36ca21cd",
+        "f577b5e0a89308937e6ed18e9f8e630e24469d6697e00e1f5b93a9277d734a01",
+    ],
+    [
+        "tenure-mutant-unheld-exit-serves-without-report2",
+        "UnheldExitFbConfirmed",
+        "recipe",
+        "6b2859705db3cd1f670335606f80414b69a6b9fd912977f0400a7ad85814840a",
+        "1014d763b6f645118314d1e5e5d6654d72699137f063afb5139e6b9c480a2753",
+    ],
+];
+
 static FAMILY_BLOBS: LazyLock<()> = LazyLock::new(|| {
     let recorded = blobs(RECORDED).unwrap();
     let [tenure, standbys, model] = recorded.as_slice() else {
@@ -272,6 +359,43 @@ fn the_tenure_cases_equal_their_rows() {
     let mut listed = DISPATCH.cases(&source()).unwrap();
     listed.retain(|case| case.fields().family == "tenure");
     assert_eq!(listed, *FAMILY);
+}
+
+#[test]
+fn each_added_tenure_case_starts_its_check_on_the_input_texts_of_its_row() {
+    let listed = names_tests::ADDED.iter().filter(|c| c.family == "tenure");
+    let listed: Vec<&str> = listed.map(|c| c.name.as_str()).collect();
+    assert_eq!(listed, ADDED.map(|row| row[0]));
+    let (quint, evidence) = (OsStr::new("quint"), Path::new("evidence"));
+    for [name, invariant, step, model, instance] in ADDED {
+        let case = FAMILY.iter().find(|c| c.fields().name == name).unwrap();
+        let found = DISPATCH.command(case, quint, evidence, Some(1), None);
+        let argv = [
+            "quint",
+            "verify",
+            "case.qnt",
+            "--main",
+            "coreCase",
+            "--server-endpoint",
+            "127.0.0.1:1",
+            "--backend",
+            "tlc",
+            "--tlc-config",
+            "evidence/tlc.json",
+            "--invariant",
+            invariant,
+            "--step",
+            step,
+        ];
+        assert_eq!(os_texts(&found.unwrap()), argv, "{name}");
+        let texts = [("tenure.qnt", model), ("case.qnt", instance)];
+        let texts = texts.map(|(file, digest)| (file.to_owned(), digest.to_owned()));
+        assert_eq!(
+            digests(&DISPATCH.inputs(case, &source()).unwrap()),
+            texts,
+            "{name}"
+        );
+    }
 }
 
 #[test]
