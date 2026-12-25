@@ -824,8 +824,9 @@ The fast tier runs root 1 of the scenarios, cells and planted controls that
 its tests select, and the scheduled rows alone run the others, among them
 `zone-paused` with its three zone-rule controls and the live controls of a
 withheld listing and of withheld detaches in `fleet-scheduled-roots`, and the
-drawn cycles in the `fleet-cycles` row. `zone-paused`'s held-ends and
-pair-drop witnesses keep one planted control each on the fast tier.
+drawn cycles in the `fleet-cycles` row. `zone-paused`'s exact-ends,
+served-ends and pair-drop witnesses keep one planted control each on the fast
+tier.
 Its serving duties poll with the
 control plane the fleet publishes from its zone doubles before each round's
 duties run. The fleet reaches the pair drop, the detach and the gone mark
@@ -971,13 +972,16 @@ under a `libfuzzer:` or `worker:` key of
 [the key table](../../crates/campaign-supervisor/README.md#findings), is
 a process end that the driver did not judge; read its `stderr.tail`.
 A key `libfuzzer: crash in <place>: <error type>`, or the same form
-under `libfuzzer: timeout`, names the first function of the worker's
-last report outside the runtimes and that report's error type, as the
+under `libfuzzer: timeout`, names the first function outside the
+runtimes of the report that names the finding's input file, and that
+report's error type, as the
 key table states: the place is the innermost function of the failing
 stack outside the runtimes, and the defect can lie in one of its
 callers. Two keys with one place
 and two error types are two findings. The report stands in
-`stderr.tail`; step 2's rerun starts the worker with no `PATH`, so its
+`stderr.tail`, or, for an input of a merge whose report lies ahead of
+the output's last 64 KiB, in `runs/N/merge.stderr` of the run that
+`record.json` names, while that run is one of the 16 the root keeps; step 2's rerun starts the worker with no `PATH`, so its
 own report names no frame.
 The key `worker: input without a claim` is the exception: the worker
 kept the input as a failure and its claim file is missing, and
