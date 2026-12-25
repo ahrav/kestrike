@@ -11,7 +11,7 @@ use super::*;
 use crate::json::{self, Object, Value};
 
 /// The digest covers the whole text of the names recording, its JSON whitespace included.
-const NAMES_SHA256: &str = "d8b9e91491ae163f033e3ec37e775d0872db7c10e1e9f64d5180fada127ed1d5";
+const NAMES_SHA256: &str = "300730b0502c8b0510520fb27e2d70b7fffcc2c5208a5b18d5e85dac0fc59824";
 
 fn pinned(text: &str) -> Result<&str, String> {
     let whole = crate::python::hexdigest(text.as_bytes());
@@ -92,7 +92,7 @@ static NAMES: LazyLock<Vec<(String, String)>> = LazyLock::new(|| {
     let rows = rows("names");
     assert_eq!(
         rows.len(),
-        2734,
+        2741,
         "recorded name count differs from the reviewed count"
     );
     let mut seen = BTreeSet::new();
