@@ -168,7 +168,7 @@ pub use serve::{
 #[cfg(test)]
 mod agent_composed_tests;
 #[cfg(test)]
-mod exit_tests;
+pub(crate) mod exit_tests;
 #[cfg(test)]
 pub(crate) mod fencer_tests;
 #[cfg(test)]
