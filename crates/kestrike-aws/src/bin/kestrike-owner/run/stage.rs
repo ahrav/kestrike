@@ -22,7 +22,7 @@
 //! running or stopped as it stands, every pool allocated and the arena mapped, and `run` then keeps the
 //! process.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::time::Duration;
 
 use kestrike::bind::{Host, Mappings, OwnerLock};
@@ -48,7 +48,7 @@ pub(crate) struct Stage<'l> {
     /// The handle of the withheld attach, until a connect or a stop takes it.
     pending: Cell<Option<LabPending<'l>>>,
     /// The controller behind its proven stop, until the release detaches it.
-    stopped: RefCell<Option<LabStopped<'l>>>,
+    stopped: Cell<Option<LabStopped<'l>>>,
 }
 
 impl<'l> Stage<'l> {
@@ -65,7 +65,7 @@ impl<'l> Stage<'l> {
             limits,
             claim: None,
             pending: Cell::new(None),
-            stopped: RefCell::new(None),
+            stopped: Cell::new(None),
         }
     }
 
@@ -84,7 +84,7 @@ impl<'l> Stage<'l> {
     pub(crate) fn halt(&self, handed: LabHanded<'_, 'l>) -> Result<(), String> {
         match handed.stop(PATIENCE) {
             Ok(stopped) => {
-                *self.stopped.borrow_mut() = Some(stopped);
+                self.stopped.set(Some(stopped));
                 Ok(())
             }
             Err(unproven) => {
@@ -144,7 +144,7 @@ impl<'l> CallerStage<LinuxPlatform> for Stage<'l> {
         if let Some(pending) = self.pending.take() {
             self.halt(LabHanded::Pending(pending))?;
         }
-        let mut stopped = self.stopped.borrow_mut();
+        let stopped = self.stopped.get_mut();
         Ok(stopped.as_mut().and_then(LabStopped::proof))
     }
 
