@@ -194,6 +194,14 @@ fn ran(line: &[&str]) -> (u8, String) {
     )
 }
 
+/// The status and the lines of one run of `line`, which leaves every entry of `dirs` as it stood.
+fn kept(dirs: [&Path; 2], line: &[&str]) -> (u8, String) {
+    let before = snapshot(dirs);
+    let ended = ran(line);
+    assert_eq!(snapshot(dirs), before, "{line:?}");
+    ended
+}
+
 /// The command line that runs the configuration at `config` as incarnation `incarnation` behind the last end
 /// `ended`.
 fn line<'l>(config: &'l Path, incarnation: &'l str, ended: &'l str) -> [&'l str; 6] {
@@ -234,30 +242,34 @@ fn a_command_line_of_another_form_ends_with_the_usage_and_status_2() {
 /// one line, the loader's refusal: an absent configuration, an absent key file, and a key file that holds a
 /// key for one of the configuration's two clients alone, which the key source refuses for the client without
 /// one. Behind a key file that holds both, the run ends with status 1 and the one line that says where the
-/// word ends, with the incarnation and the label its command line names. The case holds the state
-/// directory's owner lock throughout, so a run that took it would end otherwise, and no entry of the two
-/// directories changes behind the key files the case itself writes.
+/// word ends, with the incarnation and the label its command line names. Each run, refused or accepted,
+/// leaves every entry of the two directories as it stood. The first four run with no owner lock held and no
+/// lock file in the state directory, so a run that takes the lock, or tries it and drops the refusal, leaves
+/// its file and fails the case; the last runs under the lock the case then holds, so a run that took it would
+/// end otherwise.
 #[test]
 fn a_refused_configuration_or_key_file_ends_with_status_2_and_an_accepted_one_ends_the_word_with_status_1()
  {
     let _locks = locking();
     let (files, state, config) = lab_host("run-front", None);
-    let held = OwnerLock::acquire(&state).expect("the case holds the owner lock");
+    let dirs = [files.as_path(), state.as_path()];
     let absent = files.join("absent.conf");
     let unloaded = "kestrike-owner: run: the configuration is refused: File(Open)\n";
-    assert_eq!(ran(&line(&absent, "1", "none")), (2, unloaded.to_owned()));
+    let refused = kept(dirs, &line(&absent, "1", "none"));
+    assert_eq!(refused, (2, unloaded.to_owned()));
     let unkeyed = "kestrike-owner: run: the key file is refused: File(Open)\n";
-    assert_eq!(ran(&line(&config, "1", "none")), (2, unkeyed.to_owned()));
+    let refused = kept(dirs, &line(&config, "1", "none"));
+    assert_eq!(refused, (2, unkeyed.to_owned()));
     let keys = files.join("principals.1");
     private(&keys, &format!("11={}\n", "1a".repeat(32)));
     let unpaired =
         "kestrike-owner: run: the key file is refused: Ring(Missing { principal: 12 })\n";
-    assert_eq!(ran(&line(&config, "1", "none")), (2, unpaired.to_owned()));
+    let refused = kept(dirs, &line(&config, "1", "none"));
+    assert_eq!(refused, (2, unpaired.to_owned()));
     private(
         &keys,
         &format!("11={}\n12={}\n", "1a".repeat(32), "2b".repeat(32)),
     );
-    let before = snapshot([&files, &state]);
     let ended = |incarnation: &str, label: &str| {
         format!(
             "kestrike-owner: run: incarnation {incarnation} behind the last end {label}: the command line, \
@@ -265,9 +277,11 @@ fn a_refused_configuration_or_key_file_ends_with_status_2_and_an_accepted_one_en
              start value, takes no lock and opens no device, store or port\n"
         )
     };
-    assert_eq!(ran(&line(&config, "1", "none")), (1, ended("1", "none")));
-    assert_eq!(ran(&line(&config, "7", "rerun")), (1, ended("7", "rerun")));
-    assert_eq!(snapshot([&files, &state]), before);
+    let accepted = kept(dirs, &line(&config, "1", "none"));
+    assert_eq!(accepted, (1, ended("1", "none")));
+    let held = OwnerLock::acquire(&state).expect("the case holds the owner lock");
+    let accepted = kept(dirs, &line(&config, "7", "rerun"));
+    assert_eq!(accepted, (1, ended("7", "rerun")));
     drop(held);
     for dir in [files, state] {
         std::fs::remove_dir_all(dir).expect("the directory's removal");
