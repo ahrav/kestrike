@@ -185,7 +185,7 @@ fn delta_blocks(store: &Shared) -> u64 {
     required_history(&shard_now(store), &volume.value().layout).1
 }
 
-fn unnamed_volume() -> (Shared, Media) {
+pub(super) fn unnamed_volume() -> (Shared, Media) {
     let (store, media) = warm_volume_certified(1);
     rewrite::<ShardRecord>(&store, Key::Shard(shard()), |record| ShardRecord {
         checkpoint: None,

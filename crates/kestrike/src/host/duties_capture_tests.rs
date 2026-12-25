@@ -2261,6 +2261,43 @@ fn a_cold_open_under_a_time_ceiling_already_due_serves_the_owed_publication_and_
     });
 }
 
+/// A restart over a record that names no checkpoint owes its first publication from its open as a first
+/// acquisition does. Under a time ceiling no turn reaches, the first pass is in flight on the turn the open
+/// settles and serves the owed publication, and the owner's entry reads the publication owed on that turn.
+#[test]
+fn a_restart_over_a_record_that_names_no_checkpoint_starts_its_first_pass_when_its_open_settles() {
+    staged_over(super::tests::unnamed_volume(), |mut stage| {
+        assert_eq!(shard_record(&stage.store).checkpoint, None, "premise");
+        let mut duties = capture_duties_under(&stage, policy_every(super::step_tests::NEVER));
+        let settled = Cell::new(None);
+        let (served, _) = stage.serve_until(
+            |_, _, stop| {
+                if settled.get().is_some() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                let exit = duties.turn(owner, now);
+                if duties.open == Open::Opened && settled.get().is_none() {
+                    let capture = duties.capture.as_ref().unwrap();
+                    let started = !matches!(capture.pass, Pass::Idle);
+                    let entry = owner.report_entry(now, &duties.observed());
+                    let owed = entry.and_then(|entry| entry.publication_due);
+                    settled.set(Some((started, capture.serving_due, owed)));
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        assert_eq!(
+            settled.get(),
+            Some((true, true, Some(true))),
+            "on the turn the restart's open settles: whether a pass is in flight, whether it serves the owed \
+             publication, and the entry's reading"
+        );
+    });
+}
+
 /// A warm tenure's open sets no publication due: the record its open writes names the checkpoint the tenure loaded.
 /// Through two view periods behind the open, under a policy whose time ceiling no turn reaches, the capture's flag
 /// stays clear and no pass starts, and the entry reads no publication owed once a step sampled the log.
