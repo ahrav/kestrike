@@ -5,7 +5,7 @@
 //! | Step | Read or write | Refused where |
 //! |---|---|---|
 //! | 1 | the function opened by its `config` alone | the open fails |
-//! | 2 | the function's shape: no function-level reset | the bit reads set, a failed read |
+//! | 2 | the function's shape: no function-level reset | the bit reads set, a capability list that does not read to its end, a failed read |
 //! | 3 | the function's device file, opened through its group | a busy group, a refused request |
 //! | 4 | the command register | all zeroes, all ones, memory decoding clear, bus mastering set, a failed read |
 //! | 5 | the low word of the controller's capabilities, which holds its timeout, and its configuration and status | all ones, a failed read |
@@ -133,7 +133,7 @@ pub(crate) trait Controller {
 
 /// The function's configuration space, read alone: the proof writes nothing to it.
 pub(crate) trait Config {
-    /// Whether the function advertises function-level reset.
+    /// Whether the function advertises function-level reset, with `InvalidData` for a capability list that does not read to its end and so shows neither answer.
     fn flr(&self) -> io::Result<bool>;
     /// The command register, with `InvalidData` for a register of all zeroes.
     fn command(&self) -> io::Result<u16>;
@@ -169,6 +169,10 @@ pub(crate) fn admitted<C: Controller>(
         Ok(false) => {}
         Ok(true) => {
             let why = "the function-level-reset bit reads set";
+            return Err(Refusal::at(Step::Shape, why));
+        }
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+            let why = "the capability list does not read to its end";
             return Err(Refusal::at(Step::Shape, why));
         }
         Err(error) => return Err(Refusal::at(Step::Shape, error)),

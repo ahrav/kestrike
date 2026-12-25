@@ -69,6 +69,8 @@ struct Scene {
     flr: bool,
     /// Whether the function's `config` is gone ahead of the proof.
     unconfigured: bool,
+    /// Rewrites the bytes of the function's `config` ahead of the proof, for a capability list the fixture does not write.
+    relisted: Option<fn(&mut [u8])>,
     /// What the device file's open answers, where it does not return.
     unopened: Option<Answer>,
     /// The command register the open of the device file leaves.
@@ -100,6 +102,7 @@ impl Scene {
             command: LEFT,
             flr: false,
             unconfigured: false,
+            relisted: None,
             unopened: None,
             behind_open: OPENED,
             capabilities: CAPABILITIES,
@@ -348,6 +351,12 @@ fn left_by(scene: Scene, prove: Proof) -> Left {
     if scene.unconfigured {
         fs::remove_file(dir.0.join("config")).unwrap();
     }
+    if let Some(relisted) = scene.relisted {
+        let config = dir.0.join("config");
+        let mut bytes = fs::read(&config).unwrap();
+        relisted(&mut bytes);
+        fs::write(&config, bytes).unwrap();
+    }
     let seen = Rc::new(Seen::default());
     let lift_fails = scene.lift_fails;
     let double = Double {
@@ -523,6 +532,30 @@ fn a_function_with_function_level_reset_is_refused_at_its_shape() {
     let refusal = (Step::Shape, "the function-level-reset bit reads set");
     let left = refuses_by(proved, scene, refusal, &[], LEFT);
     assert_eq!(left.log, ["config: open", "config: shape"]);
+}
+
+/// The check of a capability list that does not read to its end: the proof is refused at the function's shape, with the device file unopened and the function's command register as `relisted` wrote it.
+fn refuses_at_an_unread_shape(relisted: fn(&mut [u8]), command: u16) {
+    let scene = Scene {
+        relisted: Some(relisted),
+        ..Scene::killed()
+    };
+    let why = "the capability list does not read to its end";
+    let left = refuses_by(proved, scene, (Step::Shape, why), &[], command);
+    assert_eq!(left.log, ["config: open", "config: shape"]);
+}
+
+/// Step 2: a `config` that reads all ones, as a failed read of the function's configuration space reaches its reader, shows no shape. A walk that took its end for "no function-level reset" would go on to the device file's open, where the kernel resets the function.
+#[test]
+fn a_config_that_reads_all_ones_is_refused_at_its_shape() {
+    refuses_at_an_unread_shape(|config| config.fill(0xff), u16::MAX);
+}
+
+/// Step 2: a capability list whose first entry points at itself never reaches a PCI Express capability and never ends, so it shows no shape either.
+#[test]
+fn a_capability_list_that_loops_is_refused_at_its_shape() {
+    let looping: fn(&mut [u8]) = |config| config[0x40..0x42].copy_from_slice(&[0x01, 0x40]);
+    refuses_at_an_unread_shape(looping, LEFT);
 }
 
 /// Steps 2, 4 and 7: a read of the function's configuration space that fails is refused at the step that made it and is taken for no value. A shape that cannot be read is no shape without function-level reset, so the device file is not opened behind it, and a command register that cannot be read is no quiet one.
