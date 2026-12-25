@@ -219,7 +219,8 @@ fn a_get_cut_by_a_down_link_keeps_exactly_the_accepted_fragments() {
 
 /// What a tenure showed whose port closed behind a reset.
 struct Closed {
-    /// Whether the device was lost before the port closed.
+    /// Whether the owner read its volume's device lost before the port
+    /// closed.
     lost: bool,
     /// The link behind the turn whose reclaim ran the recovery.
     link: Link,
@@ -228,26 +229,24 @@ struct Closed {
     closed: bool,
     /// The exit `ended` names for the owner behind that turn.
     exit: Option<Exit>,
-    /// How a GET ended that the client began once the port had closed.
+    /// How a GET ended that the client began once the port had closed, for
+    /// a volume that kept its device.
     get: Option<Outcome>,
 }
 
 /// The port asks for a reset on its next service, and the recovery the
-/// owner's turn runs leaves the link as `port` scripts it. With `gone` the
-/// disk refuses every submit from before the reset on, and a GET loses the
-/// volume its device first. A GET the client begins behind the reset runs
-/// to its end.
+/// owner's turn runs leaves the link as `port` scripts it, under the
+/// fixture's recovery watch, whose one-minute deadline no mock recovery
+/// reaches. With `gone` the disk is gone from before the reset on, and the
+/// owner reads the loss from its volume with no read of its own. For a
+/// volume that kept its device, a GET the client begins behind the reset
+/// runs to its end.
 fn closed_behind_a_reset(gone: bool, port: impl FnOnce(&mut MockPort)) -> Closed {
     let storage = storage(8);
     let published = payload(8192, 23);
     let mut c = composed(&storage, &[(key(1), 0, &published)], port);
     if gone {
         c.control.set_gone();
-        let refused = c
-            .client
-            .get(key(1), 0, 1 << 20, c.turn * 100, 2_000_000)
-            .expect("premise: the client begins a GET");
-        c.turns_until(TURNS, |c| c.client.outcome(refused).is_some());
     }
     let lost = c.owner.lost();
     c.port().reset = true;
@@ -255,17 +254,20 @@ fn closed_behind_a_reset(gone: bool, port: impl FnOnce(&mut MockPort)) -> Closed
     let link = c.owner.transport().link();
     let closed = c.owner.transport_closed();
     let exit = ended(&c.owner);
-    let get = c
-        .client
-        .get(key(1), 0, 1 << 20, c.turn * 100, 2_000_000)
-        .expect("premise: the client begins a GET");
-    c.turns_until(TURNS, |c| c.client.outcome(get).is_some());
+    let get = (!gone).then(|| {
+        let get = c
+            .client
+            .get(key(1), 0, 1 << 20, c.turn * 100, 2_000_000)
+            .expect("premise: the client begins a GET");
+        c.turns_until(TURNS, |c| c.client.outcome(get).is_some());
+        c.client.outcome(get)
+    });
     let seen = Closed {
         lost,
         link,
         closed,
         exit,
-        get: c.client.outcome(get),
+        get: get.flatten(),
     };
     drop(c);
     drop(storage);
@@ -331,7 +333,7 @@ fn a_lost_device_outranks_a_closed_port() {
 
     assert!(
         seen.lost,
-        "premise: the refused read lost the volume its device"
+        "premise: the disk was gone and the owner read its volume's device lost"
     );
     assert_eq!(
         seen.link,
