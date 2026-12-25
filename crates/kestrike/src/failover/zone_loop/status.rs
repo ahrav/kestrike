@@ -228,11 +228,12 @@ pub enum Blocker {
     /// process on that host waits to take a nomination for the shard. The row carries it through the enrollment
     /// of a successor, until the record names another standby.
     StandbySilent,
+    ForeignVolume,
 }
 
 impl Blocker {
     /// The number of blockers.
-    pub const COUNT: usize = 20;
+    pub const COUNT: usize = 21;
 
     /// Every blocker, at its [`Blocker::position`].
     pub const ALL: [Self; Self::COUNT] = [
@@ -256,6 +257,7 @@ impl Blocker {
         Self::QuorumUnreachable,
         Self::RestartHeld,
         Self::StandbySilent,
+        Self::ForeignVolume,
     ];
 
     /// The blocker's position in [`Blocker::ALL`], the closed table the reconciler status counts blockers by. The
@@ -283,6 +285,7 @@ impl Blocker {
             quorum_unreachable,
             restart_held,
             standby_silent,
+            foreign_volume,
         ] = positions::<{ Self::COUNT }>();
         match self {
             Self::CensusFull => census_full,
@@ -305,6 +308,7 @@ impl Blocker {
             Self::QuorumUnreachable => quorum_unreachable,
             Self::RestartHeld => restart_held,
             Self::StandbySilent => standby_silent,
+            Self::ForeignVolume => foreign_volume,
         }
     }
 }
@@ -364,6 +368,13 @@ impl VerdictCounts {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unserved {
+    pub counted_us: u64,
+    pub past: bool,
+    pub judged: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ShardStatus {
     pub shard: Shard,
     pub state: ShardState,
@@ -379,6 +390,7 @@ pub struct ShardStatus {
     pub exposure_us: Option<u64>,
     /// The open exposure is strictly past `standby_target_us`.
     pub overdue: bool,
+    pub unserved: Option<Unserved>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

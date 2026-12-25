@@ -1272,6 +1272,15 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         reply: Option<AttachReply>,
         reclaim: Option<Reclaim>,
     ) {
+        let reason = match verdict {
+            Verdict::Alarm(Reason::Foreign) => Some(Alarmed::Foreign),
+            Verdict::Alarm(Reason::Fence) => Some(Alarmed::Fence),
+            _ => None,
+        };
+        if let Some((reason, (tick, _, surveyed_us))) = reason.zip(self.survey.times()) {
+            let at = (tick, surveyed_us);
+            (self.telemetry).alarmed((reason, step.shard()), at, true);
+        }
         let events = &mut self.telemetry.events;
         match (step, verdict) {
             (Step::Reserve { .. }, Verdict::Advance) => events.reserved(Ok(())),
@@ -1302,11 +1311,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 Reclaim::Gone => Reclaimed::Gone,
                 Reclaim::Removed => Reclaimed::Removed,
             });
-        }
-        match verdict {
-            Verdict::Alarm(Reason::Foreign) => events.alarmed(Alarmed::Foreign),
-            Verdict::Alarm(Reason::Fence) => events.alarmed(Alarmed::Fence),
-            _ => {}
         }
     }
 

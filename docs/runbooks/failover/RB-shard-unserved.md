@@ -1,0 +1,143 @@
+# RB-shard-unserved: a shard that nobody serves
+
+| Row | Content |
+| --- | --- |
+| Owner | `{runbook_owner}` |
+| Revision | 1 |
+| Status | DRAFT |
+| Outcome | Each shard past the unserved bound has the runbook of its cause open, or is escalated with its records retained. This procedure changes nothing. |
+| Applies to / excludes | A shard whose record stands and whose owner has served nothing for longer than the bound, whatever its class. Excludes a zone whose reports or store records are unread: the loop counts no time there, and `sources-unread` and `store-unread` name that state. |
+| Entry conditions | Alarm `shard-unserved`, or a shard row of `status.json` whose `unserved_past` reads true. |
+| Global abort | A step would act: every act is a step of the runbook that step 2 names. |
+| Required access | `{state_dir}`; `{store_read_role}`; `{report_viewer}`. |
+| Decision authority | `{oncall}` |
+| Highest effect and overlays | READ-ONLY |
+| Execution ownership | `{oncall}` executes. |
+| Verification | The shard row reads `unserved_us` null and class `Served` on two documents in a row; or the runbook step 2 named holds the shard; or the escalation is acknowledged. |
+| Escalation | `{escalation_owner}` |
+| Entry points | `shard-unserved` (page). |
+| Evidence | The shard rows, the records read and the runbook opened, in `{evidence_store}`. |
+
+## What the code does
+
+A client whose shard nobody serves reads the origin, so no byte is wrong while this page stands. The page says that
+the shard is down for longer than the longest repair the zone loop completes alone.
+
+The loop keeps one clock a shard (`failover/zone_loop/unserved.rs`). The shard is served while the last report of its
+record's owner is fresh and holds a serving entry, with no refusal, for the active volume at the record's tenure. An
+owner that is lost, parked, starting, recovering or withdrawn, or whose report holds no entry for the shard, does not
+serve. The clock starts with the first survey that reads the shard so, keeps its count when the record changes its
+owner, and ends when the shard is served again.
+
+The bound is `ZoneBounds::unserved_us` (`failover/zone_loop/config.rs`): one silent window, 63 s for a restart, three
+detach settle times for a takeover's fence, and one more silent window. At the default configuration it is 1083 s, 18
+minutes and 3 seconds.
+
+The loop counts no time on a tick that cannot judge the shard: in its warm-up, while the shard's records or the
+owner's report are unread, and while no host of the zone has a fresh report. The count stands through such a tick, so
+the page can come later than the bound by the length of the unread stretch. The clocks live in the loop's memory, and
+a loop that restarts counts from zero.
+
+The page names the zone and no shard. `zones.events.begun.unserved` rises by one for each shard that passes the bound,
+also while another shard's alarm stands, and by one more for each hour a shard stays past it. Shards that pass on one
+tick raise one page together. A monitor that starts behind a page hears that shard again within the hour.
+
+### Step 1: Name the shards
+
+- **Effect:** READ-ONLY
+- **Precondition:** an entry condition holds.
+- **Target proof:** the zone of the alarm's status part, `{zone_name}`, and a `status.json` whose `format` reads 7 or
+  above.
+- **Action:** read `status.json` ([reading the reconciler status](README.md#reading-the-reconciler-status)) and list
+  every row whose `unserved_past` reads true, with its `shard`, `state`, `blocker`, `class` and `unserved_us`:
+  `jq '.shards[] | select(.unserved_past)'`. Record `tick`, `started_us`, `part.events.alarms.unserved` and
+  `part.events.begun.unserved` of the same document.
+- **Expected invariant:** at least one row. Take every row through step 2, since one page can stand for more than one
+  shard.
+- **Timeout:** none.
+- **Deviation:** no row reads true. Where the shard's row reads class `Served`, the shard is served again: go to
+  step 4. Where `tick` is below the page's status, the loop restarted and its clocks count from zero: read every row
+  whose class is not `Served` as a row of this step. A document of a lower `format` prints no `unserved_past`: read
+  every row whose class is not `Served`, or, below format 4, every shard row.
+- **Retry or reconcile:** read the next document.
+- **Rollback or roll-forward:** none.
+- **Evidence:** the rows and the document's `tick`.
+
+### Step 2: Open the runbook of the cause
+
+- **Effect:** READ-ONLY
+- **Precondition:** step 1's row.
+- **Target proof:** the row's `shard`, `blocker` and `class`, from one document.
+- **Action:** take the first line of the table below that fits the row: the blocker first, then the state, then the
+  class. The attempts are the `attempts:` line of `kestrike-record 'shard#<shard>'`
+  ([reading a store record](README.md#reading-a-store-record)). A blocker that the table leaves out says why the shard
+  has no standby: take the class for what holds the owner, and
+  [RB-route-standby-capacity](RB-route-standby-capacity.md) for the standby.
+- **Expected invariant:** one line fits.
+- **Timeout:** none.
+- **Deviation:** no line fits, or the runbook it names ends at its own escalation or at an act marked
+  `TBD - BLOCKS EXECUTION`: escalate to `{escalation_owner}` with the row and the records read.
+- **Retry or reconcile:** read the row again where its blocker or class changed, and take the table from its top.
+- **Rollback or roll-forward:** none.
+- **Evidence:** the line taken and the runbook opened.
+
+| The row reads | What holds the shard | Open |
+| --- | --- | --- |
+| Blocker `ForeignVolume` | The active volume's record names another shard | [Step 3](#step-3-read-a-volume-record-that-names-another-shard) |
+| Blocker `RetirementRequested` | The owner asked for a retirement | [RB-retirement](RB-retirement.md#step-1-confirm-the-request) |
+| Blocker `CorrelatedHold` | A replacement waits for an operator's release | [RB-correlated-hold](RB-correlated-hold.md#step-2-read-the-held-receipt) |
+| Blocker `ReplacementExhausted` | No generation is left for a replacement | [RB-correlated-hold](RB-correlated-hold.md#an-exhausted-generation) |
+| Blocker `VolumeImpaired` | The volume reads impaired and its owner does not serve | [RB-hold-device](RB-hold-device.md#an-impaired-volume) |
+| Blocker `QuorumUnreachable` | A lost owner's standby can gather no quorum | [RB-blocker](RB-blocker.md#a-lost-owner-whose-standby-cannot-gather-a-quorum) |
+| Blocker `RestartHeld` | A restart holds behind a bump of unknown outcome | [RB-unknown-write](RB-unknown-write.md#step-1-identify-the-write) |
+| Blocker `RecordedHolderHold` | A recorded holder holds the device | [RB-blocker](RB-blocker.md#a-recorded-holder-hold) |
+| Blocker `DeviceFailureHold` | The device refused the owner's recovery | [RB-hold-device](RB-hold-device.md#a-device-hold) |
+| Blocker `SelfSuspect` | The standby suspects itself and takes nothing over | [RB-blocker](RB-blocker.md#a-host-that-suspects-itself) |
+| State `Replacing` | A replacement is under way | [RB-correlated-hold](RB-correlated-hold.md#step-5-watch-the-replacement) |
+| Class `Blocked` | The owner parked, or holds | [RB-blocker](RB-blocker.md#step-1-find-the-blocked-shard) |
+| Class `Recovering` | The owner starts or recovers and does not reach service | [RB-blocker](RB-blocker.md#a-shard-that-stays-recovering) |
+| Class `Withdrawn` | The owner withdrew and nobody followed | [RB-blocker](RB-blocker.md#a-tenure-withdrawn-with-no-flip-request-and-no-hold) |
+| Class `Fresh`, attempts above 0 | The owner is lost and no takeover finished | Step F1 of [RB-retirement](RB-retirement.md#step-f1-find-what-stops-the-fence) |
+| Class `Fresh`, attempts 0 | The first owner of this generation never served | [RB-blocker](RB-blocker.md#a-fresh-acquisition-that-refused-with-no-retirement-request) |
+| Class `Silent` | The owner's report is stale or holds no entry of the shard | The rows `shard-silent` and `producer-missing` of [RB-route-telemetry](RB-route-telemetry.md#decision-table) |
+
+### Step 3: Read a volume record that names another shard
+
+- **Effect:** READ-ONLY
+- **Precondition:** the row's blocker reads `ForeignVolume`.
+- **Target proof:** the shard record's `active:` line names the volume, and the volume record's `shard:` line names
+  another shard.
+- **Action:** decode three records ([reading a store record](README.md#reading-a-store-record)): the shard record
+  (`kestrike-record 'shard#<shard>'`), its active volume's record (`kestrike-record 'volume#<volume id>'`) and the
+  record of the shard that the volume record names. Compare the third record's `active:` and `spare:` lines with the
+  volume id. The owner parks on this pair with no entry in its report, the loop plans no enrollment, no fence and no
+  takeover over the volume, and no flip takes it as a spare.
+- **Expected invariant:** the pair stands. No write of this tree makes it while it moves a volume: a create names the
+  shard of its own receipt, a flip names its own shard on the volume it displaces, and a volume record keeps the name
+  it was given (SHARD-FROM-RECORDS in `failover/reconcile.rs`). So the state is no move under way, and waiting ends
+  nothing.
+  - The named shard's record names the volume active or spare: two shards claim one volume.
+  - It names the volume in neither place: the shard record was created over a volume that the named shard had left
+    (`Reconciler::create_shard` takes the pair on its caller's word), or one of the two records is damaged.
+- **Timeout:** none.
+- **Deviation:** the `shard:` line names this shard or none: the pair is gone, and the row changes with the next
+  survey. A record cannot be read or decoded: take nothing from it.
+- **Retry or reconcile:** none.
+- **Rollback or roll-forward:** none. Keep all three records and the volume as they are, write none of them by hand,
+  and escalate to `{escalation_owner}` with the three decodes. The act that corrects a name:
+  `TBD - BLOCKS EXECUTION`, since no command of this tree writes one.
+- **Evidence:** the three decodes and which of the two cases holds.
+
+### Step 4: Confirm service
+
+- **Effect:** READ-ONLY
+- **Precondition:** the runbook that step 2 named reports its outcome, or step 1 found the shard served.
+- **Target proof:** the shard's row.
+- **Action:** read the row in two documents of `status.json` whose `tick` differs.
+- **Expected invariant:** `unserved_us` reads null and `class` reads `Served` in both, and
+  `part.events.alarms.unserved` stands still between them where no other shard is past the bound.
+- **Timeout:** three tick periods.
+- **Deviation:** `unserved_us` is a number: the shard counts from its new start. Take step 2 again.
+- **Retry or reconcile:** read the next document.
+- **Rollback or roll-forward:** none.
+- **Evidence:** both rows.
