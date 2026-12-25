@@ -678,6 +678,7 @@ fn restart_checks(
         (restart::Check::Deposed, None),
         (restart::Check::RecordedHolder, None),
         (restart::Check::Unheld, None),
+        (restart::Check::Unfenced, None),
         (restart::Check::Fresh, None),
         (restart::Check::Volume(Trigger::Activation), None),
         (

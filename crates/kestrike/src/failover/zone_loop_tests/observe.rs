@@ -132,6 +132,8 @@ pub(crate) struct Fixture {
     /// the host's reports hold no wait entry for the shard.
     pub(crate) stopped: std::collections::BTreeSet<(u64, u32)>,
     pub(crate) refusing: std::collections::BTreeSet<(u64, u32)>,
+    pub(crate) unhealthy: std::collections::BTreeSet<u64>,
+    pub(crate) owners_serve: bool,
     writers: BTreeMap<u64, Writer>,
     elapsed: u64,
 }
@@ -198,6 +200,8 @@ impl Fixture {
             waiting: false,
             stopped: std::collections::BTreeSet::new(),
             refusing: std::collections::BTreeSet::new(),
+            unhealthy: std::collections::BTreeSet::new(),
+            owners_serve: false,
             writers,
             elapsed: 0,
         }
@@ -226,7 +230,12 @@ impl Fixture {
         } else {
             Vec::new()
         };
-        for wait in waits {
+        let serves = if self.owners_serve {
+            self.serves(number)
+        } else {
+            Vec::new()
+        };
+        for wait in waits.into_iter().chain(serves) {
             let held =
                 |entry: &VolumeEntry| (entry.shard, entry.volume) == (wait.shard, wait.volume);
             if !sealed.iter().any(held) {
@@ -289,6 +298,28 @@ impl Fixture {
             });
         }
         entries
+    }
+
+    pub(crate) fn serves(&self, number: u64) -> Vec<VolumeEntry> {
+        use crate::failover::records::Record;
+        let held = self.store.0.borrow();
+        let records = (1..=self.shards).filter_map(|shard| {
+            let item = held.current(&Key::Shard(id(shard)))?;
+            ShardRecord::decode(&item.value).ok()
+        });
+        let owned = records.filter(|record| {
+            let shared = record.reach == crate::failover::records::Reach::Shared;
+            shared && record.owner == host(number) && record.attempts > 0
+        });
+        let serving = |record: ShardRecord| {
+            let (shard, generation) = (record.shard.get(), record.generation.get());
+            VolumeEntry {
+                serving: Some(crate::failover::serving::State::Serving),
+                phase: Some(crate::failover::report::Phase::Serving),
+                ..entry(record.active.as_str(), shard, generation, record.attempts)
+            }
+        };
+        owned.map(serving).collect()
     }
 
     /// Host `number` seals its next reports under a new boot nonce, with sequences from 1.

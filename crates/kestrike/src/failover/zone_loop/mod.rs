@@ -154,6 +154,11 @@ pub struct Tick {
 }
 
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
+    #[cfg(test)]
+    pub(crate) fn bounds(&self) -> &ZoneBounds {
+        &self.bounds
+    }
+
     /// An observation admits the loop's first directory snapshot of the bounds' zone.
     pub fn new(reconciler: Reconciler<S, L>, bounds: ZoneBounds) -> Self {
         let volumes = VolumeMemory::new(&bounds);

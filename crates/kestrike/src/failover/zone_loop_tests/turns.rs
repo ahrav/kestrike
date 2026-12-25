@@ -908,9 +908,14 @@ fn three_detaches_that_stay_listed_take_the_tick_s_one_call_in_turn() {
     let bounds = config.validate_under_settle_floor(0).unwrap();
     let mut cell = Cell::with(12, 3, true, bounds.with_calls(1));
     spread_partitions(&mut cell);
+    let owners = [1, 2, 3].map(|number| cell.shard(number).owner);
+    for owner in owners {
+        cell.drain(owner);
+    }
     cell.run_until(400, Cell::designated);
     let standbys = [1, 2, 3].map(|number| cell.shard(number).standby.unwrap());
     assert!(standbys[0] != standbys[1] && standbys[1] != standbys[2] && standbys[0] != standbys[2]);
+    assert!(standbys.iter().all(|standby| !owners.contains(standby)));
     cell.drops = false;
     for standby in standbys {
         cell.lose(standby.get());
@@ -920,6 +925,8 @@ fn three_detaches_that_stay_listed_take_the_tick_s_one_call_in_turn() {
     });
     (cell.fixture.world.faults.detach).extend([DetachFault::Lingers; 64]);
     cell.drops = true;
+    let held = cell.fixture.listing.as_mut().unwrap();
+    (held.version, held.zone_hold) = (held.version + 1, true);
     let mut turns: Vec<Vec<u32>> = Vec::new();
     for _ in 0..60 {
         let from = cell.fixture.world.events().len();
@@ -2156,6 +2163,7 @@ fn a_fresh_need_s_retry_that_runs_behind_its_shard_s_failing_end_still_sends_its
     let end = Step::End {
         shard: shard(2),
         host: third,
+        fenced: false,
     };
     let detaches = |step: &Step| matches!(step, Step::Detach { shard: of, .. } if *of == shard(3));
     let list = |cell: &mut Cell, shown: bool| {
@@ -2230,6 +2238,7 @@ fn a_detach_that_returns_unknown_ahead_of_its_shard_s_end_leaves_the_end_its_wri
     let end = Step::End {
         shard: shard(1),
         host: third,
+        fenced: false,
     };
     let mut read = None;
     for _ in 0..60 {

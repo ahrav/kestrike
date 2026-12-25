@@ -267,7 +267,6 @@ fn held(phase: Phase) -> Option<(Phase, Run)> {
 #[test]
 fn a_standby_s_begin_waits_out_its_view_periods_and_takes_over_at_a_nomination_of_its_target() {
     let records = store(shard_record(), with_c());
-    fence_owner(&records);
     let registry = own_holds();
     let (link, now) = (Link::default(), Cell::new(999));
     let witness = witness_of(&records);
@@ -278,6 +277,7 @@ fn a_standby_s_begin_waits_out_its_view_periods_and_takes_over_at_a_nomination_o
         &now,
         &mut |period, link, _| {
             if period == 3 {
+                fence_owner(&records);
                 assert!(link.inbox.deliver(Inbound::Nominate(witness)));
             }
         },
@@ -413,11 +413,11 @@ fn an_unnamed_role_s_begin_waits_and_takes_over_in_the_same_call_once_the_record
         &mut |period, link, _| {
             entries.push(entry_on(link));
             match period {
-                2 => {
-                    designate(&records, Some(c_host()));
+                2 => designate(&records, Some(c_host())),
+                3 => {
                     fence_owner(&records);
+                    assert!(link.inbox.deliver(Inbound::Nominate(witness_of(&records))));
                 }
-                3 => assert!(link.inbox.deliver(Inbound::Nominate(witness_of(&records)))),
                 _ => {}
             }
         },
@@ -1452,7 +1452,12 @@ fn a_standby_s_uncalled_vetting_step_whose_drop_unwinds_keeps_the_cause_and_the_
  {
     for refused in [false, true] {
         let ends = [true, false].map(|bursts| {
-            let (mut world, link) = (World::fenced(), Link::default());
+            let world = if refused {
+                World::fenced()
+            } else {
+                World::standby()
+            };
+            let (mut world, link) = (world, Link::default());
             if refused {
                 let nobody = vec![registrant(own(), 1, false), registrant(c_pair(), 2, false)];
                 world.registry = shared_table(nobody);

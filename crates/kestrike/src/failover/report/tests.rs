@@ -1532,8 +1532,16 @@ fn fields_and_fixtures() {
         }))
         .chain(recovery_labelled(base));
     // Every table value and the distinct entries read through the wire table from the bytes the codec seals.
+    let flagged = Captures {
+        side_list: true,
+        ..distinct().captures
+    };
     let probes = [
         distinct(),
+        VolumeEntry {
+            captures: flagged,
+            ..distinct()
+        },
         VolumeEntry {
             retention: None,
             ..distinct()
@@ -3272,7 +3280,7 @@ fn a_sealed_schema_2_report_refuses_by_schema() {
     // entry, tagged under the fixture's report key.
     assert_eq!(
         (&bytes[..6], bytes.len()),
-        (&b"HRPT\0\x02"[..], 48 + 156 + 189 + TAG_LEN)
+        (&b"HRPT\0\x02"[..], 48 + 156 + 189 + 32)
     );
     let (body, tag) = bytes.split_at(bytes.len() - TAG_LEN);
     assert_eq!(hmac(&ReportKey::derive(&KEY).0, &[DOMAIN, body]), tag);

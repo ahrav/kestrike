@@ -596,8 +596,8 @@ fn past_the_restart_grace_a_parked_target_brings_no_takeover_and_a_silent_one_br
         (1, 1002),
         (2, 1005),
         (3, 1002),
-        (5, H5),
         (3, H3),
+        (5, H0),
     ];
     let yields = "H5, the silent target, and H0, whose takeover of shard 3 parked, read unhealthy: the loop \
                   names 1005 standby of shard 5 and H5 standby of shard 4 in their places, so 1005 takes shard \

@@ -357,6 +357,44 @@ pub fn observe(state: &Path, root: &Root, halt: Halt) -> Result<Observation, Str
     })
 }
 
+/// `listing` returns the findings of the root directory `dir`, as the
+/// bytes of the listing and as the parsed listing. When
+/// `dir/confirm/state` is a directory, `program` runs `findings` with that
+/// directory as its `--state` argument. When `dir/confirm/state` is absent
+/// and `confirmed` is 0, `listing` returns the bytes of [`NO_FINDINGS`]
+/// and the corresponding parsed value directly.
+///
+/// # Errors
+///
+/// `listing` returns an error if `dir/confirm/state` is absent while
+/// `confirmed` is above 0, if `dir/confirm/state` is not a directory, or
+/// if [`report`] returns an error.
+pub fn listing(
+    program: &Path,
+    dir: &Path,
+    confirmed: u64,
+    halt: Halt,
+) -> Result<(Vec<u8>, Value), String> {
+    let confirm = dir.join("confirm/state");
+    match std::fs::symlink_metadata(&confirm) {
+        Ok(meta) if meta.file_type().is_dir() => report(
+            program,
+            &["findings", "--state", &confirm.to_string_lossy()],
+            halt,
+        ),
+        Ok(_) => Err(format!("{} is not a directory", confirm.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && confirmed == 0 => Ok((
+            NO_FINDINGS.as_bytes().to_vec(),
+            json!({"findings": [], "release_blockers": []}),
+        )),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(format!(
+            "{} is missing and confirm counts {confirmed} lines",
+            confirm.display()
+        )),
+        Err(error) => Err(format!("{}: {error}", confirm.display())),
+    }
+}
+
 pub fn take(
     state: &Path,
     instance: &str,
@@ -379,26 +417,7 @@ pub fn take(
             suspects.lines
         ));
     }
-    let confirm = dir.join("confirm/state");
-    let (findings, listing) = match std::fs::symlink_metadata(&confirm) {
-        Ok(meta) if meta.file_type().is_dir() => report(
-            &program,
-            &["findings", "--state", &confirm.to_string_lossy()],
-            halt,
-        )?,
-        Ok(_) => return Err(format!("{} is not a directory", confirm.display())),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound && confirmed == 0 => (
-            NO_FINDINGS.as_bytes().to_vec(),
-            json!({"findings": [], "release_blockers": []}),
-        ),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Err(format!(
-                "{} is missing and confirm counts {confirmed} lines",
-                confirm.display()
-            ));
-        }
-        Err(error) => return Err(format!("{}: {error}", confirm.display())),
-    };
+    let (findings, listing) = listing(&program, &dir, confirmed, halt)?;
     let sweep_status = &observed.sweep_status;
     let measured = format!(
         "{} {} {} {stint_seconds:?} {confirmed} {commit}",
