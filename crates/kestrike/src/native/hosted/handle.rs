@@ -21,7 +21,7 @@ use super::super::burst::PortCounts;
 use super::lock::{Monotonic, Shared};
 use crate::net::driver::{self, Request, table};
 use crate::net::{AdmissionRefusals, FetchReport};
-use crate::storage::CacheVersion;
+use crate::storage::{CacheVersion, serialize_before_sample};
 
 pub use super::lock::{Refused, Submitted};
 pub use crate::net::driver::table::Ticket;
@@ -31,7 +31,7 @@ pub use crate::net::driver::{Outcome, PeerRow, Refusal};
 pub(crate) struct Shell {
     pub(crate) lock: Shared<Monotonic>,
     turns: Mutex<Turns>,
-    /// Whether a call of the counters came since a turn last took the note. A NOTE WAKES NO THREAD: the call sets it and returns, and the next turn to reach its pickup takes it where the runtime's transport has a port; over a transport with none it stands untaken.
+    /// Whether a call of the counters came since a turn last took the note. A NOTE WAKES NO THREAD: the call sets it and returns, and the next turn to reach its pickup takes it where the runtime's transport has a port; over a transport with none it stands untaken. A turn that finds the table no work takes no lock of the table ahead of its pickup, though it can take one behind it, to publish; so no lock orders a posted note ahead of that pickup. The note's store, the pickup's read and the exchange behind it are sequentially consistent, and the promise stands by the exchange: the first exchange behind a call's store takes that call's note. It is the exchange of a pickup already under way where that pickup's read found an earlier note, since the read and the exchange are two steps, and else that of the first pickup whose read begins behind the call's store, which reads it on x86-64 and on AArch64: the call holds its store ahead of its snapshot and its return by the storage clock's barrier, [`serialize_before_sample`], directly behind the store, so the store is complete on every processor there, as far as that function's own text records for the target.
     noted: AtomicBool,
 }
 
@@ -131,7 +131,7 @@ impl Shell {
 
     /// Takes the note a call of the counters left, and returns whether one stood. The polling side calls it once a turn where its transport has a port; a turn that finds none stores nothing to the note.
     pub(crate) fn take_note(&self) -> bool {
-        self.noted.load(Ordering::Relaxed) && self.noted.swap(false, Ordering::Relaxed)
+        self.noted.load(Ordering::SeqCst) && self.noted.swap(false, Ordering::SeqCst)
     }
 
     /// Adds `refused`, the count of the reports the table refused in a turn's publication, to the count of the turns before it. The polling side calls it behind that publication, and only for a turn the table refused a report of.
@@ -417,7 +417,8 @@ impl Handle {
     ///
     /// A NOTE WAKES NO THREAD: the call leaves a note for the polling thread and returns without waiting for a read of the port. Where the runtime's transport has a port, the next turn to reach its pickup takes the note and, at most once in [`PORT_READ_INTERVAL_US`](super::PORT_READ_INTERVAL_US), reads the port, which can cost that turn the port's admin-queue command; a service that never calls this causes no such read. A note left behind a turn's pickup waits for the next turn's, which a stop can forestall. The read can overlap the call that left its note: the polling thread can take the note and write the read while this call still copies, so the call can return that read's numbers.
     pub fn counters(&self) -> Counters {
-        self.shell.noted.store(true, Ordering::Relaxed);
+        self.shell.noted.store(true, Ordering::SeqCst);
+        serialize_before_sample();
         self.counters_unnoted()
     }
 
