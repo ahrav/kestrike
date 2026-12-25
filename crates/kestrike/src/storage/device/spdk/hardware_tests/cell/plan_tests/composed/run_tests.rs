@@ -551,6 +551,34 @@ fn a_run_s_attaches_are_charged_against_the_budget_less_the_invalidation_history
 }
 
 #[test]
+fn a_run_charges_each_attach_for_the_population_s_history_where_the_tape_s_keys_pass_a_doubling() {
+    use super::input::history;
+    let groups = |groups: usize| groups * 392 + 65_535 * 9;
+    assert_eq!(
+        (history(895), history(896)),
+        (Some(groups(128)), Some(groups(256))),
+        "895 keys are the most that 128 groups hold"
+    );
+    super::rig::attached_under();
+    let (plan, ran) = full_run(895, 531, 8);
+    assert_eq!(ran.cell.cut, None);
+    assert_eq!(plan.population, 895);
+    assert!(
+        plan.shape.keys > 895,
+        "the tape adds keys: {}",
+        plan.shape.keys
+    );
+    let under = super::rig::attached_under();
+    assert_eq!(
+        under,
+        vec![268_435_456 - groups(128); ran.cell.opens.len()],
+        "each attach is charged for the population's keys, and the plan holds {}",
+        plan.shape.keys
+    );
+    assert_eq!(under.len(), 3);
+}
+
+#[test]
 fn a_run_cuts_at_its_tape_where_a_row_s_word_has_a_share_of_zero_or_no_member_stands() {
     use super::input_tests::{TAPE, WORKLOAD};
     let composed = Composed::parse(WORKLOAD.as_bytes()).unwrap();
@@ -601,7 +629,16 @@ fn the_composed_text_takes_a_line_that_ends_at_its_limit_and_keeps_nothing_of_a_
         low_units: 1,
         attach_budget: 1,
     };
-    let begun = |limit: usize| Lines::within(tape.header(), "run", &figures, limit);
+    let seal_bytes = 2 * 20 + 2 * 64 + 3;
+    assert_eq!(super::file::SEAL_BYTES, seal_bytes);
+    let begun = |limit: usize| {
+        Lines::within(
+            tape.header(),
+            "run",
+            &figures,
+            limit.saturating_add(seal_bytes),
+        )
+    };
     let sample = Sample {
         intended_us: 1,
         start_us: 2,
@@ -631,7 +668,10 @@ fn the_composed_text_takes_a_line_that_ends_at_its_limit_and_keeps_nothing_of_a_
 
     let mut exact = begun(head.len() + row.len());
     assert_eq!(exact.row(Word::Replace, &sample), Ok(()));
-    let over = |limit: usize| Cut::new(format!("composed: the file would pass {limit} bytes"));
+    let over = |limit: usize| {
+        let limit = limit + seal_bytes;
+        Cut::new(format!("composed: the file would pass {limit} bytes"))
+    };
     assert_eq!(exact.phase(&phased), Err(over(head.len() + row.len())));
     assert_eq!(exact.into_text(), format!("{head}{row}"));
     let mut short = begun(head.len() + row.len() - 1);
@@ -644,7 +684,14 @@ fn the_composed_text_takes_a_line_that_ends_at_its_limit_and_keeps_nothing_of_a_
     let mut exact = begun(whole.len());
     assert_eq!(exact.row(Word::Replace, &sample), Ok(()));
     assert_eq!(exact.phase(&phased), Ok(()));
-    assert_eq!(exact.into_text(), whole);
+    let mut sealed = exact.into_text();
+    assert_eq!(sealed, whole);
+    assert_eq!(super::file::seal(&mut sealed, &"0".repeat(64)), Ok(()));
+    assert_eq!(
+        sealed.len(),
+        whole.len() + seal_bytes,
+        "the digest line ends the file at its limit"
+    );
     let mut short = begun(whole.len() - 1);
     assert_eq!(short.row(Word::Replace, &sample), Ok(()));
     assert_eq!(short.phase(&phased), Err(over(whole.len() - 1)));

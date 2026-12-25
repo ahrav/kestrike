@@ -115,6 +115,7 @@ fn the_first_recovered_hit_is_the_first_hit_that_no_acknowledged_write_of_its_ke
     );
     let acked = RESTART_REPLACES.replace("\"acked\":0", "\"acked\":1");
     let acked = acked.replace("\"refused\":5", "\"refused\":4");
+    let acked = acked.replace("\"history\":9", "\"history\":8");
     let summed = changed(&files().composed, RESTART_REPLACES, &acked);
     let with = |row: &str, acknowledged: &str| Files {
         composed: changed(&summed, row, acknowledged),
@@ -414,9 +415,25 @@ fn a_phase_that_counts_failed_writes_beside_revoked_fills_gets_a_note_and_either
     let steady = "\"phase\":\"steady\",\"refused\":{},";
     let revoked = "\"phase\":\"steady\",\"refused\":{\"revoked\":2},";
     let failed = "\"rows\":7,\"writes_failed\":0}";
-    let with = |causes: &str, writes: &str| Files {
-        composed: changed(&changed(&files.composed, steady, causes), failed, writes),
-        ..self::files()
+    let with = |causes: &str, writes: &str| {
+        let mut composed = changed(&changed(&files.composed, steady, causes), failed, writes);
+        if causes == revoked {
+            for row in [
+                "[5690166,5691250,5693500,\"replace\",2,4096,\"acked\"]",
+                "[5856833,5858250,5861750,\"replace\",4,200000,\"acked\"]",
+            ] {
+                composed = changed(&composed, row, &row.replace("acked", "refused"));
+            }
+            composed = changed(
+                &composed,
+                "\"replace\":{\"acked\":4,\"error\":0,\"hit\":0,\"mismatched\":0,\"miss\":0,\"refused\":0}",
+                "\"replace\":{\"acked\":2,\"error\":0,\"hit\":0,\"mismatched\":0,\"miss\":0,\"refused\":2}",
+            );
+        }
+        Files {
+            composed,
+            ..self::files()
+        }
     };
     let noted = with(revoked, "\"rows\":7,\"writes_failed\":3}")
         .judged(None)
@@ -605,5 +622,227 @@ fn a_run_whose_id_is_the_workload_file_s_digest_is_judged_and_a_second_digest_me
         another.refusal(),
         other,
         "the run's id alone holds the digest"
+    );
+}
+
+fn lined(text: &str, number: usize, from: &str, to: &str) -> String {
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    lines[number - 1] = changed(&lines[number - 1], from, to);
+    lines.join("\n") + "\n"
+}
+
+#[test]
+fn a_closed_phase_s_issued_counts_refusals_span_and_place_of_its_rows_are_held_to_the_files() {
+    let whole = files();
+    let composed = |composed: String| Files {
+        composed,
+        ..files()
+    };
+    let counted = |phase: &str| {
+        format!(
+            "the composed file counts the issued rows or the refusals of phase {phase} otherwise than its ended rows: a closed phase ends each row it issued, and its refusals by cause and for history sum to its refused rows and its restarted fills"
+        )
+    };
+    for (line, phase, from, to) in [
+        (
+            10,
+            "steady",
+            "\"invalidate\":3,\"replace\":4}",
+            "\"invalidate\":3,\"replace\":5}",
+        ),
+        (
+            10,
+            "steady",
+            "\"fill\":3,\"get\":5,",
+            "\"fill\":3,\"get\":4,",
+        ),
+        (20, "restart", "\"history\":9", "\"history\":8"),
+        (20, "restart", "\"history\":9", "\"history\":10"),
+        (
+            20,
+            "restart",
+            "\"refused\":{}",
+            "\"refused\":{\"begin InProgress\":1}",
+        ),
+        (
+            10,
+            "steady",
+            "\"refused\":{}",
+            "\"refused\":{\"revoked\":1}",
+        ),
+        (2, "load", "\"restarted\":0", "\"restarted\":1"),
+    ] {
+        let other = lined(&whole.composed, line, from, to);
+        assert_eq!(composed(other).refusal(), counted(phase), "{to}");
+    }
+    let turned = lined(&whole.composed, 20, "\"history\":9", "\"history\":8");
+    let turned = lined(
+        &turned,
+        20,
+        "\"refused\":{}",
+        "\"refused\":{\"begin InProgress\":1}",
+    );
+    assert_eq!(
+        composed(turned).judged(None),
+        whole.judged(None),
+        "eight refusals for history and one by a cause"
+    );
+
+    for (line, phase, from, to) in [
+        (
+            10,
+            "steady",
+            "\"elapsed_us\":1836750",
+            "\"elapsed_us\":1836751",
+        ),
+        (
+            10,
+            "steady",
+            "\"elapsed_us\":1836750",
+            "\"elapsed_us\":1836749",
+        ),
+        (21, "refill", "\"elapsed_us\":19000", "\"elapsed_us\":0"),
+    ] {
+        let other = lined(&whole.composed, line, from, to);
+        assert_eq!(
+            composed(other).refusal(),
+            format!(
+                "the composed file states another elapsed_us for phase {phase} than the span the samples hold"
+            ),
+            "{to}"
+        );
+    }
+
+    let row = "[6860500,6860600,6860700,\"invalidate\",0,4096,\"acked\"]\n";
+    let saturation = whole.composed.lines().nth(10).unwrap();
+    assert!(saturation.contains("\"phase\":\"saturation\""));
+    let with_a_row = changed(saturation, "\"rows\":0", "\"rows\":1");
+    let with_a_row = changed(
+        &with_a_row,
+        "\"invalidate\":{\"acked\":0,",
+        "\"invalidate\":{\"acked\":1,",
+    );
+    let with_a_row = changed(&with_a_row, "\"invalidate\":0,", "\"invalidate\":1,");
+    let placed = changed(&whole.composed, saturation, &format!("{row}{with_a_row}"));
+    assert_eq!(
+        composed(placed).refusal(),
+        "the composed file holds an invalidate or a replace row in phase saturation, which replays no open row"
+    );
+}
+
+#[test]
+fn a_row_s_word_and_a_phase_s_tally_of_the_two_mutation_words_are_held_to_each_other() {
+    let whole = files();
+    let counts =
+        "the composed file counts the rows of phase steady otherwise than the files hold them";
+    let reworded = Files {
+        composed: changed(
+            &whole.composed,
+            "[5190166,5191250,5192250,\"invalidate\",5,200000,\"acked\"]",
+            "[5190166,5191250,5192250,\"replace\",5,200000,\"acked\"]",
+        ),
+        ..files()
+    };
+    assert_eq!(reworded.refusal(), counts);
+    let moved = lined(
+        &whole.composed,
+        10,
+        "\"invalidate\":{\"acked\":3,",
+        "\"invalidate\":{\"acked\":2,",
+    );
+    let moved = lined(
+        &moved,
+        10,
+        "\"replace\":{\"acked\":4,",
+        "\"replace\":{\"acked\":5,",
+    );
+    let moved = lined(
+        &moved,
+        10,
+        "\"invalidate\":3,\"replace\":4}",
+        "\"invalidate\":2,\"replace\":5}",
+    );
+    let moved = Files {
+        composed: moved,
+        ..files()
+    };
+    assert_eq!(
+        moved.refusal(),
+        counts,
+        "the line's sums stay and its words move"
+    );
+}
+
+#[test]
+fn the_first_recovered_hit_leaves_out_the_keys_of_an_acknowledged_fill_and_of_an_acknowledged_replace_together()
+ {
+    let whole = files();
+    let restart = "{\"phase\":\"restart\",\"begin_us\":7871250,\"command_us\":7871750}\n";
+    let filled = format!(
+        "{restart}[8038416,8039000,8039500,\"get\",0,4096,\"miss\"]\n[8038416,8040000,8042000,\"fill\",0,4096,\"acked\"]\n"
+    );
+    let samples = changed(&whole.samples, restart, &filled);
+    let tallied = |composed: &str, replaces: [u64; 2]| {
+        let [acked, history] = replaces;
+        let line = lined(
+            composed,
+            20,
+            "\"fill\":{\"acked\":0,",
+            "\"fill\":{\"acked\":1,",
+        );
+        let line = lined(
+            &line,
+            20,
+            "\"hit\":8,\"mismatched\":0,\"miss\":2,",
+            "\"hit\":8,\"mismatched\":0,\"miss\":3,",
+        );
+        let line = lined(
+            &line,
+            20,
+            "\"issued\":{\"fill\":2,\"get\":10,",
+            "\"issued\":{\"fill\":3,\"get\":11,",
+        );
+        let line = lined(
+            &line,
+            20,
+            "\"replace\":{\"acked\":0,\"error\":0,\"hit\":0,\"mismatched\":0,\"miss\":0,\"refused\":5}",
+            &format!(
+                "\"replace\":{{\"acked\":{acked},\"error\":0,\"hit\":0,\"mismatched\":0,\"miss\":0,\"refused\":{}}}",
+                5 - acked
+            ),
+        );
+        lined(
+            &line,
+            20,
+            "\"history\":9",
+            &format!("\"history\":{history}"),
+        )
+    };
+    let fill_alone = Files {
+        samples: samples.clone(),
+        composed: tallied(&whole.composed, [0, 9]),
+        ..files()
+    };
+    let judged = fill_alone.judged(None).unwrap();
+    assert!(
+        judged.lines.contains(&recovered("0.517500")),
+        "key 4's hit at 8389250 stays the first behind a fill of key 0"
+    );
+    let first = "[7871750,7875250,7877500,\"replace\",0,4096,\"refused\"]";
+    let replaced = changed(
+        &whole.composed,
+        first,
+        "[7871750,7875250,7877500,\"replace\",4,200000,\"acked\"]",
+    );
+    let both = Files {
+        samples,
+        composed: tallied(&replaced, [1, 8]),
+        ..files()
+    };
+    let judged = both.judged(None).unwrap();
+    assert!(
+        judged.lines.contains(&recovered("1.683250")),
+        "key 0's hit at 8873750 stands behind its fill and key 4's behind its replace, so key 5's at 9555000 is the first: {}",
+        judged.lines
     );
 }

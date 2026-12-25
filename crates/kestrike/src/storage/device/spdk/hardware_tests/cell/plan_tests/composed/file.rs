@@ -9,6 +9,7 @@ use super::ops::{OUTCOMES, Tally, Word};
 pub(super) const COMPOSED: &str = "cell-composed";
 pub(super) const FORM: u64 = 1;
 pub(super) const FILE_LIMIT: usize = 1 << 30;
+pub(super) const SEAL_BYTES: usize = 171;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Figures {
@@ -60,7 +61,8 @@ impl Lines {
 
     fn appended(&mut self, line: &str) -> Result<(), Cut> {
         let limit = self.limit;
-        if line.len() > limit.saturating_sub(self.text.len()) {
+        let room = limit.saturating_sub(SEAL_BYTES);
+        if line.len() > room.saturating_sub(self.text.len()) {
             return Err(Cut::new(format!(
                 "composed: the file would pass {limit} bytes"
             )));

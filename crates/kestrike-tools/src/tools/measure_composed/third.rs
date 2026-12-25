@@ -8,6 +8,7 @@ pub const FORM: u64 = 1;
 pub const WORDS: [&str; 4] = ["get", "fill", "invalidate", "replace"];
 pub const OUTCOMES: [&str; 6] = ["hit", "miss", "acked", "refused", "error", "mismatched"];
 pub const ACKED: usize = 2;
+pub const REFUSED: usize = 3;
 const RESULTS: [&str; 8] = [
     "open",
     "closed",
@@ -55,6 +56,8 @@ pub struct Phase {
     pub absent: u64,
     pub evicted: u64,
     pub writes_failed: u64,
+    pub restarted: u64,
+    pub refused: u64,
     pub revoked: u64,
     pub maintain_us: u64,
     pub elapsed_us: Option<u64>,
@@ -205,9 +208,10 @@ fn phase(value: &Value, rows: Vec<Row>) -> Option<Phase> {
     let Value::Object(causes) = refused else {
         return None;
     };
-    let mut revoked = 0;
+    let (mut revoked, mut caused) = (0, 0u64);
     for (cause, times) in causes {
         let times = number(times)?;
+        caused = caused.checked_add(times)?;
         if cause == "revoked" {
             revoked = times;
         }
@@ -221,7 +225,6 @@ fn phase(value: &Value, rows: Vec<Row>) -> Option<Phase> {
         (RESULTS.contains(&label.as_str()) && calls > 0).then_some(())?;
         maintain_us = maintain_us.checked_add(us)?;
     }
-    number(restarted)?;
     let elapsed_us = match elapsed {
         Value::Null => None,
         value => Some(number(value)?),
@@ -236,6 +239,8 @@ fn phase(value: &Value, rows: Vec<Row>) -> Option<Phase> {
         absent: number(absent)?,
         evicted: number(evicted)?,
         writes_failed: number(writes_failed)?,
+        restarted: number(restarted)?,
+        refused: caused,
         revoked,
         maintain_us,
         elapsed_us,

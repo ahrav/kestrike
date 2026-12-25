@@ -112,6 +112,28 @@ fn the_input_check_refuses_an_input_that_crosses_a_link_at_the_composed_file_s_n
     }
 }
 
+#[test]
+fn the_input_check_of_the_command_holds_the_file_s_population() {
+    let scratch = Scratch::new();
+    let whole = composed_inputs(&scratch);
+    let check = |from: &str, to: &str| {
+        assert_eq!(WORKLOAD.matches(from).count(), 1, "{from}");
+        let workload = scratch.path().join("other.json");
+        std::fs::write(&workload, WORKLOAD.replace(from, to)).unwrap();
+        let changed = given(&whole, &[("WORKLOAD", workload.to_str().unwrap())]);
+        on_low_cpus(|| checked(&|name| changed.get(name).cloned().map(Into::into)).map(drop))
+    };
+    let population = "\"population_objects\": 8";
+    assert_eq!(check(population, "\"population_objects\": 7008"), Ok(()));
+    let refused = check(population, "\"population_objects\": 20000").unwrap_err();
+    assert!(
+        refused.starts_with(
+            "KESTRIKE_CELL_WORKLOAD: sizes.population_objects: its 20000 objects charge "
+        ),
+        "{refused}"
+    );
+}
+
 /// `checked` treats a dangling link at `cell-record.tmp` as occupied because publication needs that staging name.
 #[test]
 fn the_input_check_refuses_an_entry_at_the_samples_or_the_record_s_staging_name_and_leaves_it() {

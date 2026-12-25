@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use super::NAME;
 use super::member::{Split, split};
 use super::tape::{self, Refusal};
-use super::third::{ACKED, Composed, Row};
+use super::third::{ACKED, Composed, REFUSED, Row};
 use crate::json;
 use crate::measure::judge::{self, Line, MEASURES, Unit, Verdict};
 use crate::measure::samples::{LINE_MAX_BYTES, Op, Outcome, PhaseName, Samples};
@@ -42,7 +42,10 @@ fewer than five closed phases, a phase whose rows count by word and outcome othe
 the composed file hold them, and an invalidate or replace row whose intended time stands ahead of its phase's
 command_us in the samples file, or of its begin_us where the phase holds none, whose end stands behind the
 phase's end_us, or that names a key outside the population or a size that is none of sizes.object_bytes. It
-refuses a samples file whose first line is longer than 4096 bytes or ends with no line feed. It
+refuses a phase that issued other counts of rows than it ended, whose refusals by cause and for history sum
+otherwise than its refused rows and its restarted fills, or whose elapsed_us is another span than the samples
+file holds for it, and an invalidate or replace row in load, saturation or refill. It refuses a samples file
+whose first line is longer than 4096 bytes or ends with no line feed. It
 then prints the MEASURE lines of measure-judge samples for the samples file: each measure that the run's
 phases give a line for, or with --targets those of them that the file's rows name for the workload's kind. Where the restart phase holds an
 acknowledged replace that ends inside the restart's span, it prints first-recovered-hit over the hits that no
@@ -192,6 +195,31 @@ pub fn judged(
         if ended != phase.ended {
             return stated(&format!(
                 "counts the rows of phase {word} otherwise than the files hold them"
+            ));
+        }
+        let sum = |counts: &[u64]| {
+            counts
+                .iter()
+                .try_fold(0u64, |sum, &count| sum.checked_add(count))
+        };
+        let all_ended = (0..4).all(|at| sum(&ended[at]) == Some(phase.issued[at]));
+        let rows_refused = sum(&ended.map(|outcomes| outcomes[REFUSED]));
+        let turned = rows_refused.and_then(|rows| rows.checked_add(phase.restarted));
+        let caused = phase.refused.checked_add(phase.history);
+        if !all_ended || turned.is_none() || turned != caused {
+            return stated(&format!(
+                "counts the issued rows or the refusals of phase {word} otherwise than its ended rows: a closed phase ends each row it issued, and its refusals by cause and for history sum to its refused rows and its restarted fills"
+            ));
+        }
+        if held.map(|phase| phase.end_us() - phase.begin_us()) != phase.elapsed_us {
+            return stated(&format!(
+                "states another elapsed_us for phase {word} than the span the samples hold"
+            ));
+        }
+        let replays = matches!(phase.name, PhaseName::Steady | PhaseName::Restart);
+        if !replays && !phase.rows.is_empty() {
+            return stated(&format!(
+                "holds an invalidate or a replace row in phase {word}, which replays no open row"
             ));
         }
         let span = held.map(|phase| {
