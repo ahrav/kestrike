@@ -6140,6 +6140,7 @@
             "storage::recovery::capture_tests::multi_extent_members_preserve_sequence_order_in_scan_and_removal",
             "storage::recovery::capture_tests::negative_control_a_lock_that_counts_every_try_fails_the_landed_tries_check",
             "storage::recovery::capture_tests::no_pass_after_the_close_drain_proves_a_cut_without_the_drained_objects",
+            "storage::recovery::capture_tests::only_a_held_capture_mutex_is_a_lost_try_at_the_owner_thread_s_entries",
             "storage::recovery::capture_tests::overflow_prevents_the_next_real_submission",
             "storage::recovery::capture_tests::parked_candidate_keeps_units_until_capture_hook_runs",
             "storage::recovery::capture_tests::poisoned_capture_is_terminal_for_captures_while_membership_changes_continue",

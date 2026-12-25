@@ -417,15 +417,15 @@ fn the_pool_s_count_of_lost_capture_tries_stays_at_the_maximum() {
     count.store(usize::MAX - 1, std::sync::atomic::Ordering::Relaxed);
     let held = s.pool().capture_lock().unwrap();
     let lost = [(); 2].map(|()| {
-        let read = s.suffix_backlog();
-        assert!(read.is_none(), "premise: the read finds the mutex held");
+        let tried = s.with_suffix_counted(|_| ());
+        assert_eq!(tried, Err(CaptureError::Unavailable), "premise: a lost try");
         capture_lost(&s)
     });
     drop(held);
     assert_eq!(lost, [usize::MAX; 2]);
 }
 
-/// What a run of tries that land leaves in the pool's count: four fills published and one removed over a free
+/// What a run of tries that land leaves in the pool's count: four publications and one removal over a free
 /// capture mutex, then eight takes of the membership lock, one call of the owner thread's suffix entry and one
 /// read of the suffix backlog.
 fn count_behind_landed_tries() -> usize {
@@ -465,10 +465,11 @@ fn negative_control_a_lock_that_counts_every_try_fails_the_landed_tries_check() 
     assert_eq!(count, 0, "a landed try raised the count");
 }
 
-/// Each call of the storage that an owner-thread taker makes over the lock the lane shares raises the pool's count
-/// by one where it finds the capture mutex held: the capture pass's start, visit, side length, saved list, unit
-/// submission, proof and finish, the owner's read of the suffix backlog and the owner's own call of the suffix
-/// entry. The lane's call of the suffix entry finds the same held mutex and raises nothing.
+/// Each call of the storage that an owner-thread taker makes raises the pool's count by one where it finds the
+/// capture mutex held: the capture pass's visit, which takes the try it shares with the membership lock, and, over
+/// the lock the lane shares, the pass's start, side length, saved list, unit submission, proof and finish, the
+/// owner's read of the suffix backlog and the owner's own call of the suffix entry. The lane's call of the suffix
+/// entry finds the same held mutex and raises nothing.
 #[test]
 fn each_owner_side_call_on_a_held_capture_mutex_raises_the_count_and_the_lane_s_entry_raises_none()
 {
@@ -504,6 +505,50 @@ fn each_owner_side_call_on_a_held_capture_mutex_raises_the_count_and_the_lane_s_
         "one lost try a call"
     );
     assert_eq!(lane, 9, "the lane's entry raises nothing");
+}
+
+/// Only a held capture mutex is a lost try at the owner thread's entries. Over an active pass, the capture pass's
+/// visit, which takes the try it shares with the membership lock, the owner's call of the suffix entry, the read of
+/// the pass's side length through the counted lock and a take of the membership lock each raise the pool's count
+/// by one under a held capture mutex. Each raises nothing over a free or a poisoned capture mutex, under a held or
+/// a poisoned pool gate, where the visit's refusal follows a try that landed, and over a storage in finalization.
+#[test]
+fn only_a_held_capture_mutex_is_a_lost_try_at_the_owner_thread_s_entries() {
+    let raised = |standing| {
+        pass_standing(Stood::Active, standing, |s, counter| {
+            // The rise of the pool's count across one call.
+            let rise = |call: &dyn Fn()| {
+                let before = s.capture_lost();
+                call();
+                s.capture_lost() - before
+            };
+            [
+                rise(&|| {
+                    let _ = s.capture_visit_marked(counter, 4, |_| {});
+                }),
+                rise(&|| {
+                    let _ = s.with_suffix_counted(|_| ());
+                }),
+                rise(&|| {
+                    let _ = s.capture_side_len(counter);
+                }),
+                rise(&|| {
+                    let _ = s.live_pool().map(|pool| pool.capture_membership_lock());
+                }),
+            ]
+        })
+    };
+    let rows = [
+        (Standing::Free, [0; 4]),
+        (Standing::CaptureHeld, [1; 4]),
+        (Standing::CapturePoisoned, [0; 4]),
+        (Standing::GateHeld, [0; 4]),
+        (Standing::GatePoisoned, [0; 4]),
+        (Standing::Closed, [0; 4]),
+    ];
+    for (standing, rises) in rows {
+        assert_eq!(raised(standing), rises, "{standing:?}");
+    }
 }
 
 #[test]

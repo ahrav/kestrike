@@ -17,7 +17,8 @@ fn finish(s: &super::owner::Storage<super::test_platform::TestPlatform>) {
 }
 
 /// A capture start that reads the epoch before a wholesale replacement and the readiness word after it refuses
-/// `Unavailable`, so no pass starts under a stale epoch; the next start, with no replacement between its reads, runs.
+/// `Unavailable`, so no pass starts under a stale epoch; the refusal follows a try of the capture mutex that landed
+/// and raises nothing in the pool's count of lost tries. The next start, with no replacement between its reads, runs.
 #[test]
 fn a_start_straddling_a_replacement_refuses_unavailable() {
     let s = storage(16, &index_config(&[16], (1, 1), 2));
@@ -25,6 +26,11 @@ fn a_start_straddling_a_replacement_refuses_unavailable() {
     let straddled = s.start_capture(16, true, 16);
     super::capture::REPLACE_AFTER_EPOCH.with(|at| at.set(false));
     assert_eq!(straddled.err(), Some(CaptureError::Unavailable));
+    assert_eq!(
+        s.capture_lost(),
+        0,
+        "the start's try of the capture mutex landed: its refusal is no lost try"
+    );
     s.start_capture(16, true, 16).unwrap();
     finish(&s);
 }
