@@ -51,7 +51,9 @@ pub(crate) fn suffix_step<S: Store, L: WatermarkLog, P: crate::storage::Platform
     super::suffix_step(client, possible, held, storage, bounds, lost)
 }
 
-/// `LostTries::add` adds each count to the count of its own kind, and a count at its ceiling stays there.
+/// `LostTries::add` adds each count to the count of its own kind, and a count stops at its ceiling apart from the
+/// others: of six counts near the ceiling, the one at it stays, three cross it and stop there, one reaches it
+/// exactly, and one stays below it at its exact sum.
 #[test]
 fn lost_tries_add_each_kind_to_its_own_and_saturate() {
     let more = LostTries {
@@ -80,17 +82,24 @@ fn lost_tries_add_each_kind_to_its_own_and_saturate() {
         open: 66,
     };
     assert_eq!(sum, added);
-    let full = LostTries {
+    let mut near = LostTries {
+        sample: u64::MAX,
+        continuation: u64::MAX - 1,
+        certification: u64::MAX - 2,
+        extension: u64::MAX - 3,
+        placement: u64::MAX - 5,
+        open: u64::MAX - 7,
+    };
+    near.add(more);
+    let stopped = LostTries {
         sample: u64::MAX,
         continuation: u64::MAX,
         certification: u64::MAX,
         extension: u64::MAX,
         placement: u64::MAX,
-        open: u64::MAX,
+        open: u64::MAX - 1,
     };
-    let mut held = full;
-    held.add(more);
-    assert_eq!(held, full);
+    assert_eq!(near, stopped);
 }
 
 /// A reader whose decode jobs run inline as each read completes.
