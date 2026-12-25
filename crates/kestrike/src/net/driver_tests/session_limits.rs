@@ -62,7 +62,7 @@ fn ends(scene: &Scene<'_, '_>) -> (Option<u64>, Option<u64>) {
 }
 
 /// Rounds until operation `id` has its terminal, at most `rounds`, and returns it with the policy's record as the round that wrote it left it. The record is copied behind each round and ahead of the `take` that reads the terminal, which is a call of the driver of its own: what a driver showed its policy only at that `take` is not in the copy. `ended` says, behind each round, whether the engine has ended the request by then, and the first round for which it does must be the one whose `take` returns the terminal.
-fn end_shown(
+pub(super) fn end_shown(
     scene: &mut Scene<'_, '_>,
     id: OperationId,
     rounds: u64,
@@ -356,7 +356,7 @@ fn a_request_its_session_ends_behind_an_accepted_datagram(
     });
 }
 
-/// The put's twin of a get its session ended, behind an accepted datagram, over a spent send sequence and over a withdrawn route. The put ends `Unknown` with no endpoint, which names no decider: it shows the policy no lost session, and no silence, since the client accepted a datagram since its admission. In the turn of the ending, and through the silence floor and two opening times behind it, the record stays up with no silence deadline, the generation stays 1 and no HELLO leaves, with no get in flight and nothing more submitted. The next put then ends `OwnerUnavailable` with no admission, and its refusal opens: in its own turn behind the refusal for no session that a spent send sequence leaves, and one opening time later behind the refusal as unrouted that a withdrawn route leaves; neither refusal counts a failed opening. Behind the withdrawn route the record stands down through that opening time and the turn at the next-open time opens. The turn that opens leaves the engine's state `Opening` with no HELLO sent, the opening's one HELLO leaves in the round behind it, and from the refused put's submit to that round the link carries no BEGIN and no CANCEL of a put toward the owner, counted by a tap that sees each send, so a frame that the link carried ahead of the window counts when it is sent again.
+/// The put's twin of a get its session ended, behind an accepted datagram, over a spent send sequence and over a withdrawn route. The put ends `Unknown` with no endpoint, which names no decider: it shows the policy no lost session, and no silence, since the client accepted a datagram since its admission. In the turn of the ending, and through the silence floor and two opening times behind it, the record stays up with no silence deadline, the generation stays 1 and no HELLO leaves, with no get in flight and nothing more submitted. The HELLOs of that stretch are counted twice: by the scene's list, which holds each HELLO of a new bootstrap sequence, and by a tap that sees each send from behind the first session's opening on, so a HELLO sent again under the sequence it bore counts as well. The next put then ends `OwnerUnavailable` with no admission, and its refusal opens: in its own turn behind the refusal for no session that a spent send sequence leaves, and one opening time later behind the refusal as unrouted that a withdrawn route leaves; neither refusal counts a failed opening. Behind the withdrawn route the record stands down through that opening time and the turn at the next-open time opens. The turn that opens leaves the engine's state `Opening` with no HELLO sent, the opening's one HELLO leaves in the round behind it, and from the refused put's submit to that round the link carries no BEGIN and no CANCEL of a put toward the owner, counted by a tap that sees each send, so a frame that the link carried ahead of the window counts when it is sent again.
 #[test]
 fn a_put_its_session_ended_behind_an_accepted_datagram_shows_nothing_and_the_next_refusal_opens() {
     for ending in [Ended::SpentSequence, Ended::WithdrawnRoute] {
@@ -379,6 +379,12 @@ fn a_put_its_session_ended_behind_an_accepted_datagram_shows_nothing_and_the_nex
                 };
                 assert_eq!(shown, up, "{claim}");
                 nothing_opens(&mut scene, &claim);
+                // The tap set behind the first session's opening sees each send, a repeat under an old bootstrap sequence among them, which the scene's list of HELLOs leaves out. It is read here, ahead of the window's own chain, which replaces it.
+                assert_eq!(
+                    carried(&scene, Kind::Hello),
+                    0,
+                    "a HELLO left between the first session's opening and the end of the stretch in which nothing opens under {ending:?}"
+                );
                 assert_eq!(
                     scene.begins.len(),
                     1,

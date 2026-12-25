@@ -367,6 +367,22 @@ pub const CASES: &[(&str, fn())] = &[
         a_paused_runner_keeps_its_stored_record_fresh,
     ),
     (
+        "a_slow_record_put_delays_the_next_one_until_it_ends",
+        a_slow_record_put_delays_the_next_one_until_it_ends,
+    ),
+    (
+        "a_record_written_inside_a_planned_stop_keeps_the_pauses_phase_and_reason",
+        a_record_written_inside_a_planned_stop_keeps_the_pauses_phase_and_reason,
+    ),
+    (
+        "a_record_written_inside_an_error_stop_keeps_the_pauses_phase_and_reason",
+        a_record_written_inside_an_error_stop_keeps_the_pauses_phase_and_reason,
+    ),
+    (
+        "a_restart_whose_stored_build_left_the_disk_sweeps_once_a_build_is_usable",
+        a_restart_whose_stored_build_left_the_disk_sweeps_once_a_build_is_usable,
+    ),
+    (
         "the_stopped_record_is_stored_after_the_final_snapshot_upload",
         the_stopped_record_is_stored_after_the_final_snapshot_upload,
     ),
@@ -657,6 +673,22 @@ pub const CASES: &[(&str, fn())] = &[
     (
         "a_state_directory_under_a_shared_parent_is_refused",
         a_state_directory_under_a_shared_parent_is_refused,
+    ),
+    (
+        "retire_lists_a_moved_builds_root_disposes_one_finding_and_lists_it_resolved",
+        retire_lists_a_moved_builds_root_disposes_one_finding_and_lists_it_resolved,
+    ),
+    (
+        "retire_writes_nothing_once_the_copy_in_force_names_the_build_again",
+        retire_writes_nothing_once_the_copy_in_force_names_the_build_again,
+    ),
+    (
+        "retire_exits_13_with_the_stand_ins_line_when_dispose_exits_3",
+        retire_exits_13_with_the_stand_ins_line_when_dispose_exits_3,
+    ),
+    (
+        "retire_refuses_both_forms_when_the_instance_id_does_not_read",
+        retire_refuses_both_forms_when_the_instance_id_does_not_read,
     ),
 ];
 
@@ -1442,6 +1474,7 @@ fn a_second_runner_of_one_instance_exits_and_names_the_instance() {
         "the refused runner starts no child"
     );
     first.kill();
+    wait_unlocked(&case.state().join("runner.lock"));
     let mut second = case.start_at(&other, &cgroup, &case.metadata);
     case.wait_on(&mut second, "a runner of the freed instance", |_| {
         read_lenient(&other.join("health.json"))["instance"] == "i-0000000a"
@@ -2264,18 +2297,31 @@ fn a_sweep_that_cannot_start_waits_before_its_retry() {
                 .as_str()
                 .is_some_and(|reason| reason.contains("did not start"))
     });
+    let until = case.current()["retry"]["until_ms"]
+        .as_u64()
+        .expect("the failed start's stored deadline");
+    let after = sim_host::host::boot_ms();
     let started = case.events("sweep", "start").len();
-    let restored = fake::now_ms();
     fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("the execute bit");
     case.wait_for("the retry", |case| {
         case.events("sweep", "start").len() > started
     });
     stop(runner);
-    let start = time(&case.events("sweep", "start")[started]);
+    let ended = case.events("sweep", "exit")[0]["boot_ms"]
+        .as_u64()
+        .expect("the first sweep's boot clock reading at its exit");
     assert!(
-        start - restored >= 1_500,
-        "the retry came {} ms after the fake returned",
-        start - restored
+        (ended + 2_000..=after + 2_000).contains(&until),
+        "the stored deadline {until} stands a stint of 2 s or more behind the first sweep's \
+         exit at {ended} boot ms, which precedes the failed start, and at most a stint behind \
+         {after}, read after the failure showed"
+    );
+    let retried = case.events("sweep", "start")[started]["boot_ms"]
+        .as_u64()
+        .expect("the retry's boot clock reading");
+    assert!(
+        retried >= until,
+        "the retry started at {retried} boot ms, ahead of the failed start's deadline {until}"
     );
 }
 
@@ -2689,11 +2735,17 @@ fn a_restart_keeps_the_stint_of_the_copy_in_force_while_the_source_is_refused() 
     case.assign(&build, &["x"], 40);
     let restarted = fake::now_ms();
     let mut runner = case.start();
-    case.wait_on(&mut runner, "the confirm retry", |case| {
-        case.events("confirm", "start").len() >= 2
+    let own = runner.id();
+    let retries = |case: &Case| -> Vec<Value> {
+        let mut confirms = case.events("confirm", "start");
+        confirms.retain(|confirm| confirm["parent"] == own);
+        confirms
+    };
+    case.wait_on(&mut runner, "the restarted runner's confirm", |case| {
+        !retries(case).is_empty()
     });
     stop(runner);
-    let waited = time(&case.events("confirm", "start")[1]) - restarted;
+    let waited = time(&retries(&case)[0]) - restarted;
     assert!(
         (2_000..20_000).contains(&waited),
         "the retry came {waited} ms after the restart, outside the 2 s stint in force"
@@ -3946,6 +3998,18 @@ fn a_failing_put_of_the_publishers_record_is_printed_and_the_loop_goes_on() {
         .iter()
         .position(|entry| entry["command"] == "aws" && entry["event"] == "stored")
         .expect("a stored record");
+    let refused: Vec<&Value> = log[..stored]
+        .iter()
+        .filter(|entry| entry["command"] == "aws" && entry["event"] == "failed")
+        .map(|entry| &entry["body"])
+        .collect();
+    assert!(
+        refused
+            .iter()
+            .any(|body| body["outcome"] == "published" && body["head"] == head.as_str()),
+        "the first pass tried the put of its outcome beside the failing helper's puts: \
+         {refused:#?}"
+    );
     let failed = log[..stored]
         .iter()
         .filter(|entry| {
@@ -6393,42 +6457,25 @@ fn a_service_record_is_judged_at_the_reading_behind_its_own_download() {
     let latest = "reports/latest.json";
     for (delayed, flagged) in [(record, "publisher"), (latest, "watch")] {
         let case = Case::new(&format!("report-own-read-{flagged}"));
-        fs::write(
-            case.dir
-                .join(format!("aws.delay.{}", delayed.replace('/', "_"))),
-            "8000",
-        )
-        .expect("a slow download");
-        let mut judged = None;
-        for _ in 0..3 {
-            let now = sim_host::host::now_s();
-            let (published, reported) = (now - 117, now - 116);
-            let publishing = json!({"format": 1, "written": published, "interval": 1,
-                                    "head": null, "outcome": "current", "reason": null});
-            case.put(record, publishing.to_string().as_bytes());
-            if delayed == latest {
-                let watching = json!({"document": {}, "interval": 60, "previous_seconds": null,
-                                      "seconds": 1.5, "written": reported});
-                case.put(latest, watching.to_string().as_bytes());
-            }
-            let from = calls(&case, "aws").len();
-            let (code, _, output, stderr) = report(&case, &[]);
-            let began = |key: &str| {
-                calls(&case, "aws")[from..]
-                    .iter()
-                    .find(|call| call["op"] == "get-object" && call["key"] == key)
-                    .and_then(|call| call["unix_ms"].as_u64())
-                    .map(|at| at / 1_000)
-            };
-            let fresh = began(record).is_some_and(|at| at < published + 122)
-                && (delayed == record || began(latest).is_some_and(|at| at < reported + 121));
-            if fresh {
-                judged = Some((code, output, stderr));
-                break;
-            }
+        let control = |name: &str, key: &str, value: &str| {
+            fs::write(
+                case.dir.join(format!("{name}.{}", key.replace('/', "_"))),
+                value,
+            )
+            .expect("a control of the stand-in store");
+        };
+        control("aws.delay", delayed, "8000");
+        control("aws.stamp", record, "117");
+        let publishing = json!({"format": 1, "written": 0, "interval": 1,
+                                "head": null, "outcome": "current", "reason": null});
+        case.put(record, publishing.to_string().as_bytes());
+        if delayed == latest {
+            control("aws.stamp", latest, "116");
+            let watching = json!({"document": {}, "interval": 60, "previous_seconds": null,
+                                  "seconds": 1.5, "written": 0});
+            case.put(latest, watching.to_string().as_bytes());
         }
-        let (code, output, stderr) =
-            judged.expect("a report that began each download inside the record's bound");
+        let (code, _, output, stderr) = report(&case, &[]);
         let flags: Vec<&Value> = output["flags"]
             .as_array()
             .expect("flags")
@@ -6438,7 +6485,8 @@ fn a_service_record_is_judged_at_the_reading_behind_its_own_download() {
         assert_eq!(
             (code, &output["exit"], flags),
             (Some(2), &json!(2), vec![&json!(flagged)]),
-            "the record whose download passed its bound is flagged alone: {stderr}{output:#}"
+            "a record 5 seconds inside its bound at its download's start and 3 past it at \
+             the download's end is flagged alone: {stderr}{output:#}"
         );
         assert_eq!(output[flagged]["stale"], true, "{output:#}");
         if delayed == latest {
@@ -7189,12 +7237,10 @@ fn a_hung_record_put_delays_no_stint_and_no_stop() {
 }
 
 /// A runner paused in `blocked` because its assigned build left the disk
-/// and the bucket keeps storing its record, with its reason, at least
-/// every half stint length.
-fn a_paused_runner_keeps_its_stored_record_fresh() {
-    let case = Case::new("record-paused");
+/// and the bucket, once its first record of that phase is stored.
+fn paused_runner(case: &Case) -> Running {
     let build = case.build("one");
-    case.assign(&build, &["a"], 2);
+    case.assign(&build, &["a"], RECORD_STINT);
     let runner = case.start();
     case.wait_for("a stint", |case| !case.events("sweep", "exit").is_empty());
     stop(runner);
@@ -7204,48 +7250,186 @@ fn a_paused_runner_keeps_its_stored_record_fresh() {
             .expect("the stored build leaves");
     }
     fs::remove_file(case.bucket().join(RECORD)).expect("the stored record leaves");
-    let runner = case.start();
-    case.wait_for("a stored blocked record", |case| {
+    let mut runner = case.start();
+    case.wait_on(&mut runner, "a stored blocked record", |case| {
         stored_record(case, RECORD)
             .is_some_and(|record| record["phase"] == "blocked" && record["reason"].is_string())
     });
+    runner
+}
+
+/// One put of the record as the fake logged it.
+#[derive(Debug)]
+struct RecordPut {
+    /// The fake's first act, on its monotonic clock.
+    start: u64,
+    /// The place of the put's `call` line in the fake's log.
+    called: usize,
+    /// The fake's last act before its reply, once it has stored the object.
+    end: Option<PutEnd>,
+}
+
+/// The end of a put, on the monotonic clock of its start and in Unix
+/// milliseconds.
+#[derive(Clone, Copy, Debug)]
+struct PutEnd {
+    t: u64,
+    unix_ms: u64,
+    /// The place of the put's `done` line in the fake's log.
+    logged: usize,
+}
+
+impl RecordPut {
+    fn took(&self) -> Option<u64> {
+        self.end.map(|end| {
+            end.t
+                .checked_sub(self.start)
+                .expect("a put's end stands at or after its start")
+        })
+    }
+}
+
+/// The puts of the record, in call order. A `done` line ends the earliest
+/// put of its `began` that has no end yet, so two puts that started in one
+/// millisecond share no end.
+fn record_puts(case: &Case) -> Vec<RecordPut> {
+    let mut puts: Vec<RecordPut> = Vec::new();
+    for (place, entry) in case.log().iter().enumerate() {
+        if entry["command"] != "aws" || entry["op"] != "put-object" || entry["key"] != RECORD {
+            continue;
+        }
+        if entry["event"] == "call" {
+            puts.push(RecordPut {
+                start: time(entry),
+                called: place,
+                end: None,
+            });
+        } else if entry["event"] == "done"
+            && let Some(put) = puts
+                .iter_mut()
+                .find(|put| put.end.is_none() && entry["began"] == put.start)
+        {
+            put.end = Some(PutEnd {
+                t: time(entry),
+                unix_ms: entry["unix_ms"].as_u64().expect("a Unix time"),
+                logged: place,
+            });
+        }
+    }
+    puts
+}
+
+/// The stint length of the cases of [`paused_runner`], in seconds.
+const RECORD_STINT: u64 = 4;
+/// The runner's poll, in milliseconds.
+const RECORD_POLL: u64 = 100;
+/// The runner's period between two starts of the record's upload at that
+/// stint: half the stint less one poll, in milliseconds.
+const RECORD_PERIOD: u64 = RECORD_STINT * 1_000 / 2 - RECORD_POLL;
+/// The gap between two starts of a runner that stored once a stint: the
+/// stint less one poll, in milliseconds.
+const RECORD_ONCE_A_STINT: u64 = RECORD_STINT * 1_000 - RECORD_POLL;
+/// What the fake's clock may add to the bound of [`assert_record_cadence`],
+/// in milliseconds: the write of the local record and a late poll ahead of
+/// the runner's start of an upload; the upload's thread, staged copy and
+/// `aws` process between that start and the fake's first act; and, behind
+/// the `done` line of the put before, the fake's reply and exit, the
+/// runner's look for that exit, its drain of the output and the poll that
+/// collects the upload's thread. It is the most the stint leaves: with a
+/// put shorter than the period the bound stays one poll under
+/// [`RECORD_ONCE_A_STINT`].
+const RECORD_ALLOWANCE: u64 = RECORD_ONCE_A_STINT - RECORD_POLL - (RECORD_PERIOD + RECORD_POLL);
+/// The delay of the slow case's puts, in milliseconds: one stint length.
+/// It passes the bound of [`assert_record_cadence`] for a put shorter than
+/// the period, so the pair of a slow put holds that bound by the put's own
+/// time alone.
+const SLOW_PUT: u64 = RECORD_STINT * 1_000;
+const _: () = assert!(SLOW_PUT > RECORD_PERIOD + RECORD_POLL + RECORD_ALLOWANCE);
+
+/// Holds each two neighbouring puts of the record to the runner's rule on
+/// an upload in flight: the `done` line of the earlier put stands ahead of
+/// the `call` line of the later one in the fake's log. The last put alone
+/// may have no end yet.
+fn assert_record_order(puts: &[RecordPut]) {
+    for pair in puts.windows(2) {
+        let Some(end) = pair[0].end else {
+            panic!(
+                "a put of the record that another one follows has no end in the log: it \
+                 failed, was killed or was in flight when the next one started: {puts:?}"
+            );
+        };
+        assert!(
+            end.logged < pair[1].called,
+            "a put of the record starts once the one before it has ended: {puts:?}"
+        );
+    }
+}
+
+/// Holds each two neighbouring puts of the record to the rule the
+/// operator's guide states for the record's cadence, at the stint of
+/// [`RECORD_STINT`]. The later put starts once the earlier one has ended
+/// ([`assert_record_order`]). Counted from the earlier put's start, it
+/// starts at most one poll and [`RECORD_ALLOWANCE`] after the later of the
+/// period's end and the earlier put's end.
+fn assert_record_cadence(puts: &[RecordPut]) {
+    assert_record_order(puts);
+    for pair in puts.windows(2) {
+        let took = pair[0].took().expect("a put with an end");
+        assert!(
+            pair[1].start - pair[0].start
+                <= RECORD_PERIOD.max(took) + RECORD_POLL + RECORD_ALLOWANCE,
+            "a put starts within one poll and the allowance of the later of the period and \
+             the time the put before it took: {puts:?}"
+        );
+    }
+}
+
+/// A runner paused in `blocked` because its assigned build left the disk
+/// and the bucket keeps storing its record, with its phase and its reason:
+/// each put follows the one before it by the rule of
+/// [`assert_record_cadence`], and the stored `written` advances.
+fn a_paused_runner_keeps_its_stored_record_fresh() {
+    let case = Case::new("record-paused");
+    let mut runner = paused_runner(&case);
     let first = stored_record(&case, RECORD).expect("the record")["written"]
         .as_u64()
         .expect("a written second");
     let from = puts(&case, RECORD);
-    std::thread::sleep(Duration::from_millis(4_500));
-    let read_at = fake::unix_ms();
+    case.wait_on(&mut runner, "three more puts of the record", |case| {
+        puts(case, RECORD) >= from + 3
+    });
+    let logged = record_puts(&case);
     let later = stored_record(&case, RECORD).expect("the record");
-    let starts = put_times(&case, RECORD);
     stop(runner);
-    let settled = calls(&case, "aws")
+    // The fake stores an object before it logs the put's end, so the record
+    // read after the log is the last ended put's or a later one's, and the
+    // runner wrote it once the put before that one had ended.
+    let settled = logged
         .iter()
-        .filter(|call| call["op"] == "put-object" && call["key"] == RECORD)
-        .filter_map(|call| call["unix_ms"].as_u64())
-        .filter(|start| *start + 1_000 < read_at)
-        .max()
-        .expect("a settled put");
+        .rev()
+        .filter_map(|put| put.end)
+        .nth(1)
+        .expect("two ended puts")
+        .unix_ms;
     assert!(
         later["written"]
             .as_u64()
             .is_some_and(|written| written * 1_000 + 1_000 > settled),
-        "the stored written is the upload's start, {settled} Unix ms: {later:#}"
+        "the stored written is not before the second of {settled} Unix ms, the end of the put \
+         before the last ended one in the log: {later:#}"
     );
     assert_eq!(later["phase"], "blocked");
+    assert!(
+        later["reason"].is_string(),
+        "a refreshed record of the pause keeps its reason: {later:#}"
+    );
     assert!(
         later["written"]
             .as_u64()
             .is_some_and(|written| written > first),
         "the stored written advances in a paused phase: {later:#}"
     );
-    let paused = &starts[from.saturating_sub(1)..];
-    assert!(paused.len() >= 4, "{starts:?}");
-    for pair in paused.windows(2) {
-        assert!(
-            pair[1] - pair[0] <= 1_500,
-            "a put starts at least every half stint length: {starts:?}"
-        );
-    }
+    assert_record_cadence(&logged[from.saturating_sub(1)..]);
     let stopped = stored_record(&case, RECORD).expect("the stopped record");
     assert_eq!(
         (&stopped["phase"], &stopped["reason"]),
@@ -7258,6 +7442,175 @@ fn a_paused_runner_keeps_its_stored_record_fresh() {
         code == Some(2) && reasons.contains(&json!("phase stopped")),
         "status names the phase with no cause: {printed:#}"
     );
+}
+
+/// The 2.5-second put of the root's `status.json` holds the stop's last
+/// upload open, so the record written when the confirm ends stands that
+/// long before the `stopped` record replaces it.
+fn paused_beside_a_confirm(case: &Case) -> (Running, Value) {
+    let build = case.build("one");
+    case.assign(&build, &["a"], 3);
+    case.script("sweep.suspects", "1");
+    case.script("sweep.codes", "0 3");
+    case.script("confirm.ms", "60000");
+    let mut runner = case.start();
+    case.wait_on(&mut runner, "a running confirm", |case| {
+        !case.events("confirm", "start").is_empty()
+    });
+    let campaign = arg(&case.events("sweep", "start")[0], "--campaign");
+    case.script(&format!("aws.delay.roots_{campaign}_status.json"), "2500");
+    case.wait_on(&mut runner, "the pause behind the failed sweep", |case| {
+        case.health_now()["phase"] == "waiting"
+    });
+    let paused = case.health_now();
+    assert_eq!(
+        paused["reason"],
+        "campaign sweep exited 3: campaign sweep: a scripted failure with code 3"
+    );
+    assert_eq!(case.events("confirm", "exit"), Vec::<Value>::new());
+    (runner, paused)
+}
+
+fn record_behind_the_confirm(case: &Case, runner: &mut Running) -> Value {
+    let until = Instant::now() + WAIT;
+    loop {
+        let record = case.health_now();
+        if record["exits"]["confirm"].is_number() && record["phase"] != "stopped" {
+            return record;
+        }
+        let child = runner.0.as_mut().expect("a running child");
+        let ended = child.try_wait().expect("the runner's status").is_some();
+        assert!(
+            !ended,
+            "no record stands between the confirm's end and the stopped record: {record:#}"
+        );
+        assert!(
+            Instant::now() < until,
+            "no record held the confirm's exit within {WAIT:?}: {record:#}; the log: {:#?}",
+            case.log()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn a_record_written_inside_a_planned_stop_keeps_the_pauses_phase_and_reason() {
+    let case = Case::new("stop-inside-pause");
+    let (mut runner, paused) = paused_beside_a_confirm(&case);
+    signal(&runner, libc::SIGTERM);
+    let between = record_behind_the_confirm(&case, &mut runner);
+    let (output, _) = exited(runner);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        (&between["phase"], &between["reason"]),
+        (&json!("waiting"), &paused["reason"]),
+        "the record behind the confirm's end names the pause: {between:#}"
+    );
+    let stopped = case.health();
+    assert_eq!(
+        (&stopped["phase"], &stopped["reason"]),
+        (&json!("stopped"), &Value::Null),
+        "{stopped:#}"
+    );
+}
+
+fn a_record_written_inside_an_error_stop_keeps_the_pauses_phase_and_reason() {
+    let case = Case::new("error-inside-pause");
+    let (mut runner, paused) = paused_beside_a_confirm(&case);
+    let block = case.state().join(".state.json.staged");
+    fs::create_dir(&block).expect("a directory blocks the state replacement");
+    let between = record_behind_the_confirm(&case, &mut runner);
+    let (output, _) = exited(runner);
+    fs::remove_dir(&block).expect("the block is removed");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(
+        (&between["phase"], &between["reason"]),
+        (&json!("waiting"), &paused["reason"]),
+        "the record behind the confirm's end names the pause, not the error: {between:#}"
+    );
+    let stopped = case.health();
+    let reason = stopped["reason"].as_str().expect("the error stop's reason");
+    assert_eq!(stopped["phase"], "stopped");
+    assert_ne!(stopped["reason"], paused["reason"]);
+    let printed = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        printed.contains(&format!("sim-host run: {reason}\n")),
+        "the stopped record names the error the runner printed: {reason:?} in {printed:?}"
+    );
+}
+
+fn a_restart_whose_stored_build_left_the_disk_sweeps_once_a_build_is_usable() {
+    let case = Case::new("blocked-restart");
+    let first = case.build("one");
+    case.assign(&first, &["a"], 3_600);
+    let runner = case.start();
+    case.wait_for("the first sweep", |case| {
+        !case.events("sweep", "start").is_empty()
+    });
+    runner.kill();
+    wait_unlocked(&case.state().join("runner.lock"));
+    case.wait_for("the orphaned children to end", all_children_ended);
+    fs::remove_dir_all(sim_host::build::dir(&case.state(), &first)).expect("the build leaves");
+    let second = case.build("two");
+    case.script("aws.hold.key", &format!("builds/{second}/archive.tar"));
+    case.assign(&second, &["a"], 60);
+    let mut runner = case.start();
+    let held = case.dir.join("aws.held");
+    case.wait_on(&mut runner, "the held download of the new build", |_| {
+        held.exists()
+    });
+    case.wait_on(&mut runner, "the blocked wait", |case| {
+        case.health_now()["phase"] == "blocked"
+    });
+    let blocked = case.health_now();
+    fs::remove_file(&held).expect("the download returns");
+    assert_eq!(
+        (&blocked["phase"], &blocked["stint_seconds"]),
+        (&json!("blocked"), &json!(3_600)),
+        "the stored copy is in force and sets the wait while the fetch runs: {blocked:#}"
+    );
+    case.wait_on(&mut runner, "a sweep of the new copy", |case| {
+        case.events("sweep", "start").len() >= 2
+    });
+    let sweep = &case.events("sweep", "start")[1];
+    assert_eq!(
+        (arg(sweep, "--for"), arg(sweep, "--archive")),
+        (
+            "60".to_owned(),
+            case.archive(&second).to_string_lossy().into_owned()
+        ),
+        "the wait ends once the new build is fetched and its pair admitted"
+    );
+    stop(runner);
+}
+
+/// The first put of the record that took at least the [`SLOW_PUT`] of the
+/// slow case's delay, with the put after it.
+fn slow_pair(puts: &[RecordPut]) -> Option<&[RecordPut]> {
+    puts.windows(2)
+        .find(|pair| pair[0].took() >= Some(SLOW_PUT))
+}
+
+/// A put of the record that takes longer than the period delays the next
+/// one until it ends: each put the case logs behind its control starts once
+/// the one before it has ended ([`assert_record_order`]), and the first
+/// slow put with the put after it is within the rule of
+/// [`assert_record_cadence`].
+fn a_slow_record_put_delays_the_next_one_until_it_ends() {
+    let case = Case::new("record-slow");
+    let mut runner = paused_runner(&case);
+    let slow = case
+        .dir
+        .join(format!("aws.delay.{}", RECORD.replace('/', "_")));
+    let from = puts(&case, RECORD);
+    fs::write(&slow, SLOW_PUT.to_string()).expect("slow puts of the record");
+    case.wait_on(&mut runner, "a put after a slow one", |case| {
+        slow_pair(&record_puts(case)[from..]).is_some()
+    });
+    fs::remove_file(&slow).expect("the puts answer at once again");
+    let logged = record_puts(&case);
+    stop(runner);
+    assert_record_order(&logged[from..]);
+    assert_record_cadence(slow_pair(&logged[from..]).expect("a put after a slow one"));
 }
 
 /// After a stop signal during a sweep, one put of the record follows the
@@ -9456,5 +9809,261 @@ fn a_failed_wait_for_watch_cycles_holds_the_watchs_standard_error() {
     assert!(
         errors.starts_with("sim-host watch: listing events/failure-: "),
         "the watch's first error follows: {line}"
+    );
+}
+
+const UNRESOLVED: &str = r#"{"findings":[{"id":"f1","resolved":false}],"release_blockers":[]}"#;
+
+struct Retiring {
+    case: Case,
+    runner: Running,
+    first: String,
+    second: String,
+    old: String,
+}
+
+fn retiring(name: &str) -> Retiring {
+    let case = Case::new(name);
+    let first = case.build("one");
+    let second = case.build("two");
+    fs::write(case.dir.join("findings.json"), UNRESOLVED).expect("an unresolved finding");
+    case.assign(&first, &["a"], 1);
+    case.script("sweep.suspects", "1");
+    let runner = case.start();
+    case.wait_for("an uploaded, confirmed first root", |case| {
+        root_of(case, &first).is_some_and(|root| uploaded(case, &root))
+    });
+    let old = root_of(&case, &first).expect("the first root");
+    case.assign(&second, &["a"], 1);
+    case.wait_for("a sweep of the second build", |case| {
+        root_of(case, &second).is_some()
+    });
+    Retiring {
+        case,
+        runner,
+        first,
+        second,
+        old,
+    }
+}
+
+fn retire_command(case: &Case, build: &str, disposal: Option<(&str, &str)>) -> Command {
+    let state = case.state();
+    let mut args = vec![
+        "retire",
+        "--state",
+        state.to_str().expect("a text path"),
+        "--build",
+        build,
+    ];
+    if let Some((root, finding)) = disposal {
+        args.extend(["--root", root, "--finding", finding]);
+    }
+    case.command(&args)
+}
+
+fn retire(case: &Case, build: &str, disposal: Option<(&str, &str)>) -> Output {
+    retire_command(case, build, disposal)
+        .output()
+        .expect("retire runs")
+}
+
+fn listed_roots(listed: &Output) -> Value {
+    assert_eq!(listed.status.code(), Some(0), "{listed:?}");
+    let document: Value = serde_json::from_slice(&listed.stdout).expect("a document");
+    document["roots"].clone()
+}
+
+fn old_root_row(old: &str, resolved: bool) -> Value {
+    json!([{
+        "campaign": old, "confirmation": "idle", "pending": false,
+        "listing": {"findings": [{"id": "f1", "resolved": resolved}], "release_blockers": []},
+    }])
+}
+
+fn retire_lists_a_moved_builds_root_disposes_one_finding_and_lists_it_resolved() {
+    let Retiring {
+        case,
+        runner,
+        first,
+        second,
+        old,
+    } = retiring("retire");
+    let listed = retire(&case, &first, None);
+    assert_eq!(listed.status.code(), Some(0), "{listed:?}");
+    let document: Value = serde_json::from_slice(&listed.stdout).expect("a document");
+    assert_eq!(
+        document,
+        json!({"build": first, "assigned": second, "instance": "i-0000000a",
+               "roots": old_root_row(&old, false)}),
+        "the document names the build the host moved to and the old root's open finding"
+    );
+    let root = case.state().join("roots").join(&old);
+    let kept = sim_host::file::lock_dir(&root)
+        .expect("the old root's lock is free")
+        .expect("the old root's directory");
+    let disposed = retire(&case, &first, Some((&old, "f1")));
+    assert_eq!(disposed.status.code(), Some(0), "{disposed:?}");
+    let evidence = format!("the assignment moved to build {second}");
+    let line: Value = serde_json::from_slice(&disposed.stdout).expect("the stand-in's line");
+    assert_eq!(
+        line,
+        json!({"disposition": {"finding": "f1", "decision": "resolved", "evidence": evidence}})
+    );
+    let starts = case.events("dispose", "start");
+    assert_eq!(starts.len(), 1, "dispose starts once: {starts:?}");
+    let confirm = root.join("confirm").join("state");
+    assert_eq!(
+        starts[0]["args"],
+        json!([
+            "dispose",
+            "--state",
+            confirm.to_str().expect("a text path"),
+            "--finding",
+            "f1",
+            "--disposition",
+            "resolved",
+            "--evidence",
+            evidence
+        ]),
+        "the call writes under the old root of the case's state directory"
+    );
+    assert_eq!(
+        listed_roots(&retire(&case, &first, None)),
+        old_root_row(&old, true),
+        "the old root's listing shows the disposed finding resolved"
+    );
+    drop(kept);
+    case.wait_for("the deletion of the old root", |case| !recorded(case, &old));
+    stop(runner);
+}
+
+fn copy_in_force(case: &Case) -> Value {
+    read_lenient(&stored_copy(case))
+}
+
+fn retire_writes_nothing_once_the_copy_in_force_names_the_build_again() {
+    let Retiring {
+        case,
+        runner,
+        first,
+        second,
+        old,
+    } = retiring("retire-back");
+    assert_eq!(
+        copy_in_force(&case)["commit"]["build"],
+        second.as_str(),
+        "the host moved to build two"
+    );
+    assert_eq!(
+        listed_roots(&retire(&case, &first, None)),
+        old_root_row(&old, false)
+    );
+    case.assign(&first, &["a"], 1);
+    case.wait_for("the copy in force to name build one again", |case| {
+        copy_in_force(case)["commit"]["build"] == first.as_str()
+    });
+    let refused = retire(&case, &first, Some((&old, "f1")));
+    assert_eq!(refused.status.code(), Some(2), "{refused:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&refused.stderr),
+        format!(
+            "sim-host retire: the copy in force names build {first}: the host has not moved \
+             to another build\n"
+        )
+    );
+    assert!(refused.stdout.is_empty(), "{refused:?}");
+    assert!(
+        case.events("dispose", "start").is_empty(),
+        "a dispose would resolve a finding of the build the runner sweeps again"
+    );
+    stop(runner);
+}
+
+fn moved_state(case: &Case) -> (String, String, PathBuf) {
+    let first = case.install("one");
+    let second = sim_host::file::sha256(b"two");
+    let state = case.state();
+    let mut document = Case::assignment(&second, &["a"], 1);
+    let members = document.as_object_mut().expect("an object");
+    members.remove("build").expect("a build");
+    let copy = json!({"document": document, "commit": commit(&second)}).to_string();
+    let digest = sim_host::file::sha256(copy.as_bytes());
+    let copies = state.join("assignments");
+    fs::create_dir_all(&copies).expect("the copies' directory");
+    fs::write(copies.join(format!("{digest}.json")), &copy).expect("the copy in force");
+    let nonce = "0".repeat(32);
+    let old = format!("sim.i-0000000a.{nonce}");
+    let root = json!({
+        "name": "sim", "instance": "i-0000000a", "nonce": nonce, "build": first,
+        "counts": {}, "confirm_slots": 1, "stints": 1, "failures": 0, "cpu_usec": 0,
+        "capacity_usec": 0, "alarm": false, "confirmation": {"state": "idle"},
+        "pending": false, "retry": null, "deleting": false,
+    });
+    let recorded = json!({"format": 1, "assignment": digest, "current": null,
+                          "roots": {old.as_str(): root}});
+    fs::write(state.join("state.json"), recorded.to_string()).expect("state.json");
+    let confirm = state.join("roots").join(&old).join("confirm").join("state");
+    fs::create_dir_all(&confirm).expect("the old root's confirm state");
+    (first, old, confirm)
+}
+
+fn retire_exits_13_with_the_stand_ins_line_when_dispose_exits_3() {
+    let case = Case::new("retire-busy");
+    let (first, old, confirm) = moved_state(&case);
+    case.script("dispose.codes", "3");
+    let busy = retire(&case, &first, Some((&old, "f1")));
+    assert_eq!(
+        busy.status.code(),
+        Some(13),
+        "exit 3 of dispose reads as the held lock of the confirm state: {busy:?}"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&busy.stderr),
+        "campaign dispose: a scripted failure with code 3\n",
+        "the stand-in's line is passed on alone"
+    );
+    assert!(busy.stdout.is_empty(), "{busy:?}");
+    let starts = case.events("dispose", "start");
+    assert_eq!(starts.len(), 1, "dispose starts once: {starts:?}");
+    assert_eq!(
+        arg(&starts[0], "--state"),
+        confirm.to_str().expect("a text path")
+    );
+    assert_eq!(
+        fs::read_dir(&confirm).expect("the confirm state").count(),
+        0,
+        "a dispose that found the lock held wrote nothing"
+    );
+}
+
+fn retire_refuses_both_forms_when_the_instance_id_does_not_read() {
+    let case = Case::new("retire-no-instance");
+    let (first, old, _) = moved_state(&case);
+    let listed = retire(&case, &first, None);
+    assert_eq!(
+        listed_roots(&listed)[0]["campaign"],
+        old.as_str(),
+        "the state passes every check while the instance id reads"
+    );
+    let unidentified = Metadata::serve(None);
+    for disposal in [None, Some((old.as_str(), "f1"))] {
+        let mut command = retire_command(&case, &first, disposal);
+        command.env(sim_host::instance::METADATA, &unidentified.address);
+        let refused = command.output().expect("retire runs");
+        let printed = String::from_utf8_lossy(&refused.stderr);
+        assert_eq!(
+            (refused.status.code(), refused.stdout.as_slice()),
+            (Some(2), &[][..]),
+            "{disposal:?}: an id that does not read lists no root and writes nothing: {printed}"
+        );
+        assert!(
+            printed.starts_with("sim-host retire: instance metadata at "),
+            "{disposal:?}: the refusal names the instance metadata: {printed}"
+        );
+    }
+    assert!(
+        case.events("dispose", "start").is_empty(),
+        "no dispose starts without the instance id"
     );
 }
