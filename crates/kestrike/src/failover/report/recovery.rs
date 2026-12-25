@@ -379,6 +379,7 @@ fn restart_check(check: &restart::Check) -> (RecoveryCheck, Option<&StoreError>)
         C::Lineage(restart::Lineage::Confirm(check)) => (R::RecordedHolder, restart_check(check).1),
         C::RecordedHolder | C::Lineage(_) => (R::RecordedHolder, None),
         C::Unheld => (R::Unheld, None),
+        C::Unfenced => (R::Unfenced, None),
         C::Fresh => (R::Fresh, None),
         C::Reach(_) | C::PastLimit(_) => (R::Records, None),
         C::Volume(_) => (R::Volume, None),
