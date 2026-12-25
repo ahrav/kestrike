@@ -2565,6 +2565,13 @@ fn a_single_reach_restart_refuses_the_stored_record_of_another_attachment_whatev
     use crate::failover::single_reach::SingleReachCheck;
     use crate::failover::single_reach::tests::{created, instance, single};
     let shard = single(shard_record(3), instance());
+    // The tenure of the planted record, written from its fields: the hint the restart builds is compared with
+    // the record and not with the restart's own projection of it.
+    let read = Target {
+        generation: shard.generation,
+        owner: shard.owner,
+        attempts: shard.attempts,
+    };
     for state in marked_states(&record()) {
         let row = state.name;
         let setup = state.directory();
@@ -2579,10 +2586,7 @@ fn a_single_reach_restart_refuses_the_stored_record_of_another_attachment_whatev
         };
         assert_eq!(
             (refused.check, refused.recovery),
-            (
-                SingleReachCheck::Local(state.refusal),
-                Some(Target::of(&shard))
-            ),
+            (SingleReachCheck::Local(state.refusal), Some(read)),
             "{row}"
         );
     }
