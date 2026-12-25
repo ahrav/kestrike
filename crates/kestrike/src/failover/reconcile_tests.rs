@@ -7582,6 +7582,55 @@ fn every_hold_whose_write_back_loses_to_the_parked_flip_returns_hold_lost() {
     }
 }
 
+#[test]
+fn a_create_whose_hold_barrier_fails_at_its_read_reports_no_store_write() {
+    use crate::storage::store::{Item, Store, Unavailable, Write};
+    struct Unread(Shared, bool);
+    impl Store for Unread {
+        fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+            match (key, self.1) {
+                (Key::Shard(_), true) => Err(Unavailable),
+                _ => self.0.read(key),
+            }
+        }
+
+        fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+            self.0.write(key, write)
+        }
+
+        fn namespace(&self) -> crate::failover::records::Namespace {
+            self.0.namespace()
+        }
+    }
+    for unread in [false, true] {
+        let store = world();
+        bump(&store);
+        receipt_after(&store, 0);
+        create(&store, &mut Provisioner::default()).unwrap();
+        assert!(receipt_after(&store, 1).value().held);
+        let held = stored_receipt(&store);
+        let admitted = (held.request, held.attempt);
+        let before = commits(&store, Key::Shard(sid()));
+        let client = Client::open(Unread(store.clone(), unread), MemLog::default()).unwrap();
+        let mut provider = Provisioner::default();
+        let (made, wrote) = Reconciler::new(client).create_attempt(
+            &StandbyGate::qualified(),
+            admitted,
+            1,
+            &mut provider,
+        );
+        let expected = match unread {
+            true => ReconcileError::Store(StoreError::Unavailable),
+            false => ReconcileError::Held,
+        };
+        assert_eq!(made.map(drop), Err(expected), "{unread}");
+        assert_eq!(wrote, !unread, "{unread}");
+        let after = commits(&store, Key::Shard(sid()));
+        assert_eq!(after - before, usize::from(!unread), "{unread}");
+        assert_eq!(provider.calls, 0, "{unread}");
+    }
+}
+
 /// CORRELATED-HOLD stops the spare naming and the flip only over the volume the held receipt's create returned. Under
 /// a held receipt at `Open`, which records no volume, and under one at `Created` with another volume, `add_spare`
 /// names a replacement of the shard, and `flip` activates a spare named before the hold latched; the receipt keeps
