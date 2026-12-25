@@ -15122,6 +15122,9 @@ enum Beside {
     OtherAbsent,
     /// The candidate's entry pins a pair, as an enrolled attach does.
     Pinned,
+    /// The candidate's latest entry pins no pair, and an earlier entry of the candidate, ended with no instance,
+    /// still pins the pair the candidate enrolled under it.
+    EarlierPair,
 }
 
 /// Writes what `row` holds beside the candidate's entry: the zone's census and the record of the shard after
@@ -15182,8 +15185,9 @@ fn stand_beside(store: &Shared, row: Beside) {
 /// listings, and `relisted` gives the witness of the gone entry. In every other row each step refuses
 /// `ForeignVolume` and writes nothing: with no census, with the shard's slot on another host, with the other
 /// shard's slot on the host as well, with the other shard's record naming the host standby, owner or holder of
-/// its spare, with no record of the other shard, and with a pair pinned to the entry. `end_attach`, which takes
-/// no zone, refuses the live entry in the row of the exit too.
+/// its spare, with no record of the other shard, with a pair pinned to the entry, and with a pair pinned to an
+/// earlier entry of the host, which the detach of the later entry's instance would leave recorded. `end_attach`,
+/// which takes no zone, refuses the live entry in the row of the exit too.
 #[test]
 fn under_another_shard_s_name_the_steps_on_an_attach_entry_act_for_the_shard_s_own_candidate_alone()
 {
@@ -15203,10 +15207,39 @@ fn under_another_shard_s_name_the_steps_on_an_attach_entry_act_for_the_shard_s_o
     // and the commits of that record.
     let world = |row: Beside, state: EventKind| {
         let enrolled: &[u64] = match row {
-            Beside::Pinned => &[SPARE],
+            Beside::Pinned | Beside::EarlierPair => &[SPARE],
             _ => &[],
         };
         let store = standby_world(&[SPARE], enrolled);
+        if row == Beside::EarlierPair {
+            // The enrolled entry turns into an ended one that binds no instance, which takes no detach and no
+            // gone mark and so keeps its pair, and a later entry of the host binds the instance.
+            use crate::storage::store::{Store, Tracked, Write};
+            let key = Key::Volume(active);
+            let mut held = stored_volume(&store, active);
+            let (earlier, era) = held
+                .latest(third)
+                .map(|(seq, event)| (seq, event.era))
+                .unwrap();
+            let later = held.push(EventKind::Attach, third, era).unwrap();
+            for event in held.events.iter_mut().filter(|event| event.host == third) {
+                let binds = event.seq == later;
+                event.instance = binds.then(|| crate::failover::sim::instance_of_host(third));
+                if event.seq == earlier {
+                    event.kind = EventKind::Ended;
+                }
+            }
+            let item = store.0.borrow().current(&key).cloned().unwrap();
+            let write = Write::Exact {
+                expect: item.version,
+                value: held.encoded(&key).unwrap(),
+            };
+            let written = store.clone().write(&key, &write);
+            assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
+            let held = stored_volume(&store, active);
+            assert!(held.pinned(third, earlier).is_some());
+            assert_eq!(held.pinned(third, later), None);
+        }
         if state != EventKind::Attach {
             let seq = latest_seq(&store, SPARE);
             (reconciler(&store).end_attach(gate, sid(), active, third, seq)).unwrap();
@@ -15230,6 +15263,7 @@ fn under_another_shard_s_name_the_steps_on_an_attach_entry_act_for_the_shard_s_o
         Beside::OtherSpare,
         Beside::OtherAbsent,
         Beside::Pinned,
+        Beside::EarlierPair,
     ];
     for row in rows {
         let exits = row == Beside::Exit;
@@ -15293,8 +15327,8 @@ fn under_another_shard_s_name_the_steps_on_an_attach_entry_act_for_the_shard_s_o
             "{row:?}: the ended entry"
         );
 
-        if row == Beside::Pinned {
-            // The gone mark follows the drop of the entry's pair, so a gone entry pins none.
+        if matches!(row, Beside::Pinned | Beside::EarlierPair) {
+            // The gone mark follows the drop of the host's pair, so a host with a gone entry holds none.
             continue;
         }
         let (gone, before) = world(row, EventKind::Gone);

@@ -39,9 +39,9 @@
 //! record, and the zone loop's attach step refuses it ahead of its request to the provider. Of those steps, the
 //! ones that take a zone (`end_attach_bound`, `detachable`, `relisted`, and `release_attach` through its witness)
 //! keep one exit, for the attach entry of the shard's own candidate, which can enroll under no shard there and
-//! would hold one of the volume's attach places for as long as the name stands: an entry that pins no pair, of
-//! the host that the zone's census lists on the shard's slot and not on the named shard's, where the named
-//! shard's record names that host in no role, neither owner, standby nor holder of its spare
+//! would hold one of the volume's attach places for as long as the name stands: an entry of a host that holds no
+//! pair in the record, the host that the zone's census lists on the shard's slot and not on the named shard's,
+//! where the named shard's record names that host in no role, neither owner, standby nor holder of its spare
 //! (`Reconciler::entry_exits`). Over a
 //! survey that shows the name the zone loop plans the end, the detach and the gone mark of that entry alone, by
 //! the same three tests, keeps the shard's census slot until the entry reads gone, and plans no step of the

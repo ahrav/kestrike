@@ -1990,24 +1990,25 @@ impl<'a> Zone<'a> {
     /// The exit under HOLD-UNDER-NAMED-SHARD, as the survey shows it: whether the plan holds the end, the detach
     /// and the gone mark of `host`'s attach entry of `records`' active volume while that volume's record names
     /// another shard. It holds them for the shard's own candidate alone, by the three tests of
-    /// `Reconciler::entry_exits`, which each of those steps repeats on its own reads: the entry pins no pair; the
-    /// census lists the shard's slot on `host` and the named shard's slot on another host or not at all
-    /// (`exit_slot`); and the named shard's record, which this survey read, names `host` in no role
-    /// (`exit_unnamed`). A named shard that the view does not hold, whose read failed or that has no record gives
-    /// no exit: the plan holds no step that the reconciler would refuse on a record the survey could not show.
+    /// `Reconciler::entry_exits`, which each of those steps repeats on its own reads: the record holds an entry of
+    /// `host` and no pair of it; the census lists the shard's slot on `host` and the named shard's slot on another
+    /// host or not at all (`exit_slot`); and the named shard's record, which this survey read, names `host` in no
+    /// role (`exit_unnamed`). A named shard that the view does not hold, whose read failed or that has no record
+    /// gives no exit: the plan holds no step that the reconciler would refuse on a record the survey could not show.
     fn exits(&self, records: &ShardRecords, host: Host) -> bool {
         let (record, volume) = (&records.record, &records.active);
         let Some(named) = volume.shard.filter(|&named| named != record.shard) else {
             return false;
         };
-        let unpinned = |(seq, _): (u32, &AttachmentEvent)| volume.pinned(host, seq).is_none();
+        let paired = volume.pairs.iter().any(|recorded| recorded.host == host);
         let unnamed = || {
             let found = self.ordered.binary_search_by_key(&named, |held| held.shard);
             let other = self.ordered[found.ok()?].records.as_ref().ok()?.as_ref()?;
             Some(exit_unnamed(&other.record, host))
         };
         exit_slot(self.census, record.shard, named, host)
-            && volume.latest_entry(host).is_some_and(unpinned)
+            && !paired
+            && volume.latest_entry(host).is_some()
             && unnamed() == Some(true)
     }
 
