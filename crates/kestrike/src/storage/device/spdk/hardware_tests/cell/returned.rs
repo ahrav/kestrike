@@ -4,7 +4,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use super::exercise::{Exercise, entered, identity_serial, opening, ordinals};
+use super::exercise::{Exercise, identity_serial, opening, ordinals, started};
 use super::inputs::Base;
 use super::ledger::{Book, Ledger, Line};
 use super::owner::Opened;
@@ -112,6 +112,14 @@ pub(crate) fn patterned(
     let Some(mut changed) = change_of(dir, base)? else {
         return Ok((pattern, None));
     };
+    if exercise.event == Event::Return && exercise.arm == Arm::Event {
+        let recorded = super::state::read(dir, super::commands::PATTERN)
+            .map_err(|error| format!("the pattern record: {:?}", error.kind()))?;
+        if recorded.is_none() {
+            let absent = "no pattern record stands behind the cycle's generation change";
+            return Err(absent.to_owned());
+        }
+    }
     let Some((ledger, _)) = Book::open(dir, &exercise.header())? else {
         return Ok((pattern, Some(changed)));
     };
@@ -135,46 +143,43 @@ pub(crate) fn patterned(
     Ok((cycle, Some(changed)))
 }
 
+fn start_of(dir: &Path, base: &Base, ordinal: u64) -> Option<Option<Opening>> {
+    match opening(dir, ordinal, base) {
+        Ok(Some((open, _))) => Some(Some(open)),
+        Ok(None) => {
+            let whole = started(dir, ordinal, base).is_ok();
+            (whole && super::commands::unentered(dir, ordinal).is_ok()).then_some(None)
+        }
+        Err(_) => None,
+    }
+}
+
 fn held(exercise: &Exercise, last: u64, open: &Opening, changed: &Changed) -> bool {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let (former, successor) = (&changed.change.former, &changed.change.successor);
-    let started = |ordinal: u64| match opening(dir, ordinal, base) {
-        Ok(Some((open, _))) => Some(Some(open)),
-        Ok(None) => matches!(entered(dir, ordinal, base), Ok(false)).then_some(None),
-        Err(_) => None,
-    };
     let accepted = |open: &Opening, generation: u64| {
         open.open != Opened::Refused && open.generation == Some(generation)
     };
+    let superseded =
+        |open: &Opening| open.open == Opened::Refused && open.reason_code == SUPERSEDED;
+    let passed = |start: &Option<Option<Opening>>| *start == Some(None);
     let tenure = stepped(&changed.change);
     let named = identity_serial(dir, base).is_ok_and(|serial| serial == former.serial);
     let tenured = open.generation == Some(former.generation)
         && tenure.is_some_and(|tenure| open.session == Some(tenure));
-    let Some(behind) = (changed.ordinal..=last)
-        .map(started)
-        .collect::<Option<Vec<_>>>()
-    else {
-        return false;
+    let mut behind = (changed.ordinal..=last).map(|ordinal| start_of(dir, base, ordinal));
+    let b = behind.find(|start| !passed(start)).flatten().flatten();
+    let b = b.filter(|b| accepted(b, successor.generation));
+    let refused =
+        behind.all(|start| start.is_some_and(|open| open.is_none_or(|open| superseded(&open))));
+    let mut earlier = (1..changed.ordinal)
+        .rev()
+        .map(|ordinal| start_of(dir, base, ordinal));
+    let unopened = |start: &Option<Option<Opening>>| {
+        passed(start) || matches!(start, Some(Some(open)) if open.open == Opened::Refused)
     };
-    let mut behind = behind.into_iter().flatten();
-    let b = behind.next().filter(|b| accepted(b, successor.generation));
-    let refused = behind.all(|open| open.open == Opened::Refused);
-    let mut earlier = (1..changed.ordinal).rev().map(started);
-    let a = earlier.find(|start| {
-        !matches!(
-            start,
-            Some(
-                None | Some(Opening {
-                    open: Opened::Refused,
-                    ..
-                })
-            )
-        )
-    });
-    let a = a
-        .flatten()
-        .flatten()
-        .filter(|a| accepted(a, former.generation));
+    let a = earlier.find(|start| !unopened(start)).flatten().flatten();
+    let a = a.filter(|a| accepted(a, former.generation));
     let rounds = a.zip(b).and_then(|(a, b)| a.session.zip(b.session));
     let whole = rounds.is_some_and(|(a, _)| Some(a) <= tenure) && rounds == changed.rounds;
     named && tenured && refused && whole
@@ -298,10 +303,10 @@ pub(crate) fn refused(
         return record;
     };
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
-    let Some(change) = change_of(dir, base).ok().flatten() else {
+    let Some(changed) = change_of(dir, base).ok().flatten() else {
         return record;
     };
-    let change = change.change;
+    let (ordinal, change) = (changed.ordinal, changed.change);
     let tenure = stepped(&change).filter(|_| change.former.serial == serial);
     let Some(session) = tenure else {
         return record;
@@ -310,8 +315,21 @@ pub(crate) fn refused(
     if !stated || intended_names(dir, base, &change) != Some((refused, active.clone())) {
         return record;
     }
+    let last = super::exercise::last_start(dir).unwrap_or(0);
+    let mut behind = (ordinal..=last).map(|ordinal| start_of(dir, base, ordinal));
+    let b = behind
+        .find(|start| *start != Some(None))
+        .flatten()
+        .flatten();
+    let opened = b.and_then(|b| b.session.filter(|_| b.open != Opened::Refused));
     let successor = change.successor.generation;
-    if !held().is_ok_and(|held| held.generation == successor && held.active == active) {
+    let stands = |held: super::replace::Held| {
+        held.generation == successor
+            && held.active == active
+            && opened.is_some()
+            && session_of(held.generation, held.attempts) == opened
+    };
+    if !held().is_ok_and(stands) {
         return record;
     }
     super::owner::OpenRecord {

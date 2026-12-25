@@ -28,6 +28,7 @@ struct Changed {
     b: Served,
     former: (u64, u32),
     earlier: Scratch,
+    stepped: Scratch,
 }
 
 fn copied(from: &Path, to: &Path) {
@@ -74,11 +75,13 @@ fn changed_on(reached: &Reached) -> Changed {
     };
     let change = changed(&setup.state, ordinal, &base).unwrap().expect("a generation record");
     assert_eq!((change.former.generation, change.former.attempts), former);
+    let stepped = Scratch::new();
+    copied(&setup.state.join(crate::soak::STORE_DIR), stepped.path());
     mapped(&mut setup, reached, reached.b);
     let b = served(&mut setup, reached.reach);
     started(&setup.state, &base, ordinal, &b.open, Some(Ended::Clean));
     handed_back(&setup);
-    Changed { setup, base, a, b, former, earlier }
+    Changed { setup, base, a, b, former, earlier, stepped }
 }
 
 fn returning(base: &Base) -> Exercise {
@@ -175,6 +178,26 @@ fn a_store_that_lost_its_records_or_was_set_back_gives_the_returned_disk_no_stor
         assert_eq!(read, (true, Opened::Cold, Some(1)), "{reach:?}: the earlier copy's tenure");
         assert!(*a.media.borrow() != written, "{reach:?}: that open writes the returned disk");
         assert_eq!(refused(&returning(&base), stated(), unasked, record.clone()), record);
+
+        let Changed { mut setup, base, a, stepped, .. } = changed_on(reached);
+        let store = setup.state.join(crate::soak::STORE_DIR);
+        std::fs::remove_dir_all(&store).unwrap();
+        std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+            .create(&store)
+            .unwrap();
+        copied(stepped.path(), &store);
+        mapped(&mut setup, reached, reached.a);
+        let pair = crate::storage::gate_fixture::own();
+        let drawn = crate::soak::draw(&mut setup.lock, pair).take(&setup.lock);
+        let said = drawn.map(drop).expect_err("the store behind its step draws no session for the returned disk");
+        let record = OpenRecord {
+            reason: Some(said),
+            ..refusal("store", None)
+        };
+        let held = || super::super::binding::shard_held(&setup.lock);
+        let kept = refused(&returning(&base), stated(), held, record.clone());
+        assert_eq!(kept, record, "{reach:?}: the store's session is not the successor's open's");
+        drop(a);
     }
 }
 }

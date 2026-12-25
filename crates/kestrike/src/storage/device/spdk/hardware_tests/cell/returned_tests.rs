@@ -215,10 +215,13 @@ impl Cycle {
         publish(&self.held(), &record_name("end", ordinal), &line);
     }
 
-    fn change(&self, change: &Change) {
-        let ordinal = self.reach.recorded();
+    fn change_at(&self, ordinal: u64, change: &Change) {
         let line = change_record(self.base(), ordinal, change);
         publish(&self.held(), &record_name(GENERATION, ordinal), &line);
+    }
+
+    fn change(&self, change: &Change) {
+        self.change_at(self.reach.recorded(), change);
     }
 
     fn unrecorded(&self) {
@@ -895,41 +898,79 @@ fn a_check_or_a_fill_of_another_event_reads_no_generation_record_and_refills_are
     }
 }
 
-#[test]
-fn starts_that_left_neither_an_open_nor_a_tenure_record_are_passed_over() {
-    let _quiet = super::binding::spawn_quiet();
-    let pattern = pattern();
-    for reach in REACHES {
-        let (cycle, made) = (Cycle::new(reach), reach.recorded());
-        assert_eq!(cycle.fill(&mut owner(&pattern, (1, 1))), 0);
-        cycle.end(1, Ended::Clean);
-        cycle.identify(reach.b.0);
-        if !reach.played {
-            let blank = refusal("BlankDevice", Some((1, 2)));
-            cycle.start(2, &blank, Some(Ended::Failed));
+fn rerun(reach: Reach, place: usize) -> (Cycle, u64) {
+    let (cycle, pattern) = (Cycle::new(reach), pattern());
+    assert_eq!(cycle.fill(&mut owner(&pattern, (1, 1))), 0);
+    cycle.end(1, Ended::Clean);
+    let (mut next, mut bare) = (2, 0);
+    let mut refused_at_its_bind = |at: usize, next: &mut u64| {
+        if place == at {
+            cycle.bare(*next);
+            bare = *next;
+            *next += 1;
         }
-        cycle.intend();
-        cycle.change(&reach.change());
-        cycle.bare(made);
-        cycle.start(made + 1, &cold((2, 1)), None);
-        assert_eq!(cycle.fill(&mut owner(&pattern, (2, 1))), 0, "{reach:?}");
-        cycle.end(made + 1, Ended::Clean);
-        cycle.identify(reach.a.0);
-        cycle.bare(made + 2);
-        cycle.start(made + 3, &reach.superseded(), Some(Ended::Failed));
-        let (exit, result) = cycle.check(Arm::Event, None);
-        assert_eq!(exit, 0, "{reach:?}");
-        assert_eq!(verdict(&result), (true, SUPERSEDED, Some("shown")));
+    };
+    refused_at_its_bind(0, &mut next);
+    cycle.identify(reach.b.0);
+    if !reach.played {
+        let blank = refusal("BlankDevice", Some((1, 2)));
+        cycle.start(next, &blank, Some(Ended::Failed));
+        next += 1;
+    }
+    cycle.intend();
+    cycle.change_at(next, &reach.change());
+    refused_at_its_bind(1, &mut next);
+    cycle.start(next, &cold((2, 1)), None);
+    assert_eq!(cycle.fill(&mut owner(&pattern, (2, 1))), 0, "{reach:?}");
+    cycle.end(next, Ended::Clean);
+    next += 1;
+    cycle.identify(reach.a.0);
+    refused_at_its_bind(2, &mut next);
+    cycle.start(next, &reach.superseded(), Some(Ended::Failed));
+    (cycle, bare)
+}
 
-        let entered = super::exercise::tenure_record(cycle.base(), made + 2);
-        publish(&cycle.held(), &record_name("tenure", made + 2), &entered);
+#[test]
+fn a_start_refused_at_its_bind_is_passed_over_in_each_reading_of_the_starts() {
+    let _quiet = super::binding::spawn_quiet();
+    let places = [
+        "ahead of the change",
+        "at the generation record's ordinal",
+        "ahead of the return",
+    ];
+    for (reach, (place, named)) in REACHES
+        .iter()
+        .flat_map(|reach| places.iter().enumerate().map(move |place| (*reach, place)))
+    {
+        let (cycle, bare) = rerun(reach, place);
         let (exit, result) = cycle.check(Arm::Event, None);
-        assert_eq!(exit, 0, "{reach:?}");
-        assert_eq!(
-            verdict(&result),
-            FAILED,
-            "a start that entered and left no open"
-        );
+        assert_eq!(exit, 0, "{named}, {reach:?}");
+        let shown = (true, SUPERSEDED, Some("shown"));
+        assert_eq!(verdict(&result), shown, "{named}, {reach:?}");
+
+        let entered = super::exercise::tenure_record(cycle.base(), bare);
+        publish(&cycle.held(), &record_name("tenure", bare), &entered);
+        let (exit, result) = cycle.check(Arm::Event, None);
+        assert_eq!(exit, 0, "{named}, {reach:?}");
+        let unopened = "a start that entered and left no open record";
+        assert_eq!(verdict(&result), FAILED, "{unopened}, {named}, {reach:?}");
+
+        let (unread, bare) = rerun(reach, place);
+        let other = Base {
+            cycle: unread.base().cycle + 1,
+            ..unread.base().clone()
+        };
+        let line = start_record(&other, bare, BOOT, (1, None, None), true);
+        publish(&unread.held(), &record_name("start", bare), &line);
+        let (exit, result) = unread.check(Arm::Event, None);
+        let another = "a start record that does not read";
+        match place {
+            2 => assert_eq!((exit, result), (2, None), "{another}, {named}, {reach:?}"),
+            _ => {
+                assert_eq!(exit, 0, "{named}, {reach:?}");
+                assert_eq!(verdict(&result), FAILED, "{another}, {named}, {reach:?}");
+            }
+        }
     }
 }
 
@@ -1180,7 +1221,13 @@ fn the_store_s_own_refusal_reads_superseded_with_the_last_tenure_of_the_former_g
             ..own.clone()
         };
         type Row<'r> = (&'r str, (&'r str, Option<String>), Read<'r>, &'r OpenRecord);
-        let rows: [Row<'_>; 13] = [
+        let rows: [Row<'_>; 14] = [
+            (
+                "a stated name the text does not refuse",
+                (a.0, other.clone()),
+                unasked,
+                &own,
+            ),
             (
                 "a stated name that is not the former's",
                 (a.0, other),

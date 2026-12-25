@@ -993,7 +993,7 @@ fn took_cleared(dir: &Path, ordinal: u64) -> bool {
     }
 }
 
-fn unentered(dir: &Path, ordinal: u64) -> Result<(), String> {
+pub(crate) fn unentered(dir: &Path, ordinal: u64) -> Result<(), String> {
     for kind in ["tenure", "open", "ready", "took", "end"] {
         match std::fs::symlink_metadata(dir.join(record_name(kind, ordinal))) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
