@@ -7,8 +7,9 @@
 //! A sparse catalog keeps the scratch directory small at both `READ_LIMIT` and `READ_LIMIT + 1`.
 //! The cases of a citation's place read the checkout itself.
 //! The case of the `saved-join-only` list and the case of the `blocked` mapping read a scratch
-//! top that holds a workflow and a Quint declaration alone, and the second removes the
-//! declaration for its last answers. The first reads the checkout's workflow first. The case of
+//! top that holds a workflow and a Quint declaration alone, and the case of an absent
+//! declaration one that holds a workflow and the declaration's directory with no file in it.
+//! The first reads the checkout's workflow first. The case of
 //! the path list as the runner and the upload action read it reads a scratch top that holds a
 //! workflow alone.
 
@@ -929,14 +930,7 @@ fn the_admission_reads_a_path_list_as_the_runner_and_the_upload_action_read_it()
 /// gate, or a case beside no `tests` member is the same fault under an upload that lists the
 /// shards directory as under one that lists the saved files alone, with no Quint record in the
 /// catalog. So is a declaration that stands and holds no JSON text, a list in an object's place,
-/// or an object that repeats a member, which the lane's judge refuses to read. A checkout with
-/// no declaration names no record and ends in no fault where no record asks for the file: under
-/// an upload that lists the directory, and under one that does not, a glob spelling of the
-/// directory among them, over a catalog with no Quint record or with one that fails the shape
-/// rule. Over a shape-valid Quint record an upload that does not list the directory still ends
-/// in the crash of the absent file. A check that chose that branch by a record's job alone would
-/// end the runs of the malformed record in the crash, and one that passed every absent
-/// declaration would name the last run's record.
+/// or an object that repeats a member, which the lane's judge refuses to read.
 #[test]
 fn a_malformed_blocked_mapping_is_a_fault_whether_or_not_the_upload_lists_the_shards_directory() {
     let scratch = Scratch::new("verify-receipts-admit");
@@ -989,25 +983,43 @@ fn a_malformed_blocked_mapping_is_a_fault_whether_or_not_the_upload_lists_the_sh
             assert!(fault.starts_with(opening), "{declared} {paths:?}: {fault}");
         }
     }
-    fs::remove_file(&declaration).expect("the declaration is removed");
+}
+
+/// A checkout with no declaration names no record and ends in no fault where no record asks
+/// for the file: under an upload that lists the directory, and under one that does not, a glob
+/// spelling of the directory among them, over a catalog with no Quint record or with one that
+/// fails the shape rule. Over a shape-valid Quint record an upload that does not list the
+/// directory still ends in the crash of the absent file. A check that chose that branch by a
+/// record's job alone would end the runs of the malformed record in the crash under the lists
+/// that do not name the directory, and one that passed every absent declaration would end
+/// the last two runs with no fault, where the case holds the crash of the absent file.
+#[test]
+fn an_absent_declaration_is_no_fault_where_no_shape_valid_quint_record_asks_for_it() {
+    let scratch = Scratch::new("verify-receipts-admit-absent");
+    let [workflow, declaration] = [WORKFLOW, QUINT_DECLARATION].map(|name| scratch.0.join(name));
+    for file in [&workflow, &declaration] {
+        fs::create_dir_all(file.parent().expect("a directory")).expect("the directory is made");
+    }
+    let catalog = json::parse(r#"{"records": []}"#).expect("a catalog");
     let lacking = r#"{"records": [{"id": "lacking", "job": "quint"}]}"#;
     let lacking = json::parse(lacking).expect("a catalog");
-    let unlisted: [&[&str]; 2] = [lists[1], &["receipt.json", "shards/**"]];
-    for paths in [lists[0], &["receipt.json", "/shards"]]
-        .into_iter()
-        .chain(unlisted)
-    {
+    let named = |catalog: &Value| joined(&scratch.0, catalog).map_err(|fault| fault.to_string());
+    let listed: [&[&str]; 2] = [&["receipt.json", "shards"], &["receipt.json", "/shards"]];
+    let unlisted: [&[&str]; 2] = [&["receipt.json"], &["receipt.json", "shards/**"]];
+    for paths in listed.into_iter().chain(unlisted) {
         fs::write(&workflow, quint_workflow(paths)).expect("the workflow is written");
-        assert_eq!(named(&scratch.0), Ok(Vec::new()), "{paths:?}");
-        let malformed = joined(&scratch.0, &lacking).map_err(|fault| fault.to_string());
-        assert_eq!(malformed, Ok(Vec::new()), "a malformed record, {paths:?}");
+        assert_eq!(named(&catalog), Ok(Vec::new()), "{paths:?}");
+        assert_eq!(
+            named(&lacking),
+            Ok(Vec::new()),
+            "a malformed record, {paths:?}"
+        );
     }
     let record = citing("joined", "unit::free", "unit::free");
     let asked = json::parse(&format!(r#"{{"records": [{record}]}}"#)).expect("a catalog");
     for paths in unlisted {
         fs::write(&workflow, quint_workflow(paths)).expect("the workflow is written");
-        let fault = joined(&scratch.0, &asked).expect_err("the record asks for the file");
-        let fault = fault.to_string();
+        let fault = named(&asked).expect_err("the record asks for the file");
         assert!(
             fault.starts_with("Crash: unreadable ") && fault.contains("[Errno 2] No such file"),
             "{paths:?}: {fault}"

@@ -422,16 +422,21 @@ fn a_file_where_the_declaration_s_directory_stands_is_an_unreadable_declaration(
 
 /// A FIFO where the declaration stands, with no writer, is the crash of a declaration that is
 /// no regular file, and the run ends at once: the admission opens the entry for no data and
-/// refuses it by its kind, as the Quint judge refuses it. The row is the listing upload's with
-/// no Quint record in the catalog. An admission that asked the path whether it is a file would
-/// take the FIFO for no declaration and admit the checkout, and one that opened the path for
-/// data with an open that waits for a writer would wait until the runner's bound ends the
-/// run, which fails the case.
+/// refuses it by its kind, as the Quint judge refuses it. The four rows are the two answers of
+/// the upload over the two catalogs, as for a file where the directory stands: with a Quint
+/// record the catalog's lookup asks for the file, and with none the check of the `blocked`
+/// mapping does, under the listing upload and under the five saved files alike. An admission
+/// that asked the path whether it is a file would take the FIFO for no declaration and admit
+/// the checkouts with no record, and one that opened the path for data with an open that
+/// waits for a writer, in either branch of that check, would wait until the runner's bound
+/// ends the run, which fails the case.
 #[test]
 fn a_fifo_where_the_declaration_stands_is_an_unreadable_declaration_and_holds_no_run() {
-    let ended = placed(Place::Fifo, true, false);
     let crash = (2, vec![format!("{UNREADABLE}it is no regular file")]);
-    assert_eq!(ended, crash);
+    for (listed, record) in [(true, true), (true, false), (false, true), (false, false)] {
+        let ended = placed(Place::Fifo, listed, record);
+        assert_eq!(ended, crash, "listed {listed}, record {record}");
+    }
 }
 
 /// An entry that is absent stays an absent declaration: with no entry at the file, or none at
@@ -439,9 +444,9 @@ fn a_fifo_where_the_declaration_stands_is_an_unreadable_declaration_and_holds_no
 /// admitted, under an upload that lists the directory of the shard runs and under one that
 /// lists the five saved files in its place. The one use that needs the file ends in the crash
 /// of an absent file: the catalog's lookup over a Quint record, under both answers. An
-/// admission that held the `blocked` mapping to the lane's validation wherever the upload's
-/// list names no shards directory, whatever the count of Quint records, would end the run of
-/// the five saved files over no record in that crash.
+/// admission that required the declaration wherever the upload's list names no shards
+/// directory, whatever the count of Quint records, would end the run of the five saved files
+/// over no record in that crash.
 #[test]
 fn an_absent_declaration_stays_absent_and_a_use_that_needs_the_file_ends_in_its_crash() {
     let absent = format!(
@@ -466,8 +471,8 @@ fn an_absent_declaration_stays_absent_and_a_use_that_needs_the_file_ends_in_its_
 /// mapping of a declaration that stands does not withhold, the same list ends at the same exit
 /// status with the one `saved-join-only` notice. A declaration that stands is still held to
 /// the lane's validation where no Quint record asks for it: an empty gate ends the run over
-/// no record in that validation's crash. An admission that read the declaration under such a
-/// list whatever the count of Quint records would end the first two runs in the crash of an
+/// no record in that validation's crash. An admission that required the declaration under such
+/// a list whatever the count of Quint records would end the first two runs in the crash of an
 /// absent file, one that took the glob for the directory would print no notice in the third,
 /// and one that passed over the declaration wherever no record stands would admit the fourth.
 #[test]
@@ -481,7 +486,10 @@ fn a_run_with_no_quint_record_and_no_declaration_ends_with_no_error_under_a_glob
     assert_eq!(noticed, (0, vec![super::noticed()]));
     let gate = (2, vec![format!("{CRASH}{EMPTY_GATE}")]);
     let judged = placed_under(Place::Text(&refused()), Some(&GLOB), false);
-    assert_eq!(judged, gate);
+    assert_eq!(
+        judged, gate,
+        "a declaration with an empty gate stands over a catalog that holds no Quint record"
+    );
 }
 
 /// The step of the fixture's `quint` job that starts the credit command, to its condition, as
@@ -536,4 +544,66 @@ fn a_lane_whose_job_starts_the_credit_command_is_uncovered_under_each_spelling_o
             assert_eq!(ended, held, "{condition:?}, {unlisted:?}");
         }
     }
+}
+
+/// Over a Quint record that fails the catalog's shape rule, with the fixture's credit step
+/// and no declaration, under the glob spelling of the directory of the shard runs, the run
+/// ends at exit 1 with its two refusals and no crash: the record's own, `malformed-record`,
+/// and `uncovered-lane` for the lane, which no shape-valid record names. Its report lists no
+/// record under `saved-join-only`. Before the check of the saved join passed an absent
+/// declaration over no shape-valid Quint record, this run ended at exit 2 in the crash of the
+/// absent file, ahead of its report. An admission whose catalog stage asked for the
+/// declaration on a malformed record or on an uncovered lane would end the run in that crash
+/// again, and one that lost its refusals behind the passed check would end it at exit 0.
+#[test]
+fn a_malformed_quint_record_over_no_declaration_ends_in_its_refusals_and_no_crash() {
+    let (scratch, _removed) = CommandLine.scratch();
+    let top = checkout(&scratch, Some(&GLOB));
+    let catalog = fs::read_to_string(top.join(CATALOG)).expect("the catalog reads");
+    let Ok(Value::Object(mut catalog)) = json::parse(&catalog) else {
+        panic!("the catalog is an object");
+    };
+    let Some(Value::Array(records)) = catalog.get_mut("records") else {
+        panic!("the catalog holds its records");
+    };
+    let quint = Value::String("quint".into());
+    let mut emptied = 0;
+    for record in records {
+        let Value::Object(record) = record else {
+            continue;
+        };
+        if record.get("job") == Some(&quint) {
+            record.insert("tests", Value::Array(Vec::new()));
+            record.insert("controls", Value::Array(Vec::new()));
+            emptied += 1;
+        }
+    }
+    assert_eq!(emptied, 1, "the fixture holds one Quint record");
+    pointer::write(&top, CATALOG, &json::line(&Value::Object(catalog)));
+    fs::remove_file(top.join(EXPECTED)).expect("the declaration is removed");
+    let environ = [("PATH".into(), "/usr/bin:/bin".into())];
+    let (code, stdout, stderr) = CommandLine.run(&top, &["admit".into()], &environ);
+    assert_eq!((code, said(&top, stderr)), (1, Vec::new()));
+    let refused = refusals(&stdout);
+    let named: Vec<(&str, &str)> = refused
+        .iter()
+        .map(|(code, record, _)| (code.as_str(), record.as_str()))
+        .collect();
+    assert_eq!(
+        named,
+        [
+            ("malformed-record", pointer::RECORD),
+            ("uncovered-lane", "quint")
+        ]
+    );
+    assert!(
+        refused[0].2.contains("needs a test or a control"),
+        "{refused:?}"
+    );
+    let report = std::str::from_utf8(&stdout).expect("the report is UTF-8");
+    let report = json::parse(report).expect("the report is JSON");
+    assert_eq!(
+        member(&report, "saved-join-only"),
+        &Value::Array(Vec::new())
+    );
 }
