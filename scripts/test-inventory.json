@@ -6962,6 +6962,7 @@
             "storage::volume::following_tests::a_lost_device_is_read_at_the_next_poll_with_three_following_reads_outstanding",
             "storage::volume::following_tests::a_read_is_short_below_three_quarters_of_the_following_read",
             "storage::volume::following_tests::a_read_share_of_one_command_stays_with_the_gets",
+            "storage::volume::following_tests::a_segment_longer_than_the_join_that_waits_behind_a_run_holds_the_following_read_back",
             "storage::volume::following_tests::a_short_and_a_long_get_that_end_in_one_tick_are_followed_once_in_either_order",
             "storage::volume::following_tests::a_short_get_whose_command_fails_is_followed_and_the_following_reads_go_on",
             "storage::volume::following_tests::a_short_read_and_a_following_read_that_end_in_one_tick_are_followed_in_either_order",
