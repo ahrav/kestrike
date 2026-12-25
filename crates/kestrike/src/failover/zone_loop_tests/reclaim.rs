@@ -1506,7 +1506,7 @@ fn every_refusal_of_the_attach_step_is_a_state_in_which_no_entry_waits_for_its_f
     // beside `requestable` sends no request on a record the function passes, and fails here.
     let (mut cell, candidate, entry, _) = unrequestable_slot_host(|_, _| ());
     let own = instance(candidate.get());
-    assert!(requestable(&cell.volume(1), shard(1), candidate, own).is_ok());
+    assert!(requestable(&cell.volume(1), shard(1), candidate, own, false).is_ok());
     cell.tick();
     assert!(!cell.zone.sighted.contains_key(&entry));
     assert_eq!(cell.attach_calls(), [(volume(1), own)]);
@@ -1515,7 +1515,7 @@ fn every_refusal_of_the_attach_step_is_a_state_in_which_no_entry_waits_for_its_f
     let mut cases = 0;
     while let Some(refused) = refusal {
         let (mut cell, candidate, entry, _) = unrequestable_slot_host(|_, _| ());
-        assert!(requestable(&cell.volume(1), shard(1), candidate, own).is_ok());
+        assert!(requestable(&cell.volume(1), shard(1), candidate, own, false).is_ok());
         // Whether the survey still finds the entry live and unenrolled under the refusal.
         let tracked = match refused {
             Unrequestable::Unreservable => {
@@ -1555,7 +1555,7 @@ fn every_refusal_of_the_attach_step_is_a_state_in_which_no_entry_waits_for_its_f
             }
         };
         assert_eq!(
-            requestable(&cell.volume(1), shard(1), candidate, own),
+            requestable(&cell.volume(1), shard(1), candidate, own, false),
             Err(refused)
         );
         let (survey, _) = cell.tick();
@@ -1598,7 +1598,7 @@ fn a_recorded_bound_entry_takes_no_attach_request_behind_another_shard_s_name_on
         plant_volume(&cell, 1, |held| held.shard = named);
         let held = cell.volume(1);
         assert_eq!(
-            requestable(&held, shard(1), candidate, own).err(),
+            requestable(&held, shard(1), candidate, own, false).err(),
             (!requests).then_some(Unrequestable::Unreservable),
             "naming {named:?}"
         );
@@ -1958,7 +1958,7 @@ fn a_slot_entry_that_can_take_no_request_is_sighted_on_its_own_slot() {
     for refused in refusals {
         let (mut cell, candidate, entry) = recorded_slot_host();
         let own = instance(candidate.get());
-        assert!(requestable(&cell.volume(1), shard(1), candidate, own).is_ok());
+        assert!(requestable(&cell.volume(1), shard(1), candidate, own, false).is_ok());
         match refused {
             // The record holds no live, unenrolled entry of the host under these two: no entry to sight.
             Unrequestable::Unattached | Unrequestable::Enrolled => continue,
@@ -1968,7 +1968,7 @@ fn a_slot_entry_that_can_take_no_request_is_sighted_on_its_own_slot() {
             Unrequestable::Bindings => unbind_owner(&cell),
         }
         assert_eq!(
-            requestable(&cell.volume(1), shard(1), candidate, own),
+            requestable(&cell.volume(1), shard(1), candidate, own, false),
             Err(refused)
         );
         let refused_us = cell.now_us;
