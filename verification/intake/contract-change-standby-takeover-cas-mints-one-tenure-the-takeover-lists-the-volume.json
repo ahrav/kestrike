@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-standby-takeover-cas-mints-one-tenure-the-takeover-lists-the-volume",
+  "kind": "contract-change",
+  "changed": "The invariants of standby-takeover-cas-mints-one-tenure and zone-loop-attach-reclaim change at the takeover's start. The takeover read the fence's marks and trusted them, and each mark rests on listings that the zone loop took ahead of it, so a displaced host attached again behind the last mark, or listed beside a last write that landed late, met the preempt alone. A standby whose own attachment was gone wrote itself owner and failed at its driver's start behind a deposed predecessor. LISTED-AT-TAKEOVER: directly ahead of its compare-and-swap the takeover lists the active volume once and refuses Unfenced where the listing holds another instance than its own, or reads whole without its own. A failed or late listing and an entry that is no instance ID leave the marks to decide. In zone-loop-attach-reclaim the limit on a host that lists again behind the last mark names that refusal, and the plan names a wait for a standby that still nominates behind a complete fence, which had none, so it reads Alarm(Fence) from the fence's bound on. The kind is ebs, a shared Multi-Attach volume. nvme and hdd take no change: a shard record of Instance or Attached reach names no standby.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "standby-takeover-cas-mints-one-tenure",
+    "reason": "The invariant states the rule in the clause that begins \"LISTED-AT-TAKEOVER\". failover::takeover::listing_tests holds what refuses and what passes in a_takeover_refuses_another_listed_instance_and_a_whole_listing_without_its_own, the order of the listing behind the volume read in a_host_attached_again_as_the_takeover_reads_the_volume_record_refuses_it, and the takeovers that ask for none in a_takeover_that_its_records_refuse_asks_for_no_listing. host::standby_tests::listing holds the bound, the failed listing, a listing that lags for three role reads and the restarts. failover::zone_loop::tests::last_mark::takeover drives the takeover behind each order that leaves a displaced host listed at a complete set, and holds the wait's alarm in a_standby_refused_behind_a_complete_fence_alarms_fence_at_the_bound_and_no_earlier."
+  }
+}
