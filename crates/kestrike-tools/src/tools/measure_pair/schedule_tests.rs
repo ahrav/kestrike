@@ -1043,6 +1043,8 @@ fn a_file_that_differs_in_several_points_is_refused_by_the_first() {
 /// row behind it, ahead of its own end. In the second a miss is, and the GET stands two rows
 /// behind it, past the miss's fill: the rule keeps the first attempt of the GET before a fill
 /// and reads none of the fill's.
+/// A third file expects [`REVERSED`] on the later GET's line where `start_us` increases
+/// between the two GETs and `attempted_us` decreases.
 ///
 /// The controls are taken with the fixture's own seven lines, since no latency reads a first
 /// attempt or a start: the hit first tried and started at the first attempt of the GET behind
@@ -1060,10 +1062,15 @@ fn a_steady_get_first_tried_ahead_of_the_get_before_it_refuses_the_file() {
     );
     assert!(base[miss + 1].contains("\"fill\""), "{}", base[miss + 1]);
     let row = |at: usize| format!("line {}: {REVERSED}", at + 1);
+    let later_start = with(&base[hit + 1], 1, stamp(hit + 1, 8) + 2);
+    let rising = edited(&tried_at(&base, hit, stamp(hit + 1, 8) + 1), |lines| {
+        lines[hit + 1] = later_start
+    });
     let desk = Desk::new();
     for (lines, refusal) in [
         (tried_at(&base, hit, stamp(hit + 1, 8) + 1), row(hit + 1)),
         (tried_at(&base, miss, stamp(miss + 2, 8) + 1), row(miss + 2)),
+        (rising, row(hit + 1)),
     ] {
         let ended = desk.lines(&lines, &[]);
         assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{refusal}");
