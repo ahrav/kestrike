@@ -412,6 +412,8 @@ mod round_trip_tests;
 #[cfg(test)]
 mod route_step_lock_tests;
 #[cfg(test)]
+mod shown_ids_tests;
+#[cfg(test)]
 mod staging_sweep_tests;
 mod starts;
 #[cfg(test)]

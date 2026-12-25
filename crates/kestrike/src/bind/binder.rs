@@ -811,6 +811,14 @@ fn canonical_where(
     Ok((walk.opened.swap_remove(*end).path, held))
 }
 
+pub(super) fn pinned(path: &Path) -> Option<(PathBuf, File)> {
+    let opened = |entry: &Path, opened: Option<&Entry>| match opened {
+        Some(_) => Ok(()),
+        None => Err(Untrusted::at(entry, PathFault::Unread)),
+    };
+    canonical_where(path, opened).ok()
+}
+
 /// Creates `state_dir` where it is missing and checks that only root or
 /// `owner` can reach or write it: the nearest existing ancestor passes
 /// [`private_state_dir`] before anything is created beneath it, each missing
