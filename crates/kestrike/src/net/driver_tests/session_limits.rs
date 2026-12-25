@@ -62,7 +62,7 @@ fn ends(scene: &Scene<'_, '_>) -> (Option<u64>, Option<u64>) {
 }
 
 /// Rounds until operation `id` has its terminal, at most `rounds`, and returns it with the policy's record as the round that wrote it left it. The record is copied behind each round and ahead of the `take` that reads the terminal, which is a call of the driver of its own: what a driver showed its policy only at that `take` is not in the copy. `ended` says, behind each round, whether the engine has ended the request by then, and the first round for which it does must be the one whose `take` returns the terminal.
-fn end_shown(
+pub(super) fn end_shown(
     scene: &mut Scene<'_, '_>,
     id: OperationId,
     rounds: u64,

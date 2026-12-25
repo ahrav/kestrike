@@ -22,6 +22,7 @@ use crate::net::{CONFIRM_REPEATS, RETRY_DOUBLINGS};
 use crate::storage::owner_fixture::SimControl;
 use crate::storage::{CacheVersion, EngineBudget};
 
+use super::session_limits::end_shown;
 use super::{
     OPEN_US, POLICY, Plant, ROUND_US, SIZES, Scene, Sizes, config, deliveries_of, plant, refusal,
     scene_built, scene_sized, slot_zero,
@@ -3116,7 +3117,9 @@ fn a_get_its_ladder_ends_under_a_floor_above_the_ladder_opens_one_floor_past_its
         let (before, delivered) = (fetched(&scene), arrivals(&scene).0);
         let admitted_us = scene.now();
         let get = scene.submit(key(1), Request::Get, &[], 2 * 693_000);
-        let ended = scene.end(get, 693_000 / ROUND_US + 10);
+        // The record is copied behind the turn in which the engine's wait ends the get, ahead of the take that reads the terminal.
+        let waited = |scene: &Scene<'_, '_>| fetched(scene).1 > before.1;
+        let (ended, shown) = end_shown(&mut scene, get, 693_000 / ROUND_US + 10, waited);
         assert_eq!(
             (
                 ended.outcome,
@@ -3146,6 +3149,17 @@ fn a_get_its_ladder_ends_under_a_floor_above_the_ladder_opens_one_floor_past_its
             "premise: the client counted no PARKED answer, the engine's wait ended the one get behind its first GET frame, and no datagram reached the client since the admission"
         );
         let deadline_us = admitted_us + FLOOR_US;
+        let silent = Record {
+            generation: 1,
+            failed: 0,
+            standing: Standing::Up {
+                silence_us: Some(deadline_us),
+            },
+        };
+        assert_eq!(
+            shown, silent,
+            "the turn that ends a get by its ladder leaves the record up with the deadline one floor past the get's admission, ahead of the take that reads the terminal"
+        );
         let armed = (
             Standing::Up {
                 silence_us: Some(deadline_us),
