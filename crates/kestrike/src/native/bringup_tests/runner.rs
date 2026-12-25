@@ -160,9 +160,9 @@ const SHOWN: &str = concat!(
     "the_runner_shows_its_function_stopped_ahead_of_its_panic",
 );
 
-/// A start of the runner that ends behind its environment's probe with no stop of a port proven gets one ask of the runner's own for the function's stop, which reads back, ahead of the runner's panic. Two rows rest on that ask for the register they leave, since no port of theirs started: a start refused at the registration and one refused at the port's attach behind the driver's configure read bus mastering off by the runner's clear alone. Two rows hold the ask and not the register: a served start whose release holds at the header pool, behind the port's own stop, and a start whose body unwinds, whose dropped port clears the register itself. Their register reads bus mastering off with and without the runner's clear, so the count of asks is their one witness. The panic is the runner's own for the first three rows, with the start's error or the held release, and the body's for the fourth. Two controls take no ask: a start that served and whose release ran to its end returns the body's value behind the port's own proven stop, and a start refused at the arena, ahead of the environment, leaves the register as it stood, bus mastering on. Each row's start runs on a thread of its own in a child of the case, which has [`CHILD`], 120 seconds, for its rows: the call's end is told inside [`PROMPT`], 30 seconds, and a park told in its place fails the row with the park's notice. Every row runs twice: under an IOMMU, with words that refuse a host with none, and on a host with no IOMMU, in the script's physical-address posture, with words that allow it. What the rows of one host left is compared as one table.
+/// A start of the runner that ends behind its environment's probe with no stop of a port proven gets one ask of the runner's own for the function's stop, which reads back, ahead of the runner's panic. Three rows rest on that ask for the register they leave, since no port of theirs started: a start refused at the registration, one refused at the caller's attach and one refused at the port's attach behind the driver's configure read bus mastering off by the runner's clear alone. Two rows hold the ask and not the register: a served start whose release holds at the header pool, behind the port's own stop, and a start whose body unwinds, whose dropped port clears the register itself. Their register reads bus mastering off with and without the runner's clear, so the count of asks is their one witness. The panic is the runner's own for the first four rows, with the start's error or the held release, and the body's for the fifth. Two controls take no ask: a start that served and whose release ran to its end returns the body's value behind the port's own proven stop, and a start refused at the arena, ahead of the environment, leaves the register as it stood, bus mastering on. Each row's start runs on a thread of its own in a child of the case, which has [`CHILD`], 120 seconds, for its rows: the call's end is told inside [`PROMPT`], 30 seconds, and a park told in its place fails the row with the park's notice. Every row runs twice: under an IOMMU, with words that refuse a host with none, and on a host with no IOMMU, in the script's physical-address posture, with words that allow it. What the rows of one host left is compared as one table.
 ///
-/// The case rejects a runner that asks no stop where its start ends, as one that panics ahead of its stop does: the first two rows then read no ask and bus mastering on, and the next two no ask over a register their port cleared. The controls reject a runner that asks at every end: the served start then reads one ask behind its port's own proven stop, and the start refused at the arena parks, since a stop writes nothing where no port shows the start to control the function, and the register reads bus mastering on. The rows on a host with no IOMMU reject a runner that asks no stop where its words allow such a host.
+/// The case rejects a runner that asks no stop where its start ends, as one that panics ahead of its stop does: the first three rows then read no ask and bus mastering on, and the next two no ask over a register their port cleared. The row refused at the caller's attach rejects a reading that takes a caller's refusal behind the probe for an end ahead of it: that row then reads no ask and bus mastering on. The controls reject a runner that asks at every end: the served start then reads one ask behind its port's own proven stop, and the start refused at the arena parks, since a stop writes nothing where no port shows the start to control the function, and the register reads bus mastering on. The rows on a host with no IOMMU reject a runner that asks no stop where its words allow such a host.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -173,11 +173,17 @@ fn the_runner_shows_its_function_stopped_ahead_of_its_panic() {
         let behind_configure = Plant::Attach(PortError::Native("mtu", -libc::EINVAL));
         let held_pool = Plant::Refuse(ReleaseStage::HeaderPool);
         let asked = (1, Some(QUIET));
-        let rows: [(&str, Ending, Result<u8, &str>, Remains); 6] = [
+        let rows: [(&str, Ending, Result<u8, &str>, Remains); 7] = [
             (
                 "refused at the registration",
                 (Some(Stage::Registration), None, false),
                 Err("the start failed at Registration("),
+                asked,
+            ),
+            (
+                "refused at the caller's attach",
+                (Some(Stage::CallerAttach), None, false),
+                Err("the start failed at CallerAttach("),
                 asked,
             ),
             (
@@ -325,9 +331,9 @@ const REFUSED: &str = concat!(
     "the_runner_refuses_a_function_it_cannot_claim_ahead_of_every_stage",
 );
 
-/// A runner whose recorded function's `config` refuses its open panics where it claims the function, ahead of its bring-up, with the claim's refusal: no stage is called and no stop is asked. The start runs on a thread of its own in a child of the case, as the rows of [`the_runner_shows_its_function_stopped_ahead_of_its_panic`] do, and a park told in the refusal's place fails the case with the park's notice.
+/// A runner whose recorded function's `config` refuses its open panics where it claims the function, ahead of its bring-up, with the claim's refusal: no stage is called and no stop is asked. The start runs on a thread of its own in a child of the case, as the rows of [`the_runner_shows_its_function_stopped_ahead_of_its_panic`] do, and a park told in the refusal's place fails the case with the park's notice. The child plants the default action of `SIGXFSZ` first, the one under which a write at the file size limit ends a process, and reads the action as ignore behind the refusal: the runner sets the write signals ignored ahead of its claim, so ahead of every stage and every write a case makes with its function live.
 ///
-/// The case rejects a runner that opens the function only where its start ends: it probes first, and then holds its host for a refusal that stood ahead of the probe.
+/// The case rejects a runner that opens the function only where its start ends: it probes first, and then holds its host for a refusal that stood ahead of the probe. Its last reading rejects a runner that leaves the write signals as it found them: under the hardware lane a case's write at its output file's size limit then ends the process with the function's bus mastering on, ahead of the runner's stop and of its hold.
 #[cfg_attr(
     miri,
     ignore = "reads the overflow user ID for its scratch base, which Miri's isolation refuses"
@@ -335,6 +341,9 @@ const REFUSED: &str = concat!(
 #[test]
 fn the_runner_refuses_a_function_it_cannot_claim_ahead_of_every_stage() {
     run_in_scratch(REFUSED, CHILD, || {
+        // SAFETY: `SIG_DFL` selects the kernel's default action for `SIGXFSZ` alone.
+        let planted = unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_DFL) };
+        assert_ne!(planted, libc::SIG_ERR, "SIGXFSZ accepts the default action");
         let unopenable = Scene {
             unopenable: true,
             ..Scene::default()
@@ -346,6 +355,13 @@ fn the_runner_refuses_a_function_it_cannot_claim_ahead_of_every_stage() {
             seen.recv_timeout(PROMPT),
             Ok(refused),
             "no stage is called and no stop is asked"
+        );
+        // SAFETY: sets the action of `SIGXFSZ` alone and returns the one it replaces.
+        let found = unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_IGN) };
+        assert_eq!(
+            found,
+            libc::SIG_IGN,
+            "the runner set SIGXFSZ ignored ahead of its claim"
         );
     });
 }

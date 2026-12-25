@@ -37,9 +37,10 @@
 //! and the process ends with the function probed and never stopped. In
 //! no-IOMMU mode a process's exit is no proof that a function's DMA
 //! stopped, so all three failed-start cases start only where the host
-//! shows the recorded function itself under an IOMMU: its kernel lists an
-//! IOMMU unit, and the function's own VFIO group is that kind's and no
-//! no-IOMMU group. Where the host shows the function under none, or the
+//! shows the recorded function itself under an IOMMU: the function stands
+//! on `vfio-pci`, its kernel lists an IOMMU unit, and the function's own
+//! VFIO group is that kind's and no no-IOMMU group. Where the host shows
+//! the function under none, or the
 //! reading cannot be made, each fails behind its record's read and ahead
 //! of the environment's start, with no function probed. Each test process
 //! must then exit with status 0. The recovery test resets the device and
@@ -61,13 +62,13 @@
 //! stop, and the runner shows nothing of that stop.
 //!
 //! An owner case, which the hardware lane asks to close by SIGTERM, takes
-//! [`IgnoredTerm`] ahead of its start: outside its serving loop the signal
-//! is ignored, so the lane's request ends no owner that drains, tears
-//! down, reads its function's stop or holds.
+//! [`IgnoredTerm`] ahead of its start: from there to the end of its
+//! process the signal is ignored outside its serving loop, so the lane's
+//! request ends no owner that drains, tears down, reads its function's
+//! stop, holds, or has returned and not yet exited.
 
 use std::cell::RefCell;
 use std::ffi::{CStr, CString};
-use std::mem::MaybeUninit;
 use std::net::Ipv4Addr;
 use std::os::unix::fs::MetadataExt;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -103,7 +104,7 @@ use crate::native::{
     DataplaneError, DeviceStopped, DmaPolicy, EnaPort, Ended, Link, Native, OpsReport, Port,
     PortError, RecoveryStage, RecoveryWatch, ReleaseStage, Returned, Role, Stages, StartError,
     StartupReport, Station, StopFailure, Supervisor, Unregistered, Watchdog, Wire, bring_up,
-    in_reach, probed, run, watched,
+    ignore_write_signals, in_reach, probed, run, watched,
 };
 use crate::storage::device::connect::hold;
 use crate::storage::owner_fixture::{
@@ -729,6 +730,15 @@ const HELD_IN_REACH: &str = "the hardware case's network function may still reac
 /// still write memory that an exit would hand back. Where it is shown, the
 /// start ends as its own outcome says.
 ///
+/// THE CASE'S OWN WRITE ENDS NOTHING: ahead of its claim the runner sets
+/// the write signals ignored for the process ([`ignore_write_signals`]).
+/// The hardware lane starts a case with its output in regular files and
+/// with `SIGXFSZ` at its default action, under which a write at the file
+/// size limit ends the process with no unwind: with the function live,
+/// ahead of the reading above and of the hold. Behind the call such a
+/// write fails, and the failure takes the error's or the unwind's path
+/// through that reading.
+///
 /// The claim and the reading are the network function's alone. A
 /// controller beside the port, as a volume owner's, is its stage's to
 /// stop, and the runner reads nothing of it: where an unwind skips that
@@ -737,7 +747,9 @@ const HELD_IN_REACH: &str = "the hardware case's network function may still reac
 ///
 /// # Panics
 ///
-/// Where the claim refuses, ahead of every stage, with the claim's refusal.
+/// Where the kernel refuses a write signal's ignore action, ahead of the
+/// claim. Where the claim refuses, ahead of every stage, with the claim's
+/// refusal.
 /// Behind the reading above: where a stage refused the start, with the
 /// start's error and the release's outcome; where the release held, with
 /// the held release; and where the bring-up unwound, with that unwind's
@@ -757,6 +769,7 @@ where
     C: CallerStage<P>,
     C::Error: std::fmt::Debug,
 {
+    ignore_write_signals().expect("the write signals accept the ignore action");
     if let Err(refused) = Stages::<P>::claim(stages, mappings) {
         panic!("the claim of the network function refused: {refused:?}");
     }
@@ -793,8 +806,7 @@ where
 }
 
 /// An owner case's SIGTERM outside its serving loop: ignored, from where
-/// the case takes this ahead of its start until this drops, which puts
-/// back the action it found.
+/// the case takes this ahead of its start to the end of its process.
 ///
 /// The hardware lane asks an owner that printed its readiness to close by
 /// sending it SIGTERM. The body's serving guard ([`Serving`]) holds the
@@ -802,23 +814,27 @@ where
 /// the loop's end, ahead of the drain and the teardown. With the default
 /// action there, a SIGTERM that arrives behind the loop ends the process
 /// while its port may still run, or while the runner's thread is parked
-/// because the function's stop was not shown. Under this value the action
-/// the serving guard finds and puts back is ignore, so the drain, the
-/// teardown, the runner's reading of the function's stop and a hold all
-/// stand where the signal ends nothing. A runner that parks never returns
-/// to the case's frame, so the value is never dropped there. The lane then
+/// because the function's stop was not shown. Behind this value's making
+/// the action the serving guard finds and puts back is ignore, so the
+/// drain, the teardown, the runner's reading of the function's stop and a
+/// hold all stand where the signal ends nothing. The lane then
 /// waits out the case's grace and contains the process's group itself.
+///
+/// Nothing puts the earlier action back, and the value holds nothing. The
+/// lane may send its request for as long as the case's process runs, and
+/// the process still runs behind the case's frame, through its report to
+/// its exit: an action put back there would let the request end, by the
+/// signal, an owner that stopped its port and tore down in order. A second
+/// value sets the same action again, and no order of drops changes it.
 ///
 /// A client case takes none: its manifest entry declares no close by
 /// SIGTERM, and there the signal is an operator's act.
-pub(super) struct IgnoredTerm {
-    /// The action the value replaced, in the storage `sigaction` filled.
-    found: MaybeUninit<libc::sigaction>,
-}
+pub(super) struct IgnoredTerm(());
 
 impl IgnoredTerm {
-    /// Sets SIGTERM's action to ignore, under the serving module's claim,
-    /// which no serving guard holds ahead of the case's start.
+    /// Sets SIGTERM's action to ignore for the rest of the process's life,
+    /// under the serving module's claim, which no serving guard holds
+    /// ahead of the case's start.
     ///
     /// # Panics
     ///
@@ -826,28 +842,15 @@ impl IgnoredTerm {
     /// kernel refuses the action.
     pub(super) fn outside_serving() -> Self {
         let _claim = Serving::claimed().expect("no serving loop runs ahead of the owner's start");
-        let mut found = MaybeUninit::<libc::sigaction>::zeroed();
-        // SAFETY: `action` is a zeroed `sigaction` whose handler and mask are set before the call, and `found` is writable storage for the one `sigaction` the call replaces.
+        // SAFETY: `action` is a zeroed `sigaction` whose handler and mask are set before the call, and a null old action is valid.
         let set = unsafe {
             let mut action: libc::sigaction = std::mem::zeroed();
             action.sa_sigaction = libc::SIG_IGN;
             libc::sigemptyset(&mut action.sa_mask);
-            libc::sigaction(libc::SIGTERM, &action, found.as_mut_ptr())
+            libc::sigaction(libc::SIGTERM, &action, std::ptr::null_mut())
         };
         assert_eq!(set, 0, "SIGTERM accepts the ignore action");
-        Self { found }
-    }
-}
-
-impl Drop for IgnoredTerm {
-    /// Puts back the action the value found, under the serving module's
-    /// claim. Where a serving guard still holds the signal, the action is
-    /// that guard's to put back, and nothing is written.
-    fn drop(&mut self) {
-        if let Ok(_claim) = Serving::claimed() {
-            // SAFETY: `found` is the storage `sigaction` filled when the value was made, and a null old action is valid.
-            unsafe { libc::sigaction(libc::SIGTERM, self.found.as_ptr(), std::ptr::null_mut()) };
-        }
+        Self(())
     }
 }
 
@@ -869,46 +872,53 @@ const IGNORED_TERM: &str = concat!(
     "an_owner_s_sigterm_ends_nothing_outside_its_serving_loop",
 );
 
-/// An owner case that holds [`IgnoredTerm`] from ahead of its start has
-/// SIGTERM ignored on both sides of its serving loop and the close handler
-/// inside it: the action reads ignore ahead of the loop; inside the loop a
-/// raised SIGTERM sets the close request; behind the serving guard's drop
-/// the action reads ignore again, and a SIGTERM raised there leaves the
-/// process standing; behind the value's own drop the action is the one it
-/// found. The case runs in a process of its own, where it first plants
-/// the default action, the one that ends a process.
+/// An owner case that takes [`IgnoredTerm`] ahead of its start has SIGTERM
+/// ignored on both sides of its serving loop, behind its own frame, and
+/// the close handler inside the loop: the action reads ignore ahead of the
+/// loop; inside the loop a raised SIGTERM sets the close request; behind
+/// the serving guard's drop the action reads ignore again, and a SIGTERM
+/// raised there leaves the process standing; behind the frame that took
+/// the value the action still reads ignore, and a SIGTERM raised there
+/// leaves the process standing too. The case runs in a process of its own,
+/// where it first plants the default action, the one that ends a process.
 ///
 /// The case rejects an owner whose SIGTERM action is the default behind
 /// its serving loop, as it is with no such value: the signal raised there
 /// ends the case's process, and the hardware lane's close request ends an
-/// owner that drains, tears down or holds its function.
+/// owner that drains, tears down or holds its function. Its last reading
+/// rejects a value that puts the action it found back where the owner's
+/// frame ends: the lane's request then ends, by the signal, a process
+/// whose case has returned and that has not yet exited.
 #[test]
 fn an_owner_s_sigterm_ends_nothing_outside_its_serving_loop() {
     crate::exact_child::run(IGNORED_TERM, Duration::from_secs(30), || {
         // SAFETY: `SIG_DFL` selects the kernel's default action for SIGTERM alone.
         let planted = unsafe { libc::signal(libc::SIGTERM, libc::SIG_DFL) };
         assert_ne!(planted, libc::SIG_ERR, "SIGTERM accepts the default action");
-        let owner = IgnoredTerm::outside_serving();
-        assert_eq!(sigterm_handler(), libc::SIG_IGN, "ahead of the loop");
-        let mut serving = Serving::start(Duration::from_secs(600));
-        let inside = sigterm_handler();
-        assert!(
-            inside != libc::SIG_IGN && inside != libc::SIG_DFL,
-            "inside the loop the action is the close handler"
-        );
-        // SAFETY: raises SIGTERM on this thread, which the close handler takes.
-        assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
-        assert!(!serving.keep(), "the loop ends on the request");
-        drop(serving);
-        assert_eq!(sigterm_handler(), libc::SIG_IGN, "behind the loop");
-        // SAFETY: raises SIGTERM on this thread, where the action is ignore; the default action would end the process here.
-        assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
-        drop(owner);
+        {
+            let _term = IgnoredTerm::outside_serving();
+            assert_eq!(sigterm_handler(), libc::SIG_IGN, "ahead of the loop");
+            let mut serving = Serving::start(Duration::from_secs(600));
+            let inside = sigterm_handler();
+            assert!(
+                inside != libc::SIG_IGN && inside != libc::SIG_DFL,
+                "inside the loop the action is the close handler"
+            );
+            // SAFETY: raises SIGTERM on this thread, which the close handler takes.
+            assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
+            assert!(!serving.keep(), "the loop ends on the request");
+            drop(serving);
+            assert_eq!(sigterm_handler(), libc::SIG_IGN, "behind the loop");
+            // SAFETY: raises SIGTERM on this thread, where the action is ignore; the default action would end the process here.
+            assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
+        }
         assert_eq!(
             sigterm_handler(),
-            libc::SIG_DFL,
-            "behind the value's drop the action is the one it found"
+            libc::SIG_IGN,
+            "behind the owner's frame the action is still ignore"
         );
+        // SAFETY: raises SIGTERM on this thread, where the action is ignore; the default action would end the process here.
+        assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
     });
 }
 
