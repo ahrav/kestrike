@@ -441,7 +441,7 @@ impl EndedPreempt {
 /// [`LineagePreempt::resolve`] over `census`, the census of `report` for `own` that admits the caller's registrant
 /// set. The poll and the restart admit the pairs of a volume record read after the Report and pass them as `holders`.
 /// The serving authority admits its last volume-record read with its deferred pairs and passes that read as
-/// `holders`, and its owner's later polls judge the holder again (POST-WITHDRAWAL-POLL).
+/// `holders`.
 pub(crate) fn held_by_recorded<'r>(
     report: &Report<'_>,
     census: &Census,
