@@ -61,24 +61,22 @@ pub(super) fn run_line(
 /// six bytes, so 512 error characters contribute at most 3072 bytes of JSON string content.
 const ERROR_CHARACTERS: usize = 512;
 
+pub(super) const CONCLUDED: &str =
+    "{\"envelope\": {\"version\": 1, \"section\": \"soak\"}, \"soak\": {\"concluded\": ";
+
 pub(super) fn concluded_line(outcome: &Result<Option<SoakFailure>, String>) -> String {
     let conclusion = match outcome {
-        Ok(None) => "\"concluded\": \"passed\"".to_owned(),
+        Ok(None) => "\"passed\"".to_owned(),
         Ok(Some(failure)) => format!(
-            "\"concluded\": \"failed\", \"failure\": {}",
+            "\"failed\", \"failure\": {}",
             json_string(&format!("{failure:?}"))
         ),
         Err(error) => {
             let text: String = error.chars().take(ERROR_CHARACTERS).collect();
-            format!(
-                "\"concluded\": \"error\", \"error\": {}",
-                json_string(&text)
-            )
+            format!("\"error\", \"error\": {}", json_string(&text))
         }
     };
-    format!(
-        "{{\"envelope\": {{\"version\": 1, \"section\": \"soak\"}}, \"soak\": {{{conclusion}}}}}"
-    )
+    format!("{CONCLUDED}{conclusion}}}}}")
 }
 
 #[cfg(test)]

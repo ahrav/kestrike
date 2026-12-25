@@ -564,10 +564,10 @@ fn a_receipt_whose_emptying_fails_for_good_keeps_the_earlier_run_s_bytes_and_the
                 "kestrike-soak: Receipt {{ error: {refused}, withdrawn: None }}\n\
                  kestrike-soak: cause: a line of the receipt did not reach its file: {refused}\n\
                  kestrike-soak: remedy: this run is no verdict on the volume: a line of its receipt did not reach the \
-                 file, and the run ended at that line. Give the receipt's file system room, or make it writable, and \
-                 run again\n\
-                 kestrike-soak: the receipt {} lacks lines of this run, and where this run could \
-                 not empty the file it still holds an earlier run's",
+                 file, and the run ended at that line. Clear the cause the line above names: give the receipt's file \
+                 system room, make the receipt writable, or give its pipe a reader that stays. Then run again\n\
+                 kestrike-soak: the receipt {} lacks lines of this run. Where it is a regular file it holds what \
+                 stood there, and the file of its name with .partial behind it holds the lines this run wrote",
                 slow.receipt.display()
             ))
         )

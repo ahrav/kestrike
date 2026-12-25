@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use super::output::said;
 use super::run_lines::{RecordedHost, concluded_line, run_line};
 use super::store::{Hold, Locked, Opened};
-use super::{Closed, Ended, ReceiptError, SMOKE, Soak, SoakConfig, SoakFailure};
+use super::{Closed, Ended, Receipt, ReceiptError, SMOKE, Soak, SoakConfig, SoakFailure};
 use crate::bind::{
     Host, Mappings, MappingsError, NvmeBinding, OwnerLock, authority_directory,
     private_canonical_outside_proc, shell_word,
@@ -16,7 +16,9 @@ use crate::failover::bounds::{Bounds, BoundsError, Parameter};
 use crate::failover::records::Reach;
 use crate::host::renewal::Renewal;
 use crate::index::{IndexConfig, Ratio, ShardLimits};
-use crate::native::{ArenaRegistration, DmaPolicy, EnvConfig, Environment, Watchdog, pci_address};
+use crate::native::{
+    ArenaRegistration, DmaPolicy, EnvConfig, EnvError, Environment, Watchdog, pci_address,
+};
 use crate::net::serving::Serving;
 use crate::storage::device::DeviceClaim;
 use crate::storage::device::ReservationLimits;
@@ -368,6 +370,19 @@ pub fn startup_notice(line: impl std::fmt::Display) {
     let _ = said(std::io::stderr().as_fd(), &line, STARTUP_PATIENCE);
 }
 
+/// On success or error, `started` attempts to write any nonempty native log to standard error. The write
+/// attempt uses [`STARTUP_PATIENCE`] as its timeout.
+pub(super) fn started(
+    initialize: impl FnOnce(&mut String) -> Result<Environment, EnvError>,
+) -> Result<Environment, EnvError> {
+    let mut log = String::new();
+    let env = initialize(&mut log);
+    if !log.is_empty() {
+        startup_notice(log.trim_end_matches('\n'));
+    }
+    env
+}
+
 /// Writes `line` and its newline to `stream` as [`complain`] writes a line to standard error, within `patience`.
 /// The hardware cases reach the soak's bounded line writer through this entry.
 ///
@@ -616,11 +631,17 @@ pub(super) fn storage_indexed<P: Platform>(
 ///
 /// Before `storage.register()`, `shape_admitted` checks the attach with `AttachShape::admit_granted`. On refusal, the run returns an error prefixed with `attach shape: `.
 /// `arena_with` maps 2 MiB hugepages on NUMA node 0. Its pools take 6,316,032 bytes with a reservation pool of two 4 KiB buffers, which rounds up to four hugepages.
-pub fn soak_bound<W: Write>(
+///
+/// ```compile_fail,E0308
+/// use kestrike::soak::{SMOKE, SMOKE_BOUND, soak_bound};
+/// let mappings = std::path::Path::new("state/mappings");
+/// let _ = soak_bound(mappings, SMOKE, SMOKE_BOUND, |_| Ok(Vec::<u8>::new()));
+/// ```
+pub fn soak_bound(
     mappings: &Path,
     config: SoakConfig,
     bound: BoundConfig,
-    receipt: impl FnOnce(&Locked<'_>) -> Result<W, String>,
+    receipt: impl FnOnce(&Locked<'_>) -> Result<Receipt, String>,
 ) -> Result<Option<(SoakFailure, Reach)>, String> {
     if !file_size_signal_blocked() {
         return Err(
@@ -695,11 +716,16 @@ fn bound_run<W: Write>(
         Ok(arena) => arena,
         Err(error) => return Err(early_exit(error, &mut storage, None)),
     };
-    let env = match Environment::initialize(&EnvConfig {
-        core,
-        hugepage_dir: Path::new("/dev/hugepages"),
-        allowed: &allowed,
-    }) {
+    let mut reservation = Environment::reserve();
+    let initialized = started(|log| {
+        let config = EnvConfig {
+            core,
+            hugepage_dir: Path::new("/dev/hugepages"),
+            allowed: &allowed,
+        };
+        Environment::initialize_reserved(&config, &mut reservation, Some(log))
+    });
+    let env = match initialized {
         Ok(env) => env,
         Err(error) => {
             return Err(early_exit(
@@ -1059,7 +1085,7 @@ pub fn soak_status(
             let lines = failure_lines(&failure, failure.remedy(reach));
             let diagnostic = match failure {
                 SoakFailure::Receipt { .. } => format!(
-                    "{lines}\nkestrike-soak: the receipt {} lacks lines of this run, and where this run could not empty the file it still holds an earlier run's",
+                    "{lines}\nkestrike-soak: the receipt {} lacks lines of this run. Where it is a regular file it holds what stood there, and the file of its name with .partial behind it holds the lines this run wrote",
                     receipt.display()
                 ),
                 _ => lines,

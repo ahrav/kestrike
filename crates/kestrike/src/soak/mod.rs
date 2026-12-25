@@ -40,6 +40,7 @@ mod output;
 #[cfg(test)]
 mod output_tests;
 mod policy;
+mod partial;
 
 use monitor::{Publication, Read};
 #[cfg(test)]

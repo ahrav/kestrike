@@ -211,6 +211,40 @@ fn a_sigterm_closes_the_run_where_standard_error_is_a_pipe_that_filled_behind_th
 }
 
 #[test]
+fn the_environment_s_native_log_ends_at_the_notice_s_bound_where_standard_error_is_a_full_pipe_nobody_reads()
+ {
+    crate::exact_child::run(
+        "soak::bound_tests::the_environment_s_native_log_ends_at_the_notice_s_bound_where_standard_error_is_a_full_pipe_nobody_reads",
+        Duration::from_secs(120),
+        || {
+            let (saved, reader, mut writer) = piped_standard_error();
+            filled(&mut writer, 0);
+            let (done, started) = std::sync::mpsc::channel();
+            let owner = std::thread::spawn(move || {
+                let began = std::time::Instant::now();
+                let env = super::bound::started(|log| {
+                    log.push_str(&"EAL: a line of the native log\n".repeat(4096));
+                    Ok(Environment::detached())
+                });
+                let _ = done.send((env.is_ok(), began.elapsed()));
+            });
+            let waited = started.recv_timeout(Duration::from_secs(30));
+            let filler = drained(saved, reader, writer);
+            owner.join().unwrap();
+            let (initialized, waited) = waited.expect("the start ends at the notice's bound");
+            assert!(
+                initialized && waited < Duration::from_secs(10),
+                "the start returns its environment behind a log of 122,880 bytes that no reader takes: {waited:?}"
+            );
+            assert!(
+                filler.iter().all(|byte| *byte == b'.'),
+                "the notice the bound ended left no byte in the pipe"
+            );
+        },
+    );
+}
+
+#[test]
 fn the_serving_banner_ends_at_its_bound_where_standard_error_is_a_full_pipe_nobody_reads() {
     crate::exact_child::run(
         "soak::bound_tests::the_serving_banner_ends_at_its_bound_where_standard_error_is_a_full_pipe_nobody_reads",
@@ -3254,7 +3288,7 @@ fn a_run_s_outcome_maps_to_its_exit_status_and_a_failure_prints_its_cause_and_it
             Some(
                 "kestrike-soak: Inconclusive\n\
                  kestrike-soak: cause: the soak could not go on: its ledger was full at its next operation, or its close found no way to read a published key back within its patience\n\
-                 kestrike-soak: remedy: this run proves nothing about the volume past the step at which it stopped: run the soak again once this process has exited, and with a receipt path of its own, since a run at the same receipt path replaces this receipt at its first write"
+                 kestrike-soak: remedy: this run proves nothing about the volume past the step at which it stopped: run the soak again once this process has exited, and with a receipt path of its own, since a run at the same receipt path replaces what this run wrote"
                     .to_owned()
             )
         )
@@ -3271,8 +3305,8 @@ fn a_run_s_outcome_maps_to_its_exit_status_and_a_failure_prints_its_cause_and_it
             Some(
                 "kestrike-soak: Receipt { error: No space left on device (os error 28), withdrawn: None }\n\
                  kestrike-soak: cause: a line of the receipt did not reach its file: No space left on device (os error 28)\n\
-                 kestrike-soak: remedy: this run is no verdict on the volume: a line of its receipt did not reach the file, and the run ended at that line. Give the receipt's file system room, or make it writable, and run again\n\
-                 kestrike-soak: the receipt receipts/soak lacks lines of this run, and where this run could not empty the file it still holds an earlier run's"
+                 kestrike-soak: remedy: this run is no verdict on the volume: a line of its receipt did not reach the file, and the run ended at that line. Clear the cause the line above names: give the receipt's file system room, make the receipt writable, or give its pipe a reader that stays. Then run again\n\
+                 kestrike-soak: the receipt receipts/soak lacks lines of this run. Where it is a regular file it holds what stood there, and the file of its name with .partial behind it holds the lines this run wrote"
                     .to_owned()
             )
         )

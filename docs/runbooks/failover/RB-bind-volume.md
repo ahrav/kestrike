@@ -182,13 +182,26 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   has opened, a run prints `inputs in force:` on standard error, with each input marked `given` or `default`;
   a standard error that takes no byte loses that line. The same keys are its receipt's first line, of section
   `inputs`, written with the soak's first record. A run refused before its first receipt write leaves an
-  earlier receipt as it stood. That write empties a regular file ahead of its first line, so a write that then
-  fails leaves the file empty or cut short: give each run a receipt path of its own that names another file,
-  since a symbolic link or a hard link to an earlier receipt names the same file, where an earlier receipt
-  is evidence to keep. Each receipt line has 30 seconds from the start of its own write. The emptying, the
-  `inputs` line and the first record share one such bound, which does not cover the open. A line that fails or
+  earlier receipt as it stood. A receipt that is a regular file at its own name keeps its bytes until the run
+  concludes: the run's lines go to a partial receipt beside it, the receipt's path with `.partial` behind it, which the run's first
+  line creates, or empties where an earlier run left one, and locks. Behind the `concluded` line the run syncs
+  the partial receipt, renames it over the receipt's name and syncs the directory, so the receipt's name holds
+  a whole receipt, one that ends in its `concluded` line, or the empty file the open made where none stood. A
+  run that is killed, that parks, that loses power or whose receipt line fails leaves the lines it wrote in
+  the partial receipt and the receipt's name as it stood: copy the partial receipt aside before a next
+  run at that path, whose first line empties it. The published receipt is a new file with the permission bits
+  of the receipt that stood, and a hard link to the earlier receipt keeps the earlier receipt. The run renames
+  only while the receipt's directory, its name and the partial receipt's name lead to what it opened; where
+  one leads elsewhere the `concluded` line fails with `Stale file handle` and each entry stays. A regular
+  receipt's name holds at most 247 bytes. A receipt reached through a symbolic link, `/dev/stdout`,
+  `/dev/stderr` and a descriptor's path among them, takes its lines in place, as a pipe or a terminal does, and
+  its first write empties a regular file the link leads to: give each run a receipt path of its own where an
+  earlier receipt is evidence to keep. Each receipt line has 30 seconds from the start of its own write. The
+  opening of the partial receipt, the `inputs` line and the first record share one such bound, which does not
+  cover the open, and the `concluded` line shares one with the sync and the rename behind it. A line that fails or
   outlasts its bound is a failed receipt write, exit 1, and the run's last line names the receipt: it lacks
-  lines of the run, and where the run could not empty the file it still holds an earlier run's. The soak polls
+  lines of the run, and where it is a regular file it holds what stood there while the partial receipt holds
+  the lines the run wrote. The soak polls
   the volume while a cut's line is being
   written, so a slow receipt takes no time from a read's or a fill's patience. A write that outlasts its bound
   keeps the state directory's owner lock until the write ends, and a next run is refused until then.
@@ -200,9 +213,11 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   session the run took from the soak store, and holds no time of day; one cut line for each window; the
   lifecycle line; and last, behind the teardown, the `concluded` line, which reads `passed`, `failed` with the
   failure, or `error` with the error. A run refused ahead of its run line writes nothing to its receipt, and a
-  parked run writes no `concluded` line. Read a receipt by its last line and the exit status together: a run
-  line with no `concluded` line is a park, a kill, a power cut or a receipt line that failed, and no pass;
-  `passed` goes with exit 0, `failed` with exit 1 and `error` with exit 2. A last line whose write outlasts
+  parked run writes no `concluded` line. Read a receipt by its last line and the exit status together: an
+  empty file is a receipt that a run opened and no run concluded; a whole receipt ends in its `concluded` line,
+  and `passed` goes with exit 0, `failed` with exit 1 and `error` with exit 2; a partial receipt,
+  the path with `.partial` behind it, holds a run that has not concluded, which is a run still at work or a park, a
+  kill, a power cut or a receipt line that failed, and no pass. A last line whose write outlasts
   its bound can still land whole, so a receipt can end `passed` beside exit 1 with `Receipt`: that is no pass. A receipt that refuses the
   `concluded` line turns a run with no failure into exit 1. At its open the run asks for room for one block of
   4,096 bytes: it reserves the block behind a standing regular receipt's end, with no byte written and the
@@ -217,11 +232,12 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   that states why the run failed, and `kestrike-soak: remedy:` with the one act the failure asks for. The act
   is one of three. The run proves nothing and runs again (`Inconclusive`, `Interrupted`, `NeverServing`),
   once this process has exited and with a receipt path of its own, since a run at the same receipt path
-  replaces this receipt at its first write. A
+  replaces what this run wrote. A
   named step comes first: a format mismatch, a blank device under a committed label, a stale session, whose
   act is to restore the `soak-store` of the state directory that last attached the volume or to bind a
-  replacement, and a failed receipt line with no withdrawal beside it, whose act is to give the receipt's file
-  system room or make it writable. A failed receipt line beside a withdrawal keeps the volume, as every other
+  replacement, and a failed receipt line with no withdrawal beside it, whose act is to clear the cause its
+  line names (room on the receipt's file system, a receipt that is writable, a reader on the receipt's pipe)
+  and to run again. A failed receipt line beside a withdrawal keeps the volume, as every other
   failure does. For every other failure the receipt and the volume stay as they stand until someone has read them:
   start no run, release, bind or zeroing on the volume, and escalate to `{escalation_owner}` with the three
   lines and the receipt. An operation refused behind a withdrawal on a volume that served reads `Withdrawn`
@@ -338,7 +354,9 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   `concluded` line ends its receipt at the lifecycle
   line. SIGINT and SIGHUP end a run where it stands. The run's `soak:` notices and its line
   `owner serving until` have one second each on standard error; a notice whose bound passes can be lost, and
-  the receipt's lifecycle and `concluded` lines then name the close. A parked soak, whose stop the device did not prove, holds
+  the receipt's lifecycle and `concluded` lines then name the close. The native log of the environment's start
+  has one such second as well, behind that start, so a standard error that takes nothing holds the start, and
+  the locks it has taken, for that second. A parked soak, whose stop the device did not prove, holds
   its mappings and commands and ignores SIGTERM; ahead of the park's notice it prints the failure it recorded
   with its cause, or that it recorded none, and then the park's own act: send the process no signal, start no
   run, release, bind or zeroing on the host, and escalate with the lines. That print stands at the volume's two

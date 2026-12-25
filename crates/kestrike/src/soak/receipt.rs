@@ -17,6 +17,10 @@
 //!   opened parent directory, checks that file and links it at the receipt name as its last step. `linkat` fails
 //!   when an entry exists at the name. A refusal preserves existing entries.
 //! - HELD-STORE: `open_receipt` requires the alias scan to list the store directory that the run opened first.
+//! - PARTIAL-AT-ITS-OWN-NAME: `open_receipt` selects [`Partial`] when the receipt path's final entry is a
+//!   regular file and identifies the same file as the open handle. The partial file takes the run's lines, and
+//!   the line that opens with [`CONCLUDED`] publishes them at the receipt's name. Every other receipt takes
+//!   its lines in the opened file.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, Metadata};
@@ -28,6 +32,8 @@ use std::time::{Duration, Instant};
 
 use super::inputs::InForce;
 use super::output::{Descriptor, Threaded};
+use super::partial::{PARTIAL_SUFFIX, Partial, partial_name};
+use super::run_lines::CONCLUDED;
 use super::store::{Hold, Locked, PRIVATE_STORE, RESTORE, STORE_DIR};
 use crate::bind::{
     ASSIGNMENT_NAME, AUTHORITY_NAME, HOST_KEY_NAME, HeldDirectory, MAPPINGS_NAME, OPEN_RETRIES,
@@ -39,7 +45,8 @@ impl Locked<'_> {
     /// `open_receipt` resolves every state-record lookup through the directory the owner lock holds. After those lookups and
     /// before creating the receipt, `open_receipt` verifies that the state directory's path still names the held
     /// directory. Its first open of an existing entry follows FIRST-OPEN-NONBLOCKING.
-    /// The returned [`Receipt`] truncates an existing regular file ahead of its first line.
+    /// The returned [`Receipt`] follows PARTIAL-AT-ITS-OWN-NAME. When writing directly to an opened regular
+    /// file, [`Receipt`] truncates the file before writing its first line.
     ///
     /// # Errors
     ///
@@ -54,6 +61,10 @@ impl Locked<'_> {
     /// - `KESTRIKE_SOAK_RECEIPT names no path` when `path` is empty.
     /// - `receipt: the path holds <n> bytes, and a path holds at most <limit> bytes` when `path` is at least
     ///   `PATH_MAX` bytes long; `<limit>` is `PATH_MAX - 1`.
+    /// - `receipt: <path>: the run writes its lines to this name with .partial behind it, which would hold <n>
+    ///   bytes, and a file name holds at most 255` for a receipt under PARTIAL-AT-ITS-OWN-NAME whose name holds
+    ///   more than 247 bytes. For a new receipt, `open_receipt` checks the 247-byte limit before creating the
+    ///   file.
     /// - `<path> cannot be created: <cause>` when [`Entry::of`] fails, when creating the unnamed file fails with
     ///   an error other than `EOPNOTSUPP` or `EISDIR`, or when the link at the receipt name fails with `EEXIST`.
     /// - `KESTRIKE_SOAK_RECEIPT names a FIFO with no reader or a socket: <path> is <kind>` when the first open of an
@@ -65,16 +76,17 @@ impl Locked<'_> {
     /// - `receipt: <path>: the default ACL of the receipt's directory: <error>` when the receipt name is absent and
     ///   [`HeldDirectory::inherits_acl`] fails.
     /// - `receipt: <path>: a receipt that does not exist yet needs a directory whose file system makes a file with
-    ///   no name (O_TMPFILE): <error>; create the file first, which the run then opens and empties, or name a
+    ///   no name (O_TMPFILE): <error>; create the file first, which the run then opens, or name a
     ///   directory of another file system` when creating the unnamed file fails with `EOPNOTSUPP` or `EISDIR`.
     /// - `receipt: publishing <path>: <error>` when the link at the receipt name fails with an error other than
     ///   `EEXIST`.
     pub fn open_receipt(&self, path: &Path, inputs: &InForce) -> Result<Receipt, String> {
         let share = (self.share()).map_err(|error| format!("receipt: the owner lock: {error}"))?;
-        let file = opened(path, self, self.store())?;
-        Ok(Receipt::over(
+        let (file, partial) = opened(path, self, self.store())?;
+        Ok(Receipt::new(
             file,
             Some(share),
+            partial,
             inputs.receipt_line(),
             super::SMOKE.patience,
         ))
@@ -84,7 +96,7 @@ impl Locked<'_> {
 #[cfg(test)]
 fn open_receipt(path: &Path, state: &OwnerLock) -> Result<File, String> {
     let state = Locked::under(state);
-    opened(path, &state, state.store())
+    opened(path, &state, state.store()).map(|(file, _)| file)
 }
 
 /// A `Receipt` opened on an existing regular file preserves its contents until truncation succeeds.
@@ -113,13 +125,27 @@ fn ended() -> io::Error {
 }
 
 impl Receipt {
+    #[cfg(test)]
     pub(crate) fn over(
         file: File,
         lock: Option<OwnerLockShare>,
         first: String,
         patience: Duration,
     ) -> Self {
-        let output = Descriptor::emptying(file, lock);
+        Self::new(file, lock, None, first, patience)
+    }
+
+    fn new(
+        file: File,
+        lock: Option<OwnerLockShare>,
+        partial: Option<Partial>,
+        first: String,
+        patience: Duration,
+    ) -> Self {
+        let output = match partial {
+            Some(partial) => Descriptor::publishing(file, partial, lock),
+            None => Descriptor::emptying(file, lock),
+        };
         Self {
             stage: Stage::Untouched { output, first },
             line: Vec::new(),
@@ -131,6 +157,7 @@ impl Receipt {
         self.taken(true)?;
         let line = String::from_utf8(line)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let last = line.starts_with(CONCLUDED);
         let (mut writer, text) = match std::mem::replace(&mut self.stage, Stage::Ended) {
             Stage::Untouched { output, first } => {
                 (Threaded::new(output, self.patience)?, first + &line)
@@ -138,7 +165,10 @@ impl Receipt {
             Stage::Writing { writer, .. } => (writer, line),
             Stage::Ended => return Err(ended()),
         };
-        let until = Some(writer.begin(text)?);
+        let until = Some(match last {
+            true => writer.conclude(text)?,
+            false => writer.begin(text)?,
+        });
         self.stage = Stage::Writing { writer, until };
         Ok(())
     }
@@ -190,7 +220,7 @@ impl Write for Receipt {
     }
 }
 
-fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<File, String> {
+fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<(File, Option<Partial>), String> {
     let block = "KESTRIKE_SOAK_RECEIPT names a block device";
     if std::fs::metadata(path).is_ok_and(|named| named.file_type().is_block_device()) {
         return Err(block.to_owned());
@@ -213,8 +243,8 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<File, String> 
     if let Some(pause) = BEHIND_PARENT.take() {
         pause();
     }
-    let (file, staged) = match entry.open(libc::O_WRONLY | libc::O_NONBLOCK) {
-        Ok(file) => (file, false),
+    let (file, staged, partial) = match entry.open(libc::O_WRONLY | libc::O_NONBLOCK) {
+        Ok(file) => (file, false, None),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             if let Some(record) = entry.record(state, store, None)? {
                 return Err(format!("KESTRIKE_SOAK_RECEIPT names the {record} record"));
@@ -232,8 +262,9 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<File, String> 
                     path.display()
                 )
             })?;
+            let partial = entry.partial()?;
             let file = entry.stage(mode).map_err(|error| unstaged(path, &error))?;
-            (file, true)
+            (file, true, Some(partial))
         }
         Err(error) => {
             let stream = (error.raw_os_error() == Some(libc::ENXIO))
@@ -318,7 +349,15 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<File, String> 
             }
         }
     }
-    Ok(file)
+    // The writer uses the open file in place when the receipt name is a symbolic link (including a descriptor
+    // path) or the receipt has a nonregular file type.
+    let partial = match partial {
+        None if own.is_file() && entry.names(&own)? => Some(entry.partial()?),
+        partial => partial,
+    };
+    let partial =
+        partial.map(|partial| Partial::new(entry.directory, path, entry.name, partial, own.mode()));
+    Ok((file, partial))
 }
 
 struct Entry<'p> {
@@ -338,6 +377,25 @@ impl<'p> Entry<'p> {
             name,
             path,
         })
+    }
+
+    /// # Errors
+    ///
+    /// `partial` refuses a receipt whose name with [`PARTIAL_SUFFIX`] appended exceeds a file name's 255 bytes.
+    fn partial(&self) -> Result<OsString, String> {
+        partial_name(self.name).map_err(|length| {
+            format!(
+                "receipt: {}: the run writes its lines to this name with {PARTIAL_SUFFIX} behind it, which would \
+                 hold {length} bytes, and a file name holds at most 255",
+                self.path.display()
+            )
+        })
+    }
+
+    fn names(&self, own: &Metadata) -> Result<bool, String> {
+        let named = (self.directory.link_metadata(self.name))
+            .map_err(|error| format!("receipt: {error}"))?;
+        Ok(named.is_file() && (named.dev(), named.ino()) == (own.dev(), own.ino()))
     }
 
     fn record(
@@ -458,7 +516,7 @@ fn unstaged(path: &Path, error: &io::Error) -> String {
     match error.raw_os_error() {
         Some(libc::EOPNOTSUPP | libc::EISDIR) => format!(
             "receipt: {}: a receipt that does not exist yet needs a directory whose file system makes a file with \
-             no name (O_TMPFILE): {error}; create the file first, which the run then opens and empties, or name a \
+             no name (O_TMPFILE): {error}; create the file first, which the run then opens, or name a \
              directory of another file system",
             path.display()
         ),

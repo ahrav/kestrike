@@ -277,7 +277,8 @@ fn a_receipt_whose_name_is_at_the_directory_s_limit_is_published_or_refused_with
         // SAFETY: `directory` keeps its file descriptor open throughout the call.
         let limit = unsafe { libc::fpathconf(directory.as_raw_fd(), libc::_PC_NAME_MAX) };
         drop(directory);
-        let receipt = state.join("r".repeat(usize::try_from(limit).unwrap()));
+        let longest = usize::try_from(limit).unwrap() - super::super::partial::PARTIAL_SUFFIX.len();
+        let receipt = state.join("r".repeat(longest));
         let (staged, count) = counting(&state);
         BEHIND_OPEN.set(Some(Box::new(count)));
         let (opened, stages) = staging(|| open(&receipt, &state).map(drop));
@@ -414,7 +415,7 @@ fn a_directory_that_makes_no_unnamed_file_refuses_with_the_requirement_and_the_t
             format!(
                 "receipt: /receipts/fresh: a receipt that does not exist yet needs a directory whose file \
                  system makes a file with no name (O_TMPFILE): {error}; create the file first, which the run \
-                 then opens and empties, or name a directory of another file system"
+                 then opens, or name a directory of another file system"
             ),
             "the refusal behind `openat` error {code}"
         );
@@ -3106,6 +3107,12 @@ fn nonblocking(path: &Path, how: &mut fs::OpenOptions) -> File {
 
 const FIRST: &str = "the first line\n";
 
+fn partial_of(receipt: &Path) -> std::path::PathBuf {
+    let mut name = receipt.as_os_str().to_owned();
+    name.push(super::super::partial::PARTIAL_SUFFIX);
+    name.into()
+}
+
 fn receipt(path: &Path, patience: Duration) -> Receipt {
     let file = fs::OpenOptions::new().write(true).open(path).unwrap();
     Receipt::over(file, None, FIRST.to_owned(), patience)
@@ -3265,9 +3272,11 @@ fn a_run_behind_a_stalled_one(name: &str, attempt: Attempt) {
     });
     let (lock, mut second) = second.unwrap();
     put(&mut second, b"its last line\n").unwrap();
-    let written = fs::read_to_string(&path).unwrap();
+    let written = fs::read_to_string(partial_of(&path)).unwrap();
+    let stood = fs::read(&path).unwrap();
     drop((second, lock));
     remove(&state);
+    assert_eq!(stood, b"an earlier receipt", "the receipt's own file");
     assert_eq!(cut, Err(io::ErrorKind::TimedOut));
     assert!(waited < Duration::from_secs(10), "{waited:?}");
     assert!(
@@ -3329,10 +3338,12 @@ fn a_receipt_opened_for_a_run_s_inputs_holds_them_whole_ahead_of_its_first_recor
     let opened = fs::read(&path).unwrap();
     put(&mut file, b"record 1\n").unwrap();
     drop(file);
-    let written = fs::read_to_string(&path).unwrap();
+    let written = fs::read_to_string(partial_of(&path)).unwrap();
+    let stood = fs::read(&path).unwrap();
     drop(lock);
     remove(&state);
     assert_eq!(opened, b"an earlier receipt");
+    assert_eq!(stood, b"an earlier receipt", "behind the first record");
     assert_eq!(
         written,
         "{\"envelope\": {\"version\": 1, \"section\": \"inputs\"}, \"inputs\": {\"mode\": \"soak\", \
@@ -3454,14 +3465,22 @@ fn a_receipt_another_run_still_writes_is_refused_to_a_run_on_another_state_direc
     }
     let written = second.and_then(|mut second| {
         put(&mut second, b"the second run\n").map_err(|error| error.to_string())?;
-        fs::read_to_string(&path).map_err(|error| error.to_string())
+        fs::read_to_string(partial_of(&link)).map_err(|error| error.to_string())
     });
+    let stood = fs::read(&path).unwrap();
     drop(locks);
+    super::super::acceptance_tests::until("the output threads never ended", || {
+        super::super::output::WRITERS.unfinished() == 0
+    });
+    for partial in [partial_of(&path), partial_of(&link)] {
+        fs::remove_file(partial).unwrap();
+    }
     fs::remove_file(&path).unwrap();
     fs::remove_file(&link).unwrap();
     for state in &states {
         remove(state);
     }
+    assert_eq!(stood, b"an earlier receipt", "the file both names lead to");
     assert_eq!(cut, Err(io::ErrorKind::TimedOut));
     assert_eq!(
         refused,
