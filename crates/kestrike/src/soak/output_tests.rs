@@ -1,11 +1,12 @@
 use std::collections::VecDeque;
 use std::io::{Read, Write};
-use std::os::fd::{AsFd, AsRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::acceptance_tests::{lingering, until};
+use super::complain_within;
 use super::output::{AHEAD, Attempt, Descriptor, Output, Sink, Threaded, WRITERS, delivered, said};
 use crate::storage::device::isolated;
 
@@ -507,31 +508,92 @@ fn the_drop_of_a_sink_keeps_the_handle_of_a_thread_inside_its_close_and_a_later_
     );
 }
 
-#[test]
-fn a_probe_of_the_output_s_kind_that_stalls_ends_the_line_at_its_bound_and_no_byte_follows_it() {
+/// Arms the next descriptor this thread builds: its probe of the output's kind reports the name of the thread that
+/// makes it and then waits for the drop of the returned sender, or for [`SLACK`] where the sender is kept.
+fn stalled_probe() -> (
+    std::sync::mpsc::Sender<()>,
+    std::sync::mpsc::Receiver<Option<String>>,
+) {
     let (release, gate) = std::sync::mpsc::channel::<()>();
     let (names, named) = std::sync::mpsc::channel();
     AHEAD.set(Some(Box::new(move |attempt| {
         if attempt == Attempt::Kind {
             let _ = names.send(std::thread::current().name().map(str::to_owned));
-            let _ = gate.recv_timeout(SETTLED);
+            let _ = gate.recv_timeout(SLACK);
         }
         Ok(())
     })));
+    (release, named)
+}
+
+/// The caller's wait on a line whose probe stalls is no shorter than the line's bound and short of [`SLACK`], the
+/// time the stand-in holds a probe that no one releases. The two bounds tell a caller that the stand-in held from one
+/// that it did not hold; they do not compare the instant the caller waits on with the one the output thread is given.
+/// The lower bound's message names `ended`, the line's result, since a line that ends ahead of its bound ends with
+/// the error that cut it short.
+fn at_the_bound(waited: Duration, ended: &std::io::Result<()>) {
+    assert!(
+        waited >= BOUND,
+        "the line ended {waited:?} behind its call, short of its bound of {BOUND:?}, with {ended:?}"
+    );
+    assert!(
+        waited < SLACK,
+        "the caller waited {waited:?} on a line bounded at {BOUND:?}"
+    );
+}
+
+/// One line that `say` gives to a sink over a pipe whose probe of its kind is armed to stall. The caller's wait
+/// runs from ahead of the sink's build to the line's end. The sender whose drop ends the probe's wait is dropped
+/// behind the line; a probe that `say` makes on the calling thread has by then waited out [`SLACK`].
+fn a_line_over_a_stalled_probe(say: fn(BorrowedFd<'_>) -> std::io::Result<()>) {
+    let (release, named) = stalled_probe();
     let (reader, writer) = pipe();
     let saying = Instant::now();
-    let stalled = said(writer.as_fd(), &"kestrike-soak: line", BOUND);
+    let stalled = say(writer.as_fd());
     let waited = saying.elapsed();
     drop(writer);
     drop(release);
+    at_the_bound(waited, &stalled);
     timed_out(stalled);
-    assert!(waited >= BOUND && waited < SETTLED / 2, "{waited:?}");
+    // The pipe hangs up once the output thread has closed its descriptor, so every report of a probe stands by then.
+    assert_eq!(drained(reader), b"");
     assert_eq!(
         named.try_iter().collect::<Vec<_>>(),
         [Some("soak-output".to_owned())],
-        "the output thread alone reads the kind, once"
+        "the output thread alone reaches the writer's hook ahead of the read of the kind, once"
     );
-    assert_eq!(drained(reader), b"");
+}
+
+#[test]
+fn a_probe_of_the_output_s_kind_that_stalls_ends_the_line_at_its_bound_and_no_byte_follows_it() {
+    a_line_over_a_stalled_probe(|stream| said(stream, &"kestrike-soak: line", BOUND));
+}
+
+/// The sink's descriptor has its kind probed where it is built: the descriptor's first attempt, which probes the kind
+/// and writes nothing, runs on the calling thread, ahead of the output thread and of the line's deadline. It is given
+/// the line's bytes, as the writer's own first attempt is. The stand-in holds that thread for [`SLACK`], so the upper
+/// bound of [`at_the_bound`] fails.
+#[test]
+#[should_panic(expected = "the caller waited")]
+fn negative_control_a_probe_of_the_kind_on_the_calling_thread_holds_the_caller_past_the_line_s_bound()
+ {
+    a_line_over_a_stalled_probe(|stream| {
+        let line = "kestrike-soak: line\n";
+        let mut probed = Descriptor::new(std::fs::File::from(stream.try_clone_to_owned()?));
+        let _ = probed.attempt(line.as_bytes());
+        Threaded::new(probed, BOUND)?.print(line.to_owned())
+    });
+}
+
+#[test]
+fn the_hardware_cases_entry_refuses_a_line_at_its_bound_while_the_probe_of_the_output_s_kind_stalls()
+ {
+    let (_release, _named) = stalled_probe();
+    let (_reader, writer) = pipe();
+    let saying = Instant::now();
+    let stalled = complain_within(writer.as_fd(), "kestrike-soak: line", BOUND);
+    at_the_bound(saying.elapsed(), &stalled);
+    timed_out(stalled);
 }
 
 struct Masked(std::sync::mpsc::Sender<[bool; 3]>);
