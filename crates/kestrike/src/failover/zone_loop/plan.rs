@@ -2210,10 +2210,6 @@ impl<'a> Zone<'a> {
         let others = hosts.into_iter().filter(|&host| host != record.owner);
         let hosts = core::iter::once(record.owner).chain(others);
         let held = pending(records).is_some_and(|receipt| receipt.held);
-        let complete = standby.is_some_and(|standby| {
-            volume.deposed(record.owner).is_some() && volume.fenced_beside(standby).is_ok()
-        });
-        let before = self.awaited.len();
         for host in hosts.filter(|&host| record.standby != Some(host)) {
             let Some((seq, entry)) = volume.latest_entry(host) else {
                 self.awaited.push(Step::ReleaseAttach { shard, host });
@@ -2237,7 +2233,12 @@ impl<'a> Zone<'a> {
                 self.awaited.push(Step::ReleaseAttach { shard, host });
             }
         }
-        if nominated && complete && self.awaited.len() == before {
+        let complete = |standby| {
+            let marked = volume.deposed(record.owner).is_some();
+            marked && volume.fenced_beside(standby).is_ok()
+        };
+        let named = self.awaited.iter().any(|step| step.shard() == shard);
+        if nominated && !named && standby.is_some_and(complete) {
             let host = record.owner;
             self.awaited.push(Step::ReleaseAttach { shard, host });
         }
