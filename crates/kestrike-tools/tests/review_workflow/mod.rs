@@ -1452,16 +1452,17 @@ fn a_base_branch_named_as_the_default_branch_passes_the_first_step() {
 /// The step's `env` stands in the environment of the body's process, so a child process reads both
 /// names. It reads no variable of the diff step's `env`: a step's `env` reaches that step alone.
 /// `printenv` prints the value of each variable it finds, in the order of its arguments, and exits 1
-/// where it misses one.
+/// where it misses one. Neither name is `main`, the diff step's `BASE_REF`, so each printed value
+/// tells its variable.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_child_process_of_the_first_steps_body_reads_both_names_and_no_variable_of_the_diff_step() {
     let body = "printenv BASE_BRANCH DEFAULT_BRANCH GH_TOKEN BASE_REF HEAD_SHA";
     let read = End {
-        stdout: "Main\nmain\n".to_owned(),
+        stdout: "release\ntrunk\n".to_owned(),
         ..compared(1, "")
     };
-    assert_eq!(left(children::first_step(body, "Main", "main")), read);
+    assert_eq!(left(children::first_step(body, "release", "trunk")), read);
 }
 
 /// The runner starts a step that names no `shell` as `bash -e`, without `pipefail`. A compare that
