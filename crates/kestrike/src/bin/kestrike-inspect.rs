@@ -2369,7 +2369,9 @@ mod scan_tests {
     /// unit's first read, so a scan that named its first read, its last whole one or the unit fails the
     /// words. The reads the scan asks are the whole scan's reads up to the refused one: a scan that asked
     /// the refused read again fails them. The first record's line is held at the refused read, the clock
-    /// being still: a scan that dropped what it held behind a failed read fails the output.
+    /// being still: a scan that dropped what it held behind a failed read fails the output. Over an output
+    /// that refuses the held line the scan ends by the read all the same: a scan that let the error of that
+    /// last write through under the read's words fails the error's kind.
     #[test]
     fn a_failed_read_is_named_by_its_own_length_and_offset_and_ends_the_scan() {
         let mut bytes = vec![0; 3 * UNIT];
@@ -2425,6 +2427,13 @@ mod scan_tests {
             "{}",
             ended.written
         );
+
+        let unwritten = scan(&bytes, Duration::ZERO, Some(offset), 1);
+        assert_eq!(
+            unwritten.ended, ended.ended,
+            "the read's words and its error, over an output that refuses the held line"
+        );
+        assert_eq!(unwritten.written, "image\n");
     }
 
     /// A write that fails behind the image's line ends the scan at that write, in the words of a write. The
