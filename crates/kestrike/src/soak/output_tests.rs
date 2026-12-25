@@ -527,11 +527,12 @@ fn stalled_probe() -> (
 }
 
 /// The caller's wait on a line whose probe stalls ends at the line's bound: no sooner, and short of [`SLACK`], the
-/// time the stand-in holds a probe that no one releases.
-fn at_the_bound(waited: Duration) {
+/// time the stand-in holds a probe that no one releases. The lower bound's message names `ended`, the line's result,
+/// since a line that ends ahead of its bound ends with the error that cut it short.
+fn at_the_bound(waited: Duration, ended: &std::io::Result<()>) {
     assert!(
         waited >= BOUND,
-        "the line ended {waited:?} behind its call, short of its bound of {BOUND:?}"
+        "the line ended {waited:?} behind its call, short of its bound of {BOUND:?}, with {ended:?}"
     );
     assert!(
         waited < SLACK,
@@ -549,7 +550,7 @@ fn a_line_over_a_stalled_probe(say: fn(BorrowedFd<'_>) -> std::io::Result<()>) {
     let waited = saying.elapsed();
     drop(writer);
     drop(release);
-    at_the_bound(waited);
+    at_the_bound(waited, &stalled);
     timed_out(stalled);
     // The pipe hangs up once the output thread has closed its descriptor, so every report of a probe stands by then.
     assert_eq!(drained(reader), b"");
@@ -586,7 +587,7 @@ fn the_hardware_cases_entry_refuses_a_line_at_its_bound_while_the_probe_of_the_o
     let (_reader, writer) = pipe();
     let saying = Instant::now();
     let stalled = complain_within(writer.as_fd(), "kestrike-soak: line", BOUND);
-    at_the_bound(saying.elapsed());
+    at_the_bound(saying.elapsed(), &stalled);
     timed_out(stalled);
 }
 
