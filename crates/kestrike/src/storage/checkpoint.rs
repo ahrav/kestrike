@@ -72,8 +72,9 @@ pub use super::recovery::checkpoint::{
 };
 use super::recovery::checkpoint::{Counted, Members, encode_counted};
 use super::recovery::delta::blocks as delta_blocks;
-use super::recovery::delta_replay::{bytes as replay_bytes, lsns, region_end};
+use super::recovery::delta_replay::{bytes as replay_bytes, region_end, replayed};
 pub use super::recovery::suffix::SuffixLimits;
+use super::recovery::suffix::widest_span;
 pub use super::recovery::{CaptureEpoch, CutIntact};
 use super::store::{Client, Read, Store, StoreError, Version, WatermarkLog};
 pub use super::volume::PlacementRefusal;
@@ -1016,6 +1017,51 @@ pub struct SuffixBounds {
     pub margin: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoundsRefusal {
+    Limits,
+    Margin { margin: u64, span: u64 },
+    Step { step: u64, span: u64 },
+    Region { step: u64, margin: u64, region: u64 },
+}
+
+impl SuffixBounds {
+    /// # Errors
+    ///
+    /// If several checks fail, `admitted` returns the first error in this order: [`BoundsRefusal::Limits`],
+    /// [`BoundsRefusal::Margin`], [`BoundsRefusal::Step`].
+    pub fn admitted(&self) -> Result<(), BoundsRefusal> {
+        let (margin, step, span) = (self.margin, self.step, widest_span());
+        if !self.limits.bounded() {
+            return Err(BoundsRefusal::Limits);
+        }
+        if margin < span {
+            return Err(BoundsRefusal::Margin { margin, span });
+        }
+        if step <= span {
+            return Err(BoundsRefusal::Step { step, span });
+        }
+        Ok(())
+    }
+
+    /// # Errors
+    ///
+    /// `admitted_over` propagates errors from [`SuffixBounds::admitted`]. If that check succeeds, `admitted_over`
+    /// returns [`BoundsRefusal::Region`] when `step > region` or `margin >= region`.
+    pub fn admitted_over(&self, region: u64) -> Result<(), BoundsRefusal> {
+        self.admitted()?;
+        let (step, margin) = (self.step, self.margin);
+        if step > region || margin >= region {
+            return Err(BoundsRefusal::Region {
+                step,
+                margin,
+                region,
+            });
+        }
+        Ok(())
+    }
+}
+
 /// `open_suffix` opens the log after the store committed the tenure's suffix and [`settled_floor`] returns a floor, so the store records each range before the log admits a change into that range.
 /// `open_suffix` reuses the last suffix's reservation when its session matches `possible.tenure`'s session.
 /// When the last suffix is absent or belongs to another session, `open_suffix` requests a reservation at [`suffix_start`] only if `SuffixLog::place` places a previously unopened log there (`PlacedBeforeReserved`).
@@ -1460,8 +1506,7 @@ impl SlotReader {
         (limits, destinations): (&LoadLimits, usize),
         read_len: u64,
     ) -> Result<usize, ReaderRefusal> {
-        let blocks = (ancestry.iter())
-            .map(|suffix| lsns(suffix, cut, layout))
+        let blocks = replayed(ancestry, cut, layout)
             .try_fold(0u64, |sum, lsns| {
                 sum.checked_add(lsns.end.saturating_sub(lsns.start))
             })
@@ -1563,9 +1608,7 @@ impl SlotReader {
             .and_then(|end| end.checked_mul(unit))
             .filter(|end| end.checked_add(READ_LEN).is_some())
             .ok_or(ReaderRefusal::Slot)?;
-        let runs: Vec<(u64, u64)> = ancestry
-            .iter()
-            .map(|suffix| lsns(suffix, cut, layout))
+        let runs: Vec<(u64, u64)> = replayed(ancestry, cut, layout)
             .filter(|lsns| lsns.start < lsns.end)
             .map(|lsns| (lsns.start, lsns.end))
             .rev()
