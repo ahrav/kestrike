@@ -272,7 +272,7 @@ fn a_requested_transfer_hands_the_shard_to_its_standby_which_serves_every_acknow
 
 /// How the store answers the transfer write, the first write that names the standby owner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Answer {
+pub(crate) enum Answer {
     /// The store commits and acknowledges it.
     Commit,
     /// The reply is lost; the write commits when `commit`.
@@ -471,7 +471,7 @@ struct Requested {
 }
 
 /// The request a tenure receives once its open settles, sealed for the tenure the record then names.
-type Request = fn(&ShardRecord) -> Vec<u8>;
+pub(crate) type Request = fn(&ShardRecord) -> Vec<u8>;
 
 /// Whether the request goes out on a turn, from whether a roll runs then.
 type Deliver = fn(bool) -> bool;
@@ -489,7 +489,7 @@ fn at_open(_: bool) -> bool {
     true
 }
 
-fn transfer_request(record: &ShardRecord) -> Vec<u8> {
+pub(crate) fn transfer_request(record: &ShardRecord) -> Vec<u8> {
     let target = record
         .standby
         .unwrap_or(crate::failover::takeover::tests::c_host());
@@ -1002,7 +1002,10 @@ fn a_transfer_whose_lane_refuses_its_submit_issues_no_write_and_restarts_once() 
 /// and the transfer write met `answer`: those the link took on each turn, then the exit turn's status from the
 /// link. Nothing in this harness holds the link's cell, so every turn's publication reaches it. A status before the
 /// owner observed a shard view carries no entry and is left out, and every status after the first entry carries one.
-fn published(request: Request, answer: Answer) -> Vec<crate::failover::report::VolumeEntry> {
+pub(crate) fn published(
+    request: Request,
+    answer: Answer,
+) -> Vec<crate::failover::report::VolumeEntry> {
     use crate::host::link::Link;
     let link: &'static Link = Box::leak(Box::default());
     let statuses = std::cell::RefCell::new(Vec::new());

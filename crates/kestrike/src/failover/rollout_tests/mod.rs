@@ -38,6 +38,7 @@ mod reopen;
 mod rules;
 mod send;
 mod succession;
+mod sweep;
 mod unknown_build;
 mod wait;
 mod wide;
