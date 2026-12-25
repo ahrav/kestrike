@@ -206,7 +206,7 @@ fn opening(seed: u64, crowded: bool) -> (usize, Vec<Timed>) {
                 (handoff(5), 20, None),
             ],
         ),
-        0 if seed % 32 == 0 => (0, even(vec![install(false), renew(false), renew(true)])),
+        0 if seed.is_multiple_of(32) => (0, even(vec![install(false), renew(false), renew(true)])),
         _ => return (seed as usize / 8 % 4, Vec::new()),
     };
     if crowded {
