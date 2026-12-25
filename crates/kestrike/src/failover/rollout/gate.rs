@@ -185,6 +185,7 @@ pub struct Wave {
 
 /// The controller's authorization of one wave toward one target digest, valid while the gate's clock reads below
 /// `until_us`. The controller mints `until_us` on the clock of the gate that evaluates it.
+/// `Gate::start_head` installs an authorization only if `until_us` is at most the gate's clock plus `authorization_us`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Authorization {
     pub wave: Wave,
@@ -349,7 +350,7 @@ pub enum Decision {
 /// the handoff's owner host, or for `Unreleased` the owner host or the target. The gate refuses a `Handoff` whose
 /// target stands under a move [`Reason::HostMove`] ahead of those checks, so a `Move` names the owner host. Every
 /// other refusal, a `Busy` of another command included, stands with `None` beside it.
-/// A `Start` or `Rollback` carries its first format fault when the format-list checks return `Digest` or `Incompatible`.
+/// A `Start` or `Rollback` carries its first format fault when the format checks return `Digest` or `Incompatible`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Detail {
     /// `host` stands under the move `id` outside the gate, until that move's `HostMoved`.
@@ -379,7 +380,7 @@ pub enum Detail {
     /// preserves the logged admission time in `logged_us`. The tick pairs each new admission with `None`.
     Receipt,
     /// `Digest` identifies the digest whose lookup in the release's format list failed.
-    /// `Some(host)` identifies the host whose fresh report supplied that digest, and `None` marks the release's target.
+    /// `Some(host)` identifies the host whose fresh report supplied the digest, and `None` marks the release's target.
     Digest {
         host: Option<Host>,
         digest: [u8; 32],
@@ -3200,6 +3201,8 @@ impl Gate {
                 && granted.wave == authorization.wave
                 && authorization.until_us <= granted.until_us
         };
+        // `Rollback` checks for a copy against `highest_us`, also on a lapsed wave.
+        // `Start` checks for a copy against the held `until_us` only while the wave stays live.
         let copied = (self.wave.as_ref()).is_some_and(|started| {
             let held = match rollback {
                 true => Authorization {
