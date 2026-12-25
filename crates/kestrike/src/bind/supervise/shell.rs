@@ -212,20 +212,21 @@ thread_local! {
 /// under this supervisor, each with every child reaped.
 ///
 /// The calling process owes the shell three things. It calls from the thread it runs on to its end, since
-/// the kernel's signal to a child at its starter's end is tied to that thread. It leaves `SIGCHLD` at an
-/// action other than ignore and reaps no child of its own but through this call: the shell opens a child's
-/// descriptor by the process ID the spawn returned, which names that child only while nothing else has
-/// reaped it, and the kernel releases the children of a process that ignores `SIGCHLD` at their ends, so
+/// the kernel's signal to a child at its starter's end is tied to that thread. It leaves `SIGCHLD` neither
+/// ignored nor set with `SA_NOCLDWAIT`, and reaps no child of its own but through this call: the shell opens
+/// a child's descriptor by the process ID the spawn returned, which names that child only while nothing
+/// else has reaped it, and under either setting the kernel releases a process's children at their ends, so
 /// that the shell could not read them. And it hands an error stream that does not block
 /// ([`Supervision::err`]).
 ///
 /// # Errors
 ///
 /// [`Failed`], with what the shell could not do. Behind [`Failed::Supervised`] and [`Failed::Record`] no
-/// child was started. Behind every other error a child may still run: the shell has signalled nothing, and
-/// the return closes that child's descriptor and releases the lock of the state directory. The caller then
-/// ends its process, which is what sends that child its `SIGTERM`, and calls `supervise` no more: a further
-/// call of the same process would start a child beside the one that stands.
+/// child was started. Behind every other error a child may still run: the shell signals nothing on that
+/// way out, and the return closes the child's descriptor, where the shell holds one, and releases the lock
+/// of the state directory. The caller then ends its process, at which the kernel sends that child its
+/// `SIGTERM`, and calls `supervise` no more: a further call of the same process would start a child beside
+/// the one that stands.
 pub fn supervise(supervision: Supervision<'_>) -> Result<Stopped, Failed> {
     let Supervision {
         state,

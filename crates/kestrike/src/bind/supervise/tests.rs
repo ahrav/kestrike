@@ -1015,7 +1015,7 @@ fn file_size_limit(bytes: Option<usize>) {
 /// with nothing written. With the limit 20 bytes further a third line is cut there, which leaves a part, and
 /// a fourth is refused with nothing written. With the limit lifted the fifth line closes the part and follows
 /// whole, and no empty line stands behind the refusals. A record that marked a part behind a write that took
-/// nothing would open the third line with a line feed.
+/// nothing would open the third line with a carriage return and a line feed.
 #[test]
 fn a_record_closes_a_part_a_write_left_and_adds_no_line_behind_a_write_that_took_nothing() {
     exact_child::run(
