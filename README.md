@@ -21,10 +21,10 @@ takes. `crates/kestrike/src/bin/` holds the files of `kestrike-bind`,
 `kestrike-client`, `kestrike-inspect`, `kestrike-record`, `kestrike-soak` and
 `kestrike-measure`, and `crates/kestrike-aws/src/bin/kestrike-owner/main.rs`
 is the file of `kestrike-owner`. Of these programs, `kestrike-bind`,
-`kestrike-record` and `kestrike-soak` answer `--help`, with the text of
-`crates/kestrike/help/kestrike-bind.md`, of
-`crates/kestrike/help/kestrike-record.txt` and of
-`crates/kestrike/help/kestrike-soak.txt`, and exit 0.
+`kestrike-record` and `kestrike-soak` answer `--help`, with the texts of
+`crates/kestrike/help/kestrike-bind.md`,
+`crates/kestrike/help/kestrike-record.txt` and
+`crates/kestrike/help/kestrike-soak.txt`.
 Run with `--help` as its only argument, each of the others prints one line or
 its usage and exits 2. The header
 `crates/kestrike-c/include/kestrike.h` states the C interface's calls, and
