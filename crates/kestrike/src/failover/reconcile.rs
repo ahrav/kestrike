@@ -1704,7 +1704,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// The end step of [`Reconciler::end_attach`], [`Reconciler::end_attach_bound`] and
     /// [`Reconciler::end_deposed`]. `listed` is what `end_attach_bound` alone brings: the caller's zone, whose census
     /// proves the exit under another shard's name, and the rows and the listing that bind an unbound entry.
-    // The attribute asks the compiler for the step in each of the two bodies, so the end of an entry that binds
+    // The attribute asks the compiler for the step in each body that calls it, so the end of an entry that binds
     // its own instance passes no instance and carries no branch for one.
     #[inline(always)]
     fn end(
