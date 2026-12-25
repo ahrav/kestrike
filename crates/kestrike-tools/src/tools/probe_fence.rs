@@ -397,7 +397,9 @@ mod recorder {
                 expect.repr()
             )));
         }
-        let exit_status = Integer::from(u64::from(status.unsigned_abs()));
+        // A status that `ran` returns is an exit code, which Linux gives from 0 to 255.
+        let exit_status =
+            Integer::from(u64::try_from(status).expect("an exit code is no negative number"));
         let mut caller = Object::new();
         caller.insert("command", Value::String(identity.clone()));
         caller.insert("output", Value::String(who.clone()));
