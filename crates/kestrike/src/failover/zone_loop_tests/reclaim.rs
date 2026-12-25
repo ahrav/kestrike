@@ -1975,6 +1975,7 @@ fn a_shard_ends_detaches_and_releases_its_own_candidate_s_entry_on_a_volume_whos
     let entry = (cell.volume(1).latest(candidate)).map(|(seq, event)| (seq, event.kind));
     assert_eq!(entry, marked.map(|seq| (seq, EventKind::Gone)));
     assert_eq!(cell.volume(1).shard, Some(shard(2)), "the name stands");
+    cell.clean();
 }
 
 /// The exit keeps the shard's census slot. The scene is the one above with the shard record's attempt count
@@ -2014,6 +2015,7 @@ fn the_exit_under_another_shard_s_name_keeps_the_shard_s_census_slot_until_the_c
         "the candidate's entry: {:?}",
         entry_steps(&seen, candidate)
     );
+    cell.clean();
 }
 
 /// The slot's hold outlasts a survey that could not read the named shard. The scene is the slot's scene above.
