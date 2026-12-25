@@ -762,8 +762,7 @@ fn spells(held: &[u8]) -> (bool, bool) {
 ///   no name, and a start by the new name passes. The keyword `use` opens an import, and so
 ///   does a parameter `$use`, which a call can fill with the keyword, under its plain
 ///   spelling or as `$r#use`, unless `as` or one
-///   `:` stands directly behind it, or `=`, a `:` or a `(` that opens no macro's call
-///   directly ahead of its `$`, where no item can stand. A name `r#use` opens none, so a cast by such a name is
+///   `:` stands directly behind it. A name `r#use` opens none, so a cast by such a name is
 ///   no rename. Inside an import, behind its opening and ahead of the `;` that ends it, one
 ///   outside every bracket opened since and no separator of a repetition, a name `r#use`
 ///   and a parameter `$use` are read in one of two ways. Where the walk of the import
@@ -882,20 +881,12 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
     // Whether the piece at `index` is a parameter `$use` that a call can fill with the
     // keyword. Behind a `$` the word names the parameter whatever spells it, so `$r#use` is
     // one as well. Directly ahead of the keyword `as` it is the operand of a cast, and
-    // directly ahead of one `:` a matcher names it or it stands for a name. Directly behind
-    // `=`, a `:` or a `(` no item can stand, so the parameter there is a part of an
-    // expression or of a path: the `(` of a macro's call alone may hold an item, which the
-    // call can pass on.
+    // directly ahead of one `:` a matcher names it or it stands for a name.
     let filled = |index: usize| {
         let named = mark(index + 1, b':') && !mark(index + 2, b':');
         let cast = plainly(index + 1, b"as");
         let word = at(index) == Some(Piece::Word(b"use"));
-        let item = match index.checked_sub(2).and_then(at) {
-            Some(Piece::Mark(b'=' | b':')) => false,
-            Some(Piece::Mark(b'(')) => index > 2 && mark(index - 3, b'!'),
-            _ => true,
-        };
-        index > 0 && mark(index - 1, b'$') && word && !cast && !named && item
+        index > 0 && mark(index - 1, b'$') && word && !cast && !named
     };
     // Whether a char literal stands behind the piece at `index` with no piece between: the
     // reader makes no piece of one, so the pieces on its two sides look as if one stood behind
@@ -967,8 +958,7 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
             // passes a repetition of that form and reads on, and ends the `use` at the `(` of
             // any other group: it expands nothing. The keyword opens the import, and so does a
             // parameter `$use`, which a call can fill with the keyword, unless `as` or one `:`
-            // stands directly behind it or it stands where no item can. A name `r#use` opens
-            // none: outside an import an `as` behind
+            // stands directly behind it. A name `r#use` opens none: outside an import an `as` behind
             // such a word is a cast or stands in a qualified path. Inside an import whose walk
             // ended ahead of such a word, the walk is taken up at it.
             Piece::Word(b"use") if index >= read && (import || keyword(index) || filled(index)) => {
