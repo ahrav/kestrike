@@ -44,6 +44,7 @@ use crate::failover::route::HighWater;
 mod full_volume;
 mod invalidates;
 mod occupied;
+mod offers;
 mod owners;
 mod session_limits;
 mod sessions;
@@ -2279,10 +2280,13 @@ fn an_operation_waits_for_engine_room_and_ends_owner_unavailable_where_admission
                 [Some(ended[2].decided_us), Some(ended[3].decided_us)],
                 "the turn that retires a request admits one that waited"
             );
-            let pressure = scene.driver.counters().refusals;
-            assert!(
-                pressure.receive_pressure + pressure.request_pressure >= 2,
-                "the engine refused the two that waited: {pressure:?}"
+            // The four gets in flight hold the client's 16 receive boxes, so the fifth is refused for receive room in the first turn and counts once, however many turns it waits. The sixth stands behind it and is offered in no turn until the fifth is admitted: it counts once where that turn refuses it, and not at all where that turn admits it as well.
+            let counted = scene.driver.counters().refusals;
+            let sixth = u64::from(admitted[5] != admitted[4]);
+            assert_eq!(
+                (counted.receive_pressure, counted.request_pressure),
+                (1 + sixth, 0),
+                "the gets that waited, each once at its first refusal: {counted:?}"
             );
             scene.drain();
             scene.withdraw_route();
@@ -2300,25 +2304,38 @@ fn an_operation_waits_for_engine_room_and_ends_owner_unavailable_where_admission
             for request in asked {
                 assert_eq!(unavailable(&mut scene, key(1), request), 0, "no route");
             }
+            let counted = scene.driver.counters().refusals;
+            assert_eq!(
+                (counted.no_session, counted.unrouted),
+                (1, 1),
+                "the get refused before any session and the get refused behind the withdrawn route, each once, and no put or invalidate"
+            );
             scene.drain();
         },
     );
 }
 
-/// What `asked` left where it waits for engine room to its deadline, `wait_us` behind its submit: its terminal, and the refusals for room the engine counted from its submit through the turn that ended it, which the engine counts for a get and not for a put. Under a silent owner four gets hold the engine's four request slots; `asked`, submitted behind them, is pending and unadmitted behind each turn ahead of its deadline while the four hold their slots, a premise held ahead of the return. Where `cancelled`, the operation takes the caller's cancel behind the last of those turns, so the cancel stands on it, with no turn between, when the next turn comes. That turn, the first at or after the deadline, then ends the operation and stamps it with its own time, and the driver sent no datagram and no PUT BEGIN for it.
+/// What `asked` left where it waits for engine room to its deadline, `wait_us` behind its submit: its terminal, and the refusals for room counted from its submit through the turn that ended it: the engine's own for receive room and for a request slot, which the engine counts at each refused offer of a get and at none of a put, and then the driver's for each, which count a get once under a cause and no put. Under a silent owner four gets hold the engine's four request slots; `asked`, submitted behind them, is pending and unadmitted behind each turn ahead of its deadline while the four hold their slots, a premise held ahead of the return. Where `cancelled`, the operation takes the caller's cancel behind the last of those turns, so the cancel stands on it, with no turn between, when the next turn comes. That turn, the first at or after the deadline, then ends the operation and stamps it with its own time, and the driver sent no datagram and no PUT BEGIN for it.
 fn still_waiting_at_its_deadline(
     asked: Request,
     bytes: &[u8],
     wait_us: u64,
     cancelled: bool,
-) -> (Terminal, u64) {
+) -> (Terminal, [u64; 4]) {
     let mut ended = None;
     scene(0x29, |mut scene| {
         scene.open(1);
         scene.silent = true;
+        // The engine client's refused get calls for receive room and for a request slot, then the driver's refused gets for each.
         let refused = |scene: &Scene<'_, '_>| {
-            let refusals = scene.driver.counters().refusals;
-            refusals.request_pressure + refusals.receive_pressure
+            let engine = scene.driver.client().refusals();
+            let driver = scene.driver.counters().refusals;
+            [
+                engine.receive_pressure,
+                engine.request_pressure,
+                driver.receive_pressure,
+                driver.request_pressure,
+            ]
         };
         let holding: Vec<_> = (0..SHAPE.request_slots)
             .map(|_| scene.submit(key(1), Request::Get, &[], 400_000))
@@ -2353,7 +2370,8 @@ fn still_waiting_at_its_deadline(
             terminal.decided_us, deciding_us,
             "the first turn at or after the deadline"
         );
-        let refusals = refused(&scene) - before;
+        let after = refused(&scene);
+        let refusals = std::array::from_fn(|at| after[at] - before[at]);
         let carried = scene.net.borrow().carried() - carried;
         assert_eq!(
             (carried, scene.begins.len()),
@@ -2370,7 +2388,7 @@ fn still_waiting_at_its_deadline(
     ended.expect("the scene ran")
 }
 
-/// A get still waiting for engine room at its deadline never starts: it ends `Expired` in the first turn at or after its deadline, never admitted, by no endpoint, refused by the engine once in each of the five turns it waited and not in the turn that ended it, and the driver sent no datagram for it ([`still_waiting_at_its_deadline`]). The deadline stands on that turn's time and, in the second run, one microsecond ahead of it. A put that waits so ends `NotStarted`, in the case below.
+/// A get still waiting for engine room at its deadline never starts: it ends `Expired` in the first turn at or after its deadline, never admitted, by no endpoint, refused by the engine for receive room once in each of the five turns it waited and not in the turn that ended it, and the driver sent no datagram for it ([`still_waiting_at_its_deadline`]). The four gets in flight hold the engine's 16 receive boxes as well, and no request waits ahead of the get, so each of those turns offers it: the engine's own count holds the five refused offers, and the driver's count holds the one get. The deadline stands on that turn's time and, in the second run, one microsecond ahead of it. A put that waits so ends `NotStarted`, in the case below.
 #[test]
 fn a_get_still_waiting_at_its_deadline_never_starts_and_ends_expired() {
     for wait_us in [5 * ROUND_US, 5 * ROUND_US - 1] {
@@ -2380,7 +2398,11 @@ fn a_get_still_waiting_at_its_deadline_never_starts_and_ends_expired() {
             (Outcome::Expired, None, None),
             "a wait of {wait_us}"
         );
-        assert_eq!(refusals, 5, "one refusal a waiting turn");
+        assert_eq!(
+            refusals,
+            [5, 0, 1, 0],
+            "one refused offer a waiting turn in the engine's count, and the one get in the driver's"
+        );
     }
 }
 
