@@ -22,14 +22,14 @@ use super::record::{Binding, IDENTITY, identity};
 use super::replace::{
     Admit, Change, GENERATION, Held, INTENT, Intent, Report, Side, Store, Unsuperseded,
     admitted_now, between_by, change_record, changed, intended, intent_record, observed_by,
-    recorded, ruled, started_by, succeeded_by, unfinished,
+    recorded, reported, ruled, started_by, succeeded_by, unfinished,
 };
 use super::rules::{Arm, Composition, Event, Opening};
 use super::rules_tests::{KEYS, SEED, pattern};
 use super::state;
 
-pub(super) const A: &str = "SERIALA";
-pub(super) const B: &str = "SERIALB";
+pub(super) const A: &str = "vol0a";
+pub(super) const B: &str = "vol0b";
 pub(super) const VOLUME_A: &str = "vol-0a";
 pub(super) const VOLUME_B: &str = "vol-0b";
 pub(super) const BOOT: &str = "6f2a9a1c-0000-4000-8000-000000000002";
@@ -251,9 +251,9 @@ fn a_replace_start_on_a_second_device_publishes_the_change_and_then_the_identity
         "{\"cycle\":4,\"form\":1,",
         "\"former\":{\"attempts\":1,\"generation\":1,",
         "\"label\":\"0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a\",\"owner\":1,",
-        "\"serial\":\"SERIALA\",\"volume\":\"vol-0a\"},",
+        "\"serial\":\"vol0a\",\"volume\":\"vol-0a\"},",
         "\"ordinal\":2,\"run\":\"made-run-1\",",
-        "\"successor\":{\"serial\":\"SERIALB\",\"volume\":\"vol-0b\"}}\n",
+        "\"successor\":{\"serial\":\"vol0b\",\"volume\":\"vol-0b\"}}\n",
     );
     let stands = state::read(stood.dir(), "cell-intent.2").unwrap();
     assert_eq!(stands.as_deref(), Some(intent));
@@ -264,10 +264,10 @@ fn a_replace_start_on_a_second_device_publishes_the_change_and_then_the_identity
     );
     let record = concat!(
         "{\"cycle\":4,\"form\":1,",
-        "\"former\":{\"attempts\":1,\"generation\":1,\"owner\":1,\"serial\":\"SERIALA\"},",
+        "\"former\":{\"attempts\":1,\"generation\":1,\"owner\":1,\"serial\":\"vol0a\"},",
         "\"observed\":false,\"open\":null,\"ordinal\":2,\"report\":\"harness\",",
         "\"run\":\"made-run-1\",",
-        "\"successor\":{\"attempts\":0,\"generation\":2,\"owner\":1,\"serial\":\"SERIALB\"}}\n",
+        "\"successor\":{\"attempts\":0,\"generation\":2,\"owner\":1,\"serial\":\"vol0b\"}}\n",
     );
     let name = record_name(GENERATION, 2);
     assert_eq!(name, "cell-generation.2");
@@ -275,7 +275,7 @@ fn a_replace_start_on_a_second_device_publishes_the_change_and_then_the_identity
     assert_eq!(read(&name).as_deref(), Some(record));
     let line = concat!(
         "{\"bytes\":67108864,\"cycle\":4,\"form\":1,\"namespace\":\"nvme1n1\",",
-        "\"run\":\"made-run-1\",\"serial\":\"SERIALB\"}\n",
+        "\"run\":\"made-run-1\",\"serial\":\"vol0b\"}\n",
     );
     assert_eq!(read(IDENTITY).as_deref(), Some(line));
     let change = changed(stood.dir(), 2, &stood.base).unwrap().unwrap();
@@ -368,6 +368,11 @@ fn the_act_refuses_with_nothing_written_where_the_last_start_did_not_end_by_a_cl
     let b = device(&pending.base, B);
     let why = refused(&pending, (&b, Some(VOLUME_B)), held(1, 1), 0);
     assert_eq!(why, "start 1 did not end by a clean stop", "a pending end");
+    let untenured = clean();
+    std::fs::remove_file(untenured.dir().join("cell-tenure.1")).unwrap();
+    let b = device(&untenured.base, B);
+    let why = refused(&untenured, (&b, Some(VOLUME_B)), held(1, 1), 0);
+    assert_eq!(why, "start 1 left no tenure record");
     let unopened = stood(&open_of(Opened::Refused, None), Some(Ended::Failed));
     let b = device(&unopened.base, B);
     let why = refused(&unopened, (&b, Some(VOLUME_B)), held(1, 1), 0);
@@ -411,7 +416,7 @@ fn the_act_refuses_with_nothing_written_what_its_state_directory_does_not_admit(
 #[test]
 fn the_act_refuses_with_nothing_written_a_shard_record_that_is_not_the_former_devices() {
     type Plant = fn(&mut Held);
-    let plants: [(&str, Plant); 6] = [
+    let plants: [(&str, Plant); 7] = [
         ("holds no committed label", |held| held.label = None),
         ("states shared reach", |held| held.single = false),
         ("names another host its owner", |held| held.own = false),
@@ -420,6 +425,12 @@ fn the_act_refuses_with_nothing_written_a_shard_record_that_is_not_the_former_de
         }),
         ("names another tenure", |held| held.attempts = 2),
         ("names another tenure", |held| held.generation = 2),
+        (
+            "names another volume active than the former device's",
+            |held| {
+                held.active = "vol-0c".to_owned();
+            },
+        ),
     ];
     for (named, plant) in plants {
         let stood = clean();
@@ -449,7 +460,7 @@ fn a_state_directory_takes_one_change_and_refuses_the_device_that_comes_back() {
         active: VOLUME_B.to_owned(),
         ..held(2, 1)
     };
-    let c = device(&stood.base, "SERIALC");
+    let c = device(&stood.base, "vol0c");
     for (device, volume) in [(&a, "vol-0a"), (&c, "vol-0c")] {
         let why = refused(&stood, (device, Some(volume)), after.clone(), 0);
         let stands = "cell-generation.2 stands, and a state directory takes one generation change";
@@ -503,12 +514,49 @@ fn a_step_that_fails_or_a_record_that_cannot_be_published_ends_the_start_with_ex
         stood.dir().join("cell-generation.2").is_dir(),
         "the entry stays"
     );
-    let identity = state::read(stood.dir(), IDENTITY).unwrap().unwrap();
-    assert!(
-        identity.contains(A),
-        "the identity record stays the former's"
-    );
+    let named = state::read(stood.dir(), IDENTITY).unwrap().unwrap();
+    assert!(named.contains(A), "the identity record stays the former's");
     assert!(unfinished(&stood.base).is_err(), "the cycle is cut");
+
+    let stood = clean();
+    let given = (&stood.base, Event::Replace);
+    let step = stepping(held(1, 1), &calls);
+    let other = identity(&stood.base, "vol0c", NODE);
+    let moving = |lock: &_, volume: &str, admit: Admit<'_>| -> Stepped {
+        let stepped = step(lock, volume, admit);
+        publish(stood.dir(), "cell-generation.2", "another writer's bytes");
+        stepped
+    };
+    let store = Store {
+        held: &read,
+        superseded: &moving,
+    };
+    let b = device(&stood.base, B);
+    let answered = succeeded_by(Ok(b.clone()), given, volumes(), &stood.lock.0, &cut, &store);
+    let (exit, why) = cut.take().expect("a failure");
+    assert_eq!((exit, answered), (1, Err(why.clone())));
+    let kept = state::read(stood.dir(), "cell-generation.2").unwrap();
+    assert_eq!(kept.as_deref(), Some("another writer's bytes"), "{why}");
+
+    let stood = clean();
+    let given = (&stood.base, Event::Replace);
+    let renaming = |_: &_| -> Result<Held, String> {
+        publish(stood.dir(), IDENTITY, &other);
+        Ok(held(1, 1))
+    };
+    let step = stepping(held(1, 1), &calls);
+    let store = Store {
+        held: &renaming,
+        superseded: &step,
+    };
+    let observed = (Some(VOLUME_A.to_owned()), Some(VOLUME_B.to_owned()));
+    let answered = succeeded_by(Ok(b), given, observed, &stood.lock.0, &cut, &store);
+    let moved = format!("{PREFIX}cell-identity changed behind its admission");
+    assert_eq!(answered, Err(moved.clone()));
+    assert_eq!(cut.take(), Some((1, moved)));
+    let standing = state::read(stood.dir(), IDENTITY).unwrap();
+    assert_eq!(standing, Some(other), "the other writer's identity stays");
+    assert_eq!(admitted_now(), None);
 }
 
 #[test]
@@ -538,7 +586,7 @@ fn a_replace_start_of_a_stated_kind_names_the_successor_and_leaves_the_generatio
     assert_eq!((ran.answered, ran.cut, ran.calls), (Ok(b), None, (1, 0)));
     let line = concat!(
         "{\"bytes\":67108864,\"cycle\":4,\"form\":1,\"namespace\":\"nvme1n1\",",
-        "\"run\":\"made-run-1\",\"serial\":\"SERIALB\"}\n",
+        "\"run\":\"made-run-1\",\"serial\":\"vol0b\"}\n",
     );
     let read = state::read(stood.dir(), IDENTITY).unwrap();
     assert_eq!(read.as_deref(), Some(line));
@@ -656,11 +704,11 @@ fn a_refused_open_of_a_blank_device_changes_the_generation_and_records_that_open
     assert_eq!(stepped, (0, 1, Some("BlankDevice".to_owned())));
     let record = concat!(
         "{\"cycle\":4,\"form\":1,",
-        "\"former\":{\"attempts\":2,\"generation\":1,\"owner\":1,\"serial\":\"SERIALA\"},",
+        "\"former\":{\"attempts\":2,\"generation\":1,\"owner\":1,\"serial\":\"vol0a\"},",
         "\"observed\":true,",
         "\"open\":{\"code\":\"BlankDevice\",\"elapsed_us\":7000000,\"ordinal\":2},",
         "\"ordinal\":3,\"report\":\"open\",\"run\":\"made-run-1\",",
-        "\"successor\":{\"attempts\":0,\"generation\":2,\"owner\":1,\"serial\":\"SERIALB\"}}\n",
+        "\"successor\":{\"attempts\":0,\"generation\":2,\"owner\":1,\"serial\":\"vol0b\"}}\n",
     );
     let read = state::read(observed.stood.dir(), "cell-generation.3").unwrap();
     assert_eq!(read.as_deref(), Some(record));
@@ -742,6 +790,21 @@ fn an_open_that_reads_no_lost_disk_or_a_store_that_moved_leaves_the_generation()
         assert!(why.contains("cell-generation.3"), "{staged}: {why}");
     }
 
+    let untenured = lost(&blank(), Some(Ended::Failed));
+    std::fs::remove_file(untenured.stood.dir().join("cell-tenure.2")).unwrap();
+    assert_eq!(
+        untenured.refused(held(1, 2)),
+        "start 2 left no tenure record"
+    );
+
+    let mut launched = lost(&blank(), Some(Ended::Failed));
+    launched.stood.base.launch = Some(super::inputs::Launch {
+        id: "0123456789abcdef0123456789abcdef".to_owned(),
+        state: (0, 0),
+    });
+    let why = launched.refused(held(1, 2));
+    assert_eq!(why, "cell-open.2 is no open record of this launch");
+
     let later = lost(&blank(), Some(Ended::Failed));
     let third = start_record(&later.stood.base, 3, BOOT, (1, None, None), true);
     publish(later.stood.dir(), &record_name("start", 3), &third);
@@ -785,6 +848,7 @@ fn a_start_that_admits_a_successor_runs_a_second_pass_under_the_successor_s_cach
         let volumes = (Some(VOLUME_A), Some(VOLUME_B));
         let ran = run_on(&stood, Event::Replace, &b, volumes, held(1, 1));
         assert_eq!(ran.cut, None);
+        reported(&Err(Vec::new()));
         1
     };
     let between = Cell::new(0);
@@ -808,21 +872,27 @@ fn a_start_that_admits_a_successor_runs_a_second_pass_under_the_successor_s_cach
         (1, 1),
         "no admission, one pass"
     );
-    let stood_open = clean();
-    let opening_pass = |_: super::commands::Var<'_>| {
-        seen.borrow_mut().push(None);
-        let volumes = (Some(VOLUME_A), Some(VOLUME_B));
-        let ran = run_on(&stood_open, Event::Replace, &b, volumes, held(1, 1));
-        assert_eq!(ran.cut, None);
-        0
-    };
-    assert_eq!(started_by(&var, &opening_pass, successor(), &changed), 0);
-    let single = (seen.take().len(), between.get(), admitted_now());
-    assert_eq!(
-        single,
-        (1, 1, None),
-        "a first owner that opens ends the start"
-    );
+    for (exit, unopened) in [
+        (0, Ok(())),
+        (1, Err(vec!["standard output: TimedOut".to_owned()])),
+        (
+            1,
+            Err(vec!["the unit ended with no open record".to_owned()]),
+        ),
+    ] {
+        let stood = clean();
+        let unreported = |_: super::commands::Var<'_>| {
+            seen.borrow_mut().push(None);
+            let volumes = (Some(VOLUME_A), Some(VOLUME_B));
+            let ran = run_on(&stood, Event::Replace, &b, volumes, held(1, 1));
+            assert_eq!(ran.cut, None);
+            reported(&unopened);
+            exit
+        };
+        assert_eq!(started_by(&var, &unreported, successor(), &changed), exit);
+        let single = (seen.take().len(), between.get(), admitted_now());
+        assert_eq!(single, (1, 1, None), "{unopened:?}: one pass and no step");
+    }
     let unnamed = (
         name,
         Err("KESTRIKE_CELL_SUCCESSOR_VOLUME: a cache's name".to_owned()),
@@ -844,6 +914,7 @@ fn a_start_that_admits_a_successor_runs_a_second_pass_under_the_successor_s_cach
             let volumes = (Some(VOLUME_A), Some(VOLUME_B));
             let ran = run_on(&stood, Event::Replace, &b, volumes, held(1, 1));
             assert_eq!(ran.cut, None);
+            reported(&Err(Vec::new()));
             1
         };
         let cut = |_: &Intent| Err(ended.clone());
@@ -882,7 +953,7 @@ fn observed() -> Change {
 }
 
 #[test]
-fn a_generation_record_reads_back_whole_and_refuses_every_other_line() {
+fn a_generation_record_reads_back_by_its_nine_members_and_lets_further_members_stand() {
     let scratch = Scratch::new();
     let (dir, base) = (scratch.path(), base(scratch.path()));
     assert_eq!(changed(dir, 2, &base), Ok(None));
@@ -893,6 +964,33 @@ fn a_generation_record_reads_back_whole_and_refuses_every_other_line() {
     let opened = change_record(&base, 2, &observed());
     publish(dir, &name, &opened);
     assert_eq!(changed(dir, 2, &base), Ok(Some(observed())));
+    let members: Vec<String> = serde_json::from_str::<Value>(&line)
+        .unwrap()
+        .as_object()
+        .map(|members| members.keys().cloned().collect())
+        .unwrap();
+    let nine = [
+        "cycle",
+        "form",
+        "former",
+        "observed",
+        "open",
+        "ordinal",
+        "report",
+        "run",
+        "successor",
+    ];
+    assert_eq!(members, nine, "the record holds nine members");
+    let further = |line: &str| {
+        line.replace("{\"cycle\"", "{\"attached\":\"vol-0c\",\"cycle\"")
+            .replace(",\"report\"", ",\"peer\":{\"owner\":2},\"report\"")
+    };
+    for (line, change) in [(&line, change()), (&opened, observed())] {
+        let more = further(line);
+        assert!(more.contains("attached") && more.contains("peer"), "{more}");
+        publish(dir, &name, &more);
+        assert_eq!(changed(dir, 2, &base), Ok(Some(change)), "{more}");
+    }
     let other = Base {
         cycle: base.cycle + 1,
         ..base.clone()
@@ -903,20 +1001,33 @@ fn a_generation_record_reads_back_whole_and_refuses_every_other_line() {
         line.replace("\"observed\":false", "\"observed\":true"),
         line.replace("\"report\":\"harness\"", "\"report\":\"reader\""),
         line.replace("\"report\":\"harness\"", "\"report\":\"open\""),
+        line.replace("\"open\":null", "\"open\":{}"),
         opened.replace("\"report\":\"open\"", "\"report\":\"harness\""),
         opened.replace("\"observed\":true", "\"observed\":false"),
         opened.replace("\"elapsed_us\":7000000", "\"elapsed_us\":\"7\""),
         opened.replace("\"code\":\"BlankDevice\",", ""),
         line.replace("\"owner\":1,", ""),
-        line.replace("\"ordinal\":2", "\"ordinal\":2,\"read\":true"),
+        line.replace("\"owner\":1,", "\"owner\":1,\"reach\":\"shared\","),
         line.replace("\"attempts\":0", "\"attempts\":4294967296"),
+        line.replace("\"observed\":false,", ""),
+        line.replace("\"open\":null,", ""),
+        line.replace("\"report\":\"harness\",", ""),
         line.replace("{\"cycle\"", "{\"cycle\":9,\"cycle\""),
+        line.replace(
+            "\"observed\":false",
+            "\"observed\":false,\"observed\":false",
+        ),
+        line.replace("\"open\":null", "\"open\":null,\"open\":null"),
+        line.replace("\"owner\":1,", "\"owner\":1,\"owner\":1,"),
         line.trim_end().to_owned(),
         String::new(),
     ];
-    for line in lines {
-        publish(dir, &name, &line);
-        assert!(changed(dir, 2, &base).is_err(), "{line}");
+    for wrong in lines {
+        assert!(wrong != line && wrong != opened, "{wrong}");
+        for wrong in [further(&wrong), wrong] {
+            publish(dir, &name, &wrong);
+            assert!(changed(dir, 2, &base).is_err(), "{wrong}");
+        }
     }
 }
 
@@ -991,7 +1102,7 @@ fn a_check_of_a_replace_reads_check_4_without_a_generation_record_of_the_two_ope
         |change| change.successor.attempts = 1,
         |change| change.successor.owner = 2,
         |change| change.successor.serial = A.to_owned(),
-        |change| change.successor.serial = "SERIALC".to_owned(),
+        |change| change.successor.serial = "vol0c".to_owned(),
         |change| {
             change.report = Report::Open {
                 ordinal: 1,
@@ -1330,6 +1441,8 @@ fn start_hands_its_probe_to_the_act_under_its_locks_and_check_reads_the_record_a
     assert!(locked.is_some_and(|locked| Some(locked) < launched.find(probe)));
     let recorded = launched.find("letrecord=start_record(base,ordinal,");
     assert!(launched.find(probe) < recorded, "{launched}");
+    let told = "#[cfg(test)]super::replace::reported(&unopened);drop(cycle);exit_told(unopened)";
+    assert!(launched.ends_with(told), "{launched}");
 
     let checked = body_of(source, "\npub(crate) fn checked<");
     let places = [
@@ -1376,8 +1489,23 @@ fn the_step_between_the_passes_runs_under_the_lifecycle_lock_and_the_owner_lock(
         let file = std::fs::File::open(state.join(name)).unwrap();
         matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock))
     };
+    const FIRST: &str = "fedcba9876543210fedcba9876543210";
+    let first = || {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::metadata(&state).unwrap();
+        super::inputs::Launch {
+            id: FIRST.to_owned(),
+            state: (meta.dev(), meta.ino()),
+        }
+    };
     let locked = |_: &OwnerLock, base: &Base, boot: &str| {
         ran.set(ran.get() + 1);
+        let launch = base.launch.as_ref().map(|launch| launch.id.as_str());
+        assert_eq!(
+            launch,
+            Some(FIRST),
+            "the records are read as the first pass's launch"
+        );
         assert_eq!(
             (base.run.as_str(), base.cycle, boot),
             ("made-run-1", 4, BOOT)
@@ -1393,7 +1521,7 @@ fn the_step_between_the_passes_runs_under_the_lifecycle_lock_and_the_owner_lock(
     };
     let boot = || Some(BOOT.to_owned());
     let text = |ended: Unsuperseded| format!("{ended:?}");
-    let stepped = || between_by(&var, (own_euid(), boot()), &locked).map_err(text);
+    let stepped = || between_by(&var, (own_euid(), boot()), Some(first()), &locked).map_err(text);
     let ended = super::measure_steps_tests::freed(stepped);
     assert_eq!((ended, ran.get()), (Ok(()), 1));
     assert!(
@@ -1402,10 +1530,17 @@ fn the_step_between_the_passes_runs_under_the_lifecycle_lock_and_the_owner_lock(
     );
 
     let taken = lifecycle(&state).unwrap();
-    let ended = between_by(&var, (own_euid(), boot()), &locked);
+    let ended = between_by(&var, (own_euid(), boot()), None, &locked);
     assert_eq!(ended, Err(Unsuperseded::Refused(BUSY.to_owned())));
     drop(taken);
-    let ended = between_by(&var, (own_euid(), None), &locked);
+    let elsewhere = super::inputs::Launch {
+        id: "0123456789abcdef0123456789abcdef".to_owned(),
+        state: (0, 0),
+    };
+    let ended = between_by(&var, (own_euid(), boot()), Some(elsewhere), &locked);
+    let other = "the state directory is another than the first owner's start held";
+    assert_eq!(ended, Err(Unsuperseded::Refused(other.to_owned())));
+    let ended = between_by(&var, (own_euid(), None), None, &locked);
     let unread = "the host's boot id is unreadable";
     assert_eq!(ended, Err(Unsuperseded::Refused(unread.to_owned())));
     assert_eq!(ran.get(), 1, "a refusal ahead of the step runs no step");
@@ -1442,7 +1577,7 @@ fn the_kind_s_start_and_the_step_between_its_passes_hold_their_calls_by_their_te
     let commands = include_str!("commands.rs");
     for (command, guard) in [
         (
-            "\npub(crate) fn filled<",
+            "\npub(crate) fn filled_by<",
             "super::replace::unfinished(&exercise.base)?;",
         ),
         (

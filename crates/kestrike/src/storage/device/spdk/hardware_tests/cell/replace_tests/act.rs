@@ -199,9 +199,9 @@ fn refused_with(setup: &Setup, base: &Base, (serial, volume): (&str, &str)) -> S
 }
 
 #[test]
-fn the_cycle_changes_the_generation_through_the_stores_step_on_each_single_reach() {
+fn a_volume_named_by_its_id_changes_the_generation_through_the_store_s_step_on_a_played_report() {
     let _gated = crate::storage::gated();
-    for reached in &REACHES {
+    for reached in &REACHES[1..] {
         let reach = reached.reach;
         let _assumed = crate::storage::device::assume_supplies(reached.kind);
         let mut setup = Setup::new();
@@ -262,6 +262,21 @@ fn the_cycle_changes_the_generation_through_the_stores_step_on_each_single_reach
 }
 
 #[test]
+fn a_stated_serial_with_no_successor_name_is_refused_ahead_of_a_played_report() {
+    let _gated = crate::storage::gated();
+    let reached = &REACHES[0];
+    let _assumed = crate::storage::device::assume_supplies(reached.kind);
+    let mut setup = Setup::new();
+    mapped(&mut setup, reached, reached.a);
+    let a = served(&mut setup, reached.reach);
+    let base = cycle_of(&setup, reached.a.0, &a.open);
+    let why = refused_with(&setup, &base, reached.b);
+    let named = "the store's shard record names another volume active than the former device's";
+    assert_eq!(why, named);
+    assert_eq!(unfinished(&base), Ok(()), "no intent is written");
+}
+
+#[test]
 fn a_report_of_another_tenure_is_retained_and_the_store_stays_as_it_stood() {
     let _gated = crate::storage::gated();
     let reached = &REACHES[0];
@@ -287,7 +302,7 @@ fn a_report_of_another_tenure_is_retained_and_the_store_stays_as_it_stood() {
 #[test]
 fn the_store_refuses_an_uncommitted_label_a_shared_reach_and_a_second_run() {
     let _gated = crate::storage::gated();
-    let reached = &REACHES[0];
+    let reached = &REACHES[1];
     let _assumed = crate::storage::device::assume_supplies(reached.kind);
     let pair = crate::storage::gate_fixture::own();
     let cold = open_of(Opened::Cold, Some((1, 1)));
@@ -321,7 +336,7 @@ fn the_store_refuses_an_uncommitted_label_a_shared_reach_and_a_second_run() {
 #[test]
 fn the_former_device_behind_the_change_is_refused_by_the_stores_record_and_takes_no_command() {
     let _gated = crate::storage::gated();
-    for reached in &REACHES {
+    for reached in &REACHES[1..] {
         let reach = reached.reach;
         let _assumed = crate::storage::device::assume_supplies(reached.kind);
         let mut setup = Setup::new();
