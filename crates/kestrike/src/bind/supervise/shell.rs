@@ -227,6 +227,19 @@ pub fn supervise(supervision: Supervision<'_>) -> Result<Stopped, Failed> {
     shell.run(stop)
 }
 
+/// One reading of `clock` in microseconds, for the shell's waits and the record's times. A clock that refuses
+/// a reading, as the boot clock does behind a suspend it detected until that is acknowledged, is
+/// acknowledged and read once more: the shell's times bound no promise, so the time a suspend took counts as
+/// time that passed, and a backoff that ended inside it has ended. A clock that refuses that reading as well
+/// repeats `last`.
+pub(super) fn reading(clock: &mut impl ServingClock, last: u64) -> u64 {
+    if let Some(now_us) = clock.now_us() {
+        return now_us;
+    }
+    clock.clear_suspend();
+    clock.now_us().unwrap_or(last)
+}
+
 struct Shell<'s> {
     core: Core,
     keeper: Unpublished,
@@ -295,9 +308,9 @@ impl Shell<'_> {
         }
     }
 
-    /// The boot clock's reading in microseconds; a read the clock refuses repeats the last one.
+    /// The boot clock's reading in microseconds, by [`reading`].
     fn now_us(&mut self) -> u64 {
-        self.read_us = self.clock.now_us().unwrap_or(self.read_us);
+        self.read_us = reading(&mut self.clock, self.read_us);
         self.read_us
     }
 

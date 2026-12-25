@@ -24,7 +24,7 @@ use super::super::descriptor;
 use super::super::fixture::{make_fifo, temp_base};
 use super::child::{Child, Launch, launch};
 use super::record::Record;
-use super::shell::{DRAIN, LEFT, PLANT, Plant};
+use super::shell::{DRAIN, LEFT, PLANT, Plant, reading};
 use super::{
     Exited, Failed, OPEN_NAME, POLICY, Program, RECORD_NAME, Stopped, Supervision, supervise, word,
 };
@@ -35,6 +35,7 @@ use crate::host::agent::RESTART_GRACE_US;
 use crate::host::link::Incarnation;
 use crate::host::supervise::{Policy, Terms};
 use crate::oracle::guard_tests::tokens;
+use crate::storage::{BootClock, ServingClock};
 
 /// Bounds each case's fresh process from its spawn.
 const CHILD_DEADLINE: Duration = Duration::from_secs(60);
@@ -271,6 +272,49 @@ fn killed(stage: &Stage) -> (Result<Stopped, Failed>, String) {
     })
 }
 
+/// A clock of the tree's trait for the shell's reading: it reads `at_us`, refuses while it stands suspended,
+/// counts each acknowledgement, and stays suspended behind one where it is `stuck`.
+struct Scripted {
+    at_us: u64,
+    suspended: bool,
+    stuck: bool,
+    acknowledged: u32,
+}
+
+impl ServingClock for Scripted {
+    fn now_us(&self) -> Option<u64> {
+        (!self.suspended).then_some(self.at_us)
+    }
+
+    fn clear_suspend(&mut self) {
+        self.acknowledged += 1;
+        self.suspended = self.stuck;
+    }
+}
+
+/// The shell's reading of its clock goes on behind a suspend. A clock that refuses until it is acknowledged
+/// is acknowledged once and read again; a clock that reads is not acknowledged; and a clock that refuses
+/// behind the acknowledgement as well repeats the last reading. A reading that repeated the last one at a
+/// refusal and acknowledged nothing would stand still behind one suspend, so that no backoff ended.
+#[test]
+fn the_shell_s_reading_acknowledges_a_suspend_and_reads_again() {
+    let mut clock = Scripted {
+        at_us: 70,
+        suspended: true,
+        stuck: false,
+        acknowledged: 0,
+    };
+    assert_eq!((reading(&mut clock, 50), clock.acknowledged), (70, 1));
+    assert_eq!((reading(&mut clock, 70), clock.acknowledged), (70, 1));
+    let mut failed = Scripted {
+        at_us: 90,
+        suspended: true,
+        stuck: true,
+        acknowledged: 0,
+    };
+    assert_eq!((reading(&mut failed, 50), failed.acknowledged), (50, 1));
+}
+
 /// The shell's policy holds the core's backoff of 1 s, its cap of 8 s and its three publish tries, with 42 s
 /// behind an incarnation's last status and 10 s for a start, which sum to the restart grace of 60 s, so the
 /// policy names no wait.
@@ -300,7 +344,10 @@ fn a_killed_child_s_end_is_read_as_signal_9_and_one_child_starts_with_the_next_i
         CHILD_DEADLINE,
         || {
             let stage = Stage::new("supervise-kill");
+            let clock = BootClock::default();
+            let before_us = clock.now_us().expect("a reading ahead of the supervision");
             let (ended, said) = killed(&stage);
+            let behind_us = clock.now_us().expect("a reading behind the supervision");
             assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
             assert_eq!(said, "");
             let starts = stage.starts();
@@ -335,6 +382,17 @@ fn a_killed_child_s_end_is_read_as_signal_9_and_one_child_starts_with_the_next_i
             let at_us = |line: &str| field(line, "at_us=").parse::<u64>().unwrap();
             assert!(second.incarnation >= at_us(end) + BACKOFF_US, "{record:#?}");
             assert!(second.incarnation <= at_us(restart), "{record:#?}");
+            // The record's times stand, in their order, between two readings of the case's own clock.
+            let times = [
+                before_us,
+                first.incarnation,
+                at_us(start),
+                at_us(end),
+                at_us(restart),
+                at_us(stopped),
+                behind_us,
+            ];
+            assert!(times.is_sorted(), "{times:?}");
             assert_eq!(one_at_a_time(&stage), Ok(()));
             assert_eq!(no_child_stands(&stage), Ok(()));
             let opened = fs::read_to_string(stage.state.join(OPEN_NAME)).unwrap();
