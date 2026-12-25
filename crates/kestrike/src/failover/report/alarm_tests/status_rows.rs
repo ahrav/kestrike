@@ -133,8 +133,8 @@ fn document_shows(row: &Value, earlier: Option<&str>) -> String {
         ),
         ("clock", _, Some(seconds)) => format!(
             "its own age: `observed_at_us`, the service's wall clock at the tick's start, against the reader's \
-             clock. The row fires once more than {seconds} s pass on the evaluator's clock with no accepted \
-             status of the zone"
+             clock. The row needs one accepted status of the zone, and fires once more than {seconds} s pass \
+             behind the last one on the evaluator's clock"
         ),
         ("tick", Some(records), _) => format!(
             "the condition on every tick of the run so far, since the flag does not come back within one run: \
