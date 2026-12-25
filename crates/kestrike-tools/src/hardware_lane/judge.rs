@@ -250,9 +250,10 @@ const OPTIONS: [Opt; 5] = [
 /// standard error transcript that does not open as a regular file in the receipt's own directory; an
 /// `episode` that is no log's name by [`is_episode_name`](crate::hardware_lane::is_episode_name),
 /// for which no log is opened; and an observer's log `../observer/<episode>.jsonl` from that
-/// directory that cannot be read, holds no exit event of the case, or holds one whose `status` is not
-/// the recorded case's `exit`. A profile that the receipts' own values leave uncredited keeps the
-/// reasons of [`judge_profile`] alone.
+/// directory that cannot be read, holds no exit event of the case, holds one whose `status` is not
+/// the recorded case's `exit`, or does not hold the exit event the case records under `end`, which
+/// is null in a receipt of a role that ran with no observer directory. A profile that the receipts'
+/// own values leave uncredited keeps the reasons of [`judge_profile`] alone.
 ///
 /// `judge` writes one line to `out` and returns the corresponding exit code:
 /// `<profile>: credited on platform row <row>` and 0, with the platform row the first receipt's

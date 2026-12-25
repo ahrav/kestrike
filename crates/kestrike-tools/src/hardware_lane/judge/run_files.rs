@@ -15,11 +15,17 @@
 //! stands deeper than directly under the artifacts directory, as a run id that holds a separator
 //! puts it, has no exit event at that place; a receipt read by a path whose directory lacks a
 //! transcript's name has no transcript beside it: each has a defect. The reads do not show that the
-//! files they find came from the receipt's run, so the caller trusts both directories. Every exit
-//! event of a case under the receipt's episode, profile and role must carry the case's `exit`: a
-//! role started twice under one episode, which a sweep refuses and the lane's `run` does not,
-//! leaves both runs' events in the log, and each run's receipt has a defect where the other run
-//! ended the case with another status, while a second event of the same status keeps the credit.
+//! transcripts they find came from the receipt's run, and they hold the log to the receipt's own
+//! record of its exit event, so the caller trusts both directories.
+//!
+//! Every exit event of a case under the receipt's episode, profile and role must carry the case's
+//! `exit`: a role started twice under one episode, which a sweep refuses and the lane's `run` does
+//! not, leaves both runs' events in the log, and each run's receipt has a defect where the other
+//! run ended the case with another status, while a second event of the same status keeps the
+//! credit. The log must also hold the event the receipt's case records under `end`, so an exit
+//! event of another run of the role does not stand for the receipt's own: a receipt whose `end` is
+//! null, as a role with no observer directory writes it, has a defect beside any log.
+//!
 //! A transcript is opened and not read, so a case's summary and witnesses are not counted again
 //! from it. Each open follows links. The log is read with no lock, behind the run: a judge started
 //! while a role still appends can read a part of a line, which is a log that cannot be read.
@@ -45,11 +51,11 @@ const TRANSCRIPTS: [(&str, &str); 2] =
 /// The observer directory's name under a sweep's artifacts directory where the sweep is given none.
 const OBSERVER: &str = "observer";
 
-/// The exit events of one role in the observer's log of its episode, and the log's path as a reason
-/// writes it.
+/// The exit events of one role in the observer's log of its episode, each the object its line
+/// holds, and the log's path as a reason writes it.
 struct Exits {
     log: String,
-    events: Vec<Object>,
+    events: Vec<Value>,
 }
 
 /// `defect` returns the first reason the files beside `receipt` leave a role uncredited, and none
@@ -71,6 +77,11 @@ struct Exits {
 /// 3. The log's events of kind `exit` that carry the section's `episode`, `profile` and `role` and
 ///    the case's `id`. One must stand, and the `status` of each must equal the case's `exit`, an
 ///    absent member read as null.
+/// 4. The case's `end`: the exit event the lane's observer appended for the case, which the role
+///    wrote whole into the receipt, and null where the role ran with no observer directory. It must
+///    be an object, and one of those events of the log must equal it in every member. The log then
+///    holds the exit event of the receipt's own run, where an event of another run of the role
+///    under the same episode, of the same status, does not stand for it.
 ///
 /// Values compare by Python's `==`, as the pass over a receipt's own values compares them. The
 /// caller has judged the receipt with [`judge_profile`](crate::hardware_lane::judge_profile), which
@@ -121,31 +132,53 @@ fn case_defect(run: &Path, case: &Value, exits: &Result<Exits, Text>) -> Option<
         Ok(exits) => exits,
         Err(cause) => return Some(text!(name, " has no exit event: ", cause)),
     };
-    let exit = keyed(entry, "exit");
-    let mut statuses = exits
-        .events
-        .iter()
-        .filter(|event| equal(keyed(Some(event), "case"), id))
-        .map(|event| keyed(Some(event), "status"))
-        .peekable();
-    if statuses.peek().is_none() {
-        let log = &exits.log;
+    let log = &exits.log;
+    let own = exits.events.iter();
+    let own: Vec<&Value> = own
+        .filter(|event| equal(member(event, "case"), id))
+        .collect();
+    if own.is_empty() {
         return Some(text!(
             name,
             " has no exit event in the observer's log ",
             log
         ));
     }
-    let other = repr(statuses.find(|status| !equal(status, exit))?);
-    let exit = repr(exit);
-    Some(text!(
-        name,
-        " exited ",
-        exit,
-        " by its receipt and ",
-        other,
-        " by its exit event"
-    ))
+    let exit = keyed(entry, "exit");
+    let mut statuses = own.iter().map(|event| member(event, "status"));
+    if let Some(other) = statuses.find(|status| !equal(status, exit)) {
+        let (exit, other) = (repr(exit), repr(other));
+        return Some(text!(
+            name,
+            " exited ",
+            exit,
+            " by its receipt and ",
+            other,
+            " by its exit event"
+        ));
+    }
+    let end = keyed(entry, "end");
+    if shape::object(end).is_err() {
+        let end = repr(end);
+        return Some(text!(
+            name,
+            " records no exit event of its run: its end is ",
+            end
+        ));
+    }
+    if !own.iter().any(|event| equal(event, end)) {
+        return Some(text!(
+            name,
+            " records an exit event that is not in the observer's log ",
+            log
+        ));
+    }
+    None
+}
+
+/// The member `key` of the event `event`, null where the event holds none.
+fn member<'a>(event: &'a Value, key: &str) -> &'a Value {
+    keyed(shape::object(event).ok(), key)
 }
 
 /// `exits` reads the observer's log of the episode `section` names, from the run directory `run`, and
@@ -190,10 +223,10 @@ fn exits(run: &Path, section: Option<&Object>) -> Result<Exits, Text> {
     let lines = newlines(lines);
     for line in lines.split('\n').filter(|line| !strip_str(line).is_empty()) {
         let event = json::parse_unique(line).map_err(|error| unread(error.to_string()))?;
-        let Value::Object(event) = event else {
+        let Ok(members) = shape::object(&event) else {
             continue;
         };
-        let ours = |(key, value): &(&str, &Value)| equal(keyed(Some(&event), key), value);
+        let ours = |(key, value): &(&str, &Value)| equal(keyed(Some(members), key), value);
         if wanted.iter().all(ours) {
             events.push(event);
         }

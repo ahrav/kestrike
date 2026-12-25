@@ -7,9 +7,12 @@
 //!
 //! [`judge`] credits a receipt only beside the files of its run, which the script never read. Each
 //! writer of a receipt here therefore plants them with [`planted`]: the two transcripts of each
-//! recorded case beside the receipt, and the case's exit event in the observer's log beside the
-//! receipt's directory. No row of `judge` records a credit, since the script credited receipts that
-//! stood alone; the cases of a credit and of each refusal over a run's files are this file's own.
+//! recorded case beside the receipt, and the exit event the case records under `end` in the
+//! observer's log beside the receipt's directory. The stopped owner's receipt was recorded from a
+//! run with no observer directory and records no exit event; a case that asks a credit of it writes
+//! it with the events [`ended`] gives. No row of `judge` records a credit, since the script credited
+//! receipts that stood alone; the cases of a credit and of each refusal over a run's files are this
+//! file's own.
 //!
 //! A change that departs by intent from a rule these rows decide retires those rows in the same pull
 //! request and names them there with the reason. The retired rows stay in the repository's history.
@@ -90,9 +93,9 @@ fn registry_answer(name: &str) -> Option<&'static str> {
 
 /// `planted` lays, for each recorded case of `receipt`, what the lane's run leaves beside a receipt
 /// in the directory `run`: an empty standard output and standard error transcript under the case's
-/// stem, and one exit event in `observer/<episode>.jsonl` of the directory that holds `run`, with the
-/// section's `episode`, `profile` and `role`, the case's `id` and its `exit` as the status. A receipt
-/// with no object `hardware`, no array `cases` or no text `episode` gets no file.
+/// stem, and, in `observer/<episode>.jsonl` of the directory that holds `run`, the exit event the
+/// case records under `end`, where it records one. A receipt with no object `hardware`, no array
+/// `cases` or no text `episode` gets no file.
 fn planted(run: &Path, receipt: &Value) {
     let Value::Object(top) = receipt else { return };
     let Some(Value::Object(section)) = top.get("hardware") else {
@@ -112,15 +115,10 @@ fn planted(run: &Path, receipt: &Value) {
             let transcript = run.join(format!("{}.{extension}", artifact_name(id)));
             fs::write(transcript, "").expect("the transcript is written");
         }
-        let mut event = Object::new();
-        event.insert("kind", Value::String(Text::from("exit")));
-        for key in ["episode", "profile", "role"] {
-            event.insert(key, section.get(key).cloned().unwrap_or(Value::Null));
+        if let Some(end @ Value::Object(_)) = case.get("end") {
+            events.push_str(&json::line_sorted(end));
+            events.push('\n');
         }
-        event.insert("case", Value::String(id.clone()));
-        event.insert("status", case.get("exit").cloned().unwrap_or(Value::Null));
-        events.push_str(&json::line_sorted(&Value::Object(event)));
-        events.push('\n');
     }
     let observer = run.parent().expect("a run directory has a parent");
     let observer = observer.join("observer");
@@ -133,6 +131,47 @@ fn planted(run: &Path, receipt: &Value) {
         .expect("the observer's log opens");
     log.write_all(events.as_bytes())
         .expect("the exit events are written");
+}
+
+/// The recorded cases of `receipt`, to change.
+fn cases_mut(receipt: &mut Value) -> &mut Vec<Value> {
+    let Value::Object(top) = receipt else {
+        panic!("the receipt is an object");
+    };
+    let Some(Value::Object(section)) = top.get_mut("hardware") else {
+        panic!("the receipt holds its section");
+    };
+    let Some(Value::Array(cases)) = section.get_mut("cases") else {
+        panic!("the section holds its cases");
+    };
+    cases
+}
+
+/// `ended` returns `receipt` with an exit event under `end` in each recorded case that records
+/// none: the event the lane's observer appends for a case, of kind `exit` with the section's
+/// `episode`, `profile` and `role`, the case's `id`, its `exit` as the status and its place in the
+/// receipt as the ordinal. The stopped owner's receipt was recorded from a run with no observer
+/// directory, so its cases record a null `end`, and the judge credits no such receipt.
+fn ended(receipt: &Value) -> Value {
+    let section = object(member(object(receipt), "hardware")).clone();
+    let mut ended = receipt.clone();
+    for (at, case) in cases_mut(&mut ended).iter_mut().enumerate() {
+        let Value::Object(case) = case else { continue };
+        if matches!(case.get("end"), Some(Value::Object(_))) {
+            continue;
+        }
+        let ordinal = u64::try_from(at + 1).expect("a case's place is small");
+        let mut event = Object::new();
+        event.insert("kind", Value::String(Text::from("exit")));
+        for key in ["episode", "profile", "role"] {
+            event.insert(key, section.get(key).cloned().unwrap_or(Value::Null));
+        }
+        event.insert("case", case.get("id").cloned().unwrap_or(Value::Null));
+        event.insert("status", case.get("exit").cloned().unwrap_or(Value::Null));
+        event.insert("ordinal", Value::Integer(ordinal.into()));
+        case.insert("end", Value::Object(event));
+    }
+    ended
 }
 
 /// `laid` writes `receipt` as the file `name` of the directory `run`, plants its run's files with
@@ -1786,7 +1825,7 @@ fn a_credited_line_that_holds_a_lone_surrogate_is_rejected_input() {
         let written = Written::new();
         let manifest = written.at("renamed.json");
         fs::write(&manifest, &text).expect("the manifest is written");
-        let receipt = written_receipt(&written, "renamed-owner.json", &json::text(&forged));
+        let receipt = written_receipt(&written, "renamed-owner.json", &json::text(&ended(&forged)));
         let args = [
             OsString::from("--profile"),
             profile,
@@ -1936,8 +1975,8 @@ fn shown(path: &Path) -> String {
 /// The judge's line for the credited profile of the stopped owner.
 const STOPPED_CREDITED: &str = "spdk-volume-stop: credited on platform row x86_64-nitro-ebs\n";
 
-/// The judge's arguments for the stopped owner's profile over `receipt`, which is written with its
-/// run's files.
+/// The judge's arguments for the stopped owner's profile over `receipt`, which is written with the
+/// exit events [`ended`] gives its cases and with its run's files.
 fn stopped_args(written: &mut Written, receipt: &Value) -> Vec<OsString> {
     let words = [
         "--profile",
@@ -1948,7 +1987,11 @@ fn stopped_args(written: &mut Written, receipt: &Value) -> Vec<OsString> {
     let revision = ["--revision", revision_of("stopped-owner")];
     let words = words.into_iter().chain(revision);
     let mut args: Vec<OsString> = words.map(|token| written.token(token)).collect();
-    args.push(written_receipt(written, "owner.json", &json::text(receipt)));
+    args.push(written_receipt(
+        written,
+        "owner.json",
+        &json::text(&ended(receipt)),
+    ));
     args
 }
 
@@ -2022,7 +2065,9 @@ fn owner_exit(events: &str) -> &str {
 /// that is no UTF-8, which a lossy decoder reads as a string's character, names the first case of
 /// both roles, which share the log. A log without the owner's exit event, one whose event of the
 /// owner's case is of another kind, episode, profile or role, and one with a second exit event of
-/// another status, ahead of the first or behind it, or of no status name the owner's case. A
+/// another status, ahead of the first or behind it, or of no status name the owner's case. So does
+/// a receipt whose case records no exit event of its own beside a log that holds one of its status,
+/// and a log whose event of the case and status is another run's, here one from another host. A
 /// transcript that stays a regular file and does not open names the open's error, where the
 /// process is one that a file's mode holds off: the judge opens a transcript and does not read its
 /// entry's kind alone.
@@ -2199,6 +2244,35 @@ fn a_run_file_that_is_gone_or_says_otherwise_leaves_its_receipt_uncredited() {
             fs::write(log, format!("{events}{second}\n")).expect("the log is written");
         },
         |_, _| owner("exited 0 by its receipt and None by its exit event".to_owned()),
+    );
+    refuses(
+        "the owner's receipt records no exit event, beside a log that holds one of its status",
+        |run, _| {
+            let mut unended = receipt("paired-owner").clone();
+            for case in cases_mut(&mut unended) {
+                let Value::Object(case) = case else { continue };
+                case.insert("end", Value::Null);
+            }
+            let path = run.join("receipt-paired-owner.json");
+            fs::write(path, json::text(&unended)).expect("the receipt is written");
+        },
+        |_, _| owner("records no exit event of its run: its end is None".to_owned()),
+    );
+    refuses(
+        "the log holds an exit event of the owner's case and status from another host",
+        |_, log| {
+            let events = planted_log(log);
+            let exit = owner_exit(&events);
+            let other = exit.replacen(r#""host": "node.recorded""#, r#""host": "node.other""#, 1);
+            assert_ne!(other, exit, "the recorded event names its host");
+            fs::write(log, events.replacen(exit, &other, 1)).expect("the log is written");
+        },
+        |_, log| {
+            let log = shown(log);
+            owner(format!(
+                "records an exit event that is not in the observer's log {log}"
+            ))
+        },
     );
     let mut opens = false;
     let (judged, run, _) = paired(|run, _| {

@@ -1,8 +1,9 @@
 //! The lane's judge credits a receipt only beside the files of the same run: the two transcripts of
-//! each case in the receipt's own directory, and the case's exit event in the observer's log
-//! `observer/<episode>.jsonl` of the directory that holds that directory. Each case runs the
-//! fixture's role to a receipt the judge credits, changes one of those files behind the run and
-//! judges the same receipt again.
+//! each case in the receipt's own directory, and the exit event the case records, in the observer's
+//! log `observer/<episode>.jsonl` of the directory that holds that directory. Each case runs the
+//! fixture's role to a receipt the judge credits, then changes one of those files behind the run
+//! and judges the same receipt again, or runs the role again with no observer directory and judges
+//! the second receipt.
 
 use std::fs;
 use std::path::PathBuf;
@@ -44,6 +45,33 @@ fn a_receipt_whose_standard_error_transcript_was_removed_behind_the_run_is_refus
         state.judge(profile, &[&receipt]),
         (1, refused),
         "the standard error transcript is removed behind the run"
+    );
+}
+
+/// The role runs again under the same episode with no observer directory. Its receipt stands in a
+/// run directory of its own beside the first, its case records no exit event, and the first run's
+/// exit event, of the same status, still stands in the log at the default place. The judge refuses
+/// the second receipt: the log must hold the exit event of the receipt's own run, and a judge that
+/// takes any exit event of the case's episode, role and status credits here.
+#[test]
+fn a_receipt_of_a_second_run_with_no_observer_is_refused_beside_the_first_run_s_exit_event() {
+    let (mut state, profile, case, first) = credited();
+    let ran = state.lane(profile, &[]);
+    assert_eq!(ran.code, 0, "{}{}", ran.out, ran.err);
+    let second = ran.receipt_path();
+    assert_ne!(second, first, "the second run has a directory of its own");
+    assert_eq!(
+        second.parent().and_then(|run| run.parent()),
+        first.parent().and_then(|run| run.parent())
+    );
+    let refused = format!(
+        "{profile}: not credited: role owner uncredited by its run's files: {case} records no exit \
+         event of its run: its end is None\n"
+    );
+    assert_eq!(
+        state.judge(profile, &[&second]),
+        (1, refused),
+        "the second run wrote no exit event"
     );
 }
 
