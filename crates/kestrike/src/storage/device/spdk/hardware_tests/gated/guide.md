@@ -1125,3 +1125,74 @@ from its `cell-armed.<ordinal>` record under either arm, and reads the last star
 no start was interrupted. The crash exercise's `fill`
 calls the crash exercise's reader by itself, so it refuses a word of the nine with that reader's line, as
 "The two words" states for such a command.
+
+## The successor's cases
+
+A takeover exercise runs two hosts, A and B, over one shared volume. A runs the gated cases above. Five cases
+of `storage::device::spdk::hardware_tests::gated::commands` run on B, each started as the gated cases are:
+`successor_prepare`, `successor_start`, which runs `successor_owner` as its unit, and `successor_restart`,
+which runs `successor_restart_owner` as its unit. `fill`, `check` and `stop` serve B as they serve A.
+
+B's state directory is the cell's own for B, wiped as the step `wipe` states. Behind the provider's detach of
+the volume from A and behind the second attachment listing, the caller copies A's `soak-store` directory
+into it whole: the directory at mode 0700, each file at mode 0600, owned by the cell's user. The caller takes
+the copy while no owner of A writes the store, or copies twice and keeps the copy only where both hold the
+same names and bytes.
+
+- **`successor_prepare`** is `prepare` under the successor's pair: host identifier `02` sixteen times and the
+  key of the volume record's second attach entry. Its inputs, its line `AUTHORITY` and its exit statuses are
+  `prepare`'s, with B's instance and B's attachment. The product enrolls a standby only under the key of its
+  own attach entry and a host identifier that no recorded pair holds, so a state directory that plain
+  `prepare` laid ends `successor_owner` with a refused open of the code `pair`.
+- **`successor_start`** reads the cell's variables of A's run, cycle, workload, seed and key count, and five
+  of its own:
+
+  | Variable | Value |
+  | --- | --- |
+  | `KESTRIKE_CELL_FORMER_INSTANCE` | A's instance ID |
+  | `KESTRIKE_CELL_FORMER_SESSION` | the `session` of A's last open record |
+  | `KESTRIKE_CELL_DETACHED_US` | the reading at which the provider's detach of A returned |
+  | `KESTRIKE_CELL_LISTING_FIRST`, `KESTRIKE_CELL_LISTING_SECOND` | `<reading>:<row>,<row>`: the reading taken ahead of an attachment listing of the volume, and the rows the provider returned, each 1 to 63 printable ASCII bytes; a listing with no row ends at the colon |
+
+  The three readings are microseconds of Unix time on one clock. The mark's settle time is the zone loop's
+  default, 300 seconds: the first listing's reading stands at least that far behind the detach's, and the
+  second's at least that far behind the first's. The case hands the readings and the rows to the product
+  unjudged. It exits 2 ahead of its launch for a word it cannot take, and for `KESTRIKE_CELL_EVENT`, as the
+  gated `start` does. Behind a launch that opened, it reads `cell-successor.<ordinal>` beside the open
+  record and exits 1 where the record does not read or states another tenure or open than the open record.
+- **`successor_owner`** admits the carried store, plays the zone loop's acts and takes the volume over.
+  Ahead of every store write and device step it refuses, with the code `carried`, a state directory with no
+  `soak-store`, a store with no shard record, no record of the bound volume or a missing coverage page, a
+  shard record of another owner or tenure than `KESTRIKE_CELL_FORMER_SESSION`, an owner's entry bound to
+  another instance than `KESTRIKE_CELL_FORMER_INSTANCE`, and a volume record that holds an entry of B. It
+  then calls the product's wait twice. In the first call, B is named in no role. The first view period
+  records B's attach (`attach`), the wait's own role read enrolls B's pair (`enroll`), and the second view
+  period reserves B's slot (`reserve`), designates B (`designate`), ends A's attach (`end`) and writes the
+  takeover fence's mark over the two listings (`mark`). Each act runs once through the product's reconciler,
+  and a refused act ends the case with a refused open whose code is the act's name and whose reason is the
+  product's error. The second call is the incarnation's: its role read names B standby, the wait finds the
+  mark and runs the takeover through B's driver, and the tenure goes on as a gated tenure does. A takeover
+  the product refuses ends the case with a refused open whose reason names the takeover's check.
+- **`successor_restart`** and **`successor_restart_owner`** start B again in its own state directory, behind
+  its takeover, with no carried store, no act and no wait: the product's same-host restart under B's pair.
+  The owner refuses, with the code `carried` and ahead of every device step, a store whose shard record
+  names no tenure of B on the bound volume, and a state directory with no store.
+
+Both owners publish `cell-successor.<ordinal>` ahead of the open record of their start, accepted or refused.
+It is one line of JSON with `form` 1, `run`, `cycle`, `ordinal`, `start` (`takeover` or `restart`), `store`
+(`carried` or `own`), `open` and `reason_code` as the open record states them, `successor` and `reports`.
+`successor` holds B's `instance`, `host`, `pair` (`host_id` as 32 hexadecimal digits, and `key`), and the
+tenure's `generation`, `attempts` and `session`, each null where no tenure came. `reports` holds the first
+two Reports the start's driver read, the sequence's own: `at_us`, `bytes` (the Report as lowercase
+hexadecimal) and `rows` (each registrant's `cntlid`, `holder`, `key` and `host_id`). A takeover's record
+also holds `former` (A's side in the same members, as the carried records state it), `detached_us`,
+`settle_us`, `listings`, `acts` (each act that ran, in order, with `at_us` and `outcome`: `ok` or the
+product's error) and three sentences: `zone_loop`, `waits` and `writers`. Each `at_us` is a reading of the
+host's Unix time in microseconds. The record's reader refuses a member that is missing or unknown, an act
+out of order, and, beside an accepted open, a missing act, no Report, or another session than the open
+record's.
+
+A pass of the two starts on a device shows that B's driver read A's registration holding, registered B's
+pair, preempted A's key and read B's pair as the one holder, that the product's takeover and warm load
+opened over the copied records, and that B's restart found its own registration. It rests on the caller for
+the readings, the listings and the copy, and it shows nothing of A's writes behind the preempt.
