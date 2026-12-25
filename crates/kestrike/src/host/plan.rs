@@ -28,8 +28,8 @@
 //!   pool's key, a reservation report above the storage driver's largest command. A reservation command count
 //!   that leaves a write no slot is refused with no key: the count is the command reserve, which no key of the
 //!   configuration sets, and the refusal's printed form says so. The plan holds two ceilings that no key sets,
-//!   the engine budget and the guard's limit, and the refusal at each says which key lowers the charge and
-//!   that a sizing past the ceiling needs more than one owner.
+//!   the engine budget and the guard's limit, and the refusal at each says which keys lower the charge and
+//!   that a sizing which needs them as they are needs more than one owner.
 //! - ONE-BODY-A-RULE: each range is its constructor's: [`StorageConfig::validate`], [`IndexConfig::validate`],
 //!   [`BufferConfig::validate`], [`EndpointConfig::validate`], [`Wire::new`], [`CapturePolicy::new`] and, for
 //!   the layout, the records' rule for a volume the control plane creates ([`Layout::check_created_on`]). The
@@ -262,8 +262,9 @@ const ENGINE_BUDGET: usize = 1 << 28;
 /// What a refusal at the engine budget says behind the budget's own words: which keys lower the charge, and
 /// what a workload needs that needs them as they are.
 const ENGINE_WORDS: &str = "the engine budget is the plan's and no key sets it; the charge grows with the entry \
-    cap, `keys_max` times one more than the extents of `object_bytes`, and with the units of `volume_bytes`, so \
-    fewer keys lower it, and a workload that needs them needs more than one owner";
+    cap, `keys_max` times one more than the extents of `object_bytes` and its metadata, and with the units of \
+    `volume_bytes`, so fewer keys or an `object_bytes` of fewer extents lower it, and a workload that needs \
+    both as they are needs more than one owner";
 /// The attach shape a host gate holds a serving owner's volume to. The volume's read values, the length of its
 /// read-response and receive-write buffers and the command table's depth are this shape's members, so the gate's
 /// comparison of them passes for every plan.
@@ -437,7 +438,7 @@ fn capture(slots: usize) -> CaptureConfig {
 ///
 /// # Errors
 ///
-/// The plan's words for a guard above [`GUARD_LIMIT`], with the two counts and the key that lowers them.
+/// The plan's words for a guard above [`GUARD_LIMIT`], with the two counts and the keys that lower each.
 fn recovery(cpus: CpuSet, slots: usize, payload: usize) -> Result<RecoveryLimits, String> {
     let window = (BUFFER_BYTES as usize).min(READ_LEN as usize);
     let guard = (slots.div_ceil(64).checked_add(payload.div_ceil(64)))
@@ -446,8 +447,9 @@ fn recovery(cpus: CpuSet, slots: usize, payload: usize) -> Result<RecoveryLimits
     let guard = guard.ok_or_else(|| {
         format!(
             "the warm load's guard for {slots} object slots and {payload} payload units passes its limit of \
-             {GUARD_LIMIT} bytes: it holds a bit for each, so a smaller `volume_bytes` lowers it, and a volume \
-             past the limit needs more than one owner"
+             {GUARD_LIMIT} bytes: it holds a bit for each, so fewer entries, from `keys_max` and `object_bytes`, \
+             lower the slots and a smaller `volume_bytes` the payload units, and a sizing that needs both as \
+             they are needs more than one owner"
         )
     })?;
     let jobs = (WINDOWS + 2) as u32;
@@ -641,8 +643,8 @@ impl Plan {
     ///   structural floor above the placeable ceiling and a free-slot floor that leaves no slot among them; for
     ///   a sizing that keeps no object of the largest size its storage places at rest, in the plan's words; and
     ///   for an index, an engine charge or a capture policy its constructor refuses. The refusals at the
-    ///   guard's limit and at the engine budget say which key lowers the charge and that a sizing past the
-    ///   ceiling needs more than one owner.
+    ///   guard's limit and at the engine budget say which keys lower the charge and that a sizing which needs
+    ///   them as they are needs more than one owner.
     /// - No key for a reservation command count that leaves a write no slot of the command table, in the plan's
     ///   words; then the reservation pool's key for a report above the storage driver's largest command, in the
     ///   plan's words, and for arena pools [`BufferConfig::validate`] refuses, which no value of that key

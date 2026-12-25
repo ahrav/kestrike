@@ -473,10 +473,11 @@ fn a_client_count_past_the_write_share_is_refused_with_the_clients_key() {
 /// words, and one the plan's own arithmetic refuses with the plan's and with the keys that arithmetic was
 /// handed: a volume on which the layout's four checkpoint slots do not fit, a volume off the storage's unit, a
 /// key count whose entry cap passes its type, an object whose bytes pass theirs, a volume whose warm guard
-/// passes the plan's limit, two sizings whose storage charges the engine more than its budget for the layout's
-/// entries, and an object above the storage's ceiling. Of the two sizings the first would exceed the budget at
-/// one slot a key as well, and the second would not. The refusals at the guard's limit and at the engine budget
-/// say which key lowers the charge and that a sizing past the ceiling needs more than one owner.
+/// passes the plan's limit and a key count whose slots alone pass it, two sizings whose storage charges the
+/// engine more than its budget for the layout's entries, and an object above the storage's ceiling. Of the two
+/// sizings the first would exceed the budget at one slot a key as well, and the second would not. The refusals
+/// at the guard's limit and at the engine budget say which keys lower each charge and that a sizing which
+/// needs them as they are needs more than one owner.
 #[test]
 fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
     let sizing = vec!["volume_bytes", "keys_max", "object_bytes"];
@@ -545,9 +546,24 @@ fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
         ..configured()
     };
     let words = "the warm load's guard for 2048 object slots and 536868865 payload units passes its limit of \
-        67108864 bytes: it holds a bit for each, so a smaller `volume_bytes` lowers it, and a volume past the \
-        limit needs more than one owner";
+        67108864 bytes: it holds a bit for each, so fewer entries, from `keys_max` and `object_bytes`, lower the \
+        slots and a smaller `volume_bytes` the payload units, and a sizing that needs both as they are needs \
+        more than one owner";
     assert_eq!(refusal(&wide), (sizing.clone(), words.to_owned()));
+    // The slots alone can pass the limit: 300 million keys of 1 KiB lay out 600 million entries, 9,375,000
+    // words of the guard against the limit's 2^23, on a volume of 1 TiB whose payload no smaller volume would
+    // bring under it. The words name the keys that lower the slots.
+    let crowded_slots = Config {
+        volume_bytes: 1 << 40,
+        keys_max: 300_000_000,
+        object_bytes: 1 << 10,
+        ..configured()
+    };
+    let (keys, words) = refusal(&crowded_slots);
+    assert_eq!(keys, sizing);
+    let slots = "the warm load's guard for 600000000 object slots and ";
+    let named = "fewer entries, from `keys_max` and `object_bytes`, lower the slots";
+    assert!(words.starts_with(slots) && words.contains(named), "{words}");
     // The guard rounds the slots and the payload units to words apart. Twelve slots take one word, so the
     // payload's limit is 2^23 words less one, 2^29 less 64 units: that payload is admitted with the whole limit
     // as the recovery's input, 67,108,864 bytes, and one unit more takes a word more and is refused. A guard
@@ -570,8 +586,9 @@ fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
     assert_eq!(keys, sizing);
     let over = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: ";
     let lowered = " }; the engine budget is the plan's and no key sets it; the charge grows with the entry cap, \
-        `keys_max` times one more than the extents of `object_bytes`, and with the units of `volume_bytes`, so \
-        fewer keys lower it, and a workload that needs them needs more than one owner";
+        `keys_max` times one more than the extents of `object_bytes` and its metadata, and with the units of \
+        `volume_bytes`, so fewer keys or an `object_bytes` of fewer extents lower it, and a workload that needs \
+        both as they are needs more than one owner";
     assert!(
         words.starts_with(over) && words.ends_with(lowered),
         "{words}"
@@ -592,6 +609,28 @@ fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
         words.starts_with(over) && words.ends_with(lowered),
         "{words}"
     );
+    // The same keys on the same volume plan where the largest object fills one extent with its metadata: two
+    // entries a key, 300,000 in all.
+    let fewer_extents = Config {
+        object_bytes: 253_888,
+        ..entried
+    };
+    let entries = planned(&fewer_extents)
+        .expect("an object of one extent plans")
+        .layout()
+        .entries;
+    assert_eq!(entries, 300_000);
+    // The extents are counted from the object's bytes with the 64 of its metadata's cap: six keys of 253,888
+    // bytes, which fill an extent's 253,952 with their metadata, lay out two entries a key, and one byte more
+    // lays out three.
+    let at_an_extent = |object_bytes| {
+        let config = Config {
+            object_bytes,
+            ..six_keys()
+        };
+        planned(&config).expect("six keys plan").layout().entries
+    };
+    assert_eq!((at_an_extent(253_888), at_an_extent(253_889)), (12, 18));
     // Two keys do not pass the cap's two PUTs. Their two entries each make four slots, and the free-slot
     // floor, the two slots the keys do not take and two more, leaves none free of it, which the storage's own
     // validation refuses.
