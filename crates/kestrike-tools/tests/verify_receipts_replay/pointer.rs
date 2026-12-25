@@ -2439,7 +2439,8 @@ fn the_pointer_rule_refuses_each_falsifier_by_name() {
 }
 
 /// The planted mutation: the rule left out of the admission's run. The row's case names its ledger to the
-/// admission; the planted run names none, so the admission reads no ledger and the rule checks no link. The run
+/// admission; the planted run names none and the case's repository holds no list `verification/ledgers.txt`, so
+/// the admission reads no ledger and the rule checks no link. The run
 /// over the row that names a record the catalog lacks then ends at exit 0 with no refusal. It is held to the
 /// row's statement of its refusal with no ledger read, so that the lost refusal and the exit status alone depart
 /// from it: the premise holds the same run to the statement of a run that refuses nothing. The assertion of
@@ -2453,15 +2454,18 @@ fn negative_control_a_run_that_leaves_the_rule_out_loses_the_refusal_of_a_row_s_
         .find(unlinked)
         .expect("the table holds the row");
     let stated = Case { read: &[], ..*case };
-    let planted = |case: &Case| ran(&Case { args: &[], ..*case });
     let unrefused = Case {
         refused: &[],
         ..stated
     };
-    assert!(
-        difference(&unrefused, &planted(&stated)).is_none(),
-        "premise: the planted run holds the statement of a run that refuses nothing"
-    );
+    let planted = |case: &Case| {
+        let run = ran(&Case { args: &[], ..*case });
+        assert!(
+            difference(&unrefused, &run).is_none(),
+            "premise: the planted run holds the statement of a run that refuses nothing"
+        );
+        run
+    };
     each_runs_as_stated(&[stated], planted);
 }
 

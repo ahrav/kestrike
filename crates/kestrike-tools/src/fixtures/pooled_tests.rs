@@ -1366,9 +1366,10 @@ fn a_start_that_blocks_past_the_limit_ends_the_starts_child() {
 /// says the start stayed out.
 ///
 /// The body runs in the role that `signalled_role` starts: the case `name`, started again in a
-/// process of its own under the variable `start`. With `planted`, the stand-in's first line
-/// stands in the role's directory ahead of the start, as a start that ran its program leaves
-/// it, so the role's last assertion fails.
+/// process of its own under the variable `start`. The role requires of its own process the
+/// arguments of one exact case on one test thread, written here apart from the words the rerun
+/// gives. With `planted`, the stand-in's first line stands in the role's directory ahead of the
+/// start, as a start that ran its program leaves it, so the role's last assertion fails.
 #[cfg(target_os = "linux")]
 fn a_start_that_stays_out(name: &str, start: &str, planted: bool) {
     use super::super::quint::{Cause, Failure};
@@ -1377,6 +1378,13 @@ fn a_start_that_stays_out(name: &str, start: &str, planted: bool) {
     let Some(directory) = signalled_role(name, start) else {
         return;
     };
+    let role = format!("fixtures::pooled::tests::{name}");
+    let given: Vec<String> = std::env::args().skip(1).collect();
+    assert_eq!(
+        given,
+        ["--exact", "--test-threads=1", role.as_str()],
+        "the role runs as one exact case on one test thread"
+    );
     let quint = directory.join("quint");
     super::super::tests::script(&quint, "#!/bin/sh\necho ran > ran\nexec sleep 60\n");
     let ran = directory.join("ran");

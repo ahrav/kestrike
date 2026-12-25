@@ -15,7 +15,7 @@ use kestrike_tools::text::Text;
 use super::cuts::cut_all;
 use super::held::{document_in, held_in};
 use super::read::{Form, read_file, read_text};
-use super::walking::{Kind, tbd_holds, walk};
+use super::walking::{Kind, tbd_holds, walk, word_rows_hold};
 use super::{Cut, Region, Row, Step, cut, document, hand, held, table, top, written};
 use crate::scratch_support::{Held, scratch_root};
 
@@ -1552,16 +1552,32 @@ fn replaced(text: &str, from: &str, to: &str, with: &str) -> String {
     format!("{ahead}{with}{behind}")
 }
 
-/// The failures of the word rows of the volume requirement's table over a copy of the committed tree
-/// whose bind runbook is the text that `planted` makes of the committed one. The copy with the
-/// committed runbook holds, so each failure is one the planted text draws.
+/// The failures that the word rows' case reports over a copy of the committed tree of the volume
+/// requirement's table whose bind runbook is the text that `planted` makes of the committed one:
+/// the lines of the case's failure behind its count. The case holds on the copy with the committed
+/// runbook, so each failure is one the planted text draws.
+///
+/// # Panics
+///
+/// `bind_runbook_walked` panics where the case fails on the copy with the committed runbook, and
+/// where it holds on the planted copy.
 fn bind_runbook_walked(planted: &dyn Fn(String) -> String) -> Vec<String> {
-    let walked = |change: &dyn Fn(String) -> String| {
-        let (tree, _) = copied_table("volume-requirement", Some((BIND_RUNBOOK, change)));
-        tree.walk(Kind::Words)
+    let copy = |change: &dyn Fn(String) -> String| {
+        copied_table("volume-requirement", Some((BIND_RUNBOOK, change))).0
     };
-    assert_eq!(walked(&|text| text), [] as [String; 0]);
-    walked(planted)
+    let hold = |tree: &Tree| word_rows_hold(&tree.0.join("tables"), &tree.0.join("documents"));
+    hold(&copy(&|text| text));
+    let tree = copy(planted);
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hold(&tree)))
+        .expect_err("the word rows' case holds on the planted copy");
+    let failure = failed
+        .downcast_ref::<String>()
+        .expect("the case's failure is a formatted text");
+    let (count, lines) = failure
+        .split_once('\n')
+        .expect("the failure holds its count and its lines");
+    assert!(count.ends_with(" failures:"), "{failure}");
+    lines.lines().map(str::to_owned).collect()
 }
 
 /// Control of the walk over the volume requirement's rows. A copy whose bind runbook opens step 1's

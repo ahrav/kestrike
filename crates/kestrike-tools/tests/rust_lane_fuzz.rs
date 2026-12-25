@@ -19,6 +19,7 @@ use crate::restart::executable;
 use crate::rust_lane::{Lane, cancelled_workflow_pins};
 use crate::rust_lane_hosts::lane_copy;
 use crate::rust_lane_loom::{library_test_units, record_lines};
+use crate::rust_lane_text::function;
 
 const LIMIT: Duration = Duration::from_secs(120);
 
@@ -137,8 +138,16 @@ esac
     // the script does; `:` in the place of the step's opening words takes the step's command as its
     // arguments and runs nothing.
     let script = if answers.without_doctests {
+        let committed = fs::read_to_string(top().join("scripts/rust-lane.sh")).unwrap();
+        let step = "  step doctests deadline ";
+        let live = |line: &&str| line.starts_with(step);
+        assert!(
+            committed.matches(step).count() == 1
+                && function(&committed, "fuzz").lines().filter(live).count() == 1,
+            "premise: the lane script holds the step doctests once, on a line of the function fuzz"
+        );
         let root = lane.path("root");
-        lane_copy(&root, &[("  step doctests deadline ", "  : ")]);
+        lane_copy(&root, &[(step, "  : ")]);
         root.join("scripts/rust-lane.sh")
     } else {
         "scripts/rust-lane.sh".into()
@@ -251,7 +260,6 @@ fn a_failing_doctest_run_ends_each_fuzz_lane_ahead_of_the_frame_run(without_doct
         };
         let lane = Lane::new();
         let (step, recorded) = doctests(&lane, 101);
-        assert_eq!(step.code, Some(1), "smoke={smoke}: {step:?}");
         let took = step
             .stdout
             .lines()
@@ -268,6 +276,7 @@ fn a_failing_doctest_run_ends_each_fuzz_lane_ahead_of_the_frame_run(without_doct
             took.ends_with(" s of its 6m deadline"),
             "smoke={smoke}: {took:?}"
         );
+        assert_eq!(step.code, Some(1), "smoke={smoke}: {step:?}");
         assert_eq!(
             newlines(lane.read("doctests-call.txt")),
             "+nightly-2026-07-27\ntest\n--locked\n--doc\n-p\nkestrike\n-p\ncampaign-supervisor\n-p\nkestrike-reconciler\n-p\nkestrike-aws\n",
@@ -316,8 +325,7 @@ fn a_failing_doctest_run_under_the_pinned_nightly_ends_each_fuzz_lane_ahead_of_t
 /// The planted mutation: the lane's text with a command that does nothing in the place of its step
 /// `doctests`. The copy starts no doctest run, so the failing run that the stand-in Cargo holds ready
 /// ends no lane: the lane `fuzz` records no doctest call, goes on to its frame run and prints no line
-/// of the step's seconds. It still ends at exit 1, at the seed pass of the stand-in worker behind the
-/// frame run, so the case's assertion on the exit status holds and the assertion of
+/// of the step's seconds. The assertion of
 /// [`a_failing_doctest_run_ends_each_fuzz_lane_ahead_of_the_frame_run`] on the step's line fails with
 /// both facts.
 #[test]

@@ -1991,6 +1991,20 @@ fn a_first_report_of_a_reserved_type_refuses_unparsed_after_one_report_and_no_pr
     a_first_report_of_a_reserved_type_refuses_unparsed(|run| run);
 }
 
+/// The value the takeover returns over a first Report of a reserved type: the refusal of its first parse, with
+/// its tenure as the recovery. Each control requires it of the run ahead of its plant, so a control that meets
+/// another value fails at this premise and not at the case's assertion.
+fn refused_at_the_first_parse(run: &Result<(), Refused>) {
+    assert_eq!(
+        run,
+        &Err(Refused {
+            check: Check::Unparsed(NotSole::Unreadable),
+            recovery: Some(own_target()),
+        }),
+        "premise: the run that the control plants on is refused at its first parse"
+    );
+}
+
 /// The planted mutation: the refusal of the first parse suppressed, so the run over the reserved type returns as a
 /// takeover that acquired its tenure. The assertion of [`a_first_report_of_a_reserved_type_refuses_unparsed`] on
 /// the returned value fails on it.
@@ -1999,12 +2013,9 @@ fn a_first_report_of_a_reserved_type_refuses_unparsed_after_one_report_and_no_pr
     expected = "the takeover returned another value than the typed refusal of its first parse\n  left: Ok(())"
 )]
 fn negative_control_a_suppressed_refusal_of_the_first_parse_fails_the_case_s_assertion() {
-    a_first_report_of_a_reserved_type_refuses_unparsed(|run| match run {
-        Err(Refused {
-            check: Check::Unparsed(_),
-            ..
-        }) => Ok(()),
-        run => run,
+    a_first_report_of_a_reserved_type_refuses_unparsed(|run| {
+        refused_at_the_first_parse(&run);
+        Ok(())
     });
 }
 
@@ -2017,6 +2028,7 @@ fn negative_control_a_suppressed_refusal_of_the_first_parse_fails_the_case_s_ass
 )]
 fn negative_control_a_first_parse_s_refusal_recoded_as_the_second_s_fails_the_case_s_assertion() {
     a_first_report_of_a_reserved_type_refuses_unparsed(|run| {
+        refused_at_the_first_parse(&run);
         run.map_err(|refused| match refused.check {
             Check::Unparsed(refusal) => Refused {
                 check: Check::SecondUnparsed(refusal),
