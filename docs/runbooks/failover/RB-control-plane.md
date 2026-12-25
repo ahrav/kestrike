@@ -795,13 +795,23 @@
     force. Where the paths differ, repair neither file, keep the unit stopped and
     escalate to `{escalation_owner}` and `{escalation_security}` with the line and both paths. A line of a
     build that prints no path, as `directory file: <error>`, names the file by its label alone: a repair then
-    acts on the file that `{config}` names for that label, and only where `{config}` is shown unchanged since the
-    start of the run that printed the line. The unit is stopped, so step 2's comparison has no `active` unit and
-    no document to hold. Read both change times of `{config}`, the resolution of its path and the change of each
-    parent directory as that step does, and the start of the run from one reply of
+    acts on the file that `{config}` names for that label, and only where `{config}` and that file are both
+    shown unchanged since the start of the run that printed the line. The unit is stopped, so step 2's comparison
+    has no `active` unit and no document to hold. Read, for `{config}` and for that file, both change times, the
+    resolution of the path and the change of each parent directory as that step does, and the start of the run
+    from one reply of
     `systemctl show -p ActiveState -p InvocationID -p ExecMainStartTimestamp --timestamp=unix kestrike-reconciler`,
     which a failed unit keeps for its last run; `journalctl '_SYSTEMD_INVOCATION_ID=ID'` prints the line under that
-    `InvocationID`. Every change reads below the start's seconds, and no component is a symbolic link. Where a
+    `InvocationID`. Every change reads below the start's seconds less 1, as in that step, and no component is a
+    symbolic link. These readings are of the shell's mounts, and the unit read both files in a mount namespace
+    of its own, which hides `/home`, `/root` and `/run/user` and holds a `/tmp` and a `/var/tmp` of its own
+    (`ProtectHome=yes` and `PrivateTmp=yes` in `kestrike-reconciler.service`). They count only where neither
+    path passes one of those five directories, where one reply of
+    `systemctl show -p RootDirectory -p RootImage -p MountImages -p ExtensionImages -p ExtensionDirectories -p BindPaths -p BindReadOnlyPaths -p TemporaryFileSystem -p InaccessiblePaths kestrike-reconciler`
+    prints each of the nine with no value, so that the unit puts no other tree at a path, and where the host's
+    change record rules out a mount made over a component, or taken off one, since the start. Record the file's
+    device and inode with the readings (`sudo stat -c '%d:%i' -- <file>`) and read the pair again immediately
+    ahead of the repair, which acts only on the same pair. Where a
     reading fails or shows anything else, or a step of the wall clock behind the start is not ruled out, the
     line is one whose paths differ. A `the path is not absolute` line holds no path and names a value
     of `{config}`, as step 2 states. The report that a line on a readable key file owes is owed for the path
