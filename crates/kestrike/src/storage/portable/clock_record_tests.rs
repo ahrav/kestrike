@@ -1,0 +1,290 @@
+//! The tests exercise `inspect_writer` and its scan of other processes against synthetic `/proc` trees.
+
+use std::cell::{Cell, RefCell};
+use std::os::unix::fs::{MetadataExt, symlink};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use super::clock_record::{MAPPING_WAIT, inspect_writer, maps_writable, other_writer};
+use super::clock_writer::WriterRecord;
+
+const BOOT: &str = "db9e86bf-88ef-4d44-9227-72b44517e344";
+/// `ABC` is the SHA-256 of the three bytes `abc`, which each tree stores as the process's executable.
+const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+const DAEMON: u32 = 4242;
+const OTHER: u32 = 5000;
+const PAUSE: Duration = Duration::from_millis(100);
+
+struct Tree {
+    root: PathBuf,
+    proc: PathBuf,
+    segment: PathBuf,
+    dev: u64,
+    ino: u64,
+}
+
+impl Drop for Tree {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+impl Tree {
+    fn new() -> Self {
+        let base = crate::bind::fixture::temp_base();
+        let root = crate::scratch::own_dir(&base, "clock-record", 0o700);
+        let (proc, segment) = (root.join("proc"), root.join("shm0"));
+        std::fs::create_dir_all(proc.join("sys/kernel/random")).unwrap();
+        std::fs::write(proc.join("sys/kernel/random/boot_id"), format!("{BOOT}\n")).unwrap();
+        std::fs::write(&segment, [0; 80]).unwrap();
+        let meta = std::fs::metadata(&segment).unwrap();
+        Self {
+            root,
+            proc,
+            segment,
+            dev: meta.dev(),
+            ino: meta.ino(),
+        }
+    }
+
+    fn mapping(&self, perms: &str) -> String {
+        let (major, minor) = (libc::major(self.dev), libc::minor(self.dev));
+        format!(
+            "ffff80000000-ffff80001000 {perms} 00000000 {major:02x}:{minor:02x} {}                    /dev/shm/shm0\n",
+            self.ino
+        )
+    }
+
+    fn process(&self, pid: u32, maps: &str) -> PathBuf {
+        let dir = self.proc.join(pid.to_string());
+        std::fs::create_dir_all(dir.join("fd")).unwrap();
+        std::fs::create_dir_all(dir.join("fdinfo")).unwrap();
+        let stat = format!(
+            "{pid} (x) Z 9 (y) S 1 {pid} {pid} 0 -1 4194304 116 0 1 0 0 0 0 0 20 0 1 0 401869 226390016 411\n"
+        );
+        std::fs::write(dir.join("stat"), stat).unwrap();
+        std::fs::write(
+            dir.join("status"),
+            "Name:\tx\nUid:\t0\t994\t993\t992\nGid:\t7\t7\t7\t7\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("maps"), maps).unwrap();
+        std::fs::write(dir.join("exe"), "abc").unwrap();
+        dir
+    }
+
+    fn descriptor(&self, pid: u32, number: u32, target: &Path, flags: &str) {
+        let dir = self.proc.join(pid.to_string());
+        symlink(target, dir.join("fd").join(number.to_string())).unwrap();
+        let text = format!("pos:\t0\nflags:\t{flags}\nmnt_id:\t26\nino:\t9\n");
+        std::fs::write(dir.join("fdinfo").join(number.to_string()), text).unwrap();
+    }
+
+    fn record(&self) -> Result<WriterRecord, String> {
+        let unpaused = |_| panic!("a mapping that stands is found at the first look");
+        inspect_writer(
+            &self.proc,
+            DAEMON,
+            &self.segment,
+            || Duration::ZERO,
+            unpaused,
+        )
+    }
+
+    fn expected(&self) -> WriterRecord {
+        WriterRecord {
+            boot: BOOT.as_bytes().try_into().unwrap(),
+            pid: DAEMON,
+            euid: 994,
+            start: 401_869,
+            dev: self.dev,
+            ino: self.ino,
+            sha256: ABC.as_bytes().try_into().unwrap(),
+        }
+    }
+}
+
+#[test]
+fn a_process_that_maps_the_segment_shared_and_writable_gets_its_record() {
+    let tree = Tree::new();
+    let others = format!(
+        "aaaac0000000-aaaac0001000 r-xp 00000000 103:01 77 /usr/bin/clockbound\n{}",
+        tree.mapping("rw-s")
+    );
+    tree.process(DAEMON, &others);
+    assert_eq!(tree.record(), Ok(tree.expected()));
+    tree.process(OTHER, &tree.mapping("r--s"));
+    tree.descriptor(OTHER, 3, &tree.segment, "0100000");
+    tree.descriptor(
+        OTHER,
+        4,
+        &tree.proc.join("sys/kernel/random/boot_id"),
+        "0100002",
+    );
+    assert_eq!(
+        tree.record(),
+        Ok(tree.expected()),
+        "a reader of the segment and a writer of another file are no writers of it"
+    );
+}
+
+#[test]
+fn a_mapping_counts_only_when_shared_writable_and_of_the_segment_s_device_and_inode() {
+    let tree = Tree::new();
+    assert!(maps_writable(&tree.mapping("rw-s"), tree.dev, tree.ino));
+    assert!(maps_writable(&tree.mapping("-w-s"), tree.dev, tree.ino));
+    for perms in ["r--s", "rw-p", "r-xp", "---s"] {
+        assert!(
+            !maps_writable(&tree.mapping(perms), tree.dev, tree.ino),
+            "{perms}"
+        );
+    }
+    let shared = tree.mapping("rw-s");
+    assert!(!maps_writable(&shared, tree.dev, tree.ino + 1));
+    assert!(!maps_writable(&shared, tree.dev + 1, tree.ino));
+    assert!(!maps_writable("", tree.dev, tree.ino));
+}
+
+#[test]
+fn the_mapping_is_awaited_to_its_bound() {
+    let tree = Tree::new();
+    let dir = tree.process(DAEMON, &tree.mapping("r--s"));
+    let pauses = RefCell::new(Vec::new());
+    let appears = |time| {
+        pauses.borrow_mut().push(time);
+        std::fs::write(dir.join("maps"), tree.mapping("rw-s")).unwrap();
+    };
+    let record = inspect_writer(
+        &tree.proc,
+        DAEMON,
+        &tree.segment,
+        || Duration::ZERO,
+        appears,
+    );
+    assert_eq!((record, pauses.take()), (Ok(tree.expected()), vec![PAUSE]));
+
+    std::fs::write(dir.join("maps"), tree.mapping("rw-p")).unwrap();
+    let clock = Cell::new(Duration::ZERO);
+    let waits = |time| {
+        pauses.borrow_mut().push(time);
+        clock.set(clock.get() + MAPPING_WAIT / 2);
+    };
+    let refused = inspect_writer(&tree.proc, DAEMON, &tree.segment, || clock.get(), waits);
+    assert_eq!(pauses.take(), vec![PAUSE; 2]);
+    let sentence = refused.expect_err("no mapping inside the wait");
+    assert!(
+        sentence.contains("maps no shared writable mapping"),
+        "{sentence}"
+    );
+}
+
+#[test]
+fn another_writer_of_the_segment_refuses_the_record() {
+    type Lay = fn(&Tree);
+    let writers: [(&str, Lay); 4] = [
+        ("a shared writable mapping", |tree| {
+            tree.process(OTHER, &tree.mapping("rw-s"));
+        }),
+        ("a descriptor open for reading and writing", |tree| {
+            tree.process(OTHER, "");
+            tree.descriptor(OTHER, 7, &tree.segment, "0100002");
+        }),
+        ("a descriptor open for writing", |tree| {
+            tree.process(OTHER, "");
+            tree.descriptor(OTHER, 7, &tree.segment, "0100001");
+        }),
+        ("a descriptor whose flags are not stated", |tree| {
+            tree.process(OTHER, "");
+            tree.descriptor(OTHER, 7, &tree.segment, "0100000");
+            std::fs::write(tree.proc.join("5000/fdinfo/7"), "pos:\t0\n").unwrap();
+        }),
+    ];
+    for (name, lay) in writers {
+        let tree = Tree::new();
+        tree.process(DAEMON, &tree.mapping("rw-s"));
+        assert_eq!(tree.record(), Ok(tree.expected()), "{name}: alone");
+        lay(&tree);
+        let sentence = tree.record().expect_err(name);
+        assert!(sentence.contains("5000"), "{name}: {sentence}");
+    }
+}
+
+#[test]
+fn a_process_that_ended_during_the_scan_is_skipped_and_an_unread_one_refuses_the_record() {
+    let tree = Tree::new();
+    tree.process(DAEMON, &tree.mapping("rw-s"));
+    let other = tree.process(OTHER, "");
+    tree.descriptor(OTHER, 7, &tree.segment, "0100002");
+    std::fs::remove_file(other.join("fdinfo/7")).unwrap();
+    assert_eq!(
+        other_writer(&tree.proc, DAEMON, tree.dev, tree.ino),
+        Ok(None),
+        "a descriptor closed between its listing and its flags"
+    );
+    std::fs::remove_file(other.join("fd/7")).unwrap();
+    symlink(tree.root.join("absent"), other.join("fd/8")).unwrap();
+    assert_eq!(
+        other_writer(&tree.proc, DAEMON, tree.dev, tree.ino),
+        Ok(None)
+    );
+    std::fs::remove_dir_all(other.join("fd")).unwrap();
+    assert_eq!(
+        other_writer(&tree.proc, DAEMON, tree.dev, tree.ino),
+        Ok(None)
+    );
+    std::fs::remove_file(other.join("maps")).unwrap();
+    assert_eq!(
+        other_writer(&tree.proc, DAEMON, tree.dev, tree.ino),
+        Ok(None)
+    );
+    assert_eq!(tree.record(), Ok(tree.expected()));
+
+    std::fs::create_dir(other.join("maps")).unwrap();
+    let sentence = tree.record().expect_err("mappings that are not read");
+    assert!(sentence.contains("5000/maps is not read"), "{sentence}");
+    std::fs::remove_dir(other.join("maps")).unwrap();
+    std::fs::write(other.join("maps"), "").unwrap();
+    std::fs::write(other.join("fd"), "").unwrap();
+    let sentence = tree.record().expect_err("descriptors that are not listed");
+    assert!(sentence.contains("5000/fd is not read"), "{sentence}");
+}
+
+#[test]
+fn a_process_that_ended_or_states_no_user_gets_no_record() {
+    type Break = fn(&Tree, &Path);
+    let rows: [(&str, &str, Break); 6] = [
+        ("state Z", "has ended", |_, dir| {
+            let stat = std::fs::read_to_string(dir.join("stat")).unwrap();
+            std::fs::write(dir.join("stat"), stat.replace("(y) S ", "(y) Z ")).unwrap();
+        }),
+        ("no stat", "stat is not read", |_, dir| {
+            std::fs::remove_file(dir.join("stat")).unwrap();
+        }),
+        ("no effective user", "states no effective user", |_, dir| {
+            std::fs::write(dir.join("status"), "Name:\tx\nUid:\t0\t994\t993\n").unwrap();
+        }),
+        ("no executable", "executable is not read", |_, dir| {
+            std::fs::remove_file(dir.join("exe")).unwrap();
+        }),
+        ("a boot id in another form", "boot id", |tree, _| {
+            std::fs::write(tree.proc.join("sys/kernel/random/boot_id"), BOOT).unwrap();
+        }),
+        ("no segment", "is not read", |tree, _| {
+            std::fs::remove_file(&tree.segment).unwrap();
+        }),
+    ];
+    for (name, said, broken) in rows {
+        let tree = Tree::new();
+        let dir = tree.process(DAEMON, &tree.mapping("rw-s"));
+        assert_eq!(tree.record(), Ok(tree.expected()), "{name}: whole");
+        broken(&tree, &dir);
+        let sentence = tree.record().expect_err(name);
+        assert!(sentence.contains(said), "{name}: {sentence}");
+    }
+    let tree = Tree::new();
+    let sentence = tree.record().expect_err("no process");
+    assert!(
+        sentence.contains("process 4242 is not opened"),
+        "{sentence}"
+    );
+}

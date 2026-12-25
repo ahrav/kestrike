@@ -872,6 +872,64 @@ mod volume {
 }
 
 #[test]
+fn clock_writer_prints_no_record_for_a_refused_command_line_or_a_process_that_ended() {
+    let run = |words: &[&str]| {
+        let mut args: Vec<&OsStr> = vec![OsStr::new("clock-writer")];
+        args.extend(words.iter().map(OsStr::new));
+        let output = inspect(&args);
+        let said = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert_eq!(output.stdout, b"", "{words:?}: {said}");
+        (status(&output), said)
+    };
+    for (words, sentence) in [
+        (&[][..], "--pid is required"),
+        (&["--pid"][..], "--pid needs a value"),
+        (&["--pid", "0"][..], "--pid needs a process id above zero"),
+        (&["--pid", "+7"][..], "--pid needs a process id above zero"),
+        (&["--pid", "07"][..], "--pid needs a process id above zero"),
+        (
+            &["--pid", "4294967295"][..],
+            "--pid needs a process id above zero",
+        ),
+        (&["--pid", "7", "--pid", "7"][..], "--pid is given twice"),
+        (
+            &["--pid", "7", "--record", "x"][..],
+            "unknown argument --record",
+        ),
+    ] {
+        let (ended, said) = run(words);
+        assert_eq!(ended, Some(2), "{words:?}: {said}");
+        assert_eq!(
+            said,
+            format!(
+                "kestrike-inspect: clock-writer: {sentence}; give clock-writer --pid <n> [--segment <path>]\n"
+            ),
+            "{words:?}"
+        );
+    }
+    let mut child = Command::new("true").spawn().expect("the child starts");
+    let ended = child.id().to_string();
+    child.wait().unwrap();
+    let dir = scratch("clock-writer");
+    let segment = dir.join("shm0");
+    fs::write(&segment, [0; 80]).unwrap();
+    let (status, said) = run(&["--pid", &ended, "--segment", segment.to_str().unwrap()]);
+    assert_eq!(status, Some(1), "{said}");
+    assert!(
+        said.starts_with(&format!(
+            "kestrike-inspect: clock-writer: process {ended} is not opened: "
+        )),
+        "{said}"
+    );
+    let absent = dir.join("absent");
+    let own = std::process::id().to_string();
+    let (status, said) = run(&["--pid", &own, "--segment", absent.to_str().unwrap()]);
+    assert_eq!(status, Some(1), "{said}");
+    assert!(said.contains("is not read"), "{said}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn bind_starts_prints_its_four_lines_and_refuses_an_argument_outside_its_form() {
     let run = |words: &[&str]| {
         let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
@@ -1215,6 +1273,15 @@ mod clock_probe {
             )
         );
         let (read_3, waited) = read_3.rsplit_once(" waited-ms=").expect("the time waited");
+        let (waited, writer) = match waited.split_once(" writer=") {
+            Some((waited, writer)) => (waited, Some(writer)),
+            None => (waited, None),
+        };
+        assert_eq!(writer.is_some(), cfg!(target_arch = "aarch64"), "{stdout}");
+        assert!(
+            writer.is_none_or(|word| !word.is_empty() && !word.contains(' ')),
+            "{stdout}"
+        );
         assert!(
             !waited.is_empty() && waited.bytes().all(|byte| byte.is_ascii_digit()),
             "{stdout}"
@@ -1471,10 +1538,8 @@ mod clock_probe {
         }
     }
 
-    /// A run takes one reading and waits for none where an input did not open at the reader's construction,
-    /// however long the wait it is given: with neither file, and with the marker device alone. On AArch64 the
-    /// same holds over a whole segment and its marker, where the reader trusts no reading. A run that waited
-    /// would take further readings, a pause apart, and print their count.
+    /// If either input fails to open at reader construction, the run takes one reading and returns immediately,
+    /// regardless of `--wait-ms`.
     #[test]
     fn a_run_whose_wait_does_not_apply_takes_one_reading_however_long_the_wait() {
         let fixture = Fixture::new("no-wait");
@@ -1483,10 +1548,6 @@ mod clock_probe {
         assert_eq!(third(&probe(&fixture, &words)), untrusted("Missing"));
         fs::write(fixture.marker(), device(MARKER)).unwrap();
         assert_eq!(third(&probe(&fixture, &words)), untrusted("Missing"));
-        if cfg!(target_arch = "aarch64") {
-            fs::write(fixture.segment(), segment()).unwrap();
-            assert_eq!(third(&probe(&fixture, &words)), untrusted("NoWriterUpdate"));
-        }
     }
 
     /// A report that cannot be written ends 2 and says so on standard error, so the run does not end 1 as an
@@ -1739,11 +1800,7 @@ mod clock_probe {
         fs::write(fixture.segment(), segment()).unwrap();
         fs::write(fixture.marker(), device(MARKER)).unwrap();
         let floor = untrusted("NoWriterUpdate");
-        let third = if cfg!(target_arch = "x86_64") {
-            floor.replacen("read=3 ", "read=3 blocked ", 1)
-        } else {
-            floor.clone()
-        };
+        let third = floor.replacen("read=3 ", "read=3 blocked ", 1);
         assert_eq!(
             no_bound(&probe(&fixture, &words)),
             [
