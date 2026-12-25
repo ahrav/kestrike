@@ -1846,7 +1846,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let Some(warm) = self.metadata.warm.as_mut() else {
             return access.release();
         };
-        let mut capture = match pool.capture_lock() {
+        let mut capture = match pool.capture_lock_counted() {
             Ok(capture) => capture,
             Err(GateError::Contended) => return access.release(),
             Err(GateError::Poisoned) => {
