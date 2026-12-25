@@ -85,6 +85,19 @@ pub(crate) const OWNER: OwnerConfig = OwnerConfig {
     },
 };
 
+/// [`OWNER`] under a reply ring of one entry, which drops a peer's reply while it holds another, an INVALIDATED excepted, which the owner keeps for an asker whose session is active. One peer may park one GET, the widest peer cap a start with joins on admits beside that ring.
+pub(super) const ONE_REPLY_RING: OwnerConfig = OwnerConfig {
+    serve: ServeConfig {
+        replies: 1,
+        ..OWNER.serve
+    },
+    follow: FollowConfig {
+        peer_followers: 1,
+        ..OWNER.follow
+    },
+    ..OWNER
+};
+
 /// [`OWNER`] at the width of 32 PUTs in flight from one principal: a table of 40 request slots, all of them the peer's share, of which each GET reserve keeps 8 from PUTs, under session and serve slots of the table's width.
 pub(crate) const WIDE_OWNER: OwnerConfig = OwnerConfig {
     caps: Caps {
@@ -3342,7 +3355,7 @@ fn same_key_rights_bound_concurrent_reads() {
     drop((lease, reader));
 }
 
-/// A bundle over two storages, a request table whose slots past the PUT cap of two number more than the volume's read records, and a read path whose span is below one fragment are each refused with the whole bundle back and the budget unchanged; the returned bundle then starts once.
+/// A bundle over two storages, a request table whose slots past the PUT cap of two number more than the volume's read records, and a read path whose span is below one fragment are each refused with the whole bundle back and the budget unchanged; the returned bundle then starts once. Over the read path of the short span and a budget that carries a charge, a reply ring below the peer cap is refused with joins on by its own refusal, ahead of the geometry's, and the budget stands as it stood.
 #[test]
 fn incoherent_bundles_and_spans_are_refused_with_the_bundle_returned() {
     let receive = pool();
@@ -3447,6 +3460,26 @@ fn incoherent_bundles_and_spans_are_refused_with_the_bundle_returned() {
         refused.error
     );
     assert_eq!(budget.used(), 0);
+    let super::owner::Refused {
+        bundle, transport, ..
+    } = *refused;
+    let ring = OwnerConfig {
+        serve: ONE_REPLY_RING.serve,
+        ..OWNER
+    };
+    budget.charge(4096).unwrap();
+    let charged = budget;
+    let refused = Owner::start(ring, bundle, keys, transport, &receive, &mut budget)
+        .err()
+        .unwrap();
+    assert_eq!(
+        refused.error,
+        OwnerError::ParkedAnswers {
+            replies: 1,
+            peer_followers: 2
+        }
+    );
+    assert_eq!(budget, charged);
 }
 
 /// Every lookup error, read refusal and read status maps to its wire status, and a refusal a correct owner never sees counts as a defect.
@@ -3977,7 +4010,7 @@ fn a_hello_flood_delays_no_other_peer() {
     assert!(verdict.satisfies(&[Isolation, Bytes]), "{verdict:?}");
 }
 
-/// Every startup refusal returns the whole bundle with the budget unchanged: caps outside the bootstrap range, peer shares above the request slots, a borrowed response buffer, maintenance work below the storage's minimum, a batch of one, a PUT grant naming an unknown principal, and a budget one byte short of the owner's charge. A started owner grants PUT to exactly the configured principal.
+/// Every startup refusal returns the whole bundle with the budget unchanged: caps outside the bootstrap range, peer shares above the request slots, a borrowed response buffer, maintenance work below the storage's minimum, a batch of one, a PUT grant naming an unknown principal, and a budget one byte short of the owner's charge. A started owner grants PUT to exactly the configured principal. With joins on, a reply ring below the configured peer cap is refused by a refusal whose debug rendering names both values: at a ring of one entry against a peer cap of two, at one entry below a peer cap of nine, which the follower cap of four keeps a peer from reaching, and at a ring of one entry against a peer cap of three under a follower cap of one; a ring equal to the peer cap starts, and so does the ring of one with joins off. That refusal stands behind the follower caps' and ahead of the borrowed buffer's; `incoherent_bundles_and_spans_are_refused_with_the_bundle_returned` holds it ahead of the geometry's.
 #[test]
 fn every_startup_refusal_leaves_the_budget_unchanged() {
     let receive = pool();
@@ -4081,6 +4114,31 @@ fn every_startup_refusal_leaves_the_budget_unchanged() {
             &receive,
             OwnerError::Requests,
         ),
+        // A ring of one entry against the base's peer cap of two, with joins on, stands in the next two rows. Without a wake allowance the follower caps' refusal comes first.
+        (
+            OwnerConfig {
+                serve: ONE_REPLY_RING.serve,
+                follow: FollowConfig {
+                    wake: 0,
+                    ..OWNER.follow
+                },
+                ..OWNER
+            },
+            &receive,
+            OwnerError::Followers,
+        ),
+        // Under the base's caps the ring's refusal comes ahead of the borrowed buffer's, and the rows behind it start from the bundle it returns.
+        (
+            OwnerConfig {
+                serve: ONE_REPLY_RING.serve,
+                ..OWNER
+            },
+            &receive,
+            OwnerError::ParkedAnswers {
+                replies: 1,
+                peer_followers: 2,
+            },
+        ),
         (OWNER, &receive, OwnerError::Borrowed),
         (
             OwnerConfig {
@@ -4142,6 +4200,52 @@ fn every_startup_refusal_leaves_the_budget_unchanged() {
     drop(started);
     let other = storage_and_bundle_charge(charge);
     assert!(matches!(other, OwnerError::Budget(_)), "{other:?}");
+    // The reply ring against the configured peer cap, each row a start over a stack of its own: the ring's width, the follower caps, and the debug rendering of the refusal the start returns, the form the host's start prints it in, or none where the owner starts.
+    let joins = |followers: u32, peer_followers: u32| FollowConfig {
+        followers,
+        peer_followers,
+        ..OWNER.follow
+    };
+    let rows = [
+        (
+            1,
+            OWNER.follow,
+            Some("ParkedAnswers { replies: 1, peer_followers: 2 }"),
+        ),
+        // The widest refused pair and the narrowest admitted one, at the base ring's width. The follower cap of four keeps a peer below the peer cap of nine, which the start reads as configured.
+        (
+            8,
+            joins(4, 9),
+            Some("ParkedAnswers { replies: 8, peer_followers: 9 }"),
+        ),
+        (8, joins(4, 8), None),
+        // Joins on at the least follower cap, with a ring two entries below the peer cap.
+        (
+            1,
+            joins(1, 3),
+            Some("ParkedAnswers { replies: 1, peer_followers: 3 }"),
+        ),
+        // Joins off under the first row's ring and peer cap: the start compares neither.
+        (1, joins(0, 2), None),
+    ];
+    for (replies, follow, refusal) in rows {
+        let config = OwnerConfig {
+            serve: ServeConfig {
+                replies,
+                ..OWNER.serve
+            },
+            follow,
+            ..OWNER
+        };
+        let printed = charged(config, 8, 1 << 26)
+            .err()
+            .map(|(error, _)| format!("{error:?}"));
+        assert_eq!(
+            printed.as_deref(),
+            refusal,
+            "a ring of {replies} under {follow:?}"
+        );
+    }
 }
 
 /// A volume handed over with a read of its own still in flight is refused `Borrowed` though every response buffer is free. The object spans three chunks, so its read delivers the first and waits for a grant of its second command: with that chunk dropped the read holds a read operation record and no buffer. A start that checked the buffers alone would start over three free records of the fixture's four and hand its serve core a read-backed count of four.

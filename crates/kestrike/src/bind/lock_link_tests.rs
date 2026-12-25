@@ -4,18 +4,30 @@
 //! path (`bind.lock`) is refused with `ELOOP`, whether it names a missing
 //! path or a regular file: the link stays, a missing target is not created
 //! and an existing target is not locked. A regular file at the same paths is
-//! locked in place, and a FIFO there is refused without waiting.
+//! locked in place, and a FIFO there, or at the route-step lock's path
+//! (`route-step.lock`), is refused by its type, without waiting and with no
+//! open for data.
 //!
 //! Each test reads what `acquire` did into a value, lets the fixture go, and
 //! asserts afterwards.
 
+use std::cell::Cell;
 use std::fs;
 use std::io;
-use std::os::unix::fs::{FileTypeExt, symlink};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
+use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
-use super::fixture::{BDF, Fixture, make_fifo, release};
-use super::lock::{DeviceLock, OwnerLock};
+use crate::exact_child::{self, ExactChild};
+
+use super::fixture::{BDF, Fixture, data_opened, make_fifo, release};
+use super::fixture_tests::readable_within;
+use super::held_directory::{CALLS, HeldDirectory, opened_path};
+use super::lock::{DeviceLock, OwnerLock, ROUTE_STEP_LOCK, RouteStepLock, overflow_uid};
+use super::replay_control::{address, ahead_of};
 
 /// What one `acquire` did at a lock path that holds a link to `target`.
 #[derive(Debug, PartialEq, Eq)]
@@ -35,6 +47,53 @@ struct Observed {
 fn locked(path: &Path) -> bool {
     fs::File::open(path)
         .is_ok_and(|file| matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock)))
+}
+
+/// Runs `act` under an inotify watch of `path` and returns its result with whether the watch read an open.
+fn watched<T>(path: &Path, act: impl FnOnce() -> T) -> (T, bool) {
+    let mut result = None;
+    let opened = data_opened(path, || result = Some(act()));
+    (result.expect("the watch runs the act"), opened)
+}
+
+/// Whether a writer that opens `fifo` without waiting came, which a FIFO with a reader grants. The writer is
+/// dropped at once.
+fn writer_came(fifo: &Path) -> bool {
+    fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(fifo)
+        .is_ok()
+}
+
+/// Whether a watch tells a pin from an open for data on this kernel: a pin of `fifo` that the case takes
+/// under a watch reads no open. A kernel older than the change that stopped a watch's events for `O_PATH`
+/// descriptors queues the event at a pin as well, and a case then fails with [`NO_WATCH`]
+/// behind its other assertions.
+fn watch_tells_a_pin(fifo: &Path) -> bool {
+    let pin = || opened_path(fifo, libc::O_PATH | libc::O_NOFOLLOW, 0).is_ok();
+    let (pinned, read) = watched(fifo, pin);
+    assert!(pinned, "premise: the case pins its own FIFO");
+    !read
+}
+
+/// The premise a case names where [`watch_tells_a_pin`] does not hold.
+const NO_WATCH: &str = "the kernel queues a watch's open event at an O_PATH pin, so a watch of a FIFO does \
+                        not tell a lock's pin from an open for data";
+
+/// The bound of a FIFO case's run in a child of its own. An acquisition that waited in an open of a FIFO, as
+/// a pin that became an open for reading would, ends with its child at this bound and fails its case; on the
+/// suite's own thread it would hold the suite.
+const CHILD: Duration = Duration::from_secs(60);
+
+/// Runs the case `id` in a one-case child of the test executable, where the case makes its fixture, and fails
+/// it where that child does not pass within [`CHILD`].
+fn passed_in_a_child(id: &str) {
+    let outcome = ExactChild::spawn(id, &[])
+        .unwrap_or_else(|error| panic!("spawn {id}: {error}"))
+        .finish(Instant::now() + CHILD);
+    let credited = exact_child::credited(id, &outcome);
+    assert!(credited, "{id} in a fresh child: {outcome:?}");
 }
 
 /// Places a link to `target` at `link`, runs `acquire` and reads the lock path and the target while the
@@ -160,14 +219,20 @@ fn a_regular_file_at_a_lock_path_is_locked_in_place() {
     );
 }
 
-/// A FIFO at either lock path is refused without waiting: with `ENXIO` while it has no reader, with
-/// `PermissionDenied` as a non-regular entry once it has one, and it stays a FIFO.
+/// A FIFO at the device lock's path, the owner lock's or the route-step lock's is refused without waiting as an
+/// entry that is no regular file, with `PermissionDenied`, while it has no reader and once it has one, and it
+/// stays a FIFO. The route-step lock waits for a holder, and makes no lock request on an entry that is no
+/// regular file.
 #[test]
-fn a_fifo_at_a_lock_path_is_refused_with_enxio_then_permission_denied() {
+fn a_fifo_at_a_lock_path_is_refused_with_permission_denied_with_and_without_a_reader() {
     let fixture = Fixture::new(4096);
     let locks = device_locks(&fixture);
     let state = state_dir(&fixture);
-    let fifos = [locks.join(format!("{BDF}.lock")), state.join("bind.lock")];
+    let fifos = [
+        locks.join(format!("{BDF}.lock")),
+        state.join("bind.lock"),
+        locks.join(ROUTE_STEP_LOCK),
+    ];
     for fifo in &fifos {
         make_fifo(fifo);
     }
@@ -175,9 +240,10 @@ fn a_fifo_at_a_lock_path_is_refused_with_enxio_then_permission_denied() {
         [
             DeviceLock::acquire(&locks, BDF).map(drop),
             OwnerLock::acquire(&state).map(drop),
+            RouteStepLock::acquire(&locks).map(drop),
         ]
     };
-    let without_reader = acquire().map(|result| result.map_err(|error| error.raw_os_error()));
+    let without_reader = acquire().map(|result| result.map_err(|error| error.kind()));
     let readers = fifos.each_ref().map(|fifo| release(fifo));
     let readers_opened = readers.iter().all(Option::is_some);
     let with_reader = acquire().map(|result| result.map_err(|error| error.kind()));
@@ -193,11 +259,489 @@ fn a_fifo_at_a_lock_path_is_refused_with_enxio_then_permission_denied() {
     assert_eq!(
         (without_reader, with_reader, still_fifos),
         (
-            [Err(Some(libc::ENXIO)); 2],
-            [Err(io::ErrorKind::PermissionDenied); 2],
-            [true, true]
+            [Err(io::ErrorKind::PermissionDenied); 3],
+            [Err(io::ErrorKind::PermissionDenied); 3],
+            [true, true, true]
         )
     );
+}
+
+/// A directory and a Unix socket at either lock path are refused as entries that are no regular file, with
+/// `PermissionDenied` and no OS error behind it: the refusal is the lock's own, read on the pin, where an open
+/// for writing answers `EISDIR` for the directory and `ENXIO` for the socket. Each entry stays what it was.
+/// A socket's address holds a path shorter than 108 bytes, and the fixture's tree lies under the scratch base,
+/// whose path alone can be longer: each socket binds by its entry's name under a descriptor of its directory.
+#[test]
+fn a_directory_and_a_socket_at_a_lock_path_are_refused_with_permission_denied() {
+    let fixture = Fixture::new(4096);
+    let locks = device_locks(&fixture);
+    let state = state_dir(&fixture);
+    let paths = [locks.join(format!("{BDF}.lock")), state.join("bind.lock")];
+    let acquire = || {
+        [
+            DeviceLock::acquire(&locks, BDF).map(drop),
+            OwnerLock::acquire(&state).map(drop),
+        ]
+        .map(|result| result.map_err(|error| (error.kind(), error.raw_os_error())))
+    };
+    let kinds = || paths.each_ref().map(|path| fs::symlink_metadata(path).ok());
+    for path in &paths {
+        fs::create_dir(path).unwrap();
+    }
+    let directories = acquire();
+    let still_directories = kinds().map(|meta| meta.is_some_and(|meta| meta.is_dir()));
+    for path in &paths {
+        fs::remove_dir(path).unwrap();
+        let above = fs::File::open(path.parent().unwrap()).unwrap();
+        let name = Path::new(path.file_name().unwrap());
+        drop(UnixListener::bind(address(&above, name)).unwrap());
+    }
+    let sockets = acquire();
+    let still_sockets = kinds().map(|meta| meta.is_some_and(|meta| meta.file_type().is_socket()));
+    drop(fixture);
+    let refusal = Err((io::ErrorKind::PermissionDenied, None));
+    assert_eq!(
+        (directories, still_directories, sockets, still_sockets),
+        ([refusal; 2], [true; 2], [refusal; 2], [true; 2]),
+        "([the device lock, the owner lock] over a directory, each still a directory, over a Unix socket, \
+         each still a socket)"
+    );
+}
+
+/// The access modes of the calling process's open descriptors of `path`, read from procfs: for each descriptor
+/// whose link names `path`, the access bits of the `flags` its `fdinfo` states. The reading holds for a caller
+/// whose capabilities override a file's mode, where the mode of a lock file shows nothing of the open.
+fn access_modes(path: &Path) -> Vec<libc::c_int> {
+    let path = fs::canonicalize(path).unwrap();
+    let mut modes = Vec::new();
+    for entry in fs::read_dir("/proc/self/fd").unwrap().flatten() {
+        if fs::read_link(entry.path()).is_ok_and(|named| named == path) {
+            let info = Path::new("/proc/self/fdinfo").join(entry.file_name());
+            let flags = fs::read_to_string(info).ok().and_then(|info| {
+                let flags = info.lines().find_map(|line| line.strip_prefix("flags:"))?;
+                libc::c_int::from_str_radix(flags.trim(), 8).ok()
+            });
+            modes.extend(flags.map(|flags| flags & libc::O_ACCMODE));
+        }
+    }
+    modes
+}
+
+/// A regular lock file whose mode withholds reading, here `0o200`, is taken at either lock path: each lock
+/// opens its file for writing alone. A second acquisition is refused with `WouldBlock` while the first is
+/// held, which shows that the first took the file's lock. Where the caller's capabilities override a file's
+/// mode, as root's do, an open that also asked to read passes as well, so the case reads the access mode of
+/// each held lock's descriptor from procfs beside it: write alone.
+#[test]
+fn a_lock_file_whose_mode_withholds_reading_is_taken_at_either_lock_path() {
+    let fixture = Fixture::new(4096);
+    let locks = device_locks(&fixture);
+    let state = state_dir(&fixture);
+    let paths = [locks.join(format!("{BDF}.lock")), state.join("bind.lock")];
+    for path in &paths {
+        fs::write(path, "").unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o200)).unwrap();
+    }
+    let device = DeviceLock::acquire(&locks, BDF).map_err(|error| error.kind());
+    let owner = OwnerLock::acquire(&state).map_err(|error| error.kind());
+    let modes = paths.each_ref().map(|path| access_modes(path));
+    let second = [
+        DeviceLock::acquire(&locks, BDF).map(drop),
+        OwnerLock::acquire(&state).map(drop),
+    ]
+    .map(|result| result.map_err(|error| error.kind()));
+    let first = [device.map(drop), owner.map(drop)];
+    drop(fixture);
+    assert_eq!(
+        (first, second, modes),
+        (
+            [Ok(()); 2],
+            [Err(io::ErrorKind::WouldBlock); 2],
+            [vec![libc::O_WRONLY], vec![libc::O_WRONLY]]
+        ),
+        "([the device lock, the owner lock] taken, a second acquisition of each while the first is held, \
+         the access modes of each held lock's descriptors)"
+    );
+}
+
+/// The device lock pins a lock entry that stands by the bind module's own bounded open. Beside the opens of
+/// the overflow user ID's read, which the case counts by a read of its own, an acquisition of a standing lock
+/// file makes two of those opens on the calling thread, worked by hand from the two lookups of the entry: its
+/// pin, and the open of the regular file through the pin. A pin made through the standard library's open
+/// leaves one. No FIFO at the name shows that wrong form on a GNU target, where such a pin keeps `O_PATH`
+/// either way: the standard library clears from its custom flags what the C library's access mask holds, and
+/// under a mask that holds `O_PATH` the pin would be an open for reading.
+#[test]
+fn the_device_lock_pins_a_standing_lock_file_by_the_module_s_bounded_open() {
+    let fixture = Fixture::new(4096);
+    let locks = device_locks(&fixture);
+    fs::write(locks.join(format!("{BDF}.lock")), "").unwrap();
+    CALLS.set(0);
+    let overflow = overflow_uid().map(drop).map_err(|error| error.kind());
+    let read = CALLS.replace(0);
+    let taken = DeviceLock::acquire(&locks, BDF)
+        .map(drop)
+        .map_err(|error| error.kind());
+    let acquired = CALLS.replace(0);
+    drop(fixture);
+    assert_eq!(
+        (overflow, taken, acquired.checked_sub(read)),
+        (Ok(()), Ok(()), Some(2)),
+        "(the overflow user ID's read, the device lock taken, the acquisition's opens beyond that read)"
+    );
+}
+
+/// A device lock file that an acquisition makes reads mode `0o600`, the mode the opener hands its exclusive
+/// create through the bind module's bounded open, and a second acquisition finds it at that mode. A create
+/// that handed the kernel another mode, or none, reads otherwise here; the standing case of the lock
+/// directory holds the made file within `0o600` and so admits `0o200`. The mode a new file reads is the
+/// create's less the bits of the process's umask, so under a umask of `0o022` a create handed `0o622` reads
+/// `0o600` as well: the case runs its body in a child of its own, which sets its umask to zero ahead of its
+/// fixture, and the body reads that umask as a premise. A default ACL on the lock directory would take the
+/// umask's place, and a directory inherits one from the base it is made under: ahead of the acquisitions the
+/// body asserts that the lock directory inherits none, so a base that carries one fails the case there.
+#[test]
+fn a_device_lock_file_reads_mode_0600_as_made() {
+    const ID: &str = "bind::lock_link_tests::a_device_lock_file_reads_mode_0600_as_made";
+    if !exact_child::is_child(ID) {
+        return passed_in_a_child(ID);
+    }
+    exact_child::report(&exact_child::entered(ID));
+    // SAFETY: `umask` reads no memory, and the child runs this one test, so no other test sees the changed mask.
+    unsafe { libc::umask(0) };
+    let status = fs::read_to_string("/proc/self/status").unwrap();
+    let umask = status.lines().find_map(|line| line.strip_prefix("Umask:"));
+    let fixture = Fixture::new(4096);
+    let locks = device_locks(&fixture);
+    let inherits = HeldDirectory::open(&locks).and_then(|held| held.inherits_acl());
+    let premise = (umask.map(str::trim), inherits.map_err(|error| error.kind()));
+    if premise != (Some("0000"), Ok(false)) {
+        drop(fixture);
+        panic!(
+            "premise: (the child's umask, whether the lock directory inherits a default ACL): {premise:?}"
+        );
+    }
+    let entry = locks.join(format!("{BDF}.lock"));
+    let absent = fs::symlink_metadata(&entry).is_err();
+    let read = |taken: io::Result<()>| {
+        let mode = fs::metadata(&entry).map(|found| found.mode() & 0o7777);
+        taken.and(mode).map_err(|error| error.kind())
+    };
+    let made = read(DeviceLock::acquire(&locks, BDF).map(drop));
+    let found = read(DeviceLock::acquire(&locks, BDF).map(drop));
+    drop(fixture);
+    assert_eq!(
+        (absent, made, found),
+        (true, Ok(0o600), Ok(0o600)),
+        "(no entry stood at the name, the lock file as made, the lock file as a second acquisition found it)"
+    );
+}
+
+/// A FIFO at either lock path is refused by its type with no open for data: a reader the case holds on each
+/// FIFO, opened without waiting, sees no writer come. The kernel reports a hang-up to such a reader's poll
+/// only once a writer has opened the FIFO and left: the reader's open keeps the count of the writers' opens
+/// it found, and the poll reports a hang-up where no writer stands and that count has moved (`fifo_open` and
+/// `pipe_poll` of the kernel's `fs/pipe.c`). A pin of the entry opens nothing: an `O_PATH` open returns
+/// ahead of the file's own open (`do_dentry_open` of `fs/open.c`). The FIFOs hold no byte, so each reader is
+/// ready at a hang-up alone. The control: a writer the case opens and drops on each FIFO then reads as a
+/// hang-up on the same descriptors. The hang-up shows an open for writing alone, so an inotify watch of each
+/// FIFO stands while its acquisition runs and reads no open: the kernel queues the watch's event at an open
+/// for reading or for writing, and at no pin since the change that stopped a watch's events for `O_PATH`
+/// descriptors. The case reads that premise by a pin of its own under a watch; where the watch reads the pin,
+/// it holds the poll's reading alone and fails with that premise's line. The watch's control: it reads the open of
+/// each writer the case opens.
+#[test]
+fn a_fifo_at_a_lock_path_is_refused_with_no_open_for_data() {
+    const ID: &str =
+        "bind::lock_link_tests::a_fifo_at_a_lock_path_is_refused_with_no_open_for_data";
+    if !exact_child::is_child(ID) {
+        return passed_in_a_child(ID);
+    }
+    exact_child::report(&exact_child::entered(ID));
+    let fixture = Fixture::new(4096);
+    let locks = device_locks(&fixture);
+    let state = state_dir(&fixture);
+    let fifos = [locks.join(format!("{BDF}.lock")), state.join("bind.lock")];
+    for fifo in &fifos {
+        make_fifo(fifo);
+    }
+    let readers = fifos.each_ref().map(|fifo| release(fifo));
+    let hung_up = || {
+        readers.each_ref().map(|reader| {
+            let reader = reader.as_ref()?;
+            readable_within(reader.as_raw_fd(), Duration::ZERO).ok()
+        })
+    };
+    let before = hung_up();
+    let tells = fifos.each_ref().map(|fifo| watch_tells_a_pin(fifo));
+    let kind = |result: io::Result<()>| result.map_err(|error| error.kind());
+    let (device, device_opened) = watched(&fifos[0], || {
+        kind(DeviceLock::acquire(&locks, BDF).map(drop))
+    });
+    let (owner, owner_opened) = watched(&fifos[1], || kind(OwnerLock::acquire(&state).map(drop)));
+    let behind = hung_up();
+    let writers = fifos
+        .each_ref()
+        .map(|fifo| watched(fifo, || writer_came(fifo)));
+    let control = hung_up();
+    drop(fixture);
+    assert_eq!(
+        (before, writers, control),
+        ([Some(false); 2], [(true, true); 2], [Some(true); 2]),
+        "premise: ([the device lock's FIFO, the owner lock's] hung up ahead of the acquisitions, a writer \
+         of the case opened each and a watch read that open, each hung up behind that writer)"
+    );
+    let opened = [tells[0] && device_opened, tells[1] && owner_opened];
+    assert_eq!(
+        ([device, owner], opened, behind),
+        (
+            [Err(io::ErrorKind::PermissionDenied); 2],
+            [false; 2],
+            [Some(false); 2]
+        ),
+        "([the device lock, the owner lock] refused, a watch read an open of each FIFO, \
+         a writer came to and left each FIFO)"
+    );
+    assert_eq!(tells, [true; 2], "{NO_WATCH}");
+}
+
+/// What one lock's acquisitions did over entries that took its name between the pin and the create.
+#[derive(Debug, PartialEq, Eq)]
+struct Raced {
+    /// The acquisition over a FIFO renamed onto the name ahead of the create.
+    fifo: Result<bool, io::ErrorKind>,
+    /// A watch of the FIFO read an open while that acquisition ran.
+    fifo_opened: bool,
+    /// The FIFO's reader read a hang-up behind that acquisition.
+    hung_up: Option<bool>,
+    /// The control: a writer of the case opened the FIFO at the lock's name, a watch read that open, and the
+    /// reader then read a hang-up.
+    control: (bool, bool, Option<bool>),
+    /// The FIFO and then the link left the lock's name ahead of the next pass.
+    removed: [bool; 2],
+    /// The acquisition over a link to a regular file renamed onto the name ahead of the create.
+    link: Observed,
+    /// A watch of the link's target read an open while that acquisition ran.
+    target_opened: bool,
+    /// The acquisition over a regular file made at the name ahead of the create, with whether a second open of
+    /// that file read it as locked while the guard lived.
+    regular: Result<bool, io::ErrorKind>,
+    /// The regular file holds the bytes the case wrote, read behind a taken lock alone.
+    kept: bool,
+}
+
+/// An entry that takes a lock's name between the acquisition's pin, which found none, and its create is pinned
+/// in its turn and judged as an entry that stood at the first pin. The case makes a FIFO beside each lock's
+/// name, holds a reader on it and, ahead of the lock's create, renames it onto the lock's name. The create
+/// fails where the FIFO stands, the acquisition is refused with `PermissionDenied`, the reader sees no writer
+/// come and a watch of the FIFO reads no open, as in `a_fifo_at_a_lock_path_is_refused_with_no_open_for_data`,
+/// with the same controls and the same premise of the watch. In a second pass the case renames a link to a
+/// regular file onto the name ahead of the create: the acquisition is refused with `ELOOP`, the link stays,
+/// a watch of its target reads no open while the acquisition runs, and the target is not locked behind it,
+/// read by a probe of the case's own whatever the acquisition answered and ahead of the drop of any guard it
+/// returned. No pin of the lock's name reaches the target's inode, so that watch rests on no premise of the
+/// kernel. In a third pass the case writes a regular file there ahead of the create,
+/// and the acquisition takes that file: a second open of it reads the lock while the guard lives, and it
+/// holds the bytes the case wrote. The case removes each entry it placed and reads the file behind a taken
+/// lock alone, so an entry that stays at the name fails the case and makes no read of it wait.
+#[test]
+fn an_entry_made_between_the_pin_and_the_create_is_judged_as_one_that_stood() {
+    const ID: &str = "bind::lock_link_tests::an_entry_made_between_the_pin_and_the_create_is_judged_as_one_that_stood";
+    if !exact_child::is_child(ID) {
+        return passed_in_a_child(ID);
+    }
+    exact_child::report(&exact_child::entered(ID));
+    let fixture = Fixture::new(4096);
+    let locks = device_locks(&fixture);
+    let state = state_dir(&fixture);
+    let device = ("deviceLockMade", locks.join(format!("{BDF}.lock")));
+    let owner = ("ownerLockMade", state.join("bind.lock"));
+    let mut tells = true;
+    let observed = [device, owner].map(|(step, entry)| {
+        // Each guard lives until its holder ends, so a probe reads the lock of a file while it is taken.
+        let take = || -> io::Result<Box<dyn std::any::Any>> {
+            match step {
+                "deviceLockMade" => {
+                    DeviceLock::acquire(&locks, BDF).map(|guard| Box::new(guard) as _)
+                }
+                _ => OwnerLock::acquire(&state).map(|guard| Box::new(guard) as _),
+            }
+        };
+        let acquire = |held: &Path| take().map(|_guard| locked(held));
+        let aside = entry.with_extension("aside");
+        make_fifo(&aside);
+        let reader = release(&aside);
+        let hung_up = || {
+            let reader = reader.as_ref()?;
+            readable_within(reader.as_raw_fd(), Duration::ZERO).ok()
+        };
+        let told = watch_tells_a_pin(&aside);
+        tells &= told;
+        let (from, to) = (aside.clone(), entry.clone());
+        let ahead = ahead_of(step, move || fs::rename(&from, &to).unwrap());
+        let (fifo, opened) = watched(&aside, || acquire(&entry).map_err(|error| error.kind()));
+        drop(ahead);
+        let behind = hung_up();
+        let (came, read) = watched(&entry, || writer_came(&entry));
+        let control = (came, read, hung_up());
+        let fifo_left = fs::remove_file(&entry).is_ok();
+        let (target, link) = (entry.with_extension("target"), entry.with_extension("link"));
+        fs::write(&target, "").unwrap();
+        symlink(&target, &link).unwrap();
+        let (from, to) = (link, entry.clone());
+        let ahead = ahead_of(step, move || fs::rename(&from, &to).unwrap());
+        let (through, target_opened) = watched(&target, take);
+        drop(ahead);
+        let target_locked = locked(&target);
+        let link = Observed {
+            target_locked,
+            outcome: through.map(drop).map_err(|error| error.raw_os_error()),
+            link_kept: fs::symlink_metadata(&entry).is_ok_and(|meta| meta.file_type().is_symlink()),
+            target_exists: fs::symlink_metadata(&target).is_ok(),
+        };
+        let link_left = fs::remove_file(&entry).is_ok();
+        let at = entry.clone();
+        let ahead = ahead_of(step, move || {
+            fs::write(&at, "made ahead of the create").unwrap()
+        });
+        let regular = acquire(&entry).map_err(|error| error.kind());
+        drop(ahead);
+        let kept = regular.is_ok()
+            && fs::read(&entry).is_ok_and(|bytes| bytes == b"made ahead of the create");
+        Raced {
+            fifo,
+            fifo_opened: told && opened,
+            hung_up: behind,
+            control,
+            removed: [fifo_left, link_left],
+            link,
+            target_opened,
+            regular,
+            kept,
+        }
+    });
+    drop(fixture);
+    let judged = || Raced {
+        fifo: Err(io::ErrorKind::PermissionDenied),
+        fifo_opened: false,
+        hung_up: Some(false),
+        control: (true, true, Some(true)),
+        removed: [true; 2],
+        link: refused(true),
+        target_opened: false,
+        regular: Ok(true),
+        kept: true,
+    };
+    assert_eq!(
+        observed,
+        [judged(), judged()],
+        "for the device lock and for the owner lock: an entry that took the lock's name ahead of the create \
+         is judged as one that stood; where `hung_up` reads true, \
+         a writer came to and left the FIFO behind it"
+    );
+    assert!(tells, "{NO_WATCH}");
+}
+
+/// What one acquisition did where a FIFO took the lock's name between the type's read and the open.
+#[derive(Debug, PartialEq, Eq)]
+struct Reopened {
+    /// The case's act ran at the step between the type's read on the pin and the open.
+    acted: bool,
+    /// The acquisition's result and, where it took the lock, whether a second open of the file moved aside
+    /// read it as locked while the guard lived.
+    taken: Option<Result<bool, io::ErrorKind>>,
+    /// A watch of the FIFO read an open while the acquisition ran.
+    fifo_opened: bool,
+    /// The FIFO's reader read a hang-up behind the acquisition.
+    hung_up: Option<bool>,
+    /// The control: a writer of the case opened the FIFO at the lock's name, a watch read that open, and the
+    /// reader then read a hang-up.
+    control: (bool, bool, Option<bool>),
+}
+
+/// An acquisition opens the file whose type it read: the open of a regular lock file goes through the pin and
+/// not by the lock's name again. The case makes a FIFO beside each lock's name, holds a reader on it and, at
+/// the step between the type's read on the pin and the open, moves the lock file aside and renames the FIFO
+/// onto the lock's name. The open reaches the file the pin holds: the reader sees no writer come and a watch
+/// of the FIFO reads no open. The device lock is taken on the file moved aside. The owner lock takes that
+/// file's lock and refuses with `Other` at its last lookup, which finds another entry at the name than the
+/// file it locked. An open by the lock's name would open the FIFO for writing. The control: a writer the case
+/// opens on the FIFO under a watch reads as an open and, once dropped, as a hang-up. The owner lock's last
+/// lookup pins the entry at its name, by then the FIFO, so the watch's reading rests on the premise the other
+/// FIFO cases read by a pin of their own: where the watch reads that pin, the case holds the hang-up and the
+/// locks' answers alone and fails with that premise's line.
+#[test]
+fn a_fifo_that_takes_a_lock_name_behind_the_type_s_read_is_not_opened() {
+    let fixture = Fixture::new(4096);
+    let locks = device_locks(&fixture);
+    let state = state_dir(&fixture);
+    let entries = [locks.join(format!("{BDF}.lock")), state.join("bind.lock")];
+    let mut tells = true;
+    let observed = [false, true].map(|owner| {
+        let entry = &entries[usize::from(owner)];
+        let (aside, moved) = (entry.with_extension("aside"), entry.with_extension("moved"));
+        fs::write(entry, "").unwrap();
+        make_fifo(&aside);
+        let reader = release(&aside);
+        let hung_up = || {
+            let reader = reader.as_ref()?;
+            readable_within(reader.as_raw_fd(), Duration::ZERO).ok()
+        };
+        let told = watch_tells_a_pin(&aside);
+        tells &= told;
+        let acted = Rc::new(Cell::new(false));
+        let (ran, at, fifo, kept) = (
+            Rc::clone(&acted),
+            entry.clone(),
+            aside.clone(),
+            moved.clone(),
+        );
+        let ahead = ahead_of("lockEntryOpened", move || {
+            fs::rename(&at, &kept).unwrap();
+            fs::rename(&fifo, &at).unwrap();
+            ran.set(true);
+        });
+        let mut taken = None;
+        let fifo_opened = data_opened(&aside, || {
+            // Each guard lives until its closure ends, so the probe reads the lock while it is held.
+            let acquired = match owner {
+                false => DeviceLock::acquire(&locks, BDF).map(|_guard| locked(&moved)),
+                true => OwnerLock::acquire(&state).map(|_guard| locked(&moved)),
+            };
+            taken = Some(acquired.map_err(|error| error.kind()));
+        });
+        drop(ahead);
+        let hung_up_behind = hung_up();
+        let (came, read) = watched(entry, || writer_came(entry));
+        Reopened {
+            acted: acted.get(),
+            taken,
+            fifo_opened: told && fifo_opened,
+            hung_up: hung_up_behind,
+            control: (came, read, hung_up()),
+        }
+    });
+    drop(fixture);
+    let expected = |taken| Reopened {
+        acted: true,
+        taken: Some(taken),
+        fifo_opened: false,
+        hung_up: Some(false),
+        control: (true, true, Some(true)),
+    };
+    assert_eq!(
+        observed.each_ref().map(|seen| seen.acted),
+        [true; 2],
+        "premise: for the device lock and for the owner lock, the case's act ran at the step between the \
+         type's read and the open"
+    );
+    assert_eq!(
+        observed,
+        [expected(Ok(true)), expected(Err(io::ErrorKind::Other))],
+        "for the device lock and for the owner lock: \
+         an acquisition opened the FIFO that took the lock's name behind the type's read"
+    );
+    assert!(tells, "{NO_WATCH}");
 }
 
 #[test]

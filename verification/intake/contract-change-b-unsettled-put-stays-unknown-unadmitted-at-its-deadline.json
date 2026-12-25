@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-b-unsettled-put-stays-unknown-unadmitted-at-its-deadline",
+  "kind": "contract-change",
+  "changed": "The obligation record b-unsettled-put-stays-unknown gains the deadline's clause beside the cancel's: a put the engine never admitted that the turn of its deadline ends reads NotStarted, never admitted, by no endpoint and with no BEGIN on the link, and never Expired. The request driver's deadline step ended such a put Expired, the outcome under which a put may have applied, though no send call was offered a frame of it; the step now ends it NotStarted by the fact the driver holds, an operation with no admission. Every other ending at a deadline stands: a put the engine admitted ends Expired, also where no frame of it was yet offered, a waiting get ends Expired and an invalidate that waits unoffered ends Expired. The record gains the case of a put that waits for engine room to its deadline, the case of a put the engine admitted that is due ahead of its first frame, which ends Expired with its admission, and no planted control of its own; no clause that stood in it changes, no outcome is added or renumbered, and no rule text and no model changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "b-unsettled-put-stays-unknown",
+    "reason": "The invariant states the new clause behind the cancel's: a put the engine never admitted that the turn of its deadline ends reads NotStarted and never Expired. The record already forbade NotStarted for a sent put, whatever ended it, and required NotStarted for a put the caller cancels before the engine admitted it; a put's admission is written where the engine's put call returned a request, and that call makes no send call, so a put with no admission at its deadline is a put no send call was offered a frame of, and the new clause requires NotStarted for it where the driver's turn of its deadline ends it."
+  }
+}
