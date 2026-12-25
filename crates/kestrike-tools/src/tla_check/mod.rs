@@ -1,7 +1,7 @@
 //! TLC case records, configuration generation, module definitions, mutation kill bases and log readers share one
 //! failure type, [`Error`]. The family modules
-//! `lifecycle`, `identity`, `recovery` and `device` are private, so callers access each family's cases
-//! only through [`cases`].
+//! `lifecycle`, `identity`, `recovery`, `device` and `loss_fence` are private, so callers access each
+//! family's cases only through [`cases`].
 //! [`member`] reads one member of the TLC jar and returns [`Archive`] for each failure.
 
 mod archive;
@@ -17,6 +17,7 @@ mod identity;
 mod kill;
 mod lifecycle;
 mod log;
+mod loss_fence;
 mod properties;
 mod recovery;
 #[cfg(target_os = "linux")]
@@ -28,7 +29,7 @@ pub(crate) mod recorded_support;
 pub use archive::{Archive, member};
 pub use case::{
     COMPLETED, Case, EXIT_STATUS, PROFILES, Settings, cases, completes, exit_status, killing,
-    violation,
+    needs_lasso, violation,
 };
 #[cfg(target_os = "linux")]
 pub(crate) use configuration::configuration_from_text;
@@ -42,8 +43,8 @@ pub use definitions::{
 pub use error::Error;
 pub use kill::{kill_basis, module_lines, read_definitions};
 pub use log::{
-    Location, Section, ends_with, listed, outcomes, parsed, state_counts, steps, takes_step,
-    uncovered,
+    Location, Section, ends_in_lasso, ends_with, listed, outcomes, parsed, state_counts, steps,
+    takes_step, uncovered,
 };
 #[cfg(target_os = "linux")]
 pub use run::{RunFailure, run_case};

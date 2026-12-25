@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 use super::super::descriptor;
 use super::super::fixture::{make_fifo, temp_base};
 use super::super::mappings::STAGING_SUFFIX;
+use super::super::tool_tests::refuse;
 use super::child::{Child, Launch, launch};
 use super::record::Record;
 use super::shell::{DRAIN, LEFT, PLANT, Plant, reading};
@@ -716,6 +717,40 @@ fn a_start_that_makes_no_child_is_answered_under_the_label_it_carried() {
     );
 }
 
+/// A `/proc` that cannot pass the descriptor module's checks makes no child (DESCRIPTOR-OR-NO-CHILD). With
+/// `openat2` answered `EACCES` on the case's thread, as a host's system call policy can answer it, the
+/// checks' first lookup beneath `/proc` is refused, and the launch answers as one that made no child: the
+/// program, which would make a file, has not run, and the process has no child to wait for. On the
+/// launch's path the descriptor module's lookups beneath `/proc` are the one caller of `openat2`: the spawn
+/// makes none, so a launch that checked `/proc` behind its spawn would make the child and answer as a
+/// launch that holds no descriptor of it.
+#[test]
+fn a_proc_that_refuses_the_descriptor_s_checks_makes_no_child() {
+    exact_child::run(
+        "bind::supervise::tests::a_proc_that_refuses_the_descriptor_s_checks_makes_no_child",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-proc");
+            let made = stage.dir.join("made");
+            let words = ["-c", ": > \"$1\"", "stub"].map(OsString::from);
+            let words: Vec<OsString> = (words.into_iter())
+                .chain([made.clone().into_os_string()])
+                .collect();
+            let first = Incarnation::new(1).unwrap();
+            refuse(libc::SYS_openat2, libc::EACCES);
+            let launched = launch(Path::new("/bin/sh"), &words, first, None);
+            let Launch::None(refused) = launched else {
+                panic!("a launch under a `/proc` that refuses the checks: {launched:?}");
+            };
+            // SAFETY: `waitpid` for any child, with `WNOHANG` and a null status pointer, writes nothing.
+            let waited = unsafe { libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) };
+            let no_child = io::Error::last_os_error().raw_os_error();
+            assert_eq!((waited, no_child), (-1, Some(libc::ECHILD)), "{refused}");
+            assert!(!made.exists(), "the program ran: {refused}");
+        },
+    );
+}
+
 /// The open file holds the newest open line the child printed, whole, and a line of another tag neither
 /// counts as an open line nor is dropped: it goes into the record as the child wrote it. An entry that
 /// stands at the open file's staging name ahead of the supervision, as a replacement that was cut short
@@ -1015,7 +1050,7 @@ fn file_size_limit(bytes: Option<usize>) {
 /// with nothing written. With the limit 20 bytes further a third line is cut there, which leaves a part, and
 /// a fourth is refused with nothing written. With the limit lifted the fifth line closes the part and follows
 /// whole, and no empty line stands behind the refusals. A record that marked a part behind a write that took
-/// nothing would open the third line with a line feed.
+/// nothing would open the third line with a carriage return and a line feed.
 #[test]
 fn a_record_closes_a_part_a_write_left_and_adds_no_line_behind_a_write_that_took_nothing() {
     exact_child::run(
@@ -1205,7 +1240,8 @@ fn the_table_of_the_labels_words_holds_one_word_for_each_exit_label() {
 /// The words of the shell's sources that would signal a process otherwise than through its descriptor, or
 /// with `SIGKILL`, or wait for one by its process ID: a call of `kill`, `tgkill` or `killpg`, the tool
 /// runner's signal by process ID, the descriptor module's wait by process ID, the selector of such a wait,
-/// and the C library's `waitpid` and `waitid`, which the shell reaches through the descriptor module alone.
+/// the C library's `waitpid` and `waitid`, which the shell reaches through the descriptor module alone, and
+/// the standard library's `try_wait` on the child it spawned, a wait by process ID as well.
 fn signals_by_id(source: &str) -> Vec<&str> {
     let by_id = [
         "kill",
@@ -1217,6 +1253,7 @@ fn signals_by_id(source: &str) -> Vec<&str> {
         "wait_by_pid",
         "waitpid",
         "waitid",
+        "try_wait",
     ];
     let mut found = tokens(source);
     found.retain(|token| by_id.contains(token));
