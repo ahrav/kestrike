@@ -77,10 +77,11 @@ microseconds, or null where the clock gave none, and then makes no call on the v
 socket: its thread parks until the process ends, so a stop of its unit ends it by the unit's stop timeout.
 A device that ends every write of the fill inside one poll passes data-sent unheld, and the owner then
 acknowledges the fill. An asker that leaves ahead of the reply's last byte ends the arming.
-fill under a word of the event arm holds the state directory open and reads and writes through that
-directory, whatever its path names later. It sends the acts as without a word, and exits 2 ahead of its first
-act where the state directory is not a directory of mode 0700 that its user owns and where the pattern holds
-no fill behind an invalidation. It appends a row for the held act only behind the owner's acknowledgment,
+fill with the variable set holds the state directory open and reads and writes through that directory,
+whatever its path names later, and reads the word by the open record of that directory's last start. It sends
+the acts as without a word, and exits 2 ahead of its first act where the state directory is not a directory of
+mode 0700 that its user owns and, under a word of the event arm, where the pattern holds no fill behind an
+invalidation. It appends a row for the held act only behind the owner's acknowledgment,
 which a held owner writes under acked alone. Once cell-hold.<ordinal> of the last start reads whole and names
 the fill's run, cycle, start, instant, key and version, fill syncs the state directory, so that the record's
 entry is on disk, and prints INSTANT <name> as one flushed line; standard output has one limit to take it.
@@ -110,8 +111,8 @@ search for it passes a start with a refused open and a start with neither an ope
 and finds none at a start with a tenure record and no open record and at a record that does not read.
 check chooses between these rules and the cell's own by the open record of the last start, ahead of its
 first request, and holds that choice to the open it judges: where the two differ it refuses its connection,
-sends no request, adds no row and exits 1 with no RESULT. Behind a fixture owner's open record and under the
-event arm, a check with no word exits 2 where the state directory holds a cell-hold record.
+sends no request, adds no row and exits 1 with no RESULT. Behind a fixture owner's open record, a check with
+no word or under the control arm exits 2 where the state directory holds a cell-hold record.
 An owner behind an earlier start's whole hold record refuses a medium that reads unformatted, with the open's
 reason code Unformatted, whatever its own words name: a format there would hand check an empty cache that
 reads as a cold open. On a disk that one host reaches, the blank medium's code is BlankDevice.
@@ -795,7 +796,7 @@ fn held_under(var: Var<'_>, open: &Opening) -> Result<Option<Instant>, String> {
 }
 
 const UNNAMED: &str =
-    "KESTRIKE_CELL_INSTANT: the cycle holds a hold record, and the check names no instant";
+    "KESTRIKE_CELL_INSTANT: the cycle holds a hold record, and the check's words arm no instant";
 const OTHER_CHECK: &str =
     "the open the check judges asks for another check than the one under its word";
 
@@ -813,9 +814,8 @@ fn judged_under(var: Var<'_>, dir: &Path, open: &Opening) -> Result<Option<Insta
         return Ok(None);
     }
     match worded(var)? {
-        (Arm::Control, _) => Ok(None),
         (Arm::Event, Some(instant)) => Ok(Some(instant)),
-        (Arm::Event, None) => {
+        (Arm::Control, _) | (Arm::Event, None) => {
             let held = ordinals(dir, HOLD)
                 .map_err(|error| format!("the hold records: {:?}", error.kind()))?;
             match held.is_empty() {
@@ -905,12 +905,12 @@ pub(crate) fn filled<C: Call>(
     connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
     (out, clock): (&mut (impl Write + Send), &mut dyn FnMut() -> Option<u64>),
 ) -> i32 {
-    let held = named(var).and_then(|word| match word {
+    let held = match var(&Reader::name(INSTANT)) {
         None => Ok(None),
         Some(_) => outside_state(&exercise.base.state, &inputs(exercise))
             .and_then(|()| state_held(&exercise.base.state, owner))
             .map(Some),
-    });
+    };
     let held = match held {
         Ok(held) => held,
         Err(reason) => return usage(&reason),

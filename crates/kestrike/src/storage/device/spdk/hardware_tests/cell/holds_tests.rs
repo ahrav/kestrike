@@ -1175,15 +1175,33 @@ fn fill_and_check_hold_the_word_to_the_six_behind_a_fixture_open_and_leave_it_un
  {
     let stood = Stood::new();
     let by = |pairs: &[(&str, &str)]| holds::filled_ahead(&words(pairs), &stood.exercise);
+    let fill = |word: &str| {
+        let reached = Cell::new(false);
+        let connect = |_: &Exercise, _: &Pattern, _: &Opening| {
+            reached.set(true);
+            Err::<&mut Holder, _>(UNANSWERED.to_owned())
+        };
+        let (mut out, mut clock) = (Out::default(), || Some(0));
+        let fill = (&stood.exercise, euid());
+        let exit = holds::filled(
+            &words(&[("INSTANT", word)]),
+            fill,
+            connect,
+            (&mut out, &mut clock),
+        );
+        (exit, reached.get())
+    };
     assert_eq!(by(&[]), Ok(None));
     assert_eq!(by(&[("INSTANT", "acked")]), Ok(Some(Instant::Acked)));
     assert_eq!(by(&[("INSTANT", "acked"), ("ARM", "control")]), Ok(None));
+    assert_eq!(fill("acked"), (1, true));
     for word in GATED {
         assert!(by(&[("INSTANT", word)]).is_err(), "{word}");
         assert!(
             by(&[("INSTANT", word), ("ARM", "control")]).is_err(),
             "{word}"
         );
+        assert_eq!(fill(word), (2, false), "{word}");
     }
     let gated = OpenRecord {
         reason_code: super::rules::OPENED_COLD.to_owned(),
@@ -1192,8 +1210,25 @@ fn fill_and_check_hold_the_word_to_the_six_behind_a_fixture_open_and_leave_it_un
     let words_of = super::exercise::composing(Composition::Cache { named: None });
     stood.put("open", 1, &open_record(&stood.exercise.base, 1, &gated));
     drop(words_of);
+    let base = &stood.exercise.base;
+    let noted = serde_json::json!({
+        "form": 1,
+        "run": base.run,
+        "cycle": base.cycle,
+        "ordinal": 1,
+        "owner": "gated",
+        "why": "both owners stand",
+        "checkpoint_named": false,
+        "seeded": ["shard-0"],
+        "played": ["attachment-listing"],
+        "first_publish": {"cause": "time-ceiling", "turn_us": 7},
+        "seed": SEED,
+        "keys": KEYS,
+    });
+    stood.put("gated", 1, &format!("{noted}\n"));
     for word in GATED.into_iter().chain(["acked", "none"]) {
         assert_eq!(by(&[("INSTANT", word)]), Ok(None), "{word}");
+        assert_eq!(fill(word), (1, true), "{word}");
     }
 }
 
@@ -1821,12 +1856,13 @@ fn a_check_with_no_word_is_refused_where_the_cycle_holds_a_hold_record() {
         plainly(&[("INSTANT", "data-sent")]).is_err(),
         "the judged open asks the held check"
     );
-    assert_eq!(plainly(&[("ARM", "control")]), Ok(()));
+    assert_eq!(plainly(&[("ARM", "control")]), Err(unnamed.to_owned()));
+    assert_eq!(plainly(&control), Err(unnamed.to_owned()));
     let unheld = Stood::new();
-    assert_eq!(
-        holds::checked_ahead(&words(&[]), &unheld.exercise),
-        Ok(None)
-    );
+    for pairs in [&[][..], &[("ARM", "control")], &control] {
+        let ahead = holds::checked_ahead(&words(pairs), &unheld.exercise);
+        assert_eq!(ahead, Ok(None), "{pairs:?}");
+    }
 }
 
 /// Under `acked` the line waits for the held fill's row. Where that row's sync fails, the fill prints no
@@ -2051,6 +2087,37 @@ fn a_second_check_of_a_held_cycle_exits_2_and_leaves_the_first_report() {
     assert_eq!((exit, result), (2, None));
     assert_eq!(state::read(stood.dir(), "cell-check.2").unwrap(), report);
     assert_eq!(stood.rows(), rows);
+}
+
+#[test]
+fn a_check_whose_reports_name_is_taken_behind_its_connection_exits_1_and_leaves_the_entry() {
+    let stood = interrupted();
+    stood.start(2, B2, &opened(Opened::Cold, LATER));
+    let seen = Seen {
+        boot: Some(B2.to_owned()),
+        host_time: true,
+    };
+    let mut mem = Mem(HashMap::new());
+    let mem = &mut mem;
+    let taken = stood.dir().join("cell-check.2");
+    let listening = |_: &Path| -> Result<bool, String> { Ok(true) };
+    let connect = |_: &Exercise, _: &Pattern, _: &Opening| {
+        std::fs::write(&taken, "another entry\n").unwrap();
+        Ok::<_, String>(mem)
+    };
+    let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
+    let exit = holds::held_check(
+        &words(&[("INSTANT", "data-sent")]),
+        stood.exercise.clone(),
+        (euid(), &seen),
+        (listening, connect),
+        &mut clock,
+        &mut out,
+        Instant::DataSent,
+    );
+    assert_eq!((exit, String::from_utf8(out).unwrap()), (1, String::new()));
+    let entry = std::fs::read_to_string(&taken).unwrap();
+    assert_eq!(entry, "another entry\n");
 }
 
 /// `Under` answers as its owner does, under another session.
