@@ -8,19 +8,7 @@ use crate::net::client::PutRefused;
 /// The key every invalidate of these cases names.
 const NAMED: [u8; 32] = [7; 32];
 
-/// Whether `offered` is the refusal of a client whose request numbers are spent: a refusal that is none of the four a caller answers by opening a session, by waiting for a route, by offering again or by correcting its interval.
-fn spent(offered: Result<u64, PutRefused>) -> bool {
-    !matches!(
-        offered,
-        Ok(_)
-            | Err(PutRefused::NoSession
-                | PutRefused::RequestPressure
-                | PutRefused::Interval
-                | PutRefused::Unrouted)
-    )
-}
-
-/// The final offer and the calls behind it. The offer that takes `u64::MAX` is one send call and returns that number where the transport takes its frame, and `RequestPressure` where the transport takes none, `taken` saying which. Either way the number is used: the next call, with the transport ready, is refused as [`spent`] and reaches no send call, and a call whose interval is reversed still reads `Interval`, the last of the refusals that stand ahead of the count. The session's send sequence stands one draw behind the final offer's, so no refused call took one. A later session leaves the count where it stood: the first invalidate under it is refused alike, with no send call.
+/// The final offer and the calls behind it. The offer that takes `u64::MAX` is one send call and returns that number where the transport takes its frame, and `RequestPressure` where the transport takes none, `taken` saying which. Either way the number is used: the next call, with the transport ready, is refused `RequestNumbersSpent` and reaches no send call, and a call whose interval is reversed still reads `Interval`, the last of the refusals that stand ahead of the count. The session's send sequence stands one draw behind the final offer's, so no refused call took one. A later session leaves the count where it stood: the first invalidate under it is refused alike, with no send call.
 fn the_last_request_number_is_used_once(taken: bool) {
     let (pool, releases) = (receive_pool(), releases());
     let (client_end, mut owner_end, net) = network(64, 8384, 41, [Faults::default(); 2]);
@@ -54,8 +42,9 @@ fn the_last_request_number_is_used_once(taken: bool) {
     assert_eq!(last, used, "the final offer carries the last number");
     assert_eq!(calls(), offered + 1, "the final offer is one send call");
 
+    let spent = Err(PutRefused::RequestNumbersSpent);
     let again = client.invalidate(NAMED, 3, 5);
-    assert!(spent(again), "the last number is used once: {again:?}");
+    assert_eq!(again, spent, "the last number is used once");
     assert_eq!(
         client.invalidate(NAMED, 5, 3),
         Err(PutRefused::Interval),
@@ -85,7 +74,7 @@ fn the_last_request_number_is_used_once(taken: bool) {
     );
     let offered = calls();
     let later = client.invalidate(NAMED, 3, 5);
-    assert!(spent(later), "no session restores the count: {later:?}");
+    assert_eq!(later, spent, "no session restores the count");
     assert_eq!(calls(), offered, "the later session's call sends nothing");
 }
 
