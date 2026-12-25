@@ -61,6 +61,19 @@ const AGENT_BUILD: BuildIdentity = BuildIdentity {
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Fallback {
+    Intact,
+    Damaged,
+    Publishing,
+}
+
+impl Fallback {
+    pub(crate) fn damaged(self) -> bool {
+        self != Self::Intact
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Scenario {
     Restarts,
     HostLoss,
@@ -282,9 +295,7 @@ pub(crate) enum Scenario {
     /// standby's attach record reads the shard record again and returns no witness unless that record still names
     /// the volume active). The operator then retires the refused volume, and the spare's host starts s3 cold.
     StandbyAcrossFlip,
-    ColdFallback {
-        damaged: bool,
-    },
+    ColdFallback(Fallback),
     /// The owner process of H0's first cell ([`KILLED`](super::supervised::KILLED), cell 0, whose shard a report
     /// prints as shard 1) is killed once H0's tenures
     /// acknowledged their workload: its tenure drops with no quiesce while H0 and its other two owners run on.
@@ -495,7 +506,7 @@ impl Scenario {
             Self::ZonePaused => 81,
             Self::EarlierFormat { .. } => 50,
             Self::StandbyAcrossFlip => 51,
-            Self::ColdFallback { .. } => 52,
+            Self::ColdFallback(_) => 52,
             Self::SupervisedKill => 53,
             Self::ImpairedReread => 54,
         };
@@ -510,7 +521,7 @@ impl Scenario {
             Self::Takeover(cell) => cell.code(),
             Self::Successive(cell) => cell.code(),
             Self::EarlierFormat { warm } => u8::from(warm),
-            Self::ColdFallback { damaged } => u8::from(damaged),
+            Self::ColdFallback(cell) => cell as u8,
             _ => 0,
         };
         [code, cell]
@@ -544,7 +555,7 @@ impl Scenario {
                 | Self::ServingUnknown
                 | Self::Restart(_)
                 | Self::Takeover(_)
-                | Self::ColdFallback { .. }
+                | Self::ColdFallback(_)
         )
     }
 
@@ -667,7 +678,7 @@ impl Scenario {
     }
 
     pub(crate) fn fallback_slots(self) -> u32 {
-        2 * u32::from(matches!(self, Self::ColdFallback { .. }))
+        2 * u32::from(matches!(self, Self::ColdFallback(_)))
     }
 
     /// Whether the scenario's crashed owner returns to restart its shards, which takes one more slot per shard.
@@ -732,7 +743,7 @@ impl Scenario {
             _ => None,
         };
         let suffix = match self {
-            Self::ColdFallback { damaged } if at == FAULTED => Some(damaged),
+            Self::ColdFallback(cell) if at == FAULTED => Some(cell.damaged()),
             _ => None,
         };
         super::Seed {
@@ -798,7 +809,7 @@ impl Scenario {
             Self::Restart(_) | Self::Takeover(_) => {
                 !matches!(verdict, "settle or blocker" | "untouched shards")
             }
-            Self::ColdFallback { .. } => !matches!(
+            Self::ColdFallback(_) => !matches!(
                 verdict,
                 "settle or blocker" | "untouched shards" | "volume kept"
             ),
@@ -946,7 +957,7 @@ impl Scenario {
                 vec![owners(fault)]
             }
             Self::Restart(cell) => restart_script(cell),
-            Self::ColdFallback { .. } => Vec::new(),
+            Self::ColdFallback(_) => Vec::new(),
             Self::Takeover(cell) => takeover_script(cell),
             Self::Successive(cell) => super::successive::script(cell),
             // `Fleet::seeded` draws the script from the run's root.
@@ -2195,6 +2206,7 @@ pub(crate) const RERUN_AFTER_REFUSED_RECORDS: &str = "witness rerun-after-refuse
 pub(crate) const CHECKPOINT_DROPPED: &str = "witness checkpoint-dropped missing";
 pub(crate) const COLD_REOPENED: &str = "witness cold-reopened missing";
 pub(crate) const SUFFIX_RESTORED: &str = "witness suffix-restored missing";
+pub(crate) const COLD_PUBLISHED: &str = "witness cold-published missing";
 
 /// The first exit a tenure's serving duties named that its scenario does not script, as a failed verdict. A
 /// deposition's exit is scripted on the evidence of the duties turn that named it ([`super::ExitRecords`]): a
@@ -3578,7 +3590,13 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             super::oracles::serving_witnesses(report)
         }
         Scenario::Restart(cell) => super::oracles::restart_witnesses(report, cell),
-        Scenario::ColdFallback { damaged } => fallback_witnesses(report, damaged),
+        Scenario::ColdFallback(cell) => {
+            let mut witnesses = fallback_witnesses(report, cell.damaged());
+            if cell == Fallback::Publishing {
+                witnesses.push((published_behind_a_drop(report), COLD_PUBLISHED));
+            }
+            witnesses
+        }
         Scenario::Takeover(cell) => super::oracles::takeover_witnesses(report, cell),
         Scenario::Successive(cell) => super::oracles::successive_witnesses(report, cell),
         Scenario::Cycles => super::cycles::witnesses(report),
@@ -3723,6 +3741,26 @@ pub(super) fn fallback_witnesses(
     let cleared = (versions.windows(2))
         .any(|pair| pair[0].checkpoint.is_some() && pair[1].checkpoint.is_none());
     vec![(!cleared && restored, SUFFIX_RESTORED)]
+}
+
+fn published_behind_a_drop(report: &super::Report) -> bool {
+    let shard = FAULTED as u32 + 1;
+    let Some((id, (versions, _))) = row_of(report, shard)
+        .map(|row| row.placement.shard)
+        .zip(paired(report, shard))
+    else {
+        return false;
+    };
+    let clear = admitted_drops(report, id, versions).next();
+    clear.is_some_and(|(clear, _)| {
+        versions[clear..].iter().any(|version| {
+            let tenure = super::owners::tenure_at(crate::failover::retire::Target::of(version));
+            version.checkpoint.is_some_and(|named| {
+                named.session == super::degraded::fence_of(tenure)
+                    && captured_by(report, shard, named).is_some()
+            })
+        })
+    })
 }
 
 fn admitted_drops<'r>(

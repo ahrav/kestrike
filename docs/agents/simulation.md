@@ -763,8 +763,8 @@ over the production host agent, owner processes, serving duties and zone
 loop, with doubles for the store, the devices and the control plane. Every
 tenure's serving duties hold a capture policy and a roll cap, as a deployed
 owner's do (`Fleet::duties_of`); `Scenario::ColdFallback` names its faulted
-cell in `Fleet::plain`, and a case that needs an owner with neither names
-its cell there. A
+cell in `Fleet::plain` for the cells `Intact` and `Damaged`, and a case that
+needs an owner with neither names its cell there. A
 scenario is a fault script and the outcome it requires, and
 `fleet::catalog` lists, with that outcome, the scenarios `catalog::catalog`
 names and each cell of the crash, replacement, unknown-reply, restart,

@@ -122,6 +122,126 @@ fn a_damaged_certified_suffix_block_drops_the_checkpoint_and_the_next_incarnatio
     }
 }
 
+fn published_cold(root: u64) -> Report {
+    let config = Config::fallback(root, hosts::Fallback::Publishing);
+    run_shared(&config).expect("a run that ends")
+}
+
+fn named_behind_the_drop(report: &Report) -> usize {
+    let versions = versions(report);
+    let clear = versions.iter().position(|v| v.checkpoint.is_none());
+    let clear = clear.expect("a cleared version");
+    let named = versions[clear..]
+        .iter()
+        .position(|v| v.checkpoint.is_some());
+    clear + named.expect("a version behind the clear that names a checkpoint")
+}
+
+#[test]
+fn a_cold_tenure_that_publishes_behind_a_drop_earns_its_credit_and_replays() {
+    for root in ROOTS {
+        let config = Config::fallback(root, hosts::Fallback::Publishing);
+        let report = published_cold(root);
+        let summary = report.summary();
+        assert_eq!(
+            hosts::expected(&report),
+            Verdict::Pass,
+            "root {root}: {summary}"
+        );
+        assert_eq!(report.credit(), Verdict::Pass, "root {root}: {summary}");
+        assert_eq!(
+            replay(&config, &report.recording()).as_ref(),
+            Ok(&report),
+            "root {root}"
+        );
+        assert_eq!(report.duties.plain, [0; 0], "root {root}");
+        let shard = &report.shards[FAULTED];
+        let [recovered] = &shard.recoveries[..] else {
+            panic!("root {root}: {:?}", shard.recoveries);
+        };
+        assert_eq!(recovered.sweep, Some((0, 0)), "root {root}");
+        let [drop] = report.evidence.drops[..] else {
+            panic!("root {root}: {:?}", report.evidence.drops);
+        };
+        let at = named_behind_the_drop(&report);
+        let publishing = versions(&report)[at];
+        assert_eq!(tenure_of(&publishing), recovered.tenure, "root {root}");
+        let named = publishing.checkpoint.expect("the published checkpoint");
+        assert_eq!(named.session, degraded::fence_of(recovered.tenure));
+        assert!(named.session > drop.checkpoint.session, "root {root}");
+        let captured = report.evidence.captures[FAULTED].iter();
+        let captured: Vec<_> = captured.map(|(of, ..)| *of).collect();
+        assert_eq!(captured, [drop.checkpoint, named], "root {root}");
+    }
+}
+
+fn judged_beside(edit: &dyn Fn(&mut Report)) -> Option<Verdict> {
+    let legal = published_cold(1);
+    assert_eq!(hosts::checkpoint_outcome(&legal), None);
+    let mut report = legal;
+    edit(&mut report);
+    hosts::checkpoint_outcome(&report)
+}
+
+fn dropped_or_replaced() -> Option<Verdict> {
+    let checkpoint = "a shard record dropped or replaced its named checkpoint";
+    assert_eq!(checkpoint, hosts::CHECKPOINT);
+    Some(Verdict::Fail(checkpoint, format!("shard {}", FAULTED + 1)))
+}
+
+#[test]
+fn a_version_behind_a_drop_names_a_checkpoint_only_where_its_tenure_published_it() {
+    let uncaptured = judged_beside(&|report| {
+        report.evidence.captures[FAULTED].pop();
+    });
+    assert_eq!(uncaptured, dropped_or_replaced());
+}
+
+#[test]
+fn a_second_drop_receipt_beside_a_cold_publication_fails_the_checkpoint_rule() {
+    let doubled = judged_beside(&|report| {
+        let [first] = report.evidence.drops[..] else {
+            panic!("one recorded drop: {:?}", report.evidence.drops);
+        };
+        let second = Dropped {
+            tenure: Tenure {
+                a: first.tenure.a + 4,
+                ..first.tenure
+            },
+            version: first.version + 100,
+            ..first
+        };
+        report.evidence.drops.push(second);
+    });
+    assert_eq!(doubled, dropped_or_replaced());
+}
+
+#[test]
+fn a_clear_whose_recorded_cause_does_not_count_is_no_drop_ahead_of_a_cold_publication() {
+    let clocked = judged_beside(&|report| {
+        report.evidence.drops[0].cause = crate::oracle::LoadCause::Clock;
+    });
+    assert_eq!(clocked, dropped_or_replaced());
+}
+
+#[test]
+fn a_version_of_an_earlier_attempt_that_keeps_a_later_session_s_checkpoint_fails_the_checkpoint_rule()
+ {
+    let rewound = judged_beside(&|report| {
+        let (_, versions) = &mut report.evidence.histories[FAULTED];
+        let last = *versions.last().expect("a version");
+        assert!(last.checkpoint.is_some());
+        versions.push(ShardRecord {
+            attempts: last.attempts - 1,
+            ..last
+        });
+        let stored = &mut report.evidence.shard_versions[FAULTED].1;
+        let version = *stored.last().expect("a stored version");
+        stored.push(version + 1);
+    });
+    assert_eq!(rewound, dropped_or_replaced());
+}
+
 #[test]
 fn an_intact_certified_suffix_block_restores_warm_and_the_record_keeps_its_checkpoint() {
     for root in ROOTS {

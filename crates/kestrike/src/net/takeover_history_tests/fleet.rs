@@ -1204,8 +1204,18 @@ impl Config {
     }
 
     pub(crate) fn cold_fallback(root: u64, damaged: bool) -> Self {
+        Self::fallback(
+            root,
+            match damaged {
+                true => hosts::Fallback::Damaged,
+                false => hosts::Fallback::Intact,
+            },
+        )
+    }
+
+    pub(crate) fn fallback(root: u64, cell: hosts::Fallback) -> Self {
         Self {
-            scenario: Scenario::ColdFallback { damaged },
+            scenario: Scenario::ColdFallback(cell),
             ..Self::small(root)
         }
     }
@@ -4153,8 +4163,7 @@ struct Fleet<'c> {
     /// (`Directory::succeeds`).
     draining: Vec<u64>,
     /// The cells whose tenures' serving duties are built with no capture policy and no roll cap, a build no deployed
-    /// host has: such a tenure publishes no checkpoint and starts no roll at its bound. Empty unless a case that
-    /// needs such an owner names its cell.
+    /// host has: such a tenure publishes no checkpoint and starts no roll at its bound.
     plain: Vec<usize>,
     /// The objects the boot workload of each cell of [`Fleet::capturing`] invalidates after its own INVALIDATE
     /// ([`Fleet::invalidate_each`]), so that a capture pass of the boot tenure walks a resident set that lacks them.
@@ -4306,7 +4315,9 @@ impl<'c> Fleet<'c> {
         let members = topology.members.len();
         let faults = Faults::new(config.script().0, members);
         let plain = match config.scenario {
-            Scenario::ColdFallback { .. } => vec![hosts::FAULTED],
+            Scenario::ColdFallback(hosts::Fallback::Intact | hosts::Fallback::Damaged) => {
+                vec![hosts::FAULTED]
+            }
             _ => Vec::new(),
         };
         let mut fleet = Self {
