@@ -228,14 +228,21 @@
   comparison reads `pages` of `{config}` as the file
   stands at the read; the unit lists with the `pages` it loaded at its start. So the value read is the unit's
   only where `{config}` is shown unchanged since that start, by the readings of the Deviation's comparison
-  with the start, taken in this order: the unit's state, `InvocationID` and start in one reply first, the
-  read of `pages` behind it, the two change times and the resolution of the path behind the value, and the
-  same reply again last. Take no earlier reading of the value, of the times or of the path for it: a change
-  of `{config}` between a reading of the times and the read of the value passes the comparison, and so does
-  a change with a restart of the unit between the read of the value and a first reading of the start. Where
-  the two replies do not read `active` with one `InvocationID` and one start, where the readings do not
-  show `{config}` unchanged since that start, or where a run of `verdict` refused `{config}`, hold `pages`
-  as not read: compare no count with it, name no page
+  with the start, taken on both sides of the read, in this order: the unit's state, `InvocationID` and start
+  in one reply first; the two change times and then the resolution of the path; the read of `pages`; the two
+  change times and then the resolution of the path once more; and the same reply again last. The readings
+  ahead of the read decide whether the file is opened: where they do not show `{config}` unchanged since that
+  start, or a run of `verdict` refused `{config}`, read no content of it, since what stands at that path is
+  then not known to be the configuration the unit loaded. The readings behind the read decide whether the
+  value counts, and no reading ahead of it stands in for them: a change of `{config}` between a reading of
+  the times and the read of the value passes that reading, and a change with a restart of the unit between
+  the read of the value and a first reading of the start passes a start that is read behind the value alone.
+  Read the resolution of the path behind the two change times each time: a parent directory put back between
+  the two readings shows in its own change alone. Where the two replies do not read `active` with one
+  `InvocationID` and one start, where the readings on either side of the read do not show `{config}`
+  unchanged since that start, where a step of the wall clock between the readings cannot be ruled out, as
+  that comparison has it, or where a run of `verdict` refused `{config}`, hold `pages` as not read: compare
+  no count with it, name no page
   bound as a cause from the counts alone and record that `pages` was not read. A first-item probe shows less: it
   can pass while a later page fails. The
   instance listing needs `--include-all-instances`: the loop lists stopped instances too
