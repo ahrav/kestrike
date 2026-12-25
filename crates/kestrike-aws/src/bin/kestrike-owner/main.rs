@@ -8,8 +8,9 @@
 //! build sets the three signals a write can be answered with ignored, so the line is its first output and,
 //! where the three are set, no write of it ends or stops the process. The line is a notice to the
 //! reader of standard error: where its write fails, the result is dropped and the build goes on as it would
-//! behind a line that was written. A lab build then answers its arguments: it answers three words, `init` and
-//! `reset` of its lab module and `run` of its module `run`, and refuses every other invocation
+//! behind a line that was written. A lab build then answers its arguments: it answers four words, `init`,
+//! `reset` and `build` of its lab module and `run` of its module `run`, and refuses every other invocation,
+//! `build` with a further word behind it among them,
 //! with the refusal behind its lab line and exit status 2. The serving composition of `kestrike::host` stands
 //! behind the host gate and the standby gate, whose lab constructors compile under the lab cfg alone. No
 //! manifest, Cargo configuration,
@@ -20,10 +21,12 @@
 //!
 //! Under the lab cfg the test build of this target holds the lab cases (`lab_tests`), which construct both gates
 //! from the qualification of a verified assignment.
-//! Under the lab cfg the binary also answers the two words of its lab module (`lab`), `init` and `reset`, behind
-//! its lab line. The two construct no gate, serve no volume and open no device; each loads the configuration its
-//! command line names and works on the files and the store records that the lab module's documentation lists.
-//! The third word, `run` of the module `run`, judges the command line of one incarnation of an owner, the
+//! Under the lab cfg the binary also answers the three words of its lab module (`lab`), `init`, `reset` and
+//! `build`, behind its lab line. The three construct no gate, serve no volume and open no device; `init` and
+//! `reset` each load the configuration their command line names and work on the files and the store records that
+//! the lab module's documentation lists, and `build` prints the build's own print, the SHA-256 of the program's
+//! executable and the format set the build declares, on standard output and reads nothing else.
+//! The fourth word, `run` of the module `run`, judges the command line of one incarnation of an owner, the
 //! configuration that line names and that configuration's key file, and ends there: it builds no start value,
 //! takes no lock, constructs no gate and opens no device, store or port, so no build of this binary starts an
 //! owner.
@@ -40,7 +43,7 @@ mod run;
 
 /// The refusal's line: the one line a default build prints, and the line a build under the lab cfg prints behind
 /// its lab line.
-/// A lab build that answers `init`, `reset` or `run` prints no refusal.
+/// A lab build that answers `init`, `reset`, `build` or `run` prints no refusal.
 const REFUSAL: &str = "kestrike-owner: refused: this build constructs no host gate, so it serves no volume and opens no device, table or store";
 
 /// The first line a build under the lab cfg prints, up to the pair that ends it: the words that say the program
@@ -54,22 +57,24 @@ const REFUSAL: &str = "kestrike-owner: refused: this build constructs no host ga
 const LAB: &str = "kestrike-owner: lab build: this binary was compiled under the cfg kestrike_lab; it stays on the lab host that built it and is no release artifact patches=";
 
 /// A lab build's answer to `words`, the process's words behind its name: the lab line, and behind it the status
-/// of the lab word the words open with, `init`, `reset` or `run`. `None` where the first word is none of the
-/// three, which the binary refuses behind the lab line.
+/// of the lab word the words open with, `init`, `reset`, `build` or `run`. `None` where the first word is none
+/// of the four or a word stands behind `build`, which the binary refuses behind the lab line.
 ///
 /// The three signals a write to a descriptor can be answered with are set ignored first, ahead of the lab line
-/// and of all three words (`ignore_write_signals`). `init` writes its provisioning files while it holds the
+/// and of all four words (`ignore_write_signals`). `init` writes its provisioning files while it holds the
 /// owner lock, and every word writes its lines with no lock held, `init` and `reset` behind the lock's
 /// release; each such write can meet a file at its size limit, a pipe whose reader closed, or a terminal that
 /// stops a background writer. With the three ignored, a write at the limit or to the closed pipe fails as a
 /// write and one to the terminal goes through, the lab line's among them: none of the three signals ends or
-/// stops `init` under the lock, and a word's status stands behind a line its stream refused.
+/// stops `init` under the lock, and a word's status stands behind a line its stream refused, for `build` the
+/// status of a print that could not be written.
 ///
 /// Where a signal's action cannot be set, the lab line is still written first and no word is tried: the line
 /// that says so goes to standard error behind the lab line and the status is the lab module's for a command
 /// that ended short. That end is the entry's and no end of a word, whatever the first word is: neither the lab
 /// module's statuses nor the table of `run` hold it, and their words for status 1, which follow an accepted
-/// configuration, do not describe it. Its two lines are written with at least one of the three signals at the
+/// configuration or name a `build` that could not read its executable or write its print, do not describe it.
+/// Its two lines are written with at least one of the three signals at the
 /// action the process started with, so a write that such a signal answers can still end or stop the process
 /// there, with no lock held.
 #[cfg(kestrike_lab)]
@@ -83,7 +88,13 @@ fn answered(words: &[std::ffi::OsString]) -> Option<u8> {
         let _ = writeln!(std::io::stderr().lock(), "{line}");
         return Some(lab::FAILED);
     }
-    lab::invoked(words).or_else(|| run::invoked(words))
+    match words.first().and_then(|word| word.to_str()) {
+        Some("build") => lab::build(
+            words.iter().skip(1).cloned(),
+            kestrike::failover::rollout::print::word,
+        ),
+        _ => lab::invoked(words).or_else(|| run::invoked(words)),
+    }
 }
 
 fn main() -> ExitCode {

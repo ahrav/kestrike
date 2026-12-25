@@ -629,7 +629,7 @@
   {"case": "a_committed_rollback_of_step_r1_ends_the_hold_of_its_own_run_alone",
    "document": "docs/runbooks/failover/RB-control-plane.md",
    "region": [{"row": "Revision"}],
-   "equals": "29"},
+   "equals": "30"},
   {"case": "a_committed_rollback_of_step_r1_ends_the_hold_of_its_own_run_alone",
    "document": "docs/runbooks/failover/RB-store-degraded.md",
    "region": [{"row": "Revision"}],
@@ -1987,11 +1987,11 @@
   {"case": "a_committed_bind_runbook_states_the_precondition_its_read_and_what_a_miss_costs",
    "document": "docs/runbooks/failover/RB-bind-volume.md",
    "region": [{"row": "Revision"}],
-   "equals": "50"},
+   "equals": "51"},
   {"case": "a_committed_bind_runbook_states_the_precondition_its_read_and_what_a_miss_costs",
    "document": "docs/runbooks/failover/RB-bind-volume.md",
    "region": [{"section": "## The soak's inputs, refusals and verdict"}],
-   "in": ["Its command line: `--help` or `-h` as the one word prints the soak's inputs and exit statuses, and `--version` or `-V` at any place among the words prints the build's revision and one line for each format the soak reads or writes. Any other word exits 2 on a line that names it, ahead of either mode.",
+   "in": ["Its command line: `--help` or `-h` as the one word prints the soak's inputs and exit statuses, `build` as the one word prints the SHA-256 of the program's executable and the format set it declares and exits 0, or 1 where the executable could not be read or the print could not be prepared or written, and `--version` or `-V` at any place among the words prints the build's revision and one line for each format the soak reads or writes. Any other word exits 2 on a line that names it, ahead of either mode.",
           "`KESTRIKE_N_REG`, a count of registrants from 1 to 32,766",
           "`KESTRIKE_N_RESV`, exactly 2",
           "`KESTRIKE_T_REPORT`, `KESTRIKE_T_PA`, `KESTRIKE_N_RETRY` and `KESTRIKE_REPORT_PERIOD_US`, 1 or more each",
@@ -3911,5 +3911,9 @@
   {"case": "the_committed_status_document_prints_the_owed_count_as_the_loop_s_memory_and_the_runbook_gives_it_no_act",
    "document": "crates/kestrike/src/failover/report/status_contract.json",
    "region": [],
-   "out": ["zones.owed", "\"owed\""]}
+   "out": ["zones.owed", "\"owed\""]},
+  {"case": "a_committed_control_plane_runbook_states_the_reconciler_s_command_build_and_runs_it_in_no_step",
+   "document": "docs/runbooks/failover/RB-control-plane.md",
+   "region": [{"section": "## What the code does"}],
+   "in": ["The command `build` is no service and the unit never starts it. It reads no configuration, opens neither the state directory nor the store table and sends no request: it prints on standard output the SHA-256 of the executable it was started from and the format set that build declares, and exits 0, 1 where it could not read its executable, which it prints as `build=unread` ahead of the same family lines, or could not write its print, and 2 for a word behind `build`, with no print, except `--version` and `-V`, which answer the version. No step of this runbook runs it ([the reconciler guide](../../agents/reconciler.md#commands))."]}
 ]}

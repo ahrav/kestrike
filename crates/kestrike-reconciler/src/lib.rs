@@ -4,7 +4,10 @@
 //! the zone's read sources ([`sources`]) until a stop signal ([`signal`]), publishing each tick's status
 //! ([`status`]). Beside the service, one command makes reads only and writes nothing: [`verdict`] calls the zone's
 //! volume listing once and prints the loop's verdict for each listed volume, and [`process`] runs it over the
-//! process's boot clock and standard streams for the binary. The operator's guide is
+//! process's boot clock and standard streams for the binary. Two more write no file and send no request: [`check`]
+//! reads a candidate directory file by the checks a tick applies to the directory file and compares it by the
+//! loop's succession rule, and `build` ([`cli::Command::Build`]) reads the program's own executable alone and
+//! prints the build it runs, with no configuration and no state directory. The operator's guide is
 //! `docs/agents/reconciler.md`.
 //!
 //! STANDBY-GATE: the reconciler's standby, census, replacement and flip steps take a `StandbyGate` or an

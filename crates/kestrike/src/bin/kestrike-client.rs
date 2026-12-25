@@ -19,6 +19,7 @@
 //!     --peer <IPv4 with no recorded next hop>:<port> --shard <number> <identity words> <size words>
 //! kestrike-client check --state <dir>
 //! kestrike-client --version
+//! kestrike-client build
 //! ```
 //!
 //! `docs/client-host.md` gives a client host's unit, its size words, its hugepages and its stop timeout.
@@ -26,6 +27,14 @@
 //! `main` answers through `version::answer` and returns its status where `--version` or `-V` stands among
 //! the words ahead of a `--`, or the first word is `version`. The words behind a `--` are the command a
 //! `stop` runs.
+//!
+//! `build` addresses no client: it prints this program's own build, the
+//! SHA-256 of its executable and the format set it declares, as
+//! `kestrike::failover::rollout::print` states the text, and exits 0, or 1
+//! where the executable could not be read or the print could not be
+//! written. It takes no lock and reads no state directory, and a word
+//! behind it is refused with exit 2, except `--version` and `-V`, which
+//! answer the version.
 //!
 //! `<dir>`, the state directory, is an existing directory of this client's
 //! own and, like the mappings file, an absolute path: a unit runs in
@@ -73,7 +82,8 @@
 //! as the kernel's overflow user ID (`/proc/sys/kernel/overflowuid`), the
 //! ID every user unmapped in the process's user namespace shows, counts as
 //! another user for a directory, a record and the mappings file alike,
-//! and a step that cannot read that ID is refused. A start holds the lock of
+//! and a step that names a directory and cannot read that ID is refused;
+//! `build` names none and reads no such ID. A start holds the lock of
 //! `<bind dir>` and the lock of `<dir>`, so a second start that names
 //! either leaves the records of a unit that is up as they are. A start that
 //! finds the lock of `<dir>` in another holder's hands waits for it up to
@@ -561,7 +571,9 @@
 //! limit fails as a write, and the start ends by its exit status. A
 //! `check`, and every step whose words are refused, blocks SIGXFSZ on its
 //! thread ahead of what it writes: a `RESULT` line or a usage line that
-//! meets that limit fails as a write, and the step exits 1 or 2. A `stop`
+//! meets that limit fails as a write, and the step exits 1 or 2. A `build`
+//! ignores SIGXFSZ ahead of its print: a print that meets that limit fails
+//! as a write, and the step exits 1. A `stop`
 //! that runs its words keeps the disposition and the mask it was started
 //! with, which those words inherit.
 //! For a stop asked for ahead of ready: the rest of the bring-up,

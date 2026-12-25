@@ -31,9 +31,9 @@
 //!   directory to, so no other user can plant a lock, a mappings file or a
 //!   record. An owner that reads as the kernel's overflow user ID is one
 //!   an unmapped user may be, and is trusted for no directory and no file,
-//!   root and the step's user included: a step reads that ID once,
+//!   root and the step's user included: a step that takes `--state` reads that ID once,
 //!   holds its directories, its records and the mappings file to the one
-//!   rule, and is refused where it cannot read it. Each step opens the
+//!   rule, and is refused where it cannot read it. Each such step opens the
 //!   state directory once and reaches its
 //!   records through that descriptor. The key file's path is a word of the
 //!   same kind: absolute, in a directory held to the directories' rule,
@@ -43,7 +43,8 @@
 //!   ends at 1 with no lock taken, no record removed and no count read.
 //!   The refusal names a principal, a line or the rule of the file that
 //!   refused it and holds no key text, and no
-//!   line, record or reply of the program holds any.
+//!   line, record or reply of the program holds any. The word `build`
+//!   takes no `--state`: it reads no such ID and opens no directory.
 //! - COUNTS: a start reads the free hugepages of each page size ahead of
 //!   its first stage (first), with everything it acquired still held
 //!   (second: behind the start's return for a start that came up, with its
@@ -232,7 +233,9 @@
 //!   words are refused, block SIGXFSZ on the calling thread ahead of what
 //!   they write and leave it blocked, so the line of a `check` and the
 //!   usage of refused words fail as a write at that limit too, and the
-//!   step ends at 1 or at 2. A `stop` that runs keeps the disposition and
+//!   step ends at 1 or at 2. A `build` ignores SIGXFSZ ahead of its print
+//!   and leaves it ignored, so a print at that limit fails as a write and
+//!   the step ends at 1. A `stop` that runs keeps the disposition and
 //!   the mask it was started with, which its words inherit.
 //!
 //! A start is a hosted client's start: `serve` and `start-fail` call the
@@ -328,10 +331,10 @@ use runtime::{Observer, Rig, Wire};
 use trust::{client_inventory, held_by, outside_proc, owned, private, trust};
 
 /// The usage line of every refused command line.
-pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port> --shard <number> --principal <n> --endpoint <n> --key-file <file> --slots <n> --idle-sleep-us <n> --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       kestrike-client fill|get|miss --state <dir> --seed <n> --limit-ms <n>\n       kestrike-client put --state <dir> --seed <n> --cycle <n> --place <n> --limit-ms <n>\n       kestrike-client concurrent-gets --state <dir> --seed <n> --threads <n> --gets <n> --limit-ms <n>\n       kestrike-client loaded-stop --state <dir> --seed <n> --gets <n> --limit-ms <n>\n       kestrike-client status --state <dir>\n       kestrike-client check requests --state <dir> --seed <n> --cycle <n> --threads <n> --gets <n>\n       kestrike-client --version\n       --state and --mappings take absolute paths that read no entry of a proc file system, and --key-file an absolute path in a directory that reads none; <bind dir> is the directory kestrike-bind wrote; <file> holds the one line <principal>=<64 hexadecimal digits>; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; --slots caps the client's requests in flight and declares no slot of the driver's table, which --shard alone names; --batch takes at most 65535; --threads takes 1 to 8, --gets of concurrent-gets and of check requests no fewer than --threads, --gets of loaded-stop 1 to 7 and, with its put, no more than the session's slot cap, and --place 0 to 154; --version or -V ahead of -- prints the build's revision and formats, and a word behind -- belongs to the stop's command";
+pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port> --shard <number> --principal <n> --endpoint <n> --key-file <file> --slots <n> --idle-sleep-us <n> --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       kestrike-client fill|get|miss --state <dir> --seed <n> --limit-ms <n>\n       kestrike-client put --state <dir> --seed <n> --cycle <n> --place <n> --limit-ms <n>\n       kestrike-client concurrent-gets --state <dir> --seed <n> --threads <n> --gets <n> --limit-ms <n>\n       kestrike-client loaded-stop --state <dir> --seed <n> --gets <n> --limit-ms <n>\n       kestrike-client status --state <dir>\n       kestrike-client check requests --state <dir> --seed <n> --cycle <n> --threads <n> --gets <n>\n       kestrike-client --version\n       kestrike-client build\n       --state and --mappings take absolute paths that read no entry of a proc file system, and --key-file an absolute path in a directory that reads none; <bind dir> is the directory kestrike-bind wrote; <file> holds the one line <principal>=<64 hexadecimal digits>; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; --slots caps the client's requests in flight and declares no slot of the driver's table, which --shard alone names; --batch takes at most 65535; --threads takes 1 to 8, --gets of concurrent-gets and of check requests no fewer than --threads, --gets of loaded-stop 1 to 7 and, with its put, no more than the session's slot cap, and --place 0 to 154; --version or -V ahead of -- prints the build's revision and formats, and a word behind -- belongs to the stop's command";
 
 /// The refusal of a first word that names no step.
-const STEPS: &str = "the first word is serve, stop, start-fail, check, fill, put, get, miss, concurrent-gets, status or loaded-stop";
+const STEPS: &str = "the first word is serve, stop, start-fail, check, fill, put, get, miss, concurrent-gets, status, loaded-stop or build";
 /// The kernel's directory of hugepage pools, one entry for each page size.
 const HUGEPAGES: &str = "/sys/kernel/mm/hugepages";
 /// The kernel's source of a fresh identity at each read.
@@ -506,6 +509,8 @@ pub(crate) enum Step {
         threads: u32,
         gets: u32,
     },
+    /// The print of the program's own build, which names no client and reads no state directory.
+    Build,
 }
 
 /// What a start's words give: the client's state directory, the mappings
@@ -890,6 +895,12 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Step, St
         });
     }
     let words = match step {
+        "build" => {
+            return match args.next() {
+                None => Ok(Step::Build),
+                Some(_) => Err("build takes no words".to_owned()),
+            };
+        }
         "stop" | "check" => Words::read(args, &["--state"])?,
         _ => return Err(STEPS.to_owned()),
     };
@@ -2668,7 +2679,9 @@ fn checked(state: &Path, counts: &mut dyn FnMut() -> Option<Free>, out: &mut dyn
 /// could not run or ended otherwise, 2 for words the program refuses. A
 /// `check`, a request word, a `check requests` and a call with refused
 /// words leave SIGXFSZ blocked on the
-/// calling thread.
+/// calling thread. The word `build` takes no lock and reads no state
+/// directory: it prints the program's own build and returns the status of
+/// `rollout::print::word`, which leaves SIGXFSZ ignored in the process.
 ///
 /// This is a process's entry point: a start that reaches the bring-up keeps
 /// the locks of its two directories until the process exits, whatever the
@@ -2761,6 +2774,7 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
                 Err(refused) => failed(refused),
             }
         }
+        Step::Build => crate::failover::rollout::print::word(),
     }
 }
 

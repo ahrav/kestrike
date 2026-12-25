@@ -1917,11 +1917,16 @@ fn the_lab_step_sets_the_lab_cfg_in_three_commands_and_requires_each_lab_case_an
 /// inside the guard's item.
 /// The owner binary's file holds one `main`, its last item, and one lab line. Under the lab cfg `main` calls its
 /// `answered` with the process's words, ahead of the default build's two statements, and the literal below
-/// holds `main` whole. `answered`, which answers the three lab words `init`, `reset` and `run`, opens with the
+/// holds `main` whole, so a default build's `main` reads no argument and calls no `answered`. `answered`, which
+/// answers the four lab words `init`, `reset`, `build` and `run`, opens with the
 /// setting of the write signals and, behind it, the one write of the lab line whole, its words, the pair the
 /// lab module renders from the kernel crate's item and the line feed in one buffer, by its text: an `answered`
 /// that hands the line to standard error in pieces, as a formatting write does on that unbuffered stream,
-/// fails here, and so does one that writes the line ahead of the signals' setting.
+/// fails here, and so does one that writes the line ahead of the signals' setting. Behind that write the
+/// literal holds `answered` to its end: the return where a signal's action could not be set, and the match on
+/// the first word, whose arm on `build` calls the lab module's `build` with the words behind it and whose
+/// other arm calls the lab module's `invoked`, which answers `init` and `reset`, and behind it the `invoked`
+/// of the module `run`.
 #[test]
 fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three_refused_builds() {
     let script = read(LANE_SCRIPT);
@@ -1975,6 +1980,19 @@ fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three
         "    let _ = std::io::stderr()\n",
         "        .lock()\n",
         "        .write_all(format!(\"{LAB}{}\\n\", lab::pair(kestrike::native::PATCHES)).as_bytes());\n",
+        "    if let Err(error) = signals {\n",
+        "        let line = format!(\"kestrike-owner: the write signals: {error}\");\n",
+        "        let _ = writeln!(std::io::stderr().lock(), \"{line}\");\n",
+        "        return Some(lab::FAILED);\n",
+        "    }\n",
+        "    match words.first().and_then(|word| word.to_str()) {\n",
+        "        Some(\"build\") => lab::build(\n",
+        "            words.iter().skip(1).cloned(),\n",
+        "            kestrike::failover::rollout::print::word,\n",
+        "        ),\n",
+        "        _ => lab::invoked(words).or_else(|| run::invoked(words)),\n",
+        "    }\n",
+        "}\n",
     );
     assert!(main.contains(first), "{main}");
     let whole = concat!(

@@ -8,6 +8,7 @@ kestrike-bind --wc-manifest <file> <devices> [--allow-no-iommu] [--state-dir /ru
 kestrike-bind --release [--state-dir /run/kestrike] [--other-state-dir <dir>]...
 kestrike-bind --help
 kestrike-bind --version
+kestrike-bind build
 
 <devices> is <volume>, <eni>, or <volume> <eni>:
 <volume>  --volume vol-0123456789abcdef0 [--kind <ebs|nvme|hdd>] [--serial <text>]
@@ -85,6 +86,17 @@ value of another form than 40 or 64 lowercase hexadecimal digits with an
 optional `-dirty` fails the build. Where standard output refuses the text,
 the tool exits 1, and writes `kestrike-bind: the version text: <error>` on
 standard error where standard error takes it.
+
+`build`, as the first argument alone, prints this program's build on
+standard output, the SHA-256 of its executable and the format set that
+build declares, and exits 0, or 1 where the executable could not be read,
+which it prints as `build=unread`, or the print could not be written. It
+is read ahead of the parser and of the privilege check, opens no state
+directory and changes nothing. A word behind `build`, `--help` and `-h`
+among them, is refused with the usage line and exit 2, and no print,
+except `--version` and `-V`, which answer the version. The
+word is read as the first argument alone: in every other place the parser
+reads `build` as it reads any text there.
 
 `--kind` states what the volume is, `ebs` when absent. `--serial` states
 the controller's serial. The bind finds the controller by the stated
@@ -758,8 +770,8 @@ lines:
   `<option> needs UTF-8`, `<option> needs` with the grammar of its value,
   `<option> given twice`, `choose one action`,
   `--kind and --serial need --volume`,
-  `--volume with --serial needs vol or vol- followed by 1 to 17 lowercase hexadecimal digits`
-  or `--wc-manifest is required`.
+  `--volume with --serial needs vol or vol- followed by 1 to 17 lowercase hexadecimal digits`,
+  `--wc-manifest is required` or `build takes no argument`.
 - `the help text: <error>`: standard output refused the help text.
 - `the version text: <error>`: standard output refused the answer to
   `--version` or `-V`; exit 1.

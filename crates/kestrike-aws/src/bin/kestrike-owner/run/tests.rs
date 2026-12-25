@@ -392,7 +392,7 @@ fn alone(launch: &mut Launch) -> io::Result<Launched> {
 
 /// A lab word answered in a process that set no signal's action, with its standard error a regular file at
 /// its soft size limit, ends with the word's own status and on no signal: the binary sets the write signals
-/// ignored ahead of its lab line and of all three lab words, so the write of the lab line and the write of
+/// ignored ahead of its lab line and of all four lab words, so the write of the lab line and the write of
 /// each word's usage fail as writes ([`unprotected`]). A child the signal ended is credited with nothing and
 /// fails the case, and so ends a child whose answer writes the lab line ahead of the signals' setting. The
 /// child answers `run` and `reset` through the binary's entry and fails on the status it requires of each:

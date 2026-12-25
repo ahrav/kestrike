@@ -745,6 +745,7 @@ const DISPATCH: &str = r#"    let (config, load, serve): (_, Load, fn(&Service) 
             candidate,
             prior,
         } => return ExitCode::from(check(&config, &candidate, prior.as_deref())),
+        Command::Build => return ExitCode::from(kestrike::failover::rollout::print::word()),
         Command::Init { config } => (config, config::load, init),
         Command::Run { config } => (config, config::load, run),
         Command::Verdict { config } => (config, config::load_unguarded, verdict),

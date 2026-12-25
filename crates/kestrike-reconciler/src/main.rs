@@ -10,6 +10,9 @@
 //! output and returns its exit code. It sends only `DescribeVolumes` and `DescribeVolumeStatus`, and it opens
 //! neither the state directory nor the store table. Cases run `process::verdict` over a volume listing of their
 //! own, in a process of its own; no case runs `fn verdict` here, whose listing calls the provider.
+//!
+//! `build` loads no configuration: it prints this program's own build through
+//! `kestrike::failover::rollout::print::word`, reads no file a configuration names, and sends no request.
 
 use std::ffi::OsString;
 use std::io::Write;
@@ -56,7 +59,12 @@ fn main() -> ExitCode {
     let command = match parsed {
         Ok(command) => command,
         Err(error) => {
-            cli::report(format_args!("{error}\n{}", cli::USAGE.trim_end()));
+            // The report of a refused command line goes out behind the file size limit's signal taken as a write's
+            // error, so a standard error at that limit changes no exit code, as one that takes no byte changes
+            // none.
+            if kestrike::soak::limits_as_errors().is_ok() {
+                cli::report(format_args!("{error}\n{}", cli::USAGE.trim_end()));
+            }
             return ExitCode::from(cli::EXIT_CONFIG);
         }
     };
@@ -67,6 +75,7 @@ fn main() -> ExitCode {
             candidate,
             prior,
         } => return ExitCode::from(check(&config, &candidate, prior.as_deref())),
+        Command::Build => return ExitCode::from(kestrike::failover::rollout::print::word()),
         Command::Init { config } => (config, config::load, init),
         Command::Run { config } => (config, config::load, run),
         Command::Verdict { config } => (config, config::load_unguarded, verdict),

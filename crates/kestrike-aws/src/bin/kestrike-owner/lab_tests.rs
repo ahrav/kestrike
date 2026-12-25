@@ -7,8 +7,9 @@
 //! the kernel crate's case `gates_closed_tests::the_lab_cases_assignment_is_the_one_the_test_build_signs` holds
 //! the stored bytes to it, so a change of the assignment format fails that case with the bytes to store. The
 //! cases of `init` and `reset` drive the lab module's two subcommands over a temporary host: a directory with a
-//! configuration, and a state directory with mappings. The last two cases hold the pair that ends the lab line
-//! to its form and to the two digests the kernel crate's `native` module states.
+//! configuration, and a state directory with mappings. The two cases behind them hold the pair that ends the
+//! lab line to its form and to the two digests the kernel crate's `native` module states, and the last case
+//! holds the word `build` to the print of this test build.
 
 use std::ffi::OsString;
 use std::fs::{DirBuilder, File};
@@ -42,7 +43,7 @@ use kestrike::host::{HostGate, LabQualification};
 use kestrike::storage::portable::{ClockScale, Trust};
 use kestrike::storage::{OpenReason, ReservationLimits};
 
-use super::lab::{DONE, FAILED, Lab, REFUSED, pair};
+use super::lab::{DONE, FAILED, Lab, REFUSED, build, pair};
 
 /// The host key the stored assignment's tag verifies under.
 const KEY: [u8; 32] = [0x42; 32];
@@ -1264,7 +1265,8 @@ fn init_and_reset_refuse_a_link_under_a_name_they_remove_and_leave_it_as_it_was(
 /// words in another form than the usage's exits 2
 /// with the usage. Each leaves both directories as they stood, with no lock file. An invocation whose first
 /// word is neither word, `run` among them, prints nothing here and is left to the binary's entry, which
-/// answers `run` through that word's own module and refuses every other.
+/// answers `run` through that word's own module and `build` through the lab module's `build`, and refuses
+/// every other.
 #[test]
 fn a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock() {
     let _locks = locking();
@@ -1719,4 +1721,35 @@ fn the_pair_reads_null_for_an_install_that_gave_no_digest_beside_the_commit_s_di
         pair((Some(&install), &commit)),
         format!(r#"{{"install":"{install}","commit":"{commit}"}}"#)
     );
+}
+
+/// The word `build` answers with what its print returns. Given the kernel crate's `report` on a stream of the
+/// case it ends [`DONE`], the build line states the SHA-256 of this process's executable, computed here from
+/// the bytes of the file the kernel names, and the print reads back, through the kernel crate's reader of a
+/// build's own print, as that digest and the set the build declares. With a word behind `build` the word
+/// answers nothing and prints nothing, so the binary refuses that invocation as it refuses every other.
+#[test]
+fn build_prints_this_build_s_digest_and_declared_set_and_answers_no_word_behind_it() {
+    use kestrike::failover::rollout::{FormatSet, print};
+    use sha2::{Digest, Sha256};
+
+    let executable = std::fs::read("/proc/self/exe").expect("this process's executable");
+    let digest: [u8; 32] = Sha256::digest(&executable).into();
+    let mut out = Vec::new();
+    let answered = build(std::iter::empty(), || print::report(&mut out));
+    assert_eq!(answered, Some(DONE));
+    assert_eq!(build(std::iter::empty(), || FAILED), Some(FAILED));
+    let printed = String::from_utf8(out).expect("a print is text");
+    let hexadecimal: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    assert_eq!(
+        printed.lines().next(),
+        Some(format!("build={hexadecimal}").as_str())
+    );
+    assert_eq!(
+        print::read(&printed),
+        Ok((Some(digest), FormatSet::current()))
+    );
+    let behind = [OsString::from("--config")].into_iter();
+    let unanswered = build(behind, || panic!("a word behind build prints nothing"));
+    assert_eq!(unanswered, None);
 }

@@ -23,6 +23,12 @@ mod local_fs;
 )]
 mod version;
 
+#[path = "support/build_word.rs"]
+mod build_word;
+
+#[path = "support/build_refusal.rs"]
+mod build_refusal;
+
 fn scratch(name: &str) -> PathBuf {
     // SAFETY: `geteuid` has no caller-side safety preconditions.
     let owner = unsafe { libc::geteuid() };
@@ -254,6 +260,13 @@ fn version_answers_with_the_build_s_revision_and_the_mappings_format_ahead_of_ev
             assert!(!state.exists(), "{args:?} created the state directory");
         }
         version::assert_answer("kestrike-bind", &formats, &run(&[asked.as_ref()]), &asked);
+        let behind_build: [&OsStr; 2] = ["build".as_ref(), asked.as_ref()];
+        version::assert_answer(
+            "kestrike-bind",
+            &formats,
+            &run(&behind_build),
+            &behind_build,
+        );
         let full = fs::OpenOptions::new()
             .write(true)
             .open("/dev/full")
@@ -844,6 +857,41 @@ fn a_usage_refusal_exits_2_over_a_stream_that_refuses_every_write() {
             }
         }
     }
+}
+
+/// `kestrike-bind build` prints the binder's own build and exits 0 ahead of the privilege check, so a user
+/// other than root reads it, and a word behind `build` other than `--version` and `-V`, which answer the
+/// version, is a usage refusal: status 2, no print and the usage line, whose text stands written out here,
+/// also where that line cannot be written, on a device that takes no byte and at the process's file size
+/// limit.
+/// `build` behind `--release` is an unknown argument. The two refused command lines that name a release name
+/// a state directory of the case's own, which stays absent: a binder that took either for a release would
+/// work on that directory and on no other.
+#[test]
+fn build_prints_the_binder_s_build_with_no_privilege_and_refuses_a_word_behind_it() {
+    build_word::printed_digest(env!("CARGO_BIN_EXE_kestrike-bind").as_ref());
+    build_refusal::ends_2_where_standard_error_takes_no_byte(
+        env!("CARGO_BIN_EXE_kestrike-bind").as_ref(),
+    );
+    let dir = scratch("build-refused");
+    let state = dir.join("state");
+    let named: [&OsStr; 2] = ["--state-dir".as_ref(), state.as_os_str()];
+    let refused = bind(&["build".as_ref(), "--release".as_ref(), named[0], named[1]]);
+    assert_eq!(refused.status.code(), Some(2));
+    assert_eq!(refused.stdout, b"");
+    assert_eq!(
+        String::from_utf8_lossy(&refused.stderr),
+        "kestrike-bind: build takes no argument; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu]; or --release; and optionally --state-dir <dir> and --other-state-dir <dir>...; --help prints the usage and requirements\n"
+    );
+    let behind = bind(&[named[0], named[1], "--release".as_ref(), "build".as_ref()]);
+    assert_eq!(behind.status.code(), Some(2));
+    assert_eq!(behind.stdout, b"");
+    assert!(
+        String::from_utf8_lossy(&behind.stderr).contains("unknown argument build"),
+        "{behind:?}"
+    );
+    assert!(!state.exists(), "a refused command line made {state:?}");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// `--release` accepts `--other-state-dir`: the request passes argument

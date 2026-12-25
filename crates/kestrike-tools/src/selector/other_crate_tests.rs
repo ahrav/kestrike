@@ -582,6 +582,8 @@ const LISTED_BY_ANOTHER_CRATE: &[&str] = &[
     "ec2::volumes::tests::a_listing_refused_for_a_row_of_another_zone_keeps_the_sightings_it_read",
     "ec2::volumes::tests::a_row_with_no_zone_field_lists",
     "ec2::volumes::tests::a_zone_listing_joins_every_volume_page_with_its_status_as_reported",
+    "refusal::a_default_build_asked_to_serve_exits_2_with_the_refusal_and_leaves_an_empty_state_directory_empty",
+    "refusal::the_refusal_s_check_fails_for_a_program_that_answers_with_a_print_or_another_status",
 ];
 
 /// The tests of [`LISTED_BY_ANOTHER_CRATE`] that a holder of another job behind the `workspace`

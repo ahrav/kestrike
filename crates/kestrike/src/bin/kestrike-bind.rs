@@ -10,6 +10,12 @@
 //! or failure, including a failed help write. A failed diagnostic or
 //! verdict write preserves the exit status.
 //!
+//! `build`, as the first argument alone, prints this program's own build, the SHA-256 of its executable and
+//! the format set it declares, as `kestrike::failover::rollout::print` states the text, and exits 0, or 1
+//! where the executable could not be read or the print could not be written. It needs no privilege, reads no
+//! state directory and changes nothing; a word behind it is a usage refusal, with status 2, except `--version`
+//! and `-V`, which answer the version.
+//!
 #![doc = include_str!("../../help/kestrike-bind.md")]
 
 use std::ffi::OsString;
@@ -1548,7 +1554,23 @@ fn main() -> ExitCode {
     if version::asked(&words) {
         return ExitCode::from(version::answer("kestrike-bind", REVISION, &FORMATS));
     }
-    let arguments = match arguments(words.into_iter()) {
+    let mut args = words.into_iter().peekable();
+    // The word `build` stands as the first argument; every other command line names a bind or a release.
+    match args.peek().and_then(|word| word.to_str()) {
+        Some("build") => {
+            args.next();
+            match args.next() {
+                None => ExitCode::from(kestrike::failover::rollout::print::word()),
+                Some(_) => usage("build takes no argument"),
+            }
+        }
+        _ => bound(args),
+    }
+}
+
+/// The bind or the release that `args` name, the command line behind the program's name.
+fn bound(args: impl Iterator<Item = OsString>) -> ExitCode {
+    let arguments = match arguments(args) {
         Ok(arguments) => arguments,
         Err(code) => return code,
     };
@@ -3971,7 +3993,7 @@ mod tests {
         );
     }
 
-    const OWN: [(&str, &str); 26] = [
+    const OWN: [(&str, &str); 27] = [
         (
             "`<slip>; give --wc-manifest <file> ...`",
             "\"kestrike-bind: {message}; give --wc-manifest <file> with",
@@ -4012,6 +4034,10 @@ mod tests {
         (
             "`--wc-manifest is required`",
             "usage(\"--wc-manifest is required\")",
+        ),
+        (
+            "`build takes no argument`",
+            "usage(\"build takes no argument\")",
         ),
         (
             "`the help text: <error>`",
@@ -4089,7 +4115,7 @@ mod tests {
                     .matches("usage(&format!(\"{name} needs UTF-8\"))")
                     .count(),
             ),
-            (10, 14, 1),
+            (10, 15, 1),
             "(the binary's sites of a line on standard error, of a usage line with its definition, and of a \
              value outside UTF-8): a new site names its line in the list above and in the help"
         );

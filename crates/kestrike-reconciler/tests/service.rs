@@ -33,6 +33,12 @@ mod local_fs;
 )]
 mod version;
 
+#[path = "../../kestrike/tests/support/build_word.rs"]
+mod build_word;
+
+#[path = "../../kestrike/tests/support/build_refusal.rs"]
+mod build_refusal;
+
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs;
@@ -705,7 +711,7 @@ mod init {
     }
 
     /// `verdict` is a command, so the refusal names the missing `--config` and no unknown command, and the
-    /// usage names each command on a line of its own.
+    /// usage names each of the five commands on a line of its own.
     #[test]
     fn verdict_with_no_config_exits_2_with_a_usage_that_names_each_command() {
         let output = binary(&["verdict".as_ref()]);
@@ -717,7 +723,8 @@ mod init {
              usage: kestrike-reconciler init --config <file>\n       \
              kestrike-reconciler run --config <file>\n       \
              kestrike-reconciler verdict --config <file>\n       \
-             kestrike-reconciler check --config <file> --candidate <file> [--prior <file>]\n"
+             kestrike-reconciler check --config <file> --candidate <file> [--prior <file>]\n       \
+             kestrike-reconciler build\n"
         );
     }
 
@@ -753,6 +760,7 @@ mod init {
             &["run", "--config", "--version"],
             &["init", "-V", "--config", "/nonexistent"],
             &["actuate", "--version"],
+            &["build", "--version"],
         ] {
             let mut args: Vec<&std::ffi::OsStr> = words.iter().map(AsRef::as_ref).collect();
             version::assert_answer("kestrike-reconciler", &formats, &answered(&args), &args);
@@ -770,6 +778,43 @@ mod init {
                 stderr(&refused)
             );
         }
+    }
+}
+
+/// `build` through the binary.
+mod build {
+    use super::*;
+
+    /// `kestrike-reconciler build` prints the program's own build and exits 0. It reads no configuration: the
+    /// run is given none, in an environment that names none, and a `build` that loaded one would end 2 as
+    /// every command with no `--config` does.
+    #[test]
+    fn build_prints_the_reconciler_s_build_and_reads_no_configuration() {
+        build_word::printed_digest(env!("CARGO_BIN_EXE_kestrike-reconciler").as_ref());
+    }
+
+    /// `build` takes no argument: with a configuration named behind it the command line is refused with exit
+    /// 2, the refusal and the usage on standard error and no print, and the named file is not read, so the
+    /// refusal is the same for a file that does not exist. A word behind `build` other than `--version` and
+    /// `-V`, which answer the version, ends 2 where the refusal cannot be written as well, on a device that
+    /// takes no byte and at the process's file size limit, where no signal ends the run.
+    #[test]
+    fn build_with_a_configuration_behind_it_exits_2_with_the_usage_and_no_print() {
+        build_refusal::ends_2_where_standard_error_takes_no_byte(
+            env!("CARGO_BIN_EXE_kestrike-reconciler").as_ref(),
+        );
+        let output = command("build", Path::new("/nonexistent/config.json"));
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert_eq!(
+            stderr(&output),
+            "kestrike-reconciler: `build` takes no argument\n\
+             usage: kestrike-reconciler init --config <file>\n       \
+             kestrike-reconciler run --config <file>\n       \
+             kestrike-reconciler verdict --config <file>\n       \
+             kestrike-reconciler check --config <file> --candidate <file> [--prior <file>]\n       \
+             kestrike-reconciler build\n"
+        );
     }
 }
 
@@ -865,7 +910,8 @@ mod check {
                      usage: kestrike-reconciler init --config <file>\n       \
                      kestrike-reconciler run --config <file>\n       \
                      kestrike-reconciler verdict --config <file>\n       \
-                     kestrike-reconciler check --config <file> --candidate <file> [--prior <file>]\n";
+                     kestrike-reconciler check --config <file> --candidate <file> [--prior <file>]\n       \
+                     kestrike-reconciler build\n";
         let candidate = scratch.path().join("directory.json");
         let (config, candidate) = (config.as_os_str(), candidate.as_os_str());
         let head: [&std::ffi::OsStr; 3] = ["check".as_ref(), "--config".as_ref(), config];
