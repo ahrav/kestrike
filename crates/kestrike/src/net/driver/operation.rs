@@ -3,7 +3,7 @@
 //! How this module upholds the driver's invariants:
 //!
 //! - ONE TERMINAL: an operation holds its buffer exactly until its terminal is written, and the terminal takes the buffer, so a second ending finds no buffer and writes nothing. A terminal is taken at most once.
-//! - DEADLINE FIRST: a turn at or after the deadline ends a pending operation `Expired` before it reads an engine result of that turn, and a cancel of a get or an invalidate comes before any later result; a result the owner decided that the engine holds behind either, a get's or a put's that the owner settled `Published` or `Failed`, is dropped and reported to the driver, which counts it. A cancelled put the engine holds ends in the outcome the engine settles.
+//! - DEADLINE FIRST: a turn at or after the deadline ends a pending operation and takes no ending from an engine result of that turn: `NotStarted` where it is a put the engine never admitted, of which no send call was offered a frame, and `Expired` otherwise; and a cancel of a get or an invalidate comes before any later result; a result the owner decided that the engine holds behind either, a get's or a put's that the owner settled `Published` or `Failed`, is dropped and reported to the driver, which counts it. A cancelled put the engine holds ends in the outcome the engine settles, or `Expired` where its deadline comes first.
 //! - OFFERED ONCE: only an operation the engine has not admitted is offered, so the engine begins each put once and sends each INVALIDATE once. A waiting operation is offered to one endpoint of its slot at a time, and to a later one only past an endpoint whose engine refused it with nothing sent or that holds its slot's fault; a waiting get or put that such a refusal meets where it waited for the engine's room is also offered, once, to an earlier endpoint that holds the slot's route, as the router's module states; an operation an engine admitted is offered to no other endpoint. Nothing sent is the transport's word: where a transport reports no datagram taken for a post it may have placed, an INVALIDATE that waited for the engine's room at one endpoint may have reached that endpoint's owner and may be sent to a later endpoint of its slot as well. An invalidate is offered only while no sent invalidate of its key and interval holds it back, so the owner, which holds one asker for a key and an interval under a session, answers each: a pending one holds the next back until the slot's route has moved from its endpoint to another endpoint of the slot, behind which the next goes to another owner's session. A put the engine holds ends in the engine's outcome or `Expired`: the driver adds no `NotStarted` and no `Failed` of its own to it.
 //! - ACKNOWLEDGED UNDER ITS SESSION: an invalidate keeps the request field its own engine call returned, and only an INVALIDATED that names that request field with the invalidate's own key and interval acknowledges it. The order of a turn's passes ties the acknowledgment to the session of the call: the turn in which the driver sees a later session's activation, which under CONFIRM UNCHALLENGED of the driver's invariants is the turn that takes its activating READY, matches its acknowledgments, then ends `Failed` every invalidate sent before it, then makes its offers, so under that premise no invalidate is pending under a session that became active after its own. The engine admits an INVALIDATED only under the session that stands at its frame and hands it on without naming that session: one admitted ahead of the READY of its poll came under the invalidate's own session and acknowledges, and one admitted behind that READY would acknowledge as well, which an owner that seals each INVALIDATED under the session of its INVALIDATE never sends. The rule rests on those two premises: that sealing by the owner, and the engine's request fields, which never repeat over the client's life.
 //! - An ended operation keeps its engine request until the engine retires it, and its entry is released only once the terminal was taken and the request retired.
@@ -45,7 +45,7 @@ pub enum Outcome {
     Unknown = 8,
     /// An operation the driver ended with no send call that reported a frame of it taken: the engine held no session or no route for it at each endpoint of its slot that the router offered it to, every endpoint of its slot holds the slot's fault, or its key names no slot. It is a refusal at admission and no reading that the owner is dark: an opening in flight or a backoff of the session policy is no refusal by itself, since the engine admits under an earlier session while one serves, and a request an earlier session admitted ends by its own ending. For an invalidate that says less than unsent where a transport reports no datagram taken for a post it may have placed: an INVALIDATE the driver offered before may have reached the owner of the endpoint it waited at, also where the walk then passed that endpoint and a later endpoint of the slot took the invalidate, and a repeat under a new request field may evict again.
     OwnerUnavailable = 9,
-    /// An operation its deadline ended ahead of any terminal; a put or an invalidate may have applied. An invalidate whose session ended with no later session active by its deadline ends so.
+    /// An operation its deadline ended ahead of any terminal, but for a put that the engine never admitted where the driver's turn ends it, or that still waited in its entry of a hosted handle's completion table, which reads `NotStarted`; a put or an invalidate may have applied. An invalidate whose session ended with no later session active by its deadline ends so.
     Expired = 10,
     /// A get or an invalidate the caller cancelled; an invalidate that was sent may have applied.
     Cancelled = 11,
@@ -78,7 +78,7 @@ pub struct Submit {
     pub intended_us: u64,
     /// When the caller's attempt began, which may stand before the `submit` call: a put whose buffer the caller reserved first carries that reservation's time.
     pub attempted_us: u64,
-    /// The first turn at or after this time ends the operation `Expired` if nothing ended it before.
+    /// The first turn at or after this time ends the operation if nothing ended it before: `NotStarted` where it is a put the engine never admitted, `Expired` otherwise.
     pub deadline_us: u64,
     /// A put's bytes, a get's room of at least both caps, and nothing an invalidate reads.
     pub buffer: Box<[u8]>,
@@ -548,7 +548,7 @@ impl Operation {
         });
     }
 
-    /// One turn's step, after the client's poll. A pending operation ends `Expired` at or after its deadline; else a cancelled one ends, a put the engine holds through the engine's own cancel; else the engine's request moves forward and its outcome ends it. An ended operation shows the session policy how its engine request ended and retires that request. Returns whether the deadline or the cancel dropped a result the owner had decided, and what the policy is shown.
+    /// One turn's step, after the client's poll. At or after its deadline a pending operation ends: `NotStarted` where it is a put the engine never admitted, and `Expired` otherwise, a put the engine admitted also where no frame of it was yet offered to a send call, since a due operation takes no ending from the engine. Else a cancelled one ends, a put the engine holds through the engine's own cancel; else the engine's request moves forward and its outcome ends it. An ended operation shows the session policy how its engine request ended and retires that request. Returns whether the deadline or the cancel dropped a result the owner had decided, and what the policy is shown.
     pub(super) fn advance<'m, D: Datagrams<'m>>(
         &mut self,
         client: &mut Client<'m, D>,
@@ -565,7 +565,13 @@ impl Operation {
             let settles = settles && !planted(Plant::CancelledPutNotStarted);
             let ending = if due {
                 dropped = self.stop(client);
-                Some(Ending::local(Outcome::Expired))
+                // A put's admission is written where the engine's `put` call returned a request, and that call makes no send call: a put with no admission has no upload in the engine, so no send call was offered a frame of it.
+                let outcome =
+                    match self.admission.is_none() && matches!(self.request, Request::Put { .. }) {
+                        true => Outcome::NotStarted,
+                        false => Outcome::Expired,
+                    };
+                Some(Ending::local(outcome))
             } else if !self.cancelled {
                 self.progress(client)
             } else if settles {
