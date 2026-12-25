@@ -15,8 +15,6 @@
 //!   The shared body sets the mode through the descriptor that created the unnamed file and reads it back.
 //!   If the write stops after linking, the staging file retains mode 0600 so its owner can open it for
 //!   the sweep's proof.
-//!
-//! The module compiles where the form has a caller, which its declaration in the parent module states.
 
 use std::ffi::OsStr;
 use std::fs::File;
