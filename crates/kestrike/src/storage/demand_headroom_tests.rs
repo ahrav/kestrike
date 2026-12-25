@@ -25,21 +25,35 @@ const LOW: u64 = 9;
 const CHARGE: u64 = 8;
 
 fn storage() -> Storage<TestPlatform> {
+    storage_of(UNITS, LOW, 7 * IO_UNIT + 100, 0)
+}
+
+/// A storage of `units` units whose bodies hold up to `body_cap` bytes, with a unit watermark of `low` and `block_roots` sequence arena roots, which objects of several extents need.
+fn storage_of(
+    units: usize,
+    low: u64,
+    body_cap: usize,
+    block_roots: usize,
+) -> Storage<TestPlatform> {
     let limits = vec![SLOTS];
     let fills = vec![2usize];
     let index = IndexConfig {
         fills: &fills,
         ..index_config(&limits, (1, 1), 1)
     };
-    let mut volume = crate::storage::test_volume(UNITS * IO_UNIT, SLOTS);
+    let mut volume = crate::storage::test_volume(units * IO_UNIT, SLOTS);
     volume.maintenance = Some(VolumeWatermarks {
-        low_units: LOW,
+        low_units: low,
         min_free_slots: 1,
         retired_units: u64::MAX,
     });
+    volume.block_roots = block_roots;
+    if block_roots > 0 {
+        volume.alloc_search_words = crate::storage::work_bound(units as u64, SLOTS, 64);
+    }
     let config = StorageConfig {
         lease_limit: 64,
-        body_cap: 7 * IO_UNIT + 100,
+        body_cap,
         volume,
         ..storage_config(SLOTS)
     };
@@ -151,4 +165,61 @@ fn under_a_window_headroom_evicts_for_the_extent_the_traffic_asked_for() {
         ),
         (10, CHARGE, 9, 3)
     );
+}
+
+/// With units in escrow the predicate reads the placeable units, since a builder places whole charges: a volume whose stock at four units covers the watermark beside the escrow, and whose whole charges do not, reads short once a builder holds a promise, and not before it.
+#[test]
+fn under_a_window_an_escrow_reads_the_placeable_units() {
+    // A two-extent object, the largest the storage admits: 63 units and 1.
+    let two = super::geometry::EXTENT_PAYLOAD as usize + 1000;
+    // Four units of record behind the four metadata bytes `publish` adds.
+    let four = 4 * IO_UNIT - 300;
+    // The one-unit reserve plus the largest object's charge.
+    let low = 65;
+    let storage = storage_of(228, low, two, 1);
+    assert!(storage.set_demand_window(64));
+    for n in 1..=10 {
+        publish(&storage, key(n), u64::MAX, &vec![n; four]);
+    }
+    // Ten objects of four units leave one free run of 188 units: two charges of 63, and 47 extents of four units.
+    let settled = settle(&storage);
+    assert_eq!(storage.maintain_totals().evicted, 0);
+    assert_eq!(
+        (
+            settled.free_units,
+            settled.placeable_units,
+            settled.stock_units,
+            settled.demand_units,
+            settled.escrow_units
+        ),
+        (188, 126, 188, 4, 0)
+    );
+
+    let builder = storage
+        .promise(Some(0), Some(two), &mut WorkBudget::new(1 << 16))
+        .unwrap();
+    let promised = storage.domain_report().unwrap();
+    // The stock less the escrow, 124 units, covers the watermark; the placeable units less the escrow, 62, do not.
+    assert_eq!(
+        (
+            promised.placeable_units,
+            promised.stock_units,
+            promised.demand_units,
+            promised.escrow_units
+        ),
+        (126, 188, 4, 64)
+    );
+    let mut calls = 0;
+    while storage.maintain_totals().evicted == 0 {
+        match storage.maintain(&mut WorkBudget::new(1 << 16)) {
+            Ok(Maintained::Open(_)) => {}
+            other => panic!("expected an open report, got {other:?}"),
+        }
+        calls += 1;
+        assert!(
+            calls < 20,
+            "no eviction while the placeable units less the escrow are below the watermark"
+        );
+    }
+    drop(builder);
 }
