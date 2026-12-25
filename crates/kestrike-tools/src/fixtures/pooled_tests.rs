@@ -1428,14 +1428,26 @@ fn a_start_that_stays_out_is_reported_and_starts_no_job_once_released() {
     );
 }
 
+/// The case holds a child of another thread ahead of its program for the reap limit of the cut.
+/// Such a child holds each start through `fork` of its process whose child's end of the socket
+/// pair it inherited, so the case runs in a process of its own.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_start_that_stays_out_starts_no_job_beside_a_child_that_holds_the_writers_descriptors() {
     use super::super::quint::{Cause, Failure};
+    use crate::restart::{case_id, rerun, started_alone};
     use std::os::fd::AsRawFd;
     use std::os::unix::process::CommandExt;
     use std::sync::mpsc;
 
+    const NAME: &str =
+        "a_start_that_stays_out_starts_no_job_beside_a_child_that_holds_the_writers_descriptors";
+    const START: &str = "KESTRIKE_POOL_HELD_START";
+    if started_alone(START, &case_id(module_path!(), NAME)).is_none() {
+        let command =
+            std::process::Command::new(std::env::current_exe().expect("the test executable"));
+        return rerun(command, module_path!(), NAME, START);
+    }
     let scratch = Scratch::new("pool-late-start-beside-a-child");
     let quint = scratch.0.join("quint");
     super::super::tests::script(&quint, "#!/bin/sh\necho ran > ran\nexec sleep 60\n");
@@ -1612,26 +1624,43 @@ fn a_start_released_inside_the_wait_behind_its_cut_ends_at_its_permit() {
     drop(passes);
 }
 
+/// The limit is ten minutes, which a start beside other cases returns inside. Such a start is a
+/// `fork` of the test process, which can take minutes once that process has grown to many
+/// gigabytes, and it can wait for a child that another thread forked meanwhile to run its
+/// program or end. Two channels order the start's setter and the cut's clock. The first clock
+/// reading sends its word and then requires the setter's word inside the limit, so the pause
+/// behind that reading ends where the start's setter runs. The setter requires the reading's word
+/// before it goes on, so the start returns behind a reading of the cut. A cut that takes its first
+/// reading inside `launched` has the start's thread beside its pause; a cut that takes it ahead of
+/// that thread pauses the limit out with no setter, and the case fails at that reading.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_pause_behind_the_cuts_first_clock_reading_refuses_no_start_that_returns_inside_its_limit() {
+    use std::sync::mpsc;
+
     let scratch = Scratch::new("pool-start-beside-a-paused-cut");
     let quint = scratch.0.join("quint");
     super::super::tests::script(&quint, "#!/bin/sh\necho ran > ran\n");
     let directory = scratch.0.clone();
+    let limit = Duration::from_secs(600);
+    let (entered, enters) = mpsc::channel::<()>();
+    let (read, reads) = mpsc::channel::<()>();
     let set = move |command: &mut std::process::Command| {
-        thread::sleep(Duration::from_secs(1));
+        entered.send(()).expect("the cut's clock is held");
+        let word = reads.recv_timeout(limit);
+        word.expect("the cut reads its clock beside the start's setter");
         command.current_dir(&directory).stdout(Stdio::null());
     };
     let paused = std::cell::Cell::new(false);
     let clock = || {
-        let read = std::time::Instant::now();
+        let at = std::time::Instant::now();
         if !paused.replace(true) {
-            thread::sleep(Duration::from_millis(2500));
+            read.send(()).expect("the start's setter is held");
+            let word = enters.recv_timeout(limit);
+            word.expect("the start's setter runs beside the cut's first reading");
         }
-        read
+        at
     };
-    let limit = Duration::from_secs(3);
     let at = std::time::Instant::now();
     let outcome = super::limited_with(quint.as_os_str(), set, limit, &|| None, &clock);
     let elapsed = at.elapsed();

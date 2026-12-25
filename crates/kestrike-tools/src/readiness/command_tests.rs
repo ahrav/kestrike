@@ -3278,22 +3278,15 @@ fn admits(limit: usize, longest: usize) {
     }
 }
 
-/// The limit of the case of a report whose text finds no room: the report holds the waiver's reason
-/// twice and writes each `é` of it as six bytes, so a reason of `é` alone that keeps the twin's
-/// record under [`RECORD_LIMIT`] of `1 << 20` bytes gives a report of 5,848,670 bytes at the most,
-/// measured with the twin as it stands, and that is under `UNFIT_LIMIT`. The case's twin holds the
-/// committed catalog, so this value bounds that catalog's length as well: [`admits`] panics where
-/// the catalog no longer fits under it, and since a limit above the case's longest report loses
-/// the refusal, the remedy is then a longer report or a twin with a catalog of its own.
-const REPORT_UNFIT_LIMIT: usize = 5 << 20;
-
-/// The report writes each `é` (U+00E9) as the six-byte escape `\u00e9`, so a waiver's reason of
-/// 460,000 of them gives a report longer than the limit from a record under it, where the same
-/// 920,000 bytes in ASCII give a report that fits.
+/// The report holds the waived item's id five times and writes each U+007F of it as the six-byte
+/// escape `\u007f`, so 600,000 of them behind the id give a report longer than the limit from a
+/// record under [`RECORD_LIMIT`], where 600,000 `e` in the same place give a report that fits. The
+/// case runs under `UNFIT_LIMIT`, and its twin holds a copy of the committed catalog, so [`admits`]
+/// panics where that catalog is not under the limit.
 #[test]
 fn a_report_whose_text_finds_no_room_is_refused_with_an_empty_sentence() {
-    const WAIVED: &str = "no shard recovers in this scenario, so it has no retained set to keep";
-    let limit = REPORT_UNFIT_LIMIT;
+    const WAIVED: &str = "rollback-refusal-retention";
+    let limit = crate::hit_gate::test_support::UNFIT_LIMIT;
     admits(
         limit,
         usize::try_from(RECORD_LIMIT).expect("the limit fits"),
@@ -3301,10 +3294,10 @@ fn a_report_whose_text_finds_no_room_is_refused_with_an_empty_sentence() {
     let mut twin = twin();
     let scratch = Scratch::new("readiness-report-unfit");
     let record = String::from_utf8(twin.record.clone()).expect("the twin's record is UTF-8");
-    assert_eq!(record.matches(WAIVED).count(), 1, "one waiver's reason");
-    let (plain, wide) = ("e".repeat(920_000), "\u{e9}".repeat(460_000));
-    let at = |name: &str, reason: &str| {
-        let text = record.replace(WAIVED, reason);
+    assert_eq!(record.matches(WAIVED).count(), 1, "one waived item's id");
+    let [plain, wide] = ["e", "\u{7f}"].map(|pad| format!("{WAIVED}{}", pad.repeat(600_000)));
+    let at = |name: &str, id: &str| {
+        let text = record.replace(WAIVED, id);
         assert!(u64::try_from(text.len()).expect("a length") < RECORD_LIMIT);
         let path = scratch.0.join(name);
         written(&path, text.as_bytes());
@@ -3322,7 +3315,7 @@ fn a_report_whose_text_finds_no_room_is_refused_with_an_empty_sentence() {
     let whole = ran(&wide_path, &mut twin.sources);
     assert_eq!(fitting, (0, library(&mut twin), String::new()));
     assert_eq!((narrow.0, narrow.2.as_str()), (0, ""));
-    assert!(narrow.1.contains(&plain), "the report holds the reason");
+    assert!(narrow.1.contains(&plain), "the report holds the id");
     assert!(narrow.1.len() < limit, "{} bytes", narrow.1.len());
     assert_eq!(refused, (2, String::new(), refusal("")));
     assert_eq!((whole.0, whole.2.as_str()), (0, ""));

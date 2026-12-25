@@ -264,7 +264,7 @@ fn put(sink: &mut impl Write, line: &[u8]) -> Result<(), bool> {
 /// Behind the block a write of the thread that one of the three would answer fails with an error, or goes to
 /// the terminal, whatever the process's dispositions are. The block stays for the thread's life: the kernel
 /// leaves the signal of a refused write pending on the thread, and an unblock would deliver it.
-fn write_signals_blocked() -> bool {
+pub(crate) fn write_signals_blocked() -> bool {
     let mut signals = crate::net::serving::only(libc::SIGXFSZ);
     // SAFETY: `signals` is an initialized set on this thread's stack, `SIGPIPE` and `SIGTTOU` are signals'
     // numbers, a null old mask is valid, and `pthread_sigmask` changes the mask of the calling thread alone.

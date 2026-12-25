@@ -7,13 +7,14 @@ use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use super::{
     Cleared, End, Grace, Kernel, Mark, REAP, Request, TIMED_OUT, UNREAD, clear, cleared, flagged,
-    pinned, piped, probed, reporting, run, settled, stated, stopped, supervised,
+    pinned, piped, probed, reporting, run, settled, stated, stopped, supervised, within,
 };
 use crate::paths::tests::Scratch;
 use crate::process::{self, Environment, Held, Interrupt};
@@ -599,7 +600,11 @@ fn a_probe_whose_child_reads_as_running_is_refused_at_its_patience() {
         refused,
         Err("the state reading shows a child that exited as running 1s on".to_owned())
     );
-    assert!(began.elapsed() < HANG, "{:?}", began.elapsed());
+    let took = began.elapsed();
+    assert!(
+        took >= Duration::from_secs(1) && took < HANG,
+        "the probe refused {took:?} behind its start"
+    );
 }
 
 #[test]
@@ -2483,7 +2488,7 @@ fn end_text(path: &Path) -> String {
 }
 
 #[test]
-fn a_read_of_an_end_file_keeps_to_the_opened_file_and_to_its_first_bytes() {
+fn a_read_of_an_end_file_keeps_to_the_opened_file_and_its_first_bytes_and_refuses_another_entry() {
     let scratch = Scratch::new("lane-supervise");
     let (end, other) = (scratch.0.join("end"), scratch.0.join("other"));
     std::fs::write(&end, "exit 5\n").expect("the end file is written");
@@ -2514,8 +2519,9 @@ fn a_read_of_an_end_file_keeps_to_the_opened_file_and_to_its_first_bytes() {
     let refused = end_file(&scratch.0).expect_err("a directory opens");
     assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
     let fifo = scratch.0.join("fifo");
-    let made = Command::new("mkfifo").arg(&fifo).status();
-    assert!(made.is_ok_and(|status| status.success()), "premise: a FIFO");
+    let kind = rustix::fs::FileType::Fifo;
+    let made = rustix::fs::mknodat(rustix::fs::CWD, &fifo, kind, 0o600.into(), 0);
+    assert!(made.is_ok(), "premise: a FIFO: {made:?}");
     let refused = end_file(&fifo).expect_err("a FIFO with no writer opens");
     assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
 }
@@ -2695,8 +2701,9 @@ fn a_write_and_a_close_that_together_outlast_the_bound_give_the_code_of_an_unrea
             2 => micros(BOTH),
             _ => u64::MAX,
         };
-        let read = PACE.load(Ordering::SeqCst).saturating_add(micros(time));
-        PACE.store(read.min(target), Ordering::SeqCst);
+        let stands = PACE.load(Ordering::SeqCst);
+        let read = stands.saturating_add(micros(time));
+        PACE.store(read.min(target).max(stands), Ordering::SeqCst);
         if read >= target {
             thread::sleep(Duration::from_millis(1));
         }
@@ -2731,7 +2738,8 @@ fn a_write_and_a_close_that_together_outlast_the_bound_give_the_code_of_an_unrea
     let ended = (PACE.load(Ordering::SeqCst), STAGE.load(Ordering::SeqCst));
     PACE.store(micros(BOTH), Ordering::SeqCst);
     let released = Instant::now();
-    while STAGE.load(Ordering::SeqCst) != 3 && released.elapsed() < HANG {
+    let reachable = || !STOOD.load(Ordering::SeqCst) && released.elapsed() < HANG;
+    while STAGE.load(Ordering::SeqCst) != 3 && reachable() {
         thread::sleep(Duration::from_millis(1));
     }
     let closed = STAGE.load(Ordering::SeqCst) == 3;
@@ -2749,6 +2757,58 @@ fn a_write_and_a_close_that_together_outlast_the_bound_give_the_code_of_an_unrea
     assert!(closed && !stood, "closed {closed}, stood {stood}");
     let stated = end_text(&end);
     assert_eq!(stated, "exit 5\n");
+}
+
+/// The first clock reading waits `START` for the worker's start, and each later reading waits
+/// until that start shows. The clock reads `BOUND` past its origin once the worker has started,
+/// as it does where the calling thread stands off its processor for that time.
+const START: Duration = Duration::from_millis(200);
+
+#[test]
+fn a_first_poll_behind_the_cutoff_ends_the_wait_while_its_worker_is_pending() {
+    let started = Arc::new(AtomicBool::new(false));
+    let released = Arc::new(AtomicBool::new(false));
+    let (origin, reads) = (Instant::now(), Cell::new(0_u32));
+    let now = || {
+        let patience = if reads.replace(reads.get() + 1) == 0 {
+            START
+        } else {
+            HANG
+        };
+        let waited = Instant::now();
+        while !started.load(Ordering::SeqCst) && waited.elapsed() < patience {
+            thread::sleep(Duration::from_millis(1));
+        }
+        match started.load(Ordering::SeqCst) {
+            true => origin + BOUND,
+            false => origin,
+        }
+    };
+    let pause = |_: Duration| {
+        released.store(true, Ordering::SeqCst);
+        thread::sleep(Duration::from_millis(1));
+        Ok(())
+    };
+    let kernel = Kernel {
+        now: &now,
+        pause: &pause,
+        ..Kernel::REAL
+    };
+    let (entered, left) = (Arc::clone(&started), Arc::clone(&released));
+    let answer = within(&kernel, BOUND, move || {
+        entered.store(true, Ordering::SeqCst);
+        let held = Instant::now();
+        while !left.load(Ordering::SeqCst) && held.elapsed() < HANG {
+            thread::sleep(Duration::from_millis(1));
+        }
+        Ok(())
+    });
+    released.store(true, Ordering::SeqCst);
+    assert_eq!(
+        answer.map_err(|error| error.kind()),
+        Err(io::ErrorKind::TimedOut),
+        "the wait went on behind a first poll at its cutoff"
+    );
 }
 
 fn unclosed(lines: &[String], error: &str) -> bool {
