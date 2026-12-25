@@ -18,10 +18,9 @@
 //! A dry run writes one line of the load's progress to standard error at each 65,536 fills of
 //! the load that have ended, and no other line at exit 0.
 
-use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::process::CommandExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
@@ -61,18 +60,24 @@ fn plan_text() -> String {
 }
 
 /// The command `kestrike-tools <checkout> measure-drive` with `words` behind it.
-fn tool<S: AsRef<OsStr>>(words: &[S]) -> Command {
+fn tool(words: &[&str]) -> Command {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut command = Command::new(BINARY);
     command.arg(top).arg("measure-drive").args(words);
     command
 }
 
+/// The path of the entry `name` of `scratch`, which is UTF-8.
+fn at(scratch: &Path, name: &str) -> String {
+    let path = scratch.join(name).into_os_string();
+    path.into_string().expect("a UTF-8 path")
+}
+
 /// Writes `text` as the file `name` of `scratch` and returns its path. The case fails ahead of
 /// the write where the test process's soft file size limit is below the text's length.
-fn put(scratch: &Path, name: &str, text: &str) -> PathBuf {
+fn put(scratch: &Path, name: &str, text: &str) -> String {
     soft_file_size_at_least(u64::try_from(text.len()).expect("a length"));
-    let path = scratch.join(name);
+    let path = at(scratch, name);
     fs::write(&path, text).expect("the file is written");
     path
 }
@@ -90,9 +95,8 @@ fn ran_to(mut command: Command, stdout: Stdio) -> Output {
 }
 
 /// The words of `plan` for the workload file at `workload` and the run `case-1`.
-fn plan_words(workload: &Path) -> [&OsStr; 5] {
-    let words = ["plan", "--workload", "--run", "case-1"].map(OsStr::new);
-    [words[0], words[1], workload.as_os_str(), words[2], words[3]]
+fn plan_words(workload: &str) -> [&str; 5] {
+    ["plan", "--workload", workload, "--run", "case-1"]
 }
 
 /// A usage fault exits 2: standard error holds the tool's name with the fault's reason on its
@@ -105,89 +109,65 @@ fn plan_words(workload: &Path) -> [&OsStr; 5] {
 fn a_usage_fault_exits_2_with_its_reason_and_the_usage_no_output_and_no_samples_file() {
     let scratch = Scratch::within(scratch_root(), "measure-drive-usage");
     let workload = put(&scratch.0, "workload.json", WORKLOAD);
-    let at = |name: &str| scratch.0.join(name).into_os_string();
+    let (plan, tape) = (at(&scratch.0, "plan.txt"), at(&scratch.0, "tape.jsonl"));
+    let samples = at(&scratch.0, "samples.jsonl");
     let (w, p, t, s) = (
-        workload.as_os_str(),
-        at("plan.txt"),
-        at("tape.jsonl"),
-        at("s.jsonl"),
+        workload.as_str(),
+        plan.as_str(),
+        tape.as_str(),
+        samples.as_str(),
     );
-    let (p, t, s) = (p.as_os_str(), t.as_os_str(), s.as_os_str());
-    let word = OsStr::new;
-    let faults: [(Vec<&OsStr>, &str); 16] = [
-        (vec![], "the word is missing"),
-        (vec![word("fio")], "unknown word \"fio\""),
-        (vec![word("--plan"), p], "unknown word \"--plan\""),
-        (vec![word("plan")], "--workload is missing"),
+    let faults: [(&[&str], &str); 16] = [
+        (&[], "the word is missing"),
+        (&["fio"], "unknown word \"fio\""),
+        (&["--plan", p], "unknown word \"--plan\""),
+        (&["plan"], "--workload is missing"),
+        (&["plan", "--workload", w], "--run is missing"),
+        (&["plan", "--run", "case-1"], "--workload is missing"),
         (
-            vec![word("plan"), word("--workload"), w],
-            "--run is missing",
-        ),
-        (
-            vec![word("plan"), word("--run"), word("case-1")],
-            "--workload is missing",
-        ),
-        (
-            [&plan_words(&workload)[..], &[word("--run"), word("case-2")]].concat(),
+            &[
+                "plan",
+                "--workload",
+                w,
+                "--run",
+                "case-1",
+                "--run",
+                "case-2",
+            ],
             "\"--run\" repeats",
         ),
         (
-            [&plan_words(&workload)[..], &[word("--tape"), t]].concat(),
+            &["plan", "--workload", w, "--run", "case-1", "--tape", t],
             "unknown argument \"--tape\"",
         ),
         (
-            vec![word("plan"), word("--workload"), w, word("--run")],
+            &["plan", "--workload", w, "--run"],
             "\"--run\" takes a value",
         ),
         (
-            vec![
-                word("plan"),
-                word("--workload"),
-                w,
-                word("--run"),
-                word("--x"),
-            ],
+            &["plan", "--workload", w, "--run", "--x"],
             "\"--run\" takes a value",
         ),
         (
-            [&[word("plan"), word("extra")], &plan_words(&workload)[1..]].concat(),
+            &["plan", "extra", "--workload", w, "--run", "case-1"],
             "unknown argument \"extra\"",
         ),
-        (vec![word("dry")], "--plan is missing"),
-        (vec![word("dry"), word("--plan"), p], "--tape is missing"),
+        (&["dry"], "--plan is missing"),
+        (&["dry", "--plan", p], "--tape is missing"),
+        (&["dry", "--plan", p, "--tape", t], "--samples is missing"),
         (
-            vec![word("dry"), word("--plan"), p, word("--tape"), t],
-            "--samples is missing",
-        ),
-        (
-            vec![
-                word("dry"),
-                word("--samples"),
-                s,
-                word("--tape"),
-                t,
-                word("--run"),
-                p,
-            ],
+            &["dry", "--samples", s, "--tape", t, "--run", p],
             "unknown argument \"--run\"",
         ),
         (
-            vec![
-                word("dry"),
-                word("--samples"),
-                s,
-                word("--plan"),
-                p,
-                word("--samples"),
-                s,
-            ],
+            &["dry", "--samples", s, "--plan", p, "--samples", s],
             "\"--samples\" repeats",
         ),
     ];
     let usage = "usage: measure-drive plan --workload FILE --run RUN\n       \
                  measure-drive dry --plan FILE --tape FILE --samples FILE\n";
     for (words, reason) in faults {
-        let output = bounded(tool(&words), WITHIN);
+        let output = bounded(tool(words), WITHIN);
         let notes = String::from_utf8(output.stderr).expect("standard error is UTF-8");
         assert_eq!(output.status.code(), Some(2), "{words:?}: {notes}");
         assert_eq!(output.stdout, b"", "{words:?} prints nothing");
@@ -218,11 +198,11 @@ fn gated(text: &str) -> bool {
 
 /// The tool refuses a target other than 64-bit Linux on x86-64 and aarch64 ahead of its
 /// arguments: its entry hands the words to the gate of the measure module, which calls the
-/// reader of the words on such a target alone, and reads them at no other line. The gate's own
-/// answers for each target stand in the tape tool's cases. Each planted text
-/// reads the words ahead of the gate, behind it or in its place, or asks the gate for another
-/// target than the build's, and is refused. On this target the gate admits the words: a run
-/// with none names the missing word.
+/// reader of the words on 64-bit Linux on x86-64 or aarch64 alone, and reads them at no other
+/// line. The gate's own answers for each target stand in the tape tool's cases. Each planted
+/// text reads the words ahead of the gate, behind it or in its place, or hands the gate a fixed
+/// target in the place of the build's own, and is refused. On this target the gate admits the
+/// words: a run with none names the missing word.
 #[test]
 fn the_entry_hands_its_words_to_the_target_gate_ahead_of_every_read_of_them() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tools/measure_drive/command.rs");
@@ -245,7 +225,7 @@ fn the_entry_hands_its_words_to_the_target_gate_ahead_of_every_read_of_them() {
         assert_eq!(text.matches(from).count(), 1, "{from} stands once");
         assert!(!gated(&text.replacen(from, &to, 1)), "{to}");
     }
-    let output = bounded(tool::<&str>(&[]), WITHIN);
+    let output = bounded(tool(&[]), WITHIN);
     let notes = String::from_utf8_lossy(&output.stderr);
     let admitted = notes.starts_with("measure-drive: the word is missing\n");
     assert!(admitted && output.status.code() == Some(2), "{notes}");
@@ -286,19 +266,32 @@ fn a_plan_written_to_a_pipe_that_no_process_reads_exits_1() {
     assert_eq!((output.status.code(), notes.as_str()), (Some(1), refused));
 }
 
-/// The load of a dry run writes one line to standard error at each 65,536 fills that have
-/// ended, with the fills the tape plans and the count that ended refused or failed, which is 0
-/// on the stand-in. A load of 140,000 fills writes two lines, and the run exits 0 with its one
-/// line on standard output and no other line on standard error.
+/// The load of a dry run writes one line to standard error behind each 65,536 fills that have
+/// ended, with the fills the tape plans over its sizes and the count that ended refused or
+/// failed, which is 0 on the stand-in. A load of 140,000 fills of two sizes writes two lines,
+/// and the run exits 0 with its one line on standard output and no other line on standard
+/// error.
 #[test]
-fn a_dry_run_writes_one_line_of_the_load_s_progress_at_each_65_536_fills_that_ended() {
+fn a_dry_run_writes_one_line_of_the_load_s_progress_behind_each_65_536_fills_that_ended() {
     let scratch = Scratch::within(scratch_root(), "measure-drive-progress");
-    let long = WORKLOAD.replacen(
-        "\"population_objects\": 8,",
-        "\"population_objects\": 140000,",
-        1,
-    );
-    assert_ne!(long, WORKLOAD, "the load holds 140,000 fills");
+    let long = [
+        (
+            "[64], \"metadata_bytes\": [48], \"weights\": [1],",
+            "[64, 123], \"metadata_bytes\": [48, 48], \"weights\": [1, 1],",
+        ),
+        (
+            "\"large_object_bytes\": 64,",
+            "\"large_object_bytes\": 123,",
+        ),
+        (
+            "\"population_objects\": 8,",
+            "\"population_objects\": 140000,",
+        ),
+    ];
+    let long = long.iter().fold(WORKLOAD.to_owned(), |text, (from, to)| {
+        assert_eq!(text.matches(from).count(), 1, "{from} stands once");
+        text.replacen(from, to, 1)
+    });
     let workload = put(&scratch.0, "workload.json", &long);
     let printed = |command: Command| {
         let output = bounded(command, WITHIN);
@@ -306,29 +299,30 @@ fn a_dry_run_writes_one_line_of_the_load_s_progress_at_each_65_536_fills_that_en
         assert_eq!((output.status.code(), notes.as_str()), (Some(0), ""));
         String::from_utf8(output.stdout).expect("standard output is UTF-8")
     };
+    let words: [&str; 6] = [
+        "measure-tape",
+        "tape",
+        "--workload",
+        &workload,
+        "--seed",
+        "1",
+    ];
     let mut taped = Command::new(BINARY);
     taped
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
-        .args(["measure-tape", "tape", "--workload"])
-        .arg(&workload)
-        .args(["--seed", "1"]);
+        .args(words);
     let tape = put(&scratch.0, "tape.jsonl", &printed(taped));
-    let plan = put(
-        &scratch.0,
-        "plan.txt",
-        &printed(tool(&plan_words(&workload))),
-    );
-    let samples = scratch.0.join("samples.jsonl");
-    let words = ["dry", "--plan", "--tape", "--samples"].map(OsStr::new);
-    let (plan, tape) = (plan.as_os_str(), tape.as_os_str());
-    let dry = [
-        words[0],
-        words[1],
-        plan,
-        words[2],
-        tape,
-        words[3],
-        samples.as_os_str(),
+    let plan = printed(tool(&plan_words(&workload)));
+    let plan = put(&scratch.0, "plan.txt", &plan);
+    let samples = at(&scratch.0, "samples.jsonl");
+    let dry: [&str; 7] = [
+        "dry",
+        "--plan",
+        &plan,
+        "--tape",
+        &tape,
+        "--samples",
+        &samples,
     ];
     let output = bounded(tool(&dry), WITHIN);
     let notes = String::from_utf8_lossy(&output.stderr).into_owned();

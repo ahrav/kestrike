@@ -1,10 +1,11 @@
 //! The load's stop. The driver counts the fills the tape plans for each body size and, in the
 //! load, the fills of each size that end refused or failed. Of each 1,000 fills planned for a
 //! size one may end so, and is a row; the fill that takes a size past that share ends the run as
-//! failed in the load, with that fill's key and cause, no steady phase and no closing line.
+//! failed in the load, with that fill's key and cause, no steady phase and no closing line. The
+//! line of the load's progress states the load's counts over every size.
 
 use super::support_tests::{CONCURRENCY, Case, Change, Rig, drive};
-use super::{Cause, Decision, Phase, Stop};
+use super::{Cause, Decision, Phase, Stop, driver};
 
 /// A workload of `population` keys over classes of the body sizes `bodies`, drawn with one
 /// weight, with three requests in flight, 30 steady requests that all hit and one second of
@@ -67,61 +68,91 @@ fn a_load_whose_fills_all_fail_or_are_all_refused_ends_the_run_as_failed_in_the_
     }
 }
 
-/// One run at the allowance's edge: the body sizes of the workload's classes, the count of its
-/// keys, the keys whose fills fail, and the key of the fill the run stops at, where it stops.
-type Edge = (&'static [u64], usize, &'static [u64], Option<u64>);
+/// One run at the allowance's edge.
+struct Edge {
+    /// The body sizes of the workload's classes and the count of its keys.
+    bodies: &'static [u64],
+    population: usize,
+    /// The fills that fail, each as a class and its place among the load's fills of that class.
+    failed: &'static [(usize, usize)],
+    /// Whether the run stops, at the last of them in the load's order.
+    stops: bool,
+}
 
-/// The allowance is one failed fill for each 1,000 the tape plans for its body size. One failed
-/// fill among 1,000 of one size is a row of the outcome `error`, tried once, and the run closes
-/// with every other row as a run with no fault writes it. One failed fill among 999 stops the
-/// run, and so does the second among 1,000, and one among 1,500 fills of two sizes, of which
-/// neither size holds 1,000: the count is the size's own. The run stops at the fill that takes
-/// its size past the allowance: the file holds a row for each fill decided ahead of that turn
-/// and in it, but for that fill, then the failed line, and the client is asked for no GET.
+/// The allowance is one failed fill for each 1,000 the tape plans for its body size, and both
+/// counts are the size's own. One failed fill among 1,000 of one size is a row of the outcome
+/// `error`, tried once, and the run closes with every other line as a run with no fault writes
+/// it; so do two among 2,000 of one size, and one of each of two sizes that hold 1,000 fills
+/// or more each. One failed fill among 999 stops the run, and so do the second among 1,000 and
+/// one among 1,500 fills of two sizes, of which neither holds 1,000. A run stops at the fill
+/// that takes its size past the allowance: the file holds a row for each fill decided ahead of
+/// that turn and in it, but for that fill, then the failed line, and the client is asked for
+/// no GET.
 #[test]
 fn one_failed_fill_in_1_000_planned_of_its_size_is_a_row_and_one_past_that_share_ends_the_run() {
-    let edge: [Edge; 4] = [
-        (&[64], 1_000, &[500], None),
-        (&[64], 999, &[500], Some(500)),
-        (&[64], 1_000, &[500, 700], Some(700)),
-        (&[64, 123], 1_500, &[500], Some(500)),
+    let edge = |bodies, population, failed, stops| Edge {
+        bodies,
+        population,
+        failed,
+        stops,
+    };
+    let edges = [
+        edge(&[64], 1_000, &[(0, 500)], false),
+        edge(&[64], 999, &[(0, 500)], true),
+        edge(&[64], 1_000, &[(0, 500), (0, 700)], true),
+        edge(&[64], 2_000, &[(0, 500), (0, 700)], false),
+        edge(&[64, 123], 1_500, &[(0, 250)], true),
+        edge(&[64, 123], 2_400, &[(0, 250), (1, 250)], false),
     ];
-    for (bodies, population, failed, stops) in edge {
-        let case = Case::of(&sized(bodies, population));
-        assert_eq!(case.load.len(), population);
-        let of_size = |body: usize| case.load.iter().filter(|asked| asked.body == body).count();
-        let most = bodies.iter().map(|body| of_size(*body as usize)).max();
-        assert_eq!(most >= Some(1_000), population == 1_000, "{most:?}");
+    for (at, edge) in edges.into_iter().enumerate() {
+        let case = Case::of(&sized(edge.bodies, edge.population));
+        assert_eq!(case.load.len(), edge.population);
+        // The keys of a class's fills in the load's order, and the keys that fail.
+        let bodies = edge.bodies;
+        let of_class = |class: usize| {
+            let fills = case.load.iter();
+            let fills = fills.filter(|asked| asked.body as u64 == bodies[class]);
+            fills.map(|asked| asked.key).collect::<Vec<u64>>()
+        };
+        let failed = edge.failed.iter();
+        let mut failed: Vec<u64> = failed.map(|(class, nth)| of_class(*class)[*nth]).collect();
+        failed.sort_unstable();
+        // The table's end by hand, on the counts the tape drew: a class stops the run where its
+        // failed fills, times 1,000, pass its planned ones.
+        let passed = |class: usize| {
+            let fails = edge.failed.iter().filter(|(of, _)| *of == class).count();
+            fails * 1_000 > of_class(class).len()
+        };
+        let by_hand = (0..edge.bodies.len()).any(passed);
+        assert_eq!(by_hand, edge.stops, "edge {at}: the tape's draw");
         let fails = |rig: Rig, key: &u64| rig.and_put(*key, 0, Change::To(Decision::Failed));
         let mut rig = failed.iter().fold(Rig::default(), fails);
         let (file, ended) = case.run(&mut rig, drive);
         let rows = &file.span("load").rows;
         let errors = rows.iter().filter(|row| row.outcome == "error");
         let errors: Vec<u64> = errors.map(|row| row.key).collect();
-        let Some(stop) = stops else {
-            assert!(ended.is_ok(), "{ended:?}");
+        if !edge.stops {
+            assert!(ended.is_ok(), "edge {at}: {ended:?}");
             let mut reference = Rig::default();
             let clean = case.closes(&mut reference);
-            assert_eq!((rig.puts.len(), &rig.gets), (population, &reference.gets));
-            assert_eq!((rows.len(), errors.as_slice()), (population, failed));
+            let asked = (rig.puts.len(), &rig.gets);
+            assert_eq!(asked, (edge.population, &reference.gets), "edge {at}");
+            assert_eq!((rows.len(), &errors), (edge.population, &failed));
             let outcome = |line: &String| line.replacen("\"error\"", "\"acked\"", 1);
             let written: Vec<String> = file.lines.iter().map(outcome).collect();
-            // The closing line counts one acknowledged fill fewer than the clean run's.
-            let fills = format!("\"fills\":{}", population - 1);
-            let counted = clean
-                .last()
-                .replacen(&format!("\"fills\":{population}"), &fills, 1);
-            assert_eq!(
-                written[..written.len() - 1],
-                clean.lines[..clean.lines.len() - 1]
-            );
-            assert_eq!(file.last(), counted);
+            let (last, lines) = written.split_last().expect("a last line");
+            assert_eq!(lines, &clean.lines[..clean.lines.len() - 1], "edge {at}");
+            // The closing line counts the fills the client acknowledged.
+            let all = format!("\"fills\":{}", edge.population);
+            let acked = format!("\"fills\":{}", edge.population - failed.len());
+            assert_eq!(*last, clean.last().replacen(&all, &acked, 1), "edge {at}");
             continue;
-        };
+        }
+        let stop = *failed.last().expect("a failed fill");
         assert!(
             matches!(&ended, Err(Stop::Failed { phase: Phase::Load, key, cause: Cause::Error })
                 if *key == stop),
-            "{ended:?}"
+            "edge {at}: {ended:?}"
         );
         assert_eq!(file.last(), failed_line(stop, "error"));
         assert_eq!((file.spans.len(), file.span("load").end_us), (1, None));
@@ -130,8 +161,35 @@ fn one_failed_fill_in_1_000_planned_of_its_size_is_a_row_and_one_past_that_share
         let decided = stop / 3 * 3 + 3;
         let written: Vec<u64> = rows.iter().map(|row| row.key).collect();
         let expected: Vec<u64> = (0..decided).filter(|key| *key != stop).collect();
-        assert_eq!(written, expected);
-        assert_eq!(errors, failed[..failed.len() - 1]);
+        assert_eq!(written, expected, "edge {at}");
+        assert_eq!(errors, failed[..failed.len() - 1], "edge {at}");
         assert_eq!((rig.puts.len() as u64, rig.gets.len()), (decided, 0));
     }
+}
+
+/// The line of the load's progress is due behind each 65,536 fills that have ended, and states
+/// that count, the fills the tape plans and the fills that ended refused or failed, each over
+/// every size. A load of 70,000 fills of two sizes, of which the first fill of each size fails,
+/// gives one line, behind its 65,536th fill, that counts both failures and both sizes' planned
+/// fills. A line of the ended fill's own size alone states fewer of either.
+#[test]
+fn the_load_s_progress_line_counts_the_fills_of_every_size_behind_each_65_536_that_ended() {
+    let case = Case::of(&sized(&[64, 123], 70_000));
+    let fills = case.tape.load();
+    let mut load = driver::Load::planned(fills);
+    let (mut failed, mut lines) = (Vec::new(), Vec::new());
+    for (ended, request) in (1..).zip(fills) {
+        let first = !failed.contains(&request.body());
+        let cause = first.then_some(Cause::Error);
+        failed.extend(first.then_some(request.body()));
+        let passed = load.ended(request.body(), cause);
+        assert_eq!(
+            passed, None,
+            "each failure stands inside its size's allowance"
+        );
+        lines.extend(load.progress().map(|line| (ended, line)));
+    }
+    assert_eq!(failed.len(), 2, "the load holds fills of two sizes");
+    let line = "load: 65536 of 70000 fills ended, 2 refused or failed\n".to_owned();
+    assert_eq!(lines, [(65_536, line)]);
 }
