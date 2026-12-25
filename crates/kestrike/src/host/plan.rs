@@ -77,15 +77,18 @@
 //! for a created volume holds it on the configuration's volume: a sizing on which four do not fit is refused,
 //! and none plans with three. A tenure publishes each checkpoint into a slot it has not named before, so a
 //! tenure publishes four at the most. A pass is due 60 seconds behind the last pass's start, whether or not the
-//! tenure changed anything since, for a publication the suffix asks, and where a roll asks its start; the policy
+//! tenure changed anything since, for a publication the suffix asks or a cold open owes, and where a roll asks
+//! its start; the policy
 //! holds a pass to the storage's slot count and its side list to the keys the index admits. A pass that writes a
 //! unit of its stage spends its slot, whether or not it publishes, and one that ends ahead of its first unit
 //! write spends none. An idle tenure that owes no publication at its open therefore spends its slots in four
-//! ceilings, and the start its fifth ceiling brings is refused for want of a slot. A fresh tenure's suffix opens
-//! behind its first publication, so a restart ahead of that opens cold, with none of the tenure's objects, and a
-//! change that lands inside its first pass ends that pass unpublished: ahead of the pass's first unit write it
-//! spends no slot, which puts the first publication at the second ceiling and, under a steady load, the refused
-//! start at the sixth. From the refused start the tenure's roll is due. A roll starts where the duties'
+//! ceilings, and the start its fifth ceiling brings is refused for want of a slot. A fresh tenure owes its first
+//! publication from its open, whatever the ceiling (`Duties::settle`): its first pass starts at the open, and the
+//! ceiling places each later pass. Its suffix opens behind that first publication, so a restart ahead of it opens
+//! cold, with none of the tenure's objects. A change that lands inside the pass at the open ends that pass
+//! unpublished, ahead of the pass's first unit write with no slot spent, and the retry, which starts one view
+//! period behind that pass's end since the ceiling is longer, holds the closed log required until it
+//! publishes. From the refused start the tenure's roll is due. A roll starts where the duties'
 //! conditions of its start hold, among them a standby that the shard record names and, in that record, a suffix
 //! of the tenure, but for two states the roll's start names: a Publish at the bound dropped it, or the log
 //! stayed closed since the open. A roll that starts is the planned restart that ends the tenure, and the roll
