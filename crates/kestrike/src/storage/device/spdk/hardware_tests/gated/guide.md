@@ -1131,13 +1131,14 @@ calls the crash exercise's reader by itself, so it refuses a word of the nine wi
 The exercise `takeover` runs on two hosts in one zone over one volume. The cache's own owner runs on the
 former owner's host and holds keys. The caller detaches the volume from that host at the provider, reads two
 listings that omit it, a settle time apart, and starts the successor on the second host over a copy of the
-former's store. Two cases here run on the former owner's host, `mark` and `probe`, both in
+former's store, with that host's own cases `successor_prepare` and `successor_start`. Two cases here run on the former owner's host, `mark` and `probe`, both in
 `storage::device::spdk::hardware_tests::gated::commands`, and the cell's `fill` and `check` on the successor's
 host read what they leave. Both cases read the cell's own variables for their exercise and take no event.
 The former owner's unit stays running from the detach to the end of `probe`.
 
 In order the steps are: the former's `start` and `fill`; the detach, whose call's return the caller times;
-the two listings; `mark` on the former's host; the copy of the former's store; the successor's `start`;
+the two listings; `mark` on the former's host; the copy of the former's store; `successor_prepare` and then
+`successor_start` on the successor's host, in the place of a plain `start`;
 `probe` on the former's host; the copy of the former's `cell-open.<ordinal>`, `ledger` and
 `cell-boundary.<ordinal>` to the successor's host; a first `check` there, ahead of any fill of the successor;
 the successor's `fill`; a second `check`. The first `check` is the one that reads what the former
@@ -1170,7 +1171,7 @@ in the order of their names:
 | `marked`, `listened` | the case's own instant by this host's clock, and whether an owner listened at the state directory's socket then |
 | `replies` | empty until `probe` |
 | `excluded_by`, `store` | `listing` and `carried` |
-| `limits` | `store-carried`, `zone-loop-played`, `one-store-writer` and `no-invalidation-asked`: the successor opened a copy of the former's store, the caller detached the former and read the listings in the zone loop's place, one writer at a time held each store, and the former was asked for a fill and a get alone behind the boundary |
+| `limits` | `store-carried`, `zone-loop-played`, `one-store-writer`, `no-invalidation-asked` and `no-write-ruled-out`: the successor opened a copy of the former's store, the caller detached the former and read the listings in the zone loop's place, one writer at a time held each store, the former was asked for a fill and a get alone behind the boundary, and a reply shows no acknowledgment, and not that no byte was sent |
 
 It exits 2, with no record, for a word outside its form, instants that do not rise, a `FORMER` that is another
 host's or equals `SUCCESSOR`, a lifecycle lock another command holds, a ledger that another writer holds (a
@@ -1205,7 +1206,8 @@ open, a record that already names a successor session, a held lock, and a ledger
 Both take `KESTRIKE_CELL_EVENT=successor` with `KESTRIKE_CELL_PEER_OPEN`, `KESTRIKE_CELL_PEER_LEDGER` and
 `KESTRIKE_CELL_BOUNDARY`, the three copies. A gated `start` and its owner take no event: they refuse the word
 as before. The cell's usage text states what `check` holds the record to and what rule 6 reads. In short, with
-each refusal an exit of 2 ahead of any connect:
+each refusal an exit of 2 ahead of any connect, and each `check:6` the event arm's reading where rules 1 to 3
+pass, since the control arm judges rules 1 to 3 alone:
 
 | The record | `check` |
 | --- | --- |
@@ -1216,11 +1218,15 @@ each refusal an exit of 2 ahead of any connect:
 | states a `last_acknowledged` whose instant lies behind the second listing's | `check:6`: that line counts as one behind the boundary |
 | states `silent`, either word | `check:6-silent`: no reply shows what the former would have answered, and none shows an acknowledgment |
 
-A reply of `error`, `refused` or `miss` is neither an acknowledgment nor a hit. Over the carried store the
+A reply of `error`, `refused` or `miss` is neither an acknowledgment nor a hit: it shows no acknowledgment,
+and not that the former sent no byte. Over the carried store the
 successor's first open owes a warm open and a hit of each key whose last line at or below `last_seq` is a
-fill, or it reads `check:3`, and `check` refills no key there; a hit of a key at a version the former
-invalidated reads `check:2` at every open of the successor. `check` needs no pattern record and no ledger of
-the successor for this: the peer's ledger states the seed and the key count. A later open of the successor's
+fill, or it reads `check:3`, and `check` refills no key there. One key is excused until the successor writes
+a line of it: the key of the former's first unrecorded act, the act that the detach cut. A hit of a key at a
+version the former invalidated reads `check:2` at every open of the successor, or `check:1` where a later
+fill of that key stands. `check` needs no pattern record and no ledger of
+the successor for this: the seed and the key count are the cell's own words, and the peer's ledger is held
+to them. A later open of the successor's
 cell in the cycle, as behind a reboot, is judged by the same record: its session stands above the one the
 record names, and rule 3 reads it as a cell's own restart. Behind `CLOCK`, `check` prints one line
 `INVALIDATED` for each invalidation the former acknowledged at or below `last_seq`, with `key`, `version` and

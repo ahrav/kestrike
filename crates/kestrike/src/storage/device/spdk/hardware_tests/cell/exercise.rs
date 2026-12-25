@@ -349,7 +349,7 @@ open, end, tenure, took or ready record above the last start; the last start's s
 record, an open record of the last start with no tenure record, and a warm or cold open with no ready record;
 and, where the last open names no owner file, a record of an earlier start. check exits 2 too behind a warm
 or cold open with no pattern record, which it reads ahead of the end record; a check that is given the takeover
-boundary takes the seed and the key count from the peer's ledger, so it judges a successor ahead of that cell's
+boundary holds the peer's ledger to the cell's seed and key count and judges a successor ahead of that cell's
 own fill, with no pattern record and no ledger. fill and check exit 2 too where the
 pattern record that they read ahead of the ledger cannot be read or names another workload, seed or key count.
 stop exits 0 in three cases, each with the device released before the limit:

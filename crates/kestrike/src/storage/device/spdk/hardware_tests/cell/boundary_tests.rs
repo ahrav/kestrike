@@ -16,7 +16,7 @@ pub(crate) const PROBED: &str = concat!(
     r#""invalidated":[[3,1]],"#,
     r#""last_acknowledged":{"at":"2026-12-24T09:59:30Z","key":7,"seq":31},"last_seq":31,"#,
     r#""ledger":{"bytes":2048,"sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},"#,
-    r#""limits":["store-carried","zone-loop-played","one-store-writer","no-invalidation-asked"],"#,
+    r#""limits":["store-carried","zone-loop-played","one-store-writer","no-invalidation-asked","no-write-ruled-out"],"#,
     r#""listened":true,"marked":"2026-12-24T10:10:05Z","#,
     r#""replies":[["fill","refused"],["get","miss"]],"run":"made-run-1","store":"carried","#,
     r#""successor":{"cell":"i-0fedcba9876543210","session":12884901890}}"#,
