@@ -157,7 +157,7 @@ fn a_replaced_lost_standby_is_ended_dropped_detached_and_released_after_two_sett
     let config = cell.bounds.config();
     let (settle, tick) = (config.detach_settle_us, config.tick_us);
     let (detached, released) = (reclaims[1].0, reclaims[2].0);
-    assert_eq!(released - detached, tick + 2 * settle, "{reclaims:?}");
+    assert_eq!(released - detached, 2 * tick + 2 * settle, "{reclaims:?}");
     assert_eq!(detaches(&cell), [instance(lost.get())]);
     assert!(
         !cell
@@ -3777,7 +3777,7 @@ fn a_listing_with_an_unreadable_identifier_is_kept_for_no_release() {
     let cleared = cell.now_us;
     let seen = run(&mut cell, 200, |cell| gone(cell, 1, lost));
     let released = reclaims_of(&seen, lost).last().unwrap().0;
-    assert_eq!(released - cleared, settle_us);
+    assert_eq!(released - cleared, tick_us + settle_us);
     cell.clean();
 }
 
@@ -5132,7 +5132,7 @@ fn a_fresh_listing_without_the_ended_instance_leaves_its_release_pair_in_place()
     let config = cell.bounds.config();
     let (settle, tick) = (config.detach_settle_us, config.tick_us);
     let (detached, released) = (reclaims[1].0, reclaims[2].0);
-    assert_eq!(released - detached, tick + 2 * settle, "{reclaims:?}");
+    assert_eq!(released - detached, 2 * tick + 2 * settle, "{reclaims:?}");
     let polls = seen.iter().filter(|(at, outcome)| {
         *at > detached + settle && matches!(outcome.step, Step::Attach { .. })
     });
@@ -5343,7 +5343,7 @@ fn a_tick_that_fails_to_read_the_shard_keeps_its_volumes_first_clean_listing() {
     let config = cell.bounds.config();
     let (settle, tick) = (config.detach_settle_us, config.tick_us);
     let (detached, released) = (reclaims[1].0, reclaims[2].0);
-    assert_eq!(released - detached, tick + 2 * settle, "{reclaims:?}");
+    assert_eq!(released - detached, 2 * tick + 2 * settle, "{reclaims:?}");
 }
 
 /// A shard that a survey lists with a failed record read keeps its request times, also past the longer of
