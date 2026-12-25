@@ -240,8 +240,12 @@ fn gated(launch: impl FnOnce(&Starts) -> Launched + Send + 'static) -> (Launched
 #[test]
 fn a_gate_opens_at_its_message_and_refuses_a_start_whose_case_dropped_it() {
     let (release, gate) = mpsc::channel::<()>();
-    let shut = released_within(&gate, Duration::from_millis(50)).expect_err("the gate is shut");
-    assert_eq!(shut.kind(), io::ErrorKind::TimedOut);
+    let (shut, gate) =
+        crate::gameday::test_support::within_deadline("the reading of a shut gate", move || {
+            let shut = released_within(&gate, Duration::from_millis(50));
+            (shut.map_err(|error| error.kind()), gate)
+        });
+    assert_eq!(shut, Err(io::ErrorKind::TimedOut), "the gate is shut");
     release.send(()).expect("the gate stands");
     assert!(released(&gate).is_ok());
     drop(release);
