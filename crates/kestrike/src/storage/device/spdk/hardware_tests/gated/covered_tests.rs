@@ -31,6 +31,7 @@ fn exercise(base: &Base, event: Event, arm: Arm) -> Exercise {
         event,
         arm,
         peer: None,
+        boundary: None,
     }
 }
 
