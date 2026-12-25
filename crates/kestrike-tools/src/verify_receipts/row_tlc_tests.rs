@@ -354,48 +354,30 @@ fn a_row_of_the_tlc_lane_ends_in_each_outcome_by_the_lane_s_judgment() {
         );
         json::parse(&text).expect("a receipt")
     };
-    let ended = |exit: Option<&str>, failure: Option<&str>| {
-        for (name, text) in [("exit.txt", exit), ("failure.txt", failure)] {
-            let path = scratch.0.join(name);
-            match text {
-                Some(text) => fs::write(path, text).expect("the lane's record"),
-                None => drop(fs::remove_file(path)),
-            }
-        }
-        let stated = Tlc.search(&scratch.0, &receipt(true), false);
-        stated.map_err(|refused| refused.reason().to_string())
-    };
-    assert_eq!(
-        ended(Some("0\n"), None),
-        Ok(None),
-        "a credited profile of a lane that ended on its judge's credit states nothing more"
-    );
-    let stopped =
-        "the lane's judge saved a credited receipt and the lane's own end gives it no verdict: ";
-    let failed = "the evidence holds failure.txt, which the lane writes where it fails";
-    let unended = "the evidence holds no exit.txt, which the lane writes behind its judge";
-    let other = |exit: &str| {
-        format!(
-            "exit.txt holds \"{exit}\", where a lane that ends behind its judge's credit records 0"
-        )
-    };
-    for (exit, failure, why) in [
-        (None, None, unended.to_owned()),
-        (Some("143\n"), None, other("143\\n")),
-        (Some("0"), None, other("0")),
-        (Some("0\n0\n"), None, other("0\\n0\\n")),
-        (Some(""), None, other("")),
-        (
-            Some("0\n"),
-            Some("Cargo.lock changed during the lane\n"),
-            failed.to_owned(),
-        ),
-        (Some("0\n"), Some(""), failed.to_owned()),
-    ] {
-        let reason = format!("{stopped}{why}");
-        assert_eq!(ended(exit, failure), Err(reason), "{exit:?} {failure:?}");
+    let stated = Tlc.search(&scratch.0, &receipt(true), false);
+    let stated = stated.map_err(|refused| refused.reason().to_string());
+    assert_eq!(stated, Ok(None), "a credited profile states nothing more");
+    let unended = "the lane's judge saved a credited receipt and the lane's own end gives it no verdict: exit.txt holds \"143\\n\", where a lane that ends behind its judge's credit records 0";
+    for mutated in [false, true] {
+        let judged = Judged {
+            receipt: receipt(true),
+            ..lane(
+                &["identity-holds"],
+                vec![refused("tool-failure", None, unended)],
+            )
+        };
+        let ended = weighed(&own, &Tlc, &judged, &[], mutated, || {
+            panic!("a tool failure asks for no search")
+        });
+        let ended = ended.map(|ended| (ended.outcome, ended.detail, ended.said));
+        let ended = ended.map_err(|fault| fault.reason().to_string());
+        let detail = "identity-holds: tlc tool-failure".to_owned();
+        assert_eq!(
+            ended,
+            Ok((Outcome::Failure, detail, unended.to_owned())),
+            "under --mutant: {mutated}"
+        );
     }
-    assert_eq!(ended(Some("0\n"), None), Ok(None));
     let unmet = || {
         vec![
             refused(

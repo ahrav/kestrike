@@ -20,6 +20,7 @@ use super::envelope::{
 };
 use super::evidence::{opened, read_once};
 use super::fault::Fault;
+use super::lane_end::end_gap;
 use super::peak::peak_gap;
 use super::shared::READ_LIMIT;
 use super::values::{items, key, member, members, said};
@@ -684,7 +685,15 @@ pub fn credit<'a>(
     let required: Vec<&Text> = lane.committed.iter().chain(files).collect();
     let judged = input_refusals(lane, bound, &required, job == "qemu", &mut refusals);
     if completed || violation {
+        let ahead = refusals.0.len();
         selection_refusals(lane, receipt, completed, &mut refusals)?;
+        let join = bound.get(QUINT_JOIN[2]).is_some();
+        if completed
+            && refusals.0.len() == ahead
+            && let Some(reason) = end_gap(job, join, lane.evidence)?
+        {
+            refusals.refuse("tool-failure", reason);
+        }
     } else {
         let detail = held.get("detail").filter(|detail| python::truthy(detail));
         let reason = detail

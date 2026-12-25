@@ -6,9 +6,10 @@ use std::path::Path;
 
 use super::admit::{Checkout, INVENTORY};
 use super::command::judged;
+use super::evidence::recorded;
 use super::fault::Fault;
 use super::pointer_links::{Selection, record, texts};
-use super::row::{Arm, Run, Verdict, recorded};
+use super::row::{Arm, Run, Verdict};
 use super::row_copy::Scratch;
 use super::row_receipt::refusal;
 use super::row_workspace::{

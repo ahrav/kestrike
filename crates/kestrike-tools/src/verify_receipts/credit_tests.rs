@@ -100,6 +100,7 @@ impl World {
             ("evidence/contract.txt", CONTRACT),
             ("evidence/peak-rss.txt", PEAK),
             ("evidence/extra.txt", "kept"),
+            ("evidence/exit.txt", "0\n"),
         ] {
             let path = top.0.join(file);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -723,6 +724,102 @@ fn a_quint_lane_leaves_out_the_records_an_external_gate_withholds() {
             "- b: y withheld at g2; no credit",
         ]
     );
+}
+
+#[test]
+fn a_completed_receipt_of_a_lane_that_records_its_end_is_credited_by_an_end_of_0_alone() {
+    let world = World::new("credit-lane-end");
+    let set = |name: &str, text: Option<&str>| {
+        let path = world.evidence().join(name);
+        match text {
+            Some(text) => fs::write(path, text).unwrap(),
+            None => drop(fs::remove_file(path)),
+        }
+    };
+    let digest = format!(r#""{}""#, python::hexdigest(b"{}"));
+    set("results.json", Some("{}"));
+    set("quint-shards.json", Some("{}"));
+    let ends = |job: &str, module: Option<&str>, edits: Edits<'_>| {
+        let quoted = module.map_or("null".to_owned(), |module| format!(r#""{module}""#));
+        let cfg = match job {
+            "workspace" => r#""ordinary""#,
+            "loom" => r#""loom""#,
+            _ => "null",
+        };
+        let receipt = planted(honest(job, &quoted, cfg), edits);
+        let (_, refusals) = judge(&world, (job, module), &receipt, None, &Cell::new(0)).unwrap();
+        let ended = |(code, _, _): &(String, String, String)| code != "uncovered-lane";
+        refusals.into_iter().filter(ended).collect::<Refusals>()
+    };
+    let gap = |why: &str| {
+        let head = "the lane's judge saved a credited receipt and the lane's own end gives it no verdict: ";
+        one("tool-failure", &format!("{head}{why}"))
+    };
+    let failed = gap("the evidence holds failure.txt, which the lane writes where it fails");
+    let absent = gap("the evidence holds no exit.txt, which the lane writes behind its judge");
+    let other = |exit: &str| {
+        gap(&format!(
+            "exit.txt holds \"{exit}\", where a lane that ends behind its judge's credit records 0"
+        ))
+    };
+    let results: Edits<'_> = &[("inputs:results.json", &digest)];
+    let join: Edits<'_> = &[("inputs:quint-shards.json", &digest)];
+    for (job, module, edits) in [
+        ("rc11", None, &[][..]),
+        ("genmc", Some("pr"), &[]),
+        ("verus", None, &[]),
+        ("kani", Some("pr"), &[]),
+        ("tlc", Some("pr"), &[]),
+        ("quint", None, results),
+        ("quint", None, join),
+    ] {
+        let joined = edits == join;
+        let ended = || ends(job, module, edits);
+        set("exit.txt", Some("0\n"));
+        assert_eq!(ended(), [], "{job}: the lane ended on its judge's credit");
+        for (exit, shown) in [
+            ("143\n", "143\\n"),
+            ("0", "0"),
+            ("0\n0\n", "0\\n0\\n"),
+            ("", ""),
+        ] {
+            set("exit.txt", Some(exit));
+            assert_eq!(ended(), other(shown), "{job}: {exit:?}");
+        }
+        set("exit.txt", None);
+        let unended = if joined { Vec::new() } else { absent.clone() };
+        assert_eq!(ended(), unended, "{job}: no end record");
+        for failure in ["Cargo.lock changed during the lane\n", ""] {
+            set("failure.txt", Some(failure));
+            assert_eq!(ended(), failed, "{job}: no end record and {failure:?}");
+            set("exit.txt", Some("0\n"));
+            assert_eq!(ended(), failed, "{job}: {failure:?}");
+            set("exit.txt", None);
+            set("failure.txt", None);
+        }
+        set("exit.txt", Some("1\n"));
+        set("failure.txt", Some("the judgment refused\n"));
+        let refused = [
+            edits,
+            &[
+                ("selection.credited", "false"),
+                ("selection.reason", r#""c1: outcome mismatch""#),
+            ],
+        ]
+        .concat();
+        assert_eq!(
+            ends(job, module, &refused),
+            one("selection-refused", "c1: outcome mismatch"),
+            "{job}: the judge's own refusal"
+        );
+        set("failure.txt", None);
+    }
+    for (job, module) in [("workspace", None), ("loom", None)] {
+        for exit in [Some("143\n"), None] {
+            set("exit.txt", exit);
+            assert_eq!(ends(job, module, &[]), [], "{job}: {exit:?}");
+        }
+    }
 }
 
 /// A Quint lane holds the declaration's `blocked` mapping to the declaration's rule: a mapping

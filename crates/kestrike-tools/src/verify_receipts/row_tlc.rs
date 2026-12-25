@@ -9,7 +9,7 @@ use super::fault::Fault;
 use super::pointer::module_gap;
 use super::pointer_links::{record, text};
 use super::pointer_sides::{Tree, spelled};
-use super::row::{Arm, Run, Verdict, recorded};
+use super::row::{Arm, Run, Verdict};
 use super::row_copy::Scratch;
 use super::row_receipt::{Outcome, refusal};
 use super::row_workspace::{CONCISE, entries, inherited, pin, stepped, unlocked, workflow};
@@ -34,8 +34,6 @@ const HOSTED_STEPS: [&str; 2] = [
 ];
 const WORKFLOW_VALUES: [&str; 2] = ["STABLE", "NIGHTLY"];
 const COMPLETED: &str = "ok";
-const LANE_EXIT: &str = "exit.txt";
-const LANE_FAILURE: &str = "failure.txt";
 static CASES: LazyLock<Vec<Case>> = LazyLock::new(tla_check::cases);
 
 fn listed<'a>(cases: &'a [Case], name: &str) -> Result<&'a Case, String> {
@@ -106,29 +104,6 @@ fn models_held(run: &Run<'_>) -> Result<(), Fault> {
         )));
     }
     Ok(())
-}
-
-fn ended(evidence: &Path) -> Result<(), Fault> {
-    let stopped = |why: String| {
-        refusal(format!(
-            "the lane's judge saved a credited receipt and the lane's own end gives it no verdict: {why}"
-        ))
-    };
-    if recorded(evidence, LANE_FAILURE)?.is_some() {
-        return Err(stopped(format!(
-            "the evidence holds {LANE_FAILURE}, which the lane writes where it fails"
-        )));
-    }
-    match recorded(evidence, LANE_EXIT)? {
-        Some(exit) if exit == b"0\n" => Ok(()),
-        Some(exit) => Err(stopped(format!(
-            "{LANE_EXIT} holds \"{}\", where a lane that ends behind its judge's credit records 0",
-            exit[..exit.len().min(80)].escape_ascii()
-        ))),
-        None => Err(stopped(format!(
-            "the evidence holds no {LANE_EXIT}, which the lane writes behind its judge"
-        ))),
-    }
 }
 
 fn rejection(run: &Run<'_>, cases: &[Case]) -> Result<String, Fault> {
@@ -217,7 +192,7 @@ impl Arm for Tlc {
 
     fn search(
         &self,
-        evidence: &Path,
+        _evidence: &Path,
         receipt: &Value,
         _clean_tree: bool,
     ) -> Result<Option<String>, Fault> {
@@ -230,7 +205,7 @@ impl Arm for Tlc {
             _ => (None, None),
         };
         if credited == Some(&Value::Bool(true)) {
-            return ended(evidence).map(|()| None);
+            return Ok(None);
         }
         Err(refusal(format!(
             "the lane's judge refused the profile's run as a whole, and its receipt attributes that to no case, so the run gives no verdict on the row: {}",

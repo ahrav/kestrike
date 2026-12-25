@@ -18,14 +18,15 @@ use super::super::evidence::named;
 use super::super::pointer::WORKSPACE;
 use super::super::pointer_links::{Judge, Selection};
 use super::super::pointer_sides::Tree;
+use super::super::row_copy::Scratch as Copy;
 use super::super::row_loom::LOOM;
 use super::super::row_receipt::Outcome;
 use super::super::row_tlc::TLC;
 use super::super::row_workspace::Workspace;
 use super::super::values::said;
 use super::{
-    ARMS, Fault, Mutant, Run, Verdict, asked, commit, live, refusal, reported, searched, stated,
-    unnamed,
+    ARMS, Arm, Fault, Mutant, Run, Verdict, asked, commit, live, ran_on, refusal, reported,
+    searched, stated, unnamed,
 };
 use crate::args::{Parsed, Values};
 use crate::environ::Environ;
@@ -149,6 +150,7 @@ fn a_stored_run_is_held_to_the_commit_its_lane_recorded_ahead_of_its_first_build
     let ran = "89abcdef0123456789abcdef0123456789abcdef";
     let judged = "0123456789abcdef0123456789abcdef01234567";
     let unbound = "the stored lane run is held to no commit that its tests ran on: ";
+    let digest = "3d51eb31d2eaa0c0163e0e6e240f4370d06d484c91f4db87d14778c6140c67e3";
     let held = |job: &str, record: Option<&str>, ends: Result<(), String>| {
         if let Some(text) = record {
             fs::write(evidence.join("commit.txt"), text).expect("the lane's record");
@@ -156,6 +158,7 @@ fn a_stored_run_is_held_to_the_commit_its_lane_recorded_ahead_of_its_first_build
         let arm = ARMS.iter().find(|arm| arm.jobs().contains(&job));
         let bound = arm.expect("the lane's arm").bound(judged, evidence);
         let bound = bound.map_err(|refused| refused.reason().to_string());
+        let ends = ends.map(|()| Some(digest.to_owned()));
         let ends = ends.map_err(|why| format!("{unbound}{why}"));
         assert_eq!(bound, ends, "{job}: {record:?}");
     };
@@ -625,6 +628,140 @@ fn the_judge_s_module_reaches_the_read_only_path_of_credit() {
     assert_eq!(first, Some(("unbound-input", differs.to_owned())));
 }
 
+struct Between(fn(&str, &Path) -> Result<Option<String>, Fault>);
+
+impl Arm for Between {
+    fn jobs(&self) -> &'static [&'static str] {
+        &[LOOM]
+    }
+
+    fn bound(&self, commit: &str, evidence: &Path) -> Result<Option<String>, Fault> {
+        (self.0)(commit, evidence)
+    }
+
+    fn entry(&self, _checkout: &Checkout<'_>, _name: &str) -> Result<String, Fault> {
+        Err(refusal("no case credits a test"))
+    }
+
+    fn recipe(
+        &self,
+        _run: &Run<'_>,
+        _copy: &Copy<'_>,
+        _evidence: &Path,
+    ) -> Result<Option<String>, Fault> {
+        Err(refusal("no case runs a lane"))
+    }
+
+    fn planned(
+        &self,
+        _run: &Run<'_>,
+        _mutant: bool,
+    ) -> Result<Result<Option<String>, String>, Fault> {
+        Ok(Ok(None))
+    }
+
+    fn mutant(&self, _run: &Run<'_>) -> Result<Result<Verdict, String>, Fault> {
+        Err(refusal("no case applies a mutant"))
+    }
+}
+
+#[test]
+fn a_verdict_of_a_stored_run_is_held_to_the_digest_of_the_record_that_row_read() {
+    const JUDGED: &str = "0123456789abcdef0123456789abcdef01234567";
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let checkout = Checkout::read(&top).expect("the checkout's committed files are read");
+    let scratch = Scratch::new("row-record-digest");
+    let evidence = scratch.0.as_path();
+    let environ = Environ::new();
+    let (job, module) = (Text::from(LOOM), Text::from("credit_model"));
+    let revision = Text::from(JUDGED);
+    let record = evidence.join("commit.txt");
+    let recorded = || fs::write(&record, format!("{JUDGED}\n")).expect("the lane's record");
+    let saved = || {
+        let step = ("receipt", &job, Some(&module), evidence, None, false);
+        let saved = judged(&checkout, step, Vec::new(), &revision, &environ);
+        saved.expect("the lane's receipt step saves the run's receipt");
+    };
+    let judge = Judge {
+        ledger: "verification/e/ledger.json",
+        project: None,
+        row: "r",
+        job: LOOM,
+        module: Some("credit_model"),
+        selection: Selection::Record("a-record"),
+    };
+    let run = Run {
+        top: &top,
+        environ: &environ,
+        checkout: &checkout,
+        commit: JUDGED,
+        side: Tree::new(&top, &environ).at(JUDGED),
+        judge: &judge,
+        mutant: Mutant {
+            path: "",
+            old: "",
+            new: "",
+            expect: "",
+        },
+        reported: None,
+    };
+    let ended = |bound: fn(&str, &Path) -> Result<Option<String>, Fault>, mutated: bool| {
+        live(&run, &Between(bound), Some(evidence), &[], mutated)
+            .map(|verdict| (verdict.outcome.exit(), verdict.detail))
+            .map_err(|refused| refused.reason().to_string())
+    };
+    let leaves = |commit: &str, evidence: &Path| {
+        let read = ran_on(commit, evidence)?;
+        fs::remove_file(evidence.join("commit.txt")).expect("the record leaves");
+        Ok(Some(read))
+    };
+    let another = |_: &str, _: &Path| {
+        let digest = "f115fcdc49d923ceceba36368c9987e8f5c898adbd9e4dd139d33968bed4ce46";
+        Ok(Some(digest.to_owned()))
+    };
+    let standing = |commit: &str, evidence: &Path| ran_on(commit, evidence).map(Some);
+    fs::write(evidence.join("run.txt"), "running 0 tests\n").expect("the run's output");
+    fs::write(evidence.join("exit.txt"), "124\n").expect("the run's exit");
+    let stopped = Ok((3, "a-record: loom timeout".to_owned()));
+    let unheld = |why: &str| {
+        Err(format!(
+            "the stored lane run is held to no commit that its tests ran on: the lane's receipt binds {why}"
+        ))
+    };
+    for mutated in [false, true] {
+        let _ = fs::remove_file(&record);
+        saved();
+        recorded();
+        assert_eq!(
+            ended(leaves, mutated),
+            unheld("no digest of commit.txt, which the evidence held where row read it"),
+            "under --mutant: {mutated}"
+        );
+        assert!(!record.exists(), "the derivation read no record");
+        recorded();
+        saved();
+        assert_eq!(
+            ended(another, mutated),
+            unheld("another digest of commit.txt than the record that row read gives"),
+            "under --mutant: {mutated}"
+        );
+        assert_eq!(
+            ended(standing, mutated),
+            stopped,
+            "under --mutant: {mutated}"
+        );
+    }
+    fs::write(evidence.join("exit.txt"), "0\n").expect("the run's exit");
+    let _ = fs::remove_file(&record);
+    saved();
+    recorded();
+    let unjudged = Ok((2, "a-record: loom tool-failure".to_owned()));
+    assert_eq!(
+        ended(leaves, false),
+        unjudged,
+        "a tool failure keeps its reason"
+    );
+}
 #[test]
 fn a_credited_or_mismatched_verdict_states_the_arm_s_search_and_no_other_outcome_asks_for_it() {
     let verdict = |outcome, detail: &str| Verdict {

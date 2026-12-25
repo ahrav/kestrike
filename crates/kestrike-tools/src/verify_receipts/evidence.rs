@@ -18,6 +18,10 @@ use super::walk::{self, Unopened};
 use crate::json::Text;
 use crate::text::text;
 
+/// The command and its arms share this byte limit for named evidence records.
+#[cfg(target_os = "linux")]
+const RECORD_LIMIT: u64 = 1 << 16;
+
 pub(super) fn named(evidence: &Path, name: &str) -> PathBuf {
     spelled(&evidence.join(name))
 }
@@ -101,6 +105,20 @@ pub(super) fn found(
 /// exceeds `limit`, or [`bounded_read`] encounters an I/O error.
 pub(super) fn read_open(file: File, path: &Path, limit: u64) -> Result<Vec<u8>, Fault> {
     bounded_read(file, limit).map_err(|unread| Fault::unread(path, &unread))
+}
+
+/// `recorded` rejects symbolic links and reads `name` through a single file handle. It
+/// returns `None` for an absent entry.
+///
+/// # Errors
+///
+/// The entry is a link, fails to read, or exceeds [`RECORD_LIMIT`] bytes.
+#[cfg(target_os = "linux")]
+pub(super) fn recorded(evidence: &Path, name: &str) -> Result<Option<Vec<u8>>, Fault> {
+    match opened(evidence, name)? {
+        Some(file) => read_open(file, &named(evidence, name), RECORD_LIMIT).map(Some),
+        None => Ok(None),
+    }
 }
 
 /// # Errors

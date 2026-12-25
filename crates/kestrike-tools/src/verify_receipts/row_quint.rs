@@ -244,7 +244,7 @@ impl Arm for Quint {
     /// `results.json`: the run was stopped ahead of its results and states no revision. A
     /// `shards` that lists no entry is a join with no shard's results, which states none
     /// either, and a `shards` that cannot be listed is refused as well.
-    fn bound(&self, _commit: &str, evidence: &Path) -> Result<(), Fault> {
+    fn bound(&self, _commit: &str, evidence: &Path) -> Result<Option<String>, Fault> {
         let shards = evidence.join(SHARDS);
         let runs: Vec<(String, PathBuf)> = match shards.is_dir() {
             false => vec![(String::new(), evidence.to_owned())],
@@ -269,7 +269,7 @@ impl Arm for Quint {
             )));
         }
         match runs.iter().find(|(_, run)| !run.join(RESULTS).is_file()) {
-            None => Ok(()),
+            None => Ok(None),
             Some((place, _)) => Err(refusal(format!(
                 "the stored lane run states no revision{place}: it holds no {RESULTS} there, which the lane's runner writes at its end, so the run was stopped ahead of it and no receipt names a commit for it"
             ))),
