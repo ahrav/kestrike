@@ -16,6 +16,7 @@ use crate::python;
 pub(super) const MALFORMED: &str = "malformed-record";
 
 /// A catalog with an empty `records` array satisfies the member-presence check.
+#[cfg(target_os = "linux")]
 pub(super) fn absent(catalog: &Value) -> Result<Option<Refusal>, Fault> {
     let held = members(catalog)?.get("records").is_some();
     Ok((!held).then(|| Refusal {
