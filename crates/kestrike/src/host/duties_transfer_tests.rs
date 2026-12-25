@@ -500,6 +500,16 @@ fn restart_request(record: &ShardRecord) -> Vec<u8> {
     sealed(record, Kind::Restart, 1)
 }
 
+fn other_standby() -> crate::failover::records::Host {
+    crate::failover::takeover::tests::d_host()
+}
+
+fn late_transfer(record: &ShardRecord) -> Vec<u8> {
+    let target = crate::failover::takeover::tests::c_host();
+    assert_ne!(record.standby, Some(target));
+    sealed(record, Kind::Transfer { target }, 1)
+}
+
 /// A tenure of the warm volume, with the standby holding no registration, whose duties take requests: once its open
 /// settles it receives `request` and, from then on, keeps up to two GETs live, and the transfer write meets `answer`. With
 /// `setup`, the duties are changed before the first turn.
@@ -1232,10 +1242,18 @@ fn a_request_that_fails_before_the_withdrawal_resumes_in_place_with_e_unchanged(
     let unnamed = warm();
     crate::failover::takeover::tests::designate(&unnamed.0, None);
     let before = record_of(&unnamed.0);
-    let rows: [(Volume, Request, crate::failover::planned::Deadline, Resume); 2] = [
+    let renamed = warm();
+    crate::failover::takeover::tests::designate(&renamed.0, Some(other_standby()));
+    let rows: [(Volume, Request, crate::failover::planned::Deadline, Resume); 3] = [
         (
             unnamed,
             restart_request,
+            super::roll_tests::deadline(),
+            Resume::Standby,
+        ),
+        (
+            renamed,
+            late_transfer,
             super::roll_tests::deadline(),
             Resume::Standby,
         ),
@@ -1268,6 +1286,45 @@ fn a_request_that_fails_before_the_withdrawal_resumes_in_place_with_e_unchanged(
         );
         assert_eq!(left.record.owner, before.owner);
     }
+}
+
+#[test]
+fn a_designation_of_another_standby_behind_an_accepted_transfer_resumes_it_before_the_withdrawal() {
+    use crate::failover::report::{ExitStatus, Resume};
+    let volume = warm();
+    let store = volume.0.clone();
+    let before = record_of(&store);
+    let mut renamed = false;
+    let left = requested_with(
+        (volume, transfer_request, at_open),
+        Answer::Commit,
+        Built::BOTH,
+        super::roll_tests::deadline(),
+        |_| {},
+        |_| {
+            if !renamed && last_bound() == Some(Binding::Accept) {
+                crate::failover::takeover::tests::designate(&store, Some(other_standby()));
+                renamed = true;
+            }
+        },
+    );
+    assert!(renamed, "the transfer was accepted");
+    assert_eq!(
+        left.exit,
+        Exit::Stopped,
+        "the tenure kept serving to the stop"
+    );
+    let resumed = left.resumed.expect("the exit resumed in place");
+    assert!(
+        matches!(resumed, Resume::Store | Resume::Standby),
+        "{resumed:?}"
+    );
+    assert_eq!(left.status, Some(ExitStatus::Resumed(resumed)));
+    assert!(left.admission_open && left.commands_after.is_none());
+    assert_eq!(
+        (left.record.owner, left.record.attempts, left.record.standby),
+        (before.owner, before.attempts + 1, Some(other_standby()))
+    );
 }
 
 /// REQUEST-START: an accepted request keeps the cap in force at its acceptance. A later
