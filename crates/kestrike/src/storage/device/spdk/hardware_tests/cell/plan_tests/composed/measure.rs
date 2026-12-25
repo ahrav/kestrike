@@ -1,5 +1,5 @@
 macro_rules! unit_test {
-    ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
+    ($($test:tt)*) => { $crate::command_unit_test! { $($test)* } };
 }
 
 use std::ffi::OsStr;
@@ -11,11 +11,11 @@ use super::cell::commands::{Var, own_euid};
 use super::cell::device::{Bound, Spdk};
 use super::cell::inputs::Inputs;
 use super::cell::measure::{
-    Admitted, Claim, Concluded, FREE_PAGES, Kind, MARK_PAUSE, Standing, Tenures, Untenured,
-    admitted_alone, approved, begun, bind, clock_us, collides, concluded, device, ebs,
-    finished_held, generator, guarded, hugepaged, inside, kind_gate, load_of, mark_written, parted,
-    published_pinned, queued, regular, release, runnable, sealing_inputs, settled, shed,
-    shown_attribute, stopped_in, tenures, timely, unwound,
+    Admitted, Claim, Concluded, Kind, MARK_PAUSE, Standing, Tenures, Untenured, admitted_alone,
+    approved, begun, bind, clock_us, collides, concluded, device, ebs, finished_held, generator,
+    guarded, hugepaged, inside, kind_gate, load_of, mark_written, parted, published_pinned, queued,
+    regular, release, runnable, sealing_inputs, settled, shed, shown_attribute, stopped_in,
+    tenures, timely, unwound,
 };
 use super::cell::owner::{Cpus, Cut, cpus, startable};
 use super::cell::phases::{self, Plan, Stretch};

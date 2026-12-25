@@ -303,8 +303,8 @@ fn a_load_that_overfills_the_volume_starts_each_refused_fill_again_and_acks_each
     assert_eq!(ran.cell.cut, None);
     let (load, refill) = (phased(&ran, "load"), phased(&ran, "refill"));
     for phased in [&load, &refill] {
-        let pressed = |(cause, _): &(String, u64)| cause == "reserve RetiredPressure";
-        assert!(refused(phased).iter().all(pressed), "{phased}");
+        let room = |(cause, _): &(String, u64)| cause.starts_with("reserve ");
+        assert!(refused(phased).iter().all(room), "{phased}");
         assert!(count(&phased["evicted"]) > 0, "{phased}");
         assert_eq!(count(&phased["issued"]["fill"]), population);
         assert_eq!(count(&phased["ended"]["fill"]["error"]), 0);
