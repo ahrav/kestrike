@@ -150,7 +150,7 @@ fn the_four_handoff_tables_equal_their_rows_in_order_part_by_part() {
     let quiet = HANDOFF_RUNS.iter().filter(|run| run.3.is_empty()).count();
     assert_eq!(
         (HANDOFF_RUNS.len(), quiet, HANDOFF_MUTANTS.len()),
-        (19, 13, 19)
+        (20, 14, 19)
     );
     assert_eq!((HANDOFF_ROOTS.len(), HANDOFF_REACHES.len()), (5, 8));
 }
@@ -174,7 +174,7 @@ fn names(cases: &[Case]) -> Vec<&str> {
 }
 
 #[test]
-fn the_72_handoff_cases_equal_their_rows_with_every_field() {
+fn the_74_handoff_cases_equal_their_rows_with_every_field() {
     let recorded: Vec<CaseFields> = member("cases")
         .iter()
         .map(|row| {
@@ -210,7 +210,7 @@ fn the_72_handoff_cases_equal_their_rows_with_every_field() {
         mutants.collect(),
         last.into(),
     ];
-    assert_eq!(groups.each_ref().map(Vec::len), [5, 8, 38, 1, 19, 1]);
+    assert_eq!(groups.each_ref().map(Vec::len), [5, 8, 40, 1, 19, 1]);
     assert_eq!(names(&cases), groups.concat());
     assert!(
         cases
@@ -275,7 +275,7 @@ fn a_missing_named_row_or_an_overflowing_bound_is_refused_with_no_case() {
         refusal(&over, &HANDOFF_REACHES, runs, reclaim, model),
         "tenure-handoff-draining: its bound overflows"
     );
-    assert_eq!(handoff().unwrap().len(), 72);
+    assert_eq!(handoff().unwrap().len(), 74);
 }
 
 #[test]
@@ -308,7 +308,7 @@ fn a_bound_of_usize_max_is_written_with_its_depth_one_past_it() {
         &MUTANTS,
     )
     .unwrap();
-    assert_eq!(cases.len(), 72);
+    assert_eq!(cases.len(), 74);
     let serving = cases[0].fields();
     assert_eq!(serving.name, "tenure-handoff-serving");
     assert_eq!(
