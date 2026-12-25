@@ -42,7 +42,7 @@ use super::owner::{
 use super::pattern::Pattern;
 #[cfg(test)]
 use super::record::Released;
-use super::rules::{Case, Event, Opening, Peer};
+use super::rules::{Boundary, Case, Event, Opening, Peer};
 use super::state;
 use super::tools::{
     Clock, Printed, PrintedWithin, children_awaited, limits_as_errors, sha256_of, window,
@@ -59,7 +59,12 @@ use crate::storage::test_platform::TestPlatform;
 const ORDINAL: &str = "ORDINAL";
 /// The unit variable that carries the SHA-256 of the workload snapshot `start` chose the owner by.
 const CHOSEN: &str = "WORKLOAD_SHA256";
-const WITHHELD: [&str; 3] = ["EVENT", "PEER_OPEN", "PEER_LEDGER"];
+const WITHHELD: [&str; 4] = [
+    "EVENT",
+    "PEER_OPEN",
+    "PEER_LEDGER",
+    super::boundary::BOUNDARY,
+];
 const LAUNCHED: [&str; 2] = ["LAUNCH", "STATE_ID"];
 /// `submitted` sets `NO_IOMMU` to `1` in the unit's environment when `no_iommu_allowed()` returns true.
 const NO_IOMMU: &str = "KESTRIKE_ALLOW_NO_IOMMU";
@@ -2387,6 +2392,8 @@ pub(crate) fn launched(
     let replaced = std::cell::Cell::new(None);
     let admission = admitted_start(base, owner, |lock| {
         let probed = super::measure::device(base, binder, lock);
+        #[cfg(not(test))]
+        let probed = probed.and_then(|device| super::replace::unfinished(base).map(|()| device));
         #[cfg(test)]
         let probed = {
             let (given, volume) = ((base, exercise.event), binder.stated_volume());
@@ -2440,6 +2447,8 @@ pub(crate) fn launched(
         units,
         &clock_us,
     );
+    #[cfg(test)]
+    super::replace::reported(&unopened);
     drop(cycle);
     exit_told(unopened)
 }
@@ -2882,7 +2891,8 @@ pub(crate) fn last_open(exercise: &Exercise, workload: &[u8]) -> Result<(u64, Op
     none_above(dir, last)?;
     started(dir, last, base)?;
     let (opening, _) = opening(dir, last, base)?.ok_or_else(|| unopened(dir, last, base))?;
-    exercise.supported_under(opening.composition)?;
+    let given = (exercise.peer.is_some(), exercise.boundary.is_some());
+    super::boundary::given(opening.composition, exercise.event, given)?;
     let opening = composed(dir, last, opening, base, (exercise.seed, exercise.keys))?;
     if !super::exercise::entered(dir, last, base)? {
         return Err(format!(
@@ -2986,7 +2996,8 @@ pub(crate) fn fill_as<C: Call>(
     connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
 ) -> i32 {
     commanded(var, (owner, caller), |exercise| {
-        super::holds::filled(var, &exercise, connect, (&mut Printed, &mut clock_us))
+        let mut out = super::holds::Lined(exercise.base.limit_s);
+        super::holds::filled(var, (&exercise, owner), connect, (&mut out, &mut clock_us))
     })
 }
 
@@ -2995,6 +3006,9 @@ pub(crate) fn inputs(exercise: &Exercise) -> Vec<(&'static str, &Path)> {
     if let Some((open, ledger)) = &exercise.peer {
         inputs.push(("PEER_OPEN", open.as_path()));
         inputs.push(("PEER_LEDGER", ledger.as_path()));
+    }
+    if let Some(record) = &exercise.boundary {
+        inputs.push((super::boundary::BOUNDARY, record.as_path()));
     }
     inputs
 }
@@ -3012,7 +3026,7 @@ fn historied(
     ledger: &Ledger,
     open: &Opening,
     event: Event,
-    peer: Option<Peer<'_>>,
+    (peer, boundary): (Option<Peer<'_>>, Option<Boundary<'_>>),
 ) -> Result<(), String> {
     let case = Case {
         pattern,
@@ -3022,33 +3036,36 @@ fn historied(
         answers: &[],
         event,
         peer,
-        boundary: None,
+        boundary,
     };
     case.history()
 }
 
+#[cfg(test)]
 pub(crate) fn filled<C: Call>(
     exercise: &Exercise,
     connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
 ) -> i32 {
-    filled_by(exercise, connect, |call, book, (_, session), pattern| {
+    filled_by(exercise, connect, |call, book, (_, _, session), pattern| {
         super::exercise::filled(call, book, session, pattern)
     })
 }
 
-/// `acts` receives the last start's ordinal and the session from that start's open record as `(last, session)`.
+/// `acts` receives the last start's open record, its ordinal and that record's session as `(open, last, session)`.
 pub(crate) fn filled_by<C: Call>(
     exercise: &Exercise,
     connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
-    acts: impl FnOnce(&mut C, &mut Book, (u64, u64), &Pattern) -> Result<(), String>,
+    acts: impl FnOnce(&mut C, &mut Book, (&Opening, u64, u64), &Pattern) -> Result<(), String>,
 ) -> i32 {
     let read = outside_state(&exercise.base.state, &inputs(exercise)).and_then(|()| {
         reserved(&exercise.base.state, "fill", FILL_RESERVE)?;
+        super::replace::unfinished(&exercise.base)?;
         let workload = exercise.snapshot()?;
         let (pattern, _) = exercise.shaped(&workload, None)?;
         let (last, opening) = last_open(exercise, &workload)?;
         clean(&exercise.base.state, last, &opening, &exercise.base)?;
         let peer = peer(exercise)?;
+        super::boundary::read(exercise)?;
         let peered = peer.as_ref().map(beside);
         let pattern = successor_pattern(pattern, &opening, peered)?;
         let (pattern, follows) = super::returned::second(exercise, &opening, pattern)?;
@@ -3058,7 +3075,7 @@ pub(crate) fn filled_by<C: Call>(
                 header,
                 lines: Vec::new(),
             };
-            historied(&pattern, &empty, &opening, exercise.event, peered)?;
+            historied(&pattern, &empty, &opening, exercise.event, (peered, None))?;
         }
         patterned(exercise, &workload)?;
         Ok((pattern, last, opening, workload, follows))
@@ -3096,7 +3113,7 @@ pub(crate) fn filled_by<C: Call>(
         let session = opening.session.ok_or("the open record names no session");
         session
             .map_err(str::to_owned)
-            .and_then(|session| acts(&mut call, &mut book, (last, session), &pattern))
+            .and_then(|session| acts(&mut call, &mut book, (&opening, last, session), &pattern))
             .map_err(|error| (1, error))
     });
     match filled {
@@ -3222,10 +3239,12 @@ pub(crate) fn check_as<C: Call>(
             host_time: in_host_time(Path::new("/proc")).unwrap_or(false),
         };
         let held = (owner, &seen);
-        match super::holds::held_by(var, &exercise) {
-            Ok(None) => checked_held(exercise, owner, &seen, seams, clock, out),
+        match super::holds::checked_ahead(var, &exercise) {
+            Ok(None) => super::holds::plain_check(var, seams, |seams| {
+                checked_held(exercise, owner, &seen, seams, clock, out)
+            }),
             Ok(Some(instant)) => {
-                super::holds::held_check(exercise, held, seams, clock, out, instant)
+                super::holds::held_check(var, exercise, held, seams, clock, out, instant)
             }
             Err(reason) => usage(&reason),
         }
@@ -3272,7 +3291,7 @@ pub(crate) fn ledgered(
     exercise: &Exercise,
     pattern: &Pattern,
     opening: &Opening,
-    peered: Option<Peer<'_>>,
+    peered: (Option<Peer<'_>>, Option<Boundary<'_>>),
 ) -> Result<(Ledger, Book, Option<String>), (i32, String)> {
     let (dir, header) = (exercise.base.state.as_path(), exercise.header());
     let refused = |reason: String| (2, reason);
@@ -3372,25 +3391,46 @@ pub(crate) fn checked<'p, C: Call>(
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let taken = outside_state(&base.state, &inputs(exercise)).and_then(|()| {
         reserved(&base.state, "check", CHECK_RESERVE)?;
+        super::replace::unfinished(base)?;
         let workload = exercise.snapshot()?;
         let (pattern, _) = exercise.shaped(&workload, None)?;
         let (last, opening) = last_open(exercise, &workload)?;
         let start = started(dir, last, base)?;
         let clean = clean(dir, last, &opening, base)?;
         let (_, stands) = patterned(exercise, &workload)?;
-        if !stands && opening.open != Opened::Refused {
+        let peer = peer(exercise)?;
+        let marked = super::boundary::read(exercise)?;
+        // Behind a takeover the peer's ledger states the seed and the key count, so `check` judges a successor ahead of its own fill.
+        let inherits = marked.as_ref().is_some_and(|record| record.taken_over());
+        if !stands && opening.open != Opened::Refused && !inherits {
             return Err(format!(
                 "the owner of start {last} opened and no pattern record stands"
             ));
         }
-        let peer = peer(exercise)?;
         let pattern = successor_pattern(pattern, &opening, peer.as_ref().map(beside))?;
         let (pattern, changed) = super::returned::patterned(exercise, pattern)?;
         let returned = super::returned::recorded(exercise, last, &opening, changed.as_ref());
-        Ok((pattern, opening, start, clean, peer, last, returned))
+        Ok((
+            pattern,
+            opening,
+            start,
+            clean,
+            (peer, marked),
+            last,
+            returned,
+        ))
     });
-    let (pattern, opening, start, clean, peer, last, returned) = match taken {
+    let (pattern, opening, start, clean, (peer, marked), last, returned) = match taken {
         Ok(taken) => taken,
+        Err(reason) => return usage(&reason),
+    };
+    let former = peer.as_ref().map(|(_, ledger)| ledger);
+    let judged = (last, &opening);
+    let boundary = marked
+        .as_ref()
+        .map(|record| super::boundary::boundary(record, base, judged, former));
+    let boundary = match boundary.transpose() {
+        Ok(boundary) => boundary,
         Err(reason) => return usage(&reason),
     };
     match (opening.open, super::exercise::ending(dir, last, base)) {
@@ -3408,13 +3448,17 @@ pub(crate) fn checked<'p, C: Call>(
         Ok(changed) => changed,
         Err(reason) => return usage(&reason),
     };
-    let (ledger, mut book, strayed) = match ledgered(exercise, &pattern, &opening, peered) {
-        Ok(read) => read,
-        Err((2, reason)) => return usage(&reason),
-        Err((_, reason)) => return failed(&reason),
-    };
+    let (ledger, mut book, strayed) =
+        match ledgered(exercise, &pattern, &opening, (peered, boundary)) {
+            Ok(read) => read,
+            Err((2, reason)) => return usage(&reason),
+            Err((_, reason)) => return failed(&reason),
+        };
     if let Some(why) = strayed {
         return failed(&why);
+    }
+    if let Err(reason) = super::replace::witnessed(exercise, &pattern, &ledger) {
+        return usage(&reason);
     }
     let start_us = start_reading(&start, seen.boot.as_deref(), seen.host_time);
     let scene = Scene {
@@ -3423,6 +3467,7 @@ pub(crate) fn checked<'p, C: Call>(
         clean,
         event: exercise.event,
         peer: peered,
+        boundary,
         start_us,
     };
     let mut call = match opening.open {
@@ -3442,7 +3487,7 @@ pub(crate) fn checked<'p, C: Call>(
     let call = call.as_mut().map(|call| call as &mut dyn Call);
     let read = kept.is_some().then(|| ledger.clone());
     match super::exercise::judged_under(&scene, (ledger, &mut book), call, clock, exercise.arm) {
-        Ok((result, unanswered)) => {
+        Ok((result, unanswered, invalidated)) => {
             let result = super::returned::ruled(result, returned);
             let result = super::replace::ruled(result, changed);
             let report = check_report(exercise, last, &result, unanswered);
@@ -3462,7 +3507,8 @@ pub(crate) fn checked<'p, C: Call>(
                 "start_boot_id": start.boot_id,
             });
             let written = tagged(out, "RESULT", &result.to_string())
-                .and_then(|()| tagged(out, "CLOCK", &clock.to_string()));
+                .and_then(|()| tagged(out, "CLOCK", &clock.to_string()))
+                .and_then(|()| super::boundary::answered(out, &invalidated));
             match written {
                 Ok(()) => {
                     if let (Some(kept), Some(read)) = (kept, read) {

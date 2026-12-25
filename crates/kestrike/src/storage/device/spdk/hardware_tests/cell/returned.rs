@@ -4,7 +4,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use super::exercise::{Exercise, identity_serial, opening, ordinals};
+use super::exercise::{Exercise, entered, identity_serial, opening, ordinals};
 use super::inputs::Base;
 use super::ledger::{Book, Ledger, Line};
 use super::owner::Opened;
@@ -138,12 +138,11 @@ pub(crate) fn patterned(
 fn held(exercise: &Exercise, last: u64, open: &Opening, changed: &Changed) -> bool {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let (former, successor) = (&changed.change.former, &changed.change.successor);
-    let opened = |ordinal: u64| {
-        let read = opening(dir, ordinal, base).ok().flatten();
-        read.map(|(open, _)| open)
+    let started = |ordinal: u64| match opening(dir, ordinal, base) {
+        Ok(Some((open, _))) => Some(Some(open)),
+        Ok(None) => matches!(entered(dir, ordinal, base), Ok(false)).then_some(None),
+        Err(_) => None,
     };
-    let refused =
-        |open: &Option<Opening>| (open.as_ref()).is_some_and(|open| open.open == Opened::Refused);
     let accepted = |open: &Opening, generation: u64| {
         open.open != Opened::Refused && open.generation == Some(generation)
     };
@@ -151,15 +150,34 @@ fn held(exercise: &Exercise, last: u64, open: &Opening, changed: &Changed) -> bo
     let named = identity_serial(dir, base).is_ok_and(|serial| serial == former.serial);
     let tenured = open.generation == Some(former.generation)
         && tenure.is_some_and(|tenure| open.session == Some(tenure));
-    let later = changed.ordinal.saturating_add(1)..=last;
-    let behind = later.map(opened).all(|open| refused(&open));
-    let b = opened(changed.ordinal).filter(|b| accepted(b, successor.generation));
-    let mut earlier = (1..changed.ordinal).rev().map(opened);
-    let a = earlier.find(|open| !refused(open)).flatten();
-    let a = a.filter(|a| accepted(a, former.generation));
+    let Some(behind) = (changed.ordinal..=last)
+        .map(started)
+        .collect::<Option<Vec<_>>>()
+    else {
+        return false;
+    };
+    let mut behind = behind.into_iter().flatten();
+    let b = behind.next().filter(|b| accepted(b, successor.generation));
+    let refused = behind.all(|open| open.open == Opened::Refused);
+    let mut earlier = (1..changed.ordinal).rev().map(started);
+    let a = earlier.find(|start| {
+        !matches!(
+            start,
+            Some(
+                None | Some(Opening {
+                    open: Opened::Refused,
+                    ..
+                })
+            )
+        )
+    });
+    let a = a
+        .flatten()
+        .flatten()
+        .filter(|a| accepted(a, former.generation));
     let rounds = a.zip(b).and_then(|(a, b)| a.session.zip(b.session));
     let whole = rounds.is_some_and(|(a, _)| Some(a) <= tenure) && rounds == changed.rounds;
-    named && tenured && behind && whole
+    named && tenured && refused && whole
 }
 
 pub(crate) fn recorded(
@@ -249,6 +267,15 @@ pub(crate) fn readmitted(
 }
 
 #[cfg(test)]
+fn intended_names(dir: &Path, base: &Base, change: &Change) -> Option<(String, String)> {
+    let made = ordinals(dir, super::replace::INTENT).ok()?;
+    let read = |ordinal: u64| super::replace::intended(dir, ordinal, base).ok().flatten();
+    let mut of = made.into_iter().filter_map(read).filter(|intent| {
+        intent.former.serial == change.former.serial && intent.successor == change.successor.serial
+    });
+    of.next().map(|intent| (intent.active, intent.volume))
+}
+#[cfg(test)]
 fn named(reason: &str) -> Option<(String, String)> {
     let stated = reason.strip_prefix("soak store: shard ")?;
     let (_, stated) = stated.split_once(" names ")?;
@@ -266,8 +293,8 @@ pub(crate) fn refused(
 ) -> super::owner::OpenRecord {
     let sessionless =
         record.open == Opened::Refused && record.reason_code == "store" && record.session.is_none();
-    let names = (record.reason.as_deref().filter(|_| sessionless)).and_then(named);
-    let Some((active, _)) = names.filter(|(_, stated)| volume.as_ref() == Some(stated)) else {
+    let said = (record.reason.as_deref().filter(|_| sessionless)).and_then(named);
+    let Some((active, refused)) = said else {
         return record;
     };
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
@@ -279,6 +306,10 @@ pub(crate) fn refused(
     let Some(session) = tenure else {
         return record;
     };
+    let stated = volume.is_some_and(|volume| volume == refused);
+    if !stated || intended_names(dir, base, &change) != Some((refused, active.clone())) {
+        return record;
+    }
     let successor = change.successor.generation;
     if !held().is_ok_and(|held| held.generation == successor && held.active == active) {
         return record;

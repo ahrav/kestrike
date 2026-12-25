@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use super::channel::{Call, Replied, Reply};
 use super::commands::{Seen, checked, filled, readied, unit_env};
-use super::exercise::{Ended, Exercise, end_record, open_record, record_name};
+use super::exercise::{Ended, Exercise, end_record, open_record, record_name, start_record};
 use super::exercise_tests::base;
 use super::inputs::Base;
 use super::ledger::{Book, Ledger, Line};
@@ -16,7 +16,9 @@ use super::owner::{OpenRecord, Opened};
 use super::owner_tests::Scratch;
 use super::pattern::{Act, Fate, Pattern};
 use super::record::{Binding, IDENTITY, identity};
-use super::replace::{Change, GENERATION, Held, Report, Side, change_record};
+use super::replace::{
+    Change, GENERATION, Held, INTENT, Intent, Report, Side, change_record, intent_record,
+};
 use super::replace_tests::{BOOT, device, listed, open_of, publish, session, started};
 use super::returned::{
     Changed, SUPERSEDED, listed as listed_change, patterned, readmitted, recorded, refused, ruled,
@@ -172,6 +174,7 @@ impl Cycle {
             event: Event::Plain,
             arm: Arm::Event,
             peer: None,
+            boundary: None,
         };
         let cycle = Self {
             scratch,
@@ -252,9 +255,34 @@ impl Cycle {
             let blank = refusal("BlankDevice", Some((1, 2)));
             self.start(2, &blank, Some(Ended::Failed));
         }
+        self.intend();
         self.change(change);
         let opened = cold((change.successor.generation, 1));
         self.start(self.reach.recorded(), &opened, None);
+    }
+
+    fn intend(&self) {
+        let former = Side {
+            serial: self.reach.a.0.to_owned(),
+            generation: 1,
+            owner: 1,
+            attempts: 1,
+        };
+        let intent = Intent {
+            ordinal: 2,
+            former,
+            active: self.reach.a.1.to_owned(),
+            label: "0123456789abcdef0123456789abcdef".to_owned(),
+            successor: self.reach.b.0.to_owned(),
+            volume: self.reach.b.1.to_owned(),
+        };
+        let line = intent_record(self.base(), &intent);
+        publish(&self.held(), &record_name(INTENT, 2), &line);
+    }
+
+    fn bare(&self, ordinal: u64) {
+        let line = start_record(self.base(), ordinal, BOOT, (1, None, None), true);
+        publish(&self.held(), &record_name("start", ordinal), &line);
     }
 
     fn stop_successor(&self) {
@@ -559,6 +587,20 @@ fn a_first_pattern_followed_by_refills_or_a_refused_open_takes_no_second_fill() 
     assert_eq!(refused, 1, "the returned disk's open was refused");
     assert_eq!(a.asked, 0);
     assert_eq!(listed(&returned.held()), standing);
+
+    let reopened = replaced(reach);
+    reopened.stop_successor();
+    reopened.identify(reach.a.0);
+    let again = (1, reach.former().1 + 1);
+    reopened.start(reach.recorded() + 1, &cold(again), None);
+    let (standing, mut a) = (listed(&reopened.held()), owner(&pattern, again));
+    let unread = reopened.fill(&mut a);
+    assert_eq!(
+        unread, 2,
+        "an open at the former generation takes no second pattern"
+    );
+    assert_eq!(a.asked, 0);
+    assert_eq!(listed(&reopened.held()), standing);
 }
 
 #[test]
@@ -837,16 +879,56 @@ fn a_check_or_a_fill_of_another_event_reads_no_generation_record_and_refills_are
 
         let cycle = replaced(reach);
         let mut b = owner(&pattern, (2, 1));
-        for check in ["the first check refills", "the second reads its refills"] {
-            let (exit, result) = cycle.check_under((Event::Replace, Arm::Event), Some(&mut b));
-            assert_eq!(exit, 0, "{check}, {reach:?}");
-            assert_eq!(verdict(&result), (true, "Open", None), "{check}, {reach:?}");
-        }
+        let (exit, result) = cycle.check_under((Event::Replace, Arm::Event), Some(&mut b));
+        assert_eq!(exit, 0, "the replace check refills, {reach:?}");
+        assert_eq!(verdict(&result), (true, "Open", None), "{reach:?}");
         assert_eq!(b.held, kept(&pattern, 1), "the refilled keys, {reach:?}");
         let refilled = cycle.ledger().lines.len();
         assert!(
             refilled > pattern.acts().len(),
             "refill rows stand behind the pattern"
+        );
+        cycle.give_back(&reach.superseded(), Some(Ended::Failed));
+        let (exit, result) = cycle.check(Arm::Event, None);
+        assert_eq!(exit, 0, "refill rows are no second pattern, {reach:?}");
+        assert_eq!(verdict(&result), FAILED, "{reach:?}");
+    }
+}
+
+#[test]
+fn starts_that_left_neither_an_open_nor_a_tenure_record_are_passed_over() {
+    let _quiet = super::binding::spawn_quiet();
+    let pattern = pattern();
+    for reach in REACHES {
+        let (cycle, made) = (Cycle::new(reach), reach.recorded());
+        assert_eq!(cycle.fill(&mut owner(&pattern, (1, 1))), 0);
+        cycle.end(1, Ended::Clean);
+        cycle.identify(reach.b.0);
+        if !reach.played {
+            let blank = refusal("BlankDevice", Some((1, 2)));
+            cycle.start(2, &blank, Some(Ended::Failed));
+        }
+        cycle.intend();
+        cycle.change(&reach.change());
+        cycle.bare(made);
+        cycle.start(made + 1, &cold((2, 1)), None);
+        assert_eq!(cycle.fill(&mut owner(&pattern, (2, 1))), 0, "{reach:?}");
+        cycle.end(made + 1, Ended::Clean);
+        cycle.identify(reach.a.0);
+        cycle.bare(made + 2);
+        cycle.start(made + 3, &reach.superseded(), Some(Ended::Failed));
+        let (exit, result) = cycle.check(Arm::Event, None);
+        assert_eq!(exit, 0, "{reach:?}");
+        assert_eq!(verdict(&result), (true, SUPERSEDED, Some("shown")));
+
+        let entered = super::exercise::tenure_record(cycle.base(), made + 2);
+        publish(&cycle.held(), &record_name("tenure", made + 2), &entered);
+        let (exit, result) = cycle.check(Arm::Event, None);
+        assert_eq!(exit, 0, "{reach:?}");
+        assert_eq!(
+            verdict(&result),
+            FAILED,
+            "a start that entered and left no open"
         );
     }
 }
@@ -1011,7 +1093,7 @@ fn stored(generation: u64, attempts: u32, active: &str) -> Held {
         active: active.to_owned(),
         own: true,
         single: true,
-        committed: true,
+        label: None,
     }
 }
 
@@ -1086,6 +1168,8 @@ fn the_store_s_own_refusal_reads_superseded_with_the_last_tenure_of_the_former_g
         let volume = Some(a.1.to_owned());
         let marked = stated(Some(super::owner::MARKED.to_owned()));
         let third = stated(Some(said(b.1, "vol-0c")));
+        let fourth = stated(Some(said("vol-0d", a.1)));
+        let other = Some("vol-0c".to_owned());
         let sessioned = OpenRecord {
             session: Some(session),
             generation: Some(1),
@@ -1096,7 +1180,19 @@ fn the_store_s_own_refusal_reads_superseded_with_the_last_tenure_of_the_former_g
             ..own.clone()
         };
         type Row<'r> = (&'r str, (&'r str, Option<String>), Read<'r>, &'r OpenRecord);
-        let rows: [Row<'_>; 11] = [
+        let rows: [Row<'_>; 13] = [
+            (
+                "a stated name that is not the former's",
+                (a.0, other),
+                unasked,
+                &third,
+            ),
+            (
+                "a store's name that is not the successor's",
+                (a.0, volume.clone()),
+                unasked,
+                &fourth,
+            ),
             (
                 "a refusal with no text of the store",
                 (a.0, volume.clone()),
@@ -1147,6 +1243,10 @@ fn the_store_s_own_refusal_reads_superseded_with_the_last_tenure_of_the_former_g
             refused(&exercise, named(), named_b, own.clone()),
             superseded
         );
+        std::fs::remove_file(cycle.held().join(record_name(INTENT, 2))).unwrap();
+        let kept = refused(&exercise, named(), unasked, own.clone());
+        assert_eq!(kept, own, "no intent record names the two volumes");
+        cycle.intend();
 
         let mut unactivated = reach.change();
         unactivated.former.attempts = 0;

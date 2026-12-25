@@ -90,6 +90,7 @@ fn returning(base: &Base) -> Exercise {
         event: Event::Plain,
         arm: Arm::Event,
         peer: None,
+        boundary: None,
     }
 }
 

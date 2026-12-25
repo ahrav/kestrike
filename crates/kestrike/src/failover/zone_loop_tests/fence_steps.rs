@@ -558,3 +558,54 @@ fn a_marked_owners_instance_listed_beside_an_instance_no_entry_binds_is_detached
     );
     assert!(fence.marked(), "the mark stands");
 }
+
+#[test]
+fn an_owners_end_reads_the_newest_listing_an_earlier_step_of_the_call_read() {
+    use crate::failover::attachments::Unlisted;
+    for (case, shows, read) in [
+        ("the standby listed", true, true),
+        ("the standby gone", false, true),
+        ("an unread answer", true, false),
+    ] {
+        let (mut cell, owner) = fenced_cell();
+        let standby = cell.shard(1).standby.unwrap();
+        let volume = cell.shard(1).active;
+        let third = free_host(&cell, &[]);
+        let bound = instance(third.get());
+        plant_volume(&cell, 1, |held| {
+            let seq = held.push(EventKind::Attach, third, ERA).unwrap();
+            let entry = held.events.iter_mut().find(|entry| entry.seq == seq);
+            let entry = entry.unwrap();
+            (entry.kind, entry.instance) = (EventKind::Ended, Some(bound));
+        });
+        cell.fixture.world.attach(volume, bound);
+        let entry = nomination(&cell, FRESH_US);
+        let mut survey = cell.survey_of(|number| match number == standby.get() {
+            true => vec![entry],
+            false => Vec::new(),
+        });
+        let end = |step: &Step| matches!(step, Step::End { host, .. } if *host == owner);
+        let steps = &mut survey.edit().plan.steps;
+        assert!(steps.iter().any(end), "{case}: {steps:?}");
+        assert!(steps.iter().any(|step| detaches(step, third)), "{case}");
+        steps.sort_by_key(end);
+        let listed = [owner, standby, third].map(|host| instance(host.get()));
+        let mut ids = listed.map(|id| id.as_str().to_owned()).to_vec();
+        if !shows {
+            ids.remove(1);
+        }
+        let answer = if read { Ok(ids) } else { Err(Unlisted) };
+        let answers = &mut cell.fixture.world.faults.answers;
+        answers.insert(volume, [answer].into());
+        let outcomes = cell.actuate(&survey);
+        cell.after_actuate();
+        let ended = verdict(&outcomes, end);
+        let expected = match shows && read {
+            true => Verdict::Advance,
+            false => Verdict::Wait(Reason::Moved),
+        };
+        assert_eq!(ended, Some(expected), "{case}");
+        let live = cell.volume(1).live(owner).is_some();
+        assert_eq!(live, !(shows && read), "{case}");
+    }
+}

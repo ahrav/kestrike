@@ -231,10 +231,7 @@ impl<'s, 'a> Filling<'s, 'a> {
         if progress.submitted_units < progress.len_units {
             let mut io = WorkBudget::with_io(0, usize::MAX, usize::MAX);
             match (self.fill).receive(volume, &self.bytes[self.taken..], &mut io) {
-                Ok(count) => {
-                    self.taken += count;
-                    super::holds::staged(self.id, || self.fill.progress(volume));
-                }
+                Ok(count) => self.taken += count,
                 Err(
                     ReceiveError::PoolExhausted
                     | ReceiveError::TableFull
@@ -243,6 +240,7 @@ impl<'s, 'a> Filling<'s, 'a> {
                 ) => {}
                 Err(_) => return Stage::Failed,
             }
+            super::holds::staged(self.id, || self.fill.progress(volume));
         }
         Stage::Pending
     }
@@ -733,6 +731,9 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
     fn poll(&mut self) {
         self.rig.step(self.volume, &mut self.events);
         super::holds::polled(|id| {
+            if self.rig.read_failure().is_some() || self.volume.is_lost() {
+                return None;
+            }
             let filling = self.fills.iter().find(|filling| filling.id == id)?;
             Some(filling.fill.progress(self.volume))
         });

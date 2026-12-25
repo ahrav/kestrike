@@ -31,7 +31,7 @@ use super::exercise::{
     started,
 };
 use super::inputs::{Base, Reader};
-use super::ledger::{Book, Ledger};
+use super::ledger::{Book, Ledger, Line};
 use super::measure::{Ahead, Left, Reads, Steps, Unlocated, Untenured, tagged};
 use super::ops::{Op, Outcome, Request};
 use super::owner::{Cpus, Refused};
@@ -59,11 +59,14 @@ The owner of a cycle's first start under a word holds one fill: the pattern's fi
 whose class stages the most bytes of the workload's classes, or the pattern's first fill behind an invalidation
 where it holds none of that class. The owner reads the workload again for that act and exits 2 ahead of its
 tenure where the bytes are not the ones it loaded, where the pattern holds no fill behind an invalidation,
-where a cell-hold record of its own start or a later one stands, and where the state directory's entries and
-its reserve with the record, 14, pass 16384. An owner that finds a cell-hold record of an earlier start holds
-nothing. The six states:
+where a cell-hold record of its own start or a later one stands, where a cell-hold record of an earlier start
+is no hold record of this run and cycle, where cell-hold.<ordinal>.tmp stands, and where the state
+directory's entries and its reserve with the record, 14, pass 16384. An owner that finds a whole cell-hold
+record of an earlier start holds nothing, whatever its words name. The hold stands for the pattern's fill
+alone: a fill of the held key at another version or of another class is served as any request. The six states:
   data-begun    the fill's first write is accepted by the driver's table, ahead of the next poll
-  data-sent     behind a poll, a write of the fill is with the device and has not ended
+  data-sent     behind a poll, a write of the fill is with the device and has not ended; a volume that is lost
+                or a rig that read a failure stands none
   data-written  every write of the fill ended with success, ahead of the publish
   published     the index entry is committed in memory, ahead of the settled outcome
   ack-begun     the reply is queued and no byte of it is written
@@ -73,22 +76,57 @@ the start's ordinal, the instant, the fill's key and version and the owner's rea
 microseconds, or null where the clock gave none, and then makes no call on the volume, the device or the
 socket: its thread parks until the process ends, so a stop of its unit ends it by the unit's stop timeout.
 A device that ends every write of the fill inside one poll passes data-sent unheld, and the owner then
-acknowledges the fill.
-fill under a word sends the acts as without one, and exits 2 ahead of its first act where the pattern holds
-no fill behind an invalidation. It appends a row for the held act only behind the owner's acknowledgment,
-which a held owner writes under acked alone, so under acked the ledger holds the held fill's row ahead of the
-INSTANT line and under the five other words a held fill leaves no row. Once cell-hold.<ordinal> of the last start
-reads whole and names the fill's run, cycle, start, instant, key and version, fill prints INSTANT <name> as
-one flushed line, stays for one whole limit from that line and exits 1. It exits 1 with no INSTANT line where
-the owner answers the held act under a word other than acked, where the record names another run, cycle,
-start, instant, key or version or is no record's line, and where the channel ends with no record.
+acknowledges the fill. An asker that leaves ahead of the reply's last byte ends the arming.
+fill with the variable set holds the state directory open and reads and writes through that directory,
+whatever its path names later, and reads the word by the open record of that directory's last start. It sends
+the acts as without a word, and exits 2 ahead of its first act where the state directory is not a directory of
+mode 0700 that its user owns and, under a word of the event arm, where the pattern holds no fill behind an
+invalidation. It judges the word again behind the open record it admits and ahead of its connection, and
+exits 2 there with no ledger and no pattern record written. It appends a row for the held act only behind
+the owner's acknowledgment,
+which a held owner writes under acked alone. Once cell-hold.<ordinal> of the last start reads whole and names
+the fill's run, cycle, start, instant, key and version, fill syncs the state directory, so that the record's
+entry is on disk, and prints INSTANT <name> as one flushed line; standard output has one limit to take it.
+Under acked it prints the line only behind the synced append of the held fill's row, so the ledger holds that
+row ahead of the line; under the five other words a held fill leaves no row. Behind the line fill stays for
+one whole limit, counted from the return of the held act's call, and exits 1. It exits 1 with no INSTANT line
+where the owner answers the held act under a word other than acked, where the record names another run,
+cycle, start, instant, key or version or is no record's line, where the directory's sync fails, and where
+the channel ends with no record.
 check under a word and the event arm prints the cell's RESULT with ok false where the cell's verdict passes
-and, in this order: the open is not cold (check:cold-open); no start stands below the judged one, or that
-start's cell-hold.<ordinal> is absent, is no record's line, is of another run, cycle or start or names another
-instant than the word (check:hold-record); the two starts' records state one boot, or one states none
-(check:same-boot); a key answered a read with a hit ahead of this check's refill of it
-(check:hit-ahead-of-refill). It publishes cell-check.<ordinal> with that result, under the ledger's lock,
-ahead of RESULT.";
+and, in this order: the open is not cold (check:cold-open); no interrupted start is found, or that start's
+cell-hold.<ordinal> is absent, is no record's line, is of another run, cycle or start, or names another
+instant than the word or another key or version than the pattern's held act (check:hold-record); the ledger,
+as it stood ahead of this check's refills, holds other rows than those of the pattern's acts ahead of the
+held one, with the held fill's row under acked alone, or a row under another session than the interrupted
+start's open record states (check:held-ledger); the interrupted start's record states the boot id that check
+reads of its host, the judged start's record states another than that reading,
+or one of the three is unread or has another form than a boot id's (check:same-boot); a key answered a read
+with a hit ahead of this check's refill of it (check:hit-ahead-of-refill). It publishes cell-check.<ordinal>
+with that result and a member hold, under the ledger's lock, ahead of RESULT. The member states what the
+check judged: the instant,
+the interrupted start's ordinal, the boot ids of both starts' records and of the check's host, and the held
+act's key and version, each null where it was not read. A cycle is checked once: check lodges its report only
+at a free name, and exits 2 ahead of its first request where cell-check.<ordinal> of the last start stands.
+The interrupted start is the latest start below the judged one whose open record reads warm or cold. The
+search for it passes a start with a refused open and a start with neither an open record nor a tenure record,
+and finds none at a start with a tenure record and no open record and at a record that does not read.
+A passed start whose open record names a session or the reason code publication, or does not read, reached
+the disk, and check then reads check:hold-record.
+check chooses between these rules and the cell's own by the open record of the last start, ahead of its
+first request, and holds that choice to the open it judges: where the two differ it refuses its connection,
+sends no request, adds no row and exits 1 with no RESULT. Behind a fixture owner's open record, a check with
+no word or under the control arm exits 2 where the state directory holds a cell-hold record. Behind
+another owner's open record than the fixture's, check exits 2 where the state directory holds a cell-hold
+record, under either arm and whatever its word, ahead of its first request and at the open it judges.
+An owner behind an earlier start's whole hold record refuses a medium that reads unformatted, with the open's
+reason code Unformatted, whatever its own words name: a format there would hand check an empty cache that
+reads as a cold open. On a disk that one host reaches, the blank medium's code is BlankDevice.
+What the states and the check leave unshown: at data-sent the owner has collected no end of a write, and the
+disk normally ends the write ahead of the reset, so a pass is no evidence of a write in flight at the cut.
+The two boot ids say that another boot was read. They say nothing of the host's name, of the way the host went
+down, or of a stop ahead of it: the controller's own record of the reset holds these. A hit behind a refill
+has the old tenure's key, version and bytes, so a pass says nothing of hits behind the refills.";
 
 /// One named state of a fill, in the order a fill passes them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -141,21 +179,30 @@ fn refused(rule: &str) -> String {
     format!("{}: {rule}\n{WORDS}", Reader::name(INSTANT))
 }
 
-/// `named` returns the instant that the command's words arm: `None` for an unset word and under the control arm.
+/// `worded` reads the arm and the instant's word, each held to its own words under either arm.
 ///
 /// # Errors
 ///
-/// `named` returns the arm's name for an arm that is neither `event` nor `control`, and the instant's name with
-/// [`WORDS`] for a word outside [`Instant::ALL`] or a value that is not UTF-8, under either arm.
-pub(crate) fn named(var: Var<'_>) -> Result<Option<Instant>, String> {
+/// `worded` returns the arm's name for an arm that is neither `event` nor `control`, and the instant's name
+/// with [`WORDS`] for a word outside [`Instant::ALL`] or a value that is not UTF-8.
+fn worded(var: Var<'_>) -> Result<(Arm, Option<Instant>), String> {
     let reader = Reader(var);
     let arm = Arm::parse(reader.set(ARM)?.as_deref()).ok_or_else(|| Reader::name(ARM))?;
     let rule = "unset, or one of the six named states of a fill";
     let Some(word) = reader.set(INSTANT).map_err(|_| refused(rule))? else {
-        return Ok(None);
+        return Ok((arm, None));
     };
     let instant = Instant::parse(&word).ok_or_else(|| refused(rule))?;
-    Ok((arm == Arm::Event).then_some(instant))
+    Ok((arm, Some(instant)))
+}
+
+/// `named` returns the instant that the command's words arm: `None` for an unset word and under the control arm.
+///
+/// # Errors
+///
+/// `named` returns the errors of [`worded`].
+pub(crate) fn named(var: Var<'_>) -> Result<Option<Instant>, String> {
+    worded(var).map(|(arm, word)| word.filter(|_| arm == Arm::Event))
 }
 
 /// `Worded` is the owner object of a fixture start: the kind's own, with the two variables of a hold among the
@@ -276,6 +323,11 @@ impl Owner for Worded {
         self.0.recorded_serial()
     }
 
+    #[cfg(test)]
+    fn stated_volume(&self) -> Option<String> {
+        self.0.stated_volume()
+    }
+
     fn release_under(
         &self,
         lock: super::binding::OwnerLock,
@@ -345,27 +397,11 @@ impl Record {
             .ok_or_else(|| format!("{name} is no hold record"))
     }
 
-    /// `of` returns `Ok` where the record is of `form`, `base`'s run and cycle, `ordinal` and `instant`.
-    fn of(&self, base: &Base, ordinal: u64, instant: Instant) -> Result<(), String> {
-        let own = self.form == HOLD_FORM
+    fn owned(&self, base: &Base, ordinal: u64) -> bool {
+        self.form == HOLD_FORM
             && self.run == base.run
             && self.cycle == base.cycle
-            && self.ordinal == ordinal;
-        if !own {
-            return Err(format!(
-                "{} is of another form, run, cycle or start",
-                record_name(HOLD, ordinal)
-            ));
-        }
-        if self.instant != instant.word() {
-            return Err(format!(
-                "{} names the instant {:?}, and the command's word is {}",
-                record_name(HOLD, ordinal),
-                self.instant,
-                instant.word()
-            ));
-        }
-        Ok(())
+            && self.ordinal == ordinal
     }
 }
 
@@ -400,7 +436,8 @@ struct Hold {
     run: String,
     cycle: u64,
     ordinal: u64,
-    key: u64,
+    /// The held act as the pattern sends it: operation, key, version and class.
+    fill: Request,
     /// The id and the operation of the request the server last started.
     flight: Option<(u64, Request)>,
     stage: Stage,
@@ -412,6 +449,7 @@ thread_local! {
     /// `ARMED` is true while [`HELD`] holds a hold on this thread.
     static ARMED: Cell<bool> = const { Cell::new(false) };
     static HELD: RefCell<Option<Hold>> = const { RefCell::new(None) };
+    static BEHIND: Cell<bool> = const { Cell::new(false) };
 }
 
 /// `Installed` removes its thread's hold at its drop, on return and on unwind.
@@ -425,10 +463,10 @@ impl Drop for Installed {
     }
 }
 
-/// `installed` arms the calling thread's tenure of start `ordinal` to hold the fill of `key` at `instant`.
+/// `installed` arms the calling thread's tenure of start `ordinal` to hold the request `fill` at `instant`.
 /// `park` runs once, at the hold, behind the record's lodging.
 pub(crate) fn installed(
-    (instant, key): (Instant, u64),
+    (instant, fill): (Instant, Request),
     (base, ordinal): (&Base, u64),
     clock: Box<dyn FnMut() -> Option<u64>>,
     park: Park,
@@ -439,7 +477,7 @@ pub(crate) fn installed(
         run: base.run.clone(),
         cycle: base.cycle,
         ordinal,
-        key,
+        fill,
         flight: None,
         stage: Stage::Waiting { invalidated: false },
         clock,
@@ -470,7 +508,7 @@ impl Hold {
             cycle: self.cycle,
             ordinal: self.ordinal,
             instant: self.instant.word().to_owned(),
-            key: self.key,
+            key: self.fill.key,
             version,
             at_us: (self.clock)(),
         };
@@ -515,21 +553,17 @@ fn hooked(act: impl FnOnce(&mut Hold) -> Option<(Standing, Park)>) {
     }
 }
 
-/// The server calls `asked` with each request it starts. A fill of the hold's key behind that key's
+/// The server calls `asked` with each request it starts. The hold's fill, equal in key, version and class, behind its key's
 /// acknowledged invalidation becomes the target; a request behind the target ends the arming.
 pub(crate) fn asked(id: u64, request: Request) {
     hooked(|hold| {
         hold.flight = Some((id, request));
         hold.stage = match hold.stage {
-            Stage::Waiting { invalidated: true }
-                if request.op == Op::Fill && request.key == hold.key =>
-            {
-                Stage::Target {
-                    id,
-                    version: request.version,
-                    replying: false,
-                }
-            }
+            Stage::Waiting { invalidated: true } if request == hold.fill => Stage::Target {
+                id,
+                version: request.version,
+                replying: false,
+            },
             Stage::Target { .. } => Stage::Over,
             stage => stage,
         };
@@ -545,7 +579,7 @@ pub(crate) fn answered(id: Option<u64>, outcome: Outcome, owed: Option<usize>) {
         let acked = outcome == Outcome::Acked && owed.is_some();
         match hold.stage {
             Stage::Waiting { invalidated: false }
-                if acked && request.op == Op::Invalidate && request.key == hold.key =>
+                if acked && request.op == Op::Invalidate && request.key == hold.fill.key =>
             {
                 hold.stage = Stage::Waiting { invalidated: true };
                 None
@@ -592,6 +626,17 @@ pub(crate) fn written() {
     });
 }
 
+/// The server calls `left` when it closes the connection. If closing the connection discards the target's
+/// queued reply, `left` ends the arming.
+pub(crate) fn left() {
+    hooked(|hold| {
+        if matches!(hold.stage, Stage::Target { replying: true, .. }) {
+            hold.stage = Stage::Over;
+        }
+        None
+    });
+}
+
 /// The fill `id` calls `staged` behind a receive. `data-begun` stands once `progress` reads a submitted unit.
 pub(crate) fn staged(id: u64, progress: impl FnOnce() -> WriteProgress) {
     hooked(|hold| {
@@ -604,7 +649,8 @@ pub(crate) fn staged(id: u64, progress: impl FnOnce() -> WriteProgress) {
     });
 }
 
-/// The owner calls `polled` behind each poll with a reader of a pending fill's progress. `data-sent` stands
+/// The owner calls `polled` behind each poll with a reader of a pending fill's progress, which reads nothing
+/// where the rig read a failure or the volume is lost. `data-sent` stands
 /// where the target fill has not failed and holds a write command outstanding.
 pub(crate) fn polled(progress: impl FnOnce(u64) -> Option<WriteProgress>) {
     hooked(|hold| match hold.stage {
@@ -655,9 +701,34 @@ pub(crate) fn held_act(pattern: &Pattern) -> Option<(usize, Act)> {
     first
 }
 
+/// What [`arm`] leaves on the owner's thread for its tenure: an installed hold, or the mark of an owner that
+/// stands behind an earlier start's hold record.
+#[must_use = "the thread's hold or mark is removed when this value drops"]
+pub(crate) enum Armed {
+    Hold(Installed),
+    Behind(Behind),
+}
+
+/// `Behind` clears its thread's mark at its drop, on return and on unwind.
+pub(crate) struct Behind(std::marker::PhantomData<*const ()>);
+
+impl Drop for Behind {
+    fn drop(&mut self) {
+        BEHIND.set(false);
+    }
+}
+
+/// `formats` is false on the thread of an owner behind an earlier start's hold record. Its cold open then
+/// refuses an unformatted medium with `Unformatted`: a format behind the cut would hand the check an empty
+/// cache that reads as a cold open.
+pub(crate) fn formats() -> bool {
+    !BEHIND.get()
+}
+
 /// `arm` installs the hold of the owner of start `ordinal` for the tenure that runs next on the calling thread.
-/// It returns `None`, with nothing installed, where the owner's words name no instant and where a hold record
-/// of an earlier start of the cycle stands. `loaded` is the SHA-256 of the workload the owner loaded.
+/// It returns [`Armed::Behind`] where a whole hold record of an earlier start of the cycle stands, whatever the
+/// owner's words name, and `None` where no such record stands and the words name no instant.
+/// `loaded` is the SHA-256 of the workload the owner loaded.
 ///
 /// # Errors
 ///
@@ -668,10 +739,8 @@ pub(crate) fn arm(
     var: Var<'_>,
     exercise: &Exercise,
     (ordinal, loaded): (u64, &str),
-) -> Result<Option<Installed>, String> {
-    let Some(instant) = named(var)? else {
-        return Ok(None);
-    };
+) -> Result<Option<Armed>, String> {
+    let instant = named(var)?;
     let dir = exercise.base.state.as_path();
     let held =
         ordinals(dir, HOLD).map_err(|error| format!("the hold records: {:?}", error.kind()))?;
@@ -680,8 +749,28 @@ pub(crate) fn arm(
             "a hold record of start {ordinal} or of a later start stands"
         ));
     }
+    for &start in &held {
+        let whole =
+            Record::read(dir, start)?.is_some_and(|record| record.owned(&exercise.base, start));
+        if !whole {
+            let name = record_name(HOLD, start);
+            return Err(format!(
+                "{name} is no hold record of this run, cycle and start"
+            ));
+        }
+    }
     if !held.is_empty() {
+        BEHIND.set(true);
+        return Ok(Some(Armed::Behind(Behind(std::marker::PhantomData))));
+    }
+    let Some(instant) = instant else {
         return Ok(None);
+    };
+    let name = record_name(HOLD, ordinal);
+    if state::staged(dir, &name) {
+        return Err(format!(
+            "{name}.tmp stands, and the hold's record could not be lodged"
+        ));
     }
     reserved(dir, "owner", OWNER_RESERVE + 1)?;
     let workload = commands::admitted_workload(exercise)?;
@@ -693,74 +782,259 @@ pub(crate) fn arm(
     }
     let (pattern, _) = exercise.shaped(&workload, None)?;
     let (_, act) = held_act(&pattern).ok_or(NO_ACT)?;
+    let fill = Request {
+        op: act.op,
+        key: act.key,
+        version: act.version,
+        class: pattern.class(act.key),
+    };
     let clock = Box::new(super::measure::clock_us);
-    Ok(Some(installed(
-        (instant, act.key),
+    Ok(Some(Armed::Hold(installed(
+        (instant, fill),
         (&exercise.base, ordinal),
         clock,
         parked(),
-    )))
+    ))))
 }
 
-/// `held_by` returns the instant a `fill` or a `check` of `exercise` works under: `None` where the instant's
-/// variable is unset, where the last start left no open record that reads, where that record names the gated
-/// owner, and under the control arm.
+/// `held_under` returns the instant a fill's words arm behind `open`: what [`named`] reads behind a fixture
+/// owner's open record, and `None` behind a gated owner's, whose commands read the word themselves.
+fn held_under(var: Var<'_>, open: &Opening) -> Result<Option<Instant>, String> {
+    match open.composition {
+        Composition::Fixture => named(var),
+        Composition::Cache { .. } => Ok(None),
+    }
+}
+
+const UNNAMED: &str =
+    "KESTRIKE_CELL_INSTANT: the cycle holds a hold record, and the check's words arm no instant";
+const OTHER_CHECK: &str =
+    "the open the check judges asks for another check than the one under its word";
+const REOPENED: &str = "KESTRIKE_CELL_INSTANT: the cycle holds a hold record, and the open the check judges is no fixture owner's";
+const UNPUBLISHED: &str = "publication";
+
+/// `judged_under` returns the instant a check judges the open `open` of the state directory `dir` under: the
+/// word's instant behind a fixture owner's open record under the event arm, and `None` behind a gated
+/// owner's record and under the control arm. With no word under the event arm it returns `None` only where
+/// the directory holds no hold record.
 ///
 /// # Errors
 ///
-/// `held_by` returns the errors of [`named`] behind a fixture owner's open record.
-pub(crate) fn held_by(var: Var<'_>, exercise: &Exercise) -> Result<Option<Instant>, String> {
-    if var(&Reader::name(INSTANT)).is_none() {
-        return Ok(None);
+/// `judged_under` returns the errors of [`worded`], the error kind of the hold records' listing, and
+/// [`UNNAMED`] for a fixture owner's cycle that holds a hold record where the event arm names no instant.
+fn judged_under(var: Var<'_>, dir: &Path, open: &Opening) -> Result<Option<Instant>, String> {
+    let held = || {
+        let held = ordinals(dir, HOLD);
+        let held = held.map_err(|error| format!("the hold records: {:?}", error.kind()))?;
+        Ok::<_, String>(!held.is_empty())
+    };
+    if open.composition != Composition::Fixture {
+        return match held()? {
+            true => Err(REOPENED.to_owned()),
+            false => Ok(None),
+        };
     }
-    let (dir, base) = (exercise.base.state.as_path(), &exercise.base);
-    let last = last_start(dir).ok().filter(|&last| last > 0);
-    let open = last.and_then(|last| opening(dir, last, base).ok().flatten());
-    match open {
-        Some((open, _)) if open.composition == Composition::Fixture => named(var),
-        _ => Ok(None),
+    match worded(var)? {
+        (Arm::Event, Some(instant)) => Ok(Some(instant)),
+        (Arm::Control, _) | (Arm::Event, None) => match held()? {
+            true => Err(UNNAMED.to_owned()),
+            false => Ok(None),
+        },
     }
 }
 
-/// `filled` is the cell's `fill` for `exercise`: the fill of [`commands::filled`] where [`held_by`] names no
-/// instant, and under an instant that fill up to the held act, with the wait of [`held_fill`] at it. `out`
-/// takes the `INSTANT` line and `clock` bounds the waits.
+/// `ahead` reads the open record of the state directory's last start and returns `choose` for it. It returns
+/// `None` where the directory holds no start and where the last start left no open record: the cell's own
+/// command then reads the directory and refuses it in its own words.
+///
+/// # Errors
+///
+/// `ahead` returns the listing's error kind, the refusal of an open record that stands and does not read,
+/// and the errors of `choose`.
+fn ahead(
+    exercise: &Exercise,
+    choose: impl FnOnce(&Opening) -> Result<Option<Instant>, String>,
+) -> Result<Option<Instant>, String> {
+    let (dir, base) = (exercise.base.state.as_path(), &exercise.base);
+    let last = last_start(dir).map_err(|error| format!("the start history: {:?}", error.kind()))?;
+    if last == 0 {
+        return Ok(None);
+    }
+    match opening(dir, last, base)? {
+        Some((open, _)) => choose(&open),
+        None => Ok(None),
+    }
+}
+
+/// `filled_ahead` is the instant a fill of `exercise` would run under by the last start's open record, read
+/// ahead of the fill's own reads so that a refused word exits 2 with no record added.
+///
+/// # Errors
+///
+/// As [`ahead`] with [`held_under`].
+pub(crate) fn filled_ahead(var: Var<'_>, exercise: &Exercise) -> Result<Option<Instant>, String> {
+    if var(&Reader::name(INSTANT)).is_none() {
+        return Ok(None);
+    }
+    ahead(exercise, |open| held_under(var, open))
+}
+
+/// `checked_ahead` is the instant a check of `exercise` would judge under by the last start's open record, read
+/// ahead of the check's own reads so that a refused or missing word exits 2 ahead of any request. The check
+/// holds its choice to the open it judges: [`plainly`] and [`held_check`] read [`judged_under`] again for the
+/// open record the cell's check connects under.
+///
+/// # Errors
+///
+/// As [`ahead`] with [`judged_under`].
+pub(crate) fn checked_ahead(var: Var<'_>, exercise: &Exercise) -> Result<Option<Instant>, String> {
+    ahead(exercise, |open| {
+        judged_under(var, &exercise.base.state, open)
+    })
+}
+
+/// `plainly` holds the cell's own check to the open it judges: it returns `Ok` where [`judged_under`] reads
+/// no instant for `opening`. A check that [`checked_ahead`] sent to the cell's own check calls it at its
+/// connection, ahead of any request.
+///
+/// # Errors
+///
+/// `plainly` returns the errors of [`judged_under`], and a refusal where that open asks for the held check.
+pub(crate) fn plainly(var: Var<'_>, exercise: &Exercise, opening: &Opening) -> Result<(), String> {
+    match judged_under(var, &exercise.base.state, opening)? {
+        None => Ok(()),
+        Some(instant) => Err(format!(
+            "the judged open asks for the check under {}, and the check read no such open ahead of it",
+            instant.word()
+        )),
+    }
+}
+
+pub(crate) type Plain<'a, C> =
+    Box<dyn FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String> + 'a>;
+
+pub(crate) fn plain_check<'a, C: Call + 'a, L: 'a>(
+    var: Var<'a>,
+    (listening, connect): (
+        L,
+        impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String> + 'a,
+    ),
+    check: impl FnOnce((L, Plain<'a, C>)) -> i32,
+) -> i32 {
+    let reopened = std::rc::Rc::new(Cell::new(false));
+    let noted = std::rc::Rc::clone(&reopened);
+    let plain: Plain<'a, C> = Box::new(
+        move |exercise: &Exercise, pattern: &Pattern, opening: &Opening| {
+            if let Err(reason) = plainly(var, exercise, opening) {
+                noted.set(reason == REOPENED);
+                return Err(match noted.get() {
+                    true => format!("{reason}\n{USAGE}"),
+                    false => reason,
+                });
+            }
+            connect(exercise, pattern, opening)
+        },
+    );
+    let exit = check((listening, plain));
+    match reopened.get() {
+        true => 2,
+        false => exit,
+    }
+}
+
+/// `filled` is the cell's `fill` for `exercise`, run by the user `owner`. Under a word of the event arm it
+/// holds the state directory open and reads and writes through that directory, whatever its configured path
+/// names later. Ahead of its connection it exits 2 for a word [`filled_ahead`] refuses, for a state directory
+/// [`state_held`] refuses and for a pattern with no act to hold. Behind the connection the open record the
+/// fill admitted decides: with no instant behind it the acts go as [`exercise::filled`] sends them, and under
+/// an instant [`held_fill`] sends them. `out` takes the `INSTANT` line and `clock` bounds the waits.
 pub(crate) fn filled<C: Call>(
+    var: Var<'_>,
+    (exercise, owner): (&Exercise, u32),
+    connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
+    (out, clock): (&mut (impl Write + Send), &mut dyn FnMut() -> Option<u64>),
+) -> i32 {
+    let held = match var(&Reader::name(INSTANT)) {
+        None => Ok(None),
+        Some(_) => outside_state(&exercise.base.state, &inputs(exercise))
+            .and_then(|()| state_held(&exercise.base.state, owner))
+            .map(Some),
+    };
+    let held = match held {
+        Ok(held) => held,
+        Err(reason) => return usage(&reason),
+    };
+    let within = held.as_ref().map(|held| {
+        let mut exercise = exercise.clone();
+        exercise.base.state = pinned(held);
+        exercise
+    });
+    let exercise = within.as_ref().unwrap_or(exercise);
+    let ahead = filled_ahead(var, exercise).and_then(|held| match held {
+        None => Ok(()),
+        Some(_) => exercise
+            .snapshot()
+            .and_then(|workload| exercise.shaped(&workload, None))
+            .and_then(|(pattern, _)| held_act(&pattern).map(drop).ok_or(NO_ACT.to_owned())),
+    });
+    if let Err(reason) = ahead {
+        return usage(&reason);
+    }
+    filled_behind(var, exercise, connect, (out, clock))
+}
+
+pub(crate) fn filled_behind<C: Call>(
     var: Var<'_>,
     exercise: &Exercise,
     connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
     (out, clock): (&mut (impl Write + Send), &mut dyn FnMut() -> Option<u64>),
 ) -> i32 {
-    let instant = match held_by(var, exercise) {
-        Ok(None) => return commands::filled(exercise, connect),
-        Ok(Some(instant)) => instant,
-        Err(reason) => return usage(&reason),
+    let refused = Cell::new(false);
+    let connect = |exercise: &Exercise, pattern: &Pattern, opening: &Opening| {
+        if let Err(reason) = held_under(var, opening) {
+            refused.set(true);
+            return Err(format!("{reason}\n{USAGE}"));
+        }
+        connect(exercise, pattern, opening)
     };
-    let held = outside_state(&exercise.base.state, &inputs(exercise))
-        .and_then(|()| exercise.snapshot())
-        .and_then(|workload| exercise.shaped(&workload, None))
-        .and_then(|(pattern, _)| held_act(&pattern).ok_or_else(|| NO_ACT.to_owned()));
-    let at = match held {
-        Ok((at, _)) => at,
-        Err(reason) => return usage(&reason),
-    };
-    commands::filled_by(exercise, connect, |call, book, (last, session), pattern| {
-        let start = (&exercise.base, last, session);
-        held_fill(call, book, start, (pattern, at), instant, (out, clock))
-    })
+    let exit = commands::filled_by(
+        exercise,
+        connect,
+        |call, book, (open, last, session), pattern| match held_under(var, open)? {
+            None => exercise::filled(call, book, session, pattern),
+            Some(instant) => {
+                let (at, _) = held_act(pattern).ok_or(NO_ACT)?;
+                let start = (&exercise.base, last, session);
+                held_fill(call, book, start, (pattern, at), instant, (out, clock))
+            }
+        },
+    );
+    match refused.get() {
+        true => 2,
+        false => exit,
+    }
+}
+
+/// `Ended` raises its flag at its drop, so the reader of the hold record ends where the fill's scope unwinds.
+struct Ended<'f>(&'f AtomicBool);
+
+impl Drop for Ended<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
 }
 
 /// `held_fill` sends the pattern's acts up to the held act, the act at place `at`, as the cell's fill sends
 /// them, and then the held act. While that act's call waits for its reply, a second thread reads for the hold
-/// record of start `ordinal` ([`watched`]). Under `acked` the call returns with the acknowledgment, the row is
-/// appended, and `held_fill` waits one limit for that thread's line. Behind the `INSTANT` line it stays for
-/// one whole limit.
+/// record of start `ordinal` ([`watched`]). Under `acked` that thread prints only behind the append of the
+/// held act's row, and `held_fill` waits one limit for its line. Behind the `INSTANT` line `held_fill` stays
+/// for one whole limit, counted from the return of the held act's call.
 ///
 /// # Errors
 ///
 /// `held_fill` always returns an error: the refusal of an act ahead of the held one, the refusal of the hold
-/// record or of the line's write, the held act's own error where no record stands behind it, and behind the
-/// `INSTANT` line the statement that the hold stood for the limit.
+/// record, of its directory's sync or of the line's write, the held act's own error where no line was
+/// printed, and behind the `INSTANT` line the statement that the hold stood for the limit.
 fn held_fill(
     call: &mut dyn Call,
     book: &mut Book,
@@ -786,11 +1060,16 @@ fn held_fill(
         version: act.version,
         at_us: None,
     };
-    let (dir, done) = (base.state.as_path(), AtomicBool::new(false));
+    let dir = base.state.as_path();
+    let (done, appended) = (AtomicBool::new(false), AtomicBool::new(false));
+    let gate = (instant == Instant::Acked).then_some(&appended);
     let (acted, printed) = std::thread::scope(|scope| {
-        let watcher = scope.spawn(|| watched(dir, &expected, &done, out));
+        let watcher =
+            scope.spawn(|| watched(dir, &expected, (&done, gate), &state::sync_directory, out));
+        let _ended = Ended(&done);
         let acted = exercise::acted(call, book, session, pattern, act);
         if acted.is_ok() && instant == Instant::Acked {
+            appended.store(true, Ordering::Release);
             let end = super::tools::window(clock, base.limit_s);
             while !watcher.is_finished()
                 && end.is_some_and(|end| super::measure::inside(clock(), end))
@@ -821,23 +1100,27 @@ fn held_fill(
     }
 }
 
-/// `watched` reads `cell-hold.<ordinal>` in `dir` once per [`WATCH`] until it stands or `done` is raised, and
-/// reads it once more behind `done`. For a record that equals `expected` in every member but the clock's
-/// reading it writes the line `INSTANT <word>` to `out`, flushed, and returns `true`. It returns `false` where
-/// no record stands behind `done`.
+/// `watched` reads `cell-hold.<ordinal>` in `dir` once per [`WATCH`] until it prints or `done` is raised, and
+/// reads it once more behind `done`. A record that stands must equal `expected` in every member but the
+/// clock's reading. Where `gate` is given, the record counts only once `gate` is raised. For a record that
+/// counts, `watched` runs `sync` on `dir`, so the record's entry is on disk, writes the line `INSTANT <word>`
+/// to `out`, flushed, and returns `true`. It returns `false` where no record counts behind `done`.
 ///
 /// # Errors
 ///
 /// `watched` returns the refusal of [`Record::read`], a record that names another run, cycle, start, instant,
-/// key or version than `expected`, and the failure of the line's write.
-fn watched(
+/// key or version than `expected`, the failure of `sync` and the failure of the line's write.
+pub(crate) fn watched(
     dir: &Path,
     expected: &Record,
-    done: &AtomicBool,
+    (done, gate): (&AtomicBool, Option<&AtomicBool>),
+    sync: &(dyn Fn(&Path) -> std::io::Result<()> + Sync),
     out: &mut impl Write,
 ) -> Result<bool, String> {
+    let name = record_name(HOLD, expected.ordinal);
     loop {
         let last = done.load(Ordering::Acquire);
+        let open = gate.is_none_or(|gate| gate.load(Ordering::Acquire));
         if let Some(record) = Record::read(dir, expected.ordinal)? {
             let stated = Record {
                 at_us: None,
@@ -845,13 +1128,15 @@ fn watched(
             };
             if stated != *expected {
                 return Err(format!(
-                    "{} names another run, cycle, start, instant, key or version than the fill's held act",
-                    record_name(HOLD, expected.ordinal)
+                    "{name} names another run, cycle, start, instant, key or version than the fill's held act"
                 ));
             }
-            return tagged(out, "INSTANT", &expected.instant)
-                .map(|()| true)
-                .map_err(|error| format!("standard output: {:?}", error.kind()));
+            if open {
+                sync(dir).map_err(|error| format!("{name}: its directory: {:?}", error.kind()))?;
+                return tagged(out, "INSTANT", &expected.instant)
+                    .map(|()| true)
+                    .map_err(|error| format!("standard output: {:?}", error.kind()));
+            }
         }
         if last {
             return Ok(false);
@@ -870,8 +1155,28 @@ fn stay(clock: &mut dyn FnMut() -> Option<u64>, limit_s: u64) {
     }
 }
 
+/// Standard output for the `INSTANT` line. Each write waits at most its limit, in seconds of `CLOCK_MONOTONIC`, for
+/// the descriptor to take it, as the cell's other lines do.
+pub(crate) struct Lined(pub(crate) u64);
+
+impl Write for Lined {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let mut clock = super::measure::clock_us;
+        let mut printed = super::tools::PrintedWithin {
+            clock: &mut clock,
+            limit_s: self.0,
+        };
+        printed.write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 pub(crate) const COLD_OPEN: &str = "check:cold-open";
 pub(crate) const HOLD_RECORD: &str = "check:hold-record";
+pub(crate) const HELD_LEDGER: &str = "check:held-ledger";
 pub(crate) const SAME_BOOT: &str = "check:same-boot";
 pub(crate) const EARLY_HIT: &str = "check:hit-ahead-of-refill";
 
@@ -897,44 +1202,112 @@ impl<C: Call> Call for Watched<'_, C> {
     }
 }
 
+struct Judged {
+    act: Option<Act>,
+    rows: Vec<(Op, u64, u64)>,
+}
+
+impl Judged {
+    fn of(instant: Instant, pattern: &Pattern) -> Self {
+        let held = held_act(pattern);
+        let acked = instant == Instant::Acked;
+        let sent = held.map_or(0, |(at, _)| at + usize::from(acked));
+        let rows = pattern.steps().take(sent);
+        Self {
+            act: held.map(|(_, act)| act),
+            rows: rows.map(|act| (act.op, act.key, act.version)).collect(),
+        }
+    }
+}
+
+/// What a held check read of its cycle, which it states in its report as the member `hold`.
+struct Read<'r> {
+    open: Option<&'r str>,
+    /// The boot id the check read of its host.
+    boot: Option<&'r str>,
+    /// The check compares [`Judged::rows`] with the pre-refill ledger in order.
+    asked: Option<&'r [(Op, u64, u64)]>,
+    rows: &'r [Line],
+    early: bool,
+}
+
 /// `verdict` names the first rule of a held cycle that the judged start `judged` fails, in the order of
-/// [`WORDS`], or `None`. `open` is the word of the judged open and `early` whether a key answered a hit ahead
-/// of its refill. A record or a listing that cannot be read fails its rule.
+/// [`WORDS`], or `None`, with the member `hold` of the check's report: the instant, the interrupted start, the
+/// boot ids of both starts' records and of the check's host, and the held act's key and version. A record, a
+/// listing or a boot id that cannot be read fails its rule and reads `null` in the member.
 fn verdict(
     (dir, base): (&Path, &Base),
     judged: u64,
-    instant: Instant,
-    (open, early): (Option<&str>, bool),
-) -> Option<&'static str> {
-    if open != Some("cold") {
-        return Some(COLD_OPEN);
-    }
-    let below = |starts: Vec<u64>| starts.into_iter().filter(|&start| start < judged).max();
-    let Some(interrupted) = ordinals(dir, "start").ok().and_then(below) else {
-        return Some(HOLD_RECORD);
+    (instant, act): (Instant, Option<Act>),
+    read: &Read<'_>,
+) -> (Option<&'static str>, Value) {
+    let interrupted = exercise::preceding(dir, judged, base).ok().flatten();
+    let interrupted = interrupted.map(|(start, _)| start);
+    let stated = |start: u64| {
+        let started = started(dir, start, base).ok()?;
+        Some(started.boot_id).filter(|boot| super::binding::boot_id(boot))
     };
-    match Record::read(dir, interrupted) {
-        Ok(Some(record)) if record.of(base, interrupted, instant).is_ok() => {}
-        _ => return Some(HOLD_RECORD),
-    }
-    let boot = |start: u64| {
-        started(dir, start, base)
-            .ok()
-            .map(|started| started.boot_id)
+    let (before, opened) = (interrupted.and_then(stated), stated(judged));
+    let now = read.boot.filter(|boot| super::binding::boot_id(boot));
+    let hold = serde_json::json!({
+        "instant": instant.word(),
+        "interrupted": interrupted,
+        "interrupted_boot_id": before,
+        "judged_boot_id": opened,
+        "boot_id": now,
+        "key": act.map(|act| act.key),
+        "version": act.map(|act| act.version),
+    });
+    let recorded = interrupted.is_some_and(|start| {
+        let record = Record::read(dir, start).ok().flatten();
+        let dry = ordinals(dir, "open").ok().is_some_and(|opens| {
+            let mut between = (opens.into_iter()).filter(|&open| start < open && open < judged);
+            between.all(|open| {
+                let open = opening(dir, open, base).ok().flatten();
+                open.is_some_and(|(open, _)| {
+                    open.session.is_none() && open.reason_code != UNPUBLISHED
+                })
+            })
+        });
+        dry && record.is_some_and(|record| {
+            record.owned(base, start)
+                && record.instant == instant.word()
+                && Some((record.key, record.version)) == act.map(|act| (act.key, act.version))
+        })
+    });
+    let apart = match (&before, &opened, now) {
+        (Some(before), Some(opened), Some(now)) => before != now && opened == now,
+        _ => false,
     };
-    let apart = (boot(interrupted).zip(boot(judged)))
-        .is_some_and(|(before, now)| !before.is_empty() && !now.is_empty() && before != now);
-    if !apart {
-        return Some(SAME_BOOT);
-    }
-    early.then_some(EARLY_HIT)
+    let session = interrupted
+        .and_then(|start| opening(dir, start, base).ok().flatten())
+        .and_then(|(open, _)| open.session);
+    let ledgered = read.asked.zip(session).is_some_and(|(asked, session)| {
+        let rows = read.rows.iter();
+        asked.len() == read.rows.len()
+            && rows.zip(asked).all(|(row, asked)| {
+                (row.op, row.key, row.version, row.session) == (asked.0, asked.1, asked.2, session)
+            })
+    });
+    let fact = match () {
+        () if read.open != Some("cold") => Some(COLD_OPEN),
+        () if !recorded => Some(HOLD_RECORD),
+        () if !ledgered => Some(HELD_LEDGER),
+        () if !apart => Some(SAME_BOOT),
+        () if read.early => Some(EARLY_HIT),
+        () => None,
+    };
+    (fact, hold)
 }
 
 /// `held_check` runs the cell's check with its report and its lines held back, judges the cycle by
-/// [`verdict`] where the cell's result reads ok, publishes the report with the result it prints, under the
-/// ledger's lock, and then writes `RESULT` and `CLOCK` to `out`. A status other than 0 of the cell's check
-/// passes through with no line and no report.
+/// [`verdict`] where the cell's result reads ok, publishes the report with the result it prints and the
+/// member `hold`, under the ledger's lock, and then writes `RESULT` and `CLOCK` to `out`. A status other
+/// than 0 of the cell's check passes through with no line and no report. It exits 1, with no line and no
+/// report, where [`judged_under`] reads another instant, or none, for the open the cell's check connected
+/// under than `instant`.
 pub(crate) fn held_check<C: Call>(
+    var: Var<'_>,
     mut exercise: Exercise,
     (owner, seen): (u32, &Seen),
     (listening, connect): (
@@ -952,8 +1325,28 @@ pub(crate) fn held_check<C: Call>(
     };
     exercise.base.state = pinned(&held);
     let (dir, base) = (exercise.base.state.as_path(), &exercise.base);
-    let early = Cell::new(false);
+    let standing = last_start(dir).map(|last| record_name("check", last));
+    let standing = standing.and_then(|name| match std::fs::symlink_metadata(dir.join(&name)) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        entry => entry.map(|_| Some(name)),
+    });
+    match standing {
+        Ok(None) => {}
+        Ok(Some(name)) => return usage(&format!("{name} stands: a held cycle is checked once")),
+        Err(error) => return usage(&format!("the check report: {:?}", error.kind())),
+    }
+    let (early, noted) = (Cell::new(false), RefCell::new(None));
+    let reopened = Cell::new(false);
     let watched = |exercise: &Exercise, pattern: &Pattern, opening: &Opening| {
+        match judged_under(var, &exercise.base.state, opening) {
+            Ok(Some(judged)) if judged == instant => {}
+            Err(reason) if reason == REOPENED => {
+                reopened.set(true);
+                return Err(format!("{reason}\n{USAGE}"));
+            }
+            _ => return Err(OTHER_CHECK.to_owned()),
+        }
+        *noted.borrow_mut() = Some(Judged::of(instant, pattern));
         connect(exercise, pattern, opening).map(|call| Watched {
             call,
             refilled: std::collections::HashSet::new(),
@@ -976,8 +1369,12 @@ pub(crate) fn held_check<C: Call>(
         seam,
     );
     if exit != 0 {
-        return exit;
+        return match reopened.get() {
+            true => 2,
+            false => exit,
+        };
     }
+    let noted = noted.take();
     let judged = report
         .as_deref()
         .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
@@ -989,24 +1386,27 @@ pub(crate) fn held_check<C: Call>(
     let (Some((ordinal, mut report)), Some(clock_line)) = (judged, clock_line) else {
         return failed("the cell's check left no report and CLOCK line to judge");
     };
-    if report["result"]["ok"] == Value::Bool(true) {
-        let open = report["result"]["open"].as_str().map(str::to_owned);
-        let fact = verdict(
-            (dir, base),
-            ordinal,
-            instant,
-            (open.as_deref(), early.get()),
-        );
-        if let Some(fact) = fact {
-            let result = &mut report["result"];
-            (result["ok"], result["reason_code"]) = (false.into(), fact.into());
-            if let Some(members) = result.as_object_mut() {
-                members.remove("order");
-            }
+    let rows: &[Line] = kept.as_ref().map_or(&[], |(ledger, _)| &ledger.lines);
+    let open = report["result"]["open"].as_str().map(str::to_owned);
+    let read = Read {
+        open: open.as_deref(),
+        boot: seen.boot.as_deref(),
+        asked: noted.as_ref().map(|judged| judged.rows.as_slice()),
+        rows,
+        early: early.get(),
+    };
+    let act = noted.as_ref().and_then(|judged| judged.act);
+    let (fact, hold) = verdict((dir, base), ordinal, (instant, act), &read);
+    report["hold"] = hold;
+    if let (true, Some(fact)) = (report["result"]["ok"] == Value::Bool(true), fact) {
+        let result = &mut report["result"];
+        (result["ok"], result["reason_code"]) = (false.into(), fact.into());
+        if let Some(members) = result.as_object_mut() {
+            members.remove("order");
         }
     }
     let name = record_name("check", ordinal);
-    if let Err(error) = state::publish(dir, &name, format!("{report}\n").as_bytes()) {
+    if let Err(error) = state::lodged_first(dir, &name, format!("{report}\n").as_bytes()) {
         return failed(&format!("the check report: {:?}", error.kind()));
     }
     let written = tagged(out, "RESULT", &report["result"].to_string())

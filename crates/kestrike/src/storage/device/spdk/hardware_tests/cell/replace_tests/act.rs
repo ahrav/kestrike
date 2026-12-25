@@ -199,9 +199,9 @@ fn refused_with(setup: &Setup, base: &Base, (serial, volume): (&str, &str)) -> S
 }
 
 #[test]
-fn the_cycle_changes_the_generation_through_the_stores_step_on_each_single_reach() {
+fn a_volume_named_by_its_id_changes_the_generation_through_the_store_s_step_on_a_played_report() {
     let _gated = crate::storage::gated();
-    for reached in &REACHES {
+    for reached in &REACHES[1..] {
         let reach = reached.reach;
         let _assumed = crate::storage::device::assume_supplies(reached.kind);
         let mut setup = Setup::new();
@@ -262,6 +262,21 @@ fn the_cycle_changes_the_generation_through_the_stores_step_on_each_single_reach
 }
 
 #[test]
+fn a_stated_serial_with_no_successor_name_is_refused_ahead_of_a_played_report() {
+    let _gated = crate::storage::gated();
+    let reached = &REACHES[0];
+    let _assumed = crate::storage::device::assume_supplies(reached.kind);
+    let mut setup = Setup::new();
+    mapped(&mut setup, reached, reached.a);
+    let a = served(&mut setup, reached.reach);
+    let base = cycle_of(&setup, reached.a.0, &a.open);
+    let why = refused_with(&setup, &base, reached.b);
+    let named = "the store's shard record names another volume active than the former device's";
+    assert_eq!(why, named);
+    assert_eq!(unfinished(&base), Ok(()), "no intent is written");
+}
+
+#[test]
 fn a_report_of_another_tenure_is_retained_and_the_store_stays_as_it_stood() {
     let _gated = crate::storage::gated();
     let reached = &REACHES[0];
@@ -287,7 +302,7 @@ fn a_report_of_another_tenure_is_retained_and_the_store_stays_as_it_stood() {
 #[test]
 fn the_store_refuses_an_uncommitted_label_a_shared_reach_and_a_second_run() {
     let _gated = crate::storage::gated();
-    let reached = &REACHES[0];
+    let reached = &REACHES[1];
     let _assumed = crate::storage::device::assume_supplies(reached.kind);
     let pair = crate::storage::gate_fixture::own();
     let cold = open_of(Opened::Cold, Some((1, 1)));
@@ -321,7 +336,7 @@ fn the_store_refuses_an_uncommitted_label_a_shared_reach_and_a_second_run() {
 #[test]
 fn the_former_device_behind_the_change_is_refused_by_the_stores_record_and_takes_no_command() {
     let _gated = crate::storage::gated();
-    for reached in &REACHES {
+    for reached in &REACHES[1..] {
         let reach = reached.reach;
         let _assumed = crate::storage::device::assume_supplies(reached.kind);
         let mut setup = Setup::new();
@@ -363,7 +378,7 @@ fn the_former_device_behind_the_change_is_refused_by_the_stores_record_and_takes
     }
 }
 
-fn admitted_on(setup: &mut Setup, reached: &Reached) -> (Base, Served, Admitted) {
+fn admitted_on(setup: &mut Setup, reached: &Reached) -> (Base, Served, Intent) {
     mapped(setup, reached, reached.a);
     let a = served(setup, reached.reach);
     let base = cycle_of(setup, reached.a.0, &a.open);
@@ -392,12 +407,21 @@ fn a_blank_successor_under_the_former_s_cache_name_reads_blank_device_and_the_st
     let _assumed = crate::storage::device::assume_supplies(reached.kind);
     let mut setup = Setup::new();
     let (base, a, admitted) = admitted_on(&mut setup, reached);
-    let expected = Admitted {
-        former: reached.a.0.to_owned(),
-        volume: reached.b.1.to_owned(),
-        ordinal: 2,
-    };
-    assert_eq!(admitted, expected);
+    let label: String = (a.label.unwrap().id.bytes().iter())
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let named = (
+        admitted.ordinal,
+        admitted.former.serial.as_str(),
+        admitted.active.as_str(),
+        admitted.successor.as_str(),
+        admitted.volume.as_str(),
+    );
+    assert_eq!(named, (2, reached.a.0, reached.a.1, reached.b.0, reached.b.1));
+    assert_eq!((admitted.former.generation, admitted.former.attempts), (1, 1));
+    assert_eq!(admitted.label, label);
+    assert_eq!(intended(&setup.state, 2, &base), Ok(Some(admitted.clone())));
+    assert!(unfinished(&base).is_err(), "the intent stands ahead of the step");
     let held = shard(&setup);
     assert_eq!((held.generation.get(), held.attempts), (1, 1), "the admission steps nothing");
 
@@ -410,6 +434,13 @@ fn a_blank_successor_under_the_former_s_cache_name_reads_blank_device_and_the_st
     assert_eq!(held.active.as_str(), reached.a.1);
 
     let now = Some(7_000_001);
+    mapped(&mut setup, reached, (reached.b.0, reached.a.1));
+    let standing = stored(&setup);
+    let bound = observed_by(&base, &setup.lock, &admitted, (BOOT, now), &STORE);
+    let stands = "a mappings record stands, so start 2 did not hand its device back";
+    assert_eq!(bound, Err(Unsuperseded::Refused(stands.to_owned())));
+    assert_eq!(stored(&setup), standing);
+    handed_back(&setup);
     assert_eq!(observed_by(&base, &setup.lock, &admitted, (BOOT, now), &STORE), Ok(()));
     let next = shard(&setup);
     assert_eq!((next.generation.get(), next.attempts, next.label), (2, 0, None));
@@ -431,6 +462,7 @@ fn a_blank_successor_under_the_former_s_cache_name_reads_blank_device_and_the_st
         elapsed_us: Some(7_000_000),
     };
     assert_eq!(change.report, report);
+    assert_eq!(unfinished(&base), Ok(()));
 
     mapped(&mut setup, reached, reached.b);
     let b = served(&mut setup, reached.reach);
@@ -447,7 +479,7 @@ fn a_blank_successor_under_the_former_s_cache_name_reads_blank_device_and_the_st
 }
 
 #[test]
-fn a_successor_another_record_labelled_reads_other_device_ahead_of_the_step_and_behind_it() {
+fn a_successor_another_record_labelled_reads_other_device_and_the_generation_stays() {
     let _gated = crate::storage::gated();
     let reached = &REACHES[0];
     let _assumed = crate::storage::device::assume_supplies(reached.kind);
@@ -456,23 +488,21 @@ fn a_successor_another_record_labelled_reads_other_device_ahead_of_the_step_and_
     let foreign = served(&mut other, reached.reach);
     let mut setup = Setup::new();
     let (base, _, admitted) = admitted_on(&mut setup, reached);
-    let labelled = || Medium::Of(Rc::clone(&foreign.media));
-    let open = first_open(&mut setup, reached, &base, labelled());
+    let labelled = Medium::Of(Rc::clone(&foreign.media));
+    let open = first_open(&mut setup, reached, &base, labelled);
     let read = (open.open, open.reason_code.as_str(), open.generation);
     assert_eq!(read, (Opened::Refused, "OtherDevice", Some(1)));
+    let (standing, held) = (stored(&setup), shard(&setup));
+    assert_eq!((held.generation.get(), held.attempts), (1, 2));
     let ended = observed_by(&base, &setup.lock, &admitted, (BOOT, Some(9)), &STORE);
-    assert_eq!(ended, Ok(()));
-    let change = changed(&setup.state, 3, &base).unwrap().unwrap();
-    let report = Report::Open {
-        ordinal: 2,
-        code: "OtherDevice".to_owned(),
-        elapsed_us: Some(8),
-    };
-    assert_eq!(change.report, report);
-    mapped(&mut setup, reached, reached.b);
-    let second = unopened(&mut setup, reached.reach, labelled());
-    let read = (second.open, second.reason_code.as_str(), second.generation);
-    assert_eq!(read, (Opened::Refused, "OtherDevice", Some(2)));
+    let named = concat!(
+        "start 2's open record reads refused OtherDevice, ",
+        "and a blank disk reads refused BlankDevice",
+    );
+    assert_eq!(ended, Err(Unsuperseded::Refused(named.to_owned())));
+    assert_eq!(stored(&setup), standing);
+    assert_eq!(shard(&setup), held);
+    assert_eq!(changed(&setup.state, 3, &base), Ok(None));
 }
 
 #[test]

@@ -720,6 +720,16 @@ pub(crate) fn exercise_serial(state: &Path) -> Result<Option<String>, String> {
     recorded_serial(state)
 }
 
+/// `single_reach` returns `Ok(false)` for every mappings record that `recorded_serial` accepts.
+///
+/// # Errors
+///
+/// `single_reach` returns `Err` for a missing mappings record and for a record that `recorded_serial` refuses.
+pub(crate) fn single_reach(state: &Path) -> Result<bool, String> {
+    recorded_serial(state)?.ok_or("the mappings record: none stands")?;
+    Ok(false)
+}
+
 fn parsed(text: &str) -> Result<Mappings, MappingsError> {
     use std::io::Write;
     let mut image = super::tools::anonymous(libc::MFD_CLOEXEC).map_err(MappingsError::Io)?;
@@ -1645,6 +1655,10 @@ impl Record {
         None
     }
 
+    pub(crate) fn of_one_host(&self) -> Option<Self> {
+        None
+    }
+
     pub(crate) fn restated(&self, serial: &str) -> Option<Self> {
         let _ = serial;
         None
@@ -1906,7 +1920,9 @@ fn shard_stepped(
                 active: record.active.as_str().to_owned(),
                 own: record.owner == host,
                 single: record.reach != Reach::Shared,
-                committed: (record.label).is_some_and(|label| label.state == LabelState::Committed),
+                label: (record.label)
+                    .filter(|label| label.state == LabelState::Committed)
+                    .map(|label| label.id.bytes().iter().map(|byte| format!("{byte:02x}")).collect()),
             };
             let read = client
                 .read::<ShardRecord>(Key::Shard(shard))
@@ -1917,8 +1933,8 @@ fn shard_stepped(
                 return Ok((before.clone(), before));
             };
             let (generation, attempts, code) = admit(&before).map_err(refused)?;
-            let lost = [MetadataOutcome::BlankDevice, MetadataOutcome::OtherDevice];
-            let outcome = lost.into_iter().find(|outcome| super::owner::label(outcome) == code);
+            let blank = MetadataOutcome::BlankDevice;
+            let outcome = (super::owner::label(&blank) == code).then_some(blank);
             let reported = ShardGeneration::new(generation).map(|generation| Target {
                 generation,
                 owner: record.owner,

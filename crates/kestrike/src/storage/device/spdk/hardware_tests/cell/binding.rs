@@ -842,6 +842,18 @@ pub(crate) fn exercise_serial(state: &Path) -> Result<Option<String>, String> {
     mappings_serial(state, exercised)
 }
 
+pub(crate) fn single_reach(state: &Path) -> Result<bool, String> {
+    let mut reach = None;
+    let read = mappings_serial(state, |mappings| {
+        let serial = exercised(mappings)?;
+        let nvme = volume_alone(mappings)?;
+        reach = Some(bind::identity_reach(nvme.kind, nvme.pci));
+        Ok(serial)
+    })?;
+    read.ok_or("the mappings record: none stands")?;
+    Ok(reach.is_some_and(|reach| reach != crate::failover::records::Reach::Shared))
+}
+
 fn parsed(text: &str) -> Result<Mappings, MappingsError> {
     Mappings::parsed(text)
 }
@@ -1696,6 +1708,12 @@ impl Record {
         Some(Self(other))
     }
 
+    pub(crate) fn of_one_host(&self) -> Option<Self> {
+        let mut other = self.0.clone();
+        other.nvme.as_mut()?.kind = DeviceKind::Hdd;
+        Some(Self(other))
+    }
+
     pub(crate) fn restated(&self, serial: &str) -> Option<Self> {
         let mut other = self.0.clone();
         other.nvme.as_mut()?.serial = serial.to_owned();
@@ -1946,7 +1964,9 @@ fn shard_stepped(
                 active: record.active.as_str().to_owned(),
                 own: record.owner == host,
                 single: record.reach != Reach::Shared,
-                committed: (record.label).is_some_and(|label| label.state == LabelState::Committed),
+                label: (record.label)
+                    .filter(|label| label.state == LabelState::Committed)
+                    .map(|label| label.id.bytes().iter().map(|byte| format!("{byte:02x}")).collect()),
             };
             let read = client
                 .read::<ShardRecord>(Key::Shard(shard))
@@ -1957,8 +1977,8 @@ fn shard_stepped(
                 return Ok((before.clone(), before));
             };
             let (generation, attempts, code) = admit(&before).map_err(refused)?;
-            let lost = [MetadataOutcome::BlankDevice, MetadataOutcome::OtherDevice];
-            let outcome = lost.into_iter().find(|outcome| super::owner::label(outcome) == code);
+            let blank = MetadataOutcome::BlankDevice;
+            let outcome = (super::owner::label(&blank) == code).then_some(blank);
             let reported = ShardGeneration::new(generation).map(|generation| Target {
                 generation,
                 owner: record.owner,

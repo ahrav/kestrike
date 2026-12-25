@@ -319,6 +319,7 @@ impl Server {
         self.inbox.clear();
         self.outbox.clear();
         self.sent = 0;
+        super::holds::left();
     }
 
     /// Queues the reply of the operation in flight on the connection that asked it. Where that client left, the write fails and `hang_up` drops the reply.
@@ -792,26 +793,30 @@ impl<C: FnMut() -> Option<u64>> Ops for Remote<C> {
         let Some((id, wire, op)) = self.pending.take() else {
             return;
         };
-        let read = op == Op::Get;
         let outcome = match self.reply(wire) {
-            Ok(reply) => match reply.replied {
-                Replied::Acked if !read => Outcome::Acked,
-                Replied::Hit {
-                    bytes,
-                    judged_error: false,
-                    ..
-                } if read && !bytes.is_empty() => Outcome::Hit,
-                Replied::Hit {
-                    judged_error: true, ..
-                } if read => Outcome::Mismatched,
-                Replied::Mismatched if read => Outcome::Mismatched,
-                Replied::Miss if read => Outcome::Miss,
-                Replied::Refused => Outcome::Refused,
-                _ => Outcome::Error,
-            },
+            Ok(reply) => outcome(op, &reply.replied),
             Err(_) => Outcome::Error,
         };
         ended.push((id, outcome));
+    }
+}
+
+pub(crate) fn outcome(op: Op, replied: &Replied) -> Outcome {
+    let read = op == Op::Get;
+    match replied {
+        Replied::Acked if !read => Outcome::Acked,
+        Replied::Hit {
+            bytes,
+            judged_error: false,
+            ..
+        } if read && !bytes.is_empty() => Outcome::Hit,
+        Replied::Hit {
+            judged_error: true, ..
+        } if read => Outcome::Mismatched,
+        Replied::Mismatched if read => Outcome::Mismatched,
+        Replied::Miss if read => Outcome::Miss,
+        Replied::Refused => Outcome::Refused,
+        _ => Outcome::Error,
     }
 }
 
