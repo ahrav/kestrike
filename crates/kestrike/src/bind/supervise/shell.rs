@@ -7,7 +7,10 @@
 //!
 //! - CORE-DECIDES: every start, every backoff and the exit are outputs of `host::supervise::Core`, which this
 //!   loop steps and does not change. The shell decides when to read its clock and its child, and nothing of
-//!   the policy.
+//!   the policy. It gives the core no status event: a child publishes its statuses to the host agent and
+//!   none to its parent, so the core reads no incarnation as having served and counts every end. The
+//!   backoff is therefore the policy's first value behind a supervision's first end and doubles behind each
+//!   later end up to the cap, where it stays for that supervision's life, however long an incarnation ran.
 //! - ONE-END-A-START: each start the core asks for is answered with one end, built by the keeper's
 //!   constructor in one function (`Shell::end`) with the incarnation that start carried. The end of a child
 //!   comes from the wait through that child's own descriptor. A start that made no child is answered at
@@ -28,10 +31,12 @@
 //!   each end the supervision with an error, and the shell signals nothing on that way out. A child that
 //!   still stands then takes the signal its launch asked the kernel for at its starter's end, and the unit's
 //!   control group ends what remains ahead of the unit's next start. A wait that an interruption cut short
-//!   is no refusal: the shell waits again.
+//!   is no refusal: the shell waits again. The error's return drops the child's descriptor and the lock of
+//!   the state directory, so the caller ends its process and calls no more ([`supervise`]).
 //! - LAST-END: where the caller's table reads a child's exit code as the volume's last end under this
 //!   supervisor, the shell gives the core that end as every other and then asks it to stop, once no
-//!   hand-over is pending, so no child starts behind it.
+//!   hand-over is pending, so no child starts behind it. A last end wins over a stop: where a stop was
+//!   asked and the child it reached exits with such a code, the supervision ends as by that last end.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -58,15 +63,19 @@ use crate::host::supervise::{
 };
 use crate::storage::{BootClock, ServingClock};
 
-/// The bound the shell's policy states on the time an incarnation runs behind its last status, 42 s. A
-/// working value until a run on hardware records the time.
+/// The bound the shell's policy states for `Terms::run_behind_us`, the time an incarnation runs behind the
+/// host agent's last receipt of a status of it, 42 s. A working value until a run on hardware records the
+/// time.
 pub const RUN_BEHIND_US: u64 = 42_000_000;
-/// The bound the shell's policy states on a start up to its first status, 10 s. A working value until a run
-/// on hardware records the time.
+/// The bound the shell's policy states for `Terms::start_us`, a start up to the host agent's receipt of its
+/// first status, 10 s. A working value until a run on hardware records the time.
 pub const START_US: u64 = 10_000_000;
 
-/// The shell's restart policy: the core's backoff, cap and publish tries with the two bounds above, which
-/// sum to the restart grace. The compiler evaluates it, so terms the core refuses fail the build.
+/// The shell's restart policy: the core's backoff, cap and publish tries with the two bounds above. The
+/// three times of one restart, the run behind the last status, the backoff's cap and the start, sum to the
+/// restart grace: 42 s, 8 s and 10 s. The compiler evaluates it, so terms the core refuses fail the build.
+/// The shell gives the core no status event (CORE-DECIDES), so under this policy a supervision's backoff
+/// doubles to the cap and stays there.
 pub const POLICY: Policy = {
     let terms = Terms {
         backoff_us: BACKOFF_US,
@@ -82,7 +91,8 @@ pub const POLICY: Policy = {
     }
 };
 
-/// The longest the loop sleeps in one `poll`, so it reads the stop flag at least this often.
+/// The timeout of one `poll` of the loop. A turn reads the stop flag once, so the flag is read again behind
+/// a turn's `poll` and what the turn then reads and writes: this bounds the sleep, and no write of a turn.
 const TURN: Duration = Duration::from_millis(50);
 /// The pause behind a descriptor that reads ended while the wait reports no exit, as a traced child's does.
 const PAUSE: Duration = Duration::from_millis(1);
@@ -92,7 +102,9 @@ const READS: usize = 4;
 /// reads of [`LINE_BYTES`], 1 MiB. The bound is a stated number of bytes and no count the kernel gives.
 /// It is the largest capacity a pipe takes without privilege at the kernel's default `fs.pipe-max-size`,
 /// and a new pipe's capacity where a page is 64 KiB, so no pipe that a child fills without privilege
-/// passes it. A read of a pipe that holds [`LINE_BYTES`] or more is full, so such a pipe is taken whole.
+/// passes it. A read of a pipe that holds [`LINE_BYTES`] or more is full, so such a pipe is taken whole. A
+/// pipe that held the whole bound is told as cut all the same: the count ends ahead of the read that would
+/// find the stream's end.
 pub(super) const DRAIN: usize = (1 << 20) / LINE_BYTES;
 /// The text every line of the shell on its error stream begins with.
 const SAID: &str = "kestrike-owner: supervise: ";
@@ -124,9 +136,11 @@ pub struct Supervision<'s> {
     pub volume: VolumeId,
     pub program: Program<'s>,
     pub policy: Policy,
-    /// The stop request, which the loop reads at least once a turn.
+    /// The stop request, which the loop reads once a turn.
     pub stop: &'s AtomicBool,
-    /// The stream that takes the shell's own lines. A line it refuses is dropped.
+    /// The stream that takes the shell's own lines. A line it refuses is dropped. A write that blocks holds
+    /// the loop from its stop flag and from its child for as long, so the caller hands a stream that does
+    /// not.
     pub err: &'s mut dyn Write,
 }
 
@@ -136,7 +150,8 @@ pub enum Stopped {
     /// A stop request ended it.
     Requested,
     /// A child's exit with this code, which the caller's table reads as the volume's last end under this
-    /// supervisor, ended it (LAST-END).
+    /// supervisor, ended it (LAST-END). A supervision whose stop was asked, and whose child then exited
+    /// with such a code, ends so as well: the last end is what its caller must not lose.
     Last(i32),
 }
 
@@ -196,9 +211,21 @@ thread_local! {
 /// Runs the supervision of one volume to its end: a stop request carried out, or the volume's last end
 /// under this supervisor, each with every child reaped.
 ///
+/// The calling process owes the shell three things. It calls from the thread it runs on to its end, since
+/// the kernel's signal to a child at its starter's end is tied to that thread. It leaves `SIGCHLD` at an
+/// action other than ignore and reaps no child of its own but through this call: the shell opens a child's
+/// descriptor by the process ID the spawn returned, which names that child only while nothing else has
+/// reaped it, and the kernel releases the children of a process that ignores `SIGCHLD` at their ends, so
+/// that the shell could not read them. And it hands an error stream that does not block
+/// ([`Supervision::err`]).
+///
 /// # Errors
 ///
-/// [`Failed`], with what the shell could not do. A child may stand behind every error but the first two.
+/// [`Failed`], with what the shell could not do. Behind [`Failed::Supervised`] and [`Failed::Record`] no
+/// child was started. Behind every other error a child may still run: the shell has signalled nothing, and
+/// the return closes that child's descriptor and releases the lock of the state directory. The caller then
+/// ends its process, which is what sends that child its `SIGTERM`, and calls `supervise` no more: a further
+/// call of the same process would start a child beside the one that stands.
 pub fn supervise(supervision: Supervision<'_>) -> Result<Stopped, Failed> {
     let Supervision {
         state,
@@ -321,7 +348,7 @@ impl Shell<'_> {
         let _ = writeln!(self.err, "{SAID}{line}");
     }
 
-    /// Reports a line of the record that was not written whole.
+    /// Reports a line of the record that the record refused or did not take whole.
     fn noted(&mut self, written: io::Result<()>, kind: &str) {
         if let Err(error) = written {
             self.say(format_args!(
@@ -467,14 +494,19 @@ impl Shell<'_> {
     }
 
     /// Takes the lines `child` has written to its standard output, in `reads` reads at most: an open line
-    /// replaces the open file, and any other line goes into the record as it stands. Returns what
-    /// [`Child::lines`] does: whether that count ended the take with the stream still open.
+    /// replaces the open file, and any other line goes into the record, each as [`Child::lines`] gives it,
+    /// which is cut at [`LINE_BYTES`]. Returns what [`Child::lines`] does: whether that count ended the take
+    /// with the stream still open.
     fn heard(&mut self, child: &mut Child, reads: usize) -> bool {
         let incarnation = child.incarnation;
         child.lines(reads, |line| {
             if line.starts_with(OPEN.as_bytes()) {
-                let written = self.record.opened(line);
-                self.noted(written, "open");
+                // The error may be that of the sync behind the rename, with the new line already in place.
+                if let Err(error) = self.record.opened(line) {
+                    self.say(format_args!(
+                        "the open file's replacement did not complete: {error}"
+                    ));
+                }
             } else {
                 let at_us = self.now_us();
                 let written = self.record.line(incarnation, at_us, line);

@@ -17,6 +17,9 @@
 //!   ends, and ends the child with `_exit` where it reads another parent than the process that started it,
 //!   so a child whose supervisor died ahead of the request executes nothing. The request is tied to the
 //!   starting thread, which is why a supervisor starts its children from the thread it runs on to its end.
+//!   The kernel keeps the request across an exec and clears it at the exec of a program that is set-user-ID
+//!   or set-group-ID or has file capabilities, and at a change of the child's effective or file system user
+//!   or group ID: the child of a caller that names such a program takes no signal at its starter's end.
 //!   `SIGTERM` is a lab owner's stop request: an owner that outlives its supervisor takes its teardown.
 //! - OUTPUT-NEVER-BLOCKS-THE-SHELL: the read end of the child's standard output is set nonblocking ahead of
 //!   the spawn, so a failure of that call makes no child, and no read of the shell waits for the child.

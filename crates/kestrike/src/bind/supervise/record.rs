@@ -12,9 +12,12 @@
 //! - `end`: `exit=` with the exit code or `signal=` with the signal number, as the wait through the child's
 //!   descriptor returned it, and `label=`, the exit label by its word of [`LABELS`].
 //! - `line`: `text=`, a line of the child's standard output that does not begin with the open line's tag, to
-//!   the line's end, as the child wrote it.
-//! - `cut`: `bound=`, the bytes at which the shell stopped reading the standard output of a child that had
-//!   ended, with the stream still open. What stood in the stream behind that bound is in neither file.
+//!   the line's end, as the shell took it: the line's first 4,096 bytes, with each carriage return written
+//!   as a space. The record does not tell a line that was cut there from one of that length.
+//! - `cut`: `bound=`, the bound in bytes of the shell's take of the standard output a child left behind its
+//!   end: the shell stopped reading there and had not read the stream's end. It is the take's bound and no
+//!   count of bytes. What stood in the stream behind it is in neither file, and that is nothing where the
+//!   child left exactly the bound.
 //!
 //! Invariants owned by this module:
 //!
@@ -32,7 +35,8 @@
 //!   [`Record::open`] reads the file's last byte for the same: a part of a line that an earlier supervisor's
 //!   last write left is closed so ahead of this record's first line.
 //! - OPEN-WHOLE: the open file is replaced through the record writer's staged rename
-//!   (`Mappings::write_private_in`), so a reader finds the earlier line or the new one, whole.
+//!   (`Mappings::write_private_in`), so a reader finds the earlier line or the new one, whole: the child's
+//!   open line as the shell took it, which is its first 4,096 bytes.
 //! - HELD-STATE: [`Record::open`] holds the state directory by a descriptor: the record's file, the open
 //!   file and its staging name resolve in it, whatever its path names by then, and the record's file is
 //!   opened as each record of a held directory is, pinned and regular (`HeldDirectory::regular_placed`),
@@ -42,9 +46,12 @@
 //!   starter gives a child for the volume's last end and a reader of the record all take a label's word
 //!   from it.
 //!
-//! The record is written with no sync and holds times of one boot's clock: it is what an operator and a
-//! starter read of a running supervisor, and nothing of it is read back into a start. It grows by its lines
-//! until a reset of the state directory empties it.
+//! The record is written with no sync: it is what an operator and a starter read of a running supervisor,
+//! and nothing of it is read back into a start. Each `at_us` is a reading of the boot clock of the boot that
+//! wrote its line, and the core numbers a volume's incarnations within a boot. The file outlives a boot and
+//! holds no mark between two boots' lines, so the times and the incarnations of two lines compare only
+//! where both lines are of one boot. No code of the tree truncates or removes the record: it grows by its
+//! lines.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
@@ -260,7 +267,7 @@ impl Record {
     }
 
     /// The `cut` line of the child of `incarnation`: behind its end the shell stopped reading its standard
-    /// output at `bound` bytes, with the stream still open.
+    /// output at its take's bound of `bound` bytes and had not read the stream's end.
     ///
     /// # Errors
     ///
