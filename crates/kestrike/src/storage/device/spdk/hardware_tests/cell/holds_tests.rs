@@ -1196,3 +1196,23 @@ fn the_fixture_pair_passes_the_reservation_gate_over_its_own_standing_reservatio
         assert_eq!(volume.metadata_outcome(), MetadataOutcome::Unformatted);
     }
 }
+
+/// A host can name a disk's node otherwise behind a reset. The cycle's state directory then admits the start
+/// of the same volume under the new name, `fill` and `check` read the identity record under it, and the
+/// check of the held cycle passes.
+#[test]
+fn a_held_cycle_whose_node_took_another_name_behind_the_reset_admits_its_start_and_passes_its_check()
+ {
+    let _quiet = super::binding::spawn_quiet();
+    let mut stood = interrupted();
+    stood.exercise.base.device = "/dev/nvme0n1".into();
+    let base = stood.exercise.base.clone();
+    let moved = super::record::identity(&base, "vol0simulated", "nvme0n1");
+    let admitted = super::measure::admitted(stood.dir(), &moved, super::record::Binding::Bind);
+    assert_eq!(admitted, Ok(()), "the start's admission under the new name");
+    let serial = super::exercise::serial_held(stood.dir(), &base);
+    assert_eq!(serial, Ok("vol0simulated".to_owned()));
+    stood.start(2, "b2", &opened(Opened::Cold, LATER));
+    let mut mem = Mem(HashMap::new());
+    assert_eq!(verdict(&stood, Some(&mut mem)), (true, "Open".to_owned()));
+}
