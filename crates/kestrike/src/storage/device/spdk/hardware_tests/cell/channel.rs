@@ -249,6 +249,7 @@ impl Desk {
             class: usize::try_from(asked.class).map_err(|_| "the request's class")?,
         };
         self.flight = Some(asked.id);
+        super::holds::asked(asked.id, request);
         Ok(ops
             .start(asked.id, request)
             .map(|outcome| self.ended(outcome, None, None)))
@@ -327,11 +328,14 @@ impl Server {
         verified: Option<Verified>,
         stamp: Option<Stamp>,
     ) {
+        let flight = self.desk.flight;
         let reply = self.desk.ended(outcome, verified, stamp);
-        if self.stream.is_some() {
+        let queued = self.stream.is_some();
+        if queued {
             self.outbox = reply.into_bytes();
             self.sent = 0;
         }
+        super::holds::answered(flight, outcome, queued.then_some(self.outbox.len()));
     }
 
     fn accepted(&mut self) -> std::io::Result<()> {
@@ -365,6 +369,7 @@ impl Server {
                 Ok(sent) if self.sent + sent == self.outbox.len() => {
                     self.outbox.clear();
                     self.sent = 0;
+                    super::holds::written();
                 }
                 Ok(sent) => self.sent += sent,
                 Err(error) if error.kind() == ErrorKind::WouldBlock => {}

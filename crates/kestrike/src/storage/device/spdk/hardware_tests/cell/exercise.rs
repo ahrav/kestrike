@@ -10,7 +10,7 @@ use super::ops::{Local, Op, Ops, Request};
 use super::owner::{
     CellRig, Cpus, Cut, FORM, OpenRecord, Opened, OwnerFile, Shape, Tenure, clean_stop, stop,
 };
-use super::pattern::{DEFAULT_KEYS, Pattern};
+use super::pattern::{Act, DEFAULT_KEYS, Pattern};
 use super::rules::{
     Answer, Arm, Case, Composition, Event, Opening, Peer, UNREAD, admitted, unwritten,
 };
@@ -1381,14 +1381,26 @@ pub(super) fn filled(
     pattern: &Pattern,
 ) -> Result<(), String> {
     for act in pattern.acts() {
-        book.room(act.op, act.key, act.version, session)?;
-        let reply = call.call(asked(pattern, act.op, act.key, act.version))?;
-        if reply.replied != Replied::Acked {
-            return Err(format!("the owner answered {:?} to {act:?}", reply.replied));
-        }
-        pinned(Some(session), &reply)?;
-        book.append(act.op, act.key, act.version, reply.session)?;
+        acted(call, book, session, pattern, act)?;
     }
+    Ok(())
+}
+
+/// `acted` appends the ledger row only after the owner acknowledges the request for `act` under `session`.
+pub(crate) fn acted(
+    call: &mut dyn Call,
+    book: &mut Book,
+    session: u64,
+    pattern: &Pattern,
+    act: Act,
+) -> Result<(), String> {
+    book.room(act.op, act.key, act.version, session)?;
+    let reply = call.call(asked(pattern, act.op, act.key, act.version))?;
+    if reply.replied != Replied::Acked {
+        return Err(format!("the owner answered {:?} to {act:?}", reply.replied));
+    }
+    pinned(Some(session), &reply)?;
+    book.append(act.op, act.key, act.version, reply.session)?;
     Ok(())
 }
 

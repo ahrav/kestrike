@@ -5011,7 +5011,7 @@ fn each_entry_runs_its_own_command_over_its_own_factory_behind_the_two_signal_di
         ),
         (
             "\nfn start_command(",
-            "start_of(var, &|binder, word| owned(var, binder, word))",
+            "start_of(var, &super::super::holds::owning(var, &kind))",
         ),
         (
             "\nfn stop_command(",
