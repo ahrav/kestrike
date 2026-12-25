@@ -101,6 +101,26 @@ pub enum StoreError {
     Log,
 }
 
+impl StoreError {
+    /// A `true` result means the write may already have committed or may still commit after the call returns.
+    /// Callers must establish that the error came from a write before interpreting `may_commit`.
+    pub(crate) fn may_commit(&self) -> bool {
+        match self {
+            Self::Unknown | Self::Log | Self::Regression(_) => true,
+            Self::Unavailable
+            | Self::Refused(_)
+            | Self::Absent
+            | Self::Codec(_)
+            | Self::Successor(_)
+            | Self::Flip(_)
+            | Self::Stale(_)
+            | Self::AttemptsExhausted
+            | Self::Withdrawn
+            | Self::Namespace => false,
+        }
+    }
+}
+
 impl From<TenureRefusal> for StoreError {
     /// A tenure writer's refusal as the error its store call returns before any request.
     fn from(refusal: TenureRefusal) -> Self {
@@ -529,6 +549,11 @@ pub trait Tracked: Record + sealed::Sealed {
         self.encoded(key)
     }
 
+    /// Record kinds can return `Err` to reject `self` as a successor to `prior`.
+    fn admits(&self, _prior: &Self) -> Result<(), SuccessorRule> {
+        Ok(())
+    }
+
     /// LENT-ENCODING: the bytes [`Tracked::encoded`] returns, for one store write. A record kind that holds its
     /// encoding lends those bytes for one store write; [`Tracked::restore`] returns them to the record.
     fn lend(&mut self, key: &Key, _loan: sealed::Loan) -> Result<Vec<u8>, CodecError> {
@@ -708,6 +733,22 @@ impl Tracked for Receipt {
         *key == Key::Replacement(self.request.shard)
     }
 
+    fn creation(&self, key: &Key) -> Result<Vec<u8>, CodecError> {
+        if self.fence.is_some() && !crate::failover::loss::marks_written() {
+            return Err(CodecError::Version);
+        }
+        self.encoded(key)
+    }
+
+    fn admits(&self, prior: &Self) -> Result<(), SuccessorRule> {
+        let attempt = |receipt: &Self| (receipt.request, receipt.attempt, receipt.fence);
+        let introduced = self.fence.is_some() && attempt(prior) != attempt(self);
+        match introduced && !crate::failover::loss::marks_written() {
+            true => Err(SuccessorRule::State),
+            false => Ok(()),
+        }
+    }
+
     fn namespace(&self) -> Option<Namespace> {
         Some(self.request.namespace)
     }
@@ -806,7 +847,11 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     fn creation<R: Tracked>(&self, key: &Key, value: &R) -> Result<Vec<u8>, CodecError> {
         match value.creation(key) {
             #[cfg(any(test, feature = "measure"))]
-            Err(CodecError::Version) if self.single_reach_creates => value.encoded(key),
+            Err(CodecError::Version)
+                if self.single_reach_creates && matches!(key, Key::Shard(_)) =>
+            {
+                value.encoded(key)
+            }
             created => created,
         }
     }
@@ -1127,6 +1172,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     ) -> Result<(Read<R>, bool), StoreError> {
         self.admit()?;
         next.succeeds(&read.value).map_err(StoreError::Successor)?;
+        next.admits(&read.value).map_err(StoreError::Successor)?;
         self.exact_one(read, next)
     }
 

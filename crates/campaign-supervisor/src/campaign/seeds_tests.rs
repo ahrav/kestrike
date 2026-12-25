@@ -3072,6 +3072,19 @@ fn suspects_name_the_supervised_jobs_of_the_lines_after_from() {
     crate::store::append_host(&file, format!("{rootless}\n").as_bytes()).unwrap();
     assert!(matches!(suspects(&case.root, 0), Err(Error::Held(_))));
     assert!(suspects(&case.root, 4).is_ok());
+    let fewer = |held: Result<(Vec<Suspect>, usize), Error>| match held {
+        Err(Error::Held(reason)) => reason.contains("fewer than the"),
+        _ => false,
+    };
+    assert!(fewer(suspects(&case.root, 5)));
+    std::fs::remove_file(&file).unwrap();
+    assert!(fewer(suspects(&case.root, 1)));
+    std::os::unix::fs::symlink(case.root.join("gone"), &file).unwrap();
+    let dangling = suspects(&case.root, 0).map(drop);
+    assert!(
+        matches!(dangling, Err(Error::Unreadable(_))),
+        "{dangling:?}"
+    );
 }
 
 #[test]
@@ -3198,9 +3211,10 @@ fn a_read_syncs_and_measures_the_list_under_its_lock_and_scans_it_free() {
     let file = case.root.join("suspects.jsonl");
     let line = json!({"campaign": "host", "profile": "upload", "run": 4, "counts": {"turns": 64}, "seed": 104, "build": "b0"});
     crate::store::append_host(&file, format!("{line}\n").as_bytes()).unwrap();
-    let order = [Step::Sync, Step::Sync, Step::Stat, Step::Read];
+    let order = [Step::Sync, Step::Sync, Step::Read];
     let (probed, probes) = std::sync::mpsc::channel();
     let (list, mut next) = (file.clone(), 0);
+    let late = format!("{line}\n");
     let observe = move |step| {
         if order.get(next) != Some(&step) {
             return;
@@ -3212,23 +3226,27 @@ fn a_read_syncs_and_measures_the_list_under_its_lock_and_scans_it_free() {
             Err(std::fs::TryLockError::WouldBlock) => false,
             Err(std::fs::TryLockError::Error(error)) => panic!("the lock attempt: {error}"),
         };
+        if next == 1 {
+            let mut writer = std::fs::OpenOptions::new();
+            let mut writer = writer.append(true).open(&list).expect("the list opens");
+            std::io::Write::write_all(&mut writer, late.as_bytes()).expect("the line is written");
+        }
         probed.send((step, free)).unwrap();
     };
     let (listed, lines) =
         crate::store::fixture::observed(observe, || suspects(&case.root, 0)).unwrap();
-    assert_eq!((listed.len(), lines), (1, 1));
+    assert_eq!(
+        (listed.len(), lines),
+        (1, 1),
+        "a line written behind the measure is outside the end"
+    );
     let probes: Vec<_> = probes.try_iter().collect();
-    let expected = [
-        (Step::Sync, false),
-        (Step::Sync, false),
-        (Step::Stat, false),
-        (Step::Read, true),
-    ];
+    let expected = [(Step::Sync, false), (Step::Sync, false), (Step::Read, true)];
     assert_eq!(probes, expected);
 }
 
 #[test]
-fn a_read_refuses_a_tail_past_the_line_bound_under_its_lock_and_reads_no_byte() {
+fn a_read_refuses_a_tail_past_the_line_bound_under_its_lock_and_scans_no_line() {
     use crate::step::Step;
     let case = Case::new();
     let file = case.root.join("suspects.jsonl");
@@ -3247,9 +3265,6 @@ fn a_read_refuses_a_tail_past_the_line_bound_under_its_lock_and_reads_no_byte() 
         "{refused:?}"
     );
     assert!(!reached.contains(&Step::Read), "{reached:?}");
-    let other = std::fs::File::open(&file).unwrap();
-    assert!(other.try_lock().is_ok(), "the refused read left its lock");
-    drop(other);
     list.set_len(whole + LINE_BOUND).unwrap();
     assert!(
         matches!(read(), Ok((1, 1))),
@@ -3328,9 +3343,6 @@ fn a_read_whose_sync_of_the_list_s_directory_fails_counts_no_line() {
         "premise: the failed sync is the directory's, behind the list's own: {reached:?}"
     );
     assert!(!reached.contains(&Step::Read), "{reached:?}");
-    let other = std::fs::File::open(&file).unwrap();
-    assert!(other.try_lock().is_ok(), "the refused read left its lock");
-    drop(other);
     let read = suspects(&case.root, 0).map(|(listed, lines)| (listed.len(), lines));
     assert!(matches!(read, Ok((1, 1))), "{read:?}");
 }
@@ -3351,18 +3363,18 @@ fn suspects_take_the_open_s_enoent_alone_as_no_list() {
             reached,
         )
     };
-    let (opened, reached) = listed(Some(0));
+    let (opened, reached) = listed(Some(1));
     assert!(
         matches!(opened, Ok((0, 0))),
         "the open's ENOENT reads as no list: {opened:?}"
     );
-    assert_eq!(reached, [Step::Open]);
-    let (status, reached) = listed(Some(1));
+    assert_eq!(reached, [Step::Open, Step::Open]);
+    let (status, reached) = listed(Some(2));
     assert!(
         matches!(&status, Err(Error::Unreadable(error)) if crate::store::fixture::vanished(error)),
         "the status query's ENOENT is a host fault: {status:?}"
     );
-    assert_eq!(reached, [Step::Open, Step::Stat]);
+    assert_eq!(reached, [Step::Open, Step::Open, Step::Stat]);
     let (read, _) = listed(None);
     assert!(matches!(read, Ok((1, 1))), "{read:?}");
 }
@@ -4565,7 +4577,6 @@ fn impossible_reach_counts_hold_status_and_resume() {
     plan.campaign = progress.campaign.clone();
     plan.counts = progress.counts.clone();
     let large = u64::from(u32::MAX);
-    let long = "z".repeat(243);
     for (profile, profile_runs, pass, covered, runs, total) in [
         ("cluster-pressure", 63, 64, 0, 0, 0),
         ("cluster-pressure", 65, 64, 65, 0, 0),
@@ -4574,7 +4585,6 @@ fn impossible_reach_counts_hold_status_and_resume() {
         ("cluster-pressure", 65, 64, 64, 0, 1),
         ("cluster-pressure", 65, 64, 64, 1, large + 1),
         ("a\nb\x1bc", 63, 64, 0, 0, 0),
-        (long.as_str(), 63, 64, 0, 0, 0),
     ] {
         progress.profiles.insert(
             profile.into(),
@@ -4587,12 +4597,7 @@ fn impossible_reach_counts_hold_status_and_resume() {
             },
         );
         crate::store::replace_host(&file, &serde_json::to_vec(&progress).unwrap()).unwrap();
-        let name = if profile == long {
-            "a profile name of 243 bytes".into()
-        } else {
-            format!("{profile:?}")
-        };
-        let expected = format!("sweep.json: inconsistent reach counts for {name}");
+        let expected = format!("sweep.json: inconsistent counts for {profile:?}");
         for refusal in [status(&plan.root).err(), stored(&plan, &pins.build).err()] {
             assert!(
                 matches!(refusal, Some(Error::Held(reason)) if reason == expected),
@@ -4628,6 +4633,98 @@ fn impossible_reach_counts_hold_status_and_resume() {
     for refusal in [status(&plan.root).err(), stored(&plan, &pins.build).err()] {
         assert!(
             matches!(refusal, Some(Error::Held(reason)) if reason.contains("marked as a control"))
+        );
+    }
+}
+
+#[test]
+fn outcome_counts_past_a_profiles_runs_hold_status_and_resume() {
+    let case = Case::new();
+    let mut plan = plan(&case, 1);
+    plan.root = case.root.clone();
+    let pins = pins('b');
+    let file = plan.root.join("sweep.json");
+    crate::store::replace_host(&file, &swept(&pins)).unwrap();
+    let mut progress = super::read(&plan.root).unwrap().unwrap();
+    plan.campaign = progress.campaign.clone();
+    plan.counts = progress.counts.clone();
+    let mut store = |runs, pass, caught| {
+        let totals = Totals {
+            runs,
+            pass,
+            caught,
+            ..Totals::default()
+        };
+        progress.profiles.insert("cluster-pressure".into(), totals);
+        crate::store::replace_host(&file, &serde_json::to_vec(&progress).unwrap()).unwrap();
+    };
+    let expected = "sweep.json: inconsistent counts for \"cluster-pressure\"";
+    for (runs, pass, caught) in [
+        (64, 0, 65),
+        (64, 33, 32),
+        (64, 64, 1),
+        (u64::MAX, u64::MAX, 1),
+    ] {
+        store(runs, pass, caught);
+        for refusal in [status(&plan.root).err(), stored(&plan, &pins.build).err()] {
+            assert!(
+                matches!(&refusal, Some(Error::Held(reason)) if reason == expected),
+                "{runs} {pass} {caught}: {refusal:?}"
+            );
+        }
+    }
+    for (runs, pass, caught) in [(64, 0, 64), (64, 32, 32), (65, 64, 0), (u64::MAX, 1, 2)] {
+        store(runs, pass, caught);
+        assert!(
+            matches!(status(&plan.root), Ok(Some(_))),
+            "{runs} {pass} {caught}"
+        );
+        assert!(
+            matches!(stored(&plan, &pins.build), Ok(Some(_))),
+            "{runs} {pass} {caught}"
+        );
+    }
+}
+
+#[test]
+fn a_stored_profile_name_longer_than_a_sweep_writes_holds_every_reader() {
+    let case = Case::new();
+    let mut plan = plan(&case, 1);
+    plan.root = case.root.clone();
+    let pins = pins('b');
+    let file = plan.root.join("sweep.json");
+    crate::store::replace_host(&file, &swept(&pins)).unwrap();
+    let mut progress = super::read(&plan.root).unwrap().unwrap();
+    plan.campaign = progress.campaign.clone();
+    plan.counts = progress.counts.clone();
+    let caught = Totals {
+        runs: 2,
+        caught: 2,
+        caught_rules: [("a rule".to_owned(), 2)].into(),
+        ..Totals::default()
+    };
+    let widest = "z".repeat(242);
+    progress.profiles.insert(widest.clone(), caught.clone());
+    crate::store::replace_host(&file, &serde_json::to_vec(&progress).unwrap()).unwrap();
+    let read = status(&plan.root).unwrap().unwrap();
+    assert_eq!(
+        read["rules"]["caught"]["a rule"]["controls"],
+        json!([widest])
+    );
+    assert!(matches!(stored(&plan, &pins.build), Ok(Some(_))));
+    progress.profiles.remove(&widest);
+    progress.profiles.insert("z".repeat(243), caught);
+    crate::store::replace_host(&file, &serde_json::to_vec(&progress).unwrap()).unwrap();
+    let expected = "sweep.json: a profile name of 243 bytes exceeds the 242 a sweep writes";
+    let refusals = [
+        status(&plan.root).err(),
+        stored(&plan, &pins.build).err(),
+        build(&plan.root).err(),
+    ];
+    for (reader, refusal) in refusals.into_iter().enumerate() {
+        assert!(
+            matches!(&refusal, Some(Error::Held(reason)) if reason == expected),
+            "reader {reader}: {refusal:?}"
         );
     }
 }

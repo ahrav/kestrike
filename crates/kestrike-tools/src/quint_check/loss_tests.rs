@@ -113,6 +113,33 @@ fn a_changed_text_list_a_dropped_row_or_the_bound_replay_without_its_traces_fail
     );
 }
 
+#[test]
+fn a_model_text_other_than_the_bound_traces_record_fails_the_family_at_its_first_trace() {
+    let stale = Scratch::new("loss-stale-top");
+    let quint = recorded_tests::modelled(&stale.0, &["loss.qnt".to_owned()]);
+    recorded_tests::traced("loss", &stale.0);
+    let compared = recorded_tests::compare(RECORDING, "loss", &stale.0);
+    assert!(compared.is_ok(), "{compared:?}");
+    let pairs = recorded_tests::blobs(RECORDING).unwrap();
+    let (_, recorded) = pairs
+        .iter()
+        .find(|(path, _)| path == "quint/loss.qnt")
+        .unwrap();
+    let tree = crate::quint_check::sweep_tests::source_text(&stale.0, "quint/loss.qnt");
+    let changed = recorded_tests::changed_copy(&tree, recorded);
+    std::fs::write(quint.join("loss.qnt"), changed).unwrap();
+    let case = named().remove("loss-replay").unwrap();
+    let declaration = DISPATCH.replay_traces(&case).unwrap().unwrap();
+    assert_eq!(
+        recorded_tests::compare(RECORDING, "loss", &stale.0).unwrap_err(),
+        format!(
+            "loss-replay: the dispatch refuses the bound replay: {}: fixture model, recipe or \
+             bounds drifted",
+            declaration.traces()[0].name()
+        )
+    );
+}
+
 fn count(v: &Value) -> i64 {
     let Value::Integer(n) = v else {
         panic!("expected an integer: {v:?}")
