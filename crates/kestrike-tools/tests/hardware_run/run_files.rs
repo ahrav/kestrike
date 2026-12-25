@@ -34,6 +34,7 @@ fn credited() -> (State, &'static str, String, PathBuf) {
 fn a_receipt_whose_standard_error_transcript_was_removed_behind_the_run_is_refused() {
     let (mut state, profile, case, receipt) = credited();
     let run = receipt.parent().expect("the receipt stands in a directory");
+    let run = fs::canonicalize(run).expect("the run directory resolves");
     let transcript = run.join(format!("{}.stderr", case.replace("::", "-")));
     fs::remove_file(&transcript).expect("the run left the transcript beside its receipt");
     let at = Text::from_os(transcript.as_os_str()).repr();

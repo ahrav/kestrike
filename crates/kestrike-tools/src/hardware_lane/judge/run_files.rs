@@ -6,17 +6,21 @@
 //! run's id holds no path separator, and writes the receipt and each case's transcripts there. A
 //! sweep hands every role one artifacts directory and, where none is named, the observer directory
 //! `observer` under it. The log of a receipt's episode is then `observer/<episode>.jsonl` in the
-//! directory that holds the receipt's own directory. Every read starts from the path the receipt is
-//! read by, whose parent is the receipt's own directory. The section's `artifacts` is relative to
-//! the role's working directory, which a judge started elsewhere does not share, and is not read.
+//! directory that holds the receipt's own directory. Every read starts from the receipt's file: the
+//! judge resolves each receipt's path once, behind every link, ahead of the read of its bytes, and
+//! the receipt's own directory is the directory that holds that file. The section's `artifacts` is
+//! relative to the role's working directory, which a judge started elsewhere does not share, and is
+//! not read.
 //!
-//! The reads hold a receipt to what resolves at those places and to nothing more. A receipt of a
+//! The reads hold a receipt to what stands at those places and to nothing more. A receipt of a
 //! role that ran with no observer directory, or with one named elsewhere, or whose run directory
 //! stands deeper than directly under the artifacts directory, as a run id that holds a separator
-//! puts it, has no exit event at that place; a receipt read by a path whose directory lacks a
-//! transcript's name has no transcript beside it: each has a defect. The reads do not show that the
-//! transcripts they find came from the receipt's run, and they hold the log to the receipt's own
-//! record of its exit event, so the caller trusts both directories.
+//! puts it, has no exit event at that place; a receipt whose file stands in a directory that lacks
+//! a transcript's name has no transcript beside it: each has a defect. A link to a receipt is held
+//! to the files beside the receipt it names, not to those beside the link. The reads do not show
+//! that the transcripts they find came from the receipt's run, so a receipt copied beside another
+//! run's files is held to those, and they hold the log to the receipt's own record of its exit
+//! event: the caller trusts both directories.
 //!
 //! Every exit event of a case under the receipt's episode, profile and role must carry the case's
 //! `exit`: a role started twice under one episode, which a sweep refuses and the lane's `run` does
@@ -60,8 +64,9 @@ struct Exits {
 
 /// `defect` returns the first reason the files beside `receipt` leave a role uncredited, and none
 /// where each recorded case of `section`, the receipt's `hardware` section, has its files. `receipt`
-/// is the path the receipt was read by, and its own directory is that path's parent, the working
-/// directory for a bare file name.
+/// is the path of the receipt's file as the judge resolved it ahead of the read of its bytes: behind
+/// every link, or absolute where the path resolves to no file. The receipt's own directory is that
+/// path's parent.
 ///
 /// The log is read once for a receipt, ahead of its cases. The recorded cases are then judged in the
 /// receipt's order, and the list below orders the defects of one case:

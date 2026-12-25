@@ -1910,7 +1910,7 @@ fn a_whole_set_credits_with_the_files_of_each_run_beside_its_receipt() {
     }
     let mut written = Written::new();
     let args = set(&mut written, kill, None, &killed);
-    let holder = &written.holder.0;
+    let holder = &resolved(&written.holder.0);
     let section = |name: &str| object(member(object(receipt(name)), "hardware"));
     let case = |name: &str| {
         string(member(
@@ -1972,6 +1972,12 @@ fn shown(path: &Path) -> String {
     Text::from_os(path.as_os_str()).repr()
 }
 
+/// `path` behind every link, as the judge resolves the place of a receipt it reads: the judge's
+/// line names a run's files from there, also where the scratch root itself stands behind a link.
+fn resolved(path: &Path) -> PathBuf {
+    fs::canonicalize(path).expect("the scratch path resolves")
+}
+
 /// The judge's line for the credited profile of the stopped owner.
 const STOPPED_CREDITED: &str = "spdk-volume-stop: credited on platform row x86_64-nitro-ebs\n";
 
@@ -2005,7 +2011,7 @@ fn rejudged(
     episode: &str,
     change: impl FnOnce(&Path, &Path),
 ) -> (Run, PathBuf, PathBuf) {
-    let run = written.scratch.0.clone();
+    let run = resolved(&written.scratch.0);
     let log = run.join(format!("../observer/{episode}.jsonl"));
     let judged = run_judge(args, |_: &Value| Ok(()), "", &Cell::new(0));
     assert_eq!(
@@ -2293,6 +2299,106 @@ fn a_run_file_that_is_gone_or_says_otherwise_leaves_its_receipt_uncredited() {
     }
 }
 
+/// `value` with every member `episode` of every object in it set to `episode`: a receipt retold
+/// under another episode, in its section, in each event it records and in each case's exit event.
+fn of_episode(value: &Value, episode: &str) -> Value {
+    match value {
+        Value::Object(members) => {
+            let mut retold = Object::new();
+            for (key, member) in members.iter() {
+                let member = match *key == Text::from("episode") {
+                    true => Value::String(Text::from(episode)),
+                    false => of_episode(member, episode),
+                };
+                retold.insert(key.clone(), member);
+            }
+            Value::Object(retold)
+        }
+        Value::Array(items) => {
+            Value::Array(items.iter().map(|item| of_episode(item, episode)).collect())
+        }
+        other => other.clone(),
+    }
+}
+
+/// Two runs of the owner under one artifacts directory, each receipt `receipt.json` of a run
+/// directory of its own with its run's files: one of the episode `e1`, and one of the episode `e2`
+/// beside the client's of `e2`. `linked_runs` returns the scratch, the judge's arguments ahead of
+/// the receipts, and the three receipts' paths in that order, behind every link.
+fn linked_runs() -> (Written, Vec<OsString>, [PathBuf; 3]) {
+    let mut written = Written::new();
+    let words = ["--profile", "host-pair", "--manifest", "@manifest:plain"];
+    let mut head: Vec<OsString> = words
+        .into_iter()
+        .map(|token| written.token(token))
+        .collect();
+    head.extend([OsString::from("--revision"), paired_revision().into()]);
+    let holder = resolved(&written.holder.0);
+    let run = |name: &str, receipt: &Value| {
+        let run = holder.join(name);
+        fs::create_dir(&run).expect("the run directory is made");
+        laid(&run, "receipt.json", receipt)
+    };
+    let receipts = [
+        run("first-owner", receipt("paired-owner")),
+        run("owner", &of_episode(receipt("paired-owner"), "e2")),
+        run("client", &of_episode(receipt("paired-client"), "e2")),
+    ];
+    (written, head, receipts)
+}
+
+/// The judge's code, line and standard error over `head` and the two receipt paths `receipts`.
+fn judged_over(head: &[OsString], receipts: [&Path; 2]) -> (u8, String, String) {
+    let receipts = receipts.map(|path| path.as_os_str().to_owned());
+    let args: Vec<OsString> = head.iter().cloned().chain(receipts).collect();
+    let judged = run_judge(&args, |_: &Value| Ok(()), "", &Cell::new(0));
+    (judged.code, judged.out, judged.err)
+}
+
+fn link(at: PathBuf, to: &Path) -> PathBuf {
+    std::os::unix::fs::symlink(to, &at).expect("the link is made");
+    at
+}
+
+/// A directory of links to the receipts of whole runs holds no transcript and has no observer
+/// directory beside it, and the judge credits the profile through it: each receipt's own directory
+/// is the directory of its file behind the link. A judge that reads the files beside the link
+/// refuses there.
+#[test]
+fn a_directory_of_links_to_the_receipts_of_whole_runs_credits() {
+    let (_written, head, [_, owner, client]) = linked_runs();
+    let credited = (0, CREDITED.to_owned(), String::new());
+    assert_eq!(judged_over(&head, [&owner, &client]), credited);
+    let links = Scratch::new("hardware-lane-judge-links");
+    let owner = link(links.0.join("owner.json"), &owner);
+    let client = link(links.0.join("client.json"), &client);
+    assert_eq!(judged_over(&head, [&owner, &client]), credited);
+}
+
+/// With the second owner's standard output transcript gone the judge refuses that owner by the
+/// transcript's place in its own run directory, by the receipt's own path and alike by a link to it
+/// in the first owner's run directory, where a transcript of the same name stands and the log of
+/// the second episode is found from as well. A judge that reads the files beside the link credits
+/// there.
+#[test]
+fn a_link_beside_another_run_s_files_is_held_to_the_receipt_s_own_run() {
+    let (_written, head, [first, owner, client]) = linked_runs();
+    let lost = owner.with_file_name(OWNER_STDOUT);
+    fs::remove_file(&lost).expect("the planted transcript stood");
+    let at = shown(&lost);
+    let defect = format!("has no standard output transcript at {at}: {GONE}");
+    let reason = uncredited("owner", OWNER_CASE, &defect);
+    let refused = (
+        1,
+        format!("host-pair: not credited: {reason}\n"),
+        String::new(),
+    );
+    assert_eq!(judged_over(&head, [&owner, &client]), refused);
+    assert!(first.with_file_name(OWNER_STDOUT).is_file());
+    let beside = link(first.with_file_name("linked.json"), &owner);
+    assert_eq!(judged_over(&head, [&beside, &client]), refused);
+}
+
 /// Under a scratch directory whose name holds an apostrophe, a backslash and a byte that is no UTF-8
 /// the paired profile credits beside its run's files, and with the owner's standard output
 /// transcript gone the judge writes the transcript's path by [`Text::repr`]: between double quotes,
@@ -2418,7 +2524,7 @@ fn a_receipt_handed_over_away_from_its_run_directory_is_uncredited() {
     fs::copy(&owner, &moved).expect("the receipt is copied");
     let args = credited_args(&mut written, moved.into_os_string());
     let judged = run_judge(&args, |_: &Value| Ok(()), "", &Cell::new(0));
-    let at = shown(&away.0.join(OWNER_STDOUT));
+    let at = shown(&resolved(&away.0).join(OWNER_STDOUT));
     let defect = format!("has no standard output transcript at {at}: {GONE}");
     let line = format!(
         "host-pair: not credited: {}\n",
@@ -2446,7 +2552,7 @@ fn a_receipt_handed_over_away_from_its_run_directory_is_uncredited() {
         (credited.code, credited.out.as_str(), credited.err.as_str()),
         (0, CREDITED, "")
     );
-    let log = second.scratch.0.join("../observer/e1.jsonl");
+    let log = resolved(&second.scratch.0).join("../observer/e1.jsonl");
     fs::remove_file(&log).expect("the second directory's log stood");
     let cause = format!("the observer's log {} cannot be read: {GONE}", shown(&log));
     let defect = format!("has no exit event: {cause}");

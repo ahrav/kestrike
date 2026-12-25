@@ -8,9 +8,10 @@
 use std::borrow::Cow;
 use std::ffi::OsString;
 use std::fmt;
+use std::fs;
 use std::io::{self, Write};
-use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::{self, Path, PathBuf};
 
 use super::constants::manifest_path;
 use super::error::Error;
@@ -21,6 +22,7 @@ use super::shape::{self, Fault, index_by, kind};
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Reads, any, unrecognized};
 use crate::fixtures::close;
 use crate::json::{self, Object, Value};
+use crate::paths;
 use crate::python::{equal, iterated, repr, truthy};
 use crate::text::{Text, text};
 
@@ -265,9 +267,14 @@ const OPTIONS: [Opt; 5] = [
 /// and returns 2; `-h` writes the help to `out` and returns 0. The caller gives `registry` and
 /// `revision` for the checkout at `top`. `judge` opens each receipt path of `args`, and the
 /// `--manifest` path or `manifest_path(top)`, through any links, and reads each file whole, so the
-/// caller passes paths whose files it trusts. It opens each transcript and reads each observer's log
-/// whole at the places the receipt's path, its `episode` and the `id`s of its cases name, so the
-/// caller trusts the receipt's directory and the directory `observer` beside it as well.
+/// caller passes paths whose files it trusts. It resolves each receipt's path once, ahead of the read
+/// of its bytes, to the receipt's file behind every link: the receipt's own directory is the
+/// directory that holds that file, whatever directory a link to it stands in, and a change of a link
+/// or of the working directory behind that read moves no later read. It opens each transcript and
+/// reads each observer's log whole at the places that file's path, the receipt's `episode` and the
+/// `id`s of its cases name, so the caller trusts the receipt's directory and the directory
+/// `observer` beside it as well: a receipt copied beside another run's files is held to those
+/// files.
 ///
 /// # Errors
 ///
@@ -388,10 +395,12 @@ fn judged<E: fmt::Display, R: fmt::Display>(
         LaunchError::Manifest(error @ Error::NoNumber) => Text::from(error.to_string()),
         LaunchError::Registry(error) => Text::from(error.to_string()),
     })?;
-    let receipts = paths
+    let (places, receipts): (Vec<PathBuf>, Vec<Value>) = paths
         .iter()
         .map(|path| read_receipt(path))
-        .collect::<Result<Vec<Value>, Text>>()?;
+        .collect::<Result<Vec<_>, Text>>()?
+        .into_iter()
+        .unzip();
     let Some(declared) = profiles(&document).get_text(profile) else {
         return Err(text!("KeyError: ", profile.repr()));
     };
@@ -408,10 +417,9 @@ fn judged<E: fmt::Display, R: fmt::Display>(
         Some(&revision),
     )?;
     if reasons.is_empty() {
-        let read = paths.iter().zip(&receipts);
-        reasons.extend(
-            read.filter_map(|(path, receipt)| run_files::defect(Path::new(path), section(receipt))),
-        );
+        let read = places.iter().zip(&receipts);
+        reasons
+            .extend(read.filter_map(|(place, receipt)| run_files::defect(place, section(receipt))));
     }
     if !reasons.is_empty() {
         let reasons = Text::join("; ", &reasons);
@@ -422,9 +430,15 @@ fn judged<E: fmt::Display, R: fmt::Display>(
     Ok((0, text!(profile, ": credited on platform row ", row)))
 }
 
-/// `read_receipt` reads the file at `path` whole with [`read_whole`], as [`read_checked`] reads the
-/// manifest, and decodes its bytes as strict UTF-8 holding one JSON document.
-fn read_receipt(path: &OsString) -> Result<Value, Text> {
+/// `read_receipt` resolves `path` once, reads the file at that place whole with [`read_whole`], as
+/// [`read_checked`] reads the manifest, and decodes its bytes as strict UTF-8 holding one JSON
+/// document. It returns the place beside the document: the pure POSIX spelling of `path`, which
+/// [`read_whole`] opens, made canonical, so that it names the receipt's file behind every link, or
+/// made absolute where that spelling does not resolve, as the path of no file and a pipe under
+/// `/dev/fd` do not. The bytes are read through that place, and the caller reads the run's files
+/// from it, so a change of a link or of the working directory behind this call moves neither. The
+/// sentence of a receipt that cannot be read or decoded names `path` as it was given.
+fn read_receipt(path: &OsString) -> Result<(PathBuf, Value), Text> {
     let named = Text::from_os(path).repr();
     let unread = |error: io::Error| {
         text!(
@@ -434,7 +448,10 @@ fn read_receipt(path: &OsString) -> Result<Value, Text> {
             error.to_string()
         )
     };
-    let bytes = read_whole(Path::new(path), close).map_err(unread)?;
+    let spelled = PathBuf::from(OsString::from_vec(paths::pure_os(path.as_bytes())));
+    let resolved = fs::canonicalize(&spelled).or_else(|_| path::absolute(&spelled));
+    let place = resolved.unwrap_or(spelled);
+    let bytes = read_whole(&place, close).map_err(unread)?;
     let text = std::str::from_utf8(&bytes).map_err(|error| {
         text!(
             "the receipt ",
@@ -443,14 +460,15 @@ fn read_receipt(path: &OsString) -> Result<Value, Text> {
             error.valid_up_to()
         )
     })?;
-    json::parse(text).map_err(|error| {
+    let receipt = json::parse(text).map_err(|error| {
         text!(
             "the receipt ",
             named,
             " is no JSON document: ",
             error.to_string()
         )
-    })
+    })?;
+    Ok((place, receipt))
 }
 
 #[cfg(test)]
