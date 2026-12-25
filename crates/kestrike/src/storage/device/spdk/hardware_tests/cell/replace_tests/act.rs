@@ -16,15 +16,15 @@ use crate::storage::device::sim::Media;
 use crate::storage::store::{Key, StoreError};
 use crate::storage::test_platform::TestPlatform;
 
-struct Reached {
-    reach: Reach,
-    kind: DeviceKind,
+pub(in super::super) struct Reached {
+    pub(in super::super) reach: Reach,
+    pub(in super::super) kind: DeviceKind,
     pci: (u16, u16),
-    a: (&'static str, &'static str),
-    b: (&'static str, &'static str),
+    pub(in super::super) a: (&'static str, &'static str),
+    pub(in super::super) b: (&'static str, &'static str),
 }
 
-const REACHES: [Reached; 2] = [
+pub(in super::super) const REACHES: [Reached; 2] = [
     Reached {
         reach: Reach::Instance,
         kind: DeviceKind::Nvme,
@@ -41,12 +41,12 @@ const REACHES: [Reached; 2] = [
     },
 ];
 
-fn handed_back(setup: &Setup) {
+pub(in super::super) fn handed_back(setup: &Setup) {
     let path = setup.lock.directory().anchored().join("mappings");
     std::fs::remove_file(path).unwrap();
 }
 
-fn mapped(setup: &mut Setup, reached: &Reached, (serial, volume): (&str, &str)) {
+pub(in super::super) fn mapped(setup: &mut Setup, reached: &Reached, (serial, volume): (&str, &str)) {
     let mut mappings = (setup.lock.mappings())
         .unwrap_or_else(|_| crate::bind::mappings_tests::sample(None));
     let recorded = mappings.nvme.take().unwrap();
@@ -61,9 +61,9 @@ fn mapped(setup: &mut Setup, reached: &Reached, (serial, volume): (&str, &str)) 
     mappings.write(&path).unwrap();
 }
 
-struct Served {
-    open: OpenRecord,
-    media: Media,
+pub(in super::super) struct Served {
+    pub(in super::super) open: OpenRecord,
+    pub(in super::super) media: Media,
     label: Option<Label>,
     first_reads: Vec<Outcome>,
 }
@@ -82,7 +82,7 @@ fn reaching<'a>(setup: &'a mut Setup, reach: Reach) -> SingleReach<'a> {
     }
 }
 
-enum Medium {
+pub(in super::super) enum Medium {
     Blank,
     Filled(u8),
     Of(Media),
@@ -94,7 +94,7 @@ fn unopened(setup: &mut Setup, reach: Reach, medium: Medium) -> OpenRecord {
     record
 }
 
-fn unopened_or(setup: &mut Setup, reach: Reach, medium: Medium) -> (OpenRecord, bool) {
+pub(in super::super) fn unopened_or(setup: &mut Setup, reach: Reach, medium: Medium) -> (OpenRecord, bool) {
     let scratch = Scratch::new();
     let arena = shape().arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, shape().bytes);
@@ -114,7 +114,7 @@ fn unopened_or(setup: &mut Setup, reach: Reach, medium: Medium) -> (OpenRecord, 
     (record, opened)
 }
 
-fn served(setup: &mut Setup, reach: Reach) -> Served {
+pub(in super::super) fn served(setup: &mut Setup, reach: Reach) -> Served {
     let scratch = Scratch::new();
     let arena = shape().arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, shape().bytes);

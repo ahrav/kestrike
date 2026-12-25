@@ -58,6 +58,9 @@ pub(super) mod record;
 pub(super) mod replace;
 #[cfg(test)]
 mod replace_tests;
+pub(super) mod returned;
+#[cfg(test)]
+mod returned_tests;
 pub(super) mod rules;
 #[cfg(test)]
 mod rules_tests;
