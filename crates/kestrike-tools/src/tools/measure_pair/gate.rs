@@ -7,8 +7,9 @@
 //! the file unless the header's `workload` is
 //! `request-weighted` or `large-object`, the two workloads the cell runs; its `records` are the
 //! workload file's body and metadata sizes, class by
-//! class, and its `weights` the workload file's, under either name, so a header of the
-//! large-object workload is taken beside a workload file of that workload's weights alone; its
+//! class, and its `weights` the workload file's, under either name: the reader ties no name to
+//! weights, so the file of a run of the large-object workload, whose header states the weights
+//! 0, 0, 1 and 0, is taken beside a workload file of those weights alone; its
 //! `rate` is `requests_per_second`; its
 //! `requests` is `rate * steady_s` and at most [`MAX_REQUESTS`], the most one run of the cell
 //! plans; its `seed` is one of the workload's; its `slots`, `source`
