@@ -4,8 +4,9 @@
 //! path (`bind.lock`) is refused with `ELOOP`, whether it names a missing
 //! path or a regular file: the link stays, a missing target is not created
 //! and an existing target is not locked. A regular file at the same paths is
-//! locked in place, and a FIFO there is refused by its type, without waiting
-//! and with no open for data.
+//! locked in place, and a FIFO there, or at the route-step lock's path
+//! (`route-step.lock`), is refused by its type, without waiting and with no
+//! open for data.
 //!
 //! Each test reads what `acquire` did into a value, lets the fixture go, and
 //! asserts afterwards.
@@ -25,7 +26,7 @@ use crate::exact_child::{self, ExactChild};
 use super::fixture::{BDF, Fixture, data_opened, make_fifo, release};
 use super::fixture_tests::readable_within;
 use super::held_directory::{CALLS, HeldDirectory, opened_path};
-use super::lock::{DeviceLock, OwnerLock, overflow_uid};
+use super::lock::{DeviceLock, OwnerLock, ROUTE_STEP_LOCK, RouteStepLock, overflow_uid};
 use super::replay_control::{address, ahead_of};
 
 /// What one `acquire` did at a lock path that holds a link to `target`.
@@ -218,14 +219,20 @@ fn a_regular_file_at_a_lock_path_is_locked_in_place() {
     );
 }
 
-/// A FIFO at either lock path is refused without waiting as an entry that is no regular file, with
-/// `PermissionDenied`, while it has no reader and once it has one, and it stays a FIFO.
+/// A FIFO at the device lock's path, the owner lock's or the route-step lock's is refused without waiting as an
+/// entry that is no regular file, with `PermissionDenied`, while it has no reader and once it has one, and it
+/// stays a FIFO. The route-step lock waits for a holder, and makes no lock request on an entry that is no
+/// regular file.
 #[test]
 fn a_fifo_at_a_lock_path_is_refused_with_permission_denied_with_and_without_a_reader() {
     let fixture = Fixture::new(4096);
     let locks = device_locks(&fixture);
     let state = state_dir(&fixture);
-    let fifos = [locks.join(format!("{BDF}.lock")), state.join("bind.lock")];
+    let fifos = [
+        locks.join(format!("{BDF}.lock")),
+        state.join("bind.lock"),
+        locks.join(ROUTE_STEP_LOCK),
+    ];
     for fifo in &fifos {
         make_fifo(fifo);
     }
@@ -233,6 +240,7 @@ fn a_fifo_at_a_lock_path_is_refused_with_permission_denied_with_and_without_a_re
         [
             DeviceLock::acquire(&locks, BDF).map(drop),
             OwnerLock::acquire(&state).map(drop),
+            RouteStepLock::acquire(&locks).map(drop),
         ]
     };
     let without_reader = acquire().map(|result| result.map_err(|error| error.kind()));
@@ -251,9 +259,9 @@ fn a_fifo_at_a_lock_path_is_refused_with_permission_denied_with_and_without_a_re
     assert_eq!(
         (without_reader, with_reader, still_fifos),
         (
-            [Err(io::ErrorKind::PermissionDenied); 2],
-            [Err(io::ErrorKind::PermissionDenied); 2],
-            [true, true]
+            [Err(io::ErrorKind::PermissionDenied); 3],
+            [Err(io::ErrorKind::PermissionDenied); 3],
+            [true, true, true]
         )
     );
 }
