@@ -439,6 +439,7 @@ fn the_composed_text_states_the_run_s_figures_each_phase_s_open_and_counts_and_e
             "refused",
             "restarted",
             "rows",
+            "writes_failed",
         ];
         assert_eq!(members, named, "{phase}");
         for word in ["get", "fill", "invalidate", "replace"] {
@@ -550,7 +551,10 @@ fn the_composed_text_takes_a_line_that_ends_at_its_limit_and_keeps_nothing_of_a_
     assert_eq!(whole.row(Word::Replace, &sample), Ok(()));
     assert_eq!(whole.phase(&phased), Ok(()));
     let whole = whole.into_text();
-    assert!(whole.starts_with(&format!("{head}{row}")) && whole.ends_with("\"rows\":1}\n"));
+    assert!(
+        whole.starts_with(&format!("{head}{row}"))
+            && whole.ends_with("\"rows\":1,\"writes_failed\":0}\n")
+    );
 
     let mut exact = begun(head.len() + row.len());
     assert_eq!(exact.row(Word::Replace, &sample), Ok(()));

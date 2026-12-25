@@ -113,6 +113,7 @@ impl Lines {
             "absent": tally.absent,
             "restarted": tally.restarted,
             "evicted": phased.evicted,
+            "writes_failed": tally.writes_failed,
             "maintained": maintained,
             "elapsed_us": phased.elapsed_us,
         });
