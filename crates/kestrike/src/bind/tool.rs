@@ -1012,11 +1012,12 @@ fn blocked(error: &io::Error) -> bool {
     )
 }
 
-/// [`descriptor::poll`] over `fds` for up to `left`: which of them are ready for their events.
+/// [`descriptor::poll`] over `fds`, with the timeout that function asks for `left`: which of them are ready
+/// for their events.
 ///
 /// # Errors
 ///
-/// The `poll` error other than `EINTR`, which returns no descriptor ready.
+/// The errors of [`descriptor::poll`]; `EINTR` returns no descriptor ready.
 fn poll<const N: usize>(
     fds: [(Option<RawFd>, libc::c_short); N],
     left: Duration,
@@ -1133,14 +1134,15 @@ pub(super) fn pidfd(child: &Child) -> io::Result<OwnedFd> {
 }
 
 /// `signal` sends `SIGKILL` to the process that `descriptor` names, through
-/// [`descriptor::signal`]. Success means the kernel accepted the signal.
+/// [`descriptor::signal`], whose rule on the calling thread's descriptor
+/// table holds here. Success means the kernel accepted the signal.
 /// [`wait`] observes the process's exit and reaps it. The send by PID is
 /// [`kill_by_pid`]. `pidfd_send_signal` needs Linux 5.1 or later, below the
 /// 5.3 that `pidfd_open` needs.
 ///
 /// # Errors
 ///
-/// The error `pidfd_send_signal` reports.
+/// The errors of [`descriptor::signal`].
 pub(super) fn signal(descriptor: &OwnedFd) -> io::Result<()> {
     #[cfg(test)]
     record(Act::Signal(By::Descriptor));
@@ -1173,9 +1175,12 @@ fn wait(
     waited
 }
 
-/// One wait for `child`'s exit: through `descriptor` where the runner holds
-/// one ([`descriptor::wait`]), and by the tool's PID where it holds none,
-/// the path that is this runner's alone.
+/// One wait for `child`'s exit: through `descriptor` where the caller passes
+/// one ([`descriptor::wait`]), and by the tool's PID where it passes none
+/// ([`descriptor::wait_by_pid`]),
+/// the path that is this runner's alone. [`confirm`] passes none behind an
+/// open that succeeded, since its wait by PID is what confirms the
+/// descriptor, and so does each wait for a tool whose open was refused.
 fn exited(
     child: &Child,
     descriptor: Option<&OwnedFd>,
@@ -1183,7 +1188,7 @@ fn exited(
 ) -> io::Result<Option<ExitStatus>> {
     match descriptor {
         Some(descriptor) => descriptor::wait(descriptor, block),
-        None => descriptor::waited(libc::P_PID, child.id(), block),
+        None => descriptor::wait_by_pid(child, block),
     }
 }
 
