@@ -5503,7 +5503,7 @@ mod tests {
         let (reader, sink) = full_pipe(false);
         let full = room(sink.as_fd(), 0).map_err(|error| error.to_string());
         drop(reader);
-        let closed = room(sink.as_fd(), 0).map_err(|error| error.to_string());
+        let closed = room(sink.as_fd(), 10_000).map_err(|error| error.to_string());
         let (reader, writer) = pipe();
         let writer = std::fs::File::from(writer);
         let empty = room(writer.as_fd(), 0).map_err(|error| error.to_string());
@@ -5518,7 +5518,8 @@ mod tests {
                 )),
                 Ok(true)
             ),
-            "(a full pipe with its reader open, the same pipe behind its reader's close, an empty pipe)"
+            "(a full pipe with its reader open, the same pipe behind its reader's close, waited for through \
+             ten seconds while a child that another case forked still holds the reader, an empty pipe)"
         );
     }
 }
