@@ -461,7 +461,8 @@ impl Custody {
     /// `unknown: members <list> of process group <pgid> still ran after SIGSTOP; the group is left for
     /// an operator` or `held: process group <pgid> stopped until an operator contains it`, where a
     /// member [`group_dumping`] lists turns `held` into `unknown` with a part that names the dump.
-    /// Either text ends as [`with_device_stop`] ends it. `hold` calls
+    /// Either text takes the entry's `device_stop` as [`with_device_stop`] gives it, ahead of the
+    /// clause that a failed marker write adds. `hold` calls
     /// [`Custody::mark_custody`] to attempt the marker write, then reads `custody` back from `entry`
     /// into `held`. On `Ok(false)`, `hold` returns before setting `custody`.
     ///

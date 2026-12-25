@@ -24,8 +24,9 @@ impl<C: Clocks> Lane<'_, C> {
     /// outcome or reason for skipping SIGTERM. `close_requested` dates the request. A case that
     /// still stands behind its grace leaves `device_stop` in `entry`: the sentence that names the
     /// stop of its device functions as unproven, with the port and the PCI functions that the
-    /// entry's `mappings` holds. The custody text of its group, held or left killed, ends with
-    /// that sentence. The caller owns
+    /// entry's `mappings` holds. The custody text of its group, held or left killed, carries
+    /// that sentence behind its own words and ahead of the clause that a failed marker write
+    /// adds. The caller owns
     /// the stop reason, supplies the original checked declaration and its unmodified entry, and calls
     /// [`Lane::end`] on success or error. The claim remains spent if a later clock read or send fails.
     ///
