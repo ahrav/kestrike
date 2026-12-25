@@ -3259,6 +3259,7 @@ pub(crate) fn check_with<C: Call>(
     })
 }
 
+#[cfg(test)]
 pub(crate) fn checked_held<C: Call>(
     exercise: Exercise,
     owner: u32,

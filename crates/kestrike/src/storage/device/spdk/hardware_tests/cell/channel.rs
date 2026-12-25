@@ -81,6 +81,7 @@ pub(crate) struct Reply {
 pub(crate) trait Call {
     fn call(&mut self, request: Request) -> Result<Reply, String>;
 
+    #[cfg(test)]
     fn refused_as(&self) -> Option<&str> {
         None
     }
@@ -152,6 +153,7 @@ fn object<'a, T: Deserialize<'a>>(line: &'a str) -> Result<T, String> {
     serde_json::from_str(line).map_err(|error| error.to_string())
 }
 
+#[cfg(test)]
 pub(crate) fn parse_reply(line: &str, id: u64) -> Result<Reply, String> {
     stated_reply(line, id).map(|(reply, _)| reply)
 }
@@ -219,6 +221,7 @@ impl Desk {
         self.flight.is_some()
     }
 
+    #[cfg(test)]
     pub(crate) fn stating(&mut self, refused_as: Option<String>) {
         self.refused_as = refused_as;
     }
@@ -348,6 +351,7 @@ impl Server {
         super::holds::left();
     }
 
+    #[cfg(test)]
     pub(crate) fn stating(&mut self, refused_as: Option<String>) {
         self.desk.stating(refused_as);
     }
@@ -582,6 +586,7 @@ pub(crate) struct Remote<C: FnMut() -> Option<u64>> {
     clock: C,
     span_us: u64,
     end_us: u64,
+    #[cfg(test)]
     refused_as: Option<String>,
 }
 
@@ -652,6 +657,7 @@ impl<C: FnMut() -> Option<u64>> Remote<C> {
             clock,
             span_us,
             end_us,
+            #[cfg(test)]
             refused_as: None,
         };
         remote.sent(asked_line(PROBE, ("", cycle), SESSION, (0, 0, 0)).as_bytes())?;
@@ -764,8 +770,11 @@ impl<C: FnMut() -> Option<u64>> Remote<C> {
         }
         line.pop();
         let text = std::str::from_utf8(&line).map_err(|_| "the reply's text")?;
-        let (reply, refused_as) = stated_reply(text, id)?;
-        self.refused_as = refused_as;
+        let (reply, _stated) = stated_reply(text, id)?;
+        #[cfg(test)]
+        {
+            self.refused_as = _stated;
+        }
         Ok(reply)
     }
 
@@ -856,11 +865,15 @@ pub(crate) fn outcome(op: Op, replied: &Replied) -> Outcome {
 
 impl<C: FnMut() -> Option<u64>> Call for Remote<C> {
     fn call(&mut self, request: Request) -> Result<Reply, String> {
-        self.refused_as = None;
+        #[cfg(test)]
+        {
+            self.refused_as = None;
+        }
         let id = self.send(request)?;
         self.reply(id)
     }
 
+    #[cfg(test)]
     fn refused_as(&self) -> Option<&str> {
         self.refused_as.as_deref()
     }
