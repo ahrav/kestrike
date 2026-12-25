@@ -1850,7 +1850,7 @@ fn the_lab_step_sets_the_lab_cfg_in_three_commands_and_requires_each_lab_case_an
     let owner = "crates/kestrike-aws/src/bin/kestrike-owner";
     let declared: Vec<String> = [
         ("lab_tests", "lab_tests.rs"),
-        ("run::tests", "run_tests.rs"),
+        ("run::tests", "run/tests.rs"),
     ]
     .into_iter()
     .flat_map(|(module, file)| {

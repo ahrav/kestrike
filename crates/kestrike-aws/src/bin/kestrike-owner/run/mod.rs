@@ -24,5 +24,4 @@ mod start;
 pub(crate) use start::invoked;
 
 #[cfg(test)]
-#[path = "../run_tests.rs"]
 mod tests;
