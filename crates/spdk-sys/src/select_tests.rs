@@ -6213,25 +6213,128 @@ fn the_build_refuses_a_thin_archive_of_the_install_by_its_path() {
 
 #[cfg(not(spdk_sys_asan))]
 #[test]
-fn each_symbol_check_reads_the_staged_copy_of_its_archive() {
+fn each_archive_check_reads_the_staged_copy_of_its_archive() {
     let mut warm = Warm::new("checked-copy");
     let stub = warm.tree.0.join("stub");
     std::fs::create_dir(&stub).unwrap();
-    let log = warm.tree.0.join("nm-operands");
-    let body = std::format!(
-        "printf '%s\\n' \"${{@: -1}}\" >> '{}'\nPATH=${{PATH#*:}} exec nm \"$@\"\n",
-        log.display()
-    );
-    executable(&stub, "nm", &body);
+    let log = warm.tree.0.join("operands");
+    for program in ["nm", "objdump"] {
+        let body = std::format!(
+            "printf '{program} %s\\n' \"${{@: -1}}\" >> '{}'\nPATH=${{PATH#*:}} exec {program} \"$@\"\n",
+            log.display()
+        );
+        executable(&stub, program, &body);
+    }
     let behind = std::env::split_paths(&warm.path);
     warm.path = std::env::join_paths(std::iter::once(stub).chain(behind)).unwrap();
     let staged = warm.built().out.join("archives.staged");
     let operands = std::fs::read_to_string(&log).unwrap();
-    let mut read: Vec<&Path> = operands.lines().map(Path::new).collect();
+    let mut read: Vec<&str> = operands.lines().collect();
     read.sort_unstable();
-    let checked = ["rte_bus_pci", "spdk_env_dpdk", "spdk_nvme"]
-        .map(|archive| staged.join(std::format!("libspdk_sys_checked_{archive}.a")));
-    assert_eq!(read, checked.each_ref().map(PathBuf::as_path), "{operands}");
+    let checked = [
+        ("nm", "rte_bus_pci"),
+        ("nm", "spdk_env_dpdk"),
+        ("nm", "spdk_nvme"),
+        ("objdump", "rte_net_ena"),
+    ]
+    .map(|(program, archive)| {
+        let copy = staged.join(std::format!("libspdk_sys_checked_{archive}.a"));
+        std::format!("{program} {}", copy.display())
+    });
+    assert_eq!(read, checked.each_ref().map(String::as_str), "{operands}");
+}
+
+/// The single object in `archive` exposes both ENA queue release functions through `ena_ops`.
+/// With `guarded`, each function returns for a null queue slot before reading through it.
+#[cfg(not(spdk_sys_asan))]
+fn ena_archive(scratch: &Path, archive: &Path, guarded: bool) {
+    const SOURCE: &str = "\
+struct ring { void *info; void *refill; int configured; };
+struct data { void **rx_queues; void **tx_queues; };
+struct dev { struct data *data; };
+void rte_free(void *);
+#ifdef GUARDED
+#define GUARD if (!ring) return;
+#else
+#define GUARD
+#endif
+static void ena_rx_queue_release(struct dev *dev, unsigned short qid)
+{
+	struct ring *ring = dev->data->rx_queues[qid];
+	GUARD
+	rte_free(ring->info);
+	ring->info = 0;
+	rte_free(ring->refill);
+	ring->refill = 0;
+	ring->configured = 0;
+}
+static void ena_tx_queue_release(struct dev *dev, unsigned short qid)
+{
+	struct ring *ring = dev->data->tx_queues[qid];
+	GUARD
+	rte_free(ring->info);
+	ring->info = 0;
+	ring->configured = 0;
+}
+void (*const ena_ops[2])(struct dev *, unsigned short) = { ena_rx_queue_release, ena_tx_queue_release };
+";
+    let (source, object) = (scratch.join("ena.c"), scratch.join("ena.o"));
+    let made = scratch.join("ena.a");
+    std::fs::write(&source, SOURCE).unwrap();
+    match std::fs::remove_file(&made) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            std::panic!("{}: {error}", made.display())
+        }
+        _ => {}
+    }
+    let define = if guarded { "-DGUARDED" } else { "-UGUARDED" };
+    let compiled = Command::new("cc")
+        .args(["-c", "-O2", define])
+        .arg(&source)
+        .arg("-o")
+        .arg(&object)
+        .status()
+        .unwrap();
+    assert!(compiled.success(), "cc");
+    let archived = Command::new("ar")
+        .arg("rcs")
+        .arg(&made)
+        .arg(&object)
+        .status()
+        .unwrap();
+    assert!(archived.success(), "ar");
+    std::fs::write(archive, std::fs::read(&made).unwrap()).unwrap();
+}
+
+/// The build requires the null test of `native/patches/0002-ena-skip-null-queue-release.patch`
+/// in both queue release functions of the staged `librte_net_ena.a`.
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn the_build_refuses_an_install_whose_ena_driver_releases_a_queue_without_its_null_test() {
+    let warm = Warm::new("ena-guard");
+    let archive = warm.lib.join("librte_net_ena.a");
+    ena_archive(&warm.tree.0, &archive, false);
+    let refused = warm.cargo(&["build"], "measured", None);
+    assert!(
+        !refused.passed,
+        "the build takes an ENA driver that releases a null queue slot:\n{}",
+        refused.stderr
+    );
+    let named = std::format!(
+        "{}'s ena_rx_queue_release holds no branch on a 64-bit zero test, the null test of a \
+         queue slot that 0002-ena-skip-null-queue-release.patch adds, so the close of a port \
+         that holds a null slot reads through a null pointer; rebuild with \
+         crates/spdk-sys/native/install.sh",
+        archive.display()
+    );
+    assert!(refused.stderr.contains(&named), "{}", refused.stderr);
+    ena_archive(&warm.tree.0, &archive, true);
+    let built = warm.cargo(&["build"], "measured", None);
+    assert!(
+        built.passed,
+        "the build refuses an ENA driver that holds the null test:\n{}",
+        built.stderr
+    );
 }
 
 #[cfg(not(spdk_sys_asan))]

@@ -59,8 +59,10 @@
 //! The configuration targets the build host's CPU (`-march=native`); the
 //! shims compile with the install's own pkg-config flags.
 //!
-//! The build checks the installed NVMe and environment archives for
-//! patch-specific symbols.
+//! The build checks the install for three patches of `native/patches`: the
+//! NVMe archive's symbols for `0001`, the ENA driver's code for the
+//! null-queue release branch of `0002`, and the environment archive's
+//! symbols for `0003`.
 //!
 //! The prefix is the installer's choice, apart from the ones the build
 //! refuses. One is a prefix whose include root `pkg-config` leaves out of

@@ -13,8 +13,10 @@
 //! and reruns when the metadata, a linked archive or an installed header
 //! changes.
 //!
-//! The build checks the installed NVMe and environment archives for
-//! patch-specific symbols.
+//! The build checks the install for three patches of `native/patches`: the
+//! NVMe archive's symbols for `0001`, the ENA driver's code for the
+//! null-queue release branch of `0002`, and the environment archive's
+//! symbols for `0003`.
 //!
 //! The build hands the crate two digests of a patch set, which the library
 //! holds as `INSTALL_PATCHES` and `COMMIT_PATCHES`. The install's is the
@@ -416,6 +418,11 @@ fn main() {
     let env_archive = archive("spdk_env_dpdk");
     archive_symbols(&env_archive)
         .and_then(|symbols| metadata::check_env_init_log(&env_archive.installed, &symbols))
+        .unwrap_or_else(|reason| fail(&reason));
+    let ena_archive = archive("rte_net_ena");
+    let disassembly = ["--disassemble", "--no-show-raw-insn"];
+    listing("objdump", "code", &ena_archive, &disassembly)
+        .and_then(|code| metadata::check_ena_queue_release(&ena_archive.installed, &code))
         .unwrap_or_else(|reason| fail(&reason));
     let linked = out.join(COPIES);
     println!("cargo::rustc-link-search=native={}", linked.display());
@@ -1078,34 +1085,43 @@ fn check_nvme_listener(archive: &Archive) -> Result<(), String> {
 /// `archive` on success. A failed run, nonempty stderr and a listing that is
 /// not UTF-8 are errors.
 fn archive_symbols(archive: &Archive) -> Result<String, String> {
-    nm_listing(archive, &["--format=posix"])
+    listing("nm", "symbols", archive, &["--format=posix"])
 }
 
-fn nm_listing(archive: &Archive, options: &[&str]) -> Result<String, String> {
+/// `listing` returns the UTF-8 stdout of GNU `nm` or `objdump` run on the
+/// copy of `archive`. A failed run, nonempty stderr and non-UTF-8 output are
+/// errors. Each error names the installed archive, and `read` names what
+/// `program` lists.
+fn listing(
+    program: &str,
+    read: &str,
+    archive: &Archive,
+    options: &[&str],
+) -> Result<String, String> {
     let installed = archive.installed.display().to_string();
-    let output = Command::new("nm")
+    let output = Command::new(program)
         .arg(bfd_target())
         .args(options)
         .arg(&archive.copy)
         .output()
-        .map_err(|e| format!("running nm on {installed}: {e}"))?;
+        .map_err(|e| format!("running {program} on {installed}: {e}"))?;
     if !output.status.success() || !output.stderr.is_empty() {
         let said = String::from_utf8_lossy(&output.stderr)
             .replace(&archive.copy.display().to_string(), &installed);
         return Err(format!(
-            "reading symbols of {installed}: {}: {}",
+            "reading {read} of {installed}: {}: {}",
             output.status,
             said.trim(),
         ));
     }
-    String::from_utf8(output.stdout).map_err(|e| format!("reading symbols of {installed}: {e}"))
+    String::from_utf8(output.stdout).map_err(|e| format!("reading {read} of {installed}: {e}"))
 }
 
 /// The size of the exported `rte_pci_bus` object, which the registry
 /// query's view of the PCI bus must match.
 fn pci_bus_size(archive: &Archive) -> Result<String, String> {
     let installed = archive.installed.display();
-    let listing = nm_listing(archive, &["-S", "--defined-only"])?;
+    let listing = listing("nm", "symbols", archive, &["-S", "--defined-only"])?;
     let size = listing
         .lines()
         .find_map(|line| {
@@ -1123,8 +1139,8 @@ fn pci_bus_size(archive: &Archive) -> Result<String, String> {
     }
 }
 
-/// The `--target` option naming the target's object format for `ar` and
-/// `nm`; the build fails for an architecture other than `aarch64` and
+/// The `--target` option naming the target's object format for `ar`, `nm`
+/// and `objdump`; the build fails for an architecture other than `aarch64` and
 /// `x86_64`. With the format named, binutils reads each input as that format
 /// directly and skips the installed linker plugins, of which the LLVM plugin
 /// loads all of LLVM.
