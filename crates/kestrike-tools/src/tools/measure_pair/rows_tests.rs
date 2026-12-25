@@ -151,9 +151,7 @@ fn each_latency_line_stands_on_the_requests_of_its_row_by_the_tape_s_role() {
     refilled[last + 1] = counted(&closing, "read_back", |read| read + 1);
     let refilled = admitted(&refilled);
     let desk = Desk::new();
-    let path = desk.path("refilled.json");
-    let ended = desk.lines(&refilled, &["--record", path.to_str().expect("UTF-8")]);
-    assert_eq!(ended.code, 0, "{:?}", ended.err);
+    let (ended, record) = recorded(&desk, &refilled, "refilled.json");
     let rows = samples(&refilled);
     assert_eq!((rows[0].len(), rows[2].len()), (2_400, 799));
     nearest_rank_held(&ended.out, &latency_rows(&rows));
@@ -165,14 +163,8 @@ fn each_latency_line_stands_on_the_requests_of_its_row_by_the_tape_s_role() {
         let sized = line.contains("\"acked\"") && number(line, 5) == size;
         sized && number(line, 4) >= population
     });
-    let record = std::fs::read_to_string(&path).expect("the record stands");
-    let table = record.split(&format!("\"{size}\": {{\"hits\": ")).nth(1);
-    let fills = table.and_then(|table| table.split("\"fills\": ").nth(1));
-    let stated = format!("{{\"count\": {}, ", outside.count());
-    assert!(
-        fills.expect("the size's fills").starts_with(&stated),
-        "{stated}\n{record}"
-    );
+    let stated = held(&record, &["sizes", &size.to_string(), "fills", "count"]);
+    assert_eq!(stated, outside.count().to_string());
 
     let miss = quickest(&base, "\"miss\"");
     let body = number(&base[miss], 5);
