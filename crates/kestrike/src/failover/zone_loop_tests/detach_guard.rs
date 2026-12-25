@@ -31,12 +31,18 @@ struct Site {
     gated: bool,
 }
 
-const SITES: [Site; 3] = [
+const SITES: [Site; 4] = [
     Site {
         path: "crates/kestrike/src/failover/zone_loop/reclaim.rs",
         receiver: "effects",
         within: "detach",
         gated: false,
+    },
+    Site {
+        path: "crates/kestrike/src/failover/zone_loop/reclaim.rs",
+        receiver: "effects",
+        within: "leftovers",
+        gated: true,
     },
     Site {
         path: "crates/kestrike/src/failover/zone_loop/actuate.rs",

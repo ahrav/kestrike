@@ -35,7 +35,7 @@ const NAMES: [&str; CLASSES.len()] = {
 ///
 /// The caller must supply a `sources` whose root is an absolute, resolved path, and names documents
 /// the caller trusts. The caller must also meet the preconditions of [`mf::check`]. [`mf::check`]
-/// can start Git's listing of the tracked files, Cargo, the lister and the Python command. Each
+/// can start Git's listing of the tracked files, Cargo and the lister. Each
 /// child runs under the limit of `sources`.
 ///
 /// # Errors

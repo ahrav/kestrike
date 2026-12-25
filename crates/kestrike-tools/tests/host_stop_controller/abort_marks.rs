@@ -7,7 +7,7 @@ use kestrike_tools::json::{Text, Value};
 
 use super::plane::{Action, STATUS};
 use super::steps::{Step, errno, links, syncs};
-use super::{COPY, Case, guardrails, member, set, tail};
+use super::{COPY, Case, guardrails, member, restore_line, set, tail};
 
 const ALL: [&str; 4] = ["roles", "stop", "stopped", "abort"];
 
@@ -73,15 +73,16 @@ fn a_panic_at_the_abort_marks_link_leaves_it_unwritten_and_the_steps_printed() {
         "{stderr}"
     );
     let stdout = case.stdout();
-    let last: Vec<&str> = stdout.lines().rev().take(2).collect();
+    let last: Vec<&str> = stdout.lines().rev().take(3).collect();
     assert!(
-        last[1].starts_with("host-stop-controller: the target reads {"),
+        last[2].starts_with("host-stop-controller: the target reads {"),
         "{stdout}"
     );
     assert!(
-        last[0].starts_with("GD-2's restoration steps: "),
+        last[1].starts_with("GD-2's restoration steps: "),
         "{stdout}"
     );
+    assert_eq!(last[0], restore_line(true, false), "{stdout}");
     assert_eq!(case.after_fault(), [STATUS]);
 }
 

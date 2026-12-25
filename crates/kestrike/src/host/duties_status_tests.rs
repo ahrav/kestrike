@@ -157,7 +157,8 @@ fn a_serving_status_carries_the_entry_the_owner_builds_over_the_duties_values() 
             entry.captures,
             crate::failover::report::Captures {
                 refused: None,
-                abandoned: None
+                abandoned: None,
+                side_list: false,
             },
             "duties with no capture policy read the counts unavailable"
         );
@@ -1023,30 +1024,21 @@ fn plateau(entries: &[VolumeEntry]) {
 /// a firing, sorted. `store-unknown-rate`, the one such row whose window is a time and not a count of reports, reads
 /// the gain of `entries.store.unknown`, and every entry reads that count the same.
 fn fired_rows(entries: &[VolumeEntry]) -> Vec<String> {
-    use crate::failover::report::alarm_tests::{catalog, fired_on_entries};
-    let catalog = catalog();
-    let mut judged = Vec::new();
+    use crate::failover::report::alarm_tests::{entry_rows, fired_on_entries};
+    let (counted, timed) = entry_rows();
     let mut fired = Vec::new();
-    let mut timed = Vec::new();
-    for row in catalog["rows"].as_array().expect("the catalog's rows") {
-        let id = row["id"].as_str().expect("a row's id");
-        let signal = row["signal"].as_str().expect("a row's signal");
-        if row["source"] != "report" || !signal.starts_with("entries.") {
-            continue;
-        }
-        if !row["window"]["reports"].is_u64() {
-            timed.push((id, signal));
-            continue;
-        }
-        judged.push(id);
+    for id in &counted {
         fired.extend(std::iter::repeat_n(
-            id.to_owned(),
+            id.clone(),
             fired_on_entries(id, entries),
         ));
     }
     for row in ["publication-stuck", "chain-at-cap", "owner-stalled"] {
-        assert!(judged.contains(&row), "{row} is judged");
+        assert!(counted.iter().any(|id| id == row), "{row} is judged");
     }
+    let timed: Vec<(&str, &str)> = (timed.iter())
+        .map(|(id, signal)| (id.as_str(), signal.as_str()))
+        .collect();
     assert_eq!(timed, [("store-unknown-rate", "entries.store.unknown")]);
     let unknown = entries[0].store.unknown;
     for entry in entries {

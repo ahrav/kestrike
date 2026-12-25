@@ -301,9 +301,11 @@ impl Output {
     /// # Errors
     ///
     /// `reopened` propagates errors from [`Opened::new`] and returns
-    /// [`Unreadable::Io`] if descriptor duplication fails.
+    /// [`Unreadable::Io`] if opening the held file fails.
     pub fn reopened(&self) -> Result<Opened, Unreadable> {
-        Opened::new(self.0.try_clone()?)
+        use std::os::fd::AsRawFd;
+        let path = format!("/proc/self/fd/{}", self.0.as_raw_fd());
+        Opened::new(step::call(Step::Open, || fs::File::open(&path))?)
     }
 }
 
@@ -1408,8 +1410,16 @@ impl HeldDir {
     }
 
     pub fn names(&self) -> io::Result<Vec<std::ffi::OsString>> {
+        self.names_within(usize::MAX)
+    }
+
+    /// # Errors
+    ///
+    /// `names_within` returns an error when the directory holds more than
+    /// `bound` entries.
+    pub fn names_within(&self, bound: usize) -> io::Result<Vec<std::ffi::OsString>> {
         use std::os::unix::ffi::OsStringExt;
-        let names = match super::read::entries_in(&self.0, usize::MAX) {
+        let names = match super::read::entries_in(&self.0, bound) {
             Ok(names) => names,
             Err(super::Error::Io(error)) => return Err(error),
             Err(error) => return Err(io::Error::other(error)),
@@ -1432,10 +1442,32 @@ impl HeldDir {
         })
     }
 
+    pub fn identity(&self) -> io::Result<(u64, u64)> {
+        let status = step::call(Step::Stat, || self.0.metadata())?;
+        Ok((status.dev(), status.ino()))
+    }
+
     pub fn make_dir(&self, name: &super::Name) -> io::Result<Self> {
         let (made, _) = make(&self.0, name.as_c_str(), name.as_str())?;
         self.sync()?;
         Ok(Self(made))
+    }
+
+    /// The handle of the returned [`NewDir`] keeps the new directory's
+    /// device and inode from reuse, so its identity names the directory
+    /// this call made for as long as the value lives.
+    ///
+    /// # Errors
+    ///
+    /// If [`HeldDir::identity`] fails after [`HeldDir::make_dir`] succeeds,
+    /// `new_dir` leaves the new directory in place.
+    pub fn new_dir(&self, name: &super::Name) -> io::Result<NewDir> {
+        let made = self.make_dir(name)?;
+        let identity = made.identity()?;
+        Ok(NewDir {
+            held: made.0,
+            identity,
+        })
     }
 
     pub fn remove_tree(&self, name: &super::Name) -> io::Result<()> {
@@ -1621,6 +1653,16 @@ pub fn present_host(path: &Path) -> io::Result<bool> {
     }
 }
 
+/// Whether host path `path` names a directory. An absent entry, a symlink
+/// and an entry of another kind give `false`; a failed query other than
+/// `NotFound` is an error.
+pub fn directory_host(path: &Path) -> io::Result<bool> {
+    match step::call(Step::Stat, || path.symlink_metadata()) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        status => status.map(|status| status.is_dir()),
+    }
+}
+
 /// `regular_files` counts the immediate entries in `dir`. A directory,
 /// symlink or special file among them causes `regular_files` to return
 /// `InvalidData`.
@@ -1707,6 +1749,23 @@ pub(super) fn locked(
             Err(fs::TryLockError::WouldBlock) => std::thread::sleep(LOCK_POLL),
         }
     }
+}
+
+pub(super) fn last_newline(file: &fs::File, length: u64, bound: u64) -> io::Result<Option<u64>> {
+    use std::os::unix::fs::FileExt;
+    let floor = length.saturating_sub(bound.saturating_add(1));
+    let mut scanned = length;
+    let mut bytes = [0; 1 << 16];
+    while scanned > floor {
+        let start = scanned.saturating_sub(bytes.len() as u64).max(floor);
+        let read = &mut bytes[..(scanned - start) as usize];
+        file.read_exact_at(read, start)?;
+        if let Some(at) = read.iter().rposition(|&byte| byte == b'\n') {
+            return Ok(Some(start + at as u64));
+        }
+        scanned = start;
+    }
+    Ok(None)
 }
 
 pub(super) fn gives(path: &Path, file: &fs::File) -> io::Result<bool> {
@@ -1815,7 +1874,10 @@ impl<'a> ListFile<'a> {
         }
         let list = Self { file, path, dir };
         if !wait.is_zero() {
-            list.standing()?;
+            list.standing().map_err(|error| match error.kind() {
+                io::ErrorKind::NotFound => io::Error::other(error),
+                _ => error,
+            })?;
         }
         Ok(list)
     }
@@ -1856,22 +1918,9 @@ impl<'a> ListFile<'a> {
     /// `trim` returns `InvalidData` when the trailing partial record holds
     /// more than `bound` bytes; the list keeps every byte.
     pub fn trim(&mut self, bound: u64) -> io::Result<()> {
-        use std::os::unix::fs::FileExt;
         let file = &self.file;
         let length = step::call(Step::Stat, || file.metadata())?.len();
-        let floor = length.saturating_sub(bound.saturating_add(1));
-        let mut scanned = length;
-        let mut bytes = [0; 1 << 16];
-        let mut newline = None;
-        while newline.is_none() && scanned > floor {
-            let start = scanned.saturating_sub(bytes.len() as u64).max(floor);
-            let read = &mut bytes[..(scanned - start) as usize];
-            file.read_exact_at(read, start)?;
-            let found = read.iter().rposition(|&byte| byte == b'\n');
-            newline = found.map(|at| start + at as u64);
-            scanned = start;
-        }
-        let end = match newline {
+        let end = match last_newline(file, length, bound)? {
             Some(at) => at + 1,
             None if length <= bound => 0,
             None => {
@@ -1896,13 +1945,33 @@ impl<'a> ListFile<'a> {
         }
         let mut bytes = vec![0; usize::try_from(length).map_err(io::Error::other)?];
         step::call(Step::Read, || file.read_exact_at(&mut bytes, 0))?;
+        if file.read_at(&mut [0], length)? != 0 {
+            let path = self.path.display();
+            let reason = format!("{path} grew during its read");
+            return Err(io::Error::new(io::ErrorKind::InvalidData, reason).into());
+        }
         Ok(bytes)
     }
 
     pub fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.append_within(bytes, u64::MAX)
+    }
+
+    /// # Errors
+    ///
+    /// `append_within` propagates the same I/O errors as
+    /// [`ListFile::append`]. It returns `InvalidData`, with the list
+    /// unchanged, if the list and `bytes` together hold more than `bound`
+    /// bytes.
+    pub fn append_within(&mut self, bytes: &[u8], bound: u64) -> io::Result<()> {
         use std::os::unix::fs::FileExt;
         let file = &self.file;
         let length = step::call(Step::Stat, || file.metadata())?.len();
+        if length.saturating_add(bytes.len() as u64) > bound {
+            let path = self.path.display();
+            let reason = format!("{path} would pass {bound} bytes");
+            return Err(io::Error::new(io::ErrorKind::InvalidData, reason));
+        }
         if length > 0 {
             let mut last = [0];
             file.read_exact_at(&mut last, length - 1)?;

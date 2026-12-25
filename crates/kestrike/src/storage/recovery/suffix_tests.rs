@@ -15,7 +15,9 @@ use super::capture::CaptureEntry;
 use super::delta::{Cause, Identity, Record, UNIT_LEN, decode, identity_of, room};
 use super::delta_replay::{PLANT, Plant, SuffixLoad, replay};
 use super::delta_tests::{SESSION, block, remove, shard, wide};
-use super::durable::{LSN_LIMIT, NO_RECORD, UNSTAGED, position, reusable};
+use super::durable::{
+    LSN_LIMIT, LSN_READ_LIMIT, LSN_SHIFT, NO_RECORD, UNSTAGED, position, reusable,
+};
 use super::suffix::*;
 use super::{JournalHold, JournalWords, PARKED_EPOCH};
 use crate::failover::records::{Layout, Suffix};
@@ -84,7 +86,7 @@ fn insert(slot: usize, start: u64) -> Record {
 }
 
 /// A REPLACE whose new entry names 2115 extents: a record that spans five blocks from an empty block.
-pub(super) fn widest() -> Record {
+pub(crate) fn widest() -> Record {
     Record::Replace {
         old: identity_of(&wide(0, 0, 1)),
         cause: Cause::Evict,
@@ -106,6 +108,79 @@ fn a_closed_log_refuses_every_append_and_seals_a_zero_cut() {
     assert_eq!(log.seal_cut(), 0);
     assert_eq!(take(&mut log), None);
     assert!(!log.needs_extension(1));
+}
+
+#[test]
+fn a_log_takes_a_record_only_under_its_pair_and_one_with_a_record_and_no_pair_reads_as_another_tenures()
+ {
+    let own = (shard(), SESSION);
+    let other = (shard(), SESSION + 2);
+    // A log that never opened holds no pair, refuses every append and stays idle.
+    let mut unopened = SuffixLog::default();
+    assert_eq!(
+        unopened.append(0, &insert(0, 0)),
+        Err(SuffixRefusal::Closed)
+    );
+    assert_eq!((unopened.tenure(), unopened.idle()), (None, true));
+    assert!(
+        !unopened.of_another(own) && !unopened.of_another(other),
+        "a log that never opened is no other tenure's"
+    );
+    // An opened log holds its pair before its first record, with a record and behind a close.
+    let mut log = open(0, 8, 8);
+    assert_eq!((log.tenure(), log.idle()), (Some(own), true));
+    assert!(!log.of_another(own) && log.of_another(other));
+    log.append(0, &insert(0, 0)).unwrap();
+    assert_eq!((log.tenure(), log.idle()), (Some(own), false));
+    assert!(!log.of_another(own) && log.of_another(other));
+    log.close();
+    assert_eq!(log.tenure(), Some(own), "a close keeps the pair");
+    assert!(!log.of_another(own) && log.of_another(other));
+    // The planted state: the hook takes the pair of a log that holds a record.
+    let mut planted = open(0, 8, 8);
+    planted.append(0, &insert(0, 0)).unwrap();
+    planted.drop_pair();
+    assert_eq!((planted.tenure(), planted.idle()), (None, false));
+    assert!(
+        planted.of_another(own) && planted.of_another(other),
+        "a log with a record and no pair is another tenure's for every pair"
+    );
+}
+
+#[test]
+fn a_log_that_opened_and_lost_its_pair_is_foreign_even_when_idle() {
+    let pairs = [
+        (shard(), SESSION),
+        (shard(), SESSION + 2),
+        (
+            crate::net::ownership::Shard::new(shard().get() + 1).unwrap(),
+            SESSION,
+        ),
+    ];
+    let mut placed = SuffixLog::default();
+    assert!(placed.place(7));
+    assert!(pairs.into_iter().all(|pair| !placed.of_another(pair)));
+
+    for (append, close) in [(false, false), (true, false), (true, true)] {
+        let mut log = open(0, 8, 8);
+        assert!(log.of_another(pairs[2]));
+        if append {
+            log.append(0, &insert(0, 0)).unwrap();
+            log.seal_cut();
+            let (lsn, _) = take(&mut log).unwrap();
+            log.written(lsn);
+            assert_eq!(log.durable(), 1);
+        }
+        if close {
+            log.close();
+        }
+        log.drop_pair();
+        assert_eq!((log.tenure(), log.idle()), (None, true));
+        assert!(
+            pairs.into_iter().all(|pair| log.of_another(pair)),
+            "append {append}, close {close}"
+        );
+    }
 }
 
 #[test]
@@ -301,12 +376,16 @@ fn a_partly_filled_block_spills_a_fitting_record_and_the_lsn_limit_is_exhaustion
 fn the_cut_lies_between_the_records_appended_before_and_after_it() {
     let mut log = open(10, 20, 20);
     let before = log.append(0, &insert(0, 0)).unwrap();
-    assert_eq!(before >> 32, 10, "the first record lands in block 10");
+    assert_eq!(
+        before >> LSN_SHIFT,
+        10,
+        "the first record lands in block 10"
+    );
     let cut = log.seal_cut();
     assert_eq!(cut, 11, "the sealed block is below the cut");
     let after = log.append(2, &insert(1, 8)).unwrap();
     assert_eq!(
-        after >> 32,
+        after >> LSN_SHIFT,
         cut,
         "a record after the cut lands at or above it"
     );
@@ -395,7 +474,7 @@ fn the_head_refuses_at_the_reserved_end_capacity_and_tenure_bound_and_extends_on
     refused(&mut limit, 0, &insert(1, 8), SuffixRefusal::Exhausted);
 }
 
-/// LSN-WITHIN-LIMIT: `LSN_LIMIT` is the highest LSN a position names, and a log opens at that start. At that head,
+/// LSN-WITHIN-LIMIT: When the head equals `LSN_LIMIT`,
 /// a five-block append returns `Exhausted` and preserves the log; a one-block append returns
 /// `Ok(position(LSN_LIMIT, 0))`. An open at a start above `LSN_LIMIT` returns `false` and sets the head to that
 /// start, even when adding the five-block record's offset of four to `start` would exceed `u64::MAX`. Each append
@@ -407,7 +486,7 @@ fn a_log_opens_at_the_lsn_limit_and_stays_closed_at_a_start_above_it() {
         ..LIMITS
     };
     let mut log = opened((five, 5), (LSN_LIMIT, LSN_LIMIT + 1), LSN_LIMIT);
-    assert!(log.is_open(), "the last LSN a position names opens the log");
+    assert!(log.is_open(), "the last LSN a journal issues opens the log");
     refused(&mut log, 0, &widest(), SuffixRefusal::Exhausted);
     assert_eq!(log.append(0, &insert(0, 0)), Ok(position(LSN_LIMIT, 0)));
     assert_eq!(log.seal_cut(), LSN_LIMIT + 1);
@@ -424,7 +503,7 @@ fn a_log_opens_at_the_lsn_limit_and_stays_closed_at_a_start_above_it() {
         };
         assert!(
             !log.open(identity, (five, &layout(5)), above, start),
-            "a start of {start:#x} lies above the last LSN a position names"
+            "a start of {start:#x} lies above the last LSN a journal issues"
         );
         assert!(!log.is_open(), "{start:#x}");
         assert_eq!((log.head(), log.durable()), (start, start), "{start:#x}");
@@ -499,7 +578,7 @@ fn a_removed_slot_returns_its_units_only_after_its_last_block_is_durable() {
             "premise: both removals wait for the tenure's first block"
         );
         let held = |log: &SuffixLog| {
-            [first, second, position(start, u32::MAX)]
+            [first, second, position(start, u16::MAX)]
                 .map(|at| reusable(0, at, log.durable(), false))
         };
         assert_eq!(
@@ -543,7 +622,7 @@ fn a_removed_slot_returns_its_units_only_after_its_last_block_is_durable() {
         };
         let last = log.append(0, &replace).unwrap();
         assert!(
-            last >> 32 > start + 1,
+            last >> LSN_SHIFT > start + 1,
             "the record ends past its first block"
         );
         log.seal_cut();
@@ -569,7 +648,7 @@ fn a_slot_is_admitted_exactly_when_its_block_lies_below_the_prefix() {
             at
         })
         .collect();
-    let blocks: Vec<u64> = waits.iter().map(|at| at >> 32).collect();
+    let blocks: Vec<u64> = waits.iter().map(|at| at >> LSN_SHIFT).collect();
     assert_eq!(
         blocks,
         [start, start + 1, start + 2],
@@ -654,7 +733,7 @@ fn no_record_and_closed_admission_admit_and_reserved_words_wait_while_open() {
     assert_eq!(no_record, [true; 3], "a slot waiting on no block was held");
 
     let reserved = [UNSTAGED, PARKED_EPOCH[0], PARKED_EPOCH[1]];
-    let last = position(LSN_LIMIT, u32::MAX);
+    let last = position(LSN_LIMIT, u16::MAX);
     let mut held_closed = Vec::new();
     for at in [waiting, last, NO_RECORD].into_iter().chain(reserved) {
         for prefix in prefixes {
@@ -683,6 +762,35 @@ fn no_record_and_closed_admission_admit_and_reserved_words_wait_while_open() {
     assert!(
         !reusable(0, UNSTAGED, u64::MAX, false),
         "the reserved word is refused at a prefix past its own LSN bits, so at every prefix while admission is open"
+    );
+}
+
+#[test]
+fn the_highest_position_keeps_its_lsn_and_its_index_below_every_reserved_word() {
+    let highest = position(LSN_READ_LIMIT, u16::MAX);
+    assert_eq!(highest, 0xFFFF_FFFF_FFFE_FFFF);
+    assert_eq!(PARKED_EPOCH[1] - highest, 65_531);
+    assert_eq!(
+        (highest >> LSN_SHIFT, highest as u16),
+        (0xFFFF_FFFF_FFFE, u16::MAX)
+    );
+    let past_32_bits = position(1 << 32, 7);
+    assert_eq!(past_32_bits, 0x0001_0000_0000_0007);
+    assert_eq!(
+        (past_32_bits >> LSN_SHIFT, past_32_bits as u16),
+        (1 << 32, 7)
+    );
+    let end = LSN_READ_LIMIT + 1;
+    assert_eq!(
+        [LSN_READ_LIMIT, end].map(|prefix| reusable(0, highest, prefix, false)),
+        [false, true],
+        "the highest position returns once the prefix passes its block"
+    );
+    let held =
+        [UNSTAGED, PARKED_EPOCH[0], PARKED_EPOCH[1]].map(|word| reusable(0, word, end, false));
+    assert_eq!(
+        held, [false; 3],
+        "a reserved word returned at the highest prefix while admission was open"
     );
 }
 
@@ -1011,7 +1119,7 @@ fn simulate(seed: u64, reach: &mut Reach) -> Result<(), String> {
             .map_err(|e| format!("epoch {epoch}: {e}"))?;
         // The suffix-only replay and each checkpoint entry's patch fate compose the batch replay's entries; the ghost's
         // check runs first, so a planted defect it catches reports the ghost's property.
-        let (live, _, patch) = super::delta_replay::patch(
+        let (live, _, patch, _) = super::delta_replay::patch(
             crate::storage::device::BlockWrite::Atomic,
             reader,
             (&layout(blocks), &super::delta_replay_tests::limits()),
@@ -1215,7 +1323,7 @@ fn simulate(seed: u64, reach: &mut Reach) -> Result<(), String> {
             }
             reach.split += usize::from(log.head() > head);
             if let Ok(position) = appended {
-                let last = position >> 32;
+                let last = position >> LSN_SHIFT;
                 let (removed, inserted) = effects(&record);
                 if let Some(id) = removed {
                     let unit = live.iter().find(|e| identity_of(e) == id).unwrap().extents[0];
@@ -1752,7 +1860,8 @@ fn forty_one_small_records_fill_one_atomic_block_and_two_sealed_blocks_and_a_one
 }
 
 /// A replay from the floor reads no block below it, so a log opens only at a suffix that starts at or above the
-/// floor it is given; below it the log is placed with admission closed.
+/// floor it is given; below it the log is placed with admission closed. An open requires the log, and a log placed
+/// below its floor keeps the requirement it had: required when it was, and unrequired otherwise.
 #[test]
 fn a_log_whose_suffix_starts_below_its_floor_is_placed_with_admission_closed() {
     let crc = (Crc32c::detect(), shard());
@@ -1762,16 +1871,49 @@ fn a_log_whose_suffix_starts_below_its_floor_is_placed_with_admission_closed() {
         certified: 7,
         end: 17,
     };
-    for (floor, opens) in [(8, false), (7, true), (6, true)] {
+    let rows = [(8, false), (7, true), (6, true)];
+    for ((floor, opens), (required, held)) in rows.into_iter().flat_map(|row| {
+        [
+            (row, (false, false)),
+            (row, (true, false)),
+            (row, (false, true)),
+        ]
+    }) {
+        let case = format!("floor {floor}, required {required}, held {held}");
         let mut log = SuffixLog::default();
+        if required {
+            log.require();
+        }
+        if held {
+            log.hold(true);
+        }
         let opened = log.open(crc, (LIMITS, &layout(10)), own, floor);
-        assert_eq!((opened, log.is_open()), (opens, opens), "floor {floor}");
+        assert_eq!((opened, log.is_open()), (opens, opens), "{case}");
+        assert_eq!(log.required(), opens || required || held, "{case}");
+        log.hold(false);
+        assert_eq!(log.required(), opens || required, "{case}: after release");
         let appended = log.append(0, &insert(0, 0));
         if opens {
-            assert!(appended.is_ok(), "floor {floor}: {appended:?}");
+            assert!(appended.is_ok(), "{case}: {appended:?}");
         } else {
-            assert_eq!(appended, Err(SuffixRefusal::Closed), "floor {floor}");
-            assert_eq!((log.head(), log.durable()), (7, 7), "floor {floor}");
+            assert_eq!(appended, Err(SuffixRefusal::Closed), "{case}");
+            assert_eq!((log.head(), log.durable()), (7, 7), "{case}");
+            let at_floor = Suffix {
+                start: floor,
+                certified: floor,
+                ..own
+            };
+            assert!(
+                log.open(crc, (LIMITS, &layout(10)), at_floor, floor),
+                "{case}: retry"
+            );
+            assert!(log.is_open(), "{case}: retry");
+            assert_eq!(log.recorded(), at_floor, "{case}: retry");
+            assert_eq!(
+                (log.head(), log.durable(), log.append(0, &insert(0, 0))),
+                (floor, floor, Ok(position(floor, 0))),
+                "{case}: retry"
+            );
         }
     }
 }

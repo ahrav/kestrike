@@ -72,6 +72,7 @@ pub(crate) fn bare(name: &str, role: RecordedRole) -> VolumeEntry {
         withheld: false,
         quarantine: false,
         flip: false,
+        spent: false,
         withdrawal: None,
         refusal: None,
         enumeration: Enumeration::Unavailable,
@@ -83,6 +84,7 @@ pub(crate) fn bare(name: &str, role: RecordedRole) -> VolumeEntry {
         captures: Captures {
             refused: None,
             abandoned: None,
+            side_list: false,
         },
         exit: None,
         pressure: unavailable_pressure(),
@@ -92,6 +94,7 @@ pub(crate) fn bare(name: &str, role: RecordedRole) -> VolumeEntry {
         metadata: None,
         load_refusal: None,
         load_cause: None,
+        clock_class: None,
         recovery: Recovery::UNAVAILABLE,
         phase: None,
         ended: None,
@@ -175,6 +178,7 @@ fn owner_serving() -> (HostState, Vec<VolumeEntry>) {
         captures: Captures {
             refused: Some(2),
             abandoned: Some(1),
+            side_list: false,
         },
         exit: Some(Exit {
             operation: operation(0x77),
@@ -279,7 +283,7 @@ fn standby_unavailable() -> (HostState, Vec<VolumeEntry>) {
     (host, vec![entry])
 }
 
-fn replacement_restarting() -> (HostState, Vec<VolumeEntry>) {
+pub(crate) fn replacement_restarting() -> (HostState, Vec<VolumeEntry>) {
     let (host, _) = standby_unavailable();
     let entry = VolumeEntry {
         serving: Some(serving::State::Withdrawn),
@@ -548,6 +552,7 @@ fn entry_view(e: &VolumeEntry) -> Value {
         "withheld": e.withheld,
         "quarantine": e.quarantine,
         "flip": e.flip,
+        "spent": e.spent,
         "withdrawal": e.withdrawal.map(withdrawal_label),
         "refusal": e.refusal.map(refusal_label),
         "enumeration": enumeration_label(e.enumeration),
@@ -558,7 +563,11 @@ fn entry_view(e: &VolumeEntry) -> Value {
             "slot": ck.slot, "session": ck.session, "capture": ck.capture, "units": ck.units,
         })),
         "checkpoint_age_us": e.checkpoint_age_us,
-        "captures": { "refused": e.captures.refused, "abandoned": e.captures.abandoned },
+        "captures": {
+            "refused": e.captures.refused,
+            "abandoned": e.captures.abandoned,
+            "side_list": e.captures.side_list,
+        },
         "exit": e.exit.map(|exit| json!({
             "operation": hex(&exit.operation.bytes()),
             "status": exit_label(exit.status),
@@ -579,6 +588,7 @@ fn entry_view(e: &VolumeEntry) -> Value {
         "metadata": e.metadata.map(kebab),
         "load_refusal": e.load_refusal.map(kebab),
         "load_cause": e.load_cause.map(kebab),
+        "clock_class": e.clock_class.map(kebab),
         "recovery": {
             "kind": r.kind.map(kebab), "outcome": r.outcome.map(kebab), "check": r.check.map(kebab),
             "next": r.next.map(kebab), "store": r.store.map(kebab), "attempts": r.attempts, "age_us": r.age_us,
@@ -698,12 +708,13 @@ fn contract() -> Value {
 
 /// Each label field of the contract with the offset of its byte in a report of one entry: the host part's health
 /// label, then the labels of the entry.
-const LABEL_BYTES: [(&str, usize); 23] = [
+const LABEL_BYTES: [(&str, usize); 24] = [
     ("health", HEALTH_AT),
     ("role", ENTRY + 26),
     ("volume_state", ENTRY + 35),
     ("serving", ENTRY + 36),
     ("load_cause", ENTRY + 37),
+    ("clock_class", ENTRY + 37),
     ("withdrawal", ENTRY + 38),
     ("refusal", ENTRY + 39),
     ("enumeration", ENTRY + 40),
@@ -750,6 +761,7 @@ fn label_of(report: &HostReport, field: &str) -> Option<String> {
         "metadata" => e.metadata.map(kebab),
         "load_refusal" => e.load_refusal.map(kebab),
         "load_cause" => e.load_cause.map(kebab),
+        "clock_class" => e.clock_class.map(kebab),
         "recovery.kind" => r.kind.map(kebab),
         "recovery.outcome" => r.outcome.map(kebab),
         "recovery.check" => r.check.map(kebab),
@@ -791,12 +803,25 @@ fn assert_labels_match(contract: &Value) {
                 .and_then(|at| labels.get(at).copied());
             let mut bytes = base.clone();
             if field == "load_cause" {
-                // The cause stands in bits 3 and 4 of the flags byte beside a refusal.
-                if code > 7 {
+                // The cause's codes 0 to 3 stand in bits 3 and 4 of the flags byte with bit 7 clear; code 3 reads the
+                // cause `clock` with its first class.
+                if code > 3 {
                     break;
                 }
                 bytes[ENTRY + 37] = bytes[ENTRY + 37] & 7 | code << 3;
                 bytes[label_offset("load_refusal")] = 1;
+            } else if field == "clock_class" {
+                // The class's codes 1 to 4 are the values 3 to 6 of the three-bit code that bits 3, 4 and 7 hold,
+                // bit 7 its high bit; code 0 reads the fixture, which names no cause.
+                if code > 4 {
+                    break;
+                }
+                if code > 0 {
+                    let value = code + 2;
+                    bytes[ENTRY + 37] =
+                        bytes[ENTRY + 37] & 7 | (value & 3) << 3 | (value >> 2) << 7;
+                    bytes[label_offset("load_refusal")] = 1;
+                }
             } else {
                 bytes[label_offset(field)] = code;
             }
@@ -920,11 +945,18 @@ fn recovery_labelled(base: VolumeEntry) -> Vec<VolumeEntry> {
         load_refusal: Some(v),
         ..base
     }));
-    out.extend(LOAD_CAUSES.iter().map(|&v| VolumeEntry {
+    let caused = |cause, clock_class| VolumeEntry {
         load_refusal: Some(LoadRefusal::Limits),
-        load_cause: Some(v),
+        load_cause: Some(cause),
+        clock_class,
         ..base
-    }));
+    };
+    out.extend([LoadCause::Saved, LoadCause::Limit].map(|cause| caused(cause, None)));
+    out.extend(
+        CLOCK_CLASSES
+            .iter()
+            .map(|&class| caused(LoadCause::Clock, Some(class))),
+    );
     out.extend(KINDS.iter().map(|&v| with(Recovery { kind: Some(v), ..r })));
     out.extend(OUTCOMES.iter().map(|&v| {
         with(Recovery {
@@ -1034,23 +1066,64 @@ fn assert_wire_row(contract: &Value, row: &Value, bytes: &[u8], scope: &Value, e
         }
         "flags" => {
             let count = bits().count();
-            let label = &row["label"];
-            let rest = match label["field"].as_str() {
-                None => bytes[0] >> count,
-                Some(name) => {
-                    let table = label["table"].as_str().unwrap();
-                    let first = contract["label_first_code"][table].as_u64().unwrap() as usize;
-                    let code = usize::from(bytes[0] >> count & 3);
-                    let value = code
-                        .checked_sub(first)
-                        .map_or(Value::Null, |at| contract["labels"][table][at].clone());
-                    assert_eq!(at(name), Some(&value), "{name}");
-                    bytes[0] >> (count + 2)
-                }
-            };
-            assert_eq!(rest, 0, "{field}");
+            let (label, class) = (&row["label"], &row["class"]);
+            let after = row["after"].as_array().map_or(&[][..], Vec::as_slice);
+            // The row's bits from the lowest: the flag bits, the label's two bits where the row names a label, the
+            // after bits and, where the row names a class, the byte's highest bit; every other bit is clear.
+            let low = count + if label["field"].is_string() { 2 } else { 0 };
             for (bit, name) in bits().enumerate() {
                 assert_eq!(at(name), Some(&json!(bytes[0] >> bit & 1 == 1)), "{name}");
+            }
+            for (bit, name) in after.iter().enumerate() {
+                let name = name.as_str().unwrap();
+                let set = bytes[0] >> (low + bit) & 1 == 1;
+                assert_eq!(at(name), Some(&json!(set)), "{name}");
+            }
+            let (used, top) = (
+                low + after.len(),
+                if class["field"].is_string() { 7 } else { 8 },
+            );
+            let unused = (u16::from(bytes[0]) >> used) & ((1 << (top - used)) - 1);
+            assert_eq!(unused, 0, "{field}");
+            let Some(name) = label["field"].as_str() else {
+                return;
+            };
+            let labels = |table: &Value| contract["labels"][table.as_str().unwrap()].clone();
+            let first = contract["label_first_code"][label["table"].as_str().unwrap()]
+                .as_u64()
+                .unwrap() as usize;
+            let listed = labels(&label["table"]);
+            let two = usize::from(bytes[0] >> count & 3);
+            // A class row reads the highest bit as the high bit of one value over the label's two bits: a value
+            // below the code of the label the class stands beside is the label's own code with a null class, and
+            // each value from that code on is that label with the next class, up to the last class.
+            let (code, classed) = match class["field"].as_str() {
+                None => (two, None),
+                Some(class_name) => {
+                    let value = two | usize::from(bytes[0] >> 7) << 2;
+                    let classes = labels(&class["table"]);
+                    let beside = listed
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .position(|label| label == &class["beside"])
+                        .unwrap()
+                        + first;
+                    let named = value.checked_sub(beside);
+                    assert!(
+                        named.is_none_or(|at| at < classes.as_array().unwrap().len()),
+                        "{field}: the value {value} names no pair"
+                    );
+                    let class_label = named.map_or(Value::Null, |at| classes[at].clone());
+                    (value.min(beside), Some((class_name, class_label)))
+                }
+            };
+            let value = code
+                .checked_sub(first)
+                .map_or(Value::Null, |at| listed[at].clone());
+            assert_eq!(at(name), Some(&value), "{name}");
+            if let Some((class_name, class_label)) = classed {
+                assert_eq!(at(class_name), Some(&class_label), "{class_name}");
             }
             return;
         }
@@ -1146,8 +1219,13 @@ fn assert_wire_table(contract: &Value) {
         for bit in row["bits"].as_array().into_iter().flatten() {
             named.insert(bit.as_str().unwrap().to_owned());
         }
-        if let Some(label) = row["label"]["field"].as_str() {
-            named.insert(label.to_owned());
+        for bit in row["after"].as_array().into_iter().flatten() {
+            named.insert(bit.as_str().unwrap().to_owned());
+        }
+        for part in ["label", "class"] {
+            if let Some(label) = row[part]["field"].as_str() {
+                named.insert(label.to_owned());
+            }
         }
     }
     for field in contract["fields"].as_array().unwrap() {
@@ -1205,6 +1283,7 @@ fn distinct() -> VolumeEntry {
         captures: Captures {
             refused: Some(2),
             abandoned: Some(1),
+            side_list: false,
         },
         recovery: Recovery {
             outcome: Some(RecoveryOutcome::Refused),
@@ -1453,8 +1532,16 @@ fn fields_and_fixtures() {
         }))
         .chain(recovery_labelled(base));
     // Every table value and the distinct entries read through the wire table from the bytes the codec seals.
+    let flagged = Captures {
+        side_list: true,
+        ..distinct().captures
+    };
     let probes = [
         distinct(),
+        VolumeEntry {
+            captures: flagged,
+            ..distinct()
+        },
         VolumeEntry {
             retention: None,
             ..distinct()
@@ -1476,15 +1563,17 @@ fn fields_and_fixtures() {
         let bytes = sealed(1, &host, &entries);
         assert_eq!(Reader::default().accept(&bytes, key_of).unwrap().host, host);
     }
-    for (withheld, quarantine, flip, byte) in [
-        (true, false, false, 1u8),
-        (false, true, false, 2),
-        (false, false, true, 4),
+    for (withheld, quarantine, flip, spent, byte) in [
+        (true, false, false, false, 1u8),
+        (false, true, false, false, 2),
+        (false, false, true, false, 4),
+        (false, false, false, true, 0x20),
     ] {
         let entry = VolumeEntry {
             withheld,
             quarantine,
             flip,
+            spent,
             ..entries[0]
         };
         let bytes = sealed(1, &state, &[entry]);
@@ -1493,8 +1582,8 @@ fn fields_and_fixtures() {
         assert_wire_report(&contract, &bytes, &view(&report), "a first-byte flag");
         let got = report.entries[0];
         assert_eq!(
-            (got.withheld, got.quarantine, got.flip),
-            (withheld, quarantine, flip)
+            (got.withheld, got.quarantine, got.flip, got.spent),
+            (withheld, quarantine, flip, spent)
         );
     }
     let causes = [
@@ -1689,6 +1778,7 @@ fn fields_and_fixtures() {
             captures: Captures {
                 refused: None,
                 abandoned: None,
+                side_list: false,
             },
             exit: None,
             pressure: Pressure {
@@ -2133,13 +2223,21 @@ mod field_by_field {
             ),
         };
         let (volume_state, serving) = (optional(r, &STATES)?, optional(r, SERVING)?);
-        let flags = Some(r.u8()?)
-            .filter(|flags| flags >> 5 == 0 && (serving.is_some() || *flags & 7 == 0))
-            .ok_or(ReportError::Flag)?;
-        let load_cause = match flags >> 3 {
-            0 => None,
-            code => Some(LOAD_CAUSES[usize::from(code) - 1]),
+        let flags = r.u8()?;
+        // Bit 7 and bits 4 and 3, read as one number from the high bit down, name the cause and the class.
+        let (load_cause, clock_class) = match (flags >> 7, (flags >> 3) & 3) {
+            (0, 0) => (None, None),
+            (0, 1) => (Some(LoadCause::Saved), None),
+            (0, 2) => (Some(LoadCause::Limit), None),
+            (0, _) => (Some(LoadCause::Clock), Some(ClockClass::MissingInput)),
+            (_, 0) => (Some(LoadCause::Clock), Some(ClockClass::WriterOrder)),
+            (_, 1) => (Some(LoadCause::Clock), Some(ClockClass::Contract)),
+            (_, 2) => (Some(LoadCause::Clock), Some(ClockClass::Other)),
+            _ => return Err(ReportError::Flag),
         };
+        if serving.is_none() && flags & 0x27 != 0 {
+            return Err(ReportError::Flag);
+        }
         let withdrawal = optional(r, WITHDRAWALS)?;
         let withdrawn = matches!(
             serving,
@@ -2162,7 +2260,11 @@ mod field_by_field {
         let captures = Captures {
             refused: take_u64(r)?,
             abandoned: take_u64(r)?,
+            side_list: flags & 0x40 != 0,
         };
+        if captures.side_list && !captures.abandoned.is_some_and(|count| count > 0) {
+            return Err(ReportError::Flag);
+        }
         let exit = take_exit(r)?;
         let pressure = Pressure {
             frontier: take_gauge(r)?,
@@ -2313,6 +2415,7 @@ mod field_by_field {
             withheld: flags & 1 != 0,
             quarantine: flags & 2 != 0,
             flip: flags & 4 != 0,
+            spent: flags & 0x20 != 0,
             withdrawal,
             refusal,
             enumeration,
@@ -2330,6 +2433,7 @@ mod field_by_field {
             metadata,
             load_refusal,
             load_cause,
+            clock_class,
             recovery,
             phase,
             ended,
@@ -2562,7 +2666,7 @@ fn mac_and_bounds() {
         move |b: &mut [u8]| b[at..at + 8].copy_from_slice(&value.to_be_bytes())
     };
     let (full, bare) = (&full[..], &bare[..]);
-    let rules: [(&[u8], Edit, ReportError); 43] = [
+    let rules: [(&[u8], Edit, ReportError); 44] = [
         (full, Box::new(|b| b[HEADER_LEN - 1] = 1), ReportError::Flag),
         (full, Box::new(u64_at(30, 0)), ReportError::Field),
         (full, Box::new(|b| b[52] = 2), ReportError::Flag),
@@ -2593,9 +2697,10 @@ fn mac_and_bounds() {
             Box::new(|b| b[ENTRY + 31..ENTRY + 35].fill(0xFF)),
             ReportError::Field,
         ),
-        (full, Box::new(|b| b[ENTRY + 37] = 0x20), ReportError::Flag),
-        (full, Box::new(|b| b[ENTRY + 37] = 0x40), ReportError::Flag),
-        (full, Box::new(|b| b[ENTRY + 37] = 0x80), ReportError::Flag),
+        (bare, Box::new(|b| b[ENTRY + 37] = 0x40), ReportError::Flag),
+        (full, Box::new(|b| b[ENTRY + 37] = 0x80), ReportError::Field),
+        (full, Box::new(|b| b[ENTRY + 37] = 0x98), ReportError::Flag),
+        (bare, Box::new(|b| b[ENTRY + 37] = 0x20), ReportError::Flag),
         (full, Box::new(|b| b[ENTRY + 37] = 0x08), ReportError::Field),
         (bare, Box::new(|b| b[ENTRY + 37] = 1), ReportError::Flag),
         (bare, Box::new(|b| b[ENTRY + 43] = 1), ReportError::Flag),
@@ -2811,11 +2916,13 @@ fn report_grants_no_authority() {
             captures: Captures {
                 refused: Some(0),
                 abandoned: Some(0),
+                side_list: false,
             },
             quarantine: Gauge::known(0, 3),
             publication_due: Some(false),
             roll_due: Some(false),
             roll_active: Some(false),
+            spent: false,
         };
         for cycle in 0..64 {
             let at = cycle * PERIOD.get();
@@ -2823,8 +2930,6 @@ fn report_grants_no_authority() {
             let entry = scene.owner.report_entry(at, &observed).unwrap();
             let sealed = writer.seal(&state, &[entry], at, at).unwrap();
             assert_eq!(reader.accept(&sealed, key_of).unwrap().entries, [entry]);
-            // Foreign entries for the owner's shard carry every schema-3 field: a completed takeover at a later
-            // tenure with a clear watermark, and a named standby on another volume.
             let claimed = VolumeEntry {
                 volume: entry.volume,
                 shard: entry.shard,
@@ -3175,7 +3280,7 @@ fn a_sealed_schema_2_report_refuses_by_schema() {
     // entry, tagged under the fixture's report key.
     assert_eq!(
         (&bytes[..6], bytes.len()),
-        (&b"HRPT\0\x02"[..], 48 + 156 + 189 + TAG_LEN)
+        (&b"HRPT\0\x02"[..], 48 + 156 + 189 + 32)
     );
     let (body, tag) = bytes.split_at(bytes.len() - TAG_LEN);
     assert_eq!(hmac(&ReportKey::derive(&KEY).0, &[DOMAIN, body]), tag);
@@ -3194,6 +3299,401 @@ fn a_sealed_schema_2_report_refuses_by_schema() {
     );
     assert_eq!(boots(&reader, host(WRITER_HOST)), kept);
     assert_eq!(reader.seen.len(), 1);
+}
+
+/// The reader rejects the contract's sealed schema-3 report with `Schema { found: 3 }` before the key lookup, and keeps
+/// the writer host's boot list and `reader.seen.len()` unchanged.
+#[test]
+fn a_sealed_schema_3_report_refuses_by_schema() {
+    let contract = contract();
+    let refusal = &contract["refusals"]["schema-3"];
+    assert_eq!(refusal["error"], "schema 3");
+    let bytes = unhex(refusal["bytes"].as_str().unwrap());
+    assert_eq!(
+        (&bytes[..6], bytes.len()),
+        (&b"HRPT\0\x03"[..], 48 + 226 + 509 + 32)
+    );
+    let (body, tag) = bytes.split_at(bytes.len() - TAG_LEN);
+    assert_eq!(hmac(&ReportKey::derive(&KEY).0, &[DOMAIN, body]), tag);
+    let (state, entries) = owner_serving();
+    let mut reader = Reader::default();
+    reader.accept(&sealed(1, &state, &entries), key_of).unwrap();
+    let kept = boots(&reader, host(WRITER_HOST)).to_vec();
+    let calls = Cell::new(0);
+    let refused = reader.accept(&bytes, |host| {
+        calls.set(calls.get() + 1);
+        key_of(host)
+    });
+    assert_eq!(
+        (refused, calls.get()),
+        (Err(ReportError::Schema { found: 3 }), 0)
+    );
+    assert_eq!(boots(&reader, host(WRITER_HOST)), kept);
+    assert_eq!(reader.seen.len(), 1);
+}
+
+/// The reader rejects the contract's sealed schema-4 report with `Schema { found: 4 }` before the key lookup, and keeps
+/// the writer host's boot list and `reader.seen.len()` unchanged.
+#[test]
+fn a_sealed_schema_4_report_refuses_by_schema() {
+    let contract = contract();
+    let refusal = &contract["refusals"]["schema-4"];
+    assert_eq!(refusal["error"], "schema 4");
+    let bytes = unhex(refusal["bytes"].as_str().unwrap());
+    assert_eq!(
+        (&bytes[..6], bytes.len()),
+        (&b"HRPT\0\x04"[..], 48 + 226 + 509 + 32)
+    );
+    let (body, tag) = bytes.split_at(bytes.len() - TAG_LEN);
+    assert_eq!(hmac(&ReportKey::derive(&KEY).0, &[DOMAIN, body]), tag);
+    let (state, entries) = owner_serving();
+    let mut reader = Reader::default();
+    reader.accept(&sealed(1, &state, &entries), key_of).unwrap();
+    let kept = boots(&reader, host(WRITER_HOST)).to_vec();
+    let calls = Cell::new(0);
+    let refused = reader.accept(&bytes, |host| {
+        calls.set(calls.get() + 1);
+        key_of(host)
+    });
+    assert_eq!(
+        (refused, calls.get()),
+        (Err(ReportError::Schema { found: 4 }), 0)
+    );
+    assert_eq!(boots(&reader, host(WRITER_HOST)), kept);
+    assert_eq!(reader.seen.len(), 1);
+}
+
+/// Setting `spent` on a serving entry changes only bit 5 of the flags byte. Without a serving state the encoder and
+/// the reader return `Flag` when bit 5 is set. For a serving entry with no load refusal, the reader returns `Field`
+/// when bit 7 is set, since the bit then names a load cause beside no refusal.
+#[test]
+fn the_spent_flag_reads_bit_5_under_a_serving_state_and_bit_7_refuses() {
+    let (state, entries) = owner_serving();
+    let spent = VolumeEntry {
+        spent: true,
+        ..entries[0]
+    };
+    let bytes = spent
+        .encode()
+        .expect("a spent entry under a serving state encodes");
+    let base = entries[0].encode().unwrap();
+    let changed: Vec<usize> = (0..ENTRY_LEN).filter(|&at| bytes[at] != base[at]).collect();
+    assert_eq!((changed, bytes[37] ^ base[37]), (vec![37], 0x20));
+    assert_eq!(VolumeEntry::decode(&bytes), Ok(spent));
+    let report = Reader::default().accept(&sealed(1, &state, &[spent]), key_of);
+    assert_eq!(report.map(|report| report.entries), Ok(vec![spent]));
+    let unserved = VolumeEntry {
+        serving: None,
+        ..bare("vol-0b", RecordedRole::Standby)
+    };
+    assert_eq!(unserved.encode().map(|_| ()), Ok(()));
+    let unserved_spent = VolumeEntry {
+        spent: true,
+        ..unserved
+    };
+    assert_eq!(unserved_spent.encode(), Err(ReportError::Flag));
+    let at = HEADER_LEN + HOST_LEN + 37;
+    let unserved_bytes = sealed(1, &state, &[unserved]);
+    let refused = edited(&unserved_bytes, |b| b[at] |= 0x20);
+    assert_eq!(
+        Reader::default().accept(&refused, key_of),
+        Err(ReportError::Flag)
+    );
+    let served = sealed(1, &state, &[spent]);
+    let refused = edited(&served, |b| b[at] |= 0x80);
+    assert_eq!(
+        Reader::default().accept(&refused, key_of),
+        Err(ReportError::Field)
+    );
+}
+
+/// Setting `captures.side_list` beside an abandoned count of 1 changes only bit 6 of the flags byte, and the entry
+/// round-trips both standalone and in a sealed report. When `captures.abandoned` is `Some(0)` or `None`, the
+/// encoder and the reader return `Flag` when bit 6 is set. The reader returns `Field` when bit 7 is set on an
+/// entry with no load refusal, since the bit then names a load cause beside no refusal.
+#[test]
+fn the_side_list_flag_reads_bit_6_beside_an_abandoned_count_and_bit_7_refuses() {
+    let (state, entries) = owner_serving();
+    assert_eq!(entries[0].captures.abandoned, Some(1));
+    let marked = VolumeEntry {
+        captures: Captures {
+            side_list: true,
+            ..entries[0].captures
+        },
+        ..entries[0]
+    };
+    let bytes = marked
+        .encode()
+        .expect("a side-list flag beside an abandoned count encodes");
+    let base = entries[0].encode().unwrap();
+    let changed: Vec<usize> = (0..ENTRY_LEN).filter(|&at| bytes[at] != base[at]).collect();
+    assert_eq!((changed, bytes[37] ^ base[37]), (vec![37], 0x40));
+    assert_eq!(VolumeEntry::decode(&bytes), Ok(marked));
+    let report = Reader::default().accept(&sealed(1, &state, &[marked]), key_of);
+    assert_eq!(report.map(|report| report.entries), Ok(vec![marked]));
+    let unserved = VolumeEntry {
+        captures: Captures {
+            refused: None,
+            abandoned: Some(1),
+            side_list: true,
+        },
+        ..bare("vol-0c", RecordedRole::Owner)
+    };
+    let bytes = unserved
+        .encode()
+        .expect("a side-list flag with no serving state encodes");
+    assert_eq!(bytes[37], 0x40);
+    assert_eq!(VolumeEntry::decode(&bytes), Ok(unserved));
+    let report = Reader::default().accept(&sealed(1, &state, &[unserved]), key_of);
+    assert_eq!(report.map(|report| report.entries), Ok(vec![unserved]));
+    let at = HEADER_LEN + HOST_LEN + 37;
+    for abandoned in [Some(0), None] {
+        let counts = Captures {
+            abandoned,
+            ..entries[0].captures
+        };
+        let clear = VolumeEntry {
+            captures: counts,
+            ..entries[0]
+        };
+        assert_eq!(clear.encode().map(|_| ()), Ok(()), "{abandoned:?}");
+        let set = VolumeEntry {
+            captures: Captures {
+                side_list: true,
+                ..counts
+            },
+            ..clear
+        };
+        assert_eq!(set.encode(), Err(ReportError::Flag), "{abandoned:?}");
+        let refused = edited(&sealed(1, &state, &[clear]), |b| b[at] |= 0x40);
+        assert_eq!(
+            Reader::default().accept(&refused, key_of),
+            Err(ReportError::Flag),
+            "{abandoned:?}"
+        );
+    }
+    let refused = edited(&sealed(1, &state, &[marked]), |b| b[at] |= 0x80);
+    assert_eq!(
+        Reader::default().accept(&refused, key_of),
+        Err(ReportError::Field)
+    );
+}
+
+/// The reader rejects the contract's sealed schema-5 report with `Schema { found: 5 }` before the key lookup, and keeps
+/// the writer host's boot list and `reader.seen.len()` unchanged.
+#[test]
+fn a_sealed_schema_5_report_refuses_by_schema() {
+    let contract = contract();
+    let refusal = &contract["refusals"]["schema-5"];
+    assert_eq!(refusal["error"], "schema 5");
+    let bytes = unhex(refusal["bytes"].as_str().unwrap());
+    assert_eq!(
+        (&bytes[..6], bytes.len()),
+        (&b"HRPT\0\x05"[..], 48 + 226 + 509 + TAG_LEN)
+    );
+    let (body, tag) = bytes.split_at(bytes.len() - TAG_LEN);
+    assert_eq!(hmac(&ReportKey::derive(&KEY).0, &[DOMAIN, body]), tag);
+    let (state, entries) = owner_serving();
+    let mut reader = Reader::default();
+    reader.accept(&sealed(1, &state, &entries), key_of).unwrap();
+    let kept = boots(&reader, host(WRITER_HOST)).to_vec();
+    let calls = Cell::new(0);
+    let refused = reader.accept(&bytes, |host| {
+        calls.set(calls.get() + 1);
+        key_of(host)
+    });
+    assert_eq!(
+        (refused, calls.get()),
+        (Err(ReportError::Schema { found: 5 }), 0)
+    );
+    assert_eq!(boots(&reader, host(WRITER_HOST)), kept);
+    assert_eq!(reader.seen.len(), 1);
+}
+
+/// The four classes with the label the contract view gives each and the bits each sets among bits 3, 4 and 7 of the
+/// flags byte, written out by hand. The three bits hold one number, bit 7 its high bit: 3 for `missing-input`, the
+/// first class of the cause `clock`, then 4, 5 and 6 in the order `writer-order`, `contract`, `other`.
+const CLASSES: [(ClockClass, &str, u8); 4] = [
+    (ClockClass::MissingInput, "missing-input", 0x18),
+    (ClockClass::WriterOrder, "writer-order", 0x80),
+    (ClockClass::Contract, "contract", 0x88),
+    (ClockClass::Other, "other", 0x90),
+];
+
+/// The owner-serving fixture's entry with a load the clock refused for a reason of `class`.
+fn clocked(class: Option<ClockClass>) -> VolumeEntry {
+    VolumeEntry {
+        load_refusal: Some(LoadRefusal::Unrestorable),
+        load_cause: Some(LoadCause::Clock),
+        clock_class: class,
+        ..owner_serving().1[0]
+    }
+}
+
+/// An entry whose load cause is `clock` carries each of the four classes through the codec: bits 3, 4 and 7 of its
+/// flags byte hold the class's number, it differs from the entry with no refusal in that byte and the refusal label
+/// alone, it decodes to itself from its bytes and from a sealed report, and the report's view reads the cause
+/// `clock` beside the class's label. An entry of cause `saved` or `limit` and an entry with no cause keep bit 7
+/// clear and read no class. A codec that drops the class, or that reads one beside every cause, fails the
+/// comparison of the byte or of the decoded entry.
+#[test]
+fn a_clock_cause_carries_each_of_the_four_classes_in_bits_3_4_and_7_and_no_other_cause_carries_one()
+{
+    let (state, entries) = owner_serving();
+    let base = entries[0].encode().unwrap();
+    for (class, label, bits) in CLASSES {
+        let entry = clocked(Some(class));
+        let bytes = entry.encode().expect("a clock cause with a class encodes");
+        let changed: Vec<usize> = (0..ENTRY_LEN).filter(|&at| bytes[at] != base[at]).collect();
+        assert_eq!(
+            (changed, bytes[37] ^ base[37]),
+            (vec![37, 193], bits),
+            "{label}"
+        );
+        assert_eq!(VolumeEntry::decode(&bytes), Ok(entry), "{label}");
+        let report = Reader::default()
+            .accept(&sealed(1, &state, &[entry]), key_of)
+            .expect("the sealed report is accepted");
+        assert_eq!(report.entries, [entry], "{label}");
+        let seen = &view(&report)["entries"][0];
+        assert_eq!(
+            (&seen["load_cause"], &seen["clock_class"]),
+            (&json!("clock"), &json!(label))
+        );
+    }
+    let others = [
+        (None, 0),
+        (Some(LoadCause::Saved), 0x08),
+        (Some(LoadCause::Limit), 0x10),
+    ];
+    for (cause, bits) in others {
+        let entry = VolumeEntry {
+            load_cause: cause,
+            clock_class: None,
+            ..clocked(None)
+        };
+        let bytes = entry.encode().expect("a cause other than clock encodes");
+        assert_eq!(bytes[37] ^ base[37], bits, "{cause:?}");
+        assert_eq!(VolumeEntry::decode(&bytes), Ok(entry), "{cause:?}");
+        let report = Reader::default()
+            .accept(&sealed(1, &state, &[entry]), key_of)
+            .expect("the sealed report is accepted");
+        assert_eq!(view(&report)["entries"][0]["clock_class"], Value::Null);
+    }
+}
+
+/// The codec refuses both forms that break the class rule. The cause `clock` with no class, and each class beside
+/// the cause `saved`, the cause `limit` and no cause, refuse with `Flag` at the entry's encoder and at the writer's
+/// seal, so no such entry reaches the wire. Neither form has bytes of its own: the one number that bits 3, 4 and 7
+/// can hold beyond the seven pairs is 7, all three set, and a sealed body that holds it refuses with `Flag` at the
+/// reader, beside a refusal label and whatever the bits read before. Each of the seven other numbers decodes to
+/// its pair: 0 to no cause, 1 and 2 to `saved` and `limit` with no class, and 3 to 6 to the cause `clock` with one
+/// class each. A decoder that reads a class under any cause, or an encoder that writes a class beside `saved` as
+/// `saved` alone, fails here.
+#[test]
+fn a_class_beside_another_cause_and_a_clock_cause_with_no_class_refuse() {
+    let (state, _) = owner_serving();
+    let unclassed = clocked(None);
+    let mut invalid = vec![("clock with no class".to_owned(), unclassed)];
+    for cause in [None, Some(LoadCause::Saved), Some(LoadCause::Limit)] {
+        for (class, label, _) in CLASSES {
+            let entry = VolumeEntry {
+                load_cause: cause,
+                ..clocked(Some(class))
+            };
+            invalid.push((format!("{label} beside {cause:?}"), entry));
+        }
+    }
+    assert_eq!(invalid.len(), 13);
+    for (name, entry) in invalid {
+        assert_eq!(entry.encode(), Err(ReportError::Flag), "{name}");
+        assert_eq!(
+            VolumeEntry::decode(&entry_bytes(&entry)),
+            Err(ReportError::Flag),
+            "{name}"
+        );
+        let refused = writer(1).seal(&state, &[entry], 0, 0);
+        assert_eq!(refused, Err(SealError::Field(ReportError::Flag)), "{name}");
+    }
+    let at = HEADER_LEN + HOST_LEN + 37;
+    let pairs = [
+        (None, None, 0),
+        (Some(LoadCause::Saved), None, 0x08),
+        (Some(LoadCause::Limit), None, 0x10),
+        (Some(LoadCause::Clock), Some(ClockClass::MissingInput), 0x18),
+        (Some(LoadCause::Clock), Some(ClockClass::WriterOrder), 0x80),
+        (Some(LoadCause::Clock), Some(ClockClass::Contract), 0x88),
+        (Some(LoadCause::Clock), Some(ClockClass::Other), 0x90),
+    ];
+    let plain = sealed(
+        1,
+        &state,
+        &[clocked(None)].map(|entry| VolumeEntry {
+            load_cause: None,
+            ..entry
+        }),
+    );
+    for (cause, class, bits) in pairs {
+        let carried = edited(&plain, |bytes| bytes[at] |= bits);
+        let expected = VolumeEntry {
+            load_cause: cause,
+            clock_class: class,
+            ..clocked(None)
+        };
+        let report = Reader::default().accept(&carried, key_of);
+        assert_eq!(
+            report.map(|report| report.entries),
+            Ok(vec![expected]),
+            "{cause:?} {class:?}"
+        );
+        let refused = edited(&carried, |bytes| bytes[at] |= 0x98);
+        assert_eq!(
+            Reader::default().accept(&refused, key_of),
+            Err(ReportError::Flag),
+            "all three bits over {cause:?} {class:?}"
+        );
+    }
+}
+
+/// The schema of the build before the class: its reader passes this number to `authenticated`, and its flags rule
+/// refuses a set bit 7.
+const SCHEMA_BEFORE_THE_CLASS: u16 = 5;
+
+/// A reader of the schema before the class refuses the sealed report of each class at the schema field, with
+/// `Schema` and the number this build seals, before the key lookup and before any entry byte is read. The flags
+/// rule of that schema refuses a set bit 7, and the class `missing-input` leaves it clear, so the schema field is
+/// the one check that keeps such a reader from reading that entry as a clock cause with nothing beside it; the
+/// other three classes set the bit. A report of the new form sealed under the earlier schema number fails the
+/// first comparison.
+#[test]
+fn a_reader_of_the_schema_before_the_class_refuses_each_class_s_report_at_the_schema_field() {
+    let (state, _) = owner_serving();
+    for (class, label, bits) in CLASSES {
+        let entry = clocked(Some(class));
+        let bytes = sealed(1, &state, &[entry]);
+        let calls = Cell::new(0);
+        let refused = authenticated(
+            &bytes,
+            (MAGIC, SCHEMA_BEFORE_THE_CLASS, DOMAIN),
+            |bytes| layout(bytes, TAG_LEN).map(drop),
+            |host| {
+                calls.set(calls.get() + 1);
+                key_of(host).map(|key| key.0)
+            },
+        );
+        assert_eq!(
+            (refused, calls.get()),
+            (Err(ReportError::Schema { found: SCHEMA }), 0),
+            "{label}"
+        );
+        let flags = bytes[HEADER_LEN + HOST_LEN + 37];
+        assert_eq!(flags & 0x98, bits, "{label}");
+        assert_eq!(
+            flags >> 7 == 0,
+            class == ClockClass::MissingInput,
+            "{label}: only the first class leaves bit 7 clear"
+        );
+    }
 }
 
 /// An entry with every field at its largest encodable value: the last label of each table, every flag set, the
@@ -3217,6 +3717,7 @@ fn largest(at: usize) -> VolumeEntry {
         withheld: true,
         quarantine: true,
         flip: true,
+        spent: true,
         withdrawal: Some(Withdrawal::Regression),
         refusal: last(REFUSALS),
         enumeration: last(ENUMERATIONS).unwrap(),
@@ -3233,6 +3734,7 @@ fn largest(at: usize) -> VolumeEntry {
         captures: Captures {
             refused: most,
             abandoned: most,
+            side_list: true,
         },
         exit: Some(Exit {
             operation: operation(0xFF),
@@ -3250,6 +3752,7 @@ fn largest(at: usize) -> VolumeEntry {
         metadata: last(METADATA),
         load_refusal: last(LOAD_REFUSALS),
         load_cause: last(LOAD_CAUSES),
+        clock_class: last(CLOCK_CLASSES),
         recovery: Recovery {
             kind: last(KINDS),
             outcome: last(OUTCOMES),
@@ -3885,6 +4388,17 @@ fn label_bytes_refuse_past_their_tables_and_identity_bytes() {
     let identity = b"vol-0123456789abcdef";
     for (field, labels) in contract["labels"].as_object().unwrap() {
         let first = contract["label_first_code"][field].as_u64().unwrap() as usize;
+        if ["load_cause", "clock_class"].contains(&field.as_str()) {
+            // The cause and the class share the three-bit code of bits 3, 4 and 7, whose one value past both
+            // tables is 7: all three bits set.
+            let bytes = edited(&base, |bytes| {
+                bytes[ENTRY + 37] |= 0x98;
+                bytes[label_offset("load_refusal")] = 1;
+            });
+            let refused = Reader::default().accept(&bytes, key_of);
+            assert_eq!(refused, Err(ReportError::Flag), "{field}");
+            continue;
+        }
         let past = first + labels.as_array().unwrap().len();
         let codes = [u8::try_from(past).unwrap()].into_iter().chain(
             identity
@@ -3893,17 +4407,7 @@ fn label_bytes_refuse_past_their_tables_and_identity_bytes() {
                 .filter(|&code| usize::from(code) >= past),
         );
         for code in codes {
-            let bytes = edited(&base, |bytes| match field.as_str() {
-                // The cause's two bits stand above the flags; the code past its table sets the bit above them.
-                "load_cause" => {
-                    bytes[label_offset(field)] |= code << 3;
-                    bytes[label_offset("load_refusal")] = 1;
-                }
-                _ => bytes[label_offset(field)] = code,
-            });
-            if field == "load_cause" && code > 7 {
-                continue;
-            }
+            let bytes = edited(&base, |bytes| bytes[label_offset(field)] = code);
             let refused = Reader::default().accept(&bytes, key_of);
             assert_eq!(refused, Err(ReportError::Flag), "{field} {code}");
         }
@@ -4955,6 +5459,77 @@ fn a_held_refused_bump_entry_decodes_only_in_the_unsent_hold_s_shape() {
         Ok(untenured),
         "an entry with no tenure decodes"
     );
+}
+
+#[test]
+fn a_waiting_entry_carries_its_takeovers_target_as_its_tenure_and_decodes() {
+    use crate::failover::takeover::tests::{c_host, holder_of, shard_record, with_c};
+    let record = shard_record();
+    let target = crate::failover::retire::Target::of(&record);
+    let part = Recovery {
+        kind: Some(RecoveryKind::Takeover),
+        outcome: Some(RecoveryOutcome::Refused),
+        attempts: Some(1),
+        age_us: Some(5),
+        ..Recovery::UNAVAILABLE
+    };
+    let run = crate::host::link::tests::run(7);
+    let status = crate::host::recover::standing(
+        (&holder_of(c_host()), record.shard, run),
+        (&with_c(), &record),
+        Some((part, target)),
+    );
+    let waiting = VolumeEntry {
+        phase: Some(status.phase),
+        ..status.entry.unwrap()
+    };
+    assert_eq!(waiting.phase, Some(Phase::Standby));
+    assert!(waiting.waiting_takeover(), "{waiting:?}");
+    assert_eq!(waiting.tenure, held_tenure(target));
+    assert_eq!(VolumeEntry::decode(&entry_bytes(&waiting)), Ok(waiting));
+    let unactivated = (waiting.tenure.unwrap().0, ActivatedEpoch::new(0).unwrap());
+    let departures = [
+        (
+            "restart",
+            VolumeEntry {
+                recovery: Recovery {
+                    kind: Some(RecoveryKind::Restart),
+                    ..part
+                },
+                ..waiting
+            },
+        ),
+        (
+            "owner",
+            VolumeEntry {
+                role: Some(RecordedRole::Owner),
+                ..waiting
+            },
+        ),
+        (
+            "serving",
+            VolumeEntry {
+                serving: Some(serving::State::Withdrawn),
+                ..waiting
+            },
+        ),
+        (
+            "unactivated",
+            VolumeEntry {
+                tenure: Some(unactivated),
+                ..waiting
+            },
+        ),
+    ];
+    for (name, departed) in departures {
+        assert!(!departed.waiting_takeover(), "{name}");
+    }
+    let untenured = VolumeEntry {
+        tenure: None,
+        ..waiting
+    };
+    assert!(!untenured.waiting_takeover());
+    assert_eq!(VolumeEntry::decode(&entry_bytes(&untenured)), Ok(untenured));
 }
 
 /// HELD-LOAD: the final entry of a bring-up held on a refused warm load is role owner at an activated tenure, phase

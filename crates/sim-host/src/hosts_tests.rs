@@ -377,7 +377,7 @@ fn a_row_prints_the_records_fields_and_unknown_for_each_it_lacks() {
         serde_json::to_value(row).expect("a row"),
         json!({
             "build": "unknown", "error": null, "phase": "blocked",
-            "reason": "builds/x is missing", "reasons": ["phase blocked"],
+            "reason": "builds/x is missing", "reasons": ["phase blocked: builds/x is missing"],
             "root": format!("sim.{}.n", id('a')), "share": 0.95, "state": "unhealthy",
             "stint_seconds": STINT, "written": NOW,
         })
@@ -462,9 +462,17 @@ fn a_row_keeps_each_text_up_to_the_text_bound() {
     for field in ["build", "root", "reason", "phase"] {
         assert_eq!(row[field], shown(health::TEXT_MAX + 1), "{field}");
     }
+    let cause = format!(" (cut from {} bytes)", health::TEXT_MAX + 1);
     assert_eq!(
         row["reasons"],
-        json!([shown(health::TEXT_MAX + 1 + "phase ".len())])
+        json!([shown(
+            "phase ".len()
+                + health::TEXT_MAX
+                + 1
+                + ": ".len()
+                + crate::status::CAUSE_MAX
+                + cause.len()
+        )])
     );
     let row = serde_json::to_value(&rows[&id('b')]).expect("a row");
     assert_eq!(row["state"], "missing");
