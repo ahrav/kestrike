@@ -582,14 +582,8 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
     /// holds certified to the end the warm load established: the open settled closed on a refused reservation, which
     /// follows the predecessor certifies, and no Publish has run the open again.
     fn unopened(&self) -> bool {
-        let certified = |chain: &[crate::failover::records::Suffix]| {
-            self.ends.iter().all(|&(session, end)| {
-                (chain.iter().find(|suffix| suffix.session == session))
-                    .is_none_or(|suffix| suffix.certified >= end)
-            })
-        };
-        self.open_again
-            && (self.read.as_ref()).is_some_and(|read| certified(read.value().ancestry.as_slice()))
+        let held = self.read.as_ref().zip(self.ends.as_ref());
+        self.open_again && held.is_some_and(|(read, ends)| ends.owed(read.value()).is_empty())
     }
 
     fn cut_at_handoff(&self, record: &ShardRecord, session: u64) -> bool {

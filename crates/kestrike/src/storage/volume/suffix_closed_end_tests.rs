@@ -528,7 +528,9 @@ impl Stage {
             outcome: volume.metadata_outcome(),
             warm: volume.recovery_report().warm,
             droppable: volume.recovery.warm_droppable(),
-            ends: volume.certified().unwrap_or_default(),
+            ends: volume
+                .certified()
+                .map_or(Vec::new(), |ends| ends.as_slice().to_vec()),
             issues: reads_of(control, END),
             wrote: (
                 writes(control),

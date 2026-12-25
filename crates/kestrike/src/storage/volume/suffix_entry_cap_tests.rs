@@ -110,7 +110,7 @@ use crate::failover::records::{Layout, NamedCheckpoint, ShardRecord, UNIT_ENTRIE
 use crate::failover::restart::tests as restart_tests;
 use crate::failover::retire::Target as Own;
 use crate::failover::takeover::tests::{c_host, with_c};
-use crate::storage::checkpoint::tests::{open_suffix, suffix_step};
+use crate::storage::checkpoint::tests::{open_loaded, open_suffix, suffix_step};
 use crate::storage::checkpoint::{
     Checkpoint, PossiblyNamed, StagedCheckpoint, SuffixBounds, SuffixLimits, WriteRefused, publish,
 };
@@ -126,7 +126,7 @@ use crate::storage::recovery::LSN_SHIFT;
 use crate::storage::recovery::capture_tests::{drain, finish};
 use crate::storage::recovery::delta::Record;
 use crate::storage::recovery::delta_replay_tests::open_tail;
-use crate::storage::recovery::session_at;
+use crate::storage::recovery::{session_at, session_over};
 use crate::storage::store::Key as StoreKey;
 use crate::storage::store::sim::{Arm, Shared};
 use crate::storage::store::{Client, Read, Store, WatermarkLog};
@@ -567,7 +567,8 @@ pub(super) fn first_publish<'s, 'a>(
     (before, plan): (u8, First),
 ) -> Published<'s, 'a> {
     let session = session_at(3, 3).get();
-    let authority = ServingAuthority::fixture_under(session_at(3, 3)).laid_out(layout());
+    let authority = ServingAuthority::fixture_under(session_over(restart_tests::shard_record(3)))
+        .laid_out(layout());
     let (mut volume, control) =
         attach_under(storage, buffers, medium, authority).expect("premise: the cold attach");
     bootstrap(&mut volume, &control);
@@ -857,7 +858,8 @@ fn warm_tenure_on(
              another key: key {n}"
         );
     }
-    let mut authority = ServingAuthority::fixture_under(session_at(3, e));
+    let mut authority =
+        ServingAuthority::fixture_under(session_over(restart_tests::shard_record(e)));
     authority.warm =
         WarmSource::new(read.value(), layout(), authority.session(), &coverage).map(Box::new);
     assert!(
@@ -953,11 +955,11 @@ fn warm_tenure_on(
         return tenure;
     }
     let named = (read.value().checkpoint).expect("premise: the record names a checkpoint");
-    let ends = volume.certified().unwrap_or_default();
+    let ends = (volume.certified()).expect("premise: the attach committed");
     let session = volume.authority.session().get();
     let mut possible = PossiblyNamed::new((shard(), session), layout(), Some(named));
     let own = Own::of(read.value());
-    let (read, opened) = open_suffix(
+    let (read, opened) = open_loaded(
         &mut host,
         &mut possible,
         (read, own),
@@ -1186,7 +1188,8 @@ fn a_fill_past_the_entry_cap_during_the_first_pass_leaves_no_pass_that_omits_it(
     let storage = storage(1);
     let buffers = arena_with(4, 9);
     let medium = media(MEDIA);
-    let authority = ServingAuthority::fixture_under(session_at(3, 3)).laid_out(layout());
+    let authority = ServingAuthority::fixture_under(session_over(restart_tests::shard_record(3)))
+        .laid_out(layout());
     let (mut volume, control) =
         attach_under(&storage, &buffers, &medium, authority).expect("premise: the cold attach");
     bootstrap(&mut volume, &control);
@@ -1225,7 +1228,8 @@ fn a_replacement_pass_refuses_fills_until_the_suffix_opens_and_publishes() {
     let buffers = arena_with(4, 9);
     let medium = media(MEDIA);
     let session = session_at(3, 3).get();
-    let authority = ServingAuthority::fixture_under(session_at(3, 3)).laid_out(layout());
+    let authority = ServingAuthority::fixture_under(session_over(restart_tests::shard_record(3)))
+        .laid_out(layout());
     let (mut volume, control) =
         attach_under(&storage, &buffers, &medium, authority).expect("premise: the cold attach");
     bootstrap(&mut volume, &control);
@@ -1588,7 +1592,8 @@ fn wide_first_tenure(keys: &Keys, tail: Tail) -> (Shared, Media, usize) {
     let buffers = arena_with(4, 9);
     let medium = media(MEDIA);
     let session = session_at(3, 3).get();
-    let authority = ServingAuthority::fixture_under(session_at(3, 3)).laid_out(layout());
+    let authority = ServingAuthority::fixture_under(session_over(restart_tests::shard_record(3)))
+        .laid_out(layout());
     let (mut volume, control) =
         attach_under(&storage, &buffers, &medium, authority).expect("premise: the cold attach");
     bootstrap(&mut volume, &control);
@@ -1836,7 +1841,8 @@ fn two_extent_tenure() -> Rows {
     let buffers = arena_with(4, 9);
     let medium = media(MEDIA);
     let session = session_at(3, 3).get();
-    let authority = ServingAuthority::fixture_under(session_at(3, 3)).laid_out(layout());
+    let authority = ServingAuthority::fixture_under(session_over(restart_tests::shard_record(3)))
+        .laid_out(layout());
     let (mut volume, control) =
         attach_under(&storage, &buffers, &medium, authority).expect("premise: the cold attach");
     bootstrap(&mut volume, &control);
@@ -3019,7 +3025,8 @@ fn evicting_first_tenure(reuse: Reuse) -> (Shared, Media, u8) {
     let buffers = arena_with(4, 9);
     let medium = media(MEDIA);
     let session = session_at(3, 3).get();
-    let authority = ServingAuthority::fixture_under(session_at(3, 3)).laid_out(layout());
+    let authority = ServingAuthority::fixture_under(session_over(restart_tests::shard_record(3)))
+        .laid_out(layout());
     let (mut volume, control) =
         attach_under(&storage, &buffers, &medium, authority).expect("premise: the cold attach");
     bootstrap(&mut volume, &control);

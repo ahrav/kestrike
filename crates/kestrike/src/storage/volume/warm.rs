@@ -144,6 +144,7 @@ use super::super::tables::{Folded, Lane, PoolAccess, lane_len};
 use super::super::{CacheVersion, MetadataOutcome};
 use super::attach::Volume;
 use super::helpers::{Charge, Job, Output, Panicked};
+use super::loaded_ends::LoadedEnds;
 use super::metadata::{Command, Phase, Target};
 use super::report::RecoveryPhase;
 
@@ -1168,7 +1169,7 @@ pub(super) struct Warm {
     groups: (Vec<usize>, usize),
     turns: usize,
     installed: u64,
-    /// The predecessor suffixes' certified ends the load established, taken once after the commit.
+    /// The load certified these predecessor suffix ends.
     certified: Vec<(u64, u64)>,
 }
 
@@ -1568,12 +1569,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
     }
 
-    /// The predecessor suffixes' certified ends a committed warm load established, as `(session, certified end)`, once;
-    /// `None` with no warm bootstrap, before the commit, after they were taken, and when the load raised no end.
-    pub fn certified(&mut self) -> Option<Vec<(u64, u64)>> {
-        let warm = self.metadata.warm.as_mut()?;
-        (warm.stage == Stage::Done && !warm.certified.is_empty())
-            .then(|| std::mem::take(&mut warm.certified))
+    /// The predecessor suffix ends this attach certified, `Some` exactly while the volume is open. The value holds
+    /// zero ends after a cold attach and after a warm load that raised none.
+    pub fn certified(&self) -> Option<LoadedEnds> {
+        let warm = self.metadata.warm.as_ref();
+        let raised = || warm.map_or(Vec::new(), |warm| warm.certified.clone());
+        (self.metadata.is_open()).then(|| LoadedEnds::of(self.authority.session(), raised()))
     }
 
     /// Returns `Some(layout)` if the attach began a warm read and `None` otherwise. A committed warm load restored

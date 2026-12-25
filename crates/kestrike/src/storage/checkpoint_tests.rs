@@ -5,6 +5,7 @@ use crate::failover::records::{Host, Layout, NamedCheckpoint, ShardRecord, Suffi
 use crate::failover::retire::Target;
 use crate::index::{KeyHasher, ValidatedIndex};
 use crate::net::ownership::ShardGeneration;
+use crate::storage::LoadedEnds;
 use crate::storage::extent::ExtentLocator;
 use crate::storage::recovery::capture_tests::{drain, limits, observed_completed};
 use crate::storage::recovery::checkpoint::{Checkpoint, encode, rows, units};
@@ -33,6 +34,29 @@ pub(crate) fn open_suffix<S: Store, L: WatermarkLog, P: crate::storage::Platform
     possible: &mut PossiblyNamed,
     held: (Read<ShardRecord>, Target),
     log: (&crate::storage::Storage<P>, &[(u64, u64)]),
+    bounds: SuffixBounds,
+) -> (Result<(Read<ShardRecord>, bool), WriteRefused>, bool) {
+    let lost = &mut LostTries::default();
+    open_counting(client, possible, held, log, bounds, lost)
+}
+
+pub(crate) fn open_counting<S: Store, L: WatermarkLog, P: crate::storage::Platform>(
+    client: &mut Client<S, L>,
+    possible: &mut PossiblyNamed,
+    held: (Read<ShardRecord>, Target),
+    (storage, ends): (&crate::storage::Storage<P>, &[(u64, u64)]),
+    bounds: SuffixBounds,
+    lost: &mut LostTries,
+) -> (Result<(Read<ShardRecord>, bool), WriteRefused>, bool) {
+    let loaded = LoadedEnds::assumed(possible.tenure, held.0.value().active, ends);
+    super::open_suffix(client, possible, held, (storage, &loaded), bounds, lost)
+}
+
+pub(crate) fn open_loaded<S: Store, L: WatermarkLog, P: crate::storage::Platform>(
+    client: &mut Client<S, L>,
+    possible: &mut PossiblyNamed,
+    held: (Read<ShardRecord>, Target),
+    log: (&crate::storage::Storage<P>, &LoadedEnds),
     bounds: SuffixBounds,
 ) -> (Result<(Read<ShardRecord>, bool), WriteRefused>, bool) {
     let lost = &mut LostTries::default();
@@ -4238,6 +4262,64 @@ fn the_spent_check_reads_the_cut_and_follows_the_tenure_check_and_the_certificat
         (one_left.0, one_left.3),
         (Ok((chain, true)), Some(LSN_LIMIT))
     );
+}
+
+#[test]
+fn an_opening_with_the_ends_of_another_attach_is_refused_with_the_record_and_the_log_unchanged() {
+    use crate::failover::records::{Ancestry, VolumeId};
+    let session = SESSION + 2;
+    let predecessor = suffix(SESSION, 0, 0, 3);
+    let raised: &[(u64, u64)] = &[(SESSION, 2)];
+    let (volume, spare) = (record().active, VolumeId::new("vol-0b").unwrap());
+    let other = Shard::new(shard().get() + 1).unwrap();
+    let ends = [
+        ("another tenure's", (shard(), SESSION), volume),
+        ("a later tenure's", (shard(), session + 2), volume),
+        ("another shard's", (other, session), volume),
+        ("another volume's", (shard(), session), spare),
+        ("its own", (shard(), session), volume),
+    ];
+    for (whose, tenure_of_load, loaded) in ends {
+        for held in [raised, &[]] {
+            let row = format!("{whose}, raising {held:?}");
+            let s = suffix_storage();
+            s.set_attached_pair((shard(), session)).unwrap();
+            s.set_block_write(crate::storage::device::BlockWrite::Atomic)
+                .unwrap();
+            let (store, mut host, own) = tenure(2, &[predecessor]);
+            let layout = *suffix_set(2).layout();
+            let mut possible = PossiblyNamed::new((shard(), session), layout, Some(prior()));
+            let current = read(&mut host);
+            let state = || (stored(&store), store.0.borrow().asked());
+            let before = state();
+            let of_load = LoadedEnds::assumed(tenure_of_load, loaded, held);
+            let (opened, spent) = open_loaded(
+                &mut host,
+                &mut possible,
+                (current, own),
+                (&s, &of_load),
+                open_bounds(),
+            );
+            let head = s.with_suffix(|log| (log.head(), log.is_open()));
+            if whose == "its own" {
+                let certified = held.first().map_or(0, |&(_, end)| end);
+                let chain = [
+                    Suffix {
+                        certified,
+                        ..predecessor
+                    },
+                    suffix(session, 3, 3, 7),
+                ];
+                let opened = opened.map(|(read, opened)| (read.value().ancestry, opened));
+                assert_eq!(opened, Ok((Ancestry::new(&chain).unwrap(), true)), "{row}");
+                assert_eq!(head, Ok((3, true)), "{row}");
+                continue;
+            }
+            assert_eq!(opened.map(drop), Err(WriteRefused::Tenure), "{row}");
+            assert_eq!((spent, state()), (false, before), "{row}: no request");
+            assert_eq!(head, Ok((0, false)), "{row}: the log stays unplaced");
+        }
+    }
 }
 
 /// One opening as [`spent_open`] runs it, whose first store request, the certification write where `ends` names an

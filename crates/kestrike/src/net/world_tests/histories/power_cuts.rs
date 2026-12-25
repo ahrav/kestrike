@@ -1027,13 +1027,13 @@ fn certified_past(block: Option<Block>, ends: &[(u64, u64)]) -> bool {
 fn tail_of(world: &mut Mixed<'_, '_, '_>, reopen: &Reopen) -> Tail {
     let block = world.history.cuts.as_ref().and_then(|cuts| cuts.block);
     let report = world.scene.owner.recovery_report().warm;
-    let ends = world.scene.owner.certified().unwrap_or_default();
+    let ends = (world.scene.owner.certified()).expect("the reopened owner's attach committed");
     Tail {
         served: reopen.served.contains(&3),
         resident: reopen.resident.contains(&3),
         tails: report.suffix_tails,
         damage: report.suffix_damage,
-        certified_past: certified_past(block, &ends),
+        certified_past: certified_past(block, ends.as_slice()),
     }
 }
 

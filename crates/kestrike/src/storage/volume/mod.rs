@@ -129,6 +129,8 @@ mod helpers_tests;
 mod journal_tests;
 #[cfg(test)]
 mod lifecycle_tests;
+mod loaded_ends;
+pub use loaded_ends::LoadedEnds;
 #[cfg(test)]
 mod loss_grant_tests;
 #[cfg(test)]

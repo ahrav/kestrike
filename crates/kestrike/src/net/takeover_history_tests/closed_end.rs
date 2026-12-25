@@ -24,7 +24,9 @@ use super::readmitted::{
     told,
 };
 use super::*;
-use crate::storage::checkpoint::{PossiblyNamed, SuffixBounds, certify, reserve_unbound};
+use crate::storage::checkpoint::{
+    PossiblyNamed, SuffixBounds, WriteRefused, certify, reserve_unbound,
+};
 use crate::storage::device::sim::Captured;
 use crate::storage::volume_fixture::MAINTENANCE_LEN;
 use crate::storage::warm_sim::{Manifest, block_unit, layout, manifest};
@@ -177,7 +179,7 @@ fn opens(world: &mut World, c: &mut Serving<'_>, outcome: MetadataOutcome) -> (u
         step: BLOCKS,
         ..suffix_bounds()
     };
-    let opened = c.open_suffix_over(&world.records, bounds, &[]);
+    let opened = c.open_suffix_under(&world.records, bounds);
     assert!(opened, "premise: C's suffix opens");
     assert!(c.fill(world, BELOW), "premise: C publishes its first fill");
     seals(c, END);
@@ -331,12 +333,11 @@ impl Arm {
             if self.behind == Behind::NoSuffix {
                 return None;
             }
-            let ends = d.owner.certified().unwrap_or_default();
             let bounds = SuffixBounds {
                 step: LATER_BLOCKS,
                 ..suffix_bounds()
             };
-            let opened = d.open_suffix_over(&world.records, bounds, &ends);
+            let opened = d.open_suffix_under(&world.records, bounds);
             assert!(opened, "premise, {self:?}: D's suffix opens");
             if self.behind == Behind::Empty {
                 return None;
@@ -673,4 +674,55 @@ fn a_later_start_applies_no_block_a_deposed_owner_wrote_at_the_end_its_successor
         );
     }
     assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[test]
+fn a_successor_that_opens_with_its_predecessors_ends_is_refused_and_opens_with_its_own() {
+    let arm = Arm {
+        path: Path::Takeover,
+        behind: Behind::Warm,
+        at: END,
+        state: State::Whole,
+        buffer: 0,
+    };
+    let mut world = World::new(CUT, false);
+    let (blocks, _) = arm.predecessor(&mut world);
+    lands(&world, END, &vec![vec![0; IO_UNIT]; blocks.len()]);
+    world.designate_fresh();
+    let taken = tenure(&world, d_host());
+    let of_d = serve(&mut world, taken, Source::Named, |_, d, outcome| {
+        assert_eq!(outcome, MetadataOutcome::Open, "premise: D loads warm");
+        (d.owner.certified()).expect("premise: D's attach committed")
+    });
+    assert_eq!(of_d.as_slice().len(), 1, "premise: D's load raises C's end");
+    super::cycles::readmit(&mut world, restart_tests::host());
+    let host = Some(restart_tests::host());
+    crate::failover::takeover::tests::designate(&world.records, host);
+    let taken = tenure(&world, restart_tests::host());
+    serve(&mut world, taken, Source::Named, |world, e, outcome| {
+        assert_eq!(outcome, MetadataOutcome::Open, "premise: E loads warm");
+        let own = (e.owner.certified()).expect("premise: E's attach committed");
+        assert_eq!(
+            own.as_slice(),
+            of_d.as_slice(),
+            "premise: both loads raise the same end"
+        );
+        let before = restart_tests::shard_now(&world.records);
+        let writes = restart_tests::writes(&world.records);
+        assert_eq!(
+            e.open_certifying(&world.records, suffix_bounds(), &of_d),
+            Err(WriteRefused::Tenure)
+        );
+        assert_eq!(restart_tests::shard_now(&world.records), before);
+        assert_eq!(restart_tests::writes(&world.records), writes);
+        assert!(e.open_suffix(&world.records), "E opens with its own ends");
+        let behind = restart_tests::shard_now(&world.records).ancestry;
+        let ends: Vec<u64> = (behind.as_slice().iter())
+            .map(|suffix| suffix.certified)
+            .collect();
+        assert_eq!(
+            ends[0], END,
+            "E certified C's suffix to what its load applied"
+        );
+    });
 }

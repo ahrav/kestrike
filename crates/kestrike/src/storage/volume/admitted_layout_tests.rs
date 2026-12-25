@@ -21,7 +21,8 @@ use super::entry_cap::{
     BOUNDS, ENTRIES, First, Published, first_publish, first_tenure, layout, records_naming,
 };
 use crate::failover::records::{Layout, NamedCheckpoint, ShardRecord, Suffix, UNIT_ENTRIES};
-use crate::storage::checkpoint::tests::open_suffix;
+use crate::failover::restart::tests as restart_tests;
+use crate::storage::checkpoint::tests::{open_loaded, open_suffix};
 use crate::storage::checkpoint::{Checkpoint, PossiblyNamed, StagedCheckpoint, WriteRefused};
 use crate::storage::device::sim::{Capture, Media, media};
 use crate::storage::device::{BufferArena, Operation};
@@ -29,7 +30,7 @@ use crate::storage::ledger::EngineBudget;
 use crate::storage::record::Crc32c;
 use crate::storage::recovery::capture_tests::entry;
 use crate::storage::recovery::delta::{Record, blocks};
-use crate::storage::recovery::session_at;
+use crate::storage::recovery::{session_at, session_over};
 use crate::storage::store::Key as StoreKey;
 use crate::storage::store::sim::Shared;
 use crate::storage::store_tests::{client, shard};
@@ -37,7 +38,7 @@ use crate::storage::test_platform::TestPlatform;
 use crate::storage::volume::bootstrap_tests::submitted_in;
 use crate::storage::volume::checkpoint::{UnitDone, UnitRefused};
 use crate::storage::volume_fixture::{Device, MEDIA, arena_with, attach_under, bootstrap, fenced};
-use crate::storage::{IO_UNIT, MetadataOutcome, ServingAuthority, Storage, WarmSource};
+use crate::storage::{IO_UNIT, LoadedEnds, MetadataOutcome, ServingAuthority, Storage, WarmSource};
 
 /// After staging or sealing a block, 64 ticks cover command submission and completion.
 const TICKS: usize = 64;
@@ -83,7 +84,8 @@ fn attached<'s, 'a>(
         .bump(&read)
         .expect("premise: the successor's bump of E");
     let record = *bumped.committed().value();
-    let mut authority = ServingAuthority::fixture_under(session_at(3, 4));
+    let mut authority =
+        ServingAuthority::fixture_under(session_over(restart_tests::shard_record(4)));
     authority.warm =
         WarmSource::new(&record, layout(), authority.session(), &fenced(&[])).map(Box::new);
     assert!(
@@ -520,7 +522,8 @@ fn opening_on(
         .expect("premise: the shard record reads");
     assert_eq!(current.value().checkpoint, Some(named), "premise");
     let own = crate::failover::retire::Target::of(current.value());
-    let ends = dev.volume.certified().unwrap_or_default();
+    let ends = (dev.volume.certified())
+        .unwrap_or_else(|| LoadedEnds::assumed(dev.pair(), current.value().active, &[]));
     let state = || {
         let store = records.0.borrow();
         let key = StoreKey::Shard(shard());
@@ -535,7 +538,7 @@ fn opening_on(
     };
     let found = whole();
     let mut possible = PossiblyNamed::new(dev.pair(), over, Some(named));
-    let opened = open_suffix(
+    let opened = open_loaded(
         &mut host,
         &mut possible,
         (current, own),
@@ -628,7 +631,8 @@ fn an_attach_admits_the_layout_it_bound_alone_before_its_first_poll() {
     );
     let cold_storage = storage(1);
     let buffers = arena_with(4, 9);
-    let authority = ServingAuthority::fixture_under(session_at(3, 3)).laid_out(loaded);
+    let authority = ServingAuthority::fixture_under(session_over(restart_tests::shard_record(3)))
+        .laid_out(loaded);
     assert!(
         authority.warm.is_none(),
         "premise: the authority carries no warm source"
@@ -686,7 +690,8 @@ fn a_cold_attach_under_a_layout_over_other_units_than_the_storages_admits_none()
     let storage = storage(1);
     let buffers = arena_with(4, 9);
     let medium = media(MEDIA);
-    let authority = ServingAuthority::fixture_under(session_at(3, 3)).laid_out(wider);
+    let authority = ServingAuthority::fixture_under(session_over(restart_tests::shard_record(3)))
+        .laid_out(wider);
     let (mut volume, control) =
         attach_under(&storage, &buffers, &medium, authority).expect("premise: the cold attach");
     bootstrap(&mut volume, &control);
@@ -724,7 +729,7 @@ fn a_cold_attach_that_carried_no_layout_stages_no_unit_opens_no_suffix_and_drain
     let storage = storage(1);
     let buffers = arena_with(4, 9);
     let medium = media(MEDIA);
-    let authority = ServingAuthority::fixture_under(session_at(3, 3));
+    let authority = ServingAuthority::fixture_under(session_over(restart_tests::shard_record(3)));
     assert!(
         authority.bound_layout().is_none(),
         "premise: the authority carries no layout"
@@ -1159,7 +1164,9 @@ fn an_attach_over_words_another_publication_claimed_is_refused_and_leaves_them()
             publication.publish(pairs[0], Some(first), BlockWrite::Atomic);
         }
         let before = words_read(words, [first, second]);
-        let authority = ServingAuthority::fixture_under(session_at(3, 4)).laid_out(second);
+        let authority =
+            ServingAuthority::fixture_under(session_over(restart_tests::shard_record(4)))
+                .laid_out(second);
         let attach = attach_under(&storage, &buffers, &media(MEDIA), authority);
         let (refusal, after) = (
             attach.as_ref().err().copied(),

@@ -82,12 +82,11 @@ fn run(plan: Plan) -> Shown {
     let taken = taken.expect("premise: C's takeover");
     let owner = |world: &mut World, c: &mut Serving<'_>, outcome: MetadataOutcome| {
         assert_eq!(outcome, MetadataOutcome::Open, "premise: C loads warm");
-        let ends = c.owner.certified().unwrap_or_default();
         let bounds = crate::storage::checkpoint::SuffixBounds {
             step: if plan.replaces_fill { 4 } else { 2 },
             ..suffix_bounds()
         };
-        let opened = c.open_suffix_over(&world.records, bounds, &ends);
+        let opened = c.open_suffix_under(&world.records, bounds);
         assert!(opened, "premise: C's suffix opens");
         assert!(c.fill(world, BELOW_THE_END), "premise: C publishes fill 5");
         c.capture_pass();
@@ -159,7 +158,7 @@ fn run(plan: Plan) -> Shown {
             read_sweep(world, d, &mut tenured);
             return (tenured, None);
         }
-        let opened = d.open_certifying(&world.records, &tenured.ends);
+        let opened = d.open_suffix(&world.records);
         assert!(opened, "premise: D's suffix opens");
         read_sweep(world, d, &mut tenured);
         let late = Some(late_fill(world, d, plan));
@@ -216,8 +215,7 @@ fn later_starts(
             let (mut admitted, mut opened) = (None, Ok(false));
             if outcome == MetadataOutcome::Open {
                 read_sweep(world, serving, &mut tenured);
-                let ends = &tenured.ends;
-                opened = serving.open_suffix_refusal(&world.records, suffix_bounds(), ends);
+                opened = serving.open_suffix_refusal(&world.records, suffix_bounds());
                 if opened == Ok(true) {
                     admitted = Some(late_fill(world, serving, plan));
                     read_sweep(world, serving, &mut tenured);

@@ -55,7 +55,7 @@ use crate::storage::page_coverage::{PageReply, PageRequest};
 use crate::storage::store::{
     Alarm, Client, Key, Outgoing, Read, Store, StoreError, Tally, Transferred, WatermarkLog,
 };
-use crate::storage::{CpuSet, Platform, Storage, contain};
+use crate::storage::{CpuSet, LoadedEnds, Platform, Storage, contain};
 
 /// The most jobs outstanding at once.
 pub const DEPTH: usize = 4;
@@ -79,15 +79,14 @@ pub enum Job {
         read: Read<ShardRecord>,
         own: Target,
     },
-    /// Opens the tenure's suffix over `read` ([`checkpoint::open_suffix`]), first certifying each `(session, certified
-    /// end)` of `ends`, the predecessor suffix ends the warm load established. The lane passes `ends` on unchecked.
+    /// `ends` identifies the predecessor suffix ends the load certified for the owner's attach.
     /// Over a storage that returns `None` for its block-write verdict the job sends no store request and returns the
     /// read with `false`.
     Open {
         possible: PossiblyNamed,
         read: Read<ShardRecord>,
         own: Target,
-        ends: Vec<(u64, u64)>,
+        ends: LoadedEnds,
         bounds: SuffixBounds,
     },
     /// Lists the attachments of `volume` through `plane`; `sent_at` is the owner's turn time at the submit.

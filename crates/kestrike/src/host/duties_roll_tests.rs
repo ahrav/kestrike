@@ -16,6 +16,7 @@ use crate::host::Exit;
 use crate::host::serve::loop_tests::staged_over;
 use crate::host::serve::tests::warm_volume_certified;
 use crate::net::PeerId;
+use crate::storage::LoadedEnds;
 use crate::storage::checkpoint::{PlacementRefusal, ReserveRefusal, StageRefusal};
 use crate::storage::owner_fixture::set_clock;
 use crate::storage::store::sim::{Arm, Shared};
@@ -1646,7 +1647,9 @@ fn a_due_roll_starts_only_while_every_start_condition_holds() {
 
                 // A log that stayed closed since its open, with every predecessor suffix certified, rolls over a
                 // record that holds no suffix of the tenure and not over one that holds its own suffix.
-                let ends = std::mem::take(&mut duties.ends);
+                let tenure = (owner.tenure().shard(), owner.tenure().get());
+                let none = LoadedEnds::assumed(tenure, viewed.active, &[]);
+                let ends = duties.ends.replace(none);
                 duties.open_again = true;
                 assert!(
                     !duties.roll_starts(&roll, owner, now),
