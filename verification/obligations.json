@@ -28266,6 +28266,7 @@
         "failover::zone_loop::tests::survey::a_start_reserves_the_host_whose_first_record_leaves_the_owner_s_mark_its_row",
         "failover::zone_loop::tests::survey::a_start_reserves_the_host_whose_full_record_has_a_gone_entry_to_remove",
         "failover::zone_loop::tests::survey::a_bare_slot_on_a_full_record_takes_its_record_where_the_filled_record_has_an_entry_to_remove",
+        "failover::zone_loop::tests::survey::a_plan_copies_no_record_to_learn_that_a_full_record_has_an_entry_to_remove",
         "failover::zone_loop::tests::takeover_fence::a_protected_shard_whose_owner_cannot_be_fenced_reads_attach_closed_while_the_owner_lives",
         "failover::zone_loop::tests::actuate::a_slot_moved_inside_a_designation_leaves_a_named_standby_the_slots_host_replaces",
         "failover::zone_loop::tests::slot_host::a_slot_moved_to_a_live_host_inside_a_designation_designates_that_host_over_the_named_standby",

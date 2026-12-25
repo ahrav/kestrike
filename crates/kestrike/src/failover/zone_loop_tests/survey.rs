@@ -10771,3 +10771,27 @@ fn a_bare_slot_on_a_full_record_takes_its_record_where_the_filled_record_has_an_
     assert!(records_attach(&plan), "{:?}", plan.steps);
     assert_eq!(plan.shards[0].unit, Unit::Held);
 }
+
+#[test]
+fn a_plan_copies_no_record_to_learn_that_a_full_record_has_an_entry_to_remove() {
+    use crate::failover::records::MAX_EVENTS;
+    let allocations = |len: usize| {
+        let mut held = volume_record();
+        while held.events.len() < len {
+            gone_entry(&mut held, 300, Some(300));
+        }
+        let mut scene = Scene::new(vec![records(1, OWNER, None, held)]);
+        scene.census = census_of(&[(scene.shards[0].record, 12)]);
+        owner_binds(&mut scene, Some(OWNER));
+        scene.volumes = vec![listed(volume(1), &[OWNER])];
+        let observation = scene.observation();
+        let bounds = bounds_with(|_| {});
+        let starts = BTreeMap::new();
+        let before = crate::instrument::allocations();
+        let plan = plan_at(&observation, &bounds, START, &starts, false);
+        let made = crate::instrument::allocations() - before;
+        assert!(records_attach(&plan), "{:?}", plan.steps);
+        made
+    };
+    assert_eq!(allocations(MAX_EVENTS), allocations(2));
+}
