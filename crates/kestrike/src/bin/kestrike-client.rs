@@ -245,8 +245,9 @@
 //! of its words, as for a unit that is still coming up, runs them and
 //! exits 1: the `end` record they leave is bound to no start. The words
 //! run ahead of every line the step writes on the error stream. A stop
-//! whose state directory is refused runs them too, exits 1 and reads no
-//! record: behind the refusal's line it writes how the words ended,
+//! whose state directory is refused attempts them too, exits 1 and reads
+//! no record: behind the refusal's line it writes how the words ended, or
+//! that they did not run,
 //! `the stop's words ran and ended at 0: a stop was sent, and no record of it was read`
 //! where they ended at 0. The state
 //! directory keeps one `end` record: a start that begins there between the

@@ -3350,7 +3350,7 @@ fn key_file(directory: &Path, text: &str) -> PathBuf {
     path
 }
 
-/// The words' credential comes from the key file's one line through the owner's loader, with the words' principal as the loader's one peer: a 0600 file of that principal's line gives its key at epoch 1, the epoch stated here apart from the loader's constant. A file that holds a second principal's line is refused by that principal's number, and one that holds another principal's line alone by that number too; neither refusal shows a digit of a key. A file its group can read and a relative path are refused by the loader's file rules. Each refusal is one sentence behind the file's path: it states the rule in words an operator can act on and holds no name of the loader's error type, which a line that printed the refusal's `Debug` form would.
+/// The words' credential comes from the key file's one line through the owner's loader, with the words' principal as the loader's one peer: a 0600 file of that principal's line gives its key at epoch 1, the epoch stated here apart from the loader's constant. A file that holds a second principal's line is refused by that principal's number, and one that holds another principal's line alone by that number too; neither refusal shows a digit of a key. A file its group can read is refused by the loader's file rules, and so are a directory or a link at the file's name and a file past the loader's bound; a relative path is refused as well. Each refusal of the loader is one sentence behind the file's path: it states the rule in words an operator can act on and holds no name of the loader's error type, which a line that printed the refusal's `Debug` form would.
 #[test]
 fn a_key_file_of_the_words_principal_alone_gives_the_credential_and_any_other_is_refused() {
     let client = Client::new("serve", true);
@@ -3398,6 +3398,15 @@ fn a_key_file_of_the_words_principal_alone_gives_the_credential_and_any_other_is
     let absent =
         "the file cannot be opened: it is absent, closed to this user or held under a lease";
     assert_eq!(refusal(), line(absent));
+    // A directory and a link at the file's name, and a file one byte past the loader's bound.
+    std::fs::create_dir(&open).unwrap();
+    assert_eq!(refusal(), line("the path names no regular file"));
+    std::fs::remove_dir(&open).unwrap();
+    std::os::unix::fs::symlink(client.root.join("elsewhere"), &open).unwrap();
+    let link = "the path's last entry is a symbolic link, which the loader does not follow";
+    assert_eq!(refusal(), line(link));
+    key_file(&client.root, &"7".repeat(65_537));
+    assert_eq!(refusal(), line("the file holds more than 65536 bytes"));
     let relative = Start {
         key_file: PathBuf::from("principal.key"),
         ..client.start.clone()

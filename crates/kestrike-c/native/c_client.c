@@ -44,8 +44,9 @@
  * lock every turn and ends at 1 once the `ready` record is no longer the one
  * it noted; a service that keeps itself alive keeps the lock, and the wait.
  * A `stop` whose state directory is refused runs its words too and ends at 1:
- * behind the refusal's line it writes that they ran and ended at 0, so the
- * refusal alone does not read as a stop that was not sent.
+ * where they ended at 0 it writes, behind the refusal's line, that they ran
+ * and ended at 0, so the refusal alone does not read as a stop that was not
+ * sent.
  *
  * A record holds `key=value` pairs, one a line, and a line the same pairs a
  * space apart. `format` (`c1`, this program's own), `word` and `run` (the

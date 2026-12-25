@@ -1778,7 +1778,7 @@ fn key_fault(error: &KeysError, principal: u32) -> String {
         }
         KeysError::File(FileError::Kind) => "the path names no regular file",
         KeysError::File(FileError::Owner) => {
-            "the file is neither root's nor this user's, or this user could not be read"
+            "the file is neither root's nor this user's, or this user cannot be read or cannot be told from a user its namespace leaves unmapped"
         }
         KeysError::File(FileError::Mode) => {
             "the file's mode grants access to its group or to others, and a key file is closed to both, as mode 0600 is"
@@ -1786,7 +1786,9 @@ fn key_fault(error: &KeysError, principal: u32) -> String {
         KeysError::File(FileError::Size) => {
             return format!("the file holds more than {FILE_BYTES} bytes");
         }
-        KeysError::File(FileError::Read) => "the file's read failed or came back short",
+        KeysError::File(FileError::Read) => {
+            "the file's read failed, or gave fewer bytes than the opened file held or more than a key file may hold"
+        }
         KeysError::Line(line) => {
             return format!("line {line} is no line <principal>=<64 hexadecimal digits>");
         }
@@ -1838,27 +1840,27 @@ fn stale(words: &Start, refused: &StartError) -> Option<String> {
 /// a field of the library's [`Config`], by [`ConfigError::field`], and a
 /// start's operator gave words: [`Start::hosted`] and [`Start::config`]
 /// say which words each field is built from. `None` for a refusal of no
-/// configuration, for the mappings, whose refusals [`stale`] words, and
-/// for a field the program gives a value of its own, which no word changes.
+/// configuration and for a field no word's value makes the checks refuse:
+/// the mappings, two of whose refusals [`stale`] words, the principal,
+/// which the words give the runtime and its client alike, and a field the
+/// program gives a value of its own or keeps inside the checks' bounds.
 fn worded(refused: &StartError) -> Option<String> {
     let StartError::Config(refused) = refused else {
         return None;
     };
     let field = refused.field();
     let words = match field {
-        "dataplane.nodes" => "--node",
         "dataplane.pools" => "--pool and --page",
         "dataplane.recovery" => "--recovery-ms",
         "dataplane.teardown" => "--teardown-ms",
         "dataplane.port" => "--port",
         "dataplane.peers" => "--peer",
         "dataplane.hugepage_dir" => "--hugepage-dir",
-        "dataplane.batch" => "--batch",
         "dataplane.reserve" => "--reserve",
         "dataplane.engine_bytes" => "--engine-bytes",
         "slots" => "--shard",
         "clients.batch" => "--batch and --reserve",
-        "clients.caps" | "entries" => "--slots",
+        "clients.caps" => "--slots",
         _ => return None,
     };
     Some(format!(
@@ -2042,7 +2044,7 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
             )),
         },
         Some(error) => {
-            // WORDS: a refusal of the configuration names a field of the library's, and its `Debug` form a variant; the line names the words that give the field ahead of it, so a shard number of zero reads as `--shard` and not as the `Slots` its variant is called.
+            // WORDS: a refusal of the configuration names a field of the library's, and its `Debug` form a variant; the line names the words that give the field ahead of that form, so a shard number of zero names `--shard` ahead of the `Slots` its variant is called.
             let head = stale(words, error).or_else(|| worded(error));
             let head = head.unwrap_or_default();
             unsaid.push(format!("the start failed: {head}{error:?}"));
@@ -2501,9 +2503,10 @@ pub(crate) fn native_stages() -> Native {
 /// record names, by [`served_run`], and whether an end record stands; only an entry the
 /// lookup finds absent counts as absent. A stop that found no run ahead of
 /// its words has no start to bind the end record to and ends at 1. A stop
-/// whose state directory is refused ran its words all the same: behind the
-/// refusal's line it writes how they ended, at 0 among the ways, so the
-/// refusal alone never reads as a stop that was not sent. The
+/// whose state directory is refused attempts its words all the same:
+/// behind the refusal's line it writes how they ended, at 0 among the
+/// ways, or that they did not run, so the refusal alone never reads as a
+/// stop that was not sent. The
 /// words run ahead of every line the step writes on the error stream, so a
 /// reader that takes none of that stream holds no stop back. The state
 /// directory keeps one end record: a start that begins there between the
