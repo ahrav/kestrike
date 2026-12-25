@@ -1211,12 +1211,20 @@ fn fill_and_check_hold_the_word_to_the_six_behind_a_fixture_open_and_leave_it_un
     let words_of = super::exercise::composing(Composition::Cache { named: None });
     stood.put("open", 1, &open_record(&stood.exercise.base, 1, &gated));
     drop(words_of);
+    gated_noted(&stood, 1);
+    for word in GATED.into_iter().chain(["acked", "none"]) {
+        assert_eq!(by(&[("INSTANT", word)]), Ok(None), "{word}");
+        assert_eq!(fill(word), (1, true), "{word}");
+    }
+}
+
+fn gated_noted(stood: &Stood, ordinal: u64) {
     let base = &stood.exercise.base;
     let noted = serde_json::json!({
         "form": 1,
         "run": base.run,
         "cycle": base.cycle,
-        "ordinal": 1,
+        "ordinal": ordinal,
         "owner": "gated",
         "why": "both owners stand",
         "checkpoint_named": false,
@@ -1226,10 +1234,99 @@ fn fill_and_check_hold_the_word_to_the_six_behind_a_fixture_open_and_leave_it_un
         "seed": SEED,
         "keys": KEYS,
     });
-    stood.put("gated", 1, &format!("{noted}\n"));
-    for word in GATED.into_iter().chain(["acked", "none"]) {
-        assert_eq!(by(&[("INSTANT", word)]), Ok(None), "{word}");
-        assert_eq!(fill(word), (1, true), "{word}");
+    stood.put("gated", ordinal, &format!("{noted}\n"));
+}
+
+#[test]
+fn a_word_that_is_no_instant_behind_the_admitted_open_exits_2_with_no_ledger_and_no_pattern_record()
+{
+    let stood = Stood::new();
+    let mut holder = Holder {
+        dir: stood.dir().to_owned(),
+        at: usize::MAX,
+        record: None,
+        answer: Ok(Replied::Acked),
+        asked: 0,
+    };
+    let (mut out, mut clock) = (Out::default(), || Some(0));
+    let exit = {
+        let holder = &mut holder;
+        let connect = move |_: &Exercise, _: &Pattern, _: &Opening| Ok::<_, String>(holder);
+        holds::filled_behind(
+            &words(&[("INSTANT", "segment-write")]),
+            &stood.exercise,
+            connect,
+            (&mut out, &mut clock),
+        )
+    };
+    assert_eq!((exit, holder.asked), (2, 0));
+    for name in [LEDGER, "cell-pattern"] {
+        assert!(!stood.dir().join(name).exists(), "{name}");
+    }
+}
+
+#[test]
+fn a_gated_owners_open_behind_a_hold_record_is_refused_by_the_check_at_both_reads() {
+    let reopened = "KESTRIKE_CELL_INSTANT: the cycle holds a hold record, and the open the check judges is no fixture owner's";
+    let stood = interrupted();
+    let gated = OpenRecord {
+        reason_code: super::rules::OPENED_COLD.to_owned(),
+        ..opened(Opened::Cold, LATER)
+    };
+    let words_of = super::exercise::composing(Composition::Cache { named: None });
+    stood.start(2, B2, &gated);
+    drop(words_of);
+    gated_noted(&stood, 2);
+    let (open, _) = super::exercise::opening(stood.dir(), 2, &stood.exercise.base)
+        .unwrap()
+        .unwrap();
+    let word = ("INSTANT", "data-sent");
+    let sets: [&[(&str, &str)]; 4] = [
+        &[],
+        &[("ARM", "control")],
+        &[word],
+        &[word, ("ARM", "control")],
+    ];
+    let seen = Seen {
+        boot: Some(B2.to_owned()),
+        host_time: true,
+    };
+    let second = |pairs: &[(&str, &str)], held: bool| {
+        let (mut mem, asked) = (Mem(HashMap::new()), Cell::new(0));
+        let counting = Counting(&mut mem, &asked);
+        let listening = |_: &Path| -> Result<bool, String> { Ok(true) };
+        let connect = move |_: &Exercise, _: &Pattern, _: &Opening| Ok::<_, String>(counting);
+        let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
+        let (var, exercise) = (words(pairs), stood.exercise.clone());
+        let (by, seams) = ((euid(), &seen), (listening, connect));
+        let exit = match held {
+            true => {
+                let instant = Instant::DataSent;
+                holds::held_check(&var, exercise, by, seams, &mut clock, &mut out, instant)
+            }
+            false => holds::plain_check(&var, seams, |seams| {
+                super::commands::checked_held(exercise, by.0, by.1, seams, &mut clock, &mut out)
+            }),
+        };
+        (exit, out.len(), asked.get())
+    };
+    for pairs in sets {
+        let ahead = holds::checked_ahead(&words(pairs), &stood.exercise);
+        assert_eq!(ahead, Err(reopened.to_owned()), "{pairs:?}");
+        let plainly = holds::plainly(&words(pairs), &stood.exercise, &open);
+        assert_eq!(plainly, Err(reopened.to_owned()), "{pairs:?}");
+        assert_eq!(second(pairs, false), (2, 0, 0), "{pairs:?}");
+        assert_eq!(second(pairs, true), (2, 0, 0), "{pairs:?}");
+    }
+    std::fs::remove_file(stood.dir().join("cell-hold.1")).unwrap();
+    for pairs in sets {
+        let ahead = holds::checked_ahead(&words(pairs), &stood.exercise);
+        assert_eq!(ahead, Ok(None), "{pairs:?}");
+        let (exit, _, asked) = second(pairs, false);
+        assert!(
+            exit != 2 && asked > 0,
+            "{pairs:?}: exit {exit}, {asked} requests"
+        );
     }
 }
 
@@ -1831,6 +1928,26 @@ fn a_tenure_between_the_held_start_and_the_judged_one_fails_the_check() {
         assert_eq!(verdict, failed, "{opened_between}");
     }
 }
+
+#[test]
+fn a_refused_open_between_the_two_that_names_a_session_or_the_code_publication_fails_the_check() {
+    let sessioned = OpenRecord {
+        reason_code: "Replay".to_owned(),
+        generation: Some(LATER >> 32),
+        session: Some(LATER),
+        ..opened(Opened::Refused, LATER)
+    };
+    for between in [sessioned, super::commands::refusal("publication")] {
+        let stood = interrupted();
+        stood.start(2, B2, &between);
+        stood.start(3, B2, &opened(Opened::Cold, LATER + 2));
+        let mut mem = Mem(HashMap::new());
+        let verdict = verdict_under(&stood, "data-sent", Under(&mut mem, LATER + 2));
+        let failed = (false, "check:hold-record".to_owned());
+        assert_eq!(verdict, failed, "{}", between.reason_code);
+    }
+}
+
 /// A check that lost its word must not pass by the cell's own rules. Behind a fixture owner's open record
 /// and under the event arm, a check with no word is refused where the cycle holds a hold record.
 #[test]

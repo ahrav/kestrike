@@ -2387,6 +2387,7 @@ pub(crate) fn launched(
     let replaced = std::cell::Cell::new(None);
     let admission = admitted_start(base, owner, |lock| {
         let probed = super::measure::device(base, binder, lock);
+        #[cfg(not(test))]
         let probed = probed.and_then(|device| super::replace::unfinished(base).map(|()| device));
         #[cfg(test)]
         let probed = {
@@ -3242,15 +3243,9 @@ pub(crate) fn check_with<C: Call>(
         };
         let held = (owner, &seen);
         match super::holds::checked_ahead(var, &exercise) {
-            Ok(None) => {
-                let (listening, connect) = seams;
-                let connect = |exercise: &Exercise, pattern: &Pattern, opening: &Opening| {
-                    super::holds::plainly(var, exercise, opening)?;
-                    connect(exercise, pattern, opening)
-                };
-                let seams = (listening, connect);
+            Ok(None) => super::holds::plain_check(var, seams, |seams| {
                 checked_held_with(exercise, owner, &seen, seams, clock, out, publisher)
-            }
+            }),
             Ok(Some(instant)) => {
                 super::holds::held_check(var, exercise, held, seams, clock, out, instant)
             }
@@ -3470,6 +3465,9 @@ pub(crate) fn checked<'p, C: Call>(
         };
     if let Some(why) = strayed {
         return failed(&why);
+    }
+    if let Err(reason) = super::replace::witnessed(exercise, &pattern, &ledger) {
+        return usage(&reason);
     }
     let start_us = start_reading(&start, seen.boot.as_deref(), seen.host_time);
     let scene = Scene {
