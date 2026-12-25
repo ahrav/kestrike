@@ -4032,10 +4032,6 @@ fn a_store_step_and_an_opening_over_a_log_with_a_record_and_no_pair_leave_the_lo
     let (source, committed, derived) = committed_arms(session)[1];
     assert!(derived, "premise: a record of {source} is inherited");
     let earlier = committed_arms(session)[2].1.1.unwrap();
-    let predecessor = Suffix {
-        certified: earlier.start,
-        ..earlier
-    };
     for (paired, opening, certify) in [
         (false, false, false),
         (false, true, false),
@@ -4051,7 +4047,7 @@ fn a_store_step_and_an_opening_over_a_log_with_a_record_and_no_pair_leave_the_lo
             tenure
         };
         let committed = if certify {
-            (named(), Some(predecessor))
+            (named(), Some(earlier))
         } else {
             committed
         };

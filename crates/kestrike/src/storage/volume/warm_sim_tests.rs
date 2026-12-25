@@ -50,8 +50,9 @@ use crate::failover::fresh::tests::registrant;
 use crate::failover::records::{Layout, NamedCheckpoint, ShardRecord, Suffix, VolumeRecord};
 use crate::failover::restart::tests as restart_tests;
 use crate::failover::takeover::tests::{
-    Card, a_holds_c_registered, b_host, b_pair, c_host, c_pair, designate, fence_owner, stored_b,
-    stored_c, takeover_of, with_c, with_c_and_b,
+    Card, a_holds_c_registered, b_host, b_pair, c_host, c_pair, d_host, designate,
+    designate_fresh_host, fence_owner, fence_page_zero, stored_b, stored_c, takeover_of, with_c,
+    with_c_and_b,
 };
 use crate::storage::budget::WorkBudget;
 use crate::storage::store::sim::Shared;
@@ -116,11 +117,39 @@ pub(in crate::storage::volume) fn tenure<'s, 'a>(
 /// The metadata prefix of [`storage`]'s volume, in units.
 pub(crate) const PREFIX: u64 = 40;
 
+/// The prefix units below the delta region of [`layout`]: `FIRST_SLOT_UNIT` and three slots of three units.
+const SLOTTED: u64 = crate::failover::records::FIRST_SLOT_UNIT + 9;
+
+thread_local! {
+    /// `Some(blocks)` specifies this thread's delta-region size in blocks; `None` selects [`PREFIX`].
+    static REGION: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+pub(crate) fn prefix() -> u64 {
+    REGION
+        .get()
+        .map_or(PREFIX, |blocks| SLOTTED.saturating_add(blocks))
+}
+
+/// `Regioned` holds the `REGION` value that [`regioned`] replaced, and its drop restores that value.
+#[must_use]
+pub(crate) struct Regioned(Option<u64>, std::marker::PhantomData<*const ()>);
+
+pub(crate) fn regioned(blocks: u64) -> Regioned {
+    Regioned(REGION.replace(Some(blocks)), std::marker::PhantomData)
+}
+
+impl Drop for Regioned {
+    fn drop(&mut self) {
+        REGION.set(self.0);
+    }
+}
+
 /// The records layout over the prefix: three slots of three units, so a slot's entries span two data units, and the
 /// rest the delta region.
 pub(crate) fn layout() -> Layout {
     Layout {
-        units: PREFIX,
+        units: prefix(),
         slots: 3,
         slot_units: 3,
         entries: 2 * crate::failover::records::UNIT_ENTRIES as u32,
@@ -264,7 +293,7 @@ fn storage_built(
         fills: &fills,
         ..index_config(&shards, (1, 1), 1)
     };
-    let mut volume = super::super::test_volume_with(payload_units * IO_UNIT, PREFIX, 64);
+    let mut volume = super::super::test_volume_with(payload_units * IO_UNIT, prefix(), 64);
     volume.metadata_commands = commands;
     (volume.read_ops, volume.read_commands) = (4, 4);
     volume.maintenance = maintenance;
@@ -1141,7 +1170,7 @@ pub(crate) fn checkpoint_entries(
 pub(crate) fn payload_unit(entry: &CaptureEntry) -> u32 {
     let locator = super::ExtentLocator::from_bits(entry.extents[0]);
     assert_eq!((entry.extents.len(), locator.len_units()), (1, 1));
-    let address = PREFIX + locator.start_unit();
+    let address = prefix() + locator.start_unit();
     u32::try_from(address)
         .unwrap_or_else(|_| panic!("the payload unit's address {address} does not fit 32 bits"))
 }
@@ -1843,12 +1872,19 @@ fn owner_and_standby_loss_and_a_successor_crash_before_preempt_keep_the_volume_a
         (crate::failover::restart::Check::Deposed, None),
         "the predecessor's restart requests no replacement"
     );
-    designate(&records, Some(b_host()));
-    let mut card_b = Card::new(b_pair(), &reservation);
+    fence_page_zero(&records);
+    let fresh = designate_fresh_host(&records);
+    let registered = registrant(fresh.pair(), 4, false);
+    reservation.borrow_mut().entries.push(registered);
+    let mut card_d = Card::new(fresh.pair(), &reservation);
     takeover(
         &records,
         &store,
-        (b_host(), &mut card_b, &stored_b()),
+        (
+            d_host(),
+            &mut card_d,
+            &restart_tests::Stored(Ok(fresh.clone())),
+        ),
         |storage, volume, control| {
             load(volume, control);
             assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
@@ -1862,7 +1898,7 @@ fn owner_and_standby_loss_and_a_successor_crash_before_preempt_keep_the_volume_a
         },
     );
     assert_eq!(
-        card_b.log,
+        card_d.log,
         restart_tests::FULL,
         "the named standby preempts the superseded holder"
     );
@@ -1873,7 +1909,7 @@ fn owner_and_standby_loss_and_a_successor_crash_before_preempt_keep_the_volume_a
         .filter(|e| e.holder)
         .map(|e| e.pair)
         .collect();
-    assert_eq!(holders, [b_pair()]);
+    assert_eq!(holders, [fresh.pair()]);
     assert_eq!(
         manifest(&records),
         before,

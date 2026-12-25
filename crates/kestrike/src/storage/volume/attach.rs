@@ -309,8 +309,8 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) write_held: u32,
     /// Write commands whose end lowered their set's outstanding count: one for each applied terminal, and one for each submit whose driver call unwound, at the proven stop that fails it. A submit the driver refuses leaves its set's count as the call found it and adds nothing here. A set's outstanding count falls only where this rises, so while it stands every set's count is at or above the value last read.
     pub(super) write_ends: u64,
-    /// A flush sets `write_refused` when it saves a write set's first refusal; [`take_write_refused`](Self::take_write_refused) clears it.
-    pub(super) write_refused: bool,
+    /// A flush sets `refusal_saved` when it saves a refusal; [`take_refusal_saved`](Self::take_refusal_saved) clears the flag.
+    pub(super) refusal_saved: bool,
     /// The ready set contains read slots whose operations have tick work.
     /// A submit whose driver call unwound loses the volume; a tick that unwinds may leave its slot's bit set until the next tick, which visits every live record of the lost volume and clears it, and the unwound record ends at its deadline or at the first tick after the proven stop.
     pub(super) ready: SlotSet,
@@ -365,7 +365,7 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     /// Dropping the volume is a use of its storage and arena borrows.
     _borrows: (BorrowUntilDrop<'s>, BorrowUntilDrop<'a>),
     pub(super) pick_drained: std::cell::Cell<bool>,
-    /// The highest valid monotonic sample the bootstrap's metadata submits and deadline checks observed; a stamp and a deadline check take only a sample at or above it.
+    /// `metadata_step` uses samples at or above `sample_floor` for deadline checks and command stamps.
     pub(super) sample_floor: std::cell::Cell<super::metadata::Sample>,
     /// The next `metadata_step` call consumes the pending `asked` sample.
     pub(super) asked: std::cell::Cell<super::metadata::Sample>,
@@ -579,7 +579,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             read_share,
             write_held: 0,
             write_ends: 0,
-            write_refused: false,
+            refusal_saved: false,
             ready: SlotSet::new(read_ops),
             waiting: WaitingSet::new(read_ops),
             crcs: vec![0; read_ops as usize * max_chunks as usize].into_boxed_slice(),

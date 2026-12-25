@@ -165,6 +165,22 @@ pub enum CaptureError {
     /// it: every later start refuses `Drained`.
     Drained,
 }
+/// A pass's side-list overflow mark as a visit's `capture` guard read it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SideMark {
+    /// The guard found the named pass's overflow mark clear.
+    Clear,
+    /// The guard found the named pass's overflow mark set.
+    Overflowed,
+    /// `side_mark` returns `Unread` when the capture is idle or the active pass has a different counter.
+    Unread,
+}
+/// A refused visit reports its error and the side-list mark for the counter it supplied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unvisited {
+    pub error: CaptureError,
+    pub side_list: SideMark,
+}
 /// The count of wholesale membership replacements a storage has made: attaches, restored installs and load commits.
 /// A pass and its proof carry the epoch the pass started under.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -515,6 +531,15 @@ impl Capture {
     pub fn side_overflowed(&self) -> Result<bool, CaptureError> {
         let pass = self.pass.as_ref().ok_or(CaptureError::Idle)?;
         Ok(pass.overflowed)
+    }
+    /// The side-list mark of pass `counter`; `Unread` when `counter` names another pass or the capture is idle.
+    pub(crate) fn side_mark(&self, counter: u32) -> SideMark {
+        let overflowed = self.check_counter(counter);
+        match overflowed.and_then(|()| self.side_overflowed()) {
+            Ok(true) => SideMark::Overflowed,
+            Ok(false) => SideMark::Clear,
+            Err(_) => SideMark::Unread,
+        }
     }
     /// Records that a member whose step was `step` left the membership, its removal `recorded` in the suffix or not:
     /// an unrecorded member of the snapshot makes the pass unpublishable. A recorded removal lies at or above the
