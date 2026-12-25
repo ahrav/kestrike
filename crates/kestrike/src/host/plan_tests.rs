@@ -1552,12 +1552,23 @@ fn a_plan_of_fewer_keys_starts_warm_over_the_volume_of_a_plan_of_the_equal_layou
     assert_eq!((large.vet(&record), small.vet(&record)), (Ok(()), Ok(())));
     let object = vec![0x5A_u8; 1024];
     let (mut upload, mut published, mut cut) = (None, 0_u8, None::<Volume>);
+    let (mut rounds, mut open) = (0_u64, false);
     let script = &mut |round: &mut Round<'_, '_>| {
         if cut.is_some() {
             return;
         }
-        let record = volume.shard();
-        if record.checkpoint.is_none() || record.ancestry.as_slice().is_empty() {
+        rounds += 1;
+        // The store's record is read each hundredth round until it names a checkpoint and holds the tenure's
+        // suffix. A tenure whose suffix is still closed a thousand rounds behind the ceiling is stopped with no
+        // PUT sent and no cut made, so the case fails for the cut it does not hold.
+        if !open && rounds % 100 == 0 {
+            let record = volume.shard();
+            open = record.checkpoint.is_some() && !record.ancestry.as_slice().is_empty();
+        }
+        if !open {
+            if rounds == CEILING_ROUNDS + 1_000 {
+                round.stop.store(true, Ordering::Relaxed);
+            }
             return;
         }
         if published < OBJECTS {
@@ -1569,10 +1580,7 @@ fn a_plan_of_fewer_keys_starts_warm_over_the_volume_of_a_plan_of_the_equal_layou
             }
             return;
         }
-        let log = round
-            .storage
-            .with_suffix(|log| (log.idle(), log.head(), log.durable()));
-        if matches!(log, Ok((true, head, durable)) if head == durable && head > 0) {
+        if journal_at_rest(round) {
             round.control.cut(7);
             cut = Some(volume.copied());
             round.stop.store(true, Ordering::Relaxed);
