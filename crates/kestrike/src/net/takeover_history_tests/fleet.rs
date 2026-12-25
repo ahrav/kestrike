@@ -6386,8 +6386,20 @@ impl<'c> Fleet<'c> {
         self.planted = matches!(outcome, Outcome::Committed(_));
     }
 
-    /// Judges the run. The caller closed every tenure first.
+    /// Judges the run. The caller closed every tenure first. Each shard's history holds one drop row for each recorded
+    /// drop of the shard and no other: a refusal row excuses the members that a drop releases, so no verdict of the
+    /// history shows a drop row that is missing or one too many.
     fn report(&self, live: &Live<'_>, decisions: u64, tape: Vec<u8>) -> Report {
+        for cell in &self.cells {
+            let (world, shard) = (&cell.world, cell.placement.shard);
+            let rows = world.events.iter().filter_map(|event| match event {
+                super::Event::Dropped { tenure, cut, cause } => Some((*tenure, *cut, *cause)),
+                _ => None,
+            });
+            let drops = self.drops.iter().filter(|drop| drop.shard == shard);
+            let drops = drops.map(|drop| (drop.tenure, world.cut_of(drop.checkpoint), drop.cause));
+            assert!(rows.eq(drops), "the drop rows of shard {shard:?}");
+        }
         let histories: Vec<_> = (self.cells.iter())
             .map(|cell| (cell.placement.shard, cell.history(&self.store)))
             .collect();

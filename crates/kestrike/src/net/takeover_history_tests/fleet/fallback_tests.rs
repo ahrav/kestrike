@@ -2832,17 +2832,21 @@ pub(super) fn committed_drop() -> &'static Report {
     RUN.get_or_init(|| hosted_drop(COMMITTED, Then::End, passes))
 }
 
+/// The refused load of the faulted shard dropped nothing, and the shard's history passes: the recorded fault of the
+/// certified block that the load read excuses each member of the cut.
+fn assert_excused_with_no_drop(report: &Report) {
+    assert_eq!(report.evidence.drops, []);
+    let judged = report.evidence.retention[FAULTED].judged;
+    assert_eq!(judged, Judged::Passed);
+}
+
 #[test]
 fn a_hosted_drop_that_commits_behind_an_unknown_reply_is_recorded_and_the_next_incarnation_serves_cold()
  {
     let (passes, unanswered) = drop_write();
     let boot = unanswered.shards[FAULTED].recoveries[0];
-    assert_eq!(unanswered.evidence.drops, []);
+    assert_excused_with_no_drop(unanswered);
     assert_eq!(unanswered.shards[FAULTED].recoveries, [boot]);
-    // No drop row stands behind the uncommitted write: the seeded fault of the certified block that the load read
-    // excuses the members of the refused cut.
-    let judged = unanswered.evidence.retention[FAULTED].judged;
-    assert_eq!(judged, Judged::Passed);
     for (arm, report) in [
         (COMMITTED, committed_drop()),
         (Arm::Hold, &hosted_drop(Arm::Hold, Then::Release, passes)),
@@ -2994,7 +2998,7 @@ fn a_second_copy_of_a_parked_drop_that_a_plants_write_commits_is_no_drop_of_the_
     let boot = unanswered.shards[FAULTED].recoveries[0];
     let report = hosted_drop(Arm::Hold, Then::CopiedLast, passes);
     assert!(report.planted, "the plant's write committed");
-    assert_eq!(report.evidence.drops, []);
+    assert_excused_with_no_drop(&report);
     let records = versions(&report);
     let [.., named, last] = records else {
         panic!("{records:?}");
@@ -3028,7 +3032,7 @@ fn a_settlement_whose_release_unwinds_fails_the_run() {
 fn a_parked_drop_released_behind_the_next_restarts_bump_leaves_no_drop() {
     let (passes, _) = drop_write();
     let report = hosted_drop(Arm::Hold, Then::Outrun, passes);
-    assert_eq!(report.evidence.drops, []);
+    assert_excused_with_no_drop(&report);
     let records = versions(&report);
     let last = records.last().expect("the bumped record");
     assert!(records.iter().all(|record| record.checkpoint.is_some()));
@@ -3040,7 +3044,7 @@ fn a_parked_drop_behind_another_writers_unnamed_record_leaves_no_drop_and_fails_
  {
     let (passes, unanswered) = drop_write();
     let report = hosted_drop(Arm::Hold, Then::Altered, passes);
-    assert_eq!(report.evidence.drops, []);
+    assert_excused_with_no_drop(&report);
     let records = versions(&report);
     let [.., named, last] = records else {
         panic!("{records:?}");
@@ -3055,7 +3059,7 @@ fn a_parked_drop_behind_another_writers_unnamed_record_leaves_no_drop_and_fails_
     assert_eq!(hosts::expected(&report).rule(), Some(hosts::CHECKPOINT));
     let boot = unanswered.shards[FAULTED].recoveries[0];
     let report = hosted_drop(Arm::Hold, Then::Rival, passes);
-    assert_eq!(report.evidence.drops, []);
+    assert_excused_with_no_drop(&report);
     let records = versions(&report);
     let [.., named, last] = records else {
         panic!("{records:?}");
@@ -3494,7 +3498,7 @@ fn the_agent_receives_the_held_final_status_a_refused_clear_releases_and_none_be
         let _inline = Inline::set();
         let mut watched = Vec::new();
         let mut activated = Vec::new();
-        let _ = fleet.play_script_with(draws, |fleet, live, slots| {
+        let ran = fleet.play_script_with(draws, |fleet, live, slots| {
             for _ in 0..hosts::TAIL_ROUNDS {
                 fleet.turn(live);
             }
@@ -3551,5 +3555,6 @@ fn the_agent_receives_the_held_final_status_a_refused_clear_releases_and_none_be
         assert!(activated.contains(&refusing), "{activated:?}");
         assert_eq!((held.tenure, held.ended), (None, Some(Ended::Held)));
         assert!(held.entry.is_some_and(|entry| entry.held_load()));
+        assert_excused_with_no_drop(&ran.expect("a run that ends"));
     }
 }
