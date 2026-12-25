@@ -108,9 +108,11 @@ type Found = Vec<(Text, Option<Arc<Text>>)>;
 /// outside the root or whose resolved name is `.rs` alone or
 /// ends in anything other than `.rs`, by a lookup of the file's constants where no table of
 /// `files` stood for the
-/// path or by an anchor's check; a later lookup of that path text, and an anchor on it for which
-/// `anchors`
-/// holds no answer, get the same problem. The first call binds the root and blob limit
+/// path or by an anchor's check; a later lookup of that path text for which `files` holds no
+/// table, and an anchor on it for which `anchors` holds no answer, get the same problem. A table
+/// that `files` holds for a path stands ahead of a problem kept for that path later: a lookup is
+/// answered from the table, and meets the problem only at the anchor of a declaration of the
+/// table for which `anchors` holds no answer. The first call binds the root and blob limit
 /// of its `Sources`. A call with a different root or blob limit returns a fault. Every `Sources`
 /// with the bound root and blob limit shares the cached answers, and each crate-wide lookup finds
 /// the crate's directory again before it reads the table. A cache hit reuses the stored answer
@@ -186,7 +188,8 @@ pub(super) fn anchored(
 /// with that problem, whatever `path` then resolves to. `kept` keeps the problem [`unrusted`]
 /// gives, and through [`unlisted`] the problem of a path that resolves outside the root, under
 /// the path's text as well as under the pair, so a second symbol of the path and a
-/// lookup of its constants get the first answer.
+/// lookup of its constants get the first answer. Where `constants` holds the file's table from
+/// an earlier lookup, that table still answers a lookup first.
 fn kept(
     sources: &mut Sources,
     constants: &mut Constants,
@@ -239,8 +242,12 @@ fn unrusted(path: &Text, target: &Text) -> Option<Text> {
 /// `unlisted` returns the problem of `path` as it resolves and keeps it in `constants`, so a later
 /// lookup of `path` gets the first answer whatever the path then resolves to: the problem
 /// `spelled_path` gives for a path that resolves outside the root of `sources`, or the problem
-/// [`unrusted`] gives for one that resolves below it. A path that `spelled_path` cannot resolve has
-/// no problem here: the read of the file names its own.
+/// [`unrusted`] gives for one that resolves below it. [`production`] asks only where `constants`
+/// holds no table of the file, so a table kept by an earlier lookup stands ahead of a problem
+/// kept here later. A path that `spelled_path` cannot resolve has no problem here: the read of
+/// the file names its own where the system's own lookup of the cited text fails too, and reads
+/// the file where it does not, as for a text whose expansion through its links passes the
+/// system's path limit.
 fn unlisted(sources: &Sources, constants: &mut Constants, path: &Text) -> Option<Text> {
     if let Some(problem) = constants.unlisted.get(path) {
         return Some(problem.clone());
