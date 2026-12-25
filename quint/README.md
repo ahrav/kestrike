@@ -3208,7 +3208,8 @@ host, the successor attaches the same simulated media warm, and a client reads
 through an owner over that volume. The oracle then requires every member of
 the retained set to be served with its exact bytes, to lie on a unit the
 test damaged, or to belong to a cut that a load refused whole on a damaged
-journal history, with a recorded fault on a journal block that the load read.
+journal history, with a recorded fault on a journal block that the load read
+and no use of the cut by its tenure.
 Every host's card and every tenure's medium commands share one
 reservation table: a read or write a deposed tenure has not yet executed
 completes with Reservation Conflict, the NEW-EXCLUSION premise for a command
@@ -3385,9 +3386,9 @@ keeps: by the entry of 2026-12-16 of `docs/DECISIONS.md` that opens "A recovery
 that meets damage keeps the behavior that the code had on 2026-12-15", a
 damaged journal history refuses the load. The Rust warm load refuses the whole
 slot on any damaged suffix history. Its replay reads past the damaged block,
-and the load then installs nothing of what the replay found, neither the INSERT
-behind a damaged REMOVE nor the successor's reuse of its unit that those runs
-need. The test
+and the load then installs nothing of what the replay found. The first two runs
+recover the entry that the damaged REMOVE removed, and the third the successor's
+entry on the reused unit; the refused load installs neither. The test
 `a_damaged_certified_suffix_block_refuses_the_whole_load_and_excuses_every_member_of_the_cut`
 builds none of the three schedules. It damages one lone removal block, or the
 replacement block: the successor
@@ -3402,9 +3403,10 @@ on a damaged journal history that its report counts, with no unit or block
 unread or disputed, a recorded fault on a block it read below its suffix's
 certified end excuses every member of the cut for that load, while its tenure
 made no use of the cut. The fault is a lie to the load's own reads, or damage
-recorded since the cut's record and since the last restore from the cut, and
-the harness takes a block as read under a whole capture of the tenure's device
-alone. The report names no failed block, so the fault accounts for the refusal
+recorded since the cut's record and since the last restore from the cut. For
+either kind the harness asks that the cut has a record, that the load read its
+checkpoint under the fixture's layout, and that its check of the device's
+capture finds the capture whole. The report names no failed block, so the fault accounts for the refusal
 and proves no cause. A later load of the cut owes its restores. The excusal
 counts no suffix dependency of an entry, so a load that installed around a
 damaged block would have each entry judged a loss that depended on that block
