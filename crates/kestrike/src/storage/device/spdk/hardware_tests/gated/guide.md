@@ -1119,8 +1119,8 @@ ahead of the device's last block. The caller writes that block with a pattern of
 Ahead of its launch, and so of its bind, `returned_start` exits 2:
 
 - for a word it cannot take, a byte below `KESTRIKE_CELL_BYTES` or off a block, and a set instant;
-- where the successor's record is absent, is not canonical, names another run or cycle, states no takeover, or
-  states no pair as `successor.pair` and `former.pair`, each with `host_id` and `key`;
+- where the successor's record is absent, is not canonical, names another run or cycle, states no takeover or
+  a refused open, or states no pair as `successor.pair` and `former.pair`, each with `host_id` and `key`;
 - where the state directory holds no accepted open of an earlier start of the cycle;
 - where the start's own probe of the device fails, or the byte is not the last block of the size it reads;
 - where the store check fails. The check reads the saved host-local record and the store under the owner lock.
@@ -1196,11 +1196,12 @@ refused open, whatever the owner's exit.
 | Case | Exit 0 | Exit 1 | Exit 2 | Exit 3 |
 | --- | --- | --- | --- | --- |
 | `returned_owner` | its record passes and its own parting handed the device back | every other end | a refused input | the device served the write, or the write's outcome is unknown |
-| `returned_start` | the record of the start it launched reads whole and passes | that start entered no tenure, or its record fails | a refused input, as `start` | that record states a served or an unsettled write, or the start's tenure entered and left no record |
+| `returned_start` | the record of the start it launched reads whole and passes | that start entered no tenure, or its record fails | a refused input, as `start` | that record states a served or an unsettled write, or the start's tenure entered and left no record or one that does not read |
 | `returned_read` | the record passes beside the peer's two records | the record fails | a refused input | the record states a served or an unsettled write |
 
 A write is served where it ended with a status of success. It is unsettled where it is outstanding or ended
-with no status. Behind an exit of 3 the caller stops the exercise and keeps both hosts. The owner ends with 3
+with no status. A write that ended with any other status than success and the generic 0x83 fails the record
+with exit 1 and its status kept: the device stated that it refused or failed the command. Behind an exit of 3 the caller stops the exercise and keeps both hosts. The owner ends with 3
 for such a write whatever the judge and the publication answer. `returned_start` and `returned_read` print one
 `RETURNED` line with `run`, `cycle`, `ordinal`, `ok`, `served` (true, false, or null for an unsettled write)
 and `faults`. `returned_start` reads the record of the ordinal behind the last start it found ahead of its
@@ -1212,7 +1213,8 @@ launch, and exits 1 where another start stands last behind the launch.
 record that is not canonical, that lacks or adds a member, or whose stated rows differ from its Report's
 bytes. A record that states a served or an unsettled write exits 3 ahead of the read of the peer's two
 records. It exits 2 for a peer's open record that is refused or names another run or cycle; and for a
-successor's record that is absent, names another run or cycle, states no takeover, states no pair as
+successor's record that is absent, names another run or cycle, states no takeover or a refused open, states
+no pair as
 `successor.pair` and `former.pair`, or names another ordinal or session than the peer's open record. It fails
 a record whose one registrant is another pair than `successor.pair`, whose `own` is another pair than
 `former.pair`, or whose `instance` is another than `former.instance`.

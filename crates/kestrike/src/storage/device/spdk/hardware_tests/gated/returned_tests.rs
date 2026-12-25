@@ -1209,6 +1209,7 @@ fn successor_of(
         "cycle": cycle,
         "ordinal": ordinal,
         "start": "takeover",
+        "open": "warm",
         "successor": {"pair": pair(successor), "session": session},
         "former": {"pair": pair(former), "instance": instance},
     }))
@@ -1299,6 +1300,11 @@ fn the_reader_passes_a_whole_record_beside_the_peer_s_two_records_and_refuses_ea
         "run": RUN, "cycle": CYCLE, "ordinal": 1, "start": "takeover", "successor": {}, "former": {},
     }));
     let restart = successor.replace("\"takeover\"", "\"restart\"");
+    let refused_open = successor.replace("\"warm\"", "\"refused\"");
+    assert_ne!(
+        refused_open, successor,
+        "premise: the fixture states its open"
+    );
     let other_start = successor_of(peer(), own(), (CYCLE, 2, FIRST_SESSION), INSTANCE);
     let other_session = successor_of(peer(), own(), (CYCLE, 1, FIRST_SESSION + 1), INSTANCE);
     let refusals = [
@@ -1336,6 +1342,10 @@ fn the_reader_passes_a_whole_record_beside_the_peer_s_two_records_and_refuses_ea
         },
         Given {
             successor: Some(&restart),
+            ..whole
+        },
+        Given {
+            successor: Some(&refused_open),
             ..whole
         },
         Given {
@@ -1449,6 +1459,15 @@ fn a_start_exits_by_the_record_of_the_start_it_launched() {
         assert_eq!(exits(0, 2), (exit, true), "{medium:?}: the record decides");
         assert_eq!(exits(2, 2), (2, false), "a refused launch stays refused");
         assert_eq!(exits(1, 1), (1, false), "an earlier start's ordinal");
+        for unread in ["{}\n", "no line of JSON"] {
+            std::fs::write(state.join("cell-returned.3"), unread).unwrap();
+            assert_eq!(
+                exits(1, 2),
+                (3, false),
+                "a record that does not judge: {unread}"
+            );
+        }
+        std::fs::write(state.join("cell-returned.3"), line(&case.record)).unwrap();
         std::fs::write(state.join("cell-returned.4"), line(&case.record)).unwrap();
         std::fs::write(state.join("cell-start.4"), "").unwrap();
         assert_eq!(
@@ -1796,9 +1815,16 @@ fn the_judge_holds_the_write_to_its_line_its_block_and_the_report_s_instant() {
     let case = returned(Planted::default());
     let limits = super::owner::limits().unwrap();
     type Plant = fn(&mut Value);
-    let rows: [(Plant, &str); 9] = [
+    let rows: [(Plant, &str); 10] = [
         (
             |record| record["capacity"] = json!(1_u64 << 40),
+            "is not the last block",
+        ),
+        (
+            |record| {
+                record["capacity"] = Value::Null;
+                record["write"]["byte"] = json!(u64::MAX - 4095);
+            },
             "is not the last block",
         ),
         (

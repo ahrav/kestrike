@@ -1326,7 +1326,8 @@ fn write_judged(
     (capacity, reported): (Option<u64>, Option<At>),
     faults: &mut Vec<String>,
 ) -> Served {
-    if write.len != u64::from(BLOCK) || write.byte.checked_add(write.len) != capacity {
+    let last = capacity.is_some() && write.byte.checked_add(write.len) == capacity;
+    if write.len != u64::from(BLOCK) || !last {
         faults.push(format!(
             "the write of {} bytes at {} is not the last block of the device's {capacity:?} bytes",
             write.len, write.byte
@@ -1773,6 +1774,9 @@ pub(crate) fn successor_stated(text: &str, scope: (&str, u64)) -> Result<Succeed
     if top.get("start").and_then(Value::as_str) != Some("takeover") {
         return Err("the record states no takeover".to_owned());
     }
+    if self::text(top, "open")? == Opened::Refused.word() {
+        return Err("the record states a refused open".to_owned());
+    }
     let tenure = |role: &str| {
         let stated = top.get(role).and_then(Value::as_object);
         stated.ok_or_else(|| format!("{role} states no tenure"))
@@ -1824,8 +1828,15 @@ pub(crate) fn behind(exit: i32, base: &Base, before: u64, out: &mut impl Write) 
     }
     let ordinal = before.saturating_add(1);
     let name = record_name(KIND, ordinal);
-    let found = launched_start(&base.state, before).and_then(|_| read(&base.state, &name));
-    let text = match found {
+    let unread = |why: String| {
+        told(format_args!("{name}: {why}"));
+        SERVED
+    };
+    if let Err(why) = launched_start(&base.state, before) {
+        told(format_args!("{name}: {why}"));
+        return 1;
+    }
+    let text = match read(&base.state, &name) {
         Ok(Some(text)) => text,
         Ok(None) => {
             let entered = read(&base.state, &record_name("tenure", ordinal));
@@ -1835,10 +1846,7 @@ pub(crate) fn behind(exit: i32, base: &Base, before: u64, out: &mut impl Write) 
             ));
             return if entered { SERVED } else { 1 };
         }
-        Err(why) => {
-            told(format_args!("{name}: {why}"));
-            return 1;
-        }
+        Err(why) => return unread(why),
     };
     let judged = stated(&text).and_then(|record| judged(&record, limits()?));
     match judged {
@@ -1852,10 +1860,7 @@ pub(crate) fn behind(exit: i32, base: &Base, before: u64, out: &mut impl Write) 
             told(format_args!("{name} names another run, cycle or ordinal"));
             1
         }
-        Err(why) => {
-            told(format_args!("{name}: {why}"));
-            1
-        }
+        Err(why) => unread(why),
     }
 }
 
