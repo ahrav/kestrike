@@ -3001,6 +3001,7 @@
             "host::duties::capture_tests::a_restart_under_a_refused_clock_opens_a_checkpoint_of_no_entry",
             "host::duties::capture_tests::a_restart_under_a_refused_clock_opens_a_volume_whose_saved_pairs_are_all_absent",
             "host::duties::capture_tests::a_stage_of_another_session_ends_the_pass_abandoned_with_no_unit_write",
+            "host::duties::capture_tests::a_tail_entry_a_later_load_installs_over_units_a_payload_write_took_answers_a_miss",
             "host::duties::capture_tests::an_invalidate_s_removal_holds_through_an_open_under_a_refused_clock_and_a_refill",
             "host::duties::capture_tests::an_open_refused_for_its_tenure_stops_the_open_and_the_duty_submits_no_other",
             "host::duties::capture_tests::fallback_tests::a_third_incarnation_loads_warm_exactly_the_cold_tenures_publication_beside_units_of_the_dropped_checkpoint",
@@ -3988,7 +3989,9 @@
             "net::driver::table_sequences_tests::every_sequence_of_six_calls_keeps_the_table_bounded_and_each_ticket_to_its_own_request",
             "net::driver::table_sequences_tests::negative_control_a_table_that_forgets_generations_lets_a_ticket_reach_another_request",
             "net::driver_tests::a_put_begun_while_the_log_is_required_and_closed_is_taken_whole_and_refused_as_a_full_index",
+            "net::driver_tests::a_put_still_waiting_at_its_deadline_never_starts_and_ends_not_started",
             "net::driver_tests::a_settled_put_keeps_its_outcome",
+            "net::driver_tests::an_admitted_put_due_ahead_of_its_first_frame_ends_expired_with_or_without_a_cancel",
             "net::driver_tests::an_invalidate_is_acknowledged_only_by_the_invalidated_that_names_its_request",
             "net::driver_tests::an_invalidate_the_owner_cannot_record_gets_no_answer_and_ends_at_its_deadline",
             "net::driver_tests::an_unsettled_sent_put_ends_as_possibly_published_and_begins_once",
@@ -7668,6 +7671,18 @@
         "tools"
       ],
       "required": {
+        "kestrike_tools": {
+          "modules": [
+            "kani"
+          ],
+          "tests": [
+            "kani::judge::tests::the_committed_list_names_each_local_package_that_a_path_dependency_reaches",
+            "kani::judge::tests::a_complete_run_credits_the_profile_and_its_receipt_binds_each_hashed_source_of_the_judge",
+            "kani::surface::tests::a_kani_path_in_a_package_that_a_path_dependency_reaches_refuses",
+            "kani::surface::tests::a_path_dependency_on_a_package_outside_the_judge_s_list_refuses_by_the_package",
+            "kani::surface::tests::a_listed_package_with_tracked_files_that_no_path_dependency_reaches_refuses"
+          ]
+        },
         "tools": {
           "modules": [
             "probe_fence",
