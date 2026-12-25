@@ -14,3 +14,7 @@ mod rig_tests;
 mod run;
 mod run_tests;
 mod tape;
+
+pub(super) fn takes(bytes: &[u8]) -> bool {
+    input::Composed::parse(bytes).is_ok()
+}
