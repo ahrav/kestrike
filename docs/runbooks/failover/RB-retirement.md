@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 49 |
+| Revision | 50 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes, except a `foreign-format` request that [RB-blocker step M1](RB-blocker.md#step-m1-recognise-the-refusal) holds, which step 3 holds at no exit with the volume retained. Only the recorded owner's entry for the active volume with `entries.tenure` matching the shard record's `(g, 2E)` at `E > 0` can put the shard in `RetirementRequested` (`assess` in `failover/zone_loop/plan.rs`). The plan reads `entries.flip` true or, on shared reach, `entries.metadata` `foreign-format` with `entries.serving` present and neither `withdrawn` nor `closed` ahead of the receipt and the volume's health. Without a requesting entry, the plan follows a pending replacement receipt. If there is also no pending receipt, the usual loss checks can start replacement. Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)), a planned withdrawal, which keeps the volume, and a single-reach open that ended `other-device` or `blank-device`, which holds with no request ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). |
@@ -280,9 +280,14 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
     - From the activation write on, each a retained refusal, whose marker the run writes as it refuses: `write`
       (no completion, or a status that does not end the tenure),
       `confirm` (a store error of a confirming write, or of the shard reread between the two, other than an
-      outage, an unknown outcome, a failed version condition or a write that was not sent) and `named` (the
-      confirming reread found the shard record naming a checkpoint). Each reads `next` `flip`, which selects
-      this branch: the same check with another `next` retained nothing. A `confirm` with store class `codec`
+      outage, an unknown outcome, a write the store refused and a watermark the host's log did not record) and
+      `named` (the confirming reread found the shard record naming a checkpoint). Each reads `next` `flip`,
+      which selects this branch: the same check with another `next` retained nothing. A `confirm` whose store
+      class reads `unavailable`, `unknown`, `refused` or `log` is such a check: it reads `next` `restart`, asks
+      for no flip and wrote no marker (`confirm` in `failover/fresh.rs`), and
+      [RB-blocker](RB-blocker.md#a-fresh-acquisition-that-refused-with-no-retirement-request) carries it. The
+      class `refused` holds every refusal of the store: a failed version condition, a rejected request, a denied
+      principal and a write that was not sent. A `confirm` with store class `codec`
       comes from a reread that did not decode or from a confirming write of a record this build cannot encode,
       and the entry does not say which. Its marker stands as the others' do. While the shard record does not
       decode, each start's role read refuses it and selects no sequence; a record that decodes and that this
@@ -502,14 +507,21 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
   Each exit B of this rule, on the list, on the provider's diagnosis and behind a released hold, is the exit of
   a request the first decision does not hold.
   For a fresh acquisition's request (step 2):
-  - A retained refusal (`bump` with `unknown`, `write`, `confirm`, `named`, a `persist` shown retained,
-    and a restart's `local` with `next` `flip`) asks again on every start that reads its marker (step 2 states
-    which starts do), and no
-    operator act clears its marker:
-    never remove, rename or edit an `authority-refused-*` file. Exit A cannot end it. By default the request
-    stands and the operator escalates to `{escalation_owner}`. Exit B is the one exit that serves it. Taken on a
-    retained refusal, exit B is a declared loss both persons choose on the retention, which says nothing of the
-    volume's health, and their record says so.
+  - A retained refusal (`bump` with `unknown`, `write`, a `confirm` or `named` that reads `next` `flip`, a
+    `persist` shown retained, and a restart's `local` with `next` `flip`) asks again on every start that reads
+    its marker (step 2 states which starts do), and no operator act clears its marker:
+    never remove, rename or edit an `authority-refused-*` file. Exit A cannot end it. Exit B needs a spare: its
+    flip moves the shard to the volume the shard record names `spare` and refuses a record that names none
+    (`FlipRefusal::NoSpare`). No road of this build gives a shard a spare at
+    its first acquisition. The record of a new shard names none (`Reconciler::create_shard` in
+    `failover/reconcile.rs` refuses one that does), the record a flip writes names none, and every
+    spare enters through `Reconciler::add_spare`, which the zone loop calls for the replacement of a volume it
+    judged lost and for no retained refusal. So the request of a first
+    acquisition's retained refusal stands with the volume retained, and the operator escalates to
+    `{escalation_owner}`. Where the shard record does name a spare, exit B on a retained refusal is a declared
+    loss both persons choose on the retention, which says nothing of the volume's health, and their record says
+    so. A marker that an earlier build left stays kept under this build, as behind a Confirm that the store
+    refused: the code reads every marker the same way (step 2), and this rule holds for it.
   - A cause in the host's state directory or in the store that is not retained and left the record at `E = 0`
     (`local`, a `persist` shown to be a failed write, and a `bump` whose store class is none of `unknown`,
     `log` and `regression`) does not show that the volume cannot serve and is no ground for exit B. Its

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 104 |
+| Revision | 105 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach is retired to the spare through [RB-retirement](RB-retirement.md) exit B, unless [step M1](#step-m1-recognise-the-refusal) holds its request, which is then escalated; every other refusal is escalated, with the volume retained and unchanged. For a held single-reach open that ends `other-device`, `blank-device` or `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the last serving build's `build.digest`. The record's label prints in the `label:` line of `kestrike-record 'shard#<shard>'` ([reading a store record](README.md#reading-a-store-record)), by its state and its format ID in hexadecimal; reading a root's format ID from the device waits for its command (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a held single-reach open whose owner entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held owner entry at the record's tenure on a fresh owner report classes its shard blocked where the shard's state fixes no class and the loop does not read the owner lost (step 1's Action states the order), so `shard-blocked` can ticket it through step 1. One such entry is the exception: the entry of a restart held on a bump that was not sent ([A restart held on a store error](#a-restart-held-on-a-store-error)) gives its shard no class, so the shard reads `silent` unless its state, a lost owner or a successor's entry fixes another class, and `hold-store` is its page. |
@@ -2343,6 +2343,24 @@ and step 3 routes it by its labels. A fresh acquisition that refuses with no fli
   `{escalation_owner}` with the entry and the record's `page_cap`.
 - Every other check ends the incarnation `Rerun::Unactivated`, and the next incarnation reads its role at the
   record's current `E`. A `retention` refusal takes the exit of the check it wraps.
+- A `confirm` that reads `entries.recovery.store` `refused` or `log` is such a check and reads
+  `entries.recovery.next` `restart`: it asks for no retirement and writes no refusal marker
+  ([RB-retirement step 2](RB-retirement.md#step-2-read-the-cause) names the code). With `refused` the store
+  refused a confirming write: its version condition failed, the
+  request was rejected, the principal was denied or the write was not sent (`Refusal` in
+  `storage/store/contract.rs`), and the entry does not say which. With `log` the host's watermark log did not
+  record a confirming write or the shard reread between the two, and behind a write the store may hold the
+  confirmed record. Either way the record holds `E = 1` under this host, so the next incarnation takes the
+  restart sequence, whose own bump gives its session. No alarm row reads this entry: `fresh-refused` counts
+  `next` `stop`, `hold-store` reads `next` `hold`, `retirement-parked-fresh` reads `next` `flip`, and the entry
+  of an incarnation that ended ahead of serving carries no `entries.watermark` for `store-regression` to read
+  (`early_end` in `host/recover.rs`). A shard that stays without a serving owner behind this entry is read
+  through its restart. While the store still refuses, the restart's bump refuses under the same class and
+  holds, the condition of `hold-store`: follow [a restart held on a store error](#a-restart-held-on-a-store-error),
+  which states which of those holds reach a report. Once the store accepts the bump the restart goes on from
+  it with no operator act. Behind `log`, a start whose watermark log does not reload opens no store client
+  (`Client::open` in `storage/store/client.rs`) and runs no sequence: follow
+  [RB-store-degraded](RB-store-degraded.md#a-host-owners-failed-watermark-log).
 
 Return to step 2 on the next report. A refusal that recurs at the same check on every rerun: escalate to
 `{escalation_owner}` with the entries. The owner the shard record names does not read `serving` within
