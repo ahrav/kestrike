@@ -44,8 +44,9 @@ const USAGE: &str = concat!(
     "reach of memory: the run's line says where\n",
     "  2  the command line, the configuration, the key file or a value the start is planned from is ",
     "refused\n",
-    "  10  a mark of the boot stands in the state directory: a process took its device in this boot and ",
-    "no stop of it was proven, or the mark cannot be told stale; reboot the host before the next start\n",
+    "  10  the mark of the boot in the state directory refused the start, with no memory taken and no ",
+    "device touched: a mark of this boot stands that no proven stop lifted, or the mark cannot be read, ",
+    "told stale or removed; the run's line says which and what lifts it\n",
     "  behind a start or a stop that leaves a device unproven the process does not end: it keeps its ",
     "custody and waits to be contained",
 );

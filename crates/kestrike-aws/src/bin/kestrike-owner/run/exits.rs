@@ -22,8 +22,10 @@ pub(crate) enum End {
     Failed = 1,
     /// The command line, the configuration, the key file or a value the start is planned from is refused.
     Refused = 2,
-    /// A mark of the boot stands in the state directory that the start cannot tell stale: no memory was
-    /// taken and no device touched.
+    /// The admission of the boot's mark refused the start, with no memory taken and no device touched: a mark
+    /// of the running boot stands, or the mark or the boot's id does not read, or the mark holds no boot's
+    /// id, or a mark of another boot was not removed. The run's line is the admission's refusal, which says
+    /// which and what lifts it.
     Marked = 10,
 }
 
@@ -43,8 +45,9 @@ pub(crate) const ENDS: [(End, u8, &str); 3] = [
     (
         End::Marked,
         End::Marked.status(),
-        "a mark of the boot stands in the state directory: a process took its device in this boot and no \
-         stop of it was proven, or the mark cannot be told stale; reboot the host before the next start",
+        "the mark of the boot in the state directory refused the start, with no memory taken and no device \
+         touched: a mark of this boot stands that no proven stop lifted, or the mark cannot be read, told \
+         stale or removed; the run's line says which and what lifts it",
     ),
 ];
 
