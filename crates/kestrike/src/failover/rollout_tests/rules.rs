@@ -1,3 +1,4 @@
+use super::baseline::{TAKEOVER, read, unreleased_rows};
 use super::gate::{admitted_pairs, solo, tick};
 use super::*;
 use crate::net::ownership::ShardGeneration;
@@ -6791,4 +6792,132 @@ fn a_handoff_that_the_gate_holds_by_its_retry_alone_counts_as_one_receipt() {
         Ok(()),
         "the row of the retry's own handoff adds no receipt at the bound"
     );
+}
+
+/// The result of rebuilding a new gate from the rows `gate` holds unreleased.
+fn rebuilds(gate: &Gate, world: &World) -> Result<(), RebuildError> {
+    let mut fresh = Gate::new(Bounds::new(2, 1, 10, 10_000, 5_000, 100, 0).unwrap());
+    fresh.rebuild(unreleased_rows(gate), [], [], None, world.now_us)
+}
+
+fn take_over(world: &mut World, at: u32, owner: u64, standby: u64) {
+    let record = world.records.get_mut(&shard(at)).unwrap();
+    record.owner = host(owner);
+    record.attempts += 1;
+    record.standby = Some(host(standby));
+    let record = *record;
+    world.entries.insert(shard(at), serving_entry(&record));
+}
+
+fn tenures(actions: &[Action]) -> Vec<(u64, u32, u32)> {
+    (actions.iter())
+        .map(|action| (action.host.get(), action.shard.0.get(), action.shard.2))
+        .collect()
+}
+
+/// Ticks the gate twice: the first tick reads the takeover and halts, and the second carries a `Resume` that ends
+/// the halt. Returns the second tick's outcome.
+fn halt_and_resume(gate: &mut Gate, world: &mut World) -> TickOutcome {
+    world.later(1);
+    let halted = tick(gate, world, Vec::new());
+    assert_eq!(read(&halted), TAKEOVER);
+    world.later(1);
+    let resumed = tick(gate, world, vec![Command::Resume]);
+    assert_eq!(resumed.decisions, [Decision::Accepted]);
+    assert_eq!(gate.halt(), None);
+    resumed
+}
+
+/// The gate holds the unreleased restart of shard 1 on host 1 at attempt 2 when host 3 takes the shard over at
+/// attempt 3 with host 2 as its standby. A `Handoff` of the shard from host 3 to host 2 is refused `Busy` for the
+/// restart's row on its shard, and the decision's detail names that row. The refusal ends with the row's
+/// `Abandon`: the same handoff is then admitted. Once the handoff resumed in place, its retry takes its place on
+/// the shard beside the abandoned row. At each point the unreleased rows name one predecessor of shard 1, so a
+/// new gate rebuilds from them.
+#[test]
+fn a_handoff_of_a_shard_waits_for_the_release_of_the_action_on_the_owner_it_was_taken_over_from() {
+    let mut world = World::new();
+    world.records.remove(&shard(5));
+    world.records.remove(&shard(3));
+    let restart = logged(&world, 7, 1);
+    assert_eq!(tenures(&[restart]), [(1, 1, 2)]);
+    take_over(&mut world, 1, 3, 2);
+    let mut gate = gate_with(2, 1);
+    gate.rebuild([restart], [], [], None, world.now_us).unwrap();
+    halt_and_resume(&mut gate, &mut world);
+    assert_eq!(unreleased_rows(&gate), [restart]);
+    assert_eq!(rebuilds(&gate, &world), Ok(()));
+
+    world.later(1);
+    let command = handoff(&world, 1, 8);
+    let refused = tick(&mut gate, &mut world, vec![command.clone()]);
+    assert_eq!(refused.decisions, [Decision::Refused(Reason::Busy)]);
+    let on_shard = Detail::Predecessor {
+        shard: shard(1),
+        id: restart.id,
+    };
+    assert_eq!(refused.details, [Some(on_shard)]);
+    assert_eq!(refused.admitted, []);
+    assert_eq!(unreleased_rows(&gate), [restart]);
+    assert_eq!(rebuilds(&gate, &world), Ok(()));
+
+    world.later(1);
+    let abandon = Command::Abandon { id: restart.id };
+    let released = tick(&mut gate, &mut world, vec![abandon, command]);
+    let transfer = released.admitted.clone();
+    assert_eq!(tenures(&transfer), [(3, 1, 3)]);
+    let target = host(2);
+    assert_eq!(transfer[0].kind, ActionKind::Transfer { target });
+    let admitted = Decision::Admitted(transfer[0]);
+    assert_eq!(released.decisions, [Decision::Accepted, admitted]);
+    assert_eq!(released.details, [None, None]);
+    assert_eq!(unreleased_rows(&gate), transfer);
+    assert_eq!(rebuilds(&gate, &world), Ok(()));
+
+    world.later(1);
+    world.entry(1).exit = exit(transfer[0].id, resumed());
+    let backoff = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(read(&backoff), (State::Held, Some(Reason::Resumed)));
+    world.later(100);
+    let retried = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(read(&retried), (State::Admitting, None));
+    let retry = retried.admitted.clone();
+    assert_eq!(tenures(&retry), [(3, 1, 3)]);
+    assert_eq!((retry[0].retry, retry[0].kind), (1, transfer[0].kind));
+    assert_eq!(unreleased_rows(&gate), retry);
+    assert_eq!(rebuilds(&gate, &world), Ok(()));
+}
+
+/// Release 1's color A wave holds its canary with full evidence and the unreleased restart of shard 5 on host 1
+/// at attempt 2 when host 2, of the same color, takes shard 5 over at attempt 3. Host 2 owns shard 5 alone, so
+/// the wave's one candidate is host 2's restart of shard 5. The host cap of two leaves host 2 room beside host 1,
+/// and the gate refuses the candidate `Busy` for host 1's row on shard 5 and waits in `Verifying`. Once that row
+/// is abandoned the wave admits host 2's restart. At each point a new gate rebuilds from the unreleased rows.
+#[test]
+fn a_wave_restart_of_a_shard_waits_for_the_release_of_the_action_on_the_owner_it_was_taken_over_from()
+ {
+    let mut world = World::new();
+    world.records.retain(|at, _| [1, 5].contains(&at.get()));
+    let mut gate = gate_with(2, 1);
+    let canary = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]).admitted;
+    assert_eq!(tenures(&canary), [(1, 1, 2)]);
+    world.later(20);
+    world.complete(&canary[0]);
+    let restart = tick(&mut gate, &mut world, Vec::new()).admitted;
+    assert_eq!(tenures(&restart), [(1, 5, 2)]);
+    take_over(&mut world, 5, 2, 4);
+    let resumed = halt_and_resume(&mut gate, &mut world);
+    assert_eq!(read(&resumed), (State::Verifying, Some(Reason::Busy)));
+    assert_eq!(resumed.admitted, []);
+    assert_eq!(unreleased_rows(&gate), restart);
+    assert_eq!(rebuilds(&gate, &world), Ok(()));
+
+    world.later(1);
+    let abandon = Command::Abandon { id: restart[0].id };
+    let released = tick(&mut gate, &mut world, vec![abandon]);
+    assert_eq!(released.decisions, [Decision::Accepted]);
+    assert_eq!(read(&released), (State::Admitting, None));
+    assert_eq!(tenures(&released.admitted), [(2, 5, 3)]);
+    assert_eq!(unreleased_rows(&gate), released.admitted);
+    assert_eq!(rebuilds(&gate, &world), Ok(()));
 }
