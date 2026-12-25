@@ -1222,6 +1222,12 @@ fn a_second_hand_back_of_the_driver_sends_no_second_write() {
     let named = (RUN.to_owned(), CYCLE, 3);
     let write = (shape().bytes, clock());
     let mut deposed = Deposed::new(adapter, (&arena, depth), Some(own()), named, write);
+    let issued = Inside::issued(&deposed, &rig, own());
+    assert_eq!(
+        issued,
+        own(),
+        "premise: the connect reads the pair the driver issues as"
+    );
     let disk = Inside::gated(&mut deposed, &mut rig).unwrap();
     let capped = <Adapter<'_> as Inside<'_, Sim<'_>>>::wrap(&mut deposed, disk, own());
     let mut table = CommandTable::new(capped, &arena, depth, &mut EngineBudget::unlimited())

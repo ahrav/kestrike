@@ -32,9 +32,7 @@ use super::super::cell::state;
 use super::super::cell::tools::{Printed, hex, sha256_of};
 use super::super::cell::units::{Systemd, Units};
 use super::super::fence_premise::reserve::{Table, named};
-use super::commands::{
-    Cased, Records, Road, carried, hosted, recorded_by, tenure as tenure_of, usage,
-};
+use super::commands::{Cased, Records, Road, carried, hosted, recorded_by, tenure_on, usage};
 use super::hold::{self, Arming};
 use super::instant;
 use super::instants::Given;
@@ -595,12 +593,7 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for Deposed<'a, W> {
     }
 
     fn gated(&mut self, rig: &mut R) -> Result<R::Disk, Refused> {
-        let started = self.inner.gated(rig)?;
-        let issued = self.own.map(|own| self.inner.issued(rig, own).exhid);
-        let mut seen = self.seen.borrow_mut();
-        seen.starts = seen.starts.saturating_add(1);
-        seen.host_id = issued;
-        Ok(started)
+        self.inner.gated(rig)
     }
 
     fn binds(&self, rig: &R, local: &FreshRecords<'_>) -> Result<(), String> {
@@ -615,6 +608,11 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for Deposed<'a, W> {
         let disk = self.inner.wrap(disk, pair);
         let bytes = disk.geometry().capacity;
         let (seen, clock) = (Rc::clone(&self.seen), Rc::clone(&self.clock));
+        {
+            let mut seen = seen.borrow_mut();
+            seen.starts = seen.starts.saturating_add(1);
+            seen.host_id = seen.issues;
+        }
         capped(Barred::new(disk.into_inner(), seen, clock), bytes)
     }
 
@@ -1305,7 +1303,7 @@ pub(crate) struct Return {
     clock: Clock,
     own: Option<Pair>,
     before: Option<Named>,
-    seen: Option<Seen>,
+    seen: Option<Rc<RefCell<Seen>>>,
     ended: Option<Ended>,
 }
 
@@ -1323,7 +1321,7 @@ impl Return {
     }
 
     pub(crate) fn published(&self, base: &Base, instance: Option<&str>) -> Option<i32> {
-        let (ended, seen) = (self.ended.as_ref()?, self.seen.as_ref()?);
+        let (ended, seen) = (self.ended.as_ref()?, self.seen.as_ref()?.borrow());
         let limits = limits()
             .inspect_err(|why| told(format_args!("{why}")))
             .ok()?;
@@ -1340,7 +1338,7 @@ impl Return {
             ended,
             limits,
         };
-        let record = recorded(&stated, seen);
+        let record = recorded(&stated, &seen);
         let (name, line) = (record_name(KIND, *ordinal), format!("{record}\n"));
         if let Err(error) = commands::put(&base.state, &name, line.as_bytes(), Put::First) {
             told(format_args!("{name}: {:?}", error.kind()));
@@ -1362,21 +1360,21 @@ impl Return {
 }
 
 impl Road for Return {
-    fn tenured(
+    type Adapter<'a, 'l> = Deposed<'a, Direct>;
+
+    fn adapter<'a, 'l>(
         &mut self,
-        rig: &mut Spdk<'_, '_>,
         direct: Direct,
-        _: Arming,
-        gated: Gated<'_>,
-    ) -> (Tenured, bool) {
-        let stood = stood(gated.local.lock).ok();
+        rig: &Spdk<'a, 'l>,
+        local: &FreshRecords<'_>,
+    ) -> Deposed<'a, Direct> {
+        let stood = stood(local.lock).ok();
         (self.own, self.before) = (stood.map(|read| read.0), stood.map(|read| read.1));
         let table = (rig.arena(), rig.planner().table_depth);
         let write = (self.byte, Rc::clone(&self.clock));
-        let mut deposed = Deposed::new(direct, table, self.own, self.named.clone(), write);
-        let tenured = super::owner::tenure(rig, &mut deposed, gated);
-        self.seen = Some(deposed.into_seen());
-        (tenured, false)
+        let deposed = Deposed::new(direct, table, self.own, self.named.clone(), write);
+        self.seen = Some(Rc::clone(&deposed.seen));
+        deposed
     }
 
     fn served(
@@ -1408,8 +1406,8 @@ fn served(
     let mut judged = None;
     let exit = commands::owner_held(base, ordinal, |lock| {
         let (tenure, start) = ((shape, pattern), (ordinal, lock));
-        let road_of: (hold::Armed, &mut dyn Road) = (hold::Armed::Nothing, &mut road);
-        let handed = tenure_of(exercise, start, loaded, tenure, binder, records, road_of);
+        let road_of = (hold::Armed::Nothing, &mut road);
+        let handed = tenure_on(exercise, start, loaded, tenure, binder, records, road_of);
         judged = road.published(base, instance.as_deref());
         handed && judged == Some(0)
     });

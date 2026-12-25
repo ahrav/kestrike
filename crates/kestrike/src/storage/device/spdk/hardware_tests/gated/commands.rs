@@ -31,7 +31,7 @@ use super::super::cell::units::{Systemd, unit_name};
 use super::hold::{self, Arming, Header, WRITES, Writes};
 use super::instant::{self, Instant};
 use super::instants::{self, Armed, Given};
-use super::owner::{BOUNDS, Direct, Gated, Tenured, boot_ticks, fills_held, limits};
+use super::owner::{BOUNDS, Direct, Gated, Inside, Tenured, boot_ticks, fills_held, limits};
 use super::reading::{self, Admission, Prebind};
 use super::sizing::{self, Pattern, Wide};
 use crate::failover::evidence::Pair;
@@ -840,14 +840,14 @@ pub(crate) fn served(
 }
 
 pub(super) trait Road {
-    /// `tenured` returns the tenure's outcome and whether a record latched.
-    fn tenured(
+    type Adapter<'a, 'l>: Inside<'a, Spdk<'a, 'l>>;
+
+    fn adapter<'a, 'l>(
         &mut self,
-        rig: &mut Spdk<'_, '_>,
         direct: Direct,
-        arming: Arming,
-        gated: Gated<'_>,
-    ) -> (Tenured, bool);
+        rig: &Spdk<'a, 'l>,
+        local: &crate::bind::FreshRecords<'_>,
+    ) -> Self::Adapter<'a, 'l>;
 
     /// `ended` states whether the environment's teardown was clean and whether the device was handed back.
     fn served(
@@ -861,14 +861,15 @@ pub(super) trait Road {
 pub(super) struct Owned;
 
 impl Road for Owned {
-    fn tenured(
+    type Adapter<'a, 'l> = Direct;
+
+    fn adapter<'a, 'l>(
         &mut self,
-        rig: &mut Spdk<'_, '_>,
         direct: Direct,
-        arming: Arming,
-        gated: Gated<'_>,
-    ) -> (Tenured, bool) {
-        super::hold::tenured(rig, direct, arming, gated)
+        _: &Spdk<'a, 'l>,
+        _: &crate::bind::FreshRecords<'_>,
+    ) -> Direct {
+        direct
     }
 
     fn served(
@@ -971,14 +972,14 @@ pub(super) fn holding(
     arming
 }
 
-pub(super) fn tenure(
+fn tenure(
     exercise: &Exercise,
     (ordinal, lock): (u64, OwnerLock),
     (serial, workload_sha256): (&str, &str),
     (shape, (pattern, width)): (&Shape, (Pattern, u32)),
     binder: &dyn Owner,
     records: &Records<'_>,
-    (armed, road): (hold::Armed, &mut dyn Road),
+    (armed, road): (hold::Armed, &mut impl Road),
 ) -> bool {
     let shape = &Wide { shape, width };
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
@@ -1118,7 +1119,8 @@ pub(super) fn tenure(
         publish: &commands::put,
         launch: base.launch.as_ref().map(|launch| launch.id.clone()),
     };
-    let (tenured, latched) = road.tenured(&mut rig, direct, arming, gated);
+    let direct = road.adapter(direct, &rig, &gated.local);
+    let (tenured, latched) = super::hold::tenured(&mut rig, direct, arming, gated);
     if let Some(readying) = readying.borrow().as_ref() {
         readying.withdraw();
     }
@@ -1151,6 +1153,18 @@ pub(super) fn tenure(
         ));
     }
     parted && served && !latched
+}
+
+pub(super) fn tenure_on(
+    exercise: &Exercise,
+    start: (u64, OwnerLock),
+    loaded: (&str, &str),
+    sized: (&Shape, (Pattern, u32)),
+    binder: &dyn Owner,
+    records: &Records<'_>,
+    road: (hold::Armed, &mut impl Road),
+) -> bool {
+    tenure(exercise, start, loaded, sized, binder, records, road)
 }
 
 /// `tenure_stopped_by` passes the pair to [`commands::tenure_stopped_by`] as idle only where `idle` is true and `ended` is `Clean` or `Unfinished`. Clean teardown preserves `ended`. If both teardown and `ended` report `Unproven`, the reason from `ended` takes precedence.
