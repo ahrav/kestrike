@@ -147,7 +147,8 @@
 //!   the deferral. [`Periods::new`] admits only periods under which that poll completes inside the window. The
 //!   Report can be submitted its deadline before the registration. The first view that reads the enrollment is due
 //!   one view period after the submission of the last view that missed it. A listing or two store calls delay it:
-//!   a shard-record or page job outstanding when it falls due holds its submission until that job's call ends, and
+//!   a shard-record or page job outstanding when it falls due holds its submission until that job's store calls
+//!   end, and
 //!   a [`Job::Drop`] queued behind the open's job of the same turn can start before the duties submit the view,
 //!   which then waits for the drop's call as well; or a listing that runs then holds its reads for the listing
 //!   deadline. It then makes two store calls. A view is submitted while no shard-record or page job is outstanding,
