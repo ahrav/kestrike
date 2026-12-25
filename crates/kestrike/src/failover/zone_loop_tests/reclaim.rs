@@ -2073,7 +2073,10 @@ fn the_exit_under_another_shard_s_name_keeps_the_shard_s_census_slot_until_the_c
 /// surveys that read the candidate lost, and behind each of them the census lists the shard's slot on the
 /// candidate. A hold that starts at the ended entry releases the slot on the first of them, and the end, the
 /// detach and the gone mark behind it would find no slot to prove the entry by. The ends then run, and the slot
-/// stands at every tick up to the gone mark.
+/// stands at every tick up to the gone mark. Behind the gone mark the hold is over and the ordinary rule
+/// decides: the candidate reads lost, so the plan releases its stale slot, and the census lists no slot of the
+/// shard within twenty ticks, with the entry gone still. A hold that keeps every slot of a volume under another
+/// shard's name keeps this one.
 #[test]
 fn the_exit_keeps_the_census_slot_of_a_lost_candidate_from_the_plan_that_ends_its_live_entry() {
     use crate::failover::zone_loop::evidence::HostEvidence;
@@ -2116,6 +2119,52 @@ fn the_exit_keeps_the_census_slot_of_a_lost_candidate_from_the_plan_that_ends_it
         );
     }
     assert!(gone(&cell, 1, candidate));
+    let mut released = false;
+    for _ in 0..20 {
+        cell.tick();
+        released = slot(&cell, 1).is_none();
+        if released {
+            break;
+        }
+    }
+    assert!(
+        released,
+        "the stale slot of a lost candidate stands twenty ticks behind the gone mark"
+    );
+    assert!(gone(&cell, 1, candidate));
+}
+
+/// The slot's hold ends where the survey refutes the exit. The scene is the slot's scene above: the slot stands
+/// reserved for a target the record left, and the record names no standby. The exit ends the candidate's entry,
+/// and the other shard's record then comes to name the candidate standby. The next survey refutes the exit, so
+/// the hold is over and the ordinary rule decides: the host's own entry reads ended, and the plan releases the
+/// stale slot. Behind that one tick the census lists no slot of the shard, the other shard's record names the
+/// candidate standby still, no step of the shard ran on the entry, and the entry reads ended with no detach
+/// requested. A hold that keeps every slot of a volume under another shard's name keeps this one.
+#[test]
+fn the_exit_s_hold_of_the_census_slot_ends_where_the_other_shard_s_record_comes_to_name_the_candidate()
+ {
+    let moved = |cell: &Cell, _: Host| plant_shard(cell, 1, |record| record.attempts += 1);
+    let (mut cell, candidate, _) = candidate_under_another_shard_s_name(moved);
+    let reserved = slot(&cell, 1).unwrap();
+    assert_ne!(reserved.target, Target::of(&cell.shard(1)));
+    assert_eq!(cell.shard(1).standby, None);
+    let kind = |cell: &Cell| (cell.volume(1).latest(candidate)).map(|(_, event)| event.kind);
+    run(&mut cell, 20, |cell| kind(cell) == Some(EventKind::Ended));
+    assert_eq!(slot(&cell, 1), Some(reserved));
+    plant_shard(&cell, 2, |record| record.standby = Some(candidate));
+    let at = cell.now_us;
+    let (_, outcomes) = cell.tick();
+    let seen: Vec<(u64, Outcome)> = outcomes.into_iter().map(|step| (at, step)).collect();
+    assert_eq!(cell.shard(2).standby, Some(candidate));
+    assert_eq!(
+        slot(&cell, 1),
+        None,
+        "the stale slot of the ended entry stands behind a survey that refutes the exit: {seen:?}"
+    );
+    assert_eq!(entry_steps(&seen, candidate), []);
+    assert_eq!(kind(&cell), Some(EventKind::Ended));
+    assert_eq!(detach_requests(&cell, 1, candidate), 0);
 }
 
 /// A survey that could not read the named shard plans no step of the candidate's entry and keeps the slot. The
