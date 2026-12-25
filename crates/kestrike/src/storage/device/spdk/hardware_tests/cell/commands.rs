@@ -2951,7 +2951,7 @@ pub(crate) fn remote(
 }
 
 /// The pattern record binds the run and cycle to a seed, key count, and SHA-256 digest of the workload bytes.
-const PATTERN: &str = "cell-pattern";
+pub(crate) const PATTERN: &str = "cell-pattern";
 
 /// `patterned` returns the pattern record of `exercise` with the SHA-256 digest of `workload`, and whether that
 /// record stands in the state directory.

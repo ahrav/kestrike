@@ -84,7 +84,9 @@ pub(crate) fn second(
         .filter(|change| stepped(change).is_some())
         .map(|change| change.successor.generation);
     let succeeded = opening.open != Opened::Refused && opening.generation == successor;
-    let Some(successor) = successor.filter(|_| succeeded) else {
+    let recorded = super::state::read(dir, super::commands::PATTERN)
+        .map_err(|error| format!("the pattern record: {:?}", error.kind()))?;
+    let Some(successor) = successor.filter(|_| succeeded && recorded.is_some()) else {
         return Ok((pattern, None));
     };
     let Some((ledger, book)) = Book::open(dir, &exercise.header())? else {

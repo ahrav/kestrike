@@ -94,8 +94,9 @@ between the step and the identity record's replacement, each later start on the 
 store refuses the former device's owner.
 Behind a generation change, a fill whose event is replace or return writes the cycle's second pattern once:
 where cell-generation.<ordinal> stands with a successor generation one above its former's and no successor
-attempt, the last start's open is accepted under that successor generation, and the ledger holds a prefix of
-the first pattern's acts, all under earlier generations. The second pattern starts one version above the
+attempt, the cycle's pattern record stands, the last start's open is accepted under that successor generation,
+and the ledger holds a prefix of the first pattern's acts, all under earlier generations. The second pattern
+starts one version above the
 highest among those rows and the first pattern's next act, and its rows go to the same ledger under the open's
 session. Every other ledger that holds an act is exit 2, a ledger that a check refilled among them. A check
 whose event is replace or return reads a ledger of both as the first pattern's written acts followed by the

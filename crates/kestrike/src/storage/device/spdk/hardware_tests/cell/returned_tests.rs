@@ -468,7 +468,11 @@ fn a_second_fill_with_no_generation_record_of_the_cycle_exits_2_and_writes_nothi
         change.successor.attempts = 1;
         cycle.change(&change);
     };
-    let plants: [(&str, Plant); 6] = [
+    let unpatterned = |cycle: &Cycle| {
+        std::fs::remove_file(cycle.held().join("cell-pattern")).unwrap();
+    };
+    let plants: [(&str, Plant); 7] = [
+        ("no pattern record of the first fill", unpatterned),
         ("no generation record", unrecorded),
         ("a record of another cycle", elsewhere),
         ("two generation records", twice),
