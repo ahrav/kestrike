@@ -790,7 +790,7 @@ fn row(seed: u8) -> PeerRow {
 }
 
 /// A finished turn's counters with nothing counted.
-fn quiet() -> driver::Counters {
+pub(super) fn quiet() -> driver::Counters {
     driver::Counters {
         fetch: FetchReport::default(),
         refusals: AdmissionRefusals::default(),

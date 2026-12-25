@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use super::super::config_tests::{self, config};
 use super::super::handle::Shell;
+use super::super::handle_tests::quiet;
 use super::super::runtime::{Failure, spawn};
 use super::super::{
     Config, ConfigError, Counters, KeyFunction, Outcome, PeerRow, Runtime, Stage, StartError,
@@ -52,6 +53,10 @@ unsafe impl Plain for StopReport {}
 unsafe impl Plain for HandleToken {}
 // SAFETY: integers and arrays of integers.
 unsafe impl Plain for CountersRecord {}
+// SAFETY: integers and arrays of bytes.
+unsafe impl Plain for abi::PeerRow {}
+// SAFETY: an integer.
+unsafe impl Plain for u32 {}
 
 /// A value of `T` whose every byte is `0xA5`: what a case stands in an out-parameter that a call is to write.
 pub(super) fn sentinel<T: Plain>() -> T {
@@ -258,6 +263,8 @@ fn a_start_at_another_size_or_version_reads_the_head_words_alone_and_writes_noth
         (own - 1, VERSION),
         (0, VERSION),
         (own, VERSION + 1),
+        // The pair a caller built against the earlier header writes: the record's size did not move with the version.
+        (own, VERSION - 1),
         (own, 0),
     ];
     for (size, version) in others {
@@ -1564,7 +1571,7 @@ fn peers(
 }
 
 /// The library's own size of a row, as a C caller's `sizeof` gives it.
-pub(super) const ROW: u32 = size_of::<abi::PeerRow>() as u32;
+const ROW: u32 = size_of::<abi::PeerRow>() as u32;
 
 /// A row of the handle whose every value follows from `seed`, each member another number: with an active session, admitted and under no fault where `active`, and else opening, not admitted and under a fault.
 fn held(seed: u8, active: bool) -> PeerRow {
@@ -1595,9 +1602,9 @@ fn held(seed: u8, active: bool) -> PeerRow {
     }
 }
 
-/// A row's record holds each value of the handle's row in the member of its name, and marks each absent value. With an active session the five members under `active_present` hold the session's nonce, shard and tenure, and the fault reads absent and zero; with none they read absent and zero, and the fault reads present with its shard. Each state has a number of its own above zero, and so has each of the two admissions.
+/// A row's record holds each value of the handle's row in the member of its name, and marks each absent value. With an active session the five members under `active_present` hold the session's nonce, shard and tenure, and the fault reads absent and zero; with none they read absent and zero, and the fault reads present with its shard. The admission, the fault, the state and the active session are each read from their own value: a session that serves reads beside a fault and no admission, no session beside no fault and no admission, and an admission beside a failed opening and no session. Each state has a number of its own above zero, and so has each of the two admissions.
 ///
-/// The case rejects a record that exchanges two members of one width, one that writes a present value's member where the value is absent, one presence member for the fault and the session together, and two states under one number.
+/// The case rejects a record that exchanges two members of one width, the admission and the session's presence among them, whose numbers are the same two; one that writes a present value's member where the value is absent; one presence member for the fault and the session together; an admission, a fault's presence or a state read from another of the four; and two states under one number.
 #[test]
 fn a_row_s_record_holds_each_value_in_the_member_of_its_name() {
     let with_session = abi::PeerRow {
@@ -1630,12 +1637,48 @@ fn a_row_s_record_holds_each_value_in_the_member_of_its_name() {
         tenure_host: [0; 16],
     };
     assert_eq!(calls::row(&held(7, false)), without);
+    // No one of the admission, the fault, the state and the active session follows from another: a session that serves beside a fault and no admission, no session with nothing else, and an admission beside a failed opening and no session.
+    let faulted = PeerRow {
+        admitted: false,
+        fault: Shard::new(10),
+        ..held(7, true)
+    };
+    let beside_a_fault = abi::PeerRow {
+        admitted: abi::admitted(false),
+        fault_present: PRESENT,
+        fault: 10,
+        ..with_session
+    };
+    assert_eq!(calls::row(&faulted), beside_a_fault);
+    let no_session = |admitted, state| PeerRow {
+        admitted,
+        fault: None,
+        session: SessionObserved {
+            state,
+            ..held(7, false).session
+        },
+        ..held(7, false)
+    };
+    let idle = abi::PeerRow {
+        fault_present: ABSENT,
+        fault: 0,
+        state: abi::session_state(SessionState::Idle),
+        ..without
+    };
+    assert_eq!(calls::row(&no_session(false, SessionState::Idle)), idle);
+    let failed = abi::PeerRow {
+        admitted: abi::admitted(true),
+        state: abi::session_state(SessionState::Failed),
+        ..idle
+    };
+    assert_eq!(calls::row(&no_session(true, SessionState::Failed)), failed);
     let states = [
         SessionState::Idle,
         SessionState::Opening,
         SessionState::Active,
         SessionState::Failed,
     ];
+    // Names every state with no catch-all arm, so a later one stops the cases' build until the list holds it.
     for state in states {
         match state {
             SessionState::Idle
@@ -1651,11 +1694,6 @@ fn a_row_s_record_holds_each_value_in_the_member_of_its_name() {
     assert_ne!(abi::admitted(false), abi::admitted(true));
     assert!(abi::admitted(false) != 0 && abi::admitted(true) != 0);
 }
-
-// SAFETY: integers and arrays of bytes.
-unsafe impl Plain for abi::PeerRow {}
-// SAFETY: an integer.
-unsafe impl Plain for u32 {}
 
 /// The rows are written whole or not at all. Into room for three or for four, three rows are written in endpoint order and what stood behind them stays; into room for two or for none, nothing is written; and the count is three each time. No row with no room writes nothing through a null pointer.
 ///
@@ -1686,21 +1724,12 @@ fn reporting(rows: Vec<PeerRow>) -> impl FnMut(&Shell, &mut Vec<Work>, u64) + Se
     let mut reported = false;
     move |shell, _, _| {
         if !std::mem::replace(&mut reported, true) {
-            shell.report(counted(), Some(&mut rows.clone().into_iter()), 0);
+            let counters = crate::net::driver::Counters {
+                strangers: 5,
+                ..quiet()
+            };
+            shell.report(counters, Some(&mut rows.clone().into_iter()), 0);
         }
-    }
-}
-
-/// A finished turn's counters with five strangers and nothing else counted.
-fn counted() -> crate::net::driver::Counters {
-    crate::net::driver::Counters {
-        fetch: FetchReport::default(),
-        refusals: AdmissionRefusals::default(),
-        entries_in_use: 0,
-        late_results: 0,
-        failed_polls: 0,
-        last_failure: None,
-        strangers: 5,
     }
 }
 
@@ -1721,9 +1750,9 @@ fn reported(handle: HandleToken) -> u32 {
     }
 }
 
-/// The rows' call over a runtime of one endpoint: with room for the row it writes the count and the row, whose active session reads absent, and leaves the place behind it; with no room it writes the count alone; the counters' record of the same turn holds the strangers; and behind the stop the row still reads.
+/// The rows' call over a runtime of one endpoint: with room for the row it writes the count and the row, whose active session reads absent, and leaves the place behind it; with no room it writes the count alone; a capacity above the cap of a configuration's lists is no refusal, and the call writes the one row into such an array; the counters' record of the same turn holds the strangers; and behind the stop the row still reads.
 ///
-/// The case rejects a call that writes a row into a capacity short of the count, one that writes no count there, one that writes past the rows it holds, and a stop that takes the rows away.
+/// The case rejects a call that writes a row into a capacity short of the count, one that writes no count there, one that writes past the rows it holds, one that holds the capacity to the lists' cap, and a stop that takes the rows away.
 #[test]
 fn the_rows_call_writes_the_count_and_the_row_or_the_count_alone() {
     let row = held(4, false);
@@ -1744,6 +1773,15 @@ fn the_rows_call_writes_the_count_and_the_row_or_the_count_alone() {
         (1, [stood; 2]),
         "a capacity short of the count"
     );
+    let wide = abi::LIST_CAP + 1;
+    let mut many = vec![stood; wide as usize];
+    let mut count = u32::MAX;
+    assert_eq!(peers(handle, ROW, many.as_mut_ptr(), wide, &mut count), OK);
+    assert_eq!(
+        (count, many[0], many[1]),
+        (1, calls::row(&row), stood),
+        "a capacity above the lists' cap"
+    );
     let mut record = sentinel::<CountersRecord>();
     assert_eq!(counters(handle, COUNTERS, &mut record), OK);
     assert_eq!(record.strangers, 5);
@@ -1753,9 +1791,9 @@ fn the_rows_call_writes_the_count_and_the_row_or_the_count_alone() {
     assert_eq!((count, rows[0]), (1, calls::row(&row)), "behind the stop");
 }
 
-/// Each refused argument of the rows' call returns `KESTRIKE_REFUSED` and leaves the rows and the count as they stood: another size of a row and zero, a count that is null or off its alignment, an array that is null beside a capacity or off a row's alignment, and a token that names no handle. The same call with every argument whole then writes the count and the row.
+/// Each refused argument of the rows' call returns `KESTRIKE_REFUSED` and leaves the rows and the count as they stood: another size of a row and zero, a count that is null or off its alignment, an array that is null beside a capacity or off a row's alignment, and a token that names no handle. A misplaced array is refused over a runtime that holds no row as well, where no write would follow it. The same call with every argument whole then writes the count and the row.
 ///
-/// The case rejects a call that writes the count ahead of its checks, one that reads the array at a size it was not built for, and one that takes a misplaced pointer as it is.
+/// The case rejects a call that writes the count ahead of its checks, one that reads the array at a size it was not built for, one that takes a misplaced pointer as it is, and one that judges the array only where it holds a row to write.
 #[test]
 fn every_refused_argument_of_the_rows_call_writes_no_row_and_no_count() {
     let runtime = started_over(&config(), proven(), reporting(vec![held(4, true)]), || {});
@@ -1798,6 +1836,22 @@ fn every_refused_argument_of_the_rows_call_writes_no_row_and_no_count() {
     for (argument, code) in refused {
         assert_eq!(code, REFUSED, "{argument}");
     }
+    let bare = started(proven());
+    let rowless = handle_of(bare);
+    let misplaced = [
+        (
+            "a null array beside a capacity, with no row held",
+            peers(rowless, ROW, std::ptr::null_mut(), 1, word),
+        ),
+        (
+            "an array off a row's alignment, with no row held",
+            peers(rowless, ROW, at.wrapping_byte_add(4), 1, word),
+        ),
+    ];
+    for (argument, code) in misplaced {
+        assert_eq!(code, REFUSED, "{argument}");
+    }
+    assert_eq!(stop(bare, &mut sentinel::<StopReport>()), OK);
     assert_eq!((count, rows), (untouched, [stood; 2]));
     assert_eq!(peers(handle, ROW, at, 2, word), OK);
     assert_eq!((count, rows[0].active_present), (1, PRESENT));
