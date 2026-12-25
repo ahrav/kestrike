@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 25 |
+| Revision | 26 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -13,8 +13,8 @@
 | Decision authority | `{oncall}` for the outage; `{oncall}` and `{escalation_store}` for the restore; `{oncall}` and `{approver}` for steps R2 and W1; `{oncall}` for step L1, and `{oncall}` and `{escalation_store}` for step L2. |
 | Highest effect and overlays | IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED (step R2, the stop of every owner and standby process that opened the table name, `TBD - BLOCKS EXECUTION`); IRREVERSIBLE, TWO-PERSON-REQUIRED (step W1, a watermark restore, `TBD - BLOCKS EXECUTION`); READ-ONLY for the outage; REVERSIBLE for the reconciler stop; the effect of step L2, the repair of a host's watermark log, reads `TBD - BLOCKS EXECUTION` |
 | Execution ownership | `{oncall}` executes. |
-| Verification | Outage: `entries.invalidations` falls back below its limit, and `entries.store.unknown`, `entries.store.unavailable` and `entries.store.refused` stop rising on every owner; `complete.store` reads true in `status.json`. Restore: every reconciler unit of step R1 stays stopped, or step R3's statement reads not shown closed and names the unit that could not be shown stopped; the escalation is acknowledged with step R3's statement, closed or not shown closed. An outage path that ends at an escalation or at an act marked `TBD - BLOCKS EXECUTION`: the documents and the unit's state read as before, and the escalation is acknowledged. A host owner's failed watermark log (steps L1 and L2): the entry reads `entries.watermark` `log`, and the shard record, or its raw item and `ver` where it cannot be read or decoded, reads as step L1 read it; or the entry reads `clear` on a later report, and that entry's `entries.tenure` and the shard record's `ver` at that read are recorded with the escalation; or a later report holds no entry for the volume, and the last report that held it and the shard record's `ver` at that read are recorded with the escalation. A rerun's session comes from its own acknowledged write (`Rerun` in `host/exit.rs`), so under `clear` the record can read otherwise than step L1 first read it, and that is no failed verification. On each branch the escalation is acknowledged. |
-| Escalation | `{escalation_store}`; `{escalation_owner}` for an outage that outlasts `{store_wait}` (step 2), for a restore (steps R2 and R3), and for a denial, an expired token or a failed credential read of the role the service signs as (step 1); `{escalation_network}` for a fault of the name service or the network path of `{reconciler_host}` (step 1). |
+| Verification | Outage: `entries.invalidations` falls back below its limit, and `entries.store.unknown`, `entries.store.unavailable` and `entries.store.refused` stop rising on every owner; `complete.store` reads true in `status.json`. The gauge counts the held INVALIDATEs and the acknowledged ones whose INVALIDATED waits for room in its asker's reply ring, so a gauge at its limit beside store counters that stand still can be answers that wait for ring space, and is then no store outage. Restore: every reconciler unit of step R1 stays stopped, or step R3's statement reads not shown closed and names the unit that could not be shown stopped; the escalation is acknowledged with step R3's statement, closed or not shown closed. An outage path that ends at an escalation or at an act marked `TBD - BLOCKS EXECUTION`: the documents and the unit's state read as before, and the escalation is acknowledged. A host owner's failed watermark log (steps L1 and L2): the entry reads `entries.watermark` `log`, and the shard record, or its raw item and `ver` where it cannot be read or decoded, reads as step L1 read it; or the entry reads `clear` on a later report, and that entry's `entries.tenure` and the shard record's `ver` at that read are recorded with the escalation; or a later report holds no entry for the volume, and the last report that held it and the shard record's `ver` at that read are recorded with the escalation. A rerun's session comes from its own acknowledged write (`Rerun` in `host/exit.rs`), so under `clear` the record can read otherwise than step L1 first read it, and that is no failed verification. On each branch the escalation is acknowledged. |
+| Escalation | `{escalation_store}`; `{escalation_owner}` for an outage that outlasts `{store_wait}` (step 2), for a gauge that stays at its limit beside store counters that stand still (step 3), for a restore (steps R2 and R3), and for a denial, an expired token or a failed credential read of the role the service signs as (step 1); `{escalation_network}` for a fault of the name service or the network path of `{reconciler_host}` (step 1). |
 | Entry points | `store-unknown-rate`, `store-unknown-rate-reconciler`, `mutation-backlog-full` (ticket, this slug); `store-unread` for a failed read, `warm-up-unended` with the source `store` and `publication-stuck` with a rising store counter (ticket, each through its guide: the store guide `RB-route-store`, the control-plane guide `RB-route-control-plane` and the recovery guide `RB-route-recovery`); a store restore planned or detected (`store-instance-change`, `store-instance-change-reconciler`, `store-regression`, `store-regression-reconciler`, read in the store guide `RB-route-store`); the line of a failed open of the store table at a start of the reconciler, which step 3 of RB-control-plane sends to step 1 (behind `status-absent`). A host owner's failed watermark log: `store-regression` with `entries.watermark` `log` (page, through the store guide). |
 | Evidence | Report entries and `status.json` documents across the outage, the unit's exit status, in `{evidence_store}`; for a host owner's failed watermark log, the entry's fields, the shard record or its raw item and its `ver` (step L1), and the escalation record (step L2). |
 
@@ -29,19 +29,31 @@
   and the client counts it as `refused` (`submit` in `storage/store/client.rs`). `store-unknown-rate` reads
   `entries.store.unknown` alone, so an outage in which an owner's writes all end before they are sent raises that
   alarm for no owner: `entries.store.refused` rises there, beside `entries.store.unavailable` for its reads, and
-  `mutation-backlog-full` reads the INVALIDATEs it holds.
+  `mutation-backlog-full` reads the INVALIDATEs it holds and the INVALIDATED answers it keeps for a full reply
+  ring.
 - A serving owner keeps answering GETs in a store-wide outage. It answers GETs as misses only when its own
   shard-record read is older than `W_US` (5 s) and an admitted peer of its zone reports a successful
   shard-record read more than `M_US` (1 s) after this tenure's first failed one (`failover/withhold.rs`): a
   host-local partition. The owner's entry reads `entries.withheld` true while it withholds.
-- INVALIDATEs stay held until their coverage page write is acknowledged. At `INVALIDATIONS` (64) held pairs the
-  owner refuses a new pair `Contended` (`net/owner.rs`), which the wire path answers by dropping the frame as
-  declined, with no typed reply; `mutation-backlog-full` reads that gauge. Behind the acknowledged write the owner
-  queues INVALIDATED in the peer's reply ring, whose capacity the owner's configuration sets, and a full ring drops
-  the reply and counts it (`queue_reply` in `net/serve.rs`); the client keeps 64 untaken acknowledgments
-  (`INVALIDATED_INBOX` in `net/client.rs`) and drops the next. So a wire caller cannot tell three cases apart: a
-  hold refused at 64 pairs, a held pair waiting for its page write, and a committed pair whose acknowledgment was
-  dropped.
+- INVALIDATEs stay held until their coverage page write is acknowledged. Behind the acknowledged write the owner
+  queues INVALIDATED in the peer's reply ring, whose capacity the owner's configuration sets. A full ring refuses
+  the INVALIDATED and counts no drop (`queue_invalidated` in `net/serve.rs`), and the owner keeps the answer of an
+  asker whose session is still its peer's active one: it offers the answer again on every turn, until the ring
+  takes it or the asker's session ends (`Owner::cover_end` and `offer_kept` in `net/owner.rs`). The kept answers
+  take the slots a send frees ahead of the next turn's replies: a ring's room for a client's other replies in a
+  turn is its capacity less the answers kept for that client, and where none is left the ring drops and counts
+  them, the client's PUT replies among them (`ServeConfig::replies` in `net/serve.rs`). At
+  `INVALIDATIONS` (64) held and kept pairs together an owner that otherwise admits a new pair refuses it
+  `Contended` (`net/owner.rs`), which the wire path answers by dropping the frame as declined, with no typed
+  reply; `mutation-backlog-full` reads that gauge, held plus kept. A spent tenure refuses each new pair
+  `History` ahead of that bound, whatever the gauge reads (`Owner::refuse_mutations`), so a place that one of
+  its kept answers frees reopens nothing there. A full gauge beside quiet store counters can therefore be answers that wait
+  for ring space, and no store outage. The bound is the owner's and no peer's: answers kept for one client whose
+  replies leave slowly can hold every place, and the owner then refuses each new pair, a local one and every
+  other client's among them, until a ring takes an answer or that client's session ends. The client keeps 64
+  untaken acknowledgments (`INVALIDATED_INBOX` in `net/client.rs`) and drops the next. So a wire caller cannot
+  tell four cases apart: a hold refused at 64 pairs, a held pair waiting for its page write, a committed pair
+  whose answer waits for room in the reply ring, and a committed pair whose acknowledgment was dropped.
 - Ownership writes wait: a restart bump that fails holds, a record read that fails ends the process
   `Rerun::Records`, and the next incarnation runs once the supervisor reruns it (`host/exit.rs`). A bump whose
   reply is unknown pages `unknown-recovery-write`; a bump the store refused pages `hold-store` only where its
@@ -227,7 +239,10 @@
 - **Action:** read `entries.invalidations` on each owner across consecutive reports: the INVALIDATEs held through
   the outage write their pages, and the gauge falls below its limit (`INVALIDATIONS`, 64) and stays below it.
   INVALIDATEs that arrive after the store answers hold until their own page write, so a busy owner's gauge need
-  not reach 0. A wire caller whose INVALIDATE is unacknowledged resends it, and the two callers read an
+  not reach 0. The gauge also counts each acknowledged INVALIDATE whose INVALIDATED waits for room in its asker's
+  reply ring. Such an answer leaves the gauge when the ring takes it or when its asker's session ends, ahead of
+  any send, so a falling gauge shows no answer sent or received. A wire caller whose INVALIDATE is unacknowledged resends it,
+  and the two callers read an
   acknowledgment by rules of their own. A caller of the engine client keeps polling the client and takes each
   acknowledgment with `take_invalidated` after a poll: an `Invalidated` settles the call whose request field it
   carries (`Client::invalidate` in `net/client.rs`), and the caller itself compares the key and the bounds the
@@ -248,8 +263,10 @@
   resend behind a pair that committed can end a version that was filled since, while one that matches a pair
   still held removes nothing anew
   ([what an invalidate removes and fences](../../agents/hosted-client.md#what-an-invalidate-removes-and-fences)).
-  The caller therefore puts no newer version of that key that it wants kept until an invalidate of it ends
-  acknowledged, and it bounds its resends.
+  The caller therefore puts no newer version of that key that it wants kept until the last invalidate it sent
+  for that key and interval ends acknowledged, and it bounds its resends: the acknowledgment of an earlier call
+  shows the interval covered and settles no later call already sent, whose removal can still end the newer
+  version.
   The owner joins a resend to a row it still holds for that pair where the row is of the same peer and session,
   or was held with no wire asker; a resend under another session is held as a row of its own, under the same
   limit, where it can be refused `Contended` with no typed reply. One acknowledged page write answers every row
@@ -291,7 +308,10 @@
   on any other such class and ended `Exit::Held` leaves the host's reports no entry, so neither that field
   nor this step's counters show it: its signals are `producer-missing` and `shard-silent` for its volume, or a
   denied write of its restart, as [the store hold](RB-blocker.md#a-restart-held-on-a-store-error) says. A gauge
-  that stays at its limit while the store answers: escalate to `{escalation_store}`. An owner's
+  that stays at its limit while the store answers: escalate to `{escalation_store}`, and say where the owner's
+  three store counters stand still beside it: the gauge can then hold answers that wait for ring space, which is
+  no store outage and which nothing `{escalation_store}` does clears, so tell `{escalation_owner}` as well. Such
+  an answer leaves once its asker's reply ring takes it or its asker's session ends. An owner's
   `entries.store.unavailable` still rises past the timeout: that owner's reads still fail, and the outage is not
   over for it; escalate to `{escalation_store}` with the host and return to step 2. An owner's
   `entries.store.refused` still rises past the timeout: a denial is still in force, a writer's condition
@@ -311,9 +331,10 @@
   it is the caller's own, its request fields against `take_invalidated` or its invalidates' completions. No
   report, status or tool of this tree gives this step's operator a caller's unacknowledged calls:
   `TBD - BLOCKS EXECUTION`, so this branch opens on the caller's own record alone. The owner's fields do not
-  show it. `entries.invalidations` counts the pairs the owner holds now and names no caller, key or request, so
-  it reads the same for a pair refused `Contended` at the limit, a row that a withdrawal, a close or a spent
-  tenure dropped, and a committed pair whose reply the owner's ring or the client's inbox dropped; and the
+  show it. `entries.invalidations` counts the pairs the owner holds and the answers it keeps now and names no
+  caller, key or request, so it reads the same for a pair refused `Contended` at the limit, a row that a
+  withdrawal, a close or a spent tenure dropped, and a committed pair whose reply the client's inbox dropped or
+  the owner dropped with its asker's ended session; and the
   three store counters count the owner's store calls, which none of those moves. A gauge below its limit and
   counters that stand still therefore show no caller acknowledged. Record the key and the interval. For a
   caller of the engine client, record the client with the request field of each call that returned `Ok` and
