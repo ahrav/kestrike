@@ -4,6 +4,7 @@
 //!
 //! - The kept edge: the last observed pair is `Recovering` with a token and the new pair is `Serving` with that token equal in every field. A slot that holds the CHALLENGE of its peer's pending handshake stays and leaves at the first serving poll; a slot whose handshake ended or names other values, and a READY in a slot, are retired there with nothing sent.
 //! - Every other change retires the slot and lowers the count: another token at the step to serving, a token that differs only in a field the tenure's projection drops, no token ahead of the fencing boundary, the step into `Recovering` under the token a machine held ahead of the boundary, and a step to `Closed` or `Withdrawn` under the unchanged token.
+//! - Under the request driver's session policy the kept CHALLENGE reaches a client whose record reads down behind its failed opening, and the handshake it resumes is the one activation of both ends.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -20,7 +21,8 @@ use crate::net::owner_tests::{
 use crate::net::owner_view::tenure_of;
 use crate::net::rules::{Chain, Effect, MANIFEST, Rule, Selector};
 use crate::storage::owner_fixture::{
-    BUFFER, DEPTH, Device, SimControl, TICK, TestPlatform, arena, device_with, reserve, storage,
+    BUFFER, DEPTH, Device, SimControl, SimDisk, TICK, TestPlatform, arena, device_with, reserve,
+    storage,
 };
 use crate::storage::{MetadataOutcome, Readiness, ServingAuthority, Storage};
 
@@ -66,18 +68,23 @@ fn started<'s, 'm>(
     .map_err(|(error, _)| error)
     .expect("the volume attaches");
     if loaded {
-        let mut out = Vec::with_capacity(16);
-        for _ in 0..64 {
-            if volume.metadata_outcome() == MetadataOutcome::Unformatted {
-                volume.format().expect("fresh media formats");
-            }
-            control.tick(64);
-            let _ = volume.poll_storage(0, &mut out);
-        }
-        assert_eq!(volume.readiness(), Readiness::Loaded, "premise");
+        load(&mut volume, &control);
     }
     let device = Device { volume, control };
     start_on(OWNER, storage, device, receive, Mux::new(vec![end]))
+}
+
+/// Formats `volume`'s fresh media and ticks its device and its storage until it is loaded, with no poll of an owner: its authority crosses the fencing boundary and stands `Recovering`, short of live.
+fn load(volume: &mut Volume<'_, '_, TestPlatform, SimDisk>, control: &SimControl) {
+    let mut out = Vec::with_capacity(16);
+    for _ in 0..64 {
+        if volume.metadata_outcome() == MetadataOutcome::Unformatted {
+            volume.format().expect("fresh media formats");
+        }
+        control.tick(64);
+        let _ = volume.poll_storage(0, &mut out);
+    }
+    assert_eq!(volume.readiness(), Readiness::Loaded, "premise");
 }
 
 /// A scene whose owner is [`started`] under `authority` and `loaded`.
@@ -315,9 +322,9 @@ fn a_hello_left_in_transport_through_the_recovery_is_answered_by_the_serving_own
 struct Left {
     /// The pair the owner had observed of its authority while the CHALLENGE waited, and the pair it observed behind the step.
     seen: [(State, Option<Token>); 2],
-    /// The peer's reply slot and the count of waiting replies.
+    /// The peer's reply slot and the count of waiting replies behind that observation, ahead of any send.
     slot: (Option<Bootstrap>, u32),
-    /// The frames the owner sent from the step on, the datagrams on the link toward the client, and the activations of the owner's session table.
+    /// The frames the owner sent from the step on through eight further turns, the datagrams on the link toward the client, and the activations of the owner's session table.
     sent: (u64, Vec<Kind>, u64),
     /// Whether the peer's handshake still stands pending at the owner.
     pending: bool,
@@ -344,17 +351,19 @@ fn behind_a_waiting_challenge(
         );
         let (before, sent) = (scene.seen(), scene.owner.report.sent);
         step(&mut scene);
-        // The pair behind the step is the first one the owner observes that differs from the pair ahead of it.
-        let mut after = scene.seen();
+        // Where the step left the observation to the owner, the owner observes with no poll around it: a serving owner's poll sends a kept reply behind its observation and leaves the slot as a retirement does.
+        if scene.seen() == before {
+            let now = scene.now();
+            scene.owner.observe_authority(now);
+        }
+        let after = scene.seen();
+        let slot = (scene.owner.replies[0], scene.owner.waiting);
         for _ in 0..8 {
             scene.owner_turn();
-            if after == before {
-                after = scene.seen();
-            }
         }
         left = Some(Left {
             seen: [before, after],
-            slot: (scene.owner.replies[0], scene.owner.waiting),
+            slot,
             sent: (
                 scene.owner.report.sent - sent,
                 scene.toward_client(),
@@ -420,7 +429,7 @@ fn a_ready_in_a_slot_is_retired_at_the_kept_edge() {
         scene.serve();
     });
     assert!(kept_edge(&left), "premise: {left:?}");
-    assert_eq!(left.slot, RETIRED, "the slot and the count");
+    assert_eq!(left.slot, RETIRED, "a READY: the slot and the count");
     assert_eq!(left.sent, nothing());
 }
 
@@ -434,7 +443,7 @@ fn a_later_tenure_at_the_step_to_serving_retires_the_waiting_reply() {
     assert_eq!((before, after), (State::Recovering, State::Serving));
     let (held, holds) = (held.expect("a token"), holds.expect("a token"));
     assert!(held != holds && held.lineage == holds.lineage, "premise");
-    assert_eq!(left.slot, RETIRED, "the slot and the count");
+    assert_eq!(left.slot, RETIRED, "a later tenure: the slot and the count");
     assert_eq!(left.sent, nothing());
     assert!(!left.pending, "the tenure's change ends the handshake");
 }
@@ -446,7 +455,7 @@ fn a_token_that_differs_outside_the_tenure_retires_the_waiting_reply() {
         let held = scene.seen().1.expect("a token");
         let shard = crate::net::ownership::Shard::new(held.shard.get() + 1).expect("a shard");
         // An activated epoch is `2E + 2` for the attempt count `E` its session was bumped from.
-        let attempts = (held.epoch.get() / 2 - 1) as u32;
+        let attempts = held.epoch.get() / 2 - 1;
         let session = crate::storage::session_on(shard, held.generation.get(), attempts);
         scene.owner.volume.serve_tenure(session);
     });
@@ -457,7 +466,7 @@ fn a_token_that_differs_outside_the_tenure_retires_the_waiting_reply() {
         held != holds && tenure_of(held) == tenure_of(holds),
         "premise: {held:?} {holds:?}"
     );
-    assert_eq!(left.slot, RETIRED, "the slot and the count");
+    assert_eq!(left.slot, RETIRED, "one tenure: the slot and the count");
     assert_eq!(left.sent, nothing());
     assert!(left.pending, "an equal tenure keeps the handshake");
 }
@@ -470,19 +479,27 @@ fn cross_the_boundary(scene: &mut Scene<'_, '_>) {
     }
 }
 
-/// An owner that holds no token ahead of the fencing boundary retires the reply to a HELLO it took there at the crossing, which issues its token: an absent token is no equal token.
+/// An owner that holds no token ahead of the fencing boundary retires the reply to a HELLO it took there, at the crossing that issues its token and at a close ahead of the crossing: no token is no equal token, also where neither observed pair holds one.
 #[test]
-fn a_token_issued_at_the_fencing_boundary_retires_the_reply_taken_ahead_of_it() {
-    let authority = ServingAuthority::fixture_pre_boundary();
-    let left = behind_a_waiting_challenge(authority, false, cross_the_boundary);
+fn an_owner_with_no_token_ahead_of_the_fencing_boundary_retires_the_reply_taken_there() {
+    let authority = ServingAuthority::fixture_pre_boundary;
+    let left = behind_a_waiting_challenge(authority(), false, cross_the_boundary);
     let [before, (after, holds)] = left.seen;
     assert_eq!(
         (before, after),
         ((State::PreBoundary, None), State::Recovering)
     );
     assert!(holds.is_some(), "premise: the crossing issues the token");
-    assert_eq!(left.slot, RETIRED, "the slot and the count");
-    assert_eq!(left.sent, nothing());
+    assert_eq!(left.slot, RETIRED, "the crossing: the slot and the count");
+    assert_eq!(left.sent, nothing(), "the crossing");
+    let left = behind_a_waiting_challenge(authority(), false, |scene| {
+        let now = scene.now();
+        scene.owner.authority_event(Event::Close, now);
+    });
+    let closed = [(State::PreBoundary, None), (State::Closed, None)];
+    assert_eq!(left.seen, closed, "premise: neither pair holds a token");
+    assert_eq!(left.slot, RETIRED, "the close: the slot and the count");
+    assert_eq!(left.sent, nothing(), "the close");
 }
 
 /// An owner whose machine holds its token ahead of the fencing boundary retires the reply to a HELLO it took there at the step into `Recovering`, under that same token: an equal token keeps a reply only at the step from `Recovering` to `Serving`.
@@ -492,8 +509,29 @@ fn the_step_into_recovering_under_the_held_token_retires_the_reply_taken_ahead_o
     let [(before, held), (after, holds)] = left.seen;
     assert_eq!((before, after), (State::PreBoundary, State::Recovering));
     assert!(held.is_some() && held == holds, "premise: one token");
-    assert_eq!(left.slot, RETIRED, "the slot and the count");
+    assert_eq!(
+        left.slot, RETIRED,
+        "into Recovering: the slot and the count"
+    );
     assert_eq!(left.sent, nothing());
+}
+
+/// An owner that observes `Serving` straight behind `PreBoundary` under one token retires the reply to a HELLO it took ahead of the boundary: its volume crossed, loaded and went live between two observations, and the kept edge starts at an observed `Recovering`.
+#[test]
+fn a_step_from_ahead_of_the_boundary_straight_to_serving_retires_the_reply_taken_there() {
+    let left = behind_a_waiting_challenge(ServingAuthority::fixture(), false, |scene| {
+        load(&mut scene.owner.volume, &scene.control);
+        scene.serve();
+    });
+    let [(before, held), (after, holds)] = left.seen;
+    assert_eq!((before, after), (State::PreBoundary, State::Serving));
+    assert!(held.is_some() && held == holds, "premise: one token");
+    assert_eq!(
+        left.slot, RETIRED,
+        "past Recovering: the slot and the count"
+    );
+    assert_eq!(left.sent, nothing());
+    assert!(left.pending, "an equal tenure keeps the handshake");
 }
 
 /// A recovering authority that closes or withdraws under its token retires the waiting reply: the kept edge ends in `Serving`.
@@ -513,31 +551,39 @@ fn a_recovering_authority_that_closes_or_withdraws_retires_the_waiting_reply() {
             held.is_some() && held == holds,
             "premise, {to:?}: one token"
         );
-        assert_eq!(left.slot, RETIRED, "{to:?}: the slot and the count");
+        assert_eq!(
+            left.slot, RETIRED,
+            "{to:?} from Recovering: the slot and the count"
+        );
         assert_eq!(left.sent, nothing(), "{to:?}");
     }
 }
 
-/// Steps the serving authority of `owner` with `event` and requires the owner to have observed `to` under the token it served under, with the peer's slot and the waiting count cleared in that call.
-fn step_from_serving(owner: &mut TestOwner<'_, '_, '_>, event: Event, to: State) {
+/// Steps the serving authority of `owner`, whose one reply waits, with `event`, and returns the state the owner observed behind the step with whether it holds the token it served under, and the peer's slot with the waiting count.
+fn step_from_serving(
+    owner: &mut TestOwner<'_, '_, '_>,
+    event: Event,
+) -> ((State, bool), (Option<Bootstrap>, u32)) {
     let (before, token) = owner.authority_seen;
     assert_eq!((before, owner.waiting), (State::Serving, 1), "premise");
     assert!(token.is_some(), "premise: a serving token");
     owner.authority_event(event, 100);
-    assert_eq!(owner.authority_seen, (to, token), "one token");
-    assert_eq!(
-        (owner.replies[0], owner.waiting),
-        RETIRED,
-        "the slot and the count"
-    );
+    let (after, holds) = owner.authority_seen;
+    ((after, holds == token), (owner.replies[0], owner.waiting))
 }
 
 /// A withdrawal under the unchanged token retires a serving owner's waiting reply. The owner's standing case holds the CHALLENGE behind a link that blocks and takes frames again before the next poll, where a reply the step kept would leave.
 #[test]
 fn a_withdrawal_under_the_unchanged_token_retires_the_waiting_reply() {
-    let withdrawal = Event::Withdraw(Cause::Planned);
     a_retirement_discards_the_waiting_reply(
-        |owner| step_from_serving(owner, withdrawal, State::Withdrawn),
+        |owner| {
+            let (seen, slot) = step_from_serving(owner, Event::Withdraw(Cause::Planned));
+            assert_eq!(seen, (State::Withdrawn, true), "premise: one token");
+            assert_eq!(
+                slot, RETIRED,
+                "Withdrawn from Serving: the slot and the count"
+            );
+        },
         true,
     );
 }
@@ -546,7 +592,11 @@ fn a_withdrawal_under_the_unchanged_token_retires_the_waiting_reply() {
 #[test]
 fn a_closed_authority_under_the_unchanged_token_retires_the_waiting_reply() {
     a_retirement_discards_the_waiting_reply(
-        |owner| step_from_serving(owner, Event::Close, State::Closed),
+        |owner| {
+            let (seen, slot) = step_from_serving(owner, Event::Close);
+            assert_eq!(seen, (State::Closed, true), "premise: one token");
+            assert_eq!(slot, RETIRED, "Closed from Serving: the slot and the count");
+        },
         true,
     );
 }

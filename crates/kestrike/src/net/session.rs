@@ -337,6 +337,17 @@ impl Sessions {
         Some((handshake.owner_nonce, handshake.client_nonce))
     }
 
+    /// The epoch, the owner and client boot nonces and the caps of `peer`'s pending handshake, which the CHALLENGE that answers it carries.
+    pub(super) fn pending(&self, peer: PeerId) -> Option<(u64, [u8; 16], [u8; 16], Caps)> {
+        let pending = self.peers.get(usize::from(peer.0))?.pending?;
+        Some((
+            pending.epoch.get(),
+            pending.owner_nonce,
+            pending.client_nonce,
+            pending.caps,
+        ))
+    }
+
     fn peer_mut(&mut self, peer: PeerId) -> Result<&mut Peer, SessionReject> {
         let state = self
             .peers
