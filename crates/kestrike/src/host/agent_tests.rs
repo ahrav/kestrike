@@ -4683,9 +4683,13 @@ fn a_latched_held_unsent_entry_counts_its_owned_role_missing() {
 
 /// The control: under the plant `held-credit` the gauge credits the final held entry of a restart whose bump was
 /// not sent and of a held load, so the case above reads the held-unsent entry's owned role produced in the first
-/// report it checks and fails on its comparison of the gauge, whose left side is the gauge that report sealed.
+/// report it checks and fails on its comparison of the gauge, whose left side is the gauge that report sealed. The
+/// expected text opens with that comparison's label, the turn at `REPORT_US`, so a failure at the later report
+/// alone does not pass.
 #[test]
-#[should_panic(expected = "left: Known { used: 0, limit: 1 }\n right: Known { used: 1, limit: 1 }")]
+#[should_panic(
+    expected = "at 30\n  left: Known { used: 0, limit: 1 }\n right: Known { used: 1, limit: 1 }"
+)]
 fn the_control_that_credits_a_final_held_entry_fails_the_held_unsent_case() {
     planted(
         "held-credit",
