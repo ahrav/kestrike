@@ -104,8 +104,11 @@
 //!   the case asks no further page of the attachment, writes each later
 //!   reading as one it did not ask, and looks once at each later part's open, by one service call of the driver
 //!   ahead of the part's begin, whether the unanswered command has ended, by its late return or by the driver's
-//!   abandoning it. A part that began while the page command stood unanswered may hold that one command beside
-//!   its rows, which no row shows.
+//!   abandoning it. The look reads the driver's receipt of the request the case made for that reading, which
+//!   the driver ends where it publishes the outcome of the request's page command, the refusal of that
+//!   command's submit or the loss of its device for the request. The number of a reading orders the driver's
+//!   publications and names no request, so the look reads none. A part that began while the page command
+//!   stood unanswered may hold that one command beside its rows, which no row shows.
 //! - GONE: a data command that the driver refuses for a lost device ends the run with that refusal where no
 //!   other data command is outstanding, as a reading that finds the device lost does: the driver queued nothing
 //!   for the refused command, its queue entry goes back to the free ones, and with every entry free no
@@ -190,7 +193,7 @@ use crate::storage::{
     Buffer, BufferArena, BufferConfig, Classification, CommandToken, Completion, CompletionSink,
     DeviceGeometry, DeviceRange, Disk, EbsStatistics, EngineBudget, HugepageSize, Native, NodeMask,
     PoolKind, PoolSpec, RefusalReason, SpdkConfig, SpdkDisk, StatisticsError, StatisticsFailure,
-    StatisticsHandle, SubmitRefusal, completion_is_durable,
+    StatisticsHandle, StatisticsReceipt, SubmitRefusal, completion_is_durable,
 };
 
 /// The unit every command starts at, in bytes.
@@ -849,20 +852,14 @@ struct Held {
 /// that did not return or came out of sequence leaves behind.
 struct Pages {
     handle: StatisticsHandle,
-    /// Set by the reading that did not return inside [`PAGE_BOUND_US`], to the sequence number of the last
-    /// reading the driver had published at that request, zero for none, or to the number of its latest
-    /// reading at the read across the bound where that stands behind the next, and by a reading out of
-    /// sequence, to
-    /// the number it came under. The look reads the case's unanswered command as ended once the driver
-    /// publishes a reading of a greater number. A reading out of sequence shows a publication the case did
-    /// not ask: a reading behind the number the case saw can be another such publication, and no reading
-    /// tells that from the case's own command's. While this is set the case asks no page.
-    /// The number names no request, so it is a bound and no witness. A latest reading that stands behind
-    /// the next can already count the case's own reading among the numbers up to it, and each later look
-    /// then reads the command as not ended although it ended. One reading the case did not ask under the
-    /// next number is not told from the case's own, and the look then reads the command as ended although
-    /// it stands.
-    silent: Option<u64>,
+    /// Set by the reading that did not return inside [`PAGE_BOUND_US`] and by a reading out of sequence, to
+    /// the receipt of that reading's request, the last the case makes. While this is set the case asks no
+    /// page, and the look reads the receipt: the request has ended once the driver published the outcome of
+    /// its page command, the refusal of that command's submit or the loss of its device for it. The number
+    /// of the driver's latest reading orders the publications and names no request. A reading the case did
+    /// not ask can stand under any number, ahead of the case's own or behind it, so the look reads no
+    /// number.
+    silent: Option<StatisticsReceipt>,
 }
 
 /// PAGE: the one line of a reading that gave no page, `at` a part's `open` or `close`, with its `state`, one
@@ -1476,15 +1473,18 @@ impl<D: Disk> Rig<'_, '_, D> {
     /// published at a read below [`PAGE_BOUND_US`] behind its request is written as one that did not return,
     /// one that the call across the bound published among them, since a service call can last as long as the
     /// device takes. Where that call also latched the loss of the driver's device, the reason keeps the
-    /// timeout and states behind it the failure the driver published for the request, which is the latest
-    /// reading under the next number: behind a page, on a running driver or under a later number the reason
-    /// is the timeout alone. A reading the driver
+    /// timeout and states behind it the failure the driver published for the request: the latest reading,
+    /// where the request's receipt reads ended and that reading stands under the next number, the one
+    /// publication behind the number read ahead of the request. With the receipt open, on a running driver
+    /// or under a later number the reason is the timeout alone. A reading under the next number is the
+    /// case's own where the receipt of its request reads ended; one that did not end the request answers
+    /// another, and the wait goes on. A reading the driver
     /// publishes under another sequence number than the next shows a publication the case did not ask, and
     /// is written as out of sequence. The branch is a check on that number alone: it reads no page of the
     /// other publication and says nothing of who asked it, and the case's own command can then
     /// still be outstanding. From either reading on the case asks no page: each later reading is written as
     /// not asked, and ahead of each later `open` reading stands the line of one look, made by one service
-    /// call, at whether the driver has published a reading behind the one the case last saw.
+    /// call, at whether the driver has ended the case's request, by the receipt that request holds.
     ///
     /// # Panics
     ///
@@ -1495,13 +1495,12 @@ impl<D: Disk> Rig<'_, '_, D> {
             self.live == 0 && self.free.len() == self.buffers.len(),
             "a page is asked while a command is outstanding"
         );
-        let published = |pages: &Pages| pages.handle.latest().map_or(0, |reading| reading.sequence);
-        if let Some(before) = pages.silent {
+        if let Some(own) = pages.silent {
             let mut lines = String::new();
             if at == "open" {
                 self.disk.service();
                 let at_us = clock();
-                let command = match published(pages) > before {
+                let command = match pages.handle.ended(own) {
                     true => "ended",
                     false => "not ended",
                 };
@@ -1511,28 +1510,28 @@ impl<D: Disk> Rig<'_, '_, D> {
             lines.push_str(&pageless(at, "unasked", UNASKED));
             return lines;
         }
-        let before = published(pages);
+        let before = pages.handle.latest().map_or(0, |reading| reading.sequence);
         let asked_us = clock();
-        pages.handle.request();
+        let own = pages.handle.request();
         let (returned_us, reading) = loop {
             self.disk.service();
             let now_us = clock();
+            // The receipt is read ahead of the latest reading: a publication between the two reads can only
+            // make the number later, which the checks below take for a publication the case did not ask.
+            let ended = pages.handle.ended(own);
+            let latest = pages.handle.latest();
             if now_us.saturating_sub(asked_us) >= PAGE_BOUND_US {
-                // The look's baseline is the later of two numbers: the one read ahead of the request, and
-                // the latest reading's where that stands behind the next, a publication the case did not
-                // ask. The number names no request, so the baseline is a bound and no witness: it can
-                // already count the case's own reading, published under the next number ahead of the
-                // other, and one reading the case did not ask under the next number is not told from the
-                // case's own.
-                let seen = published(pages);
-                pages.silent = Some(if seen > before + 1 { seen } else { before });
+                pages.silent = Some(own);
                 // The call across the bound can be the one in which the driver latched the loss of its device
                 // and published its failure for this request: the reason then holds that failure behind the
-                // timeout, which the bound still judges first. The failure is the request's under the next
-                // number alone: a latest reading under a later number is a publication the case did not ask.
-                let failed = pages.handle.latest();
-                let failed =
-                    failed.filter(|reading| reading.sequence == before + 1 && self.disk.lost());
+                // timeout, which the bound still judges first. The latest reading is the request's where the
+                // receipt reads ended and the reading stands under the next number: a publication behind the
+                // request ended it, and one publication alone stands behind the number read ahead of the
+                // request. Under a later number the request's own reading is not told from one the case did
+                // not ask, and with the receipt open the latest reading answers another request.
+                let own_reading =
+                    ended && latest.is_some_and(|reading| reading.sequence == before + 1);
+                let failed = latest.filter(|_| own_reading && self.disk.lost());
                 let failed = failed.and_then(|reading| reading.outcome.err());
                 let failed = failed.map_or_else(String::new, |failure| {
                     format!(", and {}", unread(failure).1)
@@ -1545,16 +1544,21 @@ impl<D: Disk> Rig<'_, '_, D> {
                     ),
                 );
             }
-            let latest = pages.handle.latest();
-            if let Some(reading) = latest.filter(|reading| reading.sequence > before) {
+            // A reading under another number than the next shows a publication the case did not ask and
+            // ends the wait. Under the next number the reading is the case's own only where the receipt
+            // reads ended: one that left the receipt open answers another request, and the wait goes on
+            // until the case's request ends or the bound passes.
+            let behind = latest.filter(|reading| reading.sequence > before);
+            if let Some(reading) = behind.filter(|reading| ended || reading.sequence != before + 1)
+            {
                 break (now_us, reading);
             }
         };
         let sequence = reading.sequence;
         if sequence != before + 1 {
-            // The look's baseline is the number seen: a reading behind it is the first that can be the
-            // case's own command's.
-            pages.silent = Some(sequence);
+            // The number seen says that a publication the case did not ask came, and says nothing of the
+            // case's own command: the look reads the receipt of the case's request.
+            pages.silent = Some(own);
             return pageless(
                 at,
                 "out-of-sequence",
