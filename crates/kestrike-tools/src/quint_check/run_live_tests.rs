@@ -455,6 +455,8 @@ fn live_case_replay_rejects_a_changed_child_status() {
 
 #[test]
 fn a_signal_is_recorded_at_the_ready_line_and_none_once_the_run_has_ended() {
+    use crate::gameday::test_support::within_deadline;
+
     let scratch = Scratch::new("quint-run-live-marker");
     let log = scratch.0.join("quint.log");
     let ended = || {
@@ -485,16 +487,22 @@ fn a_signal_is_recorded_at_the_ready_line_and_none_once_the_run_has_ended() {
     fs::write(&log, "arg=session.qnt\nsignal-ready\n").unwrap();
     let late = Err(LATE.to_owned());
     assert_eq!(waited(&ended()), late, "a line read behind the run's end");
-    let (running, run) = mpsc::channel::<()>();
-    let mut running = Some(running);
-    let mut reads = ["arg=session.qnt\n", "arg=session.qnt\nsignal-ready\n"].into_iter();
-    let read = || {
-        running.take();
-        Ok(reads.next().expect("two readings").as_bytes().to_vec())
+    let ending = || {
+        let (running, run) = mpsc::channel::<()>();
+        let mut running = Some(running);
+        let mut reads = ["arg=session.qnt\n", "arg=session.qnt\nsignal-ready\n"].into_iter();
+        let read = || {
+            running.take();
+            Ok(reads.next().expect("two readings").as_bytes().to_vec())
+        };
+        let unheard = Interrupt::new();
+        let missed = signal_at_marker(read, &unheard, libc::SIGTERM, &run);
+        (missed, unheard.recorded())
     };
-    let missed = signal_at_marker(read, &quiet, libc::SIGTERM, &run);
+    let missed = within_deadline("the waiter's readings of a run that ends at a miss", ending);
     assert_eq!(
-        missed, late,
+        missed,
+        (late, None),
         "a run that ends at a miss, with the line behind it"
     );
     fs::remove_file(&log).unwrap();
@@ -505,8 +513,6 @@ fn a_signal_is_recorded_at_the_ready_line_and_none_once_the_run_has_ended() {
         "{unread}"
     );
     assert_eq!(quiet.recorded(), None);
-    let interrupt = Arc::new(Interrupt::new());
-    let heard = Arc::clone(&interrupt);
     let (running, run) = mpsc::channel::<()>();
     let readings = move || {
         let mut reads = [
@@ -521,16 +527,15 @@ fn a_signal_is_recorded_at_the_ready_line_and_none_once_the_run_has_ended() {
                 .next()
                 .expect("the waiter reads no log behind the line")
         };
+        let heard = Interrupt::new();
         let signaled = signal_at_marker(read, &heard, libc::SIGINT, &run);
-        (signaled, reads.len())
+        (signaled, reads.len(), heard.recorded())
     };
-    let (signaled, unread) = crate::gameday::test_support::within_deadline(
-        "the waiter's readings of a run that is running",
-        readings,
-    );
+    let (signaled, unread, recorded) =
+        within_deadline("the waiter's readings of a run that is running", readings);
     assert_eq!(signaled, Ok(()), "the wait lasts while its run is running");
     assert_eq!(unread, 0, "each reading ahead of the line is a miss");
-    assert_eq!(interrupt.recorded(), Some(libc::SIGINT));
+    assert_eq!(recorded, Some(libc::SIGINT));
     drop(running);
 }
 
