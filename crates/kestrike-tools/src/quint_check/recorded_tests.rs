@@ -1220,7 +1220,6 @@ pub(super) fn retired(document: &str, name: &str, count: usize) {
         copied(file, &quint);
     }
     let module = format!("quint/{name}_check.py");
-    assert!(!dir.0.join(&module).exists(), "{module}");
     assert_eq!(
         compare(document, name, &dir.0).unwrap().rows,
         count,

@@ -731,10 +731,15 @@ run's last state, an added run of the same recipe carries it:
 `watermark-run-refused-drop-keeps-the-adopted-floor` runs the recipe of
 `watermark-run-drop-refused-behind-another-writers-fifth-version`, and
 `crates/kestrike-tools/src/quint_check/watermark.rs` builds its outcome from the recorded run's
-outcome and the terms on the floor, the log's floor and the observation. A change of what the
+outcome and the terms on the floor, the log's floor, the observation and `obs`. A change of what the
 refused drop leaves behind goes to the added run. The family's test file holds each added
-watermark case to the SHA-256 of the input texts its verdict was read on, and passes over the
-model's digest while the model's blob differs from the recorded one, as `compare` does.
+watermark case to a recorded case of the family, which its row of the test's table names. The
+two share their argv, and the added case's fields are the recorded case's apart from its name,
+its `mutations`, `extra` and `recipe`, its `BOUND` setting, which is the recipe's length, and its
+`trace`, which for a violation is that length plus one. The row holds three SHA-256 digests: of
+the model's text behind the case's mutations, of `case.qnt`, which carries `BOUND`, `extra` and
+the recipe, and of the mutations. The test passes over the model's digest while the model's blob
+differs from the recorded one, as `compare` does.
 
 `control` of `crates/kestrike-tools/src/quint_check/recorded_tests.rs` compares the recordings of the
 families that hold one case row and one input row a case, `coverage_recorded.json` and

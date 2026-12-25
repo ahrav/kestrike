@@ -1819,13 +1819,15 @@ when the step's test selection or the nightly pin changes.
   0.33.0 and Apalache 0.62.1 with the 32-vCPU host's aarch64 builds of
   Node.js v24.22.3 and Temurin 21.0.12.1, `watermark-safety` 57 seconds
   there for 3,659,341 distinct states, where the entries behind this one
-  name the 16-vCPU host again as that host, and the 17 watermark cases of
+  name the 16-vCPU host again as that host, and 17 of the 18 watermark cases of
   `added_cases.json`, which that run does not hold and which took 97
-  case-seconds, 5 to 9 each, in one run of the family's 150 cases at eight
+  case-seconds, 5 to 9 each, in one run of 150 of the family's cases at eight
   workers one case at a time on such a 32-vCPU host under those builds,
   beside other work on the host, a run whose 1,075 case-seconds are the 97
   and the 978 that the 133 recorded cases took in it, each a sum of
-  case-seconds on a development host and no shard's elapsed time,
+  case-seconds on a development host and no shard's elapsed time, and the
+  eighteenth, which took 5 case-seconds in one run of eight of the family's
+  cases on such a host under those builds,
   the 225 standbys
   cases with the planned transfer, model-attachment-authority-ended's storm instance and its review
   fixes, each case's instance pruned to what the case reaches, which took
