@@ -164,7 +164,7 @@ reach each one.
 
 A reach case holds the states of its witness's shortest trace, the initial
 state among them, as a floor: the judge refuses a violation's trace of fewer
-states and passes a longer one. `LEAST` of
+states, and a longer trace meets the floor. `LEAST` of
 `crates/kestrike-tools/src/quint_check/session_cases.rs` holds the 29 counts,
 from 2 states for `witnessReboot` and `witnessRekey` to 12. A witness
 declaration is a line `  val witness<word> =` of the model, the one spelling
@@ -188,12 +188,22 @@ stands too high states its own in the refusal, as `holds K states`.
 the counts with the model's blob and the constants of their runs, and a case
 of the tools crate fails where either differs from the checkout's: an edit of
 the model or of the family's constants owes the 29 runs again in the same
-change. The lane searches with the registry's eight workers, whose first
-violation need not be a shortest one, so a case holds its count as a floor
-and no exact length, and a lane run passes on any trace of that count or
-more. The judge counts the states of a trace and does not read them: a log of
-enough ordered states that reaches no step of the witness passes it, and a
-log of two states passes the cases of `witnessReboot` and `witnessRekey`. A
+change. An edit of the model owes two more things in that change, and a case
+of the tools crate fails on each: the two logs of
+`crates/kestrike-tools/src/quint_check/session_reach_recorded.json`, recorded
+again with the model's blob as the record's head states, and the row of
+`ACTS` in `session_cases.rs` for each witness whose declaration gains, loses
+or changes `last.act == "<action>"`. The lane searches with the registry's
+eight workers, whose first violation need not be a shortest one, so a case
+holds its count as a floor and no exact length, and a lane run passes the
+floor on any trace of that count or more. The judge counts the states of a
+trace. For a reach case of one of the nine witnesses that `ACTS` lists, it
+also reads the event that the trace's last state binds to `session_last`,
+and refuses a log whose event names another action than the witness's, or
+none, as a top-level field. It reads no other event: a log of enough ordered
+states that reaches no step of the witness passes a case of the twenty other
+witnesses, and a log of two states that print no such binding passes the
+cases of `witnessReboot` and `witnessRekey`. A
 reach case's credit therefore rests on the log being the checker's own for
 the case's inputs, which the judge holds by their digests.
 
@@ -9675,7 +9685,7 @@ against the reconciler and not against the model: it compares the digest
 each trace records with the model file's bytes, reads the actions of the
 model's `step` from its text, and runs no state of the model.
 `bash scripts/tool.sh endbind_fixtures --quint QUINT --output DIR` writes the
-traces from that declaration. The model's 68 runner cases stand in the same
+traces from that declaration. The model's 69 runner cases stand in the same
 declaration; the runner's dispatch does not list the family, so `safety`
 below is checked only where a person runs those cases under
 `quint verify --backend tlc`.
@@ -9749,7 +9759,7 @@ The model leaves out, and so the replay of its traces does not show:
 | `WitnessHolds` | No gone mark's second read refuses over a moved entry: the entry a detach witness names stays as the witness left it until it is gone. |
 | `KindMovesForward` | An entry's kind stays, or moves from attach to ended or from ended to gone. |
 | `EndReturnsBehindItsWriteBack` | An end returns `ended` or `found` in the step that commits its write of the shard record at the version it read. |
-| `RefusedWritesNothing` | An end that holds a refusal of its volume read stands ahead of its shard read, which ends it, so it reaches no write. |
+| `RefusedWritesNothing` | An end that holds a refusal of its volume read stands ahead of its shard read, which ends it, so it reaches no write. An end at its volume write ends an attach under a named instance, and one at its shard write stands behind an entry that reads ended or gone. |
 
 ## Parked table model
 
