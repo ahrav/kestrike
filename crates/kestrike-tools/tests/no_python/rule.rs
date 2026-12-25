@@ -2292,10 +2292,12 @@ fn invoked(line: &str) -> Vec<String> {
         .collect()
 }
 
-/// A reading that takes no text of a string literal passes each line of the first table. Each
-/// line of the second names the letters and opens with no script line of an interpreter: a
-/// reading that looks for the letters anywhere in a literal that opens with `#!`, or for a
-/// script line anywhere in the text, takes one of them.
+/// A reading that takes no text of a string literal passes each line of the first table, and
+/// one whose search tells a raw literal by the letter ahead of its quote alone passes the raw
+/// literal with hash marks around its quotes. Each line of the second names the letters and
+/// opens with no script line of an interpreter: a reading that looks for the letters anywhere
+/// in a literal that opens with `#!`, or for a script line anywhere in the text, takes one of
+/// them.
 #[test]
 fn a_literal_whose_text_opens_with_a_script_line_of_an_interpreter_is_taken() {
     for line in [
@@ -2310,8 +2312,10 @@ fn a_literal_whose_text_opens_with_a_script_line_of_an_interpreter_is_taken() {
         // takes opens no escape of a line feed: the first line goes on behind either.
         r##"    plant("#!/bin/sh -c \"python3 tool\"");"##,
         r##"    plant("#!/opt/tools\\nightly/python");"##,
-        // In a raw literal a backslash and an `n` are two bytes of the first line.
+        // In a raw literal a backslash and an `n` are two bytes of the first line, with or
+        // without hash marks around its quotes.
         r##"    plant(r"#!/bin/sh\n -- python");"##,
+        r###"    plant(r#"#!/bin/sh\n -- python"#);"###,
         // A script line of another program hides no script line of an interpreter that opens
         // a second literal of the same source line.
         r##"    plant("#!/bin/sh\n", "#!/usr/bin/python");"##,
@@ -2712,7 +2716,13 @@ fn a_call_behind_an_arrow_beside_a_literal_s_form_is_one_finding_of_the_class_on
 /// backslash carries it on to. Two literals open on lines of the same bytes: a reading that
 /// tells a line of that class by its bytes, and not by its place, passes the second. A reading
 /// that reports each form of a literal's text on its own line gives the absolute path a
-/// starting line beside the line of the class.
+/// starting line beside the line of the class. In a text that opens with no script line the
+/// class takes no line, and an `exec` of an absolute path is a starting line on the line of
+/// the source that holds it: a reading that puts every such `exec` on the line on which its
+/// literal opens reports that line in its place. The line on which a literal opens stands
+/// once in the reading's list where its script line and, behind the form of a later line, an
+/// `exec` of an absolute path both stand on it: a reading that lists a line for each form
+/// that reaches it lists that line twice.
 #[test]
 fn a_form_of_a_literal_s_text_is_a_finding_on_the_line_of_the_source_that_holds_it() {
     let (first, second) = ("exec python3 first", "env python3 second");
@@ -2741,6 +2751,11 @@ fn a_form_of_a_literal_s_text_is_a_finding_on_the_line_of_the_source_that_holds_
         found(&format!("{script}\n{first}\n\");\n")),
         [starting(SOURCE, script), starting(SOURCE, first)]
     );
+    let twice = format!("{script}\n{first}\nexec /usr/bin/python3\n\");\n");
+    assert_eq!(
+        opened(twice.as_bytes()),
+        [script.as_bytes(), first.as_bytes()]
+    );
     let opened = r##"    plant("#!/bin/sh\n\"##;
     let absolute = r##"        exec /usr/bin/python3\n");"##;
     let bare = r##"        exec python3\n");"##;
@@ -2756,6 +2771,11 @@ fn a_form_of_a_literal_s_text_is_a_finding_on_the_line_of_the_source_that_holds_
     assert_eq!(
         found(&format!("{shell}\nexec /usr/bin/python3\n{first}\n\");\n")),
         [launching(SOURCE, shell), starting(SOURCE, first)]
+    );
+    let absolute = "exec /usr/bin/python3 tool";
+    assert_eq!(
+        found(&format!("{cooked}\n{absolute}\n\");\n")),
+        [starting(SOURCE, absolute)]
     );
 }
 
@@ -2774,7 +2794,13 @@ fn a_form_of_a_literal_s_text_is_a_finding_on_the_line_of_the_source_that_holds_
 /// a line feed at its end: a reading that reports every line of the source that the line of
 /// the text spans gives a finding for one of them. A literal that opens with such a backslash
 /// spells no byte on the line on which it opens. A carried line that opens on a later line of
-/// its literal stands on its own lines, and not on the line on which the literal opens.
+/// its literal stands on its own lines, and not on the line on which the literal opens. White
+/// space ahead of the backslash on the first line of the source of a carried line is the
+/// text's own, which no backslash takes, so that line is a starting line: a reading that
+/// sets the white space at the head of every line of the source aside passes it. In a raw
+/// literal a backslash at a line's end is a byte of the text and carries nothing on, so the
+/// form stands on its own line alone: a reading that carries a raw literal's line on gives
+/// the line below it as well.
 ///
 /// What stays: a script line that a backslash carries on is the first form on the line on
 /// which its literal opens, where its `#!` stands, and on no line behind it, and a line of the
@@ -2830,10 +2856,24 @@ fn a_form_of_a_line_that_a_backslash_carries_on_is_a_finding_on_each_line_that_h
     );
     let one = "    plant(\"set -e\nexec python3 run\n\");\n";
     assert_eq!(found(one), [starting(SOURCE, "exec python3 run")]);
+    let indented = "    plant(\"set -e\n  \\\n    exec python3 run\n\");\n";
+    assert_eq!(
+        found(indented),
+        [
+            starting(SOURCE, "  \\"),
+            starting(SOURCE, "    exec python3 run")
+        ]
+    );
+    let raw = "    plant(r#\"exec python3 run \\\n    echo done\n\"#);\n";
+    assert_eq!(
+        found(raw),
+        [starting(SOURCE, "    plant(r#\"exec python3 run \\")]
+    );
 }
 
 /// The bytes that a literal of the pieces below spells: the escape of a tab and of a line feed
-/// as those bytes, and a backslash at a line's end as nothing, with the white space behind it.
+/// as those bytes, and a backslash at a line's end as nothing, with the white space behind it,
+/// the carriage return of the line's end among it.
 fn decoded(text: &str) -> String {
     let mut held = String::new();
     let mut rest = text.chars().peekable();
@@ -3038,9 +3078,10 @@ fn a_rust_source_is_read_by_no_whole_word_scan() {
 /// line, as before, beside the starts below it. `#!` opens an inner attribute where the first
 /// byte behind it that is neither white space nor part of a comment that is no doc comment is
 /// `[`: such a line is cut with its source, so the form in an attribute's literal is found,
-/// and so is a constant whose name stands on that line and whose value stands on the next. A
-/// test of the line's first word alone takes the second attribute for an interpreter line and
-/// passes the constant.
+/// and so is a constant whose name stands on that line and whose value stands on the next,
+/// also where the comment ahead of the `[` holds a comment nested in it. A test of the line's
+/// first word alone takes the second attribute for an interpreter line and passes the
+/// constant, and a test that ends a block comment at its first close takes the third for one.
 #[test]
 fn a_source_s_interpreter_line_is_cut_by_neither_reading_and_hides_no_start_below_it() {
     let path = "tools/run.rs";
@@ -3074,10 +3115,13 @@ fn a_source_s_interpreter_line_is_cut_by_neither_reading_and_hides_no_start_belo
         [starting(path, attribute)]
     );
     let value = r##"    "/usr/bin/python3";"##;
-    assert_eq!(
-        read(&format!(
-            "#! /* c */ [doc = \"x\"] const START: &str =\n{value}\n"
-        )),
-        [launching(path, value)]
-    );
+    for opens in ["#! /* c */", "#! /* a /* b */ c */"] {
+        assert_eq!(
+            read(&format!(
+                "{opens} [doc = \"x\"] const START: &str =\n{value}\n"
+            )),
+            [launching(path, value)],
+            "{opens}"
+        );
+    }
 }

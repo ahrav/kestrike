@@ -1558,16 +1558,19 @@ fn a_row_for_a_line_that_the_class_on_a_name_took_in_the_first_parent_enters_onc
 
 /// The lines counted of a first parent are the lines that a form of a literal's text or of the
 /// code stands on, each once, whatever the class on a program's name takes of them. The first
-/// parent holds [`BOTH`] under a constant that names the interpreter in three sources. In the
+/// parent holds [`BOTH`] under a constant that names the interpreter in four sources. In the
 /// first the line stands twice with the same bytes: in the code, where both readings take it,
 /// and inside a raw literal, where the reading of a literal's text takes it alone. The second
 /// holds it in one of the rule's own two directories, where no literal's text is read. The
 /// third holds a start through the constant with no literal behind it, which the class alone
-/// takes. The read for the three paths gives the first source's two lines and no other. A
-/// count of the starting lines of the read alone gives one line; a count that adds each line
-/// of both readings whose bytes a finding of the class names gives three; a count of every
-/// line of the class gives the third source's line, and one that reads a literal's text in
-/// the rule's own directories gives the second's.
+/// takes. The fourth opens with an interpreter line that opens a block comment for a reader
+/// that cuts it as code. The read for the four paths gives the first source's two lines, the
+/// fourth's one and no other. A count of the starting lines of the read alone gives one line
+/// for the first source; a count that adds each line of both readings whose bytes a finding of
+/// the class names gives three for it; a count of every line of the class gives the third
+/// source's line, one that reads a literal's text in the rule's own directories gives the
+/// second's, and one whose second read cuts a source's interpreter line as code gives none
+/// for the fourth.
 #[test]
 fn a_first_parent_s_lines_are_those_of_a_form_once_each_whatever_the_class_takes() {
     use std::process::Stdio;
@@ -1576,16 +1579,20 @@ fn a_first_parent_s_lines_are_those_of_a_form_once_each_whatever_the_class_takes
 
     let repo = passing("no-python-range-classed-count");
     let runner = "const RUNNER: &str = \"python3\";\n\n";
-    let (own, alone, both) = (
+    let (own, alone, both, headed) = (
         "crates/kestrike-tools/tests/no_python/own.rs",
         "src/alone.rs",
         "src/both.rs",
+        "src/headed.rs",
     );
     added(&repo, own, &format!("{runner}fn run() {{\n{BOTH}\n}}\n"));
     let call = "fn run() {\n    Command::new(RUNNER);\n}\n";
     added(&repo, alone, &format!("{runner}{call}"));
     let text = format!("fn run() {{\n{BOTH}\n    plant(r#\"set -e\n{BOTH}\n\"#);\n}}\n");
     added(&repo, both, &format!("{runner}{text}"));
+    let header = "#!/usr/bin/env -S cargo /* script\n";
+    let body = format!("{runner}fn run() {{\n{BOTH}\n}}\n");
+    added(&repo, headed, &format!("{header}{body}"));
     let parent = repo.commit(NOTHING);
     let start = |args: &[&str], piped: bool| {
         let input = if piped { Stdio::piped() } else { Stdio::null() };
@@ -1593,12 +1600,18 @@ fn a_first_parent_s_lines_are_those_of_a_form_once_each_whatever_the_class_takes
         git.args(args).stdin(input);
         git.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
     };
-    let paths = [own.as_bytes(), alone.as_bytes(), both.as_bytes()];
+    let paths = [
+        own.as_bytes(),
+        alone.as_bytes(),
+        both.as_bytes(),
+        headed.as_bytes(),
+    ];
     let tree = Tree::Commit(&parent);
     let line = (both.as_bytes().to_vec(), BOTH.as_bytes().to_vec());
+    let behind = (headed.as_bytes().to_vec(), BOTH.as_bytes().to_vec());
     assert_eq!(
         started_of(&start, tree, &paths, LISTING, &mut { usize::MAX }),
-        Ok(vec![line.clone(), line])
+        Ok(vec![line.clone(), line, behind])
     );
 }
 
