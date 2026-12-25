@@ -6005,12 +6005,11 @@ fn a_registrant_under_a_removed_mark_s_number_reads_ended_and_the_takeover_preem
     for len in [MAX_EVENTS, MAX_EVENTS - 1] {
         let mut volume = with_c();
         let front = [
-            (EventKind::Detach, d_host(), None),
-            (EventKind::Detach, d_host(), None),
             (EventKind::Gone, b_host(), Some(instance_of(b_host()))),
             (EventKind::Detach, b_host(), None),
         ];
-        (volume.pairs.iter_mut()).for_each(|pair| pair.attach += front.len() as u32);
+        let (gone, mark) = (2, 3);
+        (volume.pairs.iter_mut()).for_each(|pair| pair.attach += gone + front.len() as u32);
         let planted = front.map(|(kind, host, instance)| AttachmentEvent {
             seq: 0,
             kind,
@@ -6019,12 +6018,11 @@ fn a_registrant_under_a_removed_mark_s_number_reads_ended_and_the_takeover_preem
             instance,
         });
         volume.events.splice(0..0, planted);
-        (volume.events.iter_mut().zip(0..)).for_each(|(entry, seq)| entry.seq = seq);
-        volume.next = volume.events.len() as u32;
+        (volume.events.iter_mut().zip(gone..)).for_each(|(entry, seq)| entry.seq = seq);
+        volume.next = gone + volume.events.len() as u32;
         while volume.events.len() < len {
             volume.push(EventKind::Detach, d_host(), ERA).unwrap();
         }
-        let (gone, mark) = (2, 3);
         let late = Pair {
             key: attachment_key(mark).unwrap(),
             ..b_pair()

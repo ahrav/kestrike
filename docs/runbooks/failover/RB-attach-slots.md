@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 35 |
+| Revision | 36 |
 | Status | DRAFT |
 | Outcome | The stall's cause is named and removed by the act its section states, and the loop's own reclamation frees the slot; this runbook has no reclaim command. |
 | Applies to / excludes | A shard whose standby attach is closed by an attach bound, and the three stalls an operator can act on. Excludes a full census ([RB-census](RB-census.md)). |
@@ -221,9 +221,10 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
     fence's mark whose gone entry the record no longer holds. Only an `Ended` entry turns gone, so no reclaim
     frees that host and stall 2 has no entry to read. A detach that binds no instance, a mark among them,
     leaves the record by one write alone: a takeover fence's mark, written on a record of `MAX_EVENTS` (16)
-    entries, removes the record's leading run (`VolumeRecord::leading_run` in `failover/records.rs`; the
-    `KeyTaken` bullet below states the run and what ends it). The detach leaves with that run once every
-    event ahead of it in the record is a gone entry of the run or another such detach; the host then holds no
+    entries, removes the oldest event of the record's leading run (`VolumeRecord::leading_run` in
+    `failover/records.rs`; the `KeyTaken` bullet below states the run and what ends it) and each such detach right
+    behind it. The detach leaves with one of those writes once every event ahead of it in the record is a gone entry
+    of the run or another such detach; the host then holds no
     event of the record and reads as a host with no entry. A force-detach joins no run and stays. No operator
     act frees the host on this tree; escalate to `{escalation_owner}` with the record. The loop moves a census
     entry off such a host to another candidate, so a shard reads this bound only while no other candidate takes
@@ -250,8 +251,10 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
     host it fenced, a detach of that host that binds no instance, behind the host's ended entry
     (`Reconciler::mark_deposed` in `failover/reconcile.rs`), and each standby that follows leaves one attach entry, so a volume that takes
     fenced takeovers fills with marks as well as with entries. A standby attach sheds one gone entry and no
-    mark. A mark leaves with the record's leading run alone, which the next fence's mark removes when it is
-    written on a record of `MAX_EVENTS` entries (`VolumeRecord::leading_run` in `failover/records.rs`): from
+    mark. A mark leaves with the record's leading run alone. The next fence's mark, written on a record of
+    `MAX_EVENTS` entries, removes the oldest event of that run and each detach that binds no instance right behind it,
+    and leaves the rest of the run to later marks (`mark_drops` in `failover/reconcile.rs`), so at most one entry that
+    binds an instance goes for each mark. The run (`VolumeRecord::leading_run` in `failover/records.rs`) stands from
     the record's first event on, each gone entry that binds the fenced host's instance or an instance that
     both listings of that mark omit, and each detach that binds no instance, up to the first other event. With
     an empty run that write removes one gone entry the record can shed under the same listings, and with no

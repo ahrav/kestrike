@@ -2094,7 +2094,17 @@ impl VolumeRecord {
         attaching: Option<Host>,
         candidates: impl Iterator<Item = usize>,
     ) -> Option<usize> {
-        candidates.min_by_key(|&at| self.shed_closes(at, attaching))
+        self.sheds(attaching, candidates).into_iter().next()
+    }
+
+    pub(crate) fn sheds(
+        &self,
+        attaching: Option<Host>,
+        candidates: impl Iterator<Item = usize>,
+    ) -> Vec<usize> {
+        let mut order: Vec<usize> = candidates.collect();
+        order.sort_by_key(|&at| self.shed_closes(at, attaching));
+        order
     }
 
     /// `shed_closes` reads true for the gone entry at `at` when it stands directly behind its host's takeover-fence mark,

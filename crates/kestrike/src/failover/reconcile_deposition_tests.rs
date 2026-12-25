@@ -1569,7 +1569,26 @@ fn the_mark_at_the_cap_drops_the_leading_run_or_one_gone_entry_and_refuses_with_
         [&'a [String]; 2],
         Option<usize>,
     );
-    let rows: [Row<'_>; 10] = [
+    let gone = |n: u64| event(Gone, generated(n), Some(instance_of(generated(n))));
+    let run = [gone(1), gone(2), gone(3)];
+    let paired = [gone(1), event(Detach, generated(1), None), gone(2), gone(3)];
+    let rows: [Row<'_>; 12] = [
+        (
+            "the oldest of a run of three gone entries",
+            &run,
+            &[],
+            16,
+            [shows_c; 2],
+            Some(1),
+        ),
+        (
+            "the oldest gone entry of a run with the mark right behind it",
+            &paired,
+            &[],
+            16,
+            [shows_c; 2],
+            Some(2),
+        ),
         (
             "an orphaned mark",
             &[mark_b],
@@ -2429,7 +2448,7 @@ impl Owing {
                 let alone = alone.filter(|&(at, _)| picked >> at & 1 == 1);
                 let alone: Vec<Host> = alone.map(|(_, &host)| host).collect();
                 for shared in &gone {
-                    for (run, len) in (0..=2).flat_map(|run| (13..=16).map(move |len| (run, len))) {
+                    for (run, len) in (0..=3).flat_map(|run| (13..=16).map(move |len| (run, len))) {
                         let base = hosts.len() + 1 + 2 * alone.len() + run + shared.len();
                         if base > len {
                             continue;
@@ -2456,8 +2475,9 @@ impl Owing {
     fn stored(&self) -> Shared {
         use EventKind::{Attach, Detach, Gone};
         let owner = shard_record().owner;
-        let x = generated(2);
-        let run = [event(Gone, x, Some(instance_of(x))), event(Detach, x, None)];
+        let (w, x) = (generated(9), generated(2));
+        let gone = |host: Host| event(Gone, host, Some(instance_of(host)));
+        let run = [gone(w), gone(x), event(Detach, x, None)];
         let alone = self.alone.iter().flat_map(|&host| {
             let gone = event(Gone, host, Some(instance_of(host)));
             [event(Attach, host, None), gone]
@@ -2465,7 +2485,7 @@ impl Owing {
         let others: Vec<Host> = self.hosts.iter().copied().filter(|&h| h != owner).collect();
         let gone = self.shared.iter().zip(5..);
         let set = Set {
-            front: run[2 - self.run..].iter().copied().chain(alone).collect(),
+            front: run[3 - self.run..].iter().copied().chain(alone).collect(),
             behind: gone
                 .map(|(&bound, at)| event(Gone, generated(at), Some(bound)))
                 .collect(),
@@ -2516,8 +2536,17 @@ fn each_owed_mark_lands_in_every_order_exactly_where_the_shared_rows_cover_the_h
                 }
                 assert_eq!(ended, Ok(()), "{row}: the End of {host:?}");
                 listed.retain(|&instance| instance != instance_of(host));
+                let before = volume_now(&store);
                 let marked = mark(&mut steps, host, &listed);
-                let full = volume_now(&store).events.len() == 16;
+                let after = volume_now(&store);
+                let left = |entry: &&AttachmentEvent| after.event(entry.seq).is_none();
+                let bound = before.events.iter().filter(left);
+                let bound = bound.filter(|entry| entry.instance.is_some()).count();
+                assert!(
+                    bound <= 1,
+                    "{row}: {host:?}'s mark removed {bound} bound rows"
+                );
+                let full = after.events.len() == 16;
                 let waits =
                     marked == Err(ReconcileError::Conflict) && full && !owing.alone.contains(&host);
                 assert!(marked == Ok(()) || waits, "{row}: {host:?}: {marked:?}");

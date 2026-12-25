@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-volume-replacement-actuation-one-row-a-detach",
+  "kind": "contract-change",
+  "changed": "The invariant of zone-loop-volume-replacement-actuation changes at the row of each detach that the loss flip's displaced write appends. On a full record that write removed the whole leading run. Behind a stop between that write and the shard's write, a late attach of an instance whose gone entry had left read as foreign for as long as it was listed, and the flip never landed. Each detach now takes the oldest event of the run and the detaches with no instance right behind it. The kind is ebs, a shared Multi-Attach volume. nvme and hdd take no change: the plan holds none of these steps for a shard record of Instance or Attached reach (SINGLE-REACH-ONE-HOST in failover::reconcile).",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-volume-replacement-actuation",
+    "reason": "The invariant states it in \"from the oldest event of the record's leading run or one removable gone entry where the record is full\". failover::zone_loop::tests::takeover_fence::a_late_attach_of_a_gone_entry_behind_a_flip_cut_between_its_two_writes_is_detached_and_the_flip_lands stops the process between the two writes, lists the instance of a gone entry of the run and holds that the loop detaches it and the flip lands with no Foreign alarm. It reaches no flip where the whole run leaves."
+  }
+}

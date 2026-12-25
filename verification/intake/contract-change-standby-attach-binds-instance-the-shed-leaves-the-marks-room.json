@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-standby-attach-binds-instance-the-shed-leaves-the-marks-room",
+  "kind": "contract-change",
+  "changed": "The invariant of standby-attach-binds-instance changes at the gone entry that a full record sheds for a new attach. The preferred entry was the only one tried, so behind the owner's end an attach was refused where shedding another entry would have left each owed mark its row. The write now takes the first entry in the same order that leaves the room. Beside a live owner it takes the entry it took before. A bare mark at the record's front has a second source where a mark takes a host's gone entry and the host's own mark does not stand right behind it. The kind is ebs, a shared Multi-Attach volume. nvme and hdd take no change: the plan holds none of these steps for a shard record of Instance or Attached reach (SINGLE-REACH-ONE-HOST in failover::reconcile).",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "standby-attach-binds-instance",
+    "reason": "The invariant states it in \"while the owner holds no live attach the first in that order that leaves each owed mark of the takeover fence its room\". failover::zone_loop::tests::takeover_set::an_attach_at_the_cap_sheds_the_gone_entry_that_leaves_the_owed_mark_its_row holds the two orders of the entries and the record where neither leaves the room, and fails where one entry alone is tried."
+  }
+}

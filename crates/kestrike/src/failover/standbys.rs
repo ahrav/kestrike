@@ -58,7 +58,7 @@
 
 use crate::failover::attachments::InstanceId;
 use crate::failover::bounds::Bounds;
-use crate::failover::reconcile::{attach_fits, bound};
+use crate::failover::reconcile::{attach_successor, bound, designable};
 use crate::failover::records::{
     ATTEMPTS_MAX, CodecError, ERA, EventKind, Host, MAX_ATTACHED, MAX_EVENTS, Reach, Reader,
     Record, ShardRecord, SuccessorRule, VolumeId, VolumeRecord, attachment_key, head,
@@ -614,19 +614,26 @@ pub(crate) fn mark_reserved(
     record: &ShardRecord,
     (host, instance): (Host, Option<InstanceId>),
 ) -> bool {
-    let attached = || {
+    let attach = |shed: Option<usize>| {
         let mut next = volume.clone();
-        if volume.events.len() >= MAX_EVENTS {
-            let shed = volume.preferred_shed(Some(host), volume.removable_gone(host))?;
-            next.events.remove(shed);
+        if let Some(at) = shed {
+            next.events.remove(at);
         }
         next.push(EventKind::Attach, host, ERA)?;
         next.events.last_mut()?.instance = instance;
         Some(next)
     };
-    let fits = |next: VolumeRecord| attach_fits(&next, record, host, |gone| !bound(&next, gone));
-    let new = host != record.owner && volume.live(host).is_none();
-    new && volume.live(record.owner).is_none() && attached().is_some_and(|next| !fits(next))
+    if host == record.owner {
+        return false;
+    }
+    if volume.live(host).is_some() {
+        return !designable(volume, record, host);
+    }
+    let gone = volume.removable_gone(host);
+    let leaves = |next: &VolumeRecord, gone| !bound(next, gone);
+    let open = volume.events.len() < MAX_EVENTS || volume.removable_gone(host).next().is_some();
+    open && volume.live(record.owner).is_none()
+        && attach_successor(volume, record, host, gone, attach, leaves).is_none()
 }
 
 /// Whether `host`'s own entries of `volume` admit no new attach of it ([`Closed::OwnEntry`]): `host` holds no live

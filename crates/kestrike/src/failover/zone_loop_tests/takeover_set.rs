@@ -1498,3 +1498,155 @@ fn an_end_judged_over_an_unpaired_attach_keeps_an_entry_that_enrolls_ahead_of_it
         assert_eq!(cell.shard(1).owner, owner, "{row}");
     }
 }
+
+#[test]
+fn a_new_attach_leaves_room_behind_each_live_host_that_a_designation_would_take() {
+    for (len, admitted) in [(13, false), (12, true)] {
+        let (mut cell, owner) = fenced_cell();
+        let third = free_host(&cell, &[]);
+        let fresh = free_host(&cell, &[third]);
+        attach(&mut cell, third);
+        end(&cell, owner);
+        plant_volume(&cell, 1, |held| {
+            let own = held.events.iter_mut().find(|entry| entry.host == owner);
+            own.unwrap().instance = Some(instance(owner.get()));
+            let older = held.events.iter_mut().find(|entry| entry.host == third);
+            older.unwrap().instance = None;
+            for kind in [EventKind::Gone, EventKind::Attach] {
+                let seq = held.push(kind, third, ERA).unwrap();
+                held.events.last_mut().unwrap().instance = Some(instance(third.get()));
+                let pair = held.pairs.iter_mut().find(|pair| pair.host == third);
+                pair.unwrap().attach = seq;
+            }
+        });
+        fill_to(&cell, crate::failover::sim::host(77), len);
+        attaches(&cell, fresh, admitted, &format!("{len} events"));
+    }
+}
+
+fn attaches(cell: &Cell, fresh: Host, admitted: bool, name: &str) {
+    use super::actuate::reconciler_client;
+    use crate::failover::reconcile::{Binding, ReconcileError, Reconciler, StandbyGate};
+    use crate::failover::standbys::Attach;
+    let before = cell.volume(1);
+    let bounds = *cell.bounds.bounds();
+    let candidate = (fresh, Some(instance(fresh.get())));
+    let planned = Attach::reserving(&before, &cell.shard(1), candidate, &bounds);
+    assert_eq!(planned == Attach::Open, admitted, "{name}: the plan");
+    let peers = cell.fixture.directory().peers();
+    let binding = Binding {
+        instance: instance(fresh.get()),
+        unbound: &peers,
+        listing: Some(&[]),
+    };
+    let mut steps = Reconciler::new(reconciler_client(cell.store()));
+    let (gate, active) = (StandbyGate::qualified(), cell.shard(1).active);
+    let recorded = steps.record_standby(&gate, shard(1), active, fresh, ERA, &bounds, &binding);
+    let refused = (!admitted).then_some(ReconcileError::Conflict);
+    assert_eq!(recorded.err(), refused, "{name}");
+    assert_eq!(cell.volume(1) == before, !admitted, "{name}");
+}
+
+#[test]
+fn an_attach_at_the_cap_sheds_the_gone_entry_that_leaves_the_owed_mark_its_row() {
+    use crate::failover::records::MAX_EVENTS;
+    let far = crate::failover::sim::host(78);
+    for (name, first, second, kept) in [
+        ("the second entry", Some(far), None, Some(far)),
+        ("the first entry", None, Some(far), Some(far)),
+        ("neither entry", None, None, None),
+    ] {
+        let (cell, owner) = fenced_cell();
+        let fresh = free_host(&cell, &[]);
+        end(&cell, owner);
+        plant_volume(&cell, 1, |held| {
+            let own = held.events.iter_mut().find(|entry| entry.host == owner);
+            own.unwrap().instance = Some(instance(owner.get()));
+            held.push(EventKind::Detach, owner, ERA).unwrap();
+            for (bound, host) in [(first, 79), (second, 80)] {
+                let host = crate::failover::sim::host(host);
+                held.push(EventKind::Gone, host, ERA).unwrap();
+                let bound = instance(bound.unwrap_or(fresh).get());
+                held.events.last_mut().unwrap().instance = Some(bound);
+            }
+        });
+        fill_to(&cell, crate::failover::sim::host(77), MAX_EVENTS);
+        attaches(&cell, fresh, kept.is_some(), name);
+        let held = cell.volume(1);
+        let gone = held
+            .events
+            .iter()
+            .filter(|entry| entry.kind == EventKind::Gone);
+        let gone: Vec<_> = gone.map(|entry| entry.instance).collect();
+        if let Some(kept) = kept {
+            assert_eq!(gone, [Some(instance(kept.get()))], "{name}");
+        }
+    }
+}
+
+#[test]
+fn a_designation_behind_the_owner_s_end_takes_a_live_host_only_where_the_owed_marks_have_room() {
+    use super::actuate::reconciler_client;
+    use super::observe::ZONE;
+    use crate::failover::reconcile::{ReconcileError, Reconciler, StandbyGate};
+    use crate::failover::records::MAX_EVENTS;
+    use crate::failover::standbys::{Attach, Population};
+    for (free, owner_live, named, admitted) in [
+        (1, false, false, false),
+        (2, false, false, true),
+        (1, true, false, true),
+        (1, false, true, true),
+    ] {
+        let name = format!("{free} free, owner live {owner_live}, named {named}");
+        let (mut cell, owner) = fenced_cell();
+        let standby = cell.shard(1).standby.unwrap();
+        let third = free_host(&cell, &[]);
+        attach(&mut cell, third);
+        let candidate = if named { standby } else { third };
+        plant_volume(&cell, 1, |held| {
+            let own = held.events.iter_mut().find(|entry| entry.host == owner);
+            own.unwrap().instance = Some(instance(owner.get()));
+        });
+        if !owner_live {
+            end(&cell, owner);
+        }
+        fill_to(&cell, crate::failover::sim::host(77), MAX_EVENTS - free);
+        let bounds = *cell.bounds.bounds();
+        let entry = (candidate, Some(instance(candidate.get())));
+        let read = Attach::reserving(&cell.volume(1), &cell.shard(1), entry, &bounds);
+        assert_eq!(read == Attach::Live, admitted, "{name}: the plan");
+        let mut steps = Reconciler::new(reconciler_client(cell.store()));
+        let gate = StandbyGate::qualified();
+        if !owner_live {
+            super::takeover_fence::plant_shard(&cell, |record| {
+                record.standby = named.then_some(standby)
+            });
+        }
+        let roomy = crate::failover::standbys::tests::roomy(candidate);
+        let live = cell.volume(1);
+        plant_volume(&cell, 1, |held| {
+            held.events.retain(|entry| entry.host.get() != 77)
+        });
+        let target = Target::of(&cell.shard(1));
+        let slot = steps.reserve(
+            &gate,
+            &Population { cap: 8 },
+            &bounds,
+            ZONE,
+            shard(1),
+            target,
+            &roomy,
+            |_| None,
+            |_| true,
+        );
+        let slot = slot.unwrap_or_else(|error| panic!("{name}: {error:?}"));
+        plant_volume(&cell, 1, |held| *held = live);
+        let designated = steps
+            .designate(&gate, &slot, cell.shard(1).active)
+            .map(drop);
+        let refused = (!admitted).then_some(ReconcileError::Conflict);
+        assert_eq!(designated.err(), refused, "{name}");
+        let now = cell.shard(1).standby;
+        assert_eq!(now == Some(candidate), admitted, "{name}: {now:?}");
+    }
+}

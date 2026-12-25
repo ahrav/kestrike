@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-standby-designation-names-one-enrolled-host-marks-room",
+  "kind": "contract-change",
+  "changed": "The invariant of standby-designation-names-one-enrolled-host changes at the hosts that a designation takes behind the owner's end. A host attached while the owner lived was named although the volume record had no row for each mark that its takeover needs, so the fence ended no host and the takeover waited for good. The reservation reads such a host Closed, and Reconciler::designate refuses it Conflict with no write. The host that the record already names, and each designation beside a live owner, are as before. The kind is ebs, a shared Multi-Attach volume. nvme and hdd take no change: the plan holds none of these steps for a shard record of Instance or Attached reach (SINGLE-REACH-ONE-HOST in failover::reconcile).",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "standby-designation-names-one-enrolled-host",
+    "reason": "The invariant states it in \"only where each owed mark of the takeover fence has room with that host exempt\". failover::zone_loop::tests::takeover_set::a_designation_behind_the_owner_s_end_takes_a_live_host_only_where_the_owed_marks_have_room holds the plan and the writer over one and two free rows, beside a live owner and for the named standby, and fails where either clause is taken out."
+  }
+}

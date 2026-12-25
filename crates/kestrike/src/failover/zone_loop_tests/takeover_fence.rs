@@ -1463,7 +1463,7 @@ fn twenty_fenced_takeover_cycles_on_one_volume_each_commit_their_end_and_mark_wi
     let (mut cell, _) = fenced_cell();
     let bounds = *cell.bounds.bounds();
     let first = cell.volume(1).next;
-    let (mut full, mut shorter) = (0, 0);
+    let mut full = 0;
     for cycle in 0..CYCLES {
         let (owner, standby) = (cell.shard(1).owner, cell.shard(1).standby.unwrap());
         let before = cell.volume(1);
@@ -1481,7 +1481,15 @@ fn twenty_fenced_takeover_cycles_on_one_volume_each_commit_their_end_and_mark_wi
         assert_eq!(held.deposed(owner), fenced, "cycle {cycle}: {held:?}");
         assert_eq!(held.next, before.next + 1, "cycle {cycle}: the mark alone");
         assert!(held.events.len() <= MAX_EVENTS, "cycle {cycle}: {held:?}");
-        shorter += u32::from(held.events.len() < before.events.len());
+        let left = before
+            .events
+            .iter()
+            .filter(|entry| held.event(entry.seq).is_none());
+        let bound = left.filter(|entry| entry.instance.is_some()).count();
+        assert!(
+            bound <= 1,
+            "cycle {cycle}: the mark removed {bound} bound entries"
+        );
         assert_eq!(take_over(&cell, 1), standby, "cycle {cycle}");
         let mut gone = false;
         let mut ticks = 0;
@@ -1508,7 +1516,6 @@ fn twenty_fenced_takeover_cycles_on_one_volume_each_commit_their_end_and_mark_wi
     }
     assert_eq!(cell.volume(1).next, first + 2 * CYCLES);
     assert!(full >= 5, "{full} fences began at a full record");
-    assert!(shorter >= 5, "{shorter} marks left the record shorter");
     cell.clean();
 }
 
@@ -1789,10 +1796,7 @@ fn marked_past_a_bare_detach() -> (Cell, Host) {
     });
     let held = cell.volume(1);
     assert!(marked(&held, owner), "no mark within {TICKS} ticks");
-    assert_eq!(
-        (held.latest(third), held.events.len()),
-        (None, MAX_EVENTS - 1)
-    );
+    assert_eq!((held.latest(third), held.events.len()), (None, MAX_EVENTS));
     assert_eq!(Closed::of(&held, third, &bounds), None, "{held:?}");
     take_over(&cell, 1);
     (cell, third)
@@ -1833,6 +1837,49 @@ fn a_host_closed_behind_a_bare_detach_takes_a_new_entry_once_the_mark_at_the_cap
     let entry = held.live(third).and_then(|seq| held.event(seq));
     let bound = entry.map(|entry| (entry.seq, entry.instance));
     assert_eq!(bound, Some((before.next, Some(instance(third.get())))));
+}
+
+#[test]
+fn a_late_attach_of_a_gone_entry_behind_a_flip_cut_between_its_two_writes_is_detached_and_the_flip_lands()
+ {
+    use super::replace::{FLIP_TICKS, fenced, flipped, lost_zone};
+    use EventKind::Gone;
+    let (mut cell, lost) = lost_zone();
+    let named = cell.shard(1).standby.unwrap();
+    let third = (1..=4).filter_map(Host::new);
+    let third = third.filter(|host| ![cell.shard(1).owner, named].contains(host));
+    let third = third.last().unwrap();
+    plant_front(
+        &mut cell,
+        &[(Gone, 41, true), (Gone, 42, true), (Gone, 43, true)],
+        &[],
+    );
+    fenced(&mut cell);
+    cell.unenrolled.push(third.get());
+    plant_volume(&cell, 1, |held| {
+        let entry = held.events.last_mut().unwrap();
+        (entry.kind, entry.host) = (EventKind::Attach, third);
+        entry.instance = Some(instance(third.get()));
+    });
+    let displaced = cell.shard(1).active;
+    let faults = cell.faults.clone();
+    let cut = Box::new(move || faults.borrow_mut().dead = true);
+    *cell.after.borrow_mut() = Some((Key::Volume(displaced), cut));
+    cell.run_until(FLIP_TICKS, |cell| cell.after.borrow().is_none());
+    assert!(
+        cell.after.borrow().is_none() && !flipped(&cell, &lost),
+        "no cut"
+    );
+    let held = cell.volume(1);
+    assert!(held.marked(third).is_some(), "{held:?}");
+    let late = instance(43).as_str().to_owned();
+    attachments(&mut cell).push(late.clone());
+    let outcomes = cell.run_until(FLIP_TICKS, |cell| flipped(cell, &lost));
+    let foreign = outcomes
+        .iter()
+        .filter(|of| of.verdict == Verdict::Alarm(Reason::Foreign));
+    assert_eq!(foreign.count(), 0);
+    assert!(flipped(&cell, &lost), "no flip behind the late attach");
 }
 
 #[test]
