@@ -8,7 +8,7 @@ use super::pci::{Access, Command, Function, attribute};
 use crate::bind::Host;
 
 /// A scratch function directory, an entry of the crate's checked scratch base, whose `config` is 256 bytes with the command register `command` and, when `capabilities` is `Some(flr)`, a power-management capability then a PCI Express capability whose function-level-reset bit is `flr`.
-pub(super) struct Dir(pub(super) PathBuf);
+pub(crate) struct Dir(pub(crate) PathBuf);
 
 /// The command register of the scripted function in `dir`: the two bytes at offset 4 of its `config` and no byte more, so the read ends on a backing that has no end. `None` where they cannot be read.
 pub(super) fn command_at(dir: &Path) -> Option<u16> {
@@ -36,14 +36,14 @@ fn function_files(dir: &Path, command: u16, capabilities: Option<bool>) {
 }
 
 impl Dir {
-    pub(super) fn new(command: u16, capabilities: Option<bool>) -> Self {
+    pub(crate) fn new(command: u16, capabilities: Option<bool>) -> Self {
         let base = crate::bind::fixture::temp_base();
         let dir = crate::scratch::own_dir(&base, "pci-fixture", 0o700);
         function_files(&dir, command, capabilities);
         Self(dir)
     }
 
-    pub(super) fn command(&self) -> u16 {
+    pub(crate) fn command(&self) -> u16 {
         self.command_read().unwrap()
     }
 
@@ -53,7 +53,7 @@ impl Dir {
     }
 
     /// Writes `command` as the command register, as a function does whose register changes under its driver.
-    pub(super) fn set_command(&self, command: u16) {
+    pub(crate) fn set_command(&self, command: u16) {
         let config = fs::OpenOptions::new()
             .write(true)
             .open(self.0.join("config"));

@@ -152,6 +152,8 @@ mod containment_tests;
 mod dataplane;
 #[cfg(test)]
 mod dataplane_tests;
+#[cfg(test)]
+mod device_file;
 mod dma;
 mod ena;
 #[cfg(test)]
@@ -176,7 +178,7 @@ mod mempool_tests;
 pub(crate) mod mock;
 mod pci;
 #[cfg(test)]
-mod pci_tests;
+pub(crate) mod pci_tests;
 mod recovery;
 mod registration;
 #[cfg(test)]
@@ -210,6 +212,8 @@ pub use dataplane::{
 };
 #[cfg(test)]
 pub(crate) use dataplane::{StopFailure, watched};
+#[cfg(test)]
+pub(crate) use device_file::{DeviceFile, Unopened};
 pub use dma::{DmaMode, DmaPolicy, DmaReport, IovaMode};
 #[cfg(test)]
 pub(crate) use ena::CAUSE_TURNS;
@@ -228,7 +232,7 @@ pub use mempool::{MempoolError, OpsReport, PacketMempool};
 #[cfg(test)]
 pub(crate) use mempool::{OpsState, Role};
 #[cfg(test)]
-pub(crate) use pci::BUS_MASTER;
+pub(crate) use pci::{BUS_MASTER, Command, MEMORY};
 pub use recovery::{RecoveryEpisode, RecoveryStage, RecoveryWatch};
 pub use registration::{
     ArenaRegistration, Capacity, DeviceLease, DeviceStopped, Memlock, RegistrationError,

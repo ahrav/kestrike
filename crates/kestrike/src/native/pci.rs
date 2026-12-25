@@ -33,12 +33,17 @@
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::fd::AsFd;
+#[cfg(test)]
+use std::os::fd::IntoRawFd;
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::Path;
 
 use crate::bind::{Host, local_fs};
 
 const COMMAND: u64 = 0x04;
+/// Memory-space enable: the function decodes its memory registers only while this bit of the command register is set.
+#[cfg(test)]
+pub(crate) const MEMORY: u16 = 1 << 1;
 pub(crate) const BUS_MASTER: u16 = 1 << 2;
 const STATUS: u64 = 0x06;
 const CAPABILITIES_LISTED: u16 = 1 << 4;
@@ -202,6 +207,26 @@ impl Command {
         }
     }
 
+    /// Whether the function advertises function-level reset in its PCI Express capability, read through `config` alone.
+    ///
+    /// # Errors
+    ///
+    /// The I/O error of a read of `config`.
+    #[cfg(test)]
+    pub(crate) fn flr(&self) -> io::Result<bool> {
+        flr_capable(&self.config)
+    }
+
+    /// Closes `config` and returns the close's own result, as [`closed`] reads it.
+    ///
+    /// # Errors
+    ///
+    /// As [`closed`].
+    #[cfg(test)]
+    pub(crate) fn close(self) -> io::Result<()> {
+        closed(self.config)
+    }
+
     /// Reads the command register, whose [`BUS_MASTER`] bit a stop
     /// certificate records.
     ///
@@ -259,6 +284,21 @@ fn read_u16(config: &File, at: u64) -> io::Result<u16> {
     let mut bytes = [0; 2];
     config.read_exact_at(&mut bytes, at)?;
     Ok(u16::from_le_bytes(bytes))
+}
+
+/// Closes `file` and returns the close's own result, which a drop of the descriptor discards: a proof that ends with every descriptor of a function closed reads each close.
+///
+/// # Errors
+///
+/// The error `close` reports. The descriptor is released either way: Linux frees the number before it reports a failed close.
+#[cfg(test)]
+pub(super) fn closed(file: File) -> io::Result<()> {
+    let descriptor = file.into_raw_fd();
+    // SAFETY: `descriptor` is the number `file` owned alone and gave up, so nothing else closes it.
+    match unsafe { libc::close(descriptor) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
 }
 
 /// How [`attribute`] opens a path: the whole of what its caller chooses of the open.
