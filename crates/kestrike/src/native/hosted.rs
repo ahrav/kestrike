@@ -1593,6 +1593,7 @@ pub(crate) type Stream = Box<dyn Write + Send>;
 pub(crate) struct Streams {
     pub(crate) out: Stream,
     pub(crate) err: Stream,
+    pub(crate) swept: Stream,
 }
 
 impl Streams {
@@ -1606,9 +1607,11 @@ impl Streams {
     fn standard() -> std::io::Result<Self> {
         let out = std::io::stdout().as_fd().try_clone_to_owned()?;
         let err = std::io::stderr().as_fd().try_clone_to_owned()?;
+        let swept = err.try_clone()?;
         Ok(Self {
             out: Box::new(File::from(out)),
             err: Box::new(File::from(err)),
+            swept: Box::new(File::from(swept)),
         })
     }
 }
@@ -2016,6 +2019,7 @@ pub(crate) struct Locked<'a> {
     pub(crate) run: &'a str,
     pub(crate) mappings: &'a Mappings,
     pub(crate) locks: Locks,
+    pub(crate) swept: Vec<String>,
 }
 
 /// The error of a ready that went unreported for the reason `error`.
@@ -2067,7 +2071,9 @@ pub(crate) fn guarded<P: Platform, S: Stages<P>>(
         Ok(serving) => serving,
         Err(error) => {
             // The refused start's locks are given back ahead of its line.
-            drop(locked);
+            let Locked { locks, swept, .. } = locked;
+            drop(locks);
+            swept.iter().for_each(complain);
             return failed(format_args!("SIGTERM: {error}"));
         }
     };
@@ -2078,6 +2084,7 @@ pub(crate) fn guarded<P: Platform, S: Stages<P>>(
         run,
         mappings,
         locks,
+        swept,
     } = locked;
     let locks = std::mem::ManuallyDrop::new(locks);
     let (lock, own) = &*locks;
@@ -2089,9 +2096,19 @@ pub(crate) fn guarded<P: Platform, S: Stages<P>>(
         state: own.as_ref().map_or(lock.directory(), OwnerLock::directory),
         mappings,
     };
-    let Streams { out, err } = streams;
+    let Streams {
+        out,
+        err,
+        swept: reports,
+    } = streams;
     // The output stream, and `None` while the ready line's helper holds it.
     let mut out = Some(out);
+    if !swept.is_empty() {
+        let lines: String = (swept.iter())
+            .map(|line| format!("{PROGRAM}: {line}\n"))
+            .collect();
+        let _ = printed(&mut Some(reports), lines, SAID);
+    }
     // The requests of a loaded stop, with the connection that awaits their reply.
     let mut loaded = None;
     let held = given.state;
@@ -2180,10 +2197,15 @@ fn taken(directory: &Path, what: &str, wait: Duration) -> Result<OwnerLock, Stri
 }
 
 /// `what` labels `directory` in both sweep diagnostics and refusal messages.
-fn swept(report: &[crate::bind::KeptStaging], what: &str, directory: &Path) {
+fn swept(
+    report: &[crate::bind::KeptStaging],
+    what: &str,
+    directory: &Path,
+    lines: &mut Vec<String>,
+) {
     for line in report {
         let line = line.located(directory, crate::bind::KEPT_ACT);
-        complain(format_args!("{what}: {line}"));
+        lines.push(format!("{what}: {line}"));
     }
 }
 
@@ -2234,8 +2256,12 @@ fn stoppable() -> std::io::Result<()> {
 /// storage controller, as an owner's do, or no network interface. The
 /// locks the refused start took are given back as this returns, ahead of
 /// that line.
-pub(crate) fn admitted(words: &Start, wait: Duration) -> Result<(Locks, Mappings, String), String> {
-    admitted_on(&Host::system(), words, wait)
+pub(crate) fn admitted(
+    words: &Start,
+    wait: Duration,
+    swept: &mut Vec<String>,
+) -> Result<(Locks, Mappings, String), String> {
+    admitted_on(&Host::system(), words, wait, swept)
 }
 
 /// [`admitted`] with `host` as the host whose mount table names the proc
@@ -2245,6 +2271,7 @@ pub(crate) fn admitted_on(
     host: &Host,
     words: &Start,
     wait: Duration,
+    lines: &mut Vec<String>,
 ) -> Result<(Locks, Mappings, String), String> {
     let found = std::fs::metadata(&words.state);
     if found.as_ref().is_ok_and(|entry| !entry.is_dir()) {
@@ -2271,7 +2298,12 @@ pub(crate) fn admitted_on(
         })?;
     let patience = if one { wait } else { Duration::ZERO };
     let mut lock = taken(directory, "the mappings' directory", patience)?;
-    swept(&lock.take_kept(), "the mappings' directory", directory);
+    swept(
+        &lock.take_kept(),
+        "the mappings' directory",
+        directory,
+        lines,
+    );
     // Where the state directory is the mappings' own, its lock is the one this start holds already: the lock's own directory decides it.
     let shared = std::fs::metadata(&words.state).and_then(|state| lock.directory().is(&state));
     let mut own = match shared {
@@ -2280,11 +2312,11 @@ pub(crate) fn admitted_on(
         Err(error) => return Err(format!("the state directory: {error}")),
     };
     if let Some(own) = &mut own {
-        swept(&own.take_kept(), "the state directory", &words.state);
+        swept(&own.take_kept(), "the state directory", &words.state, lines);
     }
     let state = own.as_ref().map_or(lock.directory(), OwnerLock::directory);
     let (removed, kept) = crate::bind::KeptStaging::parted(crate::bind::sweep(state, &RECORDS));
-    swept(&removed, "the state directory", &words.state);
+    swept(&removed, "the state directory", &words.state, lines);
     if !kept.is_empty() {
         let kept = crate::bind::KeptStaging::joined(&kept, &words.state, crate::bind::KEPT_ACT);
         return Err(format!("the state directory: {kept}"));
@@ -2359,9 +2391,13 @@ pub(crate) fn native(
         Ok(credential) => credential,
         Err(refused) => return failed(refused),
     };
-    let (locks, mappings, run) = match admitted(words, wait) {
+    let mut swept = Vec::new();
+    let (locks, mappings, run) = match admitted(words, wait, &mut swept) {
         Ok(admitted) => admitted,
-        Err(refused) => return failed(refused),
+        Err(refused) => {
+            swept.iter().for_each(complain);
+            return failed(refused);
+        }
     };
     let locked = Locked {
         kind,
@@ -2370,6 +2406,7 @@ pub(crate) fn native(
         run: run.trim(),
         mappings: &mappings,
         locks,
+        swept,
     };
     guarded(
         locked,
@@ -2635,7 +2672,9 @@ pub(crate) fn checked(
     // RECORDS: the lock goes back here, ahead of the write, which can wait on its reader.
     let refused = lock.err();
     let written = out.write_all(line.as_bytes()).and_then(|()| out.flush());
-    swept(&report, "--state", state);
+    let mut lines = Vec::new();
+    swept(&report, "--state", state, &mut lines);
+    lines.iter().for_each(complain);
     if let Some((refused, code)) = refused {
         complain(format_args!(
             "{code}: --state: {refused}; no record was read"
