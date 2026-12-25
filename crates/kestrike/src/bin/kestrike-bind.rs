@@ -1379,7 +1379,12 @@ fn ended(
     }
     let verdict = result.map_or_else(|_| String::new(), |verdict| format!("{verdict}\n"));
     let both = !verdict.is_empty() && !lines.is_empty();
-    if both && bounded(shared) == Some(true) {
+    let one = both
+        && match helped(shared) {
+            Ok(probed) => probed == Some(true),
+            Err(_) => true,
+        };
+    if one {
         handed(vec![(Stream::Output, verdict), (Stream::Errors, lines)]);
         return status;
     }
@@ -5773,8 +5778,11 @@ mod tests {
             "no thread, long" => vec![&long],
             _ => KEPT.to_vec(),
         };
-        let refused: Result<String, &str> = Err("the release refused");
-        std::process::exit(i32::from(ended(refused, kept, [""; 0], one_pipe)))
+        let result: Result<String, &str> = match scenario {
+            "no thread, one pipe" => Ok("released".to_owned()),
+            _ => Err("the release refused"),
+        };
+        std::process::exit(i32::from(ended(result, kept, [""; 0], one_pipe)))
     }
 
     fn page() -> usize {
@@ -5866,6 +5874,13 @@ mod tests {
         let (master, terminal) = pseudoterminal();
         let (status, _) = child(id, "no thread", terminal);
         let on_terminal = (status.code(), shown_on(master, REFUSED));
+        let (reader, writer) = pipe();
+        let second = writer.try_clone().unwrap();
+        let (status, _, child) = child_onto(id, "no thread, one pipe", writer, second);
+        drop(child);
+        let mut seen = String::new();
+        std::io::Read::read_to_string(&mut std::fs::File::from(reader), &mut seen).unwrap();
+        let on_one_pipe = (status.code(), seen);
         if !ran(
             on_file.0,
             "a soft limit of tasks under which no thread starts",
@@ -5877,6 +5892,11 @@ mod tests {
             [on_file, on_pipe, on_socket, on_terminal],
             [whole.clone(), whole.clone(), whole.clone(), whole],
             "(exit status, standard error) onto a regular file, a pipe, a socket and a pseudoterminal"
+        );
+        assert!(
+            on_one_pipe.0 == Some(0) && on_one_pipe.1.ends_with(&format!("released\n{KEPT_LINES}")),
+            "(exit status, the pipe that carries both streams): the verdict stands ahead of the kept \
+             lines: {on_one_pipe:?}"
         );
     }
 
