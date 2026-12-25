@@ -3,6 +3,7 @@
 mod cases {
     use std::fs::{self, File};
     use std::io::{self, Write};
+    use std::os::fd::{AsFd, AsRawFd};
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::os::unix::process::{CommandExt, ExitStatusExt};
     use std::path::Path;
@@ -606,5 +607,63 @@ mod cases {
             assert!(waited < Duration::from_secs(30), "the writer still runs");
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    const CLOSED: &str =
+        "restart::writer::cases::a_process_with_two_standard_descriptors_closed_writes_a_stand_in";
+    const CLOSED_AT: &str = "KESTRIKE_TOOLS_WRITER_CLOSED";
+
+    /// An install holds in a process whose standard input and standard error are closed. The
+    /// staging directory's first descriptor is then 2, the number the writer's start gives to
+    /// the writer's standard error ahead of its change of directory. The case rejects a stage
+    /// that names its directory to the writer by such a number. The restarted process puts its
+    /// standard error back ahead of its assertions.
+    #[test]
+    fn a_process_with_two_standard_descriptors_closed_writes_a_stand_in() {
+        let Some(place) = started_again(CLOSED_AT) else {
+            return restarted(CLOSED, CLOSED_AT, "closed", &[]);
+        };
+        let file = place.join("stand-in");
+        let error = io::stderr().as_fd().try_clone_to_owned();
+        let error = error.expect("standard error is copied");
+        // SAFETY: the restarted process runs this one case, and no other thread of it opens a
+        // descriptor while 0 and 2 are closed.
+        unsafe {
+            libc::close(libc::STDIN_FILENO);
+            libc::close(libc::STDERR_FILENO);
+        }
+        let installed = install(&file, TEXT.as_bytes(), 0o755, |_| {});
+        // SAFETY: `error` is open, and 2 is this process's to give.
+        let restored = unsafe { libc::dup2(error.as_raw_fd(), libc::STDERR_FILENO) };
+        assert_eq!(restored, libc::STDERR_FILENO, "standard error is put back");
+        installed.expect("the writer installs the file");
+        written(&file);
+        assert_eq!(fs::read_dir(&place).unwrap().count(), 1);
+    }
+
+    /// An install adds to the executable's count of forks what a start with a working directory
+    /// and no hook adds, where a start behind an empty hook adds one.
+    #[cfg(target_env = "gnu")]
+    #[test]
+    fn an_install_forks_as_a_start_with_no_hook_does() {
+        const CASE: &str = "restart::writer::cases::an_install_forks_as_a_start_with_no_hook_does";
+        const AT: &str = "KESTRIKE_TOOLS_WRITER_UNFORKED";
+        let Some(place) = started_again(AT) else {
+            return restarted(CASE, AT, "unforked", &[]);
+        };
+        let forks = |start: &mut dyn FnMut()| {
+            let before = crate::FORKS.load(std::sync::atomic::Ordering::Relaxed);
+            start();
+            crate::FORKS.load(std::sync::atomic::Ordering::Relaxed) - before
+        };
+        let (mut plain, mut hooked) = (Command::new("/bin/true"), Command::new("/bin/true"));
+        plain.current_dir(&place);
+        // SAFETY: the hook runs nothing in the child.
+        unsafe { hooked.pre_exec(|| Ok(())) };
+        let unhooked = forks(&mut || assert!(plain.status().unwrap().success()));
+        let behind = forks(&mut || assert!(hooked.status().unwrap().success()));
+        let installed = forks(&mut || executable(&place.join("stand-in"), TEXT));
+        assert_eq!((behind, installed), (1, unhooked));
+        written(&place.join("stand-in"));
     }
 }
