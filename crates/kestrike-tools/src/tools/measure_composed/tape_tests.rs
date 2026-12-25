@@ -182,3 +182,38 @@ fn a_get_of_a_key_outside_the_population_stays_a_get_and_shares_that_sum_to_one_
     );
     assert!(loaded > 100 && missed > 100, "{loaded} {missed}");
 }
+
+#[derive(Default)]
+struct Counting {
+    writes: usize,
+    largest: usize,
+    lines: usize,
+}
+
+impl std::io::Write for Counting {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.writes += 1;
+        self.largest = self.largest.max(bytes.len());
+        self.lines += bytes.iter().filter(|&&byte| byte == b'\n').count();
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn the_tape_is_handed_on_one_line_a_write() {
+    let workload = read(&format!("{FIXTURES}/workload.json"));
+    let mut counting = Counting::default();
+    write(&workload, 34, &mut counting).unwrap_or_else(|refused| panic!("{refused:?}"));
+    let golden = read(&format!("{FIXTURES}/tape.jsonl"));
+    let lines = golden.iter().filter(|&&byte| byte == b'\n').count();
+    assert_eq!((counting.writes, counting.lines), (lines, lines));
+    let longest = golden
+        .split_inclusive(|&byte| byte == b'\n')
+        .map(<[u8]>::len)
+        .max();
+    assert_eq!(Some(counting.largest), longest);
+}

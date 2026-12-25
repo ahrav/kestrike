@@ -34,8 +34,9 @@ fn files() -> Files {
 impl Files {
     fn judged(&self, targets: Option<&str>) -> Result<super::Judged, String> {
         let targets = targets.map(str::as_bytes);
-        let (samples, composed) = (self.samples.as_bytes(), self.composed.as_bytes());
-        judged(self.workload.as_bytes(), samples, composed, targets)
+        let mut samples = self.samples.clone().into_bytes();
+        let composed = self.composed.as_bytes();
+        judged(self.workload.as_bytes(), &mut samples, composed, targets)
     }
 
     fn refusal(&self) -> String {
@@ -74,13 +75,13 @@ fn the_golden_run_s_files_judge_to_the_lines_of_the_present_judge_for_its_sample
 
 #[test]
 fn an_acknowledged_replace_inside_the_restart_s_span_leaves_the_recovered_hit_out_with_a_note() {
-    let mut files = files();
+    let files = files();
+    let whole = files.judged(None).unwrap().lines;
     let row = "[7871750,7875250,7877500,\"replace\",0,4096,\"refused\"]";
     let acked = RESTART_REPLACES.replace("\"acked\":0", "\"acked\":1");
     let acked = acked.replace("\"refused\":5", "\"refused\":4");
-    files.composed = changed(&files.composed, RESTART_REPLACES, &acked);
-    let inside = changed(&files.composed, row, &row.replace("refused", "acked"));
-    let whole = files.judged(None).unwrap().lines;
+    let summed = changed(&files.composed, RESTART_REPLACES, &acked);
+    let inside = changed(&summed, row, &row.replace("refused", "acked"));
     let left = Files {
         composed: inside,
         ..files
@@ -97,15 +98,42 @@ fn an_acknowledged_replace_inside_the_restart_s_span_leaves_the_recovered_hit_ou
         note,
         "\"made-composed.first-recovered-hit\": left out; the restart acknowledged 1 replaces inside its span, so a hit of it may read a replaced object"
     );
-    let late = "[7871750,7875250,10871751,\"replace\",0,4096,\"acked\"]";
+    let shorter = |files: &Files| {
+        let workload = changed(
+            &files.workload,
+            "\"restart_span_s\": 3",
+            "\"restart_span_s\": 2",
+        );
+        let (was, is) = (
+            sha256::hex(files.workload.as_bytes()),
+            sha256::hex(workload.as_bytes()),
+        );
+        Files {
+            samples: changed(&files.samples, &was, &is),
+            composed: changed(&files.composed, &was, &is),
+            workload,
+        }
+    };
+    let judged = shorter(&left).judged(None).unwrap();
+    assert!(
+        !judged.lines.contains(RECOVERED),
+        "7877500 stands inside a span of 2 s"
+    );
+    let last = "[10705083,10707000,10709750,\"replace\",1,200000,\"refused\"]";
     let behind = Files {
-        composed: changed(&left.composed, &row.replace("refused", "acked"), late),
-        ..left
+        composed: changed(&summed, last, &last.replace("refused", "acked")),
+        workload: left.workload.clone(),
+        samples: left.samples.clone(),
     };
     let judged = behind.judged(None).unwrap();
     assert!(
+        !judged.lines.contains(RECOVERED),
+        "10709750 stands inside a span of 3 s"
+    );
+    let judged = shorter(&behind).judged(None).unwrap();
+    assert!(
         judged.lines.contains(RECOVERED),
-        "the span ends at 10871750"
+        "a span of 2 s ends at 9871750, ahead of the replace's end"
     );
 }
 
@@ -181,6 +209,52 @@ fn files_of_another_digest_run_seed_or_member_and_a_run_short_of_five_phases_are
     );
     let unread = changed(&whole.composed, "\"rows\":8", "\"rows\":7");
     assert_eq!(composed(unread).refusal(), "the composed file: line 20");
+    let swapped = changed(
+        &whole.composed,
+        "\"get\":{\"acked\":0,\"error\":0,\"hit\":211,\"mismatched\":0,\"miss\":1,",
+        "\"get\":{\"acked\":0,\"error\":0,\"hit\":210,\"mismatched\":0,\"miss\":2,",
+    );
+    assert_eq!(
+        composed(swapped).refusal(),
+        "the composed file counts the rows of phase saturation otherwise than the files hold them"
+    );
+    let unacked = changed(
+        &whole.composed,
+        "[6856833,6858500,6860250,\"replace\",2,4096,\"acked\"]",
+        "[6856833,6858500,6860250,\"replace\",2,4096,\"refused\"]",
+    );
+    assert_eq!(
+        composed(unacked).refusal(),
+        "the composed file counts the rows of phase steady otherwise than the files hold them"
+    );
+    let outside = "the composed file holds a row of phase steady outside the phase's span in the samples, of a key outside the population or of a size of no class";
+    for (from, to) in [
+        ("[6856833,6858500,6860250,", "[6856833,6858500,6860251,"),
+        ("[5023500,5024250,5026500,", "[5023499,5023499,5026500,"),
+        (
+            "\"replace\",2,4096,\"acked\"]\n{",
+            "\"replace\",8,4096,\"acked\"]\n{",
+        ),
+        (
+            "\"replace\",2,4096,\"acked\"]\n{",
+            "\"replace\",2,4097,\"acked\"]\n{",
+        ),
+    ] {
+        assert_eq!(
+            composed(changed(&whole.composed, from, to)).refusal(),
+            outside,
+            "{to}"
+        );
+    }
+    let long = changed(
+        &whole.composed,
+        "\"rows\":8",
+        &format!("\"rows\":{}8", "0".repeat(1 << 16)),
+    );
+    assert_eq!(
+        composed(long).refusal(),
+        "the composed file: line 20 holds more than 65536 bytes"
+    );
     let plain = Files {
         workload: split(whole.workload.as_bytes()).unwrap().plain,
         ..files()
@@ -250,4 +324,21 @@ fn the_words_take_their_flags_and_refuse_a_missing_or_unknown_one() {
         "--composed is missing"
     );
     assert_eq!(refused(&["judge", "--gets"]), "unknown argument \"--gets\"");
+}
+
+#[test]
+fn the_judge_restates_the_digest_in_the_samples_it_is_given_and_copies_no_row() {
+    let files = files();
+    let plain = split(files.workload.as_bytes()).unwrap().plain;
+    let (own, inner) = (
+        sha256::hex(files.workload.as_bytes()),
+        sha256::hex(plain.as_bytes()),
+    );
+    let mut samples = files.samples.clone().into_bytes();
+    let composed = files.composed.as_bytes();
+    judged(files.workload.as_bytes(), &mut samples, composed, None).unwrap();
+    assert_eq!(
+        String::from_utf8(samples).unwrap(),
+        changed(&files.samples, &own, &inner)
+    );
 }

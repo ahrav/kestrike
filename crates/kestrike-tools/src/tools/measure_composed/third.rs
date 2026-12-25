@@ -6,7 +6,8 @@ use crate::measure::sha256;
 
 pub const FORM: u64 = 1;
 pub const WORDS: [&str; 4] = ["get", "fill", "invalidate", "replace"];
-const OUTCOMES: [&str; 6] = ["hit", "miss", "acked", "refused", "error", "mismatched"];
+pub const OUTCOMES: [&str; 6] = ["hit", "miss", "acked", "refused", "error", "mismatched"];
+pub const ACKED: usize = 2;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Run {
@@ -26,17 +27,19 @@ pub struct Row {
     pub end_us: u64,
     pub replace: bool,
     pub key: u64,
-    pub outcome: String,
+    pub bytes: u64,
+    pub outcome: usize,
 }
 
-/// `issued` and `ended` are indexed by [`WORDS`]; `ended` sums a word's six outcomes.
+pub const LINE_MAX: usize = 1 << 16;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Phase {
     pub name: PhaseName,
     pub open: u64,
     pub rows: Vec<Row>,
     pub issued: [u64; 4],
-    pub ended: [u64; 4],
+    pub ended: [[u64; 6]; 4],
     pub history: u64,
     pub absent: u64,
     pub evicted: u64,
@@ -127,13 +130,14 @@ fn row(items: &[Value]) -> Option<Row> {
         _ => return None,
     };
     let outcome = text(outcome).filter(|word| ["acked", "refused", "error"].contains(word))?;
-    number(bytes)?;
+    let outcome = OUTCOMES.iter().position(|word| *word == outcome)?;
     (intended_us <= start_us && start_us <= end_us).then_some(Row {
         start_us,
         end_us,
         replace,
         key: number(key)?,
-        outcome: outcome.to_owned(),
+        bytes: number(bytes)?,
+        outcome,
     })
 }
 
@@ -170,10 +174,9 @@ fn phase(value: &Value, rows: Vec<Row>) -> Option<Phase> {
     let name = *PHASES.iter().find(|phase| phase.word() == name)?;
     (number(count)? == rows.len() as u64).then_some(())?;
     let by_word = exactly(ended, WORDS)?;
-    let mut sums = [0u64; 4];
+    let mut by_outcome = [[0u64; 6]; 4];
     for (at, outcomes) in by_word.iter().enumerate() {
-        let counted = counts(outcomes, OUTCOMES)?;
-        sums[at] = (counted.iter()).try_fold(0u64, |sum, &count| sum.checked_add(count))?;
+        by_outcome[at] = counts(outcomes, OUTCOMES)?;
     }
     let Value::Object(causes) = refused else {
         return None;
@@ -197,7 +200,7 @@ fn phase(value: &Value, rows: Vec<Row>) -> Option<Phase> {
         open: number(open)?,
         rows,
         issued: counts(issued, WORDS)?,
-        ended: sums,
+        ended: by_outcome,
         history: number(history)?,
         absent: number(absent)?,
         evicted: number(evicted)?,
@@ -213,6 +216,9 @@ impl Composed {
         let refuse = |number: usize| format!("line {number}");
         let value = |line: &[u8], number: usize| {
             let body = line.strip_suffix(b"\n").ok_or_else(|| refuse(number))?;
+            if body.len() > LINE_MAX {
+                return Err(format!("line {number} holds more than {LINE_MAX} bytes"));
+            }
             reader::parse(body).map_err(|_| refuse(number))
         };
         let first = lines.next().ok_or_else(|| refuse(1))?;

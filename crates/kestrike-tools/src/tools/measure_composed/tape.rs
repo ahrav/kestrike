@@ -11,7 +11,6 @@ use crate::measure::workload::Workload;
 pub enum Refusal {
     File(String),
     Seed,
-    /// `Form(1)` reports invalid UTF-8 anywhere in the inner tape or a header mismatch. `Form(n)` for `n >= 2` identifies an unparseable open-section row by its one-based line number.
     Form(usize),
     Write(io::Error),
 }
@@ -54,47 +53,101 @@ fn worded(line: &str, (member, seed, i): (&Member, u64, u64), population: u64) -
     })
 }
 
+const LINE: usize = 4096;
+
+struct Composing<'m, W> {
+    out: W,
+    line: Vec<u8>,
+    number: usize,
+    open: bool,
+    at: u64,
+    of: (&'m Member, u64, u64),
+    headers: [String; 2],
+    fault: Option<usize>,
+}
+
+impl<W: Write> Composing<'_, W> {
+    fn ended(&mut self) -> io::Result<()> {
+        self.number += 1;
+        let taken = std::mem::take(&mut self.line);
+        let (member, seed, population) = self.of;
+        let written = match (self.number, std::str::from_utf8(&taken)) {
+            (_, Err(_)) => None,
+            (1, Ok(line)) => (line == self.headers[0]).then(|| self.headers[1].clone()),
+            (_, Ok(line)) if line.starts_with("{\"section\":") => {
+                (self.open, self.at) = (line.starts_with("{\"section\":\"open\""), 0);
+                Some(line.to_owned())
+            }
+            (_, Ok(line)) => {
+                let row = match self.open {
+                    true => worded(line, (member, seed, self.at), population),
+                    false => Some(line.to_owned()),
+                };
+                self.at += 1;
+                row
+            }
+        };
+        self.line = taken;
+        self.line.clear();
+        match written {
+            Some(line) => self.out.write_all(line.as_bytes()),
+            None => Err(self.unknown(self.number)),
+        }
+    }
+
+    fn unknown(&mut self, line: usize) -> io::Error {
+        self.fault = Some(line);
+        io::Error::other("the inner tape's form")
+    }
+}
+
+impl<W: Write> Write for Composing<'_, W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        for part in bytes.split_inclusive(|&byte| byte == b'\n') {
+            if self.line.len() + part.len() > LINE + 1 {
+                return Err(self.unknown(self.number + 1));
+            }
+            self.line.extend_from_slice(part);
+            if part.ends_with(b"\n") {
+                self.ended()?;
+            }
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.out.flush()
+    }
+}
+
 pub fn write(bytes: &[u8], seed: u64, out: &mut impl Write) -> Result<(), Refusal> {
     let Split { plain, member } = split(bytes).map_err(Refusal::File)?;
     let workload =
         Workload::read(plain.as_bytes()).map_err(|refusal| Refusal::File(refusal.to_string()))?;
-    let mut inner = Vec::new();
-    tape::write(&workload, seed, &mut inner).map_err(|error| match error {
-        TapeError::Seed => Refusal::Seed,
-        TapeError::Write(error) => Refusal::Write(error),
-    })?;
-    let text = String::from_utf8(inner).map_err(|_| Refusal::Form(1))?;
     let header = |digest: &str| {
         let kind = quoted(workload.kind());
         format!(
             "{{\"form\":{FORM},\"kind\":{kind},\"seed\":{seed},\"workload_sha256\":\"{digest}\"}}\n"
         )
     };
-    let mut lines = text.split_inclusive('\n');
-    if lines.next() != Some(header(workload.sha256()).as_str()) {
-        return Err(Refusal::Form(1));
+    let mut composing = Composing {
+        out,
+        line: Vec::new(),
+        number: 0,
+        open: false,
+        at: 0,
+        of: (&member, seed, workload.population_objects()),
+        headers: [header(workload.sha256()), header(&sha256::hex(bytes))],
+        fault: None,
+    };
+    let written = tape::write(&workload, seed, &mut composing);
+    match (written, composing.fault) {
+        (_, Some(line)) => Err(Refusal::Form(line)),
+        (Err(TapeError::Seed), None) => Err(Refusal::Seed),
+        (Err(TapeError::Write(error)), None) => Err(Refusal::Write(error)),
+        (Ok(()), None) if !composing.line.is_empty() => Err(Refusal::Form(composing.number + 1)),
+        (Ok(()), None) => Ok(composing.out.flush()?),
     }
-    let mut composed = Vec::new();
-    let population = workload.population_objects();
-    let (mut open, mut at) = (false, 0u64);
-    for (number, line) in lines.enumerate() {
-        if line.starts_with("{\"section\":") {
-            (open, at) = (line.starts_with("{\"section\":\"open\""), 0);
-            composed.extend_from_slice(line.as_bytes());
-            continue;
-        }
-        let row = match open {
-            true => {
-                worded(line, (&member, seed, at), population).ok_or(Refusal::Form(number + 2))?
-            }
-            false => line.to_owned(),
-        };
-        composed.extend_from_slice(row.as_bytes());
-        at += 1;
-    }
-    out.write_all(header(&sha256::hex(bytes)).as_bytes())?;
-    out.write_all(&composed)?;
-    Ok(out.flush()?)
 }
 
 #[cfg(test)]
