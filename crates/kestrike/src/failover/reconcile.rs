@@ -2427,8 +2427,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     ///   names on another host or not at all ([`exit_slot`]). An attach entry names a host and no shard, so the
     ///   census is what shows the entry as the attach this shard's enrollment recorded, and shows, as of this
     ///   read, that the named shard reserved the host for none of its own.
-    /// - The record of the shard `held` names, read behind the census, names `host` neither owner, standby nor
-    ///   holder of its spare ([`exit_unnamed`]).
+    /// - The record of the shard `held` names, read here as well, names `host` neither owner, standby nor holder
+    ///   of its spare ([`exit_unnamed`]).
     ///
     /// # Errors
     ///
