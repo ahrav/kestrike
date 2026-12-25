@@ -267,6 +267,33 @@ mod tests {
     }
 
     #[test]
+    fn a_state_that_another_user_can_write_is_refused_by_its_path() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = scratch("state-shared");
+        let state = State {
+            format: 1,
+            ..State::default()
+        };
+        super::save(&dir, &state).expect("it saves");
+        let path = super::path(&dir);
+        for mode in [0o620, 0o602] {
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode))
+                .expect("the mode");
+            assert_eq!(
+                super::load(&dir),
+                Err(format!(
+                    "{0}: {0} is writable by its group or other users",
+                    path.display()
+                )),
+                "mode {mode:o}"
+            );
+        }
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("the mode");
+        assert_eq!(super::load(&dir), Ok(state));
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
     fn a_root_recorded_without_a_deletion_mark_loads_unmarked() {
         let dir = scratch("state-unmarked");
         let root = root();
