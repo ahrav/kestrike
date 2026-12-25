@@ -965,41 +965,44 @@ The rules below state what each part shows and where the edit stops:
   Neither do counts between which the wall clock stepped: where a step cannot
   be ruled out, wait, under the lock, for a document of the `InvocationID`
   read in part 2 whose `tick` is two or more above the `tick` first read, and
-  take the proof's other parts from it; without one the proof is unmet.
-  Record each count with its time in UTC, which `date -u -d @<seconds>` prints
-  for a count of `stat`. This
-  proof does not cover a writer that
-  ignores `{directory_lock}`, or the first directory a restarted run admits. The
-  path is shown where `{directory_file}` is the `directory` that `{config}`
-  names and `{config}` has not changed since the unit's start, by the comparison
-  that
+  take the proof's other parts from it; without one the proof is unmet. Where a
+  step is ruled out, make the same wait and take the proof's other parts from
+  its document, so that the kept copy of part 3 is made only behind an admission
+  by a tick that started behind this taking of the lock: the tick one above the
+  `tick` first read can have read the file ahead of it. That wait ends as the
+  expected result's wait ends, counted from the first read, and without such a
+  document by then the proof is unmet. Record each count with its time in UTC,
+  which `date -u -d @<seconds>` prints for a count of `stat`. This proof does
+  not cover a writer that ignores `{directory_lock}`, or the first directory a
+  restarted run admits. The path is shown where `{directory_file}` is the
+  `directory` that `{config}` names and `{config}` has not changed since the
+  unit's start, by the comparison that
   [RB-control-plane step 2](RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)
   makes: each tick rereads the directory file at the path that the unit loaded
-  at its start ([the reconciler guide](../../agents/reconciler.md#commands)), and
-  `status.json` prints no path. Take the unit's state, `InvocationID` and start
-  in one reply first, as that step takes them, read the `directory` of
+  at its start ([the reconciler guide](../../agents/reconciler.md#commands)),
+  and `status.json` prints no path. Take the unit's state, `InvocationID` and
+  start in one reply first, as that step takes them, read the `directory` of
   `{config}` behind it, the two change times of `{config}` behind the value, and
   the same reply again last, behind the read of the document that gives the
-  proof's other parts, and take no earlier reading of the value or of the
-  times: a change of `{config}` between a reading of the times and the read of
-  the value passes the comparison, and so does a change with a restart between
-  the read of the value and the first reading of the start. Where `{config}`
-  changed since the start, or the
-  change or the resolution of its path cannot be shown as that step asks, stop.
-  Identify the refused file for a restore by the expected result's baseline and
-  its ticks under the lock and the failed check named in a journal line that
-  meets its three, in place of the matching `directory_version` and the shard
-  reads above; a document under the baseline `InvocationID` whose `tick` reads
-  two or more above the baseline `tick` and that reads this file's `version` as
-  `directory_version` shows the admission of that version and no refusal. The
-  restore takes its content and its `version` from the repair below. Part 2
-  prints the file's `zone` and `version` only where each is a number, and
-  `"not a number"` in the place of any other value, a missing member among them:
-  the file holds every host's keys, and a value that stands in the wrong place
-  can be one. Under such a reading, or an error of `jq` in its place, the proof
-  is unmet: stop. For a unit stopped on exit 2 over a directory file that fails
-  a check, no tick gives this proof and part 2 reads no document, since behind
-  that exit no name of `{state_dir}` is read
+  proof's other parts, and take no earlier reading of the value or of the times:
+  a change of `{config}` between a reading of the times and the read of the
+  value passes the comparison, and so does a change with a restart between the
+  read of the value and the first reading of the start. Where `{config}` changed
+  since the start, or the change or the resolution of its path cannot be shown
+  as that step asks, stop. Identify the refused file for a restore by the
+  expected result's baseline and its ticks under the lock and the failed check
+  named in a journal line that meets its three, in place of the matching
+  `directory_version` and the shard reads above; a document under the baseline
+  `InvocationID` whose `tick` reads two or more above the baseline `tick` and
+  that reads this file's `version` as `directory_version` shows the admission of
+  that version and no refusal. The restore takes its content and its `version`
+  from the repair below. Part 2 prints the file's `zone` and `version` only
+  where each is a number, and `"not a number"` in the place of any other value,
+  a missing member among them: the file holds every host's keys, and a value
+  that stands in the wrong place can be one. Under such a reading, or an error
+  of `jq` in its place, the proof is unmet: stop. For a unit stopped on exit 2
+  over a directory file that fails a check, no tick gives this proof and part 2
+  reads no document, since behind that exit no name of `{state_dir}` is read
   ([reading the reconciler status](#reading-the-reconciler-status)): the
   approver's check of the change against the journal's error and the file as
   found stands in the proof's place, for the repair that
