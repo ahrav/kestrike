@@ -234,7 +234,6 @@ enum End {
     Revocation,
 }
 
-/// At one write command a turn the segment takes the claim behind one waiting run. The claim refuses the next short fill until the segment's fill ends, and that short fill opens its run at its next offer.
 #[test]
 fn a_claim_ends_when_its_fill_is_aborted_or_revoked() {
     for end in [End::Abort, End::Revocation] {
