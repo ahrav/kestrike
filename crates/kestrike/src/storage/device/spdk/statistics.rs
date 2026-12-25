@@ -4,6 +4,7 @@
 //! - [`parse`] reads the page's fixed offsets and refuses a page whose magic differs or whose histogram names more than [`HISTOGRAM_BINS`] bins.
 //! - [`StatisticsHandle::request`] sets a flag that a running driver's service call reads once no log-page command is outstanding; that call submits the command or publishes SPDK's refusal, the service call during which the command's callback runs publishes the reading, and every native call runs on the driver's thread.
 //! - A stopping or gone driver publishes [`StatisticsFailure::DeviceGone`] at its next service call for the command outstanding or the request pending at that call. A quiesce returning `Stopped` publishes `DeviceGone` at once, and later requests publish it inside [`StatisticsHandle::request`].
+//! - Each request holds a [`StatisticsReceipt`], its place in the order of the requests made. The driver publishes each outcome with the receipt of the consumption it answers, and [`StatisticsHandle::ended`] reads whether a request has ended: by its page command's completion, by a submit SPDK refused, by the driver's abandoning the command or by the stop. Requests end in the order of their receipts, and `ended <= asked` holds under the `latest` mutex, which also holds every write of the request flag. A reading's `sequence` orders the publications and names no request.
 
 use std::sync::Arc;
 #[cfg(not(all(test, loom)))]
@@ -150,24 +151,47 @@ pub fn parse(page: &[u8; PAGE_LEN]) -> Result<EbsStatistics, StatisticsError> {
     })
 }
 
-/// The request flag and the latest reading, shared by the driver and its handles.
+/// The request flag, the receipts of the requests made and the latest reading, shared by the driver and its handles.
 #[derive(Debug, Default)]
 pub(super) struct Shared {
     requested: AtomicBool,
     latest: Mutex<Published>,
 }
 
+/// The receipt of one request: its place in the order of the requests made through one driver's handles, the first one 1.
+/// The driver ends requests in that order, so the receipt a consumption returns, the latest request's, stands for every request the consumption answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StatisticsReceipt(u64);
+
 #[derive(Debug, Default)]
 struct Published {
     reading: Option<Reading>,
     /// When set, [`StatisticsHandle::request`] publishes `DeviceGone` for the pending request it consumes.
     stopped: bool,
+    /// The requests made. A request's receipt is this count behind the request's own increment.
+    asked: u64,
+    /// Every request up to this receipt has ended: the outcome of the consumption that took it is published.
+    ended: u64,
 }
 
 impl Published {
-    fn push(&mut self, outcome: Result<EbsStatistics, StatisticsFailure>) {
+    /// Publishes `outcome` under the next number and ends every request up to `answered`.
+    fn push(
+        &mut self,
+        answered: StatisticsReceipt,
+        outcome: Result<EbsStatistics, StatisticsFailure>,
+    ) {
         let sequence = self.reading.map_or(1, |reading| reading.sequence + 1);
         self.reading = Some(Reading { sequence, outcome });
+        self.ended = self.ended.max(answered.0);
+    }
+
+    /// Consumes the request flag and, where it stood, returns the receipt of the latest request made: the consumption answers every request up to it.
+    /// A request counts itself and sets the flag in one hold of the mutex, and this swap runs under the mutex, so the flag stands exactly while a counted request waits unconsumed.
+    fn consume(&self, requested: &AtomicBool) -> Option<StatisticsReceipt> {
+        requested
+            .swap(false, Ordering::Relaxed)
+            .then_some(StatisticsReceipt(self.asked))
     }
 }
 
@@ -178,14 +202,23 @@ impl Shared {
             .unwrap_or_else(|poison| poison.into_inner())
     }
 
-    /// Consumes a pending request. A call with no request pending costs one relaxed load, because the swap runs only after the load saw the flag set. The `latest` mutex orders every published reading, so relaxed ordering suffices for `requested`.
-    pub(super) fn take_request(&self) -> bool {
-        self.requested.load(Ordering::Relaxed) && self.requested.swap(false, Ordering::Relaxed)
+    /// Consumes the pending requests and returns the receipt their outcome is published with, the latest request's. A call with no request pending costs one relaxed load, because the mutex is taken only after the load saw the flag set.
+    /// The consumption answers only where its swap under the `latest` mutex returned the flag set, whatever the relaxed load read ahead of it, and it returns the count of requests at that swap. The mutex orders every count, flag write and publication, so relaxed ordering suffices for `requested`.
+    pub(super) fn take_request(&self) -> Option<StatisticsReceipt> {
+        if !self.requested.load(Ordering::Relaxed) {
+            return None;
+        }
+        self.latest().consume(&self.requested)
     }
 
-    /// Publishes the outcome of the next request in sequence.
-    pub(super) fn publish(&self, outcome: Result<EbsStatistics, StatisticsFailure>) {
-        self.latest().push(outcome);
+    /// Publishes the outcome of the consumption that returned `answered` under the next number, and ends every request up to that receipt.
+    /// One number states every ended request only while requests end in the order of their receipts. The driver holds one consumption's receipt at a time and publishes with it, or with a later consumption's where it abandons a command with requests coalesced behind it, so a publication's receipt never stands below one published before it.
+    pub(super) fn publish(
+        &self,
+        answered: StatisticsReceipt,
+        outcome: Result<EbsStatistics, StatisticsFailure>,
+    ) {
+        self.latest().push(answered, outcome);
     }
 
     /// Sets the stop mark and publishes `DeviceGone` for a pending request.
@@ -193,8 +226,8 @@ impl Shared {
     pub(super) fn stop(&self) {
         let mut latest = self.latest();
         latest.stopped = true;
-        if self.take_request() {
-            latest.push(Err(StatisticsFailure::DeviceGone(None)));
+        if let Some(answered) = latest.consume(&self.requested) {
+            latest.push(answered, Err(StatisticsFailure::DeviceGone(None)));
         }
     }
 }
@@ -204,17 +237,34 @@ impl Shared {
 pub struct StatisticsHandle(pub(super) Arc<Shared>);
 
 impl StatisticsHandle {
-    /// Asks for a reading. Requests coalesce: a running driver submits one log-page command at its first service call with no command outstanding, and that command's reading answers every request made before that call.
+    /// Asks for a reading and returns the request's receipt. Requests coalesce: a running driver submits one log-page command at its first service call with no command outstanding, and that command's reading answers every request made before that call.
+    /// The request counts itself and sets the flag in one hold of the `latest` mutex, so no consumption can land between the two: a consumption that finds the flag set has counted every request that set it, and one that ran earlier leaves the flag to the next.
     /// After `Shared::stop` sets `stopped`, this call publishes `DeviceGone` for the pending request it consumes.
-    pub fn request(&self) {
-        self.0.requested.store(true, Ordering::Relaxed);
+    pub fn request(&self) -> StatisticsReceipt {
+        let receipt = {
+            let mut latest = self.0.latest();
+            latest.asked += 1;
+            self.0.requested.store(true, Ordering::Relaxed);
+            StatisticsReceipt(latest.asked)
+        };
+        // The stop check could stand in the hold above. It stands in a hold of its own so that a request can set its flag ahead of a stop's hold and take the mutex behind it: the model `statistics_model` holds that execution as a witness of the obligation `mc-statistics-stop`.
         let mut latest = self.0.latest();
-        if latest.stopped && self.0.take_request() {
-            latest.push(Err(StatisticsFailure::DeviceGone(None)));
+        if latest.stopped
+            && let Some(answered) = latest.consume(&self.0.requested)
+        {
+            latest.push(answered, Err(StatisticsFailure::DeviceGone(None)));
         }
+        receipt
     }
 
     pub fn latest(&self) -> Option<Reading> {
         self.0.latest().reading
+    }
+
+    /// Whether the request of `receipt` has ended: the driver published the reading or the failure of the page command that answers it, the refusal of that command's submit, or `DeviceGone` for it.
+    /// A receipt is read through a handle of the driver whose handle gave it; another driver counts its own requests, and the answer says nothing of `receipt`'s request.
+    /// A driver that is dropped without a stop makes no further service call, so it consumes no request and publishes nothing: a receipt that reads open then stays open.
+    pub fn ended(&self, receipt: StatisticsReceipt) -> bool {
+        self.0.latest().ended >= receipt.0
     }
 }

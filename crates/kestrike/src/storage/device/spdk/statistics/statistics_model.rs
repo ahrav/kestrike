@@ -21,6 +21,18 @@
 //! that the `latest` mutex alone orders its store and stop check against
 //! the stop's mark and consumption.
 //!
+//! The receipts: the owner holds the receipt each of its consumptions
+//! returns and publishes with it, as the driver does. Until the stop the
+//! owner alone publishes, so at each of its publications the model checks
+//! that the receipt read open ahead of it, which also holds that no
+//! publication's receipt stands below the ended count, and that the
+//! publication ended the requests up to its receipt and none behind it.
+//! A requester that reads its receipt ended has read a reading published
+//! after its request began, and after every actor joins each requester's
+//! receipt reads ended. A request takes the mutex twice, to count itself
+//! and set its flag and then for its stop check, so the request that
+//! overlaps the stop is one whose stop check follows the stop's hold.
+//!
 //! Bounds: loom 0.7.2 with a preemption bound of 2, one owner and two
 //! requesters, two service calls and one stop, each requester requesting
 //! once.
@@ -38,7 +50,7 @@ use loom::thread;
 
 use super::{
     Arc, EbsStatistics, HISTOGRAM_BINS, LatencyBin, LatencyHistogram, Shared, StatisticsFailure,
-    StatisticsHandle,
+    StatisticsHandle, StatisticsReceipt,
 };
 
 /// What one operation did, and in which actor's phase.
@@ -232,44 +244,63 @@ impl Seen {
     }
 }
 
-fn request(handle: &StatisticsHandle, control: Control) {
+fn request(handle: &StatisticsHandle, control: Control) -> StatisticsReceipt {
     if control == Control::DecidedOutsideTheMutex {
-        let stopped = handle.0.latest().stopped;
+        let (receipt, stopped) = {
+            let mut latest = handle.0.latest();
+            latest.asked += 1;
+            (StatisticsReceipt(latest.asked), latest.stopped)
+        };
         handle.0.requested.store(true, Ordering::Relaxed);
-        if stopped && handle.0.take_request() {
-            handle.0.publish(gone());
+        if stopped && let Some(answered) = handle.0.take_request() {
+            handle.0.publish(answered, gone());
         }
+        receipt
     } else {
-        handle.request();
+        handle.request()
     }
+}
+
+/// Publishes `outcome` for the owner's consumption that returned
+/// `answered`. Until the stop no other actor publishes, so the receipt
+/// reads open ahead of the publication and the publication ends the
+/// requests up to it and none behind it.
+fn answer(
+    shared: &Shared,
+    answered: StatisticsReceipt,
+    outcome: Result<EbsStatistics, StatisticsFailure>,
+) {
+    assert!(
+        shared.latest().ended < answered.0,
+        "a receipt read ended ahead of the publication that answers it"
+    );
+    shared.publish(answered, outcome);
+    assert_eq!(
+        shared.latest().ended,
+        answered.0,
+        "a publication ended other requests than its consumption took"
+    );
 }
 
 /// The owner: two service calls, then a quiesce that returns `Stopped`.
 /// Returns the readings it published.
 fn owner(shared: &Shared, stop_returned: &AtomicBool) -> u64 {
-    let mut outstanding = false;
+    let mut outstanding: Option<StatisticsReceipt> = None;
     let mut published = 0;
     for _ in 0..2 {
-        if outstanding {
-            shared.publish(Ok(reading()));
-            outstanding = false;
+        if let Some(answered) = outstanding.take() {
+            answer(shared, answered, Ok(reading()));
             published += 1;
-        } else if shared.take_request() {
-            outstanding = true;
+        } else {
+            outstanding = shared.take_request();
         }
     }
     // `SpdkDisk::quiesce` returning `Stopped`: `abandon_statistics` gives
     // the outstanding command, with any flag coalesced behind it, or a
     // pending flag one `DeviceGone`, then `Shared::stop` sets the mark.
     become_actor(Actor::Quiescing);
-    let owed = if outstanding {
-        shared.take_request();
-        true
-    } else {
-        shared.take_request()
-    };
-    if owed {
-        shared.publish(gone());
+    if let Some(answered) = shared.take_request().or(outstanding) {
+        answer(shared, answered, gone());
         published += 1;
     }
     become_actor(Actor::Stopping);
@@ -280,21 +311,27 @@ fn owner(shared: &Shared, stop_returned: &AtomicBool) -> u64 {
 }
 
 /// The witnesses the log and the requesters' starts show.
-fn witnesses(log: &[Event], starts: &[(u64, bool)]) -> Seen {
+fn witnesses(log: &[Event], starts: &[(u64, bool, StatisticsReceipt)]) -> Seen {
     let at = |event: Event| log.iter().position(|logged| *logged == event);
     let stop = at(Event::StopLocked);
     let stores: Vec<usize> = (0..2).filter_map(|id| at(Event::Store(id))).collect();
     let first_take = log.iter().position(|event| *event == Event::TakenByService);
+    // A request takes the mutex twice: to count itself and set its flag,
+    // and for its stop check, which is its last acquisition.
+    let checked = |id| {
+        log.iter()
+            .rposition(|logged| *logged == Event::RequestLocked(id))
+    };
     Seen {
         store_before_stop: stop.is_some_and(|stop| stores.iter().any(|at| *at < stop)),
         store_after_stop: stop.is_some_and(|stop| stores.iter().any(|at| *at > stop)),
         overlapped: stop.is_some_and(|stop| {
             (0..2).any(|id| {
                 at(Event::Store(id)).is_some_and(|at| at < stop)
-                    && at(Event::RequestLocked(id)).is_some_and(|at| at > stop)
+                    && checked(id).is_some_and(|at| at > stop)
             })
         }),
-        request_after_stop: starts.iter().any(|&(_, after_stop)| after_stop),
+        request_after_stop: starts.iter().any(|&(_, after_stop, ..)| after_stop),
         taken_by_stop: log.contains(&Event::TakenByStop),
         taken_by_request: log
             .iter()
@@ -320,13 +357,20 @@ fn history(control: Control) -> Seen {
                 let after_stop = stop_returned.load(Ordering::Acquire);
                 let before = handle.latest().map_or(0, |reading| reading.sequence);
                 become_actor(Actor::Requester(id));
-                request(&handle, control);
+                let receipt = request(&handle, control);
                 become_actor(Actor::Reader);
+                let ended = handle.ended(receipt);
                 let reading = handle.latest();
                 let after = reading.map_or(0, |reading| reading.sequence);
                 assert!(after >= before, "a requester read the sequence decrease");
                 // A planted fault changes what a request after the stop does,
-                // so the production bodies alone carry this check.
+                // so the production bodies alone carry these checks.
+                if control == Control::Production {
+                    assert!(
+                        !ended || after > before,
+                        "a receipt read ended with no reading published after its request"
+                    );
+                }
                 if after_stop && control == Control::Production {
                     // A request made after the stop returned sees a
                     // `DeviceGone` published after it began.
@@ -335,21 +379,21 @@ fn history(control: Control) -> Seen {
                         "a request after the stop published no DeviceGone"
                     );
                 }
-                (before, after_stop)
+                (before, after_stop, receipt)
             })
         })
         .collect();
     become_actor(Actor::Owner);
     let shared = &handle.0;
     let published = owner(shared, &stop_returned);
-    let starts: Vec<(u64, bool)> = requesters.into_iter().map(|r| r.join().unwrap()).collect();
+    let starts: Vec<_> = requesters.into_iter().map(|r| r.join().unwrap()).collect();
     let log = LOG.with(|log| log.borrow().clone());
     assert!(
         !shared.requested.load(Ordering::Relaxed),
         "a pending request flag stranded after settling"
     );
     let last = handle.latest().map_or(0, |reading| reading.sequence);
-    for &(before, _) in &starts {
+    for &(before, ..) in &starts {
         assert!(
             last > before,
             "a request without a reading published after it"
@@ -364,6 +408,14 @@ fn history(control: Control) -> Seen {
         published + gone_by_flag,
         "the sequence counts other than the published readings"
     );
+    if control == Control::Production {
+        for &(_, _, receipt) in &starts {
+            assert!(
+                handle.ended(receipt),
+                "a request holds an open receipt after settling"
+            );
+        }
+    }
     witnesses(&log, &starts)
 }
 
@@ -383,6 +435,10 @@ fn model(test: impl Fn() + Sync + Send + 'static) {
 /// returned, some stop consumes a requester's flag, some request consumes
 /// a flag after the stop, and some service call takes one flag both
 /// requests set, so their requests share one reading.
+/// Each requester's receipt reads ended after every actor joins and no
+/// earlier than a reading published after its request, and each
+/// publication of the owner ends the requests its consumption took and no
+/// other.
 #[test]
 fn requests_and_the_stop_strand_no_flag_and_answer_every_request() {
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Seen::default()));

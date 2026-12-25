@@ -23,7 +23,7 @@ use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{
     AttachFacts, BufferArena, CommandToken, CompletionSink, DeviceGeometry, DeviceRange, Disk,
     DmaRange, IdentifyRaw, IdentifySnapshot, PoolKind, QuiesceStatus, RefusalReason, SpdkDisk,
-    StatisticsFailure, StatisticsHandle, SubmitRefusal,
+    StatisticsFailure, StatisticsHandle, StatisticsReceipt, SubmitRefusal,
 };
 
 /// The plan `measure-raw-pair plan` prints for the fixture workload, byte for byte.
@@ -4364,6 +4364,17 @@ fn paged_rig<'d, 'a>(
     (rigged(disk, arena, 8), pages)
 }
 
+/// PAGE: the receipt of a request the case did not make. `other`, a second holder of the driver's statistics
+/// handle, makes the request, and a consumption takes it at once, as a service call of the driver would, and
+/// returns its receipt. A reading published with that receipt is a publication the case did not ask: it
+/// answers that request and no request of the case. A case publishes such readings in the order of their
+/// receipts, and with a receipt taken ahead of the case's own request while the case's command stands.
+fn unasked(other: &StatisticsHandle) -> StatisticsReceipt {
+    other.request();
+    let taken = other.0.take_request();
+    taken.expect("the consumption of a request takes its receipt")
+}
+
 /// PAGE: a reading that gives no page is one line with its state and its reason in words, and the next
 /// reading is asked as any other. Each reading is taken through the run's own `reading`, which hands the
 /// lines on from a driver that still runs and refuses none of them. Four readings are `failed`, a failure
@@ -4393,7 +4404,10 @@ fn a_reading_that_gives_no_page_is_written_with_its_reason() {
     let (other, strays, stepped) = (pages.handle.clone(), Cell::new(0), stepped());
     let clock = || {
         for _ in 0..strays.take() {
-            other.0.publish(Err(StatisticsFailure::DeviceGone(None)));
+            let stray = unasked(&other);
+            other
+                .0
+                .publish(stray, Err(StatisticsFailure::DeviceGone(None)));
         }
         stepped()
     };
@@ -4595,7 +4609,10 @@ fn a_timeout_s_reason_holds_the_lost_driver_s_failure_for_the_request_alone() {
     let clock = || {
         let stamp = stamps.borrow_mut().remove(0);
         for _ in 0..if stamp > 6 { 2 } else { 0 } {
-            other.0.publish(Err(StatisticsFailure::DeviceGone(None)));
+            let stray = unasked(&other);
+            other
+                .0
+                .publish(stray, Err(StatisticsFailure::DeviceGone(None)));
         }
         stamp
     };
@@ -4776,7 +4793,7 @@ fn refused_page(rig: &mut Rig<'_, '_, ScriptedDisk>, pages: &mut Pages) -> &'sta
         "no call of the driver ahead of the refusal"
     );
     assert!(
-        !pages.handle.0.take_request(),
+        pages.handle.0.take_request().is_none(),
         "no request of the driver ahead of the refusal"
     );
     *ended.downcast::<&str>().unwrap()
@@ -4884,10 +4901,13 @@ fn a_look_behind_a_late_reading_reads_not_ended_on_a_publication_the_case_did_no
     SCRIPT.with_borrow_mut(|script| script.log_page_held = true);
     let (mut rig, mut pages) = paged_rig(&mut disk, &arena);
     let (other, stamps) = (pages.handle.clone(), RefCell::new(vec![5, 6, 1_000_005]));
+    let strays = RefCell::new(vec![unasked(&other), unasked(&other)]);
     let clock = || {
         let stamp = stamps.borrow_mut().remove(0);
-        for _ in 0..if stamp > 6 { 2 } else { 0 } {
-            other.0.publish(Err(StatisticsFailure::DeviceGone(None)));
+        for stray in strays.borrow_mut().drain(..if stamp > 6 { 2 } else { 0 }) {
+            other
+                .0
+                .publish(stray, Err(StatisticsFailure::DeviceGone(None)));
         }
         stamp
     };
@@ -4934,7 +4954,10 @@ fn a_look_reads_not_ended_for_an_answered_command_that_the_baseline_counts() {
     let clock = || {
         let stamp = stamps.borrow_mut().remove(0);
         if stamp > 6 {
-            other.0.publish(Err(StatisticsFailure::DeviceGone(None)));
+            let stray = unasked(&other);
+            other
+                .0
+                .publish(stray, Err(StatisticsFailure::DeviceGone(None)));
         }
         stamp
     };
@@ -4978,10 +5001,13 @@ fn a_look_reads_ended_for_a_held_command_behind_one_reading_under_the_next_numbe
     SCRIPT.with_borrow_mut(|script| script.log_page_held = true);
     let (mut rig, mut pages) = paged_rig(&mut disk, &arena);
     let (other, stamps) = (pages.handle.clone(), RefCell::new(vec![5, 6, 1_000_005]));
+    let stray = unasked(&other);
     let clock = || {
         let stamp = stamps.borrow_mut().remove(0);
         if stamp > 6 {
-            other.0.publish(Err(StatisticsFailure::DeviceGone(None)));
+            other
+                .0
+                .publish(stray, Err(StatisticsFailure::DeviceGone(None)));
         }
         stamp
     };
@@ -5231,7 +5257,10 @@ fn a_device_lost_behind_a_reading_out_of_sequence_ends_the_run_at_the_next_part_
     let clock = || {
         if armed.take() {
             for _ in 0..2 {
-                other.0.publish(Err(StatisticsFailure::DeviceGone(None)));
+                let stray = unasked(&other);
+                other
+                    .0
+                    .publish(stray, Err(StatisticsFailure::DeviceGone(None)));
             }
         }
         stepped()
