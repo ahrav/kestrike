@@ -1340,11 +1340,12 @@ fn a_full_journal_at_the_ceiling_fits_the_starts_budget_beside_the_warm_attachs_
 }
 
 /// Two clients that each keep four GETs in flight are refused none. A session holds four request slots, and
-/// with a peer's share of the owner's table at four the owner admits each GET a client's session lets it send;
-/// under a share of two it refuses two of a client's four for request pressure in every round trip. One client
-/// publishes four objects, and both then send GETs of them for 400 rounds, a new one for each that ends. Each
-/// client holds four in flight and ends more than a hundred, and every GET sent is read to its end: each ends
-/// complete.
+/// with a peer's share of the owner's table at four the share refuses none of the hits a client's session lets
+/// it send: the link returns each transmit buffer at its delivery, so a GET that ended has left the owner's
+/// table when the client sends the next in its place. Under a share of two the owner refuses two of a client's
+/// four for request pressure in every round trip. One client publishes four objects, and both then send GETs of
+/// them for 400 rounds, a new one for each that ends. Each client holds four in flight and ends more than a
+/// hundred, and every GET sent is read to its end: each ends complete.
 #[test]
 fn two_clients_with_four_gets_in_flight_each_are_refused_none() {
     let config = six_keys();

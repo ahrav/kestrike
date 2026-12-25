@@ -105,8 +105,13 @@
 //! four changes a key take it one tenure for each 256 keys. The ceiling stands where the warm attach's bounds
 //! fit the start's budget, as the text on that charge above states.
 //!
-//! A session holds four request slots and a peer's share of the owner's table of eight is four, so the owner
-//! admits each request a client's session lets it send, and two peers take the whole table.
+//! A session holds four request slots and a peer's share of the owner's table of eight is four, so the share
+//! refuses no GET that a client's session lets it send once the peer's earlier requests have left the table, and
+//! two peers take the whole table; a case holds two clients with four hits in flight each. Three rules of the
+//! endpoint still end a request inside a session's slots as request pressure, and the plan leaves each where it
+//! stood: a request that ended keeps its share until its read has drained; a peer holds one PUT at a time and
+//! the owner two; and a GET that joins a fill is held to the follower caps, two a fill, two a peer and four in
+//! all.
 //!
 //! The plan funds the storage's maintenance from its PUT cap. The storage's configuration holds watermarks: a
 //! retired allowance of one largest object's charge for each PUT of the cap, a free-slot floor of the slots the
@@ -402,10 +407,11 @@ fn recovery(cpus: CpuSet, slots: usize, payload: usize) -> Result<RecoveryLimits
 
 /// The owner endpoint's caps for `endpoint`: a table of [`REQUESTS`] request slots, of which a peer holds
 /// four, the slots of its session, and PUTs hold two, with one slot of each share kept for GETs. A session's
-/// slots and a peer's share are equal, so the owner admits each request a client's session lets it send. Two
-/// peers take the whole table, and [`Plan::of`] hands the shares to the endpoint's constructor beside the client
-/// count. The maintenance work stands at zero here: it is the storage's to state, and [`Plan::owner`] takes it
-/// from the storage.
+/// slots and a peer's share are equal, so the share refuses no GET of a session whose earlier requests have left
+/// the table; the PUT caps, the follower caps and a request that still drains its read each refuse inside it, as
+/// the module's text states. Two peers take the whole table, and [`Plan::of`] hands the shares to the endpoint's
+/// constructor beside the client count. The maintenance work stands at zero here: it is the storage's to state,
+/// and [`Plan::owner`] takes it from the storage.
 fn owner(endpoint: u32) -> OwnerConfig {
     OwnerConfig {
         endpoint,
