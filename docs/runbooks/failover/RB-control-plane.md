@@ -1089,6 +1089,11 @@
     `{state_dir}/watermark.tmp`. The sweep read no byte and removed no entry at that name. Make no move of the
     entry, restore nothing and run no `init`; keep the unit stopped and escalate to `{escalation_owner}` with
     the journal's line and the kernel release (`uname -r`).
+  - 4 with a kept staging entry's line that ends
+    ``keep the `watermark` and each kept staging entry in place and restore nothing: the read of the `watermark` failed and told no format version: <error>``:
+    the open kept a staging entry and could not read the `watermark` beside it, which shows neither damage
+    nor another build's file. Move, remove and restore nothing and run no `init`; keep the unit stopped and
+    escalate to `{escalation_owner}` with the journal's line.
   - 4 with `another process holds the directory's lock` (`StateError::Busy` in
     `crates/kestrike-reconciler/src/state.rs`): a live process holds the directory's `flock`, and no repair of
     the directory ends that. Leave the directory and its files unedited. Find the holder: `sudo lsof {state_dir}`
