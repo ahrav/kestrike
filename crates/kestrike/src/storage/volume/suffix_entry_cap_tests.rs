@@ -110,9 +110,9 @@ use crate::failover::records::{Layout, NamedCheckpoint, ShardRecord, UNIT_ENTRIE
 use crate::failover::restart::tests as restart_tests;
 use crate::failover::retire::Target as Own;
 use crate::failover::takeover::tests::{c_host, with_c};
+use crate::storage::checkpoint::tests::{open_suffix, suffix_step};
 use crate::storage::checkpoint::{
-    Checkpoint, PossiblyNamed, StagedCheckpoint, SuffixBounds, SuffixLimits, WriteRefused,
-    open_suffix, publish, suffix_step,
+    Checkpoint, PossiblyNamed, StagedCheckpoint, SuffixBounds, SuffixLimits, WriteRefused, publish,
 };
 use crate::storage::device::sim::{Fault, Stage};
 use crate::storage::device::sim::{Media, media};

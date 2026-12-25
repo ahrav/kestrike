@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-followed-suffix-five-rows-behind-the-fence-mark",
+  "kind": "contract-change",
+  "changed": "The invariant of a-replay-reads-a-followed-suffix-only-below-its-certified-end counted five rows of the readmitted histories as a standing defect outside its rule: a readmitted owner's payload writes on its successor's fills and its checkpoint staged on its successor's named slot. The takeover fence now ends, detaches and marks every displaced host ahead of a takeover, and the takeover history's device fails each command of a host that the stored volume record shows fenced. The invariant says that where the owner's commands land the five rows lose what the successor served, and that where the device fails them behind the owner's mark the same rows change no unit and read what they read with the owner stopped. It cites no device run that shows a detach end the commands of the instance it detaches. The other histories of the record keep the owner's commands landing behind its mark, so the closed end is judged with no help of the detach.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-replay-reads-a-followed-suffix-only-below-its-certified-end",
+    "reason": "The invariant states the change in \"where the stage's device fails C's commands behind C's mark, the same five rows change no unit, withdraw C and read at each recovery what they read with C stopped\". net::takeover_history_tests::readmitted::a_readmitted_owners_payload_writes_end_its_successors_fills_and_none_of_its_fills_is_installed holds the two fills, the four fills and the refill, a_checkpoint_the_successor_published_ends_the_replay_of_the_interval the two fills behind the successor's checkpoint, and a_checkpoint_the_readmitted_owner_stages_over_its_successors_refuses_the_next_load the staged checkpoint, each in both arms. With the device's rule switched off the second arm of each of the three cases fails: units change, the owner stays serving and the history fails its rule for a retained entry."
+  }
+}
