@@ -864,8 +864,9 @@ fn a_middle_component_that_is_no_directory_ends_the_walk_at_its_own_open() {
 const LONG_PATH: &str = "KESTRIKE_READINESS_LONG_PATH";
 
 /// The walk of a path of 524,288 `a/` parts and a closing `..` returns `Other` within [`DEADLINE`] and
-/// calls no step. The deadline holds the start of the walk's thread as well, so the case runs alone in
-/// a child process, where that start waits behind no other case's use of the address space.
+/// calls no step. The case waits [`DEADLINE`] for the answer from the return of `thread::spawn`, so
+/// the wait holds the thread's first run as well as its walk. The case runs alone in a child process,
+/// where neither waits behind another case's use of the address space.
 #[test]
 fn a_long_path_is_split_within_the_deadline() {
     const NAME: &str = "a_long_path_is_split_within_the_deadline";
