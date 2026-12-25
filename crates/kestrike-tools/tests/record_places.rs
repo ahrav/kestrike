@@ -76,6 +76,19 @@ impl Fixture {
             RECORDS[0], RECORDS[1]
         )
     }
+
+    fn copied(&self, top: &Path) {
+        for (name, text) in [
+            (RECORDS[0], record(&self.commit, ROWS)),
+            (RECORDS[1], record(&self.commit, OTHER_ROWS)),
+            (DECISIONS, DECIDED.to_owned()),
+            (SOURCE, AT_COMMIT.to_owned()),
+        ] {
+            let file = top.join(name);
+            fs::create_dir_all(file.parent().expect("a parent")).expect("the directory is made");
+            fs::write(file, text).expect("the file is written");
+        }
+    }
 }
 
 fn fixture(name: &str) -> Fixture {
@@ -461,27 +474,67 @@ fn a_faulted_line_ends_the_words_a_commit_declaration_follows() {
 fn pinned_has_no_verdict_for_records_nested_in_another_repository() {
     let fixture = fixture("record-places-nested");
     let export = fixture.repo.repo.join("export");
-    for (name, text) in [
-        (RECORDS[0], record(&fixture.commit, ROWS)),
-        (RECORDS[1], record(&fixture.commit, OTHER_ROWS)),
-        (DECISIONS, DECIDED.to_owned()),
-        (SOURCE, AT_COMMIT.to_owned()),
-    ] {
-        let file = export.join(name);
-        fs::create_dir_all(file.parent().expect("a parent")).expect("the directory is made");
-        fs::write(file, text).expect("the file is written");
-    }
+    fixture.copied(&export);
     let moved = moved_counts("3 of 3", 0);
     let passed = (Some(0), moved, String::new());
     assert_eq!(fixture.run_at(&export, "moved", &[]), passed);
     let (code, stdout, stderr) = fixture.run_at(&export, "pinned", &[]);
-    let opening = format!(
-        "{NAME}: {}: the object store holds no commit {}: ",
-        RECORDS[0], fixture.commit
-    );
+    let opening = format!("{NAME}: git rev-parse --show-toplevel: ");
     assert_eq!((code, stdout.as_str()), (Some(2), ""), "{stderr}");
     assert!(stderr.starts_with(&opening), "{stderr}");
     assert!(stderr.contains("not a git repository"), "{stderr}");
+}
+
+#[test]
+fn pinned_reads_a_checkout_below_a_directory_whose_name_holds_a_colon() {
+    let fixture = fixture("record-places-colon");
+    let above = fixture.repo.temp.join("with:colon");
+    fs::create_dir(&above).expect("the directory is made");
+    let top = above.join("top");
+    let path = top.to_str().expect("the path is UTF-8");
+    fixture
+        .repo
+        .git(&["worktree", "add", "--quiet", "--detach", path]);
+    let pinned = pinned_counts(&fixture, "2 of 2", 0);
+    let passed = (Some(0), pinned, String::new());
+    assert_eq!(fixture.run_at(&top, "pinned", &[]), passed);
+    let export = top.join("export");
+    fixture.copied(&export);
+    let level = fs::canonicalize(&top).expect("the top resolves");
+    let strayed = format!(
+        "{NAME}: {} is not the top level of its repository, {}\n",
+        export.display(),
+        level.display()
+    );
+    let refused = (Some(2), String::new(), strayed);
+    assert_eq!(fixture.run_at(&export, "pinned", &[]), refused);
+}
+
+#[test]
+fn pinned_has_no_verdict_for_a_bare_repository_at_the_top() {
+    let fixture = fixture("record-places-bare");
+    let bare = fixture.repo.temp.join("bare");
+    let path = bare.to_str().expect("the path is UTF-8");
+    fixture.repo.git(&["clone", "--quiet", "--bare", ".", path]);
+    fixture.copied(&bare);
+    let held = fixture
+        .repo
+        .command("git")
+        .args(["cat-file", "-e", &fixture.commit])
+        .current_dir(&bare)
+        .status();
+    assert!(
+        held.expect("git starts").success(),
+        "Git finds the record's commit from the bare repository's directory"
+    );
+    let moved = moved_counts("3 of 3", 0);
+    let passed = (Some(0), moved, String::new());
+    assert_eq!(fixture.run_at(&bare, "moved", &[]), passed);
+    let (code, stdout, stderr) = fixture.run_at(&bare, "pinned", &[]);
+    let opening = format!("{NAME}: git rev-parse --show-toplevel: ");
+    assert_eq!((code, stdout.as_str()), (Some(2), ""), "{stderr}");
+    assert!(stderr.starts_with(&opening), "{stderr}");
+    assert!(stderr.contains("must be run in a work tree"), "{stderr}");
 }
 
 #[test]
@@ -682,12 +735,15 @@ fn a_fifo_named_as_the_top_has_no_verdict_at_once() {
     let name = CString::new(top.as_os_str().as_bytes()).expect("no NUL");
     // SAFETY: `name` is a NUL-terminated string that outlives the call.
     assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
-    let sentence = format!("{NAME}: {}: Not a directory (os error 20)\n", RECORDS[0]);
-    for reading in ["moved", "pinned"] {
+    for (reading, place) in [
+        ("moved", RECORDS[0]),
+        ("pinned", "git rev-parse --show-toplevel"),
+    ] {
+        let sentence = format!("{NAME}: {place}: Not a directory (os error 20)\n");
         let begun = Instant::now();
         let run = fixture.run_at(&top, reading, &[]);
         let taken = begun.elapsed();
-        let refused = (Some(2), String::new(), sentence.clone());
+        let refused = (Some(2), String::new(), sentence);
         assert_eq!(run, refused, "{reading}");
         assert!(taken < Duration::from_secs(1), "{reading}: {taken:?}");
     }

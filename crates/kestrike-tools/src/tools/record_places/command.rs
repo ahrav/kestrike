@@ -10,14 +10,14 @@ use std::process::Stdio;
 
 use super::NAME;
 use super::judge::{Reading, judged};
-use super::top::{CEILING, ceiling};
+use super::top::{CEILING, LEVEL, apart, ceiling};
 use crate::args::{Commands, Kind, Opt, Parsed, Prefixes, Reader, Word};
 use crate::git::{REPOSITORY_VARIABLES, caller_environ, git_spawned};
 #[cfg(target_os = "linux")]
 use crate::process::refuse_ignored_sigchld;
 use crate::stream::{catch_file_size_signal, emit};
 use crate::text::escaped;
-use crate::tools::no_python::{SETS, STORED, WHOLE};
+use crate::tools::no_python::{SETS, STORED, WHOLE, output};
 
 const USAGE: &str = "usage: record-places [-h] {pinned,moved} ...";
 const PINNED_USAGE: &str = "usage: record-places pinned [-h]";
@@ -84,10 +84,7 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
     let mut environ = caller_environ();
     environ.retain(|(name, _)| !name.as_bytes().starts_with(b"GIT_TRACE"));
     let ceiling = match reading {
-        Reading::Pinned => match ceiling(top, &environ) {
-            Ok(ceiling) => ceiling,
-            Err(sentence) => return refused(&sentence),
-        },
+        Reading::Pinned => ceiling(top, &environ).ok().flatten(),
         Reading::Moved => None,
     };
     let start = |args: &[&str], piped: bool| {
@@ -111,6 +108,15 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
             Ok(())
         })
     };
+    if reading == Reading::Pinned {
+        let strayed = match output(&start, &LEVEL) {
+            Ok(printed) => apart(top, &printed),
+            Err(sentence) => Some(sentence),
+        };
+        if let Some(sentence) = strayed {
+            return refused(&sentence);
+        }
+    }
     let verdict = match judged(&start, top, reading, WHOLE) {
         Ok(verdict) => verdict,
         Err(sentence) => return refused(&sentence),

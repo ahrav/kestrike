@@ -41,8 +41,12 @@ from the commit's listing (`git ls-tree`) and has Git look the same path up
 listing to the form and the order Git writes and each cited file to Git's own look-up of its
 path, and it runs no object check (`git fsck`) of the commit. Git reads the repository whose `.git`
 entry stands at the checkout's top level: its search ends there, whatever `GIT_DIR`, object
-directory or alternate object directory the caller's environment names, and a top level with no
-repository of its own has no verdict. Each Git child starts without the caller's variables
+directory or alternate object directory the caller's environment names. `pinned` first asks
+Git for the top level of the repository it reads (`git rev-parse --show-toplevel`) and has no
+verdict where Git names another directory than the checkout's top level or none, as in a bare
+repository and at a top level with no repository of its own. Where the path of the directory
+above the top level holds a colon, no setting ends Git's search there, and that answer alone
+holds the repository to the top level. Each Git child starts without the caller's variables
 whose names begin `GIT_TRACE`, and with `GIT_TRACE2`, `GIT_TRACE2_EVENT` and `GIT_TRACE2_PERF`
 set to `0`, which turns off a Trace2 target that Git's configuration names, so no trace line
 enters the bytes the tool reads. `moved` reads
@@ -87,7 +91,8 @@ nonprintable character of a line is written as its escape.
 Exit 0 where no line states a fault. Exit 1 with the report on standard output and one line on
 standard error where a line states a fault. Exit 2 with one line on standard error where a
 reading has no verdict: a record that is no UTF-8 text file of the tree, under `pinned` a
-record that names no commit, a second one or a span that is no full commit id, a commit that
+record that names no commit, a second one or a span that is no full commit id, a top level
+that Git does not name as the top level of its repository, a commit that
 Git's object store lacks, a commit whose tree names a path twice or out of Git's order, holds
 a file and a directory of one name or holds an entry whose own name has a `/`, a cited file
 at whose path Git's look-up finds another object than the listing gives, or none, a Git

@@ -5,10 +5,10 @@ use std::path::{Path, PathBuf};
 use crate::environ::{self, Environ};
 use crate::git;
 #[cfg(target_os = "linux")]
-pub(crate) use crate::kani::top::{CEILING, LEVEL, ceiling, named, refusal};
+pub(crate) use crate::kani::top::{CEILING, LEVEL, apart, ceiling, named, refusal};
 use crate::paths;
 #[cfg(not(target_os = "linux"))]
-pub(crate) use pinned::{CEILING, LEVEL, ceiling, named, refusal};
+pub(crate) use pinned::{CEILING, LEVEL, apart, ceiling, named, refusal};
 
 #[cfg(not(target_os = "linux"))]
 #[expect(dead_code)]
