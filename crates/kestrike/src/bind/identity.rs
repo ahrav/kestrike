@@ -2839,6 +2839,7 @@ impl Host {
     /// # Errors
     ///
     /// `Unverifiable("devices")` when `namespace` is not `nvme<c>n<n>`, the
+    /// controller lists no readable entry of that name, the
     /// generic device's sysfs entry cannot be read, or is absent where a
     /// mount of `mounts` [may hide](Self::shown) it, or the `dev`
     /// attribute of the controller, or of a registered generic device, is
@@ -2851,6 +2852,12 @@ impl Host {
         const UNVERIFIABLE: IdentityError = IdentityError::Unverifiable("devices");
         let (controller, generic) = character_names(namespace).ok_or(UNVERIFIABLE)?;
         let controller = self.sys.join("class/nvme").join(controller);
+        // A generic device stands beside its namespace, so its absence under
+        // the controller is evidence only when the controller lists the
+        // namespace.
+        self.judged(mounts, "devices", &controller.join(namespace))
+            .and_then(fs::symlink_metadata)
+            .map_err(|_| UNVERIFIABLE)?;
         let registered = controller.join(generic);
         let mut entries = vec![controller];
         match self

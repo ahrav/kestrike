@@ -589,6 +589,19 @@ fn refuses_open_character_node(node: &str, sysfs: &str) {
     );
 }
 
+#[test]
+fn a_namespace_that_its_named_controller_does_not_list_is_unverifiable() {
+    let fixture = Fixture::new(4096);
+    let checked = || fixture.host.check_unused("nvme1n1").map(drop);
+    assert_eq!(checked(), Ok(()));
+    let controller = fixture.host.sys.join("class/nvme/nvme1");
+    fs::rename(controller.join("nvme1n1"), controller.join("nvme1c1n1")).unwrap();
+    let generic = fixture.host.dev.join("ng1n1");
+    fs::write(&generic, "").unwrap();
+    fixture.open(4242, &generic);
+    assert_eq!(checked(), Err(IdentityError::Unverifiable("devices")));
+}
+
 /// A process that holds the namespace's generic node `ng<c>n<n>` open is a
 /// use of the namespace: the node carries I/O commands to it. The open takes
 /// no claim on the block device, so only the process walk can show it.
