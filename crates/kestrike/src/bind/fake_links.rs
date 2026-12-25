@@ -1,6 +1,6 @@
 //! The links a scripted `ip` lists: a typed description of each device and
 //! the two texts `ip` prints for it, the JSON of `ip -json -details link
-//! show` and the lines of `ip -o link show`.
+//! show` and the lines of `ip -4 -o link show`.
 //!
 //! A case describes the host's devices once, and both listings a restore
 //! reads show the same host. The JSON follows the member order and the
@@ -28,8 +28,11 @@ pub(super) struct Link {
     pub(super) name: String,
     /// The link type as `ip` names it, `ether` for an Ethernet device.
     pub(super) kind: String,
-    /// The hardware address.
-    pub(super) address: String,
+    /// The hardware address, `None` for a device that has none, as a TUN
+    /// device.
+    pub(super) address: Option<String>,
+    /// The name of the device's group.
+    pub(super) group: String,
     pub(super) altnames: Vec<String>,
     pub(super) alias: Option<String>,
     /// The name of the device this one is stacked on, which `ip -o` prints
@@ -48,7 +51,8 @@ impl Link {
             index,
             name: name.to_owned(),
             kind: "ether".to_owned(),
-            address: mac.to_owned(),
+            address: Some(mac.to_owned()),
+            group: "default".to_owned(),
             altnames: Vec::new(),
             alias: None,
             lower: None,
@@ -109,14 +113,24 @@ pub(super) fn json(links: &[Link]) -> String {
                 device,
                 ",\"ifname\":{},\"flags\":[\"BROADCAST\",\"MULTICAST\",\"UP\",\"LOWER_UP\"],\
                  \"mtu\":9001,\"qdisc\":\"mq\",\"operstate\":\"UP\",\"linkmode\":\"DEFAULT\",\
-                 \"group\":\"default\",\"txqlen\":1000,\"link_type\":{},\"address\":{},\
-                 \"broadcast\":\"ff:ff:ff:ff:ff:ff\",\"promiscuity\":0,\"allmulti\":0,\
-                 \"min_mtu\":128,\"max_mtu\":9216{},\"num_tx_queues\":2,\"num_rx_queues\":2,\
-                 \"gso_max_size\":65536,\"gso_max_segs\":65535,\"tso_max_size\":65536,\
-                 \"tso_max_segs\":65535,\"gro_max_size\":65536",
+                 \"group\":{},\"txqlen\":1000,\"link_type\":{}",
                 quoted(&link.name),
+                quoted(&link.group),
                 quoted(&link.kind),
-                quoted(&link.address),
+            );
+            if let Some(address) = &link.address {
+                let _ = write!(
+                    device,
+                    ",\"address\":{},\"broadcast\":\"ff:ff:ff:ff:ff:ff\"",
+                    quoted(address)
+                );
+            }
+            let _ = write!(
+                device,
+                ",\"promiscuity\":0,\"allmulti\":0,\"min_mtu\":128,\"max_mtu\":9216{},\
+                 \"num_tx_queues\":2,\"num_rx_queues\":2,\"gso_max_size\":65536,\
+                 \"gso_max_segs\":65535,\"tso_max_size\":65536,\"tso_max_segs\":65535,\
+                 \"gro_max_size\":65536",
                 link.members,
             );
             if let Some(alias) = &link.alias {
@@ -132,22 +146,25 @@ pub(super) fn json(links: &[Link]) -> String {
     format!("[{}]\n", devices.join(","))
 }
 
-/// What `ip -o link show` prints for `links`, as iproute2 6.10.0 prints a
+/// What `ip -4 -o link show` prints for `links`, as iproute2 6.10.0 prints a
 /// device: one line each, the alias and each alternative name behind a
 /// backslash, and an alias as it stands, with its newlines.
 pub(super) fn printed(links: &[Link]) -> String {
     let mut listing = String::new();
     for link in links {
         let lower = link.lower.as_ref().map(|lower| format!("@{lower}"));
+        let address =
+            (link.address.as_ref()).map(|address| format!("{address} brd ff:ff:ff:ff:ff:ff"));
         let _ = write!(
             listing,
             "{}: {}{}: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9001 qdisc mq state UP mode DEFAULT group \
-             default qlen 1000\\    link/{} {} brd ff:ff:ff:ff:ff:ff",
+             {} qlen 1000\\    link/{} {}",
             link.index,
             link.name,
             lower.unwrap_or_default(),
+            link.group,
             link.kind,
-            link.address,
+            address.unwrap_or_default(),
         );
         if let Some(alias) = &link.alias {
             let _ = write!(listing, "\\    alias {alias}");
@@ -166,7 +183,5 @@ pub(super) fn printed(links: &[Link]) -> String {
 pub(super) fn script(kernel: &FakeKernel, links: &[Link]) {
     let mut outputs = kernel.outputs.borrow_mut();
     outputs.insert(LINKS.to_owned(), Some(json(links)));
-    for listing in ["ip -o link show", ROUTE_READ[2]] {
-        outputs.insert(listing.to_owned(), Some(printed(links)));
-    }
+    outputs.insert(ROUTE_READ[2].to_owned(), Some(printed(links)));
 }

@@ -1506,7 +1506,7 @@ impl FakeKernel {
     /// The devices under `sys/class/net`, in index order, each an Ethernet
     /// device with no altname, as a link listing of the fixture host shows
     /// them.
-    fn links(&self) -> Vec<fake_links::Link> {
+    pub(super) fn links(&self) -> Vec<fake_links::Link> {
         let net = self.host.sys.join("class/net");
         let read = |name: &str, file: &str| {
             fs::read_to_string(net.join(name).join(file))
@@ -1913,10 +1913,10 @@ impl Kernel for FakeKernel {
             match answer.as_ref() {
                 Some(Some(text)) => stdout.push_str(text),
                 Some(None) => return Err(io::Error::other("refused")),
-                // A link listing no case scripted shows the fixture's devices: the lines of
-                // `ip -o link show`, which a restore's route read lists through `ip -4 -o link show`,
-                // and the JSON of a restore's first listing.
-                None if matches!(&*line, "ip -o link show" | "ip -4 -o link show") => {
+                // A link listing no case scripted shows the fixture's devices: the lines a restore's
+                // route read lists through `ip -4 -o link show`, and the JSON of a restore's first
+                // listing.
+                None if line == ROUTE_READ[2] => {
                     stdout.push_str(&fake_links::printed(&self.links()));
                 }
                 None if line == fake_links::LINKS => {

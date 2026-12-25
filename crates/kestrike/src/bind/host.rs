@@ -128,7 +128,8 @@ pub trait Kernel {
     /// a run of `ip` whose standard output the caller judges as a listing
     /// of the kernel's state. Where the implementation captures a run's
     /// standard error, a listing run that ends with status 0 fails where
-    /// `ip` wrote there that the kernel flagged the listing as interrupted.
+    /// `ip` wrote anything there, as it does for a listing the kernel
+    /// flagged as interrupted.
     /// A listing run of `SysfsKernel` also fails where its standard output
     /// is no valid UTF-8, since its caller compares the listing's words.
     /// A run of `ip` that writes is no listing run. `stdout` is the most
@@ -168,7 +169,7 @@ pub trait Kernel {
     /// # Errors
     ///
     /// As [`run`](Self::run), and the implementation's refusal of a
-    /// listing `ip` flagged.
+    /// listing beside which `ip` wrote to its standard error.
     fn list(&self, program: &str, args: &[&str], input: &str) -> io::Result<String> {
         self.start_listing(program, args, None)?
             .feed(input)
@@ -356,7 +357,8 @@ pub trait Fed {
     /// `Other` for a nonzero exit, the error of a write that left the
     /// input short, the implementation's refusal of a run past its
     /// bounds, after which the program's effect on the host is unknown,
-    /// or its refusal of a listing `ip` flagged, for a program started as
+    /// or its refusal of a listing beside which `ip` wrote to its standard
+    /// error, for a program started as
     /// a listing run ([`Kernel::start_listing`]).
     fn finish(self: Box<Self>) -> io::Result<String>;
 }
@@ -439,9 +441,9 @@ impl Fed for Running {
     /// procedure; or a `pidfd_open`, `poll`, `fcntl`, wait or signal error,
     /// or the error of a failed read of the tool's output; or, for a
     /// listing run that ends with status 0, `InvalidData` where its
-    /// standard error holds the sentence `ip` prints for a listing the
-    /// kernel flagged as interrupted, and where its standard output is no
-    /// valid UTF-8, and the error of a failed read of
+    /// standard error holds any byte, as the sentence `ip` prints for a
+    /// listing the kernel flagged as interrupted, and where its standard
+    /// output is no valid UTF-8, and the error of a failed read of
     /// its standard error.
     fn finish(mut self: Box<Self>) -> io::Result<String> {
         self.run()

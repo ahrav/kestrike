@@ -153,18 +153,20 @@ fn a_deferred_run_delivers_its_input_at_the_instant() {
 }
 
 /// A listing run is a run of `ip` whose output its caller judges as a
-/// listing. Where the tool, here `sh`, ends with status 0 with the sentence
-/// on its standard error that `ip` prints for a listing the kernel flagged
-/// as interrupted, each of the kernel's four listing forms fails as
-/// `InvalidData` with an error that names the sentence. Each of the four
-/// forms for every other run returns the same tool's output, as a run of
-/// `ip` that writes is not judged by the sentence, and each listing form
-/// returns it beside another line on standard error.
+/// listing. Where the tool, here `sh`, ends with status 0 with any text on
+/// its standard error, the sentence `ip` prints for a listing the kernel
+/// flagged as interrupted or another line, each of the kernel's four
+/// listing forms fails as `InvalidData` with an error that shows the
+/// text, and returns the tool's output beside an empty standard error.
+/// Each of the four
+/// forms for every other run returns the same tool's output beside either
+/// text, as a run of `ip` that writes is not judged by its standard error.
 #[test]
 fn a_listing_run_that_prints_ip_s_interrupted_dump_sentence_fails_in_each_listing_form() {
     const SENTENCE: &str = "Dump was interrupted and may be inconsistent.";
     let flagged = format!("cat; echo '{SENTENCE}' >&2");
     let noted = "cat; echo 'a line that flags no listing' >&2";
+    let quiet = "cat";
     let kernel = SysfsKernel;
     let before = children();
     let answers = |script: &str| {
@@ -189,8 +191,12 @@ fn a_listing_run_that_prints_ip_s_interrupted_dump_sentence_fails_in_each_listin
     let listed = || Ok("show\n".to_owned());
     let set = || Ok("set\n".to_owned());
     assert_eq!(
-        [answers(&flagged), answers(noted)],
+        [answers(&flagged), answers(noted), answers(quiet)],
         [
+            (
+                [refused(), refused(), refused(), refused()],
+                [set(), set(), set(), set()]
+            ),
             (
                 [refused(), refused(), refused(), refused()],
                 [set(), set(), set(), set()]
@@ -200,11 +206,16 @@ fn a_listing_run_that_prints_ip_s_interrupted_dump_sentence_fails_in_each_listin
                 [set(), set(), set(), set()]
             ),
         ],
-        "(the four listing forms, the four forms for every other run) beside the sentence and beside \
-         another line"
+        "(the four listing forms, the four forms for every other run) beside the sentence, beside \
+         another line and beside an empty standard error"
     );
     let named = kernel.list("sh", &["-c", &flagged], "").unwrap_err();
-    assert!(named.to_string().ends_with(SENTENCE), "{named}");
+    assert!(named.to_string().contains(SENTENCE), "{named}");
+    let other = kernel.list("sh", &["-c", noted], "").unwrap_err();
+    assert!(
+        other.to_string().contains("a line that flags no listing"),
+        "{other}"
+    );
     assert_eq!(children(), before, "each tool is reaped");
 }
 
@@ -395,8 +406,9 @@ impl Kernel for Forwarding {
 /// primitive, so a kernel that forwards that primitive alone to the real
 /// runner has each form judged as a listing run, with the form's bound and
 /// its instant. Through such a kernel each form fails as `InvalidData` on
-/// the sentence `ip` prints for a listing the kernel flagged, and returns
-/// the listing beside another line on standard error. The form with a
+/// the sentence `ip` prints for a listing the kernel flagged and on
+/// another line on standard error, and returns the listing beside an
+/// empty standard error. The form with a
 /// bound of its own returns a listing of one byte more than the runner's
 /// 1 MiB under a bound of 2 MiB, where the plain form and the same form
 /// under 1 MiB are stopped. The form with an instant gives the tool its
@@ -407,6 +419,7 @@ fn a_kernel_that_forwards_the_listing_primitive_has_each_listing_form_judged_wit
     const SENTENCE: &str = "Dump was interrupted and may be inconsistent.";
     let flagged = format!("cat; echo '{SENTENCE}' >&2");
     let noted = "cat; echo 'a line that flags no listing' >&2";
+    let quiet = "cat";
     let kernel = Forwarding;
     let before = children();
     let kind = |run: io::Result<String>| run.map_err(|error| error.kind());
@@ -421,13 +434,14 @@ fn a_kernel_that_forwards_the_listing_primitive_has_each_listing_form_judged_wit
     let refused = || Err(io::ErrorKind::InvalidData);
     let listed = || Ok("show\n".to_owned());
     assert_eq!(
-        [forms(&flagged), forms(noted)],
+        [forms(&flagged), forms(noted), forms(quiet)],
         [
+            [refused(), refused(), refused()],
             [refused(), refused(), refused()],
             [listed(), listed(), listed()]
         ],
-        "(the plain form, the form with a bound, the form with an instant) beside the sentence and \
-         beside another line"
+        "(the plain form, the form with a bound, the form with an instant) beside the sentence, \
+         beside another line and beside an empty standard error"
     );
 
     const PRINTED: usize = (1 << 20) + 1;

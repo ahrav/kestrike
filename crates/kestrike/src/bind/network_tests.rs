@@ -62,6 +62,7 @@ use super::binder_tests::{
     ALLOWLISTED, PEERS, bind_eni, neighbors_untouched, new_binder, observed, untouched,
 };
 use super::eni::{Eni, EniError, NetState};
+use super::fake_links;
 use super::fixture::{
     BDF, ENI, ENI_BDF, ENS6_ADDRESS, FakeKernel, FakeMetadata, Fixture, ROUTE_READ, VOLUME,
     output_quiet, status_quiet, temp_base, tmpfs_or_temp_dir,
@@ -717,7 +718,8 @@ fn supported_bind_and_release() {
     assert_eq!(
         replay,
         [
-            "ip -o link show",
+            fake_links::VERSION,
+            fake_links::LINKS,
             "ip link set dev if6 mtu 9001",
             "ip link set dev if6 up",
             "ip addr replace 10.0.1.5/24 brd 10.0.1.255 metric 1003 dev if6",
@@ -791,7 +793,7 @@ fn release_restores_what_the_record_holds() {
     assert_eq!(
         shown,
         [
-            "ip -o link show",
+            fake_links::LINKS,
             ROUTE_READ[0],
             ROUTE_READ[1],
             ROUTE_READ[2]

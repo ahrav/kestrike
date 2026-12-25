@@ -18,10 +18,10 @@
 use std::fs;
 
 use super::binder::{BindError, Binder, mappings_path};
-use super::binder_tests::{bind_eni, new_binder};
+use super::binder_tests::{ALLOWLISTED, bind_eni, bind_volume, new_binder};
 use super::eni::EniError;
 use super::fake_links::{self, LINKS, Link, VERSION};
-use super::fixture::{ENI_MAC, FakeKernel, FakeMetadata, Fixture};
+use super::fixture::{ENI_MAC, FakeKernel, FakeMetadata, Fixture, VOLUME};
 use super::replay_control::lists;
 
 /// The first command of every restore of the fixture's ENI.
@@ -170,6 +170,57 @@ fn a_bind_under_a_tool_below_the_floor_is_refused_ahead_of_its_first_ip_process(
         (&runs[..], driver_writes, record),
         (&[VERSION.to_owned()][..], 0, false),
         "(the command lines, the driver writes, a record) of the refused bind"
+    );
+}
+
+/// A bind and a release of a volume alone name no ENI: neither reads the
+/// tool's version and neither starts an `ip` process, so both run to their
+/// end on a host whose `ip` is below the floor.
+#[test]
+fn a_bind_and_a_release_that_name_no_eni_start_no_ip_and_meet_no_floor() {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    (binder.kernel.outputs.borrow_mut()).insert(VERSION.to_owned(), Some(BELOW.to_owned()));
+    let bound = bind_volume(&binder, VOLUME, ALLOWLISTED).map(drop);
+    let bind_runs = binder.kernel.runs.borrow().clone();
+    let released = binder.release(&[]);
+    let runs = binder.kernel.runs.borrow().clone();
+    drop(binder);
+    drop(fixture);
+    assert!(bound.is_ok() && released.is_ok(), "{bound:?}, {released:?}");
+    assert_eq!(
+        (bind_runs, runs),
+        (vec![], vec![]),
+        "(the command lines of the bind, those of the bind and the release)"
+    );
+}
+
+/// A host with a bridge, whose timers `ip` prints as fractions under
+/// `-details`, and with a link whose peer's network namespace has no id,
+/// which `ip` prints as a `link_netnsid` of `-1`, releases as a host
+/// without them: the first listing reads neither member, finds the ENI
+/// alone at its index, and the release restores the ENI and removes the
+/// record.
+#[test]
+fn a_release_beside_a_bridge_and_a_link_of_an_unnamed_namespace_restores_the_eni() {
+    let bridge = Link::ether(9, "docker0", "02:42:ac:11:00:01").with(
+        ",\"linkinfo\":{\"info_kind\":\"bridge\",\"info_data\":{\"forward_delay\":1500,\
+         \"hello_timer\":0.00,\"tcn_timer\":0.00,\"topology_change_timer\":0.00,\"gc_timer\":98.16}}",
+    );
+    let veth = Link::ether(11, "veth0", "5a:00:00:00:00:0b")
+        .with(",\"link_netnsid\":-1,\"linkinfo\":{\"info_kind\":\"veth\"}");
+    let mut links = links_beside(Link::ether(5, "ens5", OTHER_MAC));
+    links.extend([bridge, veth]);
+    let seen = released_beside(&links);
+    assert_eq!(
+        (
+            seen.wrote_the_eni_alone(),
+            seen.ended.as_str(),
+            seen.record_kept
+        ),
+        (true, "ok", false),
+        "(every command names if6 and the MTU's is first, the release's end, the record kept): {:?}",
+        seen.runs
     );
 }
 

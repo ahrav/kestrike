@@ -17,6 +17,7 @@
 use super::binder::{BindError, mappings_path};
 use super::binder_tests::{bind_eni, new_binder};
 use super::eni::NetState;
+use super::fake_links::{LINKS, VERSION};
 use super::fixture::{ENS6_ADDRESS, FakeMetadata, Fixture, ROUTE_READ};
 
 const SHOW_ADDR: &str = "ip -4 -o addr show dev ens6";
@@ -64,8 +65,9 @@ fn describe(error: BindError) -> String {
 /// Every recorded word is judged before the first command: a record whose
 /// address, or whose route, holds a word `ip -batch` cannot pass as itself,
 /// here one that opens a comment, fails the `network` step as
-/// `InvalidInput` with the record kept and nothing replayed. The link
-/// listing is the release's one run, so no address is assigned ahead of a
+/// `InvalidInput` with the record kept and nothing replayed. The read of
+/// the tool's version and the link
+/// listing are the release's only runs, so no address is assigned ahead of a
 /// route the batch could not carry.
 #[test]
 fn a_recorded_word_ip_batch_cannot_pass_fails_the_network_step_with_nothing_replayed() {
@@ -98,7 +100,7 @@ fn a_recorded_word_ip_batch_cannot_pass_fails_the_network_step_with_nothing_repl
         let kept = std::fs::read(&record).is_ok_and(|kept| kept == written);
         assert_eq!(
             (refused, kept, runs),
-            (true, true, vec!["ip -o link show".to_owned()]),
+            (true, true, vec![VERSION.to_owned(), LINKS.to_owned()]),
             "a recorded {kind} word, (refused, the record kept byte for byte, the runs): {released:?}"
         );
     }
@@ -151,7 +153,8 @@ fn release_replays_the_recorded_multiset_after_a_down_link() {
     assert_eq!(seen.released, Ok(()), "release succeeds");
 
     let mut expected = vec![
-        "ip -o link show".to_owned(),
+        VERSION.to_owned(),
+        LINKS.to_owned(),
         format!("ip link set dev if6 mtu {}", captured.mtu),
         "ip link set dev if6 down".to_owned(),
     ];
@@ -197,16 +200,18 @@ fn release_replays_the_recorded_multiset_after_a_down_link() {
 }
 
 /// The replay control counts every `ip` line of a restore as a step of the
-/// binder model except the listings a restore is known to read: the link
+/// binder model except the listings a restore is known to read: the read
+/// of the tool's version, the link
 /// listing ahead of the first command and the three lines of the route
 /// read. A command that writes is a step whatever word it carries, as a
 /// route whose protocol the host names `show` carries that word, and so is
-/// a listing no restore is known to read, which the replay's supervisor
+/// a listing no restore is known to read, as the link listing in lines
+/// is, which the replay's supervisor
 /// then refuses.
 #[test]
 fn the_replay_control_passes_over_listings_alone_and_counts_every_write_as_a_step() {
     use super::replay_control::{lists, network_phase};
-    let listings = std::iter::once("ip -o link show").chain(ROUTE_READ);
+    let listings = [VERSION, LINKS].into_iter().chain(ROUTE_READ);
     for listing in listings {
         assert!(lists(listing), "{listing}");
         for mode in ["release", "rollback"] {
@@ -219,6 +224,7 @@ fn the_replay_control_passes_over_listings_alone_and_counts_every_write_as_a_ste
         "ip route replace 10.0.2.0/24 proto show scope link dev if6",
         "ip route append 10.0.2.0/24 proto show scope link dev if6",
         "ip route replace show dev if6",
+        "ip -o link show",
         "ip -4 -o addr show dev if6",
         "ip -4 -o rule show",
         "ip -6 -o route show table all",
