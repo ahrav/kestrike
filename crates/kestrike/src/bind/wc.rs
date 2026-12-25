@@ -59,6 +59,7 @@ const PREFETCH: u64 = 0x2000;
 /// user space.
 const BARS: usize = 6;
 
+/// [`WcManifest::read`] returns `FileTooLarge` for manifest files larger than `MANIFEST_BYTES` (1 MiB).
 pub const MANIFEST_BYTES: u64 = 1 << 20;
 
 /// One approved module.
@@ -301,7 +302,9 @@ impl WcManifest {
     /// `fstat` or read, including an open failure on a final-component
     /// symbolic link; `Manifest` naming `mode` for group or other write
     /// permission, `owner` for an owner other than root; else as
-    /// [`parse`](Self::parse).
+    /// [`parse`](Self::parse). `read` returns `ManifestFile` at the read
+    /// step with the kind `FileTooLarge` for a file larger than
+    /// [`MANIFEST_BYTES`].
     pub fn read(path: &Path) -> Result<Self, WcError> {
         use std::os::fd::AsFd;
         let failed = |step| {

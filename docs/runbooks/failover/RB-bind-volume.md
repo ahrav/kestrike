@@ -1765,8 +1765,9 @@ What the read does not see:
     command line: such a program's arguments can hold a credential. Where the holder is a bind or a release,
     wait for its return within `{bind_wait}`, then run step 2 and this step again; where it has not returned,
     leave it running and escalate to `{escalation_owner}` with the line and that output.
-    Where the holder is a soak run, wait for its return within `{bind_wait}` as well, and leave it running where
-    it has not returned. A soak that ran did so on the volume this directory's record binds, and that record
+    Where the holder is a soak run, wait for its return within `{bind_wait}` as well; where it has not returned,
+    leave it running and escalate to `{escalation_owner}` with the line and that output. A soak that ran did so
+    on the volume this directory's record binds, and that record
     stands behind its end: step 2 and this step, run again behind its return, then end at the line that starts
     `kestrike-bind: AlreadyBound: a mappings record exists in`, and that item holds. The soak's exit shows
     neither its verdict nor a clean detach; those go by the section on the soak's inputs, refusals and verdict.
