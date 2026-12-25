@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 32 |
+| Revision | 33 |
 | Status | DRAFT |
 | Outcome | The stall's cause is named and removed by the act its section states, and the loop's own reclamation frees the slot; this runbook has no reclaim command. |
 | Applies to / excludes | A shard whose standby attach is closed by an attach bound, and the three stalls an operator can act on. Excludes a full census ([RB-census](RB-census.md)). |
@@ -328,12 +328,19 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
       (`fence_misstated` in `failover/reconcile.rs`). The fence then writes
       neither its end nor its mark, and from the fence's bound on the owner's `End`, or the waits of
       its `ReleaseAttach`, read `Alarm(Fence)` as well;
-      the reads and the escalation are those of the fourth cause. A `RecordAttach` of a slot's host
+      the reads and the escalation are those of the fourth cause. A `Replace` of the shard that
+      reads `Alarm(RowMismatch)` is the loss flip's fence: a report contradicts the row of a host
+      whose attach or ended entry of the displaced volume's record binds no instance
+      (`Reconciler::displacement`). The fence then sends no detach and writes no flip until the
+      report agrees with the row or is older than the fresh window; the reads and the escalation
+      are those of the fourth cause. A `RecordAttach` of a slot's host
       that reads `Alarm(Binding)` or `Alarm(RowMismatch)` on every tick outside warm-up is a first
       standby record that the plan parks (`Plan::parked`, `Plan::mismatched` in
       `failover/zone_loop/plan.rs`): the shard row reads `Enrolling` in phase `Reserved` with no
       blocker, and the shard gets no standby while the alarm stands. `Alarm(RowMismatch)` has the
       fourth cause, for the slot host's row or for the row of a live entry that binds no instance.
+      A slot whose host's report contradicts its row keeps that host while the alarm stands, so the
+      shard gets no other host.
       `Alarm(Binding)` is the listing's refusal of the rows, or an entry that binds the slot host's
       instance. One state behind it ends by no loop step: a live entry of the record binds no
       instance, the directory's row for its host names an instance that a gone entry of another host
@@ -342,7 +349,9 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
       host's report under `{report_viewer}`. Where it states the row's instance, the loop binds the
       entry on its next survey and the alarm ends. Where it states another instance, the loop
       detaches the listed instance as the gone entry's, and the alarm reads `RowMismatch` until the
-      row is corrected. Where the report states no instance or the host does not report, both
+      row is corrected. A fresh report of another host of the record, live or paired, that states
+      the listed instance holds that detach: the instance is then that host's attachment by its
+      own report, and it stays attached until the reports and the rows agree. Where the report states no instance or the host does not report, both
       refusals stand: read on the control plane under `{ec2_read_role}` which machine is the host.
       The acts that end that state, a restart of the host's agent on a build whose report states
       its instance, and the row's correction with its restart: `TBD - BLOCKS EXECUTION`; escalate

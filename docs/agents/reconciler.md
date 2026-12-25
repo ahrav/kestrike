@@ -759,9 +759,24 @@ The end of an unbound entry is refused in two cases (`end_refused`):
    own fresh report decides between the two refusals. Where it states the
    row's instance, the gone entry's claim falls, as above. Where it states
    another instance, its row holds nothing and the relisted instance is
-   detached as the gone entry's. Where it states nothing, both refusals
+   detached as the gone entry's, unless a report holds that instance, as
+   the next paragraph states. Where it states nothing, both refusals
    stand, and the outcomes name the parked first record on every tick, as
    below.
+
+A fresh report also holds a detach (`lookup_holds`). Where a host that is
+live in the record, or whose pair the record holds, states an instance, no
+detach of that instance goes out for another host's entry, whatever the
+rows name and whatever that host's own entry binds. This holds the
+relisted detach of a gone entry (`Reconciler::relisted`), the detach of an
+ended entry (`Reconciler::detachable`) and, for an owner's entry that binds
+its instance, the takeover fence's guard (`Reconciler::deposition` and the
+fenced end). Each refuses `Conflict`, and the plan holds an owner's `End`
+or `Detach` in `Plan::refused`, which reads `Alarm(Binding)`. A report of a
+host with no entry in the record holds nothing, and neither does the report
+of the entry's own host. A contradicted row gives up its hold of a relisted
+instance only where no such report stands. The gone mark of an ended entry
+removes no attachment and reads no report.
 
 The takeover fence's end of an owner's unbound entry
 (`Reconciler::end_deposed`) asks case 2 alone, of the instance its caller's
@@ -866,7 +881,10 @@ a statement refuses it (`Plan::mismatched`). A record step that meets the state 
 moved behind its survey waits `RowMismatch` and returns its write. A host
 whose own row a statement contradicts takes no new reservation
 (`Zone::opens`): the plan passes over it for another host, a slot already
-reserved on it reads `NoEligibleHost`, and the plan ends no other host's
+reserved on it keeps its host and parks its first record in
+`Plan::mismatched` with no blocker on the shard's row, so each tick reads
+`Alarm(RowMismatch)` on its `RecordAttach` (`Zone::enroll`), and the plan
+ends no other host's
 attach to make room for a first record that the rule refuses
 (`Zone::crowded`). The plan asks the statements of the candidate's row and
 of each row that fills a live entry recorded without an instance on their
@@ -923,6 +941,20 @@ While it holds the mark, the release step reads `Alarm(RowMismatch)` at
 each attempt, a settle time and one tick apart, and `Alarm(Fence)` on its
 waits from the fence's bound on. An owner's entry that binds no instance beside an
 enrolled standby comes only from a record of the older form.
+
+The loss flip's fence asks the rule at its witness
+(`Reconciler::displacement`). The witness looks up the row of each attach
+or ended entry of the displaced record that binds no instance, the fence
+detaches the instances the witness binds, and the flip's mark writes a
+live entry's looked-up instance into it. Where a fresh report contradicts
+one of those rows, the witness is refused `RowMismatch`: the `Replace`
+step reads `Alarm(RowMismatch)` on every tick, writes the barrier it owes
+and sends no detach (`ZoneLoop::promote`). The refusal ends when the host's
+report states its row's instance, when a corrected directory names the
+stated instance, or when the statement expires. It stands for a
+contradicted row of any such entry, also one whose instance no listing
+shows. The two barrier roads take their witness with no statement, since
+they write two records back unchanged and bind no row.
 
 Both writers read every row of the directory. An entry's host can be one
 that the directory places in another zone: the end takes that host's
