@@ -198,13 +198,7 @@ fn a_change_that_the_index_hides_from_git_s_status_records_no_commit_and_fails_t
 #[test]
 fn a_start_removes_the_verdict_files_of_an_earlier_run_and_keeps_every_other_file() {
     let lane = Lane::new();
-    let earlier = [
-        "report.json",
-        "receipt.json",
-        "exit.txt",
-        "failure.txt",
-        "run.txt",
-    ];
+    let earlier = ["receipt.json", "exit.txt", "run.txt"];
     let seeded = |root: &Path| {
         for name in earlier.iter().chain(&["toolchains.txt"]) {
             fs::write(root.join("evidence").join(name), "an earlier run\n").expect("a file");

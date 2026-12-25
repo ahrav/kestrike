@@ -572,7 +572,7 @@ commit_record() {
   LANE_COMMIT=
   ! git -C "$EVIDENCE" ls-files --error-unmatch -- commit.txt > /dev/null 2>&1 \
     || fail "a repository tracks commit.txt of the evidence directory $EVIDENCE; the lane writes its commit record over no tracked file"
-  rm -f -- "$EVIDENCE"/{commit.txt,report.json,receipt.json,exit.txt,failure.txt,run.txt}
+  rm -f -- "$EVIDENCE"/{commit.txt,receipt.json,exit.txt,run.txt}
   found=$(git -C "$top" rev-parse --show-toplevel 2> /dev/null) && [ "$found" -ef "$top" ] \
     && found=$(git -C "$top" rev-parse --verify --quiet 'HEAD^{commit}' 2> /dev/null) \
     && [[ $found =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] \
