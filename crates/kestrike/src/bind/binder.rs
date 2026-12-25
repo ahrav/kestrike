@@ -145,6 +145,8 @@ pub enum Released {
     },
 }
 
+type ReleaseRead = Result<(Released, String), io::Error>;
+
 /// `EarlierBoot` identifies the condition that prevented the release from
 /// clearing a record from an earlier boot of this instance. [`BindError`]
 /// prints it as `Mappings(Boot)`.
@@ -2071,10 +2073,7 @@ impl<K: Kernel> Binder<K> {
     fn release_read(
         &self,
         others: &[PathBuf],
-    ) -> (
-        Result<Result<(Released, String), io::Error>, BindError>,
-        Vec<super::KeptStaging>,
-    ) {
+    ) -> (Result<ReleaseRead, BindError>, Vec<super::KeptStaging>) {
         match checkpoint::step("owner", "", || OwnerLock::acquire(&self.state_dir)) {
             Ok(mut lock) => {
                 let kept = lock.take_kept();
