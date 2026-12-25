@@ -957,16 +957,22 @@ fn a_live_rival_reserved_behind_the_survey_keeps_the_slot_from_a_silent_standby_
     assert_eq!(held, (Some(rival), Some(silent)));
 }
 
-/// One round in which `holds` seals a device-failure hold of shard 1 on its active volume.
+/// `holds` reports a device-failure hold for each shard whose census slot names that host.
 fn held_round(cell: &mut Cell, holds: Host) -> Option<Host> {
-    let record = cell.shard(1);
-    let generation = record.generation.get();
-    let mut held = super::observe::entry(record.active.as_str(), 1, generation, record.attempts);
-    held.tenure = None;
-    held.role = Some(RecordedRole::Unrecorded);
-    held.phase = Some(crate::failover::report::Phase::Held);
+    let held = |number: u32| {
+        let record = cell.shard(number);
+        let generation = record.generation.get();
+        let mut held =
+            super::observe::entry(record.active.as_str(), number, generation, record.attempts);
+        held.tenure = None;
+        held.role = Some(RecordedRole::Unrecorded);
+        held.phase = Some(crate::failover::report::Phase::Held);
+        held
+    };
+    let drawn = (1..=cell.fixture.shards).filter(|&number| slot_host(cell, number) == Some(holds));
+    let held: Vec<VolumeEntry> = drawn.map(held).collect();
     let survey = cell.survey_of(|number| match number == holds.get() {
-        true => vec![held],
+        true => held.clone(),
         false => Vec::new(),
     });
     cell.actuate(&survey);
@@ -1005,6 +1011,25 @@ fn a_slot_whose_host_holds_on_a_device_fault_fails_at_the_bound_and_another_host
         }
         let named = cell.shard(1).standby;
         assert!(named.is_some_and(|host| host != held), "{named:?}");
+    }
+}
+
+#[test]
+fn every_shard_of_a_zone_names_a_standby_beside_a_host_that_holds_each_slot_it_draws() {
+    for (hosts, draws) in [(6, 2), (30, 1)] {
+        let mut cell = Cell::with(hosts, 24, true, config_of(24).validate().unwrap());
+        let holds = crate::failover::sim::host(1);
+        let mut last = 0;
+        for at in 1..=900 {
+            held_round(&mut cell, holds);
+            if !cell.designated() {
+                last = at;
+            }
+        }
+        let standbys = (1..=24).filter_map(|number| cell.shard(number).standby);
+        let named: Vec<Host> = standbys.filter(|&host| host != holds).collect();
+        let by = 70 + draws * 91;
+        assert_eq!((named.len(), last <= by), (24, true), "{hosts}: {last}");
     }
 }
 

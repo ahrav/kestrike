@@ -27787,7 +27787,8 @@
         "failover::zone_loop::tests::survey::slots_a_loop_has_not_read_are_asked_a_fresh_need_first_then_by_shard",
         "failover::zone_loop::tests::survey::an_unread_shards_slot_keeps_its_unit_within_the_limit_and_asks_for_none",
         "failover::zone_loop::tests::units_held::a_shard_whose_standby_s_host_ends_gets_another_beside_four_shards_whose_owner_never_fences",
-        "failover::zone_loop::tests::successor::a_slot_whose_host_holds_on_a_device_fault_fails_at_the_bound_and_another_host_takes_the_role"
+        "failover::zone_loop::tests::successor::a_slot_whose_host_holds_on_a_device_fault_fails_at_the_bound_and_another_host_takes_the_role",
+        "failover::zone_loop::tests::successor::every_shard_of_a_zone_names_a_standby_beside_a_host_that_holds_each_slot_it_draws"
       ],
       "controls": [
         {
