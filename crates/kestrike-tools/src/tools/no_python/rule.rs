@@ -1130,8 +1130,12 @@ fn carries(line: &[u8]) -> bool {
 }
 
 /// `carried` returns the count of the bytes of `text` in which a literal with escapes spells
-/// one line of its text, as [`spelled`] reads them: up to the first line feed that no backslash
-/// takes, with that line feed, or to the end of `text`. A backslash at a line's end takes the
+/// one line of its text, as [`spelled`] reads them: up to the first line feed of the text,
+/// which the source spells as a line feed that no backslash takes or as the escape `\n`, with
+/// that line feed or that escape, or to the end of `text`. So of `"#!/bin/sh\n\`,
+/// `    exec python3 \"$@\"\n\` and `    echo done\n"` on three lines of a source the second
+/// line of the text is the bytes from the backslash that ends the first of the three to the
+/// escape on the second. A backslash at a line's end takes the
 /// line feed and the white space behind it, lines of white space alone among it, so the line
 /// goes on behind them; a backslash ahead of a carriage return that no line feed follows takes
 /// nothing. Where `first` holds, the line is the first line of the text that the literal
@@ -1144,13 +1148,14 @@ fn carried(text: &[u8], first: bool) -> usize {
         match (byte, text.get(at + 1)) {
             (b'\n', _) => return at + usize::from(!first),
             (b'"', _) | (b'\\', Some(b'n')) if first => return at,
+            (b'\\', Some(b'n')) => return at + 2,
             (b'\\', Some(&feed @ (b'\n' | b'\r')))
                 if feed == b'\n' || text.get(at + 2) == Some(&b'\n') =>
             {
                 let blank = |byte: &&u8| byte.is_ascii_whitespace();
                 at += 1 + text[at + 1..].iter().take_while(blank).count();
             }
-            (b'\\', Some(b'n' | b'r' | b't' | b'0' | b'\\' | b'\'' | b'"')) => at += 2,
+            (b'\\', Some(b'r' | b't' | b'0' | b'\\' | b'\'' | b'"')) => at += 2,
             _ => at += 1,
         }
     }
@@ -1282,11 +1287,14 @@ fn calls(ahead: &[u8]) -> bool {
 ///
 /// A comment and a char literal hold no form. A form of `exec` or `env` stands on the line of
 /// the source that holds it, and two forms on one line are one line of the list. A form of the
-/// code stands on its line. A literal's text is read one line at a time, a line that a
-/// backslash at a line's end carries on being one line by [`carried`]. A form of a line of the
+/// code stands on its line. A literal's text is read one line at a time, by [`carried`]: a
+/// line ends at a line feed of the text, which the escape `\n` spells as well, and a line that
+/// a backslash at a line's end carries on is one line. So of `"#!/bin/sh\n\`,
+/// `    exec python3 \"$@\"\n\` and `    echo done\n"` on three lines of a source the second
+/// alone is a line of the list. A form of a line of the
 /// text that stands on one line of the source stands on that line. A form of a line of the
 /// text that a backslash carries over more lines of the source than one stands on each of
-/// those lines that holds a byte of the text which the literal spells, whichever of them
+/// those lines that holds a byte of that line which the literal spells, whichever of them
 /// holds the form's own bytes: a row of the port list then stands for one line of the source
 /// alone, and a start added or rewritten on any of them is a line with no row. A line of the
 /// source that holds white space alone, which the backslash takes with the line feed, or only

@@ -2756,9 +2756,9 @@ fn a_form_of_a_literal_s_text_is_a_finding_on_the_line_of_the_source_that_holds_
         opened(twice.as_bytes()),
         [script.as_bytes(), first.as_bytes()]
     );
-    let opened = r##"    plant("#!/bin/sh\n\"##;
-    let absolute = r##"        exec /usr/bin/python3\n");"##;
-    let bare = r##"        exec python3\n");"##;
+    let opened = r##"    plant("#!/bin/sh\nexec \"##;
+    let absolute = r##"        /usr/bin/python3\n");"##;
+    let bare = r##"        python3\n");"##;
     assert_eq!(
         found(&format!("{opened}\n{absolute}\n{opened}\n{bare}\n")),
         [
@@ -2868,6 +2868,74 @@ fn a_form_of_a_line_that_a_backslash_carries_on_is_a_finding_on_each_line_that_h
     assert_eq!(
         found(raw),
         [starting(SOURCE, "    plant(r#\"exec python3 run \\")]
+    );
+}
+
+/// A line of a literal's text ends at a line feed of the text, which the escape `\n` spells as
+/// a line feed of the source does, so a form stands on the lines of the source that hold a
+/// byte of its own line of the text and on no line of another. The expected findings are
+/// written by hand from the text of each literal.
+///
+/// The first literal is a script written the usual way, each line of its text ended by `\n`
+/// and carried on by a backslash. Its `exec` stands on the second line of the text, of which
+/// the first line of the source holds nothing but the backslash that carries it on, so the
+/// second line of the source alone is a starting line. A reading that ends a line of the text
+/// at a line feed of the source alone takes the three lines for one line of the text and gives
+/// a finding on each, the line of `echo done` among them. In the second a backslash carries
+/// the form's own line of the text over two lines of the source with no line feed of the text
+/// between them, behind a line that `\n` ends: a finding on both of the two and on neither
+/// line around them. Two lines of the text on one line of the source are one finding there.
+/// In the fourth the forms stand on the line directly behind an `\n` with its backslash and
+/// on the last line of the text, and in the fifth on the line on which the literal opens:
+/// each is a finding on its own line of the source alone. In the last, a script's text holds
+/// an `exec` of an absolute path and, on a later line, one of the bare name: the first is a
+/// line of the class on a program's name, on the line on which the literal opens, and the
+/// second a starting line on its own line, which the reading that takes the text for one line
+/// gives no finding.
+#[test]
+fn a_line_of_a_literal_s_text_ends_at_the_escape_of_a_line_feed_as_at_a_line_feed() {
+    let held = |lines: &[&str]| -> String { lines.iter().flat_map(|line| [*line, "\n"]).collect() };
+    let script = [
+        r##"    plant("#!/bin/sh\n\"##,
+        r##"        exec python3 \"$@\"\n\"##,
+        r##"        echo done\n");"##,
+    ];
+    assert_eq!(found(&held(&script)), [starting(SOURCE, script[1])]);
+    let carried = [
+        r##"    plant("set -e\n\"##,
+        r##"        exec \"##,
+        r##"        python3 run\n\"##,
+        r##"        echo done\n");"##,
+    ];
+    assert_eq!(
+        found(&held(&carried)),
+        [starting(SOURCE, carried[1]), starting(SOURCE, carried[2])]
+    );
+    let one = r##"    plant("shift\nexec python3");"##;
+    assert_eq!(found(&around(one)), [starting(SOURCE, one)]);
+    let two = [
+        r##"    plant("set -e\n\"##,
+        r##"        exec python3 first\n\"##,
+        r##"        echo done\n\"##,
+        r##"        env python3 last");"##,
+    ];
+    assert_eq!(
+        found(&held(&two)),
+        [starting(SOURCE, two[1]), starting(SOURCE, two[3])]
+    );
+    let opener = [
+        r##"    plant("exec python3 first\n\"##,
+        r##"        echo done");"##,
+    ];
+    assert_eq!(found(&held(&opener)), [starting(SOURCE, opener[0])]);
+    let both = [
+        r##"    plant("#!/bin/sh\n\"##,
+        r##"        exec /usr/bin/python3 \"$@\"\n\"##,
+        r##"        exec python3 \"$@\"\n");"##,
+    ];
+    assert_eq!(
+        found(&held(&both)),
+        [launching(SOURCE, both[0]), starting(SOURCE, both[2])]
     );
 }
 

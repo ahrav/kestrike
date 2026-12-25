@@ -2123,9 +2123,13 @@ one list it reads is the rule's own source file in the tree it judges. A tree fa
   A form of the second kind stands on the line of the source that holds it, once for a line,
   so a row of the port list for one line of a literal covers no start on another: two forms on
   two lines of one literal are two starting lines, and two on one line are one. The rule reads a
-  literal's text one line at a time. A line that a backslash at a line's end carries on is one
+  literal's text one line at a time. A line of the text ends at a line feed of the text, which
+  the escape `\n` spells as well: of `"#!/bin/sh\n\`, `    exec python3 \"$@\"\n\` and
+  `    echo done\n"` on three lines of a source the second alone is a starting line, since the
+  first holds of that line nothing but the backslash that carries it on. A line that a
+  backslash at a line's end carries on is one
   line of the text, and where it stands on more lines of the source than one its form stands on
-  each of those lines that holds a byte of the text which the literal spells, whichever of them
+  each of those lines that holds a byte of that line which the literal spells, whichever of them
   holds the form's own bytes: `"exec \` with `python3 run"` on the line below is a starting
   line at both of the two, and so are `"set -e; \` and `exec python3 run"` below it. Each such
   line needs its own row of the port list, and a start added or rewritten on any of them is a

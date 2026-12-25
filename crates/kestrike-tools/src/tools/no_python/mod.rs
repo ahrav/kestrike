@@ -121,13 +121,16 @@ fn help() -> String {
          spaces or tabs, and python, alone or with a version, as the executable's one shell\n\
          word, by itself or as the last part of a path. The text is read one line at a time,\n\
          with the escapes \\n, \\r, \\t, \\0, \\\\, \\' and \\\" as the bytes they spell, and the\n\
-         second form stands on the line of the file that holds it. A line of the text that a\n\
-         backslash at a line's end carries on is one line of the text, and its form stands on\n\
-         each line of the file that holds a byte of that line which the literal spells, so\n\
-         each such line needs its own row of the port list. The second form is read in the\n\
-         file's code as well, outside its comments: a word that ends in exec or env, spaces or\n\
-         tabs behind it, and the executable's word. A line that holds a quote mark followed by\n\
-         # can wait in no row of the port list, and its cure is its removal.\n\n\
+         second form stands on the line of the file that holds it. A line of the text ends at\n\
+         the escape \\n as at a line feed: of \"#!/bin/sh\\n\\, exec python3 \\\"$@\\\"\\n\\ and\n\
+         echo done\\n\" on three lines of a file the second alone holds the form. A line of\n\
+         the text that a backslash at a line's end carries on is one line of the text, and\n\
+         its form stands on each line of the file that holds a byte of that line which the\n\
+         literal spells, so each such line needs its own row of the port list. The second\n\
+         form is read in the file's code as well, outside its comments: a word that ends in\n\
+         exec or env, spaces or tabs behind it, and the executable's word. A line that holds\n\
+         a quote mark followed by # can wait in no row of the port list, and its cure is its\n\
+         removal.\n\n\
          With --since, the tool reads the tree of each commit on COMMIT's first-parent chain\n\
          that BASE does not reach, and COMMIT's own tree where BASE reaches it. Such a commit\n\
          also fails for each row of its port list beyond those its first parent allows, where\n\
