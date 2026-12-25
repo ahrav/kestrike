@@ -3706,7 +3706,9 @@ fn a_start_refuses_a_state_directory_on_a_file_system_type_that_is_not_local() {
     let refused = admit().map(drop);
     crate::bind::STAND_IN_TYPE.set(None);
     let rule = "is to stand: it could not be opened, or its file system's type, owner and mode could not be read";
-    assert_eq!(refused, Err(format!("--state: {:?} {rule}", client.state)));
+    let unread = std::io::Error::from_raw_os_error(libc::EIO);
+    let line = format!("--state: {:?} {rule}: {unread}", client.state);
+    assert_eq!(refused, Err(line));
     assert_eq!(names(&client.bound), [""; 0], "no lock");
     let admitted = admit().map(drop);
     let went_on = admitted

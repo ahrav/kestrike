@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 48 |
+| Revision | 49 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals, and a release, whose procedure this runbook does not hold. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its reads, its move and its sync alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. |
@@ -2100,8 +2100,12 @@ What the read does not see:
     - `kestrike-bind: must run as root` or `kestrike-bind: must run in the host's PID namespace`: take the Required
       access.
     - `kestrike-bind: <path> must be root's or the owner's, writable by them alone, on a local file system type`,
+      `kestrike-bind: <path>: <error>`,
       `kestrike-bind: File exists (os error 17)` or `kestrike-bind: Not a directory (os error 20)`, with a cause
-      that names the state directory or an entry on the way to it. Where `--state-dir` named another directory than
+      that names the state directory or an entry on the way to it. The line `<path>: <error>` is that of an entry
+      which a call of the tool could not examine, with that call's error, and its cause repeats the error: the tool
+      takes a level as one to create only where its lookup answers `No such file or directory`, and refuses a level
+      whose lookup answers another error ahead of every creation. Where `--state-dir` named another directory than
       `{bind_state_dir}`, give `{bind_state_dir}`. Where the cause names the overflow user, take a root shell of the
       host's own user namespace. Where it named `{bind_state_dir}` and the cause names no overflow user, the
       directory the operator file names fails the tool's check, which the other owners' `--other-state-dir` and the

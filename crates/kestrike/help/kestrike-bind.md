@@ -694,8 +694,9 @@ lines: `choose one action`, whose two lines stand behind its usage line
 and, as that line does, ahead of the privilege check; a state directory, or
 an entry on the way to it,
 that another user owns or can write, whose owner reads as the overflow user
-ID, that stands on a file system type outside the tool's list or cannot be
-opened, whose path does not resolve, or that is no directory; a manifest
+ID, that stands on a file system type outside the tool's list, that a call
+could not examine, whose error the cause repeats, whose path does not
+resolve, or that is no directory; a manifest
 that is absent, a symbolic link or behind more links than the kernel
 follows, a directory, below an entry that is no directory or named with a
 trailing separator, denied permission at its open, `fstat` or read, not
@@ -759,6 +760,13 @@ lines:
   the state directory, or an entry on the way to it, failed its check. A
   state directory the tool could not create prints the error of its
   creation.
+- `<path>: <error>`: a call could not examine the state directory or an
+  entry on the way to it, and the line holds that call's error: the lookup
+  of a level, the open of an entry, the read of its file system type or of
+  its metadata, or the read of the path's canonical form, of the current
+  directory or of a link's target. Only a lookup that answers
+  `No such file or directory` reads as a level to create; a lookup that
+  answers another error refuses the level ahead of every creation.
 - `write-combining manifest <file>: Manifest("<what>")`: the manifest
   could not be opened or read (`file`), grants its group or other users
   write permission (`mode`), has another owner than root (`owner`), holds

@@ -275,6 +275,15 @@ fn state_dir_slip(state_dir: &Path, release: bool, error: &io::Error) -> Option<
             "{named}; {path} can hold entries {by} placed, which a bind or a release there would read"
         )
     };
+    let resolved = match release {
+        true => {
+            "name the directory that holds this binding's record by an absolute path whose links \
+             all resolve; where no such path reaches it, escalate with this output to the owner \
+             of the host's bindings, and change no entry on the way to it"
+        }
+        false => "name the --state-dir by an absolute path whose links all resolve",
+    };
+    let unresolved = format!("the path of the state directory {dir} does not resolve at {path}");
     match refusal.fault() {
         StateDirFault::Untrusted(PathFault::Owner(uid)) => Slip::of(
             format!("{at} is owned by user {uid}, and the tool admits root alone"),
@@ -299,33 +308,31 @@ fn state_dir_slip(state_dir: &Path, release: bool, error: &io::Error) -> Option<
             ),
             named,
         ),
-        StateDirFault::Untrusted(PathFault::Unread) => Slip::of(
-            format!("{at} could not be opened, or its file system type or metadata read"),
+        StateDirFault::Unexamined(_, made) | StateDirFault::Create(made)
+            if made.kind() == io::ErrorKind::NotADirectory =>
+        {
+            Slip::of(format!("an entry above {above} is no directory"), named)
+        }
+        StateDirFault::Unexamined(PathFault::Unresolved, error) => Slip::of(
+            format!(
+                "{unresolved}: the read of its canonical form, of the current directory or of a \
+                 link's target answered {error}"
+            ),
+            resolved,
+        ),
+        StateDirFault::Unexamined(_, error) => Slip::of(
+            format!("{at} could not be opened, or its file system type or metadata read: {error}"),
             named,
         ),
         StateDirFault::Untrusted(PathFault::Unresolved) => Slip::of(
-            format!(
-                "the path of the state directory {dir} does not resolve at {path}: its canonical \
-                 form, the current directory or a link's target could not be read, or it passes \
-                 more links than the kernel follows"
-            ),
-            match release {
-                true => {
-                    "name the directory that holds this binding's record by an absolute path \
-                         whose links all resolve; where no such path reaches it, escalate with \
-                         this output to the owner of the host's bindings, and change no entry on \
-                         the way to it"
-                }
-                false => "name the --state-dir by an absolute path whose links all resolve",
-            },
+            format!("{unresolved}: it passes more links than the kernel follows"),
+            resolved,
         ),
         StateDirFault::Create(made) if made.kind() == io::ErrorKind::AlreadyExists => {
             Slip::of(format!("{at} exists and is no directory"), named)
         }
-        StateDirFault::Create(made) if made.kind() == io::ErrorKind::NotADirectory => {
-            Slip::of(format!("an entry above {above} is no directory"), named)
-        }
-        StateDirFault::Untrusted(PathFault::Proc) | StateDirFault::Create(_) => None,
+        StateDirFault::Untrusted(PathFault::Proc | PathFault::Unread)
+        | StateDirFault::Create(_) => None,
     }
 }
 
@@ -1890,7 +1897,7 @@ mod tests {
         let fresh = "name a --state-dir that root alone owns and can write, which the tool creates \
                      with mode 0700 where it is absent; for a volume that an owner attaches, name \
                      one outside /run and /var/run, as kestrike-bind --help states";
-        let cases: [(PathFault, &[&str], &[&str]); 6] = [
+        let cases: [(PathFault, &[&str], &[&str]); 5] = [
             (
                 PathFault::Owner(1000),
                 &[
@@ -1921,13 +1928,8 @@ mod tests {
                 &[fresh],
             ),
             (
-                PathFault::Unread,
-                &["/run", "could not be opened"],
-                &[fresh],
-            ),
-            (
                 PathFault::Unresolved,
-                &["/run/kb", "at /run", "links"],
+                &["/run/kb", "at /run", "more links than the kernel follows"],
                 &["name the --state-dir"],
             ),
         ];
@@ -1992,6 +1994,55 @@ mod tests {
     }
 
     #[test]
+    fn a_state_directory_entry_that_a_call_could_not_examine_names_the_entry_and_the_error() {
+        let unexamined = |path: &str, step, errno, release| {
+            let cause = io::Error::from_raw_os_error(errno);
+            let error = refused_at(path, StateDirFault::Unexamined(step, cause));
+            assert_eq!(error.kind(), io::Error::from_raw_os_error(errno).kind());
+            let first = format!("kestrike-bind: {error}");
+            printed(first, state_dir_slip(Path::new(STATE), release, &error))
+        };
+        let failed = io::Error::from_raw_os_error(libc::EIO).to_string();
+        let absent = io::Error::from_raw_os_error(libc::ENOENT).to_string();
+        assert_eq!(
+            unexamined("/run", PathFault::Unread, libc::EIO, false),
+            [
+                format!("kestrike-bind: /run: {failed}"),
+                format!(
+                    "kestrike-bind: cause: /run, on the way to the state directory /run/kb, could \
+                     not be opened, or its file system type or metadata read: {failed}"
+                ),
+                format!("kestrike-bind: remedy: {FRESH}"),
+            ]
+        );
+        assert_eq!(
+            unexamined("/run", PathFault::Unread, libc::EIO, true)[2],
+            format!("kestrike-bind: remedy: {HELD}")
+        );
+        let resolved = "name the --state-dir by an absolute path whose links all resolve";
+        assert_eq!(
+            unexamined(STATE, PathFault::Unresolved, libc::ENOENT, false),
+            [
+                format!("kestrike-bind: /run/kb: {absent}"),
+                format!(
+                    "kestrike-bind: cause: the path of the state directory /run/kb does not \
+                     resolve at /run/kb: the read of its canonical form, of the current \
+                     directory or of a link's target answered {absent}"
+                ),
+                format!("kestrike-bind: remedy: {resolved}"),
+            ]
+        );
+        assert_slip(
+            &unexamined("/run/kb/a", PathFault::Unread, libc::ENOTDIR, false),
+            "kestrike-bind: /run/kb/a: Not a directory (os error 20)",
+            &[
+                "an entry above /run/kb/a, on the way to the state directory /run/kb is no directory",
+            ],
+            &[FRESH],
+        );
+    }
+
+    #[test]
     fn a_refused_state_directory_of_a_release_names_the_binding_s_directory_and_no_new_one() {
         let held = "give --state-dir the directory that holds this binding's record";
         let rows = [
@@ -2008,7 +2059,6 @@ mod tests {
                 "/run can hold entries another user placed",
             ),
             (PathFault::FileSystem(0x6969), held),
-            (PathFault::Unread, held),
         ];
         for (fault, kept) in rows {
             let error = refused_at("/run", StateDirFault::Untrusted(fault));
@@ -4017,6 +4067,10 @@ mod tests {
         ),
         (
             "`<path> must be root's or the owner's, writable by them alone, on a local file system type`",
+            "eprintln!(\"kestrike-bind: {error}\");",
+        ),
+        (
+            "`<path>: <error>`",
             "eprintln!(\"kestrike-bind: {error}\");",
         ),
         (
