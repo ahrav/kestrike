@@ -11342,7 +11342,7 @@ fn an_invalidated_a_full_reply_ring_refuses_is_sent_behind_it_and_a_resend_is_ac
     });
 }
 
-/// The admission's bound counts held and kept pairs together, and the report's gauge reads their sum. At a reply ring of one the owner keeps two INVALIDATED of peer 1 beside 62 held local pairs: the gauge reads 64 of 64, and a new pair is declined `Contended` and changes neither list nor the coverage. One poll sends the ring's INVALIDATED and the ring takes a kept one: the gauge reads 63 of 64 and the pair is admitted.
+/// The admission's bound counts held and kept pairs together, and the report's gauge reads their sum. At a reply ring of one the owner keeps two INVALIDATED of peer 1 beside 62 held local pairs: the gauge reads 64 of 64, and a new pair is declined `Contended` and changes neither list nor the coverage. One poll sends the ring's INVALIDATED and the ring takes a kept one: the gauge reads 63 of 64 and the pair is admitted. The declined pair names the fixture's resident key, so the refusal shows what it removed: the key stays visible behind the refusal and is gone once the pair is admitted.
 #[test]
 fn held_and_kept_pairs_share_the_bound_and_fill_the_gauge() {
     use super::owner_entry_tests::{active, entry, viewed};
@@ -11353,7 +11353,10 @@ fn held_and_kept_pairs_share_the_bound_and_fill_the_gauge() {
         viewed(&mut scene, active());
         scene.reopen(1);
         let (_, asked) = keep_answers(&mut scene, 3);
-        let mut local = (0..=u8::MAX).filter(|name| asked.iter().all(|(asked, _)| asked != name));
+        // Key 1 is the object the fixture published; no pair of the fill names it, so it is resident at the refusal.
+        let next = 1;
+        let mut local = (0..=u8::MAX)
+            .filter(|name| *name != next && asked.iter().all(|(asked, _)| asked != name));
         let hold = |scene: &mut Scene<'_, '_>, name: u8| {
             let mut budget = WorkBudget::new(1 << 12);
             (scene.owner).invalidate_interval(&key(name), versions(1, 1), 4, &mut budget)
@@ -11372,7 +11375,7 @@ fn held_and_kept_pairs_share_the_bound_and_fill_the_gauge() {
         };
         let gauge = |used: usize| Gauge::known(used as u64, bound as u64);
         assert_eq!(read(&scene), (bound - 2, 2, gauge(bound)));
-        let next = local.next().unwrap();
+        assert!(scene.visible(next), "the declined pair's key is resident");
         let declined = hold(&mut scene, next);
         assert_eq!(declined.err(), Some(InvalidateError::Contended));
         assert_eq!(
@@ -11380,6 +11383,7 @@ fn held_and_kept_pairs_share_the_bound_and_fill_the_gauge() {
             (bound - 2, 2, gauge(bound)),
             "nothing changed"
         );
+        assert!(scene.visible(next), "the refusal removed nothing");
         let coverage = scene.owner.coverage_mut().unwrap();
         assert!(
             coverage.admits(&key(next), CacheVersion(1)),
@@ -11395,6 +11399,7 @@ fn held_and_kept_pairs_share_the_bound_and_fill_the_gauge() {
             matches!(hold(&mut scene, next), Ok(Some(_))),
             "a pair is admitted"
         );
+        assert!(!scene.visible(next), "the admitted pair's removal ran");
         assert_eq!(read(&scene), (bound - 1, 1, gauge(bound)));
     });
 }
