@@ -11660,7 +11660,7 @@ fn a_kept_invalidated_outlives_each_drop_of_the_held_entries_and_leaves_with_its
     }
 }
 
-/// Kept answers of two peers at reply rings of one. One page write ends twelve INVALIDATEs of peer 0 and then two of peer 1: each ring takes its peer's first INVALIDATED, and the owner keeps eleven for peer 0 ahead of one for peer 1. The offer goes on behind an answer a ring still refuses: two polls send both of peer 1's INVALIDATED, though the second stood behind ten refused answers of peer 0. Peer 1's replaced session then retires peer 1 alone: the owner still keeps answers for peer 0 behind it, and each of peer 0's twelve INVALIDATED is sent.
+/// Kept answers of two peers at reply rings of one. One page write ends twelve INVALIDATEs of peer 0 and then twelve of peer 1: each ring takes its peer's first INVALIDATED, and the owner keeps eleven for peer 0 ahead of eleven for peer 1. The offer goes on behind an answer a ring still refuses: two polls send peer 1's first two INVALIDATED, though each stood behind refused answers of peer 0. Peer 1's session is then replaced while answers of both peers are kept, which retires peer 1 alone: its kept answers leave with its ring, the kept list holds peer 0's answers alone, in their order, and each of peer 0's twelve INVALIDATED is sent.
 #[test]
 fn a_kept_invalidated_waits_on_its_own_peer_s_ring_and_leaves_with_its_own_peer_alone() {
     use super::owner_drain_tests::invalidated;
@@ -11673,7 +11673,7 @@ fn a_kept_invalidated_waits_on_its_own_peer_s_ring_and_leaves_with_its_own_peer_
         let pages = record().pages;
         let mut names = (1..=u8::MAX).filter(|&n| page_of(&key(n), pages) == 0);
         let mut asked = [Vec::new(), Vec::new()];
-        for (peer, slots) in [(0, 1..=12), (1, 13..=14)] {
+        for (peer, slots) in [(0, 1..=12), (1, 13..=24)] {
             for (slot, name) in slots.zip(names.by_ref()) {
                 let at = request(slot, 1);
                 let frame = scene.frame(peer, Kind::Invalidate, at, name, |header| {
@@ -11690,22 +11690,36 @@ fn a_kept_invalidated_waits_on_its_own_peer_s_ring_and_leaves_with_its_own_peer_
             .owner
             .cover_pending(&mut client, &mut acknowledged, 0)
             .unwrap();
-        assert_eq!(acknowledged.len(), 14, "one page write covers each");
+        assert_eq!(acknowledged.len(), 24, "one page write covers each");
         let kept_of = |scene: &Scene<'_, '_>, peer: u16| {
             let kept = scene.owner.kept_invalidated().iter();
             kept.filter(|(asker, _)| asker.peer == PeerId(peer)).count()
         };
-        assert_eq!((kept_of(&scene, 0), kept_of(&scene, 1)), (11, 1));
+        assert_eq!((kept_of(&scene, 0), kept_of(&scene, 1)), (11, 11));
         scene.turns(2);
         assert_eq!(
             invalidated(&mut scene),
-            asked[1],
+            asked[1][..2],
             "offered behind a refusal"
         );
+        assert_eq!((kept_of(&scene, 0), kept_of(&scene, 1)), (9, 9));
+        let start = scene.turn;
         scene.reopen(1);
+        // Nine answers of peer 1 are kept and each poll takes one at the most, so some were still kept when the replacement retired the peer.
         assert!(
-            kept_of(&scene, 0) > 0,
+            scene.turn - start + 1 < 9,
+            "answers of peer 1 were still kept at its retirement"
+        );
+        let kept = scene.owner.kept_invalidated().iter();
+        let kept: Vec<u64> = kept.map(|(asker, _)| asker.request).collect();
+        assert!(
+            !kept.is_empty(),
             "peer 0's answers outlast the replacement"
+        );
+        assert_eq!(
+            kept,
+            asked[0][asked[0].len() - kept.len()..],
+            "the kept list holds peer 0's answers alone, in their order"
         );
         scene.turns(12);
         let sent = scene.sent_of(0, Kind::Invalidated);
