@@ -1573,7 +1573,6 @@ impl Gate {
         }
         Self {
             rebuilt: false,
-            unsupplied: true,
             refused: false,
             surveyed: false,
             held_us: None,
@@ -3104,7 +3103,10 @@ impl Gate {
             return Head::Decided(Decision::Refused(Reason::Halted));
         }
         let wave = authorization.wave;
-        let current = wave.zone == observation.zone
+        let held =
+            (self.wave.as_ref()).is_none_or(|started| started.authorization.wave.zone == wave.zone);
+        let current = held
+            && wave.zone == observation.zone
             && authorization.target == release.target
             && observation.now_us < authorization.until_us;
         let colors = &release.colors;

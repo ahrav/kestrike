@@ -1122,7 +1122,7 @@ fn admitted_pairs_of(admitted: &[Action]) -> Vec<(u64, u32)> {
 }
 
 #[test]
-fn a_successor_reads_a_handoff_that_its_rebuild_ended_complete_inside_the_row_s_window() {
+fn a_successor_reads_a_handoff_that_a_reopen_ended_complete_inside_the_row_s_window() {
     let alarmed = (State::Halted, Some(Reason::StoreRegression));
     let mut world = World::new();
     let mut earlier = gate();
@@ -1141,8 +1141,11 @@ fn a_successor_reads_a_handoff_that_its_rebuild_ended_complete_inside_the_row_s_
         kept.map(|kept| kept.shard.get()).collect()
     };
     assert_eq!(marked(&earlier), [1]);
+    let mut reopened = Gate::succeeding(bounds(), &earlier);
+    let ended = reopened.rebuild([], [], None, world.now_us);
+    assert_eq!((ended, reopened.unreleased().count()), (Ok(()), 0));
     let mut gate = Gate::new(bounds());
-    let rebuilt = gate.rebuild([], [], earlier.handover(), world.now_us);
+    let rebuilt = gate.rebuild([], [], reopened.handover(), world.now_us);
     assert_eq!((rebuilt, gate.unreleased().count()), (Ok(()), 0));
     world.complete(&action);
     world.later(1);
@@ -1216,4 +1219,68 @@ fn a_successor_renews_its_lapsed_wave_beside_a_handoff_in_flight() {
         "the renewal changes no wave, so the handoff in flight holds it no more than it held the wave"
     );
     assert_eq!(gate.deliverable(restart.id, &world.observation()), Ok(()));
+}
+
+#[test]
+fn a_gate_that_took_the_record_of_another_zone_installs_no_wave_of_its_own() {
+    let mut world = World::new();
+    let mut earlier = gate();
+    run_color_a(&mut earlier, &mut world, Vec::new());
+    let mut gate = Gate::new(bounds());
+    let rebuilt = gate.rebuild([], [], earlier.handover(), world.now_us);
+    assert_eq!(rebuilt, Ok(()));
+    world.later(20);
+    let other = Zone(ZONE.0 + 1);
+    let mut observation = world.observation();
+    observation.zone = other;
+    let authorization = Authorization {
+        wave: Wave {
+            zone: other,
+            color: B,
+        },
+        target: NEW,
+        until_us: 2_000_000_000,
+    };
+    let release = release(1, NEW);
+    let command = Command::Start {
+        authorization,
+        release,
+    };
+    let outcome = gate.tick(&observation, vec![command]);
+    assert_eq!(
+        (outcome.decisions, outcome.admitted.len()),
+        (vec![Decision::Refused(Reason::Authorization)], 0),
+        "the record's color A read done in its own zone, and it stands for no color of this one"
+    );
+}
+
+#[test]
+fn a_successor_grades_a_row_of_its_record_that_a_later_log_leaves_out() {
+    let mut world = World::new();
+    let mut earlier = gate();
+    let canary = tick(&mut earlier, &mut world, vec![start(A, release(1, NEW))]).admitted[0];
+    let record = earlier.handover();
+    world.later(20);
+    world.complete(&canary);
+    let next = tick(&mut earlier, &mut world, Vec::new());
+    assert_eq!(
+        admitted_pairs(&next),
+        [(1, 5)],
+        "the canary verified, and the wave went on"
+    );
+    let mut gate = Gate::new(bounds());
+    let log = earlier.unreleased().copied();
+    let rebuilt = gate.rebuild(log, [], record, world.now_us);
+    assert_eq!(rebuilt, Ok(()));
+    world.later(20);
+    let renewed = tick(&mut gate, &mut world, vec![renewal(A, release(1, NEW), 1)]);
+    assert_eq!(
+        (renewed.decisions, gate.handover().abandoned()),
+        (vec![Decision::Accepted], Vec::new()),
+        "the record is one tick behind the log, and the canary's evidence stands in the reports"
+    );
+    assert_eq!(
+        gate.deliverable(next.admitted[0].id, &world.observation()),
+        Ok(())
+    );
 }
