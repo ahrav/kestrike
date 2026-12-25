@@ -94,7 +94,7 @@ pub(super) struct Failure<'a> {
     log: Option<&'a Opened>,
     reports: OnceLock<BTreeMap<String, (String, String)>>,
     above: Option<(&'a HeldDir, Vec<String>)>,
-    passed: RefCell<BTreeSet<OsString>>,
+    skipped: RefCell<BTreeSet<OsString>>,
 }
 
 fn unopened(name: &OsStr, error: io::Error) -> Error {
@@ -198,7 +198,7 @@ impl<'a> Failure<'a> {
             log: None,
             reports: OnceLock::new(),
             above: None,
-            passed: RefCell::default(),
+            skipped: RefCell::default(),
         })
     }
 
@@ -221,7 +221,7 @@ impl<'a> Failure<'a> {
             log: Some(log),
             reports: OnceLock::new(),
             above: None,
-            passed: RefCell::default(),
+            skipped: RefCell::default(),
         })
     }
 
@@ -503,13 +503,13 @@ const KINDS: [&str; 3] = ["timeout", "oom", "crash"];
 /// that reads [`OTHER`] has the key `claim: other`.
 fn evidence(
     artifacts: &HeldDir,
-    passed: &BTreeSet<OsString>,
+    skipped: &BTreeSet<OsString>,
     killed: bool,
     memory: bool,
 ) -> Result<Evidence, Error> {
     let mut read = Vec::new();
     let [input, bundle, stated] = KEPT.map(OsStr::new);
-    if !passed.contains(bundle) {
+    if !skipped.contains(bundle) {
         let captured = match artifacts.regular(bundle).map_err(held)? {
             true => artifacts.opened(bundle)?.map(|opened| opened.identity()),
             false => None,
@@ -517,13 +517,13 @@ fn evidence(
         read.push((bundle.to_owned(), captured));
     }
     let mut claim = None;
-    if !passed.contains(stated) {
+    if !skipped.contains(stated) {
         let (bytes, identity) = artifact(artifacts, stated)?.unzip();
         read.push((stated.to_owned(), identity));
         claim = bytes;
     }
     let mut kept = None;
-    if !passed.contains(input) {
+    if !skipped.contains(input) {
         match artifacts.regular(input).map_err(held)? {
             true => kept = Some(input.to_owned()),
             false => read.push((input.to_owned(), None)),
@@ -538,7 +538,7 @@ fn evidence(
     for name in artifacts.names_within(crate::scan_bound()).map_err(held)? {
         let rank = {
             let text = name.to_string_lossy();
-            if KEPT.contains(&&*text) || passed.contains(&name) {
+            if KEPT.contains(&&*text) || skipped.contains(&name) {
                 continue;
             }
             let slow = usize::from(text.starts_with("slow-unit-"));
@@ -578,8 +578,8 @@ fn evidence(
 
 /// Whether `artifacts` holds a failure's file: a claim, a kept input or a
 /// file libFuzzer wrote for an input that ended its process.
-fn failing(artifacts: &HeldDir, passed: &BTreeSet<OsString>) -> Result<bool, Error> {
-    let found = evidence(artifacts, passed, false, false)?;
+fn failing(artifacts: &HeldDir, skipped: &BTreeSet<OsString>) -> Result<bool, Error> {
+    let found = evidence(artifacts, skipped, false, false)?;
     Ok(found.claim.is_some() || found.input.is_some())
 }
 
@@ -1726,7 +1726,7 @@ impl Session<'_> {
     ) -> Result<Filed, Error> {
         let mut found = evidence(
             &failure.artifacts,
-            &failure.passed.borrow(),
+            &failure.skipped.borrow(),
             failure.killed,
             failure.memory,
         )?;
@@ -1869,7 +1869,7 @@ impl Session<'_> {
             failure.artifacts.sync_filesystem().map_err(held)?;
             let kept = owned.drain(..).filter(|(_, read)| read.is_some());
             failure
-                .passed
+                .skipped
                 .borrow_mut()
                 .extend(kept.map(|(file, _)| file));
         }
@@ -2139,7 +2139,7 @@ impl Session<'_> {
     ) -> Result<Option<Filed>, Error> {
         let mut first = None;
         loop {
-            if !failing(&failure.artifacts, &failure.passed.borrow())? {
+            if !failing(&failure.artifacts, &failure.skipped.borrow())? {
                 failure.standing()?;
                 break;
             }

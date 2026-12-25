@@ -1719,11 +1719,12 @@ A run goes through these steps:
    removes the older run directories by their names there. The root's
    path must give that `runs/` ahead of the number, and that `runs/N`
    ahead of the pruning and again ahead of the seeds. Where another
-   directory took the root's path, or a mount stands over `runs/`, the
-   start stores `N` in `last.refused` and ends with exit 4, with nothing
-   made or removed in that directory or behind that mount. A mount point
-   under a run number's name ends the start with exit 4 with no run
-   directory removed.
+   directory took the root's path, or a mount was put over `runs/`, behind
+   the filing of the last run, the start stores `N` in `last.refused` and
+   ends with exit 4, with nothing made or removed in that directory or
+   behind that mount. A mount over `runs/` at that filing ends the start
+   with exit 4 ahead of the number. A mount point under a run number's
+   name ends the start with exit 4 with no run directory removed.
 3. It runs the planted control: the `planted` target on the `upload` seed,
    filed under `control/`. The run goes on only when that failure is
    stored there and its rerun reproduces it. A control that is missed
