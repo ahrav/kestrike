@@ -1284,3 +1284,28 @@ fn a_successor_grades_a_row_of_its_record_that_a_later_log_leaves_out() {
         Ok(())
     );
 }
+
+#[test]
+fn a_successor_takes_no_receipt_of_a_verified_handoff() {
+    let mut world = World::new();
+    let mut earlier = gate();
+    let command = handoff(&world, 1, 7);
+    let action = tick(&mut earlier, &mut world, vec![command.clone()]).admitted[0];
+    world.later(20);
+    world.complete(&action);
+    world.later(20);
+    let held = tick(&mut earlier, &mut world, vec![command.clone()]);
+    assert_eq!(
+        (held.decisions, earlier.unreleased().count()),
+        (vec![Decision::Admitted(action)], 0),
+        "the gate that verified the handoff answers a copy from its receipt"
+    );
+    let mut gate = successor(&earlier, &world);
+    world.later(20);
+    let copy = tick(&mut gate, &mut world, vec![command]);
+    assert_eq!(
+        copy.decisions,
+        [Decision::Refused(Reason::Moved)],
+        "the receipt stays with the gate that verified the handoff, and the record names a later tenure"
+    );
+}

@@ -1564,6 +1564,20 @@ impl Gate {
 
     /// [`Gate::succeed`] uses `earlier.parted(now_us)` as the base for the successor gate.
     pub(super) fn parted(mut self, now_us: u64) -> Self {
+        let verified: BTreeSet<[u8; 16]> = (self.actions.iter())
+            .filter(|row| matches!(row.progress, Progress::Verified { .. }))
+            .filter(|row| target(&row.action).is_some())
+            .map(|row| row.action.id.bytes())
+            .collect();
+        let left = |row: &Admitted| {
+            let retry = retry_identity(row.action.id, 1).bytes();
+            verified.contains(&row.action.id.bytes())
+                || (row.progress == Progress::Replaced && verified.contains(&retry))
+        };
+        for row in self.actions.iter().filter(|row| left(row)) {
+            self.dispatched.remove(&row.action.id.bytes());
+        }
+        self.actions.retain(|row| !left(row));
         for admitted in &mut self.actions {
             admitted.action.admitted_us = now_us;
             admitted.resumed_us = admitted.resumed_us.map(|_| now_us);
