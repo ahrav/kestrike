@@ -1263,7 +1263,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     }
 
     /// In `Open::Confirming` or `Open::Opening`, an acknowledged write replaces `self.read` and clears `self.unsettled`.
-    /// A written open whose record names no checkpoint sets the capture's first publication due.
+    /// An open that settles to `Open::Opened` over a record that names no checkpoint sets the capture's first
+    /// publication due.
     ///
     /// `spent` is the decision of the job's opening that the record leaves no LSN for a suffix of the tenure
     /// ([`Done::Open`]), and `false` for a Confirm. It sets `self.spent` in every state of the open and whatever
@@ -1301,7 +1302,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 }
                 // A cold tenure owes its first publication from its open: its record names no checkpoint, so its log
                 // stays closed until a Publish commits, and a pass that starts now captures what little the tenure
-                // stored. A record that names one, a warm tenure's or one behind a committed Publish, owes nothing.
+                // stored. Where a FILL releases that pass, its retry waits one view period (`Duties::finish`),
+                // whatever the policy's time ceiling. A record that names one, a warm tenure's or one behind a
+                // committed Publish, owes nothing.
                 if next == Open::Opened
                     && !named
                     && let Some(capture) = self.capture.as_mut()

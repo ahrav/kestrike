@@ -243,11 +243,16 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     ///
     /// Under such a policy a pass becomes due on the time ceiling or on a due publication. The duties feed the byte
     /// trigger no bytes a FILL changed; a start that serves a due publication feeds it the most a count holds, so
-    /// that start is due whatever the ceiling. A publication is due once a suffix step sampled one, once the
-    /// tenure's suffix reservation was refused, and from the open of a cold tenure, whose opened record names no
-    /// checkpoint, until a Publish settles it. The duties pass `planned_restart` and `fill_stopped` as `true` for
-    /// the pass a planned exit asks for and as `false` for every other. The paced interval spaces the pass's unit
-    /// writes; the walk takes the side list before the first write, so the fast interval does not apply.
+    /// that start is due whatever the ceiling. A pass that served a due publication and ended with it still due
+    /// holds the next start one view period (`Duties::finish`), also whatever the ceiling: where the ceiling is due
+    /// at the open and shorter than one view period, the retry of a released first pass starts later than the
+    /// ceiling alone would place it. A publication is due once a suffix step sampled one, once the tenure's suffix
+    /// reservation was refused, and from the open of a cold tenure, whose opened record names no checkpoint, until
+    /// a Publish settles it. The settle of a cold open marks its publication due where a policy stands by then
+    /// (`Duties::settle`), so the caller sets the policy ahead of the duties' first turn. The duties pass
+    /// `planned_restart` and `fill_stopped` as `true` for the pass a planned exit asks for and as `false` for every
+    /// other. The paced interval spaces the pass's unit writes; the walk takes the side list before the first
+    /// write, so the fast interval does not apply.
     ///
     /// # Errors
     ///
