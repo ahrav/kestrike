@@ -20,11 +20,6 @@ use crate::storage::gate_fixture::{bounds_of, encode_report, foreign, limits};
 use crate::storage::store::sim::{Arm, MemLog, Shared};
 use crate::storage::store_tests::{SPARE, client, record as shard_of, shard};
 
-/// When the first pass fences one of the record's two pages, the budget of `2 * FENCE_ROUNDS * 2` requests covers
-/// that pass's four requests and six more passes of two.
-const PASSES: usize = 7;
-const _: () = assert!(4 + (PASSES - 1) * 2 == 2 * FENCE_ROUNDS * 2);
-
 pub(crate) type Log = Rc<RefCell<Vec<&'static str>>>;
 
 /// The fresh path's local record: the binding and host ID of [`assignment_tests::record`] under the key of the
@@ -694,7 +689,7 @@ fn activation_requires_every_page_fenced_and_retries_transient_outcomes() {
     for arm in [Arm::Unavailable, Arm::Pass, Arm::Pass] {
         store.schedule(arm);
     }
-    for _ in 2..PASSES {
+    for _ in 2..FENCE_ROUNDS {
         store.schedule(Arm::Unavailable);
     }
     let log = Log::default();
@@ -712,7 +707,7 @@ fn activation_requires_every_page_fenced_and_retries_transient_outcomes() {
     for arm in [Arm::Unavailable, Arm::Pass, Arm::Pass] {
         store.schedule(arm);
     }
-    for _ in 1..PASSES {
+    for _ in 1..FENCE_ROUNDS {
         store.schedule(Arm::Unavailable);
     }
     let log = Log::default();
@@ -1419,9 +1414,6 @@ fn cases() -> Vec<Case> {
                 Arm::Pass,
                 Arm::Timeout { commit: false },
                 Arm::Pass,
-                Arm::Unavailable,
-                Arm::Unavailable,
-                Arm::Unavailable,
                 Arm::Unavailable,
                 Arm::Unavailable,
                 Arm::Unavailable,
@@ -2983,7 +2975,7 @@ fn an_unresolved_page_after_its_fence_steps_names_that_page() {
     for arm in [Arm::Pass, Arm::Unavailable, Arm::Pass] {
         store.schedule(arm);
     }
-    for _ in 1..PASSES {
+    for _ in 1..FENCE_ROUNDS {
         store.schedule(Arm::Unavailable);
     }
     let log = Log::default();

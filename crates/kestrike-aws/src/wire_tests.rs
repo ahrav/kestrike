@@ -1486,3 +1486,49 @@ fn a_call_whose_deadline_has_passed_opens_no_connection() {
     assert_eq!(sent, vec![Err(late); 3]);
     assert_eq!(server.served.connections(), 0);
 }
+
+#[test]
+fn a_host_whose_lookup_fails_loses_its_own_request_of_a_call_alone() {
+    let server = echo();
+    let reachable = server.host();
+    let unresolved = "failing.invalid:80".to_owned();
+    let headers = [numbered(&reachable, 1), numbered(&unresolved, 1)].concat();
+    let requests = [
+        requests(&reachable, &headers[..1]),
+        requests(&unresolved, &headers[1..]),
+    ]
+    .concat();
+    let wire = Https::resolving(failed_lookup);
+    let sent = wire.send_all(&requests, Instant::now() + Duration::from_secs(5));
+    let read: Vec<_> = sent
+        .into_iter()
+        .map(|reply| {
+            reply
+                .map(|reply| reply.body)
+                .map_err(|lost| (lost.at, lost.step))
+        })
+        .collect();
+    assert_eq!(
+        read,
+        [
+            Ok(b"0".to_vec()),
+            Err((LostAt::Connect, Some(Step::Lookup)))
+        ]
+    );
+    assert_eq!(server.served.requests(), 1);
+}
+
+#[test]
+fn a_call_to_a_host_with_no_address_is_not_sent() {
+    let host = "empty.invalid:80";
+    let headers = numbered(host, 3);
+    let requests = requests(host, &headers);
+    let wire = Https::resolving(empty_lookup);
+    let sent = wire.send_all(&requests, Instant::now() + Duration::from_secs(5));
+    let unfound = Lost {
+        at: LostAt::Connect,
+        step: Some(Step::Lookup),
+        kind: io::ErrorKind::NotFound,
+    };
+    assert_eq!(sent, vec![Err(unfound); 3]);
+}

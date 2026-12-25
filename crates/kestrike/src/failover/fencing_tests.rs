@@ -108,16 +108,6 @@ fn repeated(round: &[Arm], rounds: usize) -> Vec<Arm> {
     round.repeat(rounds)
 }
 
-/// `passes` assumes that `unfenced` stays constant after the first pass.
-fn passes(pages: usize, unfenced: usize) -> usize {
-    1 + (FENCE_ROUNDS - 1) * pages / unfenced
-}
-
-#[test]
-fn the_passes_of_a_fence_follow_its_request_budget_by_hand() {
-    assert_eq!([passes(2, 1), passes(3, 1), passes(3, 2)], [7, 10, 5]);
-}
-
 /// The outcome of `Fencing::fenced` over a record of `pages` pages under the script `arms`, with the tenure's
 /// session and each page's commits.
 fn fenced_under(pages: u16, arms: &[Arm]) -> (Result<Held, FenceRefused>, u64, Vec<usize>) {
@@ -141,7 +131,7 @@ fn fenced_under(pages: u16, arms: &[Arm]) -> (Result<Held, FenceRefused>, u64, V
 #[test]
 fn a_read_with_no_value_in_every_round_refuses_unresolved_naming_that_page() {
     let mut arms = vec![Arm::Pass, Arm::Unavailable, Arm::Pass];
-    arms.extend(repeated(&[Arm::Unavailable], passes(2, 1) - 1));
+    arms.extend(repeated(&[Arm::Unavailable], FENCE_ROUNDS - 1));
     let (outcome, _, commits) = fenced_under(2, &arms);
     assert_eq!(
         commits,
@@ -159,7 +149,7 @@ fn a_read_with_no_value_in_every_round_refuses_unresolved_naming_that_page() {
 #[test]
 fn a_read_that_returns_in_the_last_round_completes_the_fencing() {
     let mut arms = vec![Arm::Pass, Arm::Unavailable, Arm::Pass];
-    arms.extend(repeated(&[Arm::Unavailable], passes(2, 1) - 2));
+    arms.extend(repeated(&[Arm::Unavailable], FENCE_ROUNDS - 2));
     arms.extend([Arm::Pass, Arm::Pass]);
     let (outcome, own, commits) = fenced_under(2, &arms);
     assert_eq!(commits, [2, 2], "the script fences each page once");
@@ -171,7 +161,7 @@ fn a_read_that_returns_in_the_last_round_completes_the_fencing() {
 #[test]
 fn an_unresolved_first_page_refuses_while_a_later_page_is_fenced() {
     let mut arms = vec![Arm::Unavailable, Arm::Pass, Arm::Pass];
-    arms.extend(repeated(&[Arm::Unavailable], passes(2, 1) - 1));
+    arms.extend(repeated(&[Arm::Unavailable], FENCE_ROUNDS - 1));
     let (outcome, _, commits) = fenced_under(2, &arms);
     assert_eq!(
         commits,
@@ -188,7 +178,7 @@ fn two_unresolved_pages_refuse_naming_the_lowest() {
     let mut arms = vec![Arm::Pass, Arm::Unavailable, Arm::Unavailable, Arm::Pass];
     arms.extend(repeated(
         &[Arm::Unavailable, Arm::Unavailable],
-        passes(3, 2) - 1,
+        FENCE_ROUNDS - 1,
     ));
     let (outcome, _, commits) = fenced_under(3, &arms);
     assert_eq!(commits, [2, 1, 1], "the script fences page 0 alone");
@@ -207,7 +197,7 @@ fn a_fence_write_with_an_unknown_outcome_in_every_round_refuses_unresolved() {
         Arm::Unavailable,
         Arm::Pass,
     ];
-    arms.extend(repeated(&[Arm::Pass, Arm::Unavailable], passes(3, 1) - 1));
+    arms.extend(repeated(&[Arm::Pass, Arm::Unavailable], FENCE_ROUNDS - 1));
     let (outcome, _, commits) = fenced_under(3, &arms);
     assert_eq!(
         commits,
@@ -228,7 +218,7 @@ fn a_fence_write_acknowledged_in_the_last_round_completes_the_fencing() {
         Arm::Unavailable,
         Arm::Pass,
     ];
-    arms.extend(repeated(&[Arm::Pass, Arm::Unavailable], passes(3, 1) - 2));
+    arms.extend(repeated(&[Arm::Pass, Arm::Unavailable], FENCE_ROUNDS - 2));
     arms.extend([Arm::Pass, Arm::Pass]);
     let (outcome, own, commits) = fenced_under(3, &arms);
     assert_eq!(commits, [2, 2, 2], "the script fences each page once");
@@ -347,7 +337,7 @@ fn activate_under(fencing_arms: &[Arm]) -> Activation {
 #[test]
 fn a_fresh_activation_refuses_an_unresolved_page_after_its_rounds() {
     let mut arms = vec![Arm::Pass, Arm::Unavailable, Arm::Pass];
-    arms.extend(repeated(&[Arm::Unavailable], passes(2, 1) - 1));
+    arms.extend(repeated(&[Arm::Unavailable], FENCE_ROUNDS - 1));
     let activation = activate_under(&arms);
     assert_eq!(
         activation,
@@ -365,7 +355,7 @@ fn a_fresh_activation_refuses_an_unresolved_page_after_its_rounds() {
 #[test]
 fn a_fresh_activation_completes_when_the_page_resolves_in_the_last_round() {
     let mut arms = vec![Arm::Pass, Arm::Unavailable, Arm::Pass];
-    arms.extend(repeated(&[Arm::Unavailable], passes(2, 1) - 2));
+    arms.extend(repeated(&[Arm::Unavailable], FENCE_ROUNDS - 2));
     arms.extend([Arm::Pass, Arm::Pass]);
     let activation = activate_under(&arms);
     let fences = activation
@@ -606,8 +596,8 @@ fn a_fence_goes_on_within_a_budget_that_grows_with_its_pages_and_asks_a_fenced_p
 
     let (outcome, reads, writes) = fenced_over(64, 7, usize::MAX);
     assert_eq!(outcome, Err(FenceRefused::Unresolved { page: 7 }));
-    assert_eq!(reads.borrow().iter().sum::<usize>(), 64 + 192);
-    assert_eq!(reads.borrow().len(), 4 + 192);
+    assert_eq!(reads.borrow().iter().sum::<usize>(), 64 + 12);
+    assert_eq!(reads.borrow().len(), 4 + 12);
     assert_eq!(*writes.borrow(), [16, 16, 16, 15]);
 }
 
@@ -632,4 +622,19 @@ fn a_shard_is_created_only_with_a_page_count_whose_fence_pass_fits_its_span() {
     let created = creator.create_shard(record_of(2_400)).map(drop);
     assert_eq!(created, Ok(()));
     assert_eq!(requests.seen(), (opened.0, opened.1 + 2_401));
+}
+
+#[test]
+fn the_re_reads_of_a_page_job_reach_the_store_in_one_call() {
+    use crate::storage::page_coverage::PageRequest;
+    let record = record_of(4);
+    let store = seeded_with(record);
+    let (counted, reads, _) = Calls::over(&store, 0, 0);
+    let mut client = Client::open(counted, MemLog::default()).unwrap();
+    let before = reads.borrow().len();
+    let requests = (0..4).map(|page| PageRequest::reread(shard(), page));
+    let replies = PageRequest::run_all(requests.collect(), &mut client);
+    let pages: Vec<u16> = replies.iter().map(|reply| reply.page()).collect();
+    assert_eq!(pages, [0, 1, 2, 3]);
+    assert_eq!(reads.borrow()[before..], [4]);
 }

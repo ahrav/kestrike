@@ -197,7 +197,11 @@ impl<W: Wire, C: Clock> Client<W, C> {
                 })
             })
             .collect();
-        let mut sent = self.wire.send_all(&requests, deadline).into_iter();
+        let mut sent = self.wire.send_all(&requests, deadline);
+        if sent.len() != requests.len() {
+            sent.clear();
+        }
+        let mut sent = sent.into_iter();
         calls
             .iter()
             .zip(&signed)

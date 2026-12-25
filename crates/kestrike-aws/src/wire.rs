@@ -297,18 +297,17 @@ impl Wire for Https {
 impl Https {
     fn resolved(&self, requests: &[Request<'_>], deadline: Instant) -> Result<(), Lost> {
         let left = deadline.saturating_duration_since(Instant::now());
-        if requests.len() < 2 || left.is_zero() || left > MAX_DEADLINE {
+        let Some((first, rest)) = requests.split_first() else {
+            return Ok(());
+        };
+        let one_host = rest.iter().all(|request| request.host == first.host);
+        if rest.is_empty() || !one_host || left.is_zero() || left > MAX_DEADLINE {
             return Ok(());
         }
-        let mut hosts: Vec<&str> = requests.iter().map(|request| request.host).collect();
-        hosts.sort_unstable();
-        hosts.dedup();
-        for host in hosts {
-            if let Ok(uri) = format!("{}://{host}/", self.scheme).parse() {
-                self.lookup.kept_for(&uri, left).map_err(lost)?;
-            }
+        match format!("{}://{}/", self.scheme, first.host).parse() {
+            Ok(uri) => self.lookup.kept_for(&uri, left).map_err(lost),
+            Err(_) => Ok(()),
         }
-        Ok(())
     }
 }
 

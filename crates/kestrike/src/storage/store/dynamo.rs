@@ -79,7 +79,11 @@ impl<X: Exchange> Store for Dynamo<X> {
 
     fn read_all(&mut self, keys: &[Key]) -> Vec<Result<Option<Item>, Unavailable>> {
         let named: Vec<String> = keys.iter().map(text).collect();
-        let mut results = self.0.get_all(&named).into_iter();
+        let mut results = self.0.get_all(&named);
+        if results.len() != keys.len() {
+            results.clear();
+        }
+        let mut results = results.into_iter();
         keys.iter()
             .map(|_| match results.next() {
                 Some(Ok(item)) => Ok(item),
@@ -97,7 +101,10 @@ impl<X: Exchange> Store for Dynamo<X> {
             .iter()
             .map(|(key, write)| (text(key), write))
             .collect();
-        let results = self.0.write_all(&named);
+        let mut results = self.0.write_all(&named);
+        if results.len() != writes.len() {
+            results.clear();
+        }
         let mut results = results.into_iter();
         writes
             .iter()

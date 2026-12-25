@@ -1512,6 +1512,10 @@ impl PageRequest {
             .collect();
         let writes = bases.iter().map(|basis| &**basis).zip(nexts);
         let mut written = client.replace_all(writes).into_iter();
+        let keys: Vec<Key> = (staged.iter())
+            .filter_map(|(.., reread)| reread.as_ref().ok().map(|&(_, key)| key))
+            .collect();
+        let mut reread_values = client.read_all::<CoveragePage>(&keys).into_iter();
         staged
             .into_iter()
             .map(|(step, page, page_bytes, mut index, reread)| {
@@ -1520,9 +1524,9 @@ impl PageRequest {
                         saturating,
                         written: written.next().expect("one result for each write"),
                     },
-                    Ok((saturate, key)) => Answer::Reread {
+                    Ok((saturate, _)) => Answer::Reread {
                         saturate,
-                        read: client.read::<CoveragePage>(key),
+                        read: reread_values.next().expect("one result for each re-read"),
                     },
                 };
                 match &answer {
@@ -1747,9 +1751,10 @@ impl Fencing {
         })
     }
 
-    /// `fenced` returns `Ok` when [`fence_all`] reports `Progress::Done`. The request budget is
-    /// `2 * rounds * pages`, capped at `usize::MAX`, where `pages` is the number of pages in `record`. A pass is
-    /// charged two requests for each page still unfenced and starts only while the budget covers that charge.
+    /// `fenced` returns `Ok` when [`fence_all`] reports `Progress::Done`. The budget is
+    /// `rounds * fence_calls(record.pages)` store calls, capped at `u64::MAX`. A pass costs two store calls
+    /// per batch of up to [`AT_ONCE`] unfenced pages, including a partial batch. The pass starts only if the
+    /// remaining budget covers its cost.
     ///
     /// # Errors
     ///
@@ -1766,13 +1771,14 @@ impl Fencing {
     ) -> Result<Self, FenceRefused> {
         let mut fencing = Self::new(record, session, intervals).map_err(FenceRefused::Fencing)?;
         let pages = fencing.known.len();
-        let mut requests = rounds.saturating_mul(2).saturating_mul(pages);
+        let mut calls = (rounds as u64).saturating_mul(fence_calls(record.pages));
         loop {
-            let pass = 2 * (pages - fencing.fenced);
-            if pass > requests {
+            let unfenced = (pages - fencing.fenced) as u64;
+            let pass = 2 * unfenced.div_ceil(AT_ONCE as u64);
+            if pass > calls {
                 break;
             }
-            requests -= pass;
+            calls -= pass;
             if fencing.fence_all(client).map_err(FenceRefused::Fence)? == Progress::Done {
                 return Ok(fencing);
             }

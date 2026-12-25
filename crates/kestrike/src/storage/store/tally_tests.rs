@@ -640,3 +640,50 @@ fn a_batch_reaches_the_store_as_one_call_and_adopts_nothing_behind_a_withdrawal(
         [(RecordClass::Page, Tallied::Unknown, 1)]
     );
 }
+
+struct Short(Shared);
+
+impl Store for Short {
+    fn read(&mut self, key: &Key) -> Result<Option<super::Item>, super::Unavailable> {
+        self.0.read(key)
+    }
+
+    fn write(&mut self, key: &Key, write: &super::Write) -> super::Outcome {
+        self.0.write(key, write)
+    }
+
+    fn write_all(&mut self, writes: &[(Key, super::Write)]) -> Vec<super::Outcome> {
+        self.0.write_all(writes).split_off(1)
+    }
+
+    fn namespace(&self) -> crate::failover::records::Namespace {
+        self.0.namespace()
+    }
+}
+
+#[test]
+fn a_store_that_returns_fewer_outcomes_than_writes_leaves_every_write_of_the_call_unknown() {
+    let store = seeded();
+    let mut owner = Client::open(Short(store.clone()), MemLog::default()).unwrap();
+    let reads = [0, 1].map(|at| owner.read::<CoveragePage>(page(at)).unwrap());
+    let next = |read: &Read<CoveragePage>| CoveragePage {
+        fence: 9,
+        ..read.value().clone()
+    };
+    let results: Vec<Result<(), StoreError>> = owner
+        .replace_all(reads.iter().map(|read| (read, next(read))))
+        .into_iter()
+        .map(|result| result.map(drop))
+        .collect();
+    assert_eq!(
+        results,
+        [Err(StoreError::Unknown), Err(StoreError::Unknown)]
+    );
+    for (at, read) in reads.iter().enumerate() {
+        assert_eq!(
+            owner.watermark().held(&page(at as u16)),
+            Some(read.version())
+        );
+    }
+    assert_eq!(owner.alarm(), Alarm::Clear);
+}

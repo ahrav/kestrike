@@ -944,7 +944,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
             for group in keys.chunks(AT_ONCE) {
                 let issued = client.admit().is_ok();
                 let mut items = match issued {
-                    true => client.store.read_all(group).into_iter(),
+                    true => whole(client.store.read_all(group), group.len()).into_iter(),
                     false => Vec::new().into_iter(),
                 };
                 for &key in group {
@@ -1213,7 +1213,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         let mut passed = passed.into_iter();
         for group in issued.chunks_mut(AT_ONCE) {
             let mut outcomes = match self.admit() {
-                Ok(()) => Some(self.store.write_all(group).into_iter()),
+                Ok(()) => Some(whole(self.store.write_all(group), group.len()).into_iter()),
                 Err(_) => None,
             };
             for (key, write) in group {
@@ -1735,6 +1735,12 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     }
 }
 
+fn whole<T>(mut results: Vec<T>, asked: usize) -> Vec<T> {
+    if results.len() != asked {
+        results.clear();
+    }
+    results
+}
 #[cfg(test)]
 mod successor_control_tests;
 #[cfg(test)]

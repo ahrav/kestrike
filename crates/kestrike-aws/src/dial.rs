@@ -337,7 +337,10 @@ impl Lookup {
             reason: ureq::Timeout::Global,
             ..NextTimeout::default()
         };
-        self.addresses(uri, timeout).map(drop)
+        match self.addresses(uri, timeout)?.is_empty() {
+            true => Err(ureq::Error::HostNotFound),
+            false => Ok(()),
+        }
     }
 
     fn addresses(&self, uri: &Uri, timeout: NextTimeout) -> Result<Vec<SocketAddr>, ureq::Error> {

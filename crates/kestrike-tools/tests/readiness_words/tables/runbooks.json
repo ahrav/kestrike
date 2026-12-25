@@ -3480,7 +3480,7 @@
    "document": "crates/kestrike/src/net/owner.rs",
    "region": [],
    "in": ["pub const INVALIDATIONS: usize = 64;",
-          "if self.invalidations.len() == INVALIDATIONS {\n            return Err(InvalidateError::Contended);",
+          "if self.invalidations.len() == INVALIDATIONS {\n            self.report.invalidations_full += 1;\n            return Err(InvalidateError::Contended);",
           "declined(self.take_invalidate(session, &header))",
           "let session = |asker: Option<Asker>| asker.map(|asker| (asker.peer, asker.epoch));",
           "&& (asker.is_none() || held.1.is_none() || session(held.1) == session(asker))",
