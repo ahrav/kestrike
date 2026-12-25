@@ -719,6 +719,21 @@ id runs. While the fetch of the named binary runs, the build is not
 usable, so a stint then selects the build in force and judges its pair,
 unless the build in force has that id too; then the stint is `blocked`
 until the fetch returns.
+A fetch that finds a tree at `builds/<build>/` replaces it, so it starts
+only while nothing the runner started runs from that tree: the sweep of
+the copy in force, a `confirm` of a root of that build, the build's
+profile probe, and a store pass while a root of this instance names the
+build. While one of them runs, the fetch waits, and from then on the
+runner starts no further `confirm`, probe or store pass on that build,
+so the ones that run only end; the sweeps of the copy in force go on
+and the health record names no error for the wait. The fetch starts at
+the first poll at which none of them runs, which is a stint boundary
+where the copy in force names that build. A read of the documents that
+names a build on disk ends the wait. While the fetch runs, no store
+pass starts either, as long as a root of this instance names the build.
+`sim-host retire` is another process and takes no part in the wait;
+[Clear a failing build's roots](#clear-a-failing-builds-roots-from-a-host)
+says what a replacement costs it.
 A fetched build whose probe gives no verdict stays the
 runner's choice and is asked again each stint, since a probe without a
 verdict says nothing of the build. A new
@@ -740,7 +755,7 @@ length, inode and change times are unchanged is not read again.
 
 Each stint the runner:
 
-1. Reads the assignment as above, and starts the store pass, a fetch and
+1. Reads the assignment as above, and starts a fetch, the store pass and
    a [profile probe](#the-profile-probe) on their own threads. With no
    assignment in force, it records phase `blocked` and tries again after
    60 seconds. Every `blocked` wait, with or without a copy in force,
@@ -1013,7 +1028,13 @@ triage or that should block a release; its root then stays. Only a
 `sim-host retire` does the step. Run it as `sim` on the host, one root
 and one finding at a time, while the runner keeps running: it takes no
 lock of the state directory. `STATE` is the runner's `--state` and
-`BUILD` the failing build's SHA-256.
+`BUILD` the failing build's SHA-256. The runner replaces a
+`builds/<build>/` only for the build `current.json` names, under another
+binary digest or behind a failed check. Where that build is `BUILD`, a
+replacement between a check of `retire` and the command it starts makes
+that root's listing fail, exit 1, or leaves `dispose` unstarted, exit
+10, or starts the binary now in place. A second run starts the binary
+now in place.
 
 1. List the roots the step may clear, with their findings. The command
    writes nothing:

@@ -258,6 +258,7 @@ pub struct Runner {
     docs: Option<JoinHandle<Result<(Document, Commit), String>>>,
     fetch: Option<Fetching>,
     fetch_after: Option<Instant>,
+    fetch_waits: Option<String>,
     probed: BTreeMap<Pair, Verdict>,
     probe: Option<Probing>,
     /// The pair whose probe gave no verdict, and when its next probe may
@@ -369,6 +370,7 @@ fn start(options: Run) -> Result<(Runner, std::os::unix::net::UnixDatagram), Str
         docs: None,
         fetch: None,
         fetch_after: None,
+        fetch_waits: None,
         probed: BTreeMap::new(),
         probe: None,
         probe_after: None,
@@ -521,6 +523,34 @@ impl Runner {
             .is_some_and(|fetching| fetching.commit.build == build)
     }
 
+    fn reads(&self, build: &str) -> bool {
+        let sweeping = self.sweep_due.is_some()
+            && self
+                .assignment
+                .as_ref()
+                .is_some_and(|assignment| assignment.build() == build);
+        let confirming = self
+            .confirm
+            .as_ref()
+            .and_then(|confirming| self.state.roots.get(&confirming.campaign))
+            .is_some_and(|root| root.build == build);
+        let probing = self
+            .probe
+            .as_ref()
+            .is_some_and(|probing| probing.pair.build == build);
+        let passing = self.pass.is_some()
+            && self
+                .state
+                .roots
+                .values()
+                .any(|root| root.instance == self.instance && root.build == build);
+        sweeping || confirming || probing || passing
+    }
+
+    fn replacing(&self, build: &str) -> bool {
+        self.fetching_build(build) || self.fetch_waits.as_deref() == Some(build)
+    }
+
     fn usable(&self, commit: &Commit) -> bool {
         !self.fetching(commit) && self.on_disk(commit)
     }
@@ -660,6 +690,14 @@ impl Runner {
 
     fn start_pass(&mut self) {
         if self.pass.is_some() || signal::stopping() {
+            return;
+        }
+        let replaced = self
+            .state
+            .roots
+            .values()
+            .any(|root| root.instance == self.instance && self.replacing(&root.build));
+        if replaced {
             return;
         }
         let mut input = pass::Input {
@@ -815,8 +853,14 @@ impl Runner {
         };
         if self.on_disk(&commit) {
             self.fetch_error = None;
+            self.fetch_waits = None;
             return;
         }
+        if self.reads(&commit.build) {
+            self.fetch_waits = Some(commit.build);
+            return;
+        }
+        self.fetch_waits = None;
         let bucket = self.bucket.clone();
         let state = self.options.state.clone();
         let reserve = self.options.disk_reserve;
@@ -889,7 +933,7 @@ impl Runner {
             .probe_after
             .as_ref()
             .is_some_and(|(failed, after)| *failed == pair && Instant::now() < *after);
-        if waits || self.probed.contains_key(&pair) {
+        if waits || self.probed.contains_key(&pair) || self.replacing(&pair.build) {
             return;
         }
         let state = self.options.state.clone();
@@ -1162,8 +1206,10 @@ impl Runner {
         self.poll_probe()?;
         self.compose()?;
         self.observe_current();
-        self.start_pass();
+        // `start_fetch` gives a pending tree replacement priority over a
+        // new store pass.
         self.start_fetch();
+        self.start_pass();
         let Some(assignment) = self.assignment.clone() else {
             let reason = self
                 .fetch_error
@@ -1530,7 +1576,7 @@ impl Runner {
             return false;
         };
         if root.instance != self.instance
-            || self.fetching_build(&root.build)
+            || self.replacing(&root.build)
             || root.confirm_slots > self.options.host.confirm_slots
             || self
                 .confirm_after
@@ -1938,6 +1984,7 @@ mod tests {
             docs: None,
             fetch: None,
             fetch_after: None,
+            fetch_waits: None,
             probed: BTreeMap::new(),
             probe: None,
             probe_after: None,
@@ -3295,6 +3342,158 @@ mod tests {
             asked(&mut runner),
             Some(Pair::new(&commit.build, &["b".to_owned()])),
             "the returned fetch's build is probed"
+        );
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    /// The matching build and differing campaign make the fetch a
+    /// replacement for the installed tree.
+    fn named_under_another_binary(runner: &mut Runner) -> String {
+        let campaign = unconfirmed_root(runner, "00");
+        let named = Commit {
+            format: 1,
+            commit: "a".repeat(40),
+            build: runner.state.roots[&campaign].build.clone(),
+            campaign: crate::file::sha256(b"another binary"),
+        };
+        runner.latest = Some((document(vec!["a".into()]), named));
+        runner.bucket = runner
+            .bucket
+            .halted_by(crate::capture::Halt::At(Instant::now()));
+        campaign
+    }
+
+    fn fetch_starts(runner: &mut Runner) -> bool {
+        runner.start_fetch();
+        runner
+            .fetch
+            .take()
+            .map(|fetching| fetching.handle.join())
+            .is_some()
+    }
+
+    #[test]
+    fn a_fetch_that_replaces_a_tree_waits_for_the_sweep_of_the_copy_in_force() {
+        let dir = crate::file::scratch("fetch-behind-sweep");
+        let mut runner = runner(&dir);
+        let campaign = named_under_another_binary(&mut runner);
+        assign(&mut runner, 600);
+        runner.sweep_due = Instant::now().checked_add(Duration::from_secs(3_600));
+        assert!(
+            !fetch_starts(&mut runner),
+            "the fetch started while a sweep ran from the tree it replaces"
+        );
+        assert!(
+            !runner.wants_confirm(&campaign),
+            "a confirm starts on the tree while its fetch waits"
+        );
+        assert_eq!(
+            asked(&mut runner),
+            None,
+            "a probe starts on the tree while its fetch waits"
+        );
+        runner.start_pass();
+        assert!(
+            runner.pass.is_none(),
+            "a store pass starts on the tree while its fetch waits"
+        );
+
+        let installed = runner.assignment.as_ref().expect("the copy").commit.clone();
+        let named = runner
+            .latest
+            .replace((document(vec!["a".into()]), installed));
+        assert!(!fetch_starts(&mut runner), "the installed build is fetched");
+        assert!(
+            runner.wants_confirm(&campaign),
+            "the wait outlived the read that names the installed binary"
+        );
+
+        runner.latest = named;
+        runner.sweep_due = None;
+        assert!(
+            fetch_starts(&mut runner),
+            "the fetch starts when the sweep has ended"
+        );
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn a_fetch_that_replaces_a_tree_waits_for_the_confirm_of_a_root_of_its_build() {
+        let dir = crate::file::scratch("fetch-behind-confirm");
+        let mut runner = runner(&dir);
+        let campaign = named_under_another_binary(&mut runner);
+        let logs = super::logs(&dir);
+        crate::file::private_dir(&logs).expect("the logs");
+        let child = crate::child::spawn("confirm", Path::new("sleep"), &["60".to_owned()], &logs)
+            .expect("a child starts");
+        runner.confirm = Some(super::Confirming { child, campaign });
+        assert!(
+            !fetch_starts(&mut runner),
+            "the fetch started while a confirm ran from the tree it replaces"
+        );
+        let mut confirming = runner.confirm.take().expect("the confirm");
+        confirming.child.stop();
+        assert!(
+            fetch_starts(&mut runner),
+            "the fetch starts when the confirm has ended"
+        );
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn a_fetch_that_replaces_a_tree_waits_for_the_probe_of_its_build() {
+        let dir = crate::file::scratch("fetch-behind-probe");
+        let mut runner = runner(&dir);
+        let campaign = named_under_another_binary(&mut runner);
+        let build = runner.state.roots[&campaign].build.clone();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        runner.probe = Some(Probing {
+            pair: Pair::new(&build, &["a".to_owned()]),
+            handle: std::thread::spawn(move || {
+                let _ = released.recv();
+                Ok(Verdict::Admitted)
+            }),
+            stale: false,
+        });
+        assert!(
+            !fetch_starts(&mut runner),
+            "the fetch started while a probe ran from the tree it replaces"
+        );
+        release.send(()).expect("the probe returns");
+        let probing = runner.probe.take().expect("the probe");
+        let _ = probing.handle.join();
+        assert!(
+            fetch_starts(&mut runner),
+            "the fetch starts when the probe has ended"
+        );
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn a_fetch_that_replaces_a_tree_waits_for_a_store_pass_over_a_root_of_its_build() {
+        let dir = crate::file::scratch("fetch-behind-pass");
+        let mut runner = runner(&dir);
+        let campaign = named_under_another_binary(&mut runner);
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        runner.pass = Some(std::thread::spawn(move || {
+            let _ = released.recv();
+            crate::pass::Output::default()
+        }));
+        assert!(
+            !fetch_starts(&mut runner),
+            "the fetch started while a store pass ran from the tree it replaces"
+        );
+        let root = runner.state.roots.remove(&campaign).expect("the root");
+        assert!(
+            fetch_starts(&mut runner),
+            "a pass that snapshots no root of the build holds its fetch"
+        );
+        runner.state.roots.insert(campaign, root);
+        release.send(()).expect("the pass returns");
+        let _ = runner.pass.take().expect("the pass").join();
+        assert!(
+            fetch_starts(&mut runner),
+            "the fetch starts when the pass has ended"
         );
         std::fs::remove_dir_all(&dir).expect("cleanup");
     }

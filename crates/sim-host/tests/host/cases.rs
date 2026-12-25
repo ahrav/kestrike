@@ -295,6 +295,10 @@ pub const CASES: &[(&str, fn())] = &[
         a_failed_download_keeps_the_host_on_its_build,
     ),
     (
+        "a_fetch_of_the_installed_build_id_waits_for_the_confirm_that_runs_from_its_tree",
+        a_fetch_of_the_installed_build_id_waits_for_the_confirm_that_runs_from_its_tree,
+    ),
+    (
         "every_stint_sweeps_through_a_store_outage_and_the_stored_objects_match_after",
         every_stint_sweeps_through_a_store_outage_and_the_stored_objects_match_after,
     ),
@@ -4317,6 +4321,57 @@ fn a_failed_download_keeps_the_host_on_its_build() {
             &fs::read(sim_host::build::campaign(&case.state(), &first)).expect("the binary")
         ),
         sim_host::file::sha256(executable())
+    );
+}
+
+fn a_fetch_of_the_installed_build_id_waits_for_the_confirm_that_runs_from_its_tree() {
+    let case = Case::new("same-id-behind-confirm");
+    let build = case.install("one");
+    case.script("sweep.suspects", "1");
+    case.script("confirm.ms", "3000");
+    case.assign(&build, &["a"], 1);
+    let runner = case.start();
+    case.wait_for("the confirm", |case| {
+        !case.events("confirm", "start").is_empty()
+    });
+    let mut binary = executable().to_vec();
+    binary.push(b'\n');
+    case.put(
+        &format!("builds/{build}/archive.tar"),
+        &case.archive_tar("one", "worker"),
+    );
+    case.put(&format!("builds/{build}/campaign"), &binary);
+    let mut named = commit(&build);
+    named["campaign"] = json!(sim_host::file::sha256(&binary));
+    case.put("current.json", named.to_string().as_bytes());
+    let program = sim_host::build::campaign(&case.state(), &build);
+    case.wait_for("the named binary on disk", |_| {
+        fs::read(&program).is_ok_and(|bytes| bytes == binary)
+    });
+    let swept = case.events("sweep", "start").len();
+    case.wait_for("a sweep from the named binary", |case| {
+        case.events("sweep", "start").len() > swept
+    });
+    stop(runner);
+    let fetched = calls(&case, "aws")
+        .iter()
+        .filter(|call| {
+            call["key"]
+                .as_str()
+                .is_some_and(|key| key.starts_with(&format!("builds/{build}/")))
+        })
+        .map(time)
+        .min()
+        .expect("a store call of the fetch");
+    let ended = case
+        .events("confirm", "exit")
+        .first()
+        .map(time)
+        .expect("the confirm's exit");
+    assert!(
+        fetched >= ended,
+        "the fetch made its first store call {} ms before the confirm that ran from its tree ended",
+        ended.saturating_sub(fetched)
     );
 }
 
