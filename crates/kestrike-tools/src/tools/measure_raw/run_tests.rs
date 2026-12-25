@@ -294,7 +294,7 @@ fn a_refused_run_s_read_held_past_its_bound_leaves_the_record_its_publication() 
             Ok(watch.open().is_err().then(ahead))
         };
         let pause = Duration::from_millis(1);
-        let early = crate::process::polled(HANG, pause, &|| false, refused);
+        let early = crate::process::polled(HANG / 2, pause, &|| false, refused);
         let opened = released(&gate).map_err(|error| error.kind());
         let _ = leaves.send((watch.cutoff(), early.ok().flatten(), opened));
         Collected::default()
