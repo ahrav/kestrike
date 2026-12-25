@@ -1243,16 +1243,22 @@ impl ServingClock for Suspended {
 
 /// TURNS-GO-ON. The turn clock rises with its readings and never falls. A clock that holds a detected
 /// suspend gives its reading at the call that met it, once acknowledged, and reads on. A clock that gives no
-/// reading behind that fails the turn clock for good: each reading sets the stop request and stands the
-/// teardown's patience of 30 s and one microsecond past the one before it, also where the clock reads again,
-/// and a stop that ends the incarnation behind it is the clock's fault, where every other exit stands. A
-/// turn clock that repeats its last reading behind a refused one, so that timed duties and a teardown's
-/// patience stand still, fails it; so does one that never acknowledges a suspend.
+/// reading behind that fails the turn clock for good: each reading sets the stop request, pauses one
+/// millisecond and stands that millisecond past the one before it, also where the clock reads again, so a
+/// hundred readings of a failed clock stand a hundred milliseconds apart and a teardown's patience of 30 s
+/// passes behind its polls and not at the first. Where the failure raised the stop request, a stopped end
+/// of the incarnation and a stopped end of its park are the clock's fault, and every other end stands.
+/// Where a stop request stood ahead of the failure, as a SIGTERM whose teardown then meets a failed
+/// reading, the stop stays a stop. A turn clock that repeats its last reading behind a refused one, one
+/// that jumps a teardown's patience at a reading, one that never acknowledges a suspend, and one that
+/// takes a stop that stood for its own each fail it.
 #[test]
-fn the_turn_clock_goes_on_behind_a_suspend_and_a_failed_clock_ends_its_tenure_within_a_reading() {
+fn the_turn_clock_goes_on_behind_a_suspend_and_a_failed_clock_steps_on_and_owns_the_stop_it_raised()
+{
+    let unpaused = |_: Duration| panic!("a clock that reads pauses for nothing");
     let stop = AtomicBool::new(false);
     let turns = Turns::default();
-    let read = [Some(100), Some(250), Some(240)].map(|read| turns.turn(read, &stop));
+    let read = [Some(100), Some(250), Some(240)].map(|read| turns.turn(read, &stop, unpaused));
     assert_eq!(read, [100, 250, 250]);
 
     let mut clock = Suspended {
@@ -1261,27 +1267,47 @@ fn the_turn_clock_goes_on_behind_a_suspend_and_a_failed_clock_ends_its_tenure_wi
     };
     assert_eq!(reading(&mut clock), Some(900), "acknowledged where met");
     assert!(!clock.held);
-    assert_eq!(turns.turn(reading(&mut clock), &stop), 900);
+    assert_eq!(turns.turn(reading(&mut clock), &stop, unpaused), 900);
     assert!(!stop.load(Ordering::Acquire));
-    assert_eq!(turns.ended(Exit::Stopped), Exit::Stopped);
+    let retired = || (Exit::Retired, Some(Exit::Stopped));
+    assert_eq!(turns.ended(Exit::Stopped, None), (Exit::Stopped, None));
 
-    // No reading behind the acknowledgment either: the clock failed.
+    // No reading behind the acknowledgment either: the clock failed, and its failure raised the stop.
     let mut dead = Suspended {
         held: true,
         at: None,
     };
     assert_eq!(reading(&mut dead), None);
-    let failed = turns.turn(reading(&mut dead), &stop);
-    assert_eq!(failed, 900 + 30_000_000 + 1);
+    let paused = Cell::new(0_u128);
+    let pauses = |time: Duration| paused.set(paused.get() + time.as_micros());
+    assert_eq!(turns.turn(reading(&mut dead), &stop, pauses), 1_900);
     assert!(stop.load(Ordering::Acquire));
-    // A clock that reads again stays failed: the stop request is set again and the turn clock goes on.
+    // A clock that reads again stays failed: the stop request is set again and the turn clock steps on.
     stop.store(false, Ordering::Release);
-    assert_eq!(turns.turn(Some(1_000), &stop), failed + 30_000_000 + 1);
+    assert_eq!(turns.turn(Some(5_000), &stop, pauses), 2_900);
     assert!(stop.load(Ordering::Acquire));
-    assert_eq!(turns.last(), failed + 30_000_000 + 1);
-    let fault = Exit::Fault("clock: the boot clock gave no reading".to_owned());
-    assert_eq!(turns.ended(Exit::Stopped), fault);
-    assert_eq!(turns.ended(Exit::Deposed), Exit::Deposed);
+    let last = (0..98).map(|_| turns.turn(None, &stop, pauses)).last();
+    assert_eq!(
+        (last, turns.last(), paused.get()),
+        (Some(100_900), 100_900, 100_000)
+    );
+    let fault = || Exit::Fault("clock: the boot clock gave no reading".to_owned());
+    assert_eq!(turns.ended(Exit::Stopped, None), (fault(), None));
+    let (exit, left) = retired();
+    assert_eq!(turns.ended(exit, left), (Exit::Retired, Some(fault())));
+    let changed = Some(Exit::Rerun(Rerun::RoleChanged));
+    assert_eq!(
+        turns.ended(Exit::Deposed, changed.clone()),
+        (Exit::Deposed, changed)
+    );
+
+    // A stop request that stood ahead of the clock's failure is not the clock's.
+    let (stop, turns) = (AtomicBool::new(true), Turns::default());
+    assert_eq!(turns.turn(None, &stop, pauses), 1_000);
+    assert!(stop.load(Ordering::Acquire));
+    assert_eq!(turns.ended(Exit::Stopped, None), (Exit::Stopped, None));
+    let (exit, left) = retired();
+    assert_eq!(turns.ended(exit, left), retired());
 }
 
 /// A store that answers no read, so a client over it tallies each read as unavailable.
