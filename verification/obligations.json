@@ -19996,7 +19996,7 @@
       "id": "remote-put-publishes-only-complete-current-bytes",
       "property": "P-N-148",
       "transition": "remote receipt, write completion, publication and RESULT in the lifecycle model",
-      "invariant": "publication by the PUT's serial needs every fragment credited once, every write range written, no conflicting duplicate and current authority, and carries the bytes the client sent; a differing copy that reaches the owner after its credited copy fails the upload; a client Published needs that publication, a known failure means the serial never published, and a cancel alone fixes no outcome: a cancelled upload may still learn Published from the retained row, and close releases the upload, so a closed client's outcome is final",
+      "invariant": "publication by the PUT's serial needs every fragment credited once, every write range written, no conflicting duplicate, current authority and a volume that is not lost, and carries the bytes the client sent; a differing copy that reaches the owner after its credited copy fails the upload; a client Published needs that publication, a known failure means the serial never published, and a cancel alone fixes no outcome: a cancelled upload may still learn Published from the retained row, and close releases the upload, so a closed client's outcome is final",
       "job": "tlc",
       "module": "pr",
       "tests": [
@@ -20029,6 +20029,10 @@
         },
         {
           "test": "publish-revoked",
+          "violation": "PublishedComplete"
+        },
+        {
+          "test": "publish-lost",
           "violation": "PublishedComplete"
         },
         {

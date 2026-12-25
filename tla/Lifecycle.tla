@@ -361,11 +361,13 @@ TypeOK ==
     /\ r.dones \in Nat /\ r.at_done \in 0..Chunks
 
 \* Publication by the PUT's serial: every fragment credited exactly once, every
-\* range written, no conflicting bytes, and authority current.
+\* range written, no conflicting bytes, authority current and the volume not lost.
+\* OLose needs an outstanding write of this serial, and a published serial has
+\* none, so a loss beside a publication was set before it.
 PublishedComplete ==
     store.s = 1 => /\ \A i \in Frags : o.credit[i] = 1
                    /\ \A w \in Ranges : ws[1][w] = "written"
-                   /\ ~o.conflict /\ ~o.revoked
+                   /\ ~o.conflict /\ ~o.revoked /\ ~o.lost
 
 \* A client Published needs the owner's publication; full receipt is not enough.
 PublishedNeedsResult == c.outcome = "Published" => store.s = 1
