@@ -2576,7 +2576,9 @@ and closes on one line, and it refuses:
   that opens line 1;
 - outside a code span and a fenced block, `<` directly ahead of any character but a blank or a tab:
   an HTML element, whose attributes and hidden content a page does not show, or an address in
-  angle brackets;
+  angle brackets. The closed anchor `<a id="..."></a>` that the runbook index
+  (`docs/runbooks/failover/README.md`) admits at a line's start is such an element, so a
+  runbook that a word table names holds none;
 - outside them, `![`, an image, and `$`, since a page can draw the text between two dollar signs as
   math, a code span between them included;
 - a link whose parentheses hold white space, a control character or the line's end ahead of the
@@ -2594,30 +2596,49 @@ and closes on one line, and it refuses:
   quote, or the mark of a block behind more than three spaces or a tab. So the reader refuses a
   `](` whose `[` stands ahead of such a line, or in another cell of its table's row, since a
   page can show the parentheses of that `](` as text. It takes a line as text of its paragraph
-  where the line stands outside a table, holds at most the quote marks of the line that opens
-  that text with the first mark at the same place, and opens its text with a character other than
-  `>` and `#`, with no list mark ahead of white space and with no line of `=`, `-`, `*` or `_`
-  among blanks and tabs; a line that opens with `#` behind such marks also ends the text of
-  its own `[`. Every other line opens a text of its own, and the reader holds the lines below
+  where the line stands outside a table, holds no quote mark or holds each of its quote marks
+  at the place of the same mark of the line that opens that text, counted from the first, and
+  opens its text with a character other than
+  `>`, with no heading mark (one to six `#` ahead of a blank, a tab or the line's end), with no
+  list mark ahead of white space or at the line's end, with no line of `=` or `-` among blanks
+  and tabs and with no three or more `*` or `_` among them; a line that opens with a heading
+  mark behind such marks also ends the text of
+  its own `[`. A `#` ahead of another character, as in `#tag`, and one or two `*` or `_` are
+  text. Every other line opens a text of its own, and the reader holds the lines below
   it to that line's quote marks. Behind a line with a quote mark whose text, behind its list
-  marks, is empty, opens with `#` or is such a line of `=`, `-`, `*` or `_`, the next line that
-  holds text opens one, since a page ends an empty list item, a heading, a thematic break and
-  a line under a heading with the line. Inside a link's parentheses it also
+  marks and the quote marks among them, is empty, opens with a heading mark or is such a line
+  of `=`, `-`, `*` or `_`, the next line that holds text opens one, since a page ends an empty list item,
+  an empty quote, a heading, a thematic break and a line under a heading with the line. The
+  line below a thematic break that opens its line behind at most three spaces opens a text as
+  the line below a heading does, so a quote behind a list mark there keeps its link. Inside a link's parentheses it also
   refuses a backtick, `<`, `$`, `![` and an unescaped `[`, which a page that shows the
   parentheses reads as the opener of a link behind them. It refuses a `](` whose `]` closes a
-  `[` ahead of a closed link where a later `[` of the paragraph stands behind that link, since a
-  page can read the pair as a link around the closed one. It refuses a link whose parentheses
+  `[` ahead of a closed link where a later `[` of the paragraph stands behind that link and no
+  link closes behind that `[`, since a page can read the pair as a link around the closed one. It refuses a link whose parentheses
   nest more than 32 pairs of parentheses, the deepest at which `cmark-gfm` reads a link, since a
   page then reads the `](` as text and can close a `[` ahead of it as a link. A `](` that closes
   no link is text, which the rules of this list read as any other;
 - a line that opens with `[`, behind indentation, quote marks and list marks, and holds no `]`
   behind it or holds `]:` there: a link reference definition, which a page does not show;
-- in a table, from the line above a delimiter row to the next blank line, a row with more cells than
-  the narrowest delimiter-shaped line since the last blank line or fenced block, and a code span
+- outside a code span and a fenced block, a character reference by its form: an unescaped `&`
+  ahead of 1 to 32 letters and digits, of `#` and 1 to 7 digits or of `#x` and 1 to 6
+  hexadecimal digits, closed by `;`. A page shows the character in the place of a reference it
+  knows; the rule goes by the form and refuses an unknown name as well;
+- outside a code span and a fenced block, an unescaped `[` behind `://`, `www.`, `mailto:` or
+  `xmpp:`, in either ASCII case, with no blank, tab, code span or closed link between, since a
+  page can take the `[` into a bare address behind `://` or `www.` and show the parentheses as
+  text. The reader holds `mailto:` and `xmpp:` to the same rule, where a page reads the link;
+- in a table, from the line above a delimiter row to the next blank line or line of quote marks
+  alone, a row with more cells than the narrowest delimiter-shaped line since the last such line
+  or fenced block, and a code span
   or a link's parentheses over a `|` with no backslash directly ahead of it, since a page splits
   a row into cells ahead of its code spans and its links. A page drops the cells behind those of
   the table's delimiter row; a delimiter-shaped row of an open table can make the reader's limit
-  stricter than the page's;
+  stricter than the page's. A delimiter-shaped line holds, behind its leading blanks, tabs and
+  quote marks, a hyphen among `|`, `:`, blanks, tabs, vertical tabs and form feeds alone, and
+  the whole line holds one of `|`, `:`, a vertical tab and a form feed: a
+  page reads hyphens beside a vertical tab or a form feed as a delimiter row of one column. A
+  vertical tab or a form feed ahead of a row's first `|` counts as a cell, as a page counts it;
 - a fenced block whose info string opens with `mermaid`, `geojson`, `topojson`, `stl` or `math`,
   which a page draws, and a fence whose info string holds `&` or a backslash, which a page decodes
   before it reads the block's language;
@@ -2630,6 +2651,24 @@ and closes on one line, and it refuses:
   block, a closing run at another indent than the block's fence, and a line left of the fence of an
   indented block.
 
+The reader reads no indented code block as code, and it refuses a link on each line that a page
+can read as a line of one. For that it keeps the content column of list items, each of which a
+page holds open as well. An item opens at a list mark with text behind it where a page opens one whatever
+stands above: at a bullet or the number 1, at another number below a line that leaves no
+paragraph open (a blank line, a heading, a thematic break, a fenced block's end) or on a line
+that closes an item, and inside an item that the same line opens. An item closes at a line
+whose text stands left of the item's content, at a line whose opening quote marks differ from
+those of the line above, and at a tab ahead of a line's text. A line can be code where its text
+stands behind a tab, or four or more columns behind the content of its innermost open item, its
+quote marks and its own list marks. Such a line is text where it continues a paragraph: the
+line above holds a paragraph's text and the same opening quote marks, and the line holds no
+list mark and no further quote mark. On every other such line the reader refuses a link, and
+below it a `](` whose `[` stands on it. The rule refuses more than a page shows as code: the
+reader holds no item open behind a line that stands left of it, a lazy line of the item's own
+paragraph included, and none for a list mark with no text, so a paragraph four or more columns
+deep under such an item is refused with its link. A writer sets a literal example in a fenced
+block that opens behind at most three spaces.
+
 A rule can refuse a line that a page shows in full; its writer sets the text in a code span or a
 fenced block. The rule for `$` is such a rule: it refuses every dollar sign outside code and reads
 no math. The comment opener is refused inside code as well, so its writer takes it out.
@@ -2640,7 +2679,14 @@ each character of each comment, line and block, doc comments included, of a lead
 mark and of a shebang line, and each line feed kept. A line that opens the file with `#!` ahead of
 `[` is an inner attribute and code. The reader refuses the document with the line of a carriage
 return that no line feed follows, since a line comment runs through it, and with the line that
-opens a block comment, a string or a character literal that never closes. A document of another
+opens a block comment, a string or a character literal that never closes. It also refuses the
+document with the line of the `---` that opens a frontmatter block, which the compiler reads as
+metadata ahead of the file's first token; an opener behind blanks on its line and a block that
+never closes are refused the same way. It refuses the document with the line of a lifetime
+whose name is no identifier, as one that opens with a digit, and of a lifetime directly ahead
+of `#`: the compiler of edition 2024 refuses both, and a character literal of an emoji that
+never closes reads as the first. It refuses the document with the line of a string directly behind
+one or more `#`, a guarded string, which the same edition reserves. A document of another
 kind is read as its file stands, with `\r\n` and `\r` read as `\n`.
 
 A mark of a word row or an entries row stands at a place that holds: a place with a character
@@ -2656,12 +2702,16 @@ opening quote or at a raw string's `r`, and a mark that ends in code behind a li
 inside a destination, an info string or a literal's content alone holds no place. A mark of white
 space alone holds at every place where it stands, inside those texts included. The keys `in`,
 `count`, `order`, `starts` and `ends` and the cuts `after`, `before`, `after_last`, `line`, `row`,
-`step`, `field` and `section` read the places that hold, and a step, a field and a section end at
-a line whose lead holds; a field's item can end sooner, at a separator line, as its cut states. `out` fails on a mark at any place, and `equals` compares the region's
-text. A row that reads a doc comment or the words of a literal opens its region with the cut
+`step`, `field` and `section` read the places that hold, the cut `cells` holds its row's first
+cell to them, and a step, a field and a section end at
+a line whose lead holds; a field's item can end sooner, at a separator line, as its cut states. `out` fails on a mark at any place. `equals` compares the region's
+text, and it fails on a text region whose characters other than white space all stand inside a
+destination, an info string or a literal's content. A row that reads a doc comment or the words of a literal opens its region with the cut
 `{"written": true}` and reads the file as it stands, where every place holds. A hand case reads
 the text `document` gives, and a Rust file as it stands through `written`; the rule of places is
-the row check's.
+the row check's. A hand case that counts a mark in a document's code counts through `flat`,
+which gives the document with its runs of white space joined and counts the places that hold, so
+a fragment inside a literal's content counts for none.
 
 The cuts, each a JSON object:
 
@@ -2690,17 +2740,27 @@ The cuts, each a JSON object:
   that opens with the text;
   `{"cells": "handoff-due", "cell": 4}`: a cell, from 0, of the five of the decision row whose first
   cell is the id in a code span, the row split at each `|` with no backslash directly ahead of it,
-  where one `|` at the row's start and one at its end close no cell.
+  where one `|` at the row's start and one at its end close no cell. Over a `.md` document the
+  cut gives the cell with one backslash removed from directly ahead of each `|`, as a page reads a
+  table's cell ahead of its inline text: the cell `a \| b` is `a | b` for the keys, inside a code
+  span as well. A backslash ahead of that one stays, so the cell `a \\| b` is `a \| b`. The cuts
+  `row` and `line` and every other region give a row as the file spells it. The cut reads a decision row
+  whose first cell holds a place, so a line inside a literal's content of a `.rs` document is no
+  decision row.
 - `{"member": [...]}`: a path into a JSON document, each step a key, an index (negative from the
   end), `{"id": "GD-5"}` for the one element with that `id`, or `"*"` for every element. The cut
   fails on a region that holds a character of a link's destination, of a fence's info string or of
   a literal's content, since the values it gives carry no places; behind the cut `written` it reads
-  a literal's words.
+  a literal's words. Over a `.md` document the cut also fails on a region that holds a backslash:
+  a parse decodes an escape, and a page shows the escape as the document spells it. The rule
+  goes by the backslash alone, so it also refuses an escape that decodes to the character a page
+  shows.
 - `{"after": m}`, `{"before": m}` and `{"after_last": m}`: the text behind the first place of `m`,
   ahead of it, or behind its last place; `{"flat": true}`: the region joined, a list of texts first
   joined by one blank.
 - `{"written": true}`: first in the region of a word row over a `.rs` document, the file as it
-  stands, its comments and the contents of its literals included, for the cuts behind it.
+  stands, its comments and the contents of its literals included, for the cuts behind it. The
+  cut fails on an empty file, as each cut that leaves an empty text does.
 
 A cut by a step, a field, a section, a row or a line reads one line at a time, so a name that holds a
 line feed opens no line. A heading, field, header row, line, decision row or `{"id": X}` that a cut

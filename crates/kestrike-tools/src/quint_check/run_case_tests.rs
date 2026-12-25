@@ -653,13 +653,23 @@ struct Own {
 }
 
 fn own(case: &Case, quint: &str, seconds: u64, interrupt: &Interrupt) -> Own {
+    let environ = std::env::vars_os().collect();
+    own_under(case, quint, seconds, interrupt, environ)
+}
+
+fn own_under(
+    case: &Case,
+    quint: &str,
+    seconds: u64,
+    interrupt: &Interrupt,
+    environ: Environ,
+) -> Own {
     let source = source();
     let loaded = DISPATCH.load_cases(&source).unwrap();
     let standins = Scratch::new("quint-standins");
     let program = standins.0.join("quint");
     script(&program, quint);
     let output = Scratch::new("quint-output");
-    let environ: Environ = std::env::vars_os().collect();
     let mut out = Vec::new();
     let workers = Integer::from(1u64);
     let end = Runner::new(&environ, interrupt, &mut out)
@@ -897,4 +907,57 @@ fn a_read_back_refuses_a_link_and_a_file_past_its_bound() {
         linked.to_string().contains("link is a symbolic link"),
         "{linked}"
     );
+}
+
+const COLORS: &str = r#"#!/bin/sh
+case "${FORCE_COLOR-false}" in
+0 | false) green='' red='' yellow='' grey='' plain='' ;;
+*)
+  green=$(printf '\033[32m') red=$(printf '\033[31m') yellow=$(printf '\033[33m')
+  grey=$(printf '\033[90m') plain=$(printf '\033[39m')
+  ;;
+esac
+if [ "$1" = run ]; then
+  while [ "$1" != --witnesses ]; do shift; done
+  shift
+  printf '%s\n' "${green}[ok]${plain} No violation found ${grey}(12948ms at 31 traces/second).${plain}"
+  printf '%s\n' "${grey}Trace length statistics: max=41, min=41, average=41.00${plain}"
+  printf '%s\n' "Witnesses:"
+  for witness in "$@"; do
+    printf '%s\n' "${yellow}${witness}${plain} was witnessed in ${green}172${plain} trace(s) out of 400 explored ${grey}(43.00%)${plain}"
+  done
+  exit 0
+fi
+cat <<'END'
+Parsing file /scratch/quint-tlc-qRWE8G/q1case.tla
+Error: Invariant q_inv is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ q1case_session_last = [ act |-> "init", peer |-> "" ]
+
+State 2: <q1case_session_reboot("c1") line 1471, col 3 to line 1507, col 7 of module q1case>
+/\ q1case_session_last = [ act |-> "reboot", peer |-> "c1" ]
+
+39 states generated, 30 distinct states found, 13 states left on queue.
+The depth of the complete state graph search is 6.
+Finished in 00s at (2026-12-24 13:03:03)
+END
+printf '%s\n' "${red}[violation]${plain} Found an issue ${grey}(557ms).${plain}"
+printf '%s\n' "error: found a counterexample"
+exit 1
+"#;
+
+#[test]
+fn a_caller_s_force_color_reaches_no_quint_command_of_the_runner() {
+    let inherited = std::env::vars_os().filter(|(name, _)| name != "FORCE_COLOR");
+    let colored: Environ = inherited
+        .chain([("FORCE_COLOR".into(), "1".into())])
+        .collect();
+    for name in ["simulation", "reach-witnessReboot"] {
+        let case = listed(name);
+        let ran = own_under(&case, COLORS, 600, &Interrupt::new(), colored.clone());
+        assert!(matches!(ran.end, End::Passed(_)), "{name}: {:?}", ran.end);
+        let log = fs::read(ran.output.0.join(name).join("quint.log")).unwrap();
+        assert!(!log.is_empty() && !log.contains(&0x1b), "{name}");
+    }
 }
