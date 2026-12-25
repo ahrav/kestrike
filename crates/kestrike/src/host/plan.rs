@@ -23,7 +23,8 @@
 //!   beside the configuration keys whose values the plan handed it ([`Refused`]). Where the plan itself
 //!   refuses, the words are the plan's and the keys are those its own arithmetic was handed: a configuration
 //!   that puts its host on the no-IOMMU allowlist; a value that passes its type, under the largest object's
-//!   key, the entry cap's two keys, the key count's or the volume's; a warm load's guard above the plan's own
+//!   key, the entry cap's two keys, the key count's or the volume's, the last two by checked conversions that
+//!   no value fails on the 64-bit targets the storage builds for; a warm load's guard above the plan's own
 //!   limit and a sizing that keeps no object at rest, under the three sizing keys; and, under the reservation
 //!   pool's key, a reservation report above the storage driver's largest command. A reservation command count
 //!   that leaves a write no slot is refused with no key: the count is the command reserve, which no key of the
@@ -649,7 +650,7 @@ impl Plan {
     /// - The largest object's key for an object whose bytes pass their type, in the plan's words.
     /// - The entry cap's two keys for an entry cap, a slot or a prefix that passes its type and for an entry cap
     ///   with no prefix floor, in the plan's words; then the key count's key and the volume's key for a value
-    ///   that passes its type.
+    ///   that passes its type, which no value does on the 64-bit targets the storage builds for.
     /// - The sizing keys for a layout of four checkpoint slots that the records' rule for a created volume
     ///   refuses on the configuration's volume; for a warm load's guard above the plan's limit, in the plan's
     ///   words; for a storage configuration with its maintenance watermarks that its constructor refuses, a
