@@ -636,13 +636,16 @@
   that start, read whether another reconciler of `{zone_name}` runs. One reconciler runs in a zone at a time
   ([RB-activation](RB-activation.md) step 2), and nothing that is built refuses a second one: the state
   directory's lock refuses a second run on the same directory alone. Read the deployment's record of the
-  zone's reconciler units, which names each unit and its host, and on each such host other than this unit's
-  own read that unit's state: `systemctl is-active kestrike-reconciler` prints `inactive` or `failed` for a
-  unit that does not run. Where another reconciler of the zone runs, start nothing: this unit stays as it is,
-  and which of the two serves the zone is `{escalation_owner}`'s to rule, with the record and each unit's
-  state. Where the read shows no answer, because the deployment's record cannot be read or names no unit of
-  the zone, because a host it names cannot be reached, or because a unit's state reads anything else than
-  `inactive` or `failed` and does not show a running service either, start nothing and escalate to
+  zone's reconciler units, which names each unit by its host and its unit name, and for each unit it names
+  other than this one, a second unit of this host among them, read that unit on its host by the name the
+  record gives: `systemctl show -p LoadState -p ActiveState <unit>` prints `LoadState=loaded` and
+  `ActiveState=inactive` or `ActiveState=failed` for a unit that does not run. Where another reconciler of
+  the zone runs, by an `ActiveState` of `active`, `activating`, `reloading` or `deactivating`, start nothing:
+  this unit stays as it is, and which of the two serves the zone is `{escalation_owner}`'s to rule, with the
+  record and each unit's state. Where the read shows no answer, because the deployment's record cannot be
+  read or does not name this unit among the zone's, because a host it names cannot be reached, because a unit
+  reads another `LoadState` than `loaded`, as a unit its host does not know does, or because a unit reads an
+  `ActiveState` outside those six, start nothing and escalate to
   `{escalation_owner}` with what was read: a read with no answer shows no absence of a second reconciler. A
   restart that the service manager makes by itself takes no such read, and this step issues none. Two
   reconcilers that run in one zone show today in what they seal and in no alarm: each seals one status a tick
@@ -1000,24 +1003,36 @@
     A line that names a kept staging entry and holds that text as its cause arrives here as well, ahead of any
     move of the staging entry. The line shows neither a cover nor its absence. Restore nothing and run no `init`;
     keep the unit stopped and escalate to `{escalation_owner}` with the journal's line.
-  - 4 with `kept the staging entry "<name>" in <directory>: <cause>`, where the line names neither the
-    watermark's mount, which the two branches above take, nor a format version of the `watermark`: the open's
-    sweep found an entry at the watermark's staging name, or under another spelling of it, that it could not
-    show to be the service's own whole or empty leftover, and left that entry and the `watermark` as they
-    stood ([the reconciler guide](../../agents/reconciler.md#commands)). The line ends with its act,
-    `with the service stopped, move each kept staging entry aside by hand`. Keep the unit stopped and take the
-    entry through the reads, the move and the sync of the item on a kept staging entry in
-    [RB-bind-volume](RB-bind-volume.md) step 3's Deviation, under that item's guard with
-    `kestrike-reconciler` as its one unit, and with three holds. `dir` is the `state` of `{config}`, the
-    directory the unit's configuration names, set as one shell-quoted word, and never the directory the line
-    prints, which shows each byte outside UTF-8 as a replacement character. The entry's name comes from that
-    item's listing of `dir`, which keeps each byte, and never from the text between the line's quotation
-    marks. A listing whose status reads anything else than `0`, or whose count reads anything else than `1`,
-    moves nothing and ends in that item's escalation, to `{escalation_owner}` with the journal's line. Put no
-    file in the place of `watermark` and none under a staging name. Start the unit only behind the move's
-    sync, which exits 0, and that item's hand-back of the unit; a start that exits 4 with a kept line again
-    returns here with the new line. A line `removed the staging entry "<name>" in <directory>: <proof>` of
-    the same run reports an entry the sweep removed and asks no act.
+  - 4 with `kept the staging entry "<name>" in <directory>: <cause>;` and, behind it, an act that opens
+    `with the service stopped, move each kept staging entry aside by hand`: the open's sweep found an entry
+    at the watermark's staging name, or under another spelling of it, that it could not show to be the
+    service's own whole or empty leftover, and left that entry and the `watermark` as they stood
+    ([the reconciler guide](../../agents/reconciler.md#commands)). A kept line that ends otherwise is not this
+    branch's. One that ends at a cause naming the watermark's mount goes to the two branches above. One whose
+    act opens `with the service stopped, keep the` moves nothing: both files stay for the build that wrote
+    the `watermark`, as the reconciler guide states, and the line goes to `{escalation_owner}`. Keep the unit
+    stopped: it reads `failed` behind exit 4, and the unit file restarts no run that ends so. Take the entry
+    through the item on a kept staging entry in [RB-bind-volume](RB-bind-volume.md) step 3's Deviation, under
+    that item's guard with `kestrike-reconciler` as its one unit and under the holds that follow. The guard's
+    mask is set and reads back as that item states ahead of the first read of the entry. A unit whose file
+    stands under `/etc/systemd/system`, where [the reconciler guide](../../agents/reconciler.md) installs it,
+    takes no mask, and a start at a boot or by another unit's dependency can then run beside the move: on
+    such a host move nothing and escalate to `{escalation_owner}` with the journal's line. `dir` is the
+    `state` of `{config}`, the directory the unit's configuration names, set as one shell-quoted word, and
+    never the directory the line prints, which shows each byte outside UTF-8 as a replacement character.
+    `{config}` has not changed since the ended run's start, by the three readings with which step 2 reads a
+    change of `{config}`, and the path in that run's journal line `state directory <path>: ...` reads as
+    `dir` does; a path that the line shows with a replacement character cannot be compared and fails this
+    hold, and where the hold fails, the line can be of another directory than `dir`. The text between the
+    line's quotation marks is
+    `watermark.tmp` and no more, so that item's `pattern` is that name with no `*` behind it and its listing
+    names the entry by its whole name, with each byte kept. That listing prints `0 1`. Where a hold fails, as
+    for an entry under another spelling of the name or a listing that counts another number of entries than
+    one, move nothing and escalate to `{escalation_owner}` with the journal's line and the listing's output.
+    Put no file in the place of `watermark` and none under a staging name. Start the unit only behind the
+    move's sync, which exits 0; a start that exits 4 with a kept line again returns here with the new line.
+    A line `removed the staging entry "<name>" in <directory>: <proof>` of the same run reports an entry the
+    sweep removed and asks no act.
   - 4 with `another process holds the directory's lock` (`StateError::Busy` in
     `crates/kestrike-reconciler/src/state.rs`): a live process holds the directory's `flock`, and no repair of
     the directory ends that. Leave the directory and its files unedited. Find the holder: `sudo lsof {state_dir}`

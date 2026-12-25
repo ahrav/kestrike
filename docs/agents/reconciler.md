@@ -57,7 +57,13 @@ kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candid
   it: the directory is the `state` of the unit's configuration and not the
   directory the line prints, the entry's name comes from that item's listing,
   which keeps each byte, and a listing that counts another number of entries
-  than one ends in escalation with nothing moved. Each open also prints one
+  than one ends in escalation with nothing moved. The move is for a line
+  whose act says to move each kept staging entry aside; a line whose act says
+  to keep the `watermark` and each kept staging entry in place asks for no
+  move, whether or not it names a format version. Behind the move, an `init`
+  over a directory that holds no `watermark` still refuses, since the moved
+  entry stands in the directory: it ends with the line of a directory that
+  holds another entry, which states its own act. Each open also prints one
   line on standard error for each `watermark.tmp` it removed,
   `removed the staging entry "watermark.tmp" in <directory>: a file of user <uid> with one name, empty`,
   or with `<n> bytes that its record's proof accepts` in the place of

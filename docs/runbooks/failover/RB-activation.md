@@ -86,7 +86,7 @@ lock. Both refuse a path that runs through an entry of the state directory under
 staging name, the entries of a link's target among them, through the store directory, or through the entry
 under the key file's staging name beside the key file. Neither removes an
 entry that is no regular file: `init` ends with status 1 over a link or a directory under the staging name of
-a file it is about to write, and `reset` over one under a local record's name, each with that entry as it stood. A `reset` that ends so has removed nothing. An `init` that ends so can have removed a staging file ahead of that end: it sweeps the host key's staging name ahead of the assignment's, and within one name's sweep it removes a whole or empty file under the exact name beside a kept entry under another spelling. It prints one line for each such removal, `kestrike-owner: init: removed the staging entry "<name>" in <directory>: a file of user <uid> with one name, empty`, or with `<n> bytes that its record's proof accepts` in the place of `empty`, ahead of the line of its end.
+a file it is about to write, and `reset` over one under a local record's name, each with that entry as it stood. Either command's acquire of the owner lock sweeps the state directory as every acquire does, and can have removed a whole or empty staging file of the mappings or of the authority's records. A `reset` that ends so has removed nothing else. An `init` that ends so can also have removed a staging file of its own ahead of that end: it sweeps the host key's staging name ahead of the assignment's, and within one name's sweep it removes a whole or empty file under the exact name beside a kept entry under another spelling. Each command prints one line for each such removal, `kestrike-owner: init: removed the staging entry "<name>" in <directory>: a file of user <uid> with one name, empty`, or with `reset` in the place of `init` and with `<n> bytes that its record's proof accepts` in the place of `empty`, ahead of the line of its end.
 `init` removes an entry under the staging name of a host key or an assignment it is about to write where that
 entry is a regular file of its own user with one name that is empty or whole: a whole host key is 32 bytes,
 and a whole assignment verifies under the host key that stands. It ends with status 1, with the entry as it
@@ -156,7 +156,7 @@ coverage page stands, that page's; an entry that such a record's staging name re
 spelling; or a first coverage page that the create of the shard refuses. Where they would, it ends with
 status 1 and removes nothing, and its line names the entry and the step that lets a reset run; a reset that
 stopped behind such an entry's removal would otherwise leave a store the open takes for a first run beside
-the volume's local records. That step is the operator's removal of the named entry. No owner is started
+the volume's local records. That step is the operator's removal of the named entry, except for a first coverage page whose open or read failed: there the line says to keep the page and end what refused the open, or, for an open that was refused, to remove the page where its own mode or attributes refuse it. No owner is started
 over the store from that removal until a `reset` has ended with status 0: with the entry gone the open can
 take the store for a first run, and a `reset` that ends with status 1 can leave local records beside it.
 For a second name of the watermark's file the line asks for the removal of the watermark's other names,
