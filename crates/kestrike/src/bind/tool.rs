@@ -1176,9 +1176,11 @@ fn wait(
     waited
 }
 
-/// One wait for `child`'s exit: through `descriptor` where the runner holds
-/// one ([`descriptor::wait`]), and by the tool's PID where it holds none,
-/// the path that is this runner's alone.
+/// One wait for `child`'s exit: through `descriptor` where the caller passes
+/// one ([`descriptor::wait`]), and by the tool's PID where it passes none,
+/// the path that is this runner's alone. [`confirm`] passes none behind an
+/// open that succeeded, since its wait by PID is what confirms the
+/// descriptor, and so does each wait for a tool whose open was refused.
 fn exited(
     child: &Child,
     descriptor: Option<&OwnedFd>,
