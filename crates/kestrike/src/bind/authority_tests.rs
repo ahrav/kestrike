@@ -6948,6 +6948,41 @@ fn the_public_reads_read_the_assignment_once_for_each_admitted_binding() {
     }
 }
 
+/// The keyed read returns the bytes of `host.key` beside the assignment that verified under them, from one read
+/// of the `assignment` file and with no write step. Behind another key in `host.key` the stored assignment does
+/// not verify and the read returns no key; behind an assignment signed under that key, the pair is that key with
+/// that assignment. A read that verified under one key and returned another, or that returned a key beside an
+/// assignment it refused, fails here.
+#[test]
+fn the_keyed_read_returns_the_host_key_its_assignment_verified_under_from_one_read() {
+    use super::authority::ASSIGNMENT_READS;
+    use crate::failover::assignment::AssignmentError;
+    const OTHER_KEY: [u8; 32] = [0x24; 32];
+    let setup = Setup::new();
+    let before = (snapshot(&setup), entry_names(&setup));
+    let reads = ASSIGNMENT_READS.get();
+    let steps = reached(|| {
+        assert_eq!(setup.lock.keyed_assignment(), Ok((HOST_KEY, assignment())));
+    });
+    assert!(steps.is_empty(), "{steps:?}");
+    assert_eq!(ASSIGNMENT_READS.get() - reads, 1);
+    assert_eq!((snapshot(&setup), entry_names(&setup)), before);
+    fs::remove_file(setup.state.join("host.key")).unwrap();
+    private(&setup.state.join("host.key"), &OTHER_KEY);
+    assert_eq!(
+        setup.lock.keyed_assignment(),
+        Err(AdmissionError::Assignment(AssignmentError::Tag))
+    );
+    fs::remove_file(setup.state.join("assignment")).unwrap();
+    private(
+        &setup.state.join("assignment"),
+        &sample().sign(&OTHER_KEY).unwrap(),
+    );
+    let (key, read) = setup.lock.keyed_assignment().unwrap();
+    assert_eq!(key, OTHER_KEY);
+    assert_eq!(read.fields(), &sample());
+}
+
 /// A forged assignment names another volume under the tag the issuer gave the sample; an unsigned one carries a
 /// zero tag. Each refusal returns before the instance metadata is asked, and writes nothing.
 #[test]
