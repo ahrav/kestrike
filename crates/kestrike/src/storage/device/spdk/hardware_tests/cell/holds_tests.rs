@@ -1751,18 +1751,63 @@ fn the_held_checks_report_names_what_it_judged() {
     assert_eq!(report["hold"], hold);
 }
 
+#[test]
+fn a_start_that_failed_ahead_of_its_open_stands_between_the_held_start_and_a_passing_check() {
+    for refused in [false, true] {
+        let stood = interrupted();
+        let base = &stood.exercise.base;
+        match refused {
+            true => stood.start(2, B2, &opened(Opened::Refused, LATER)),
+            false => {
+                let clocks = (1_000_000, None, None);
+                stood.put("start", 2, &start_record(base, 2, B2, clocks, true));
+            }
+        }
+        stood.start(3, B2, &opened(Opened::Cold, LATER));
+        let mut mem = Mem(HashMap::new());
+        let verdict = verdict(&stood, Some(&mut mem));
+        assert_eq!(verdict, (true, "Open".to_owned()), "{refused}");
+        let report = state::read(stood.dir(), "cell-check.3").unwrap().unwrap();
+        let report: Value = serde_json::from_str(report.trim_end()).unwrap();
+        let read = &report["hold"];
+        let judged = (&read["interrupted"], &read["interrupted_boot_id"]);
+        assert_eq!(judged, (&Value::from(1), &Value::from(B1)), "{refused}");
+    }
+}
+
+#[test]
+fn a_tenure_between_the_held_start_and_the_judged_one_fails_the_check() {
+    for opened_between in [true, false] {
+        let stood = interrupted();
+        let base = &stood.exercise.base;
+        match opened_between {
+            true => stood.start(2, B2, &opened(Opened::Cold, LATER)),
+            false => {
+                let clocks = (1_000_000, None, None);
+                stood.put("start", 2, &start_record(base, 2, B2, clocks, true));
+                stood.put("tenure", 2, &tenure_record(base, 2));
+            }
+        }
+        stood.start(3, B2, &opened(Opened::Cold, LATER + 2));
+        let mut mem = Mem(HashMap::new());
+        let verdict = verdict_under(&stood, "data-sent", Under(&mut mem, LATER + 2));
+        let failed = (false, "check:hold-record".to_owned());
+        assert_eq!(verdict, failed, "{opened_between}");
+    }
+}
 /// A check that lost its word must not pass by the cell's own rules. Behind a fixture owner's open record
 /// and under the event arm, a check with no word is refused where the cycle holds a hold record.
 #[test]
 fn a_check_with_no_word_is_refused_where_the_cycle_holds_a_hold_record() {
-    let unnamed =
-        "KESTRIKE_CELL_INSTANT: the cycle holds a hold record, and the check names no instant";
+    let unnamed = "KESTRIKE_CELL_INSTANT: the cycle holds a hold record, and the check's words arm no instant";
     let stood = interrupted();
     stood.start(2, B2, &opened(Opened::Cold, LATER));
     let ahead = |pairs: &[(&str, &str)]| holds::checked_ahead(&words(pairs), &stood.exercise);
     assert_eq!(ahead(&[]), Err(unnamed.to_owned()));
     assert_eq!(ahead(&[("ARM", "event")]), Err(unnamed.to_owned()));
-    assert_eq!(ahead(&[("ARM", "control")]), Ok(None));
+    let control = [("INSTANT", "data-sent"), ("ARM", "control")];
+    assert_eq!(ahead(&[("ARM", "control")]), Err(unnamed.to_owned()));
+    assert_eq!(ahead(&control), Err(unnamed.to_owned()));
     assert_eq!(
         ahead(&[("INSTANT", "data-sent")]),
         Ok(Some(Instant::DataSent))

@@ -1158,6 +1158,21 @@ pub(crate) fn clean(dir: &Path, ordinal: u64, open: &Opening, base: &Base) -> Re
     if open.owner_file {
         return Ok(true);
     }
+    Ok(preceding(dir, ordinal, base)?.is_some_and(|(_, ended)| ended == Some(0)))
+}
+
+/// `preceding` returns the tenure before `ordinal` with the status of its end record: the latest earlier start
+/// whose open record reads warm or cold. The search passes a start with a refused open and a start with neither
+/// an open record nor a tenure record, and ends with `None` at a start with a tenure record alone.
+///
+/// # Errors
+///
+/// As [`clean`].
+pub(crate) fn preceding(
+    dir: &Path,
+    ordinal: u64,
+    base: &Base,
+) -> Result<Option<(u64, Option<i64>)>, String> {
     let listed = |kind| {
         ordinals(dir, kind).map_err(|error| format!("the {kind} records: {:?}", error.kind()))
     };
@@ -1183,7 +1198,7 @@ pub(crate) fn clean(dir: &Path, ordinal: u64, open: &Opening, base: &Base) -> Re
             .map_or((None, false), |(status, claimed)| (Some(status), claimed));
         let entered = match opening(dir, before, base)? {
             Some((open, _)) if open.open == Opened::Refused => false,
-            Some(_) => return Ok(ended == Some(0)),
+            Some(_) => return Ok(Some((before, ended))),
             None => tenured,
         };
         if claimed {
@@ -1193,10 +1208,10 @@ pub(crate) fn clean(dir: &Path, ordinal: u64, open: &Opening, base: &Base) -> Re
             ));
         }
         if entered {
-            return Ok(false);
+            return Ok(None);
         }
     }
-    Ok(false)
+    Ok(None)
 }
 
 pub(crate) fn entered(dir: &Path, ordinal: u64, base: &Base) -> Result<bool, String> {

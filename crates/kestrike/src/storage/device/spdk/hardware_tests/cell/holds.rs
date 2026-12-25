@@ -91,8 +91,8 @@ where the owner answers the held act under a word other than acked, where the re
 cycle, start, instant, key or version or is no record's line, where the directory's sync fails, and where
 the channel ends with no record.
 check under a word and the event arm prints the cell's RESULT with ok false where the cell's verdict passes
-and, in this order: the open is not cold (check:cold-open); no start stands below the judged one, or that
-start's cell-hold.<ordinal> is absent, is no record's line, is of another run, cycle or start, or names another
+and, in this order: the open is not cold (check:cold-open); no interrupted start is found, or that start's
+cell-hold.<ordinal> is absent, is no record's line, is of another run, cycle or start, or names another
 instant than the word or another key or version than the pattern's held act (check:hold-record); the ledger,
 as it stood ahead of this check's refills, holds other rows than those of the pattern's acts ahead of the
 held one, with the held fill's row under acked alone, or a row under another session than the interrupted
@@ -105,6 +105,9 @@ check judged: the instant,
 the interrupted start's ordinal, the boot ids of both starts' records and of the check's host, and the held
 act's key and version, each null where it was not read. A cycle is checked once: check lodges its report only
 at a free name, and exits 2 ahead of its first request where cell-check.<ordinal> of the last start stands.
+The interrupted start is the latest start below the judged one whose open record reads warm or cold. The
+search for it passes a start with a refused open and a start with neither an open record nor a tenure record,
+and finds none at a start with a tenure record and no open record and at a record that does not read.
 check chooses between these rules and the cell's own by the open record of the last start, ahead of its
 first request, and holds that choice to the open it judges: where the two differ it refuses its connection,
 sends no request, adds no row and exits 1 with no RESULT. Behind a fixture owner's open record and under the
@@ -1168,8 +1171,8 @@ fn verdict(
     (instant, act): (Instant, Option<Act>),
     read: &Read<'_>,
 ) -> (Option<&'static str>, Value) {
-    let below = |starts: Vec<u64>| starts.into_iter().filter(|&start| start < judged).max();
-    let interrupted = ordinals(dir, "start").ok().and_then(below);
+    let interrupted = exercise::preceding(dir, judged, base).ok().flatten();
+    let interrupted = interrupted.map(|(start, _)| start);
     let stated = |start: u64| {
         let started = started(dir, start, base).ok()?;
         Some(started.boot_id).filter(|boot| super::binding::boot_id(boot))
