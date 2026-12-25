@@ -327,7 +327,10 @@ pub(super) fn retired(state: &Path) -> Result<(), String> {
     if !file.metadata().map_err(failed)?.is_file() {
         return Err(format!("{COMPOSED}: no regular file"));
     }
-    (state::unlinked(state, COMPOSED, &file).map(drop)).map_err(failed)
+    match state::unlinked(state, COMPOSED, &file).map_err(failed)? {
+        true => Ok(()),
+        false => state::sync_directory(state).map_err(failed),
+    }
 }
 
 pub(super) fn begun_composed(

@@ -282,6 +282,24 @@ fn a_retirement_that_finds_no_composed_file_syncs_the_directory_and_leaves_a_fil
 }
 
 #[test]
+fn a_retirement_whose_composed_file_goes_behind_its_open_syncs_the_directory() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let named = dir.join(COMPOSED);
+    std::fs::write(&named, "an earlier run's lines\n").unwrap();
+    state::TAKING.set(Some(Box::new(move || {
+        std::fs::remove_file(&named).unwrap()
+    })));
+    let (retired, reached) = scripted(vec![], Box::new(|_| {}), || retired(dir));
+    let went = state::TAKING.take().is_none();
+    assert!(went, "premise: the file went inside the removal");
+    let synced = (RecordStep::DirectorySync, None);
+    assert!(reached.contains(&synced), "{reached:?}");
+    assert_eq!(retired, Ok(()));
+    assert_eq!(listed(dir), [""; 0]);
+}
+
+#[test]
 fn a_reuse_that_cannot_retire_the_composed_file_hands_its_binding_back_and_ends_1_with_a_record() {
     let _quiet = binding::spawn_quiet();
     let bound = Bound::on("nvme");
