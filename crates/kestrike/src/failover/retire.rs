@@ -132,8 +132,8 @@ pub enum Admitted {
 /// admission accepts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stale {
-    /// The shard record is another shard's than the one the request was issued for, or holds another `(g, owner, E)`,
-    /// or another value than `E + 1` for a recovering request; for a
+    /// The shard record is another shard's than the one the request was issued for, or holds another `(g, owner)`
+    /// or other attempts than the request's `E`, or, for a recovering request, than `E` and `E + 1`; for a
     /// takeover, it names no standby or another standby than the successor, or holds `E = 0`; for a planned transfer,
     /// it names another shard, holds `E = 0`, names no standby or another standby than the target, names the target
     /// as owner or names no checkpoint, or its active volume's record enrolls no pair for the target's live attach
