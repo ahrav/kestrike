@@ -221,7 +221,7 @@ fn a_failed_worker_has_the_first_key_that_applies() {
     session!(case, plan, worker, session);
     let key = |files: &[(&str, &str)], killed, memory| {
         let artifacts = left(&session, "probe", files);
-        let found = evidence(&held_at(&artifacts), killed, memory).unwrap();
+        let found = evidence(&held_at(&artifacts), &BTreeSet::new(), killed, memory).unwrap();
         std::fs::remove_dir_all(&artifacts).unwrap();
         (found.key, found.input)
     };
@@ -300,7 +300,7 @@ fn the_file_a_key_rests_on_is_removed_last() {
     session!(case, plan, worker, session);
     let order = |files: &[(&str, &str)]| {
         let artifacts = left(&session, "probe", files);
-        let found = evidence(&held_at(&artifacts), false, false).unwrap();
+        let found = evidence(&held_at(&artifacts), &BTreeSet::new(), false, false).unwrap();
         std::fs::remove_dir_all(&artifacts).unwrap();
         found.files
     };
@@ -586,12 +586,12 @@ fn a_slow_unit_file_alone_is_no_failures_file() {
     ] {
         let artifacts = left(&session, file, &[(file, "bytes")]);
         assert_eq!(
-            super::failing(&held_at(&artifacts)).unwrap(),
+            super::failing(&held_at(&artifacts), &BTreeSet::new()).unwrap(),
             expected,
             "{file}"
         );
     }
-    assert!(!super::failing(&held_at(&left(&session, "empty", &[]))).unwrap());
+    assert!(!super::failing(&held_at(&left(&session, "empty", &[])), &BTreeSet::new()).unwrap());
 }
 
 /// The first failure is stored before anything is removed: when the
@@ -7259,6 +7259,97 @@ fn a_change_at_the_stored_input_s_digest_read_keeps_or_holds_the_repeat() {
         assert_eq!(count(&plan.root, "a claim"), Some(2), "{change}");
         assert_eq!(names(&artifacts), files.map(|(file, _)| file), "{change}");
     }
+}
+
+fn two_changed_inputs(session: &Session<'_>) {
+    let files = [
+        ("first-failure.claim", "a claim\n"),
+        ("first-failure.input", "the input"),
+    ];
+    filed(session, &left(session, "w0", &files)).unwrap();
+    let report = reported(OVERREAD, &FIRST);
+    crashed(session, "w1", "crash-1", Some(&report));
+    for key in ["a claim", AT_FIRST] {
+        let stored = session.plan.root.join("failures").join(id(key));
+        std::fs::write(stored.join("input"), "other bytes").unwrap();
+    }
+}
+
+#[test]
+fn a_start_files_an_input_behind_a_kept_repeat_and_one_between_two() {
+    let behind = [("crash-1", "a repeat"), ("crash-2", "new")];
+    let between = [
+        ("first-failure.claim", "a claim\n"),
+        ("first-failure.input", "the input"),
+        ("first-failure.bundle", "a bundle"),
+        ("crash-0", "the input"),
+        ("crash-2", "new"),
+        ("crash-3", "a repeat"),
+    ];
+    for files in [&behind[..], &between[..]] {
+        session!(case, plan, worker, session, locked);
+        two_changed_inputs(&session);
+        let artifacts = left(&session, "merge", files);
+        let named = |error, frames: &[&str], file: &str| {
+            reported(error, frames).replace("crash-b567", file)
+        };
+        let output = [
+            named(OVERREAD, &FIRST, "crash-1"),
+            named("libFuzzer: deadly signal", &SECOND, "crash-2"),
+            named(OVERREAD, &FIRST, "crash-3"),
+        ];
+        let log = session.directory.join("merge.stderr");
+        std::fs::write(log, output.concat()).unwrap();
+        drop(session);
+        let next = started(&plan, &worker, PEN, &locked).unwrap();
+        assert_eq!(next.number, 1);
+        let kept: BTreeSet<_> = files
+            .iter()
+            .filter(|(file, _)| *file != "crash-2")
+            .collect();
+        for (file, bytes) in &kept {
+            let left = std::fs::read_to_string(artifacts.join(file)).unwrap();
+            assert_eq!(left, *bytes, "{file}");
+        }
+        assert_eq!(names(&artifacts).len(), kept.len());
+        assert_eq!(keys(&plan.root), ["a claim", AT_FIRST, AT_SECOND]);
+        for key in ["a claim", AT_FIRST, AT_SECOND] {
+            assert_eq!(count(&plan.root, key), Some(1), "{key}");
+        }
+        assert_eq!(input(&plan.root, AT_SECOND), "new");
+        let stored = plan.root.join("failures").join(id(AT_SECOND));
+        assert_eq!(
+            names(&stored),
+            ["input", "record.json", "rerun", "stderr.tail"]
+        );
+    }
+}
+
+#[test]
+fn a_drain_syncs_the_file_system_once_for_each_repeat_it_keeps() {
+    session!(case, plan, worker, session);
+    two_changed_inputs(&session);
+    let files = [
+        ("crash-0", "the input"),
+        ("crash-1", "a repeat"),
+        ("first-failure.bundle", "a bundle"),
+        ("first-failure.claim", "a claim\n"),
+        ("first-failure.input", "the input"),
+    ];
+    let artifacts = left(&session, "merge", &files);
+    let output = reported(OVERREAD, &FIRST).replace("crash-b567", "crash-1");
+    std::fs::write(session.directory.join("merge.stderr"), output).unwrap();
+    let run = session.held_run().unwrap();
+    let failure = Failure::new("campaign", &[], &run, OsStr::new("merge")).unwrap();
+    let drain = || session.drained(&session.origin(), &failure, None);
+    let (first, reached) = crate::store::fixture::traced(|_| {}, drain);
+    let first = first.unwrap().unwrap();
+    assert_eq!((first.key.as_str(), first.kept), ("a claim", true));
+    let syncs = reached
+        .iter()
+        .filter(|step| **step == crate::step::Step::Sync);
+    assert_eq!(syncs.count(), 2);
+    assert_eq!(names(&artifacts), files.map(|(file, _)| file));
 }
 
 #[test]
