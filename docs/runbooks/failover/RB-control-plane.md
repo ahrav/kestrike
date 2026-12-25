@@ -289,9 +289,12 @@
   refused `{config}`: read the file with no further command. `directory file:` or `status key file:` is a
   line this step reads whole. Where that command prints nothing, two reads that print their exit status and
   nothing else tell two other lines this step reads whole, each by a 0:
-  `head -n 1 <capture> | grep -q '^kestrike-reconciler: the boot clock: '; echo $?`, a failed clock; and
+  `grep -a -m 1 '^kestrike-reconciler: ' <capture> | grep -q '^kestrike-reconciler: the boot clock: '; echo $?`,
+  a failed clock, by the program's first line as the first read takes it, so that a line of `sudo` ahead of
+  it hides no failed clock; and
   `grep -q -x -F 'usage: kestrike-reconciler init --config <file>' <capture>; echo $?`, a refused command
-  line, by the first line of the usage under it. Behind an exit 1 alone, a third,
+  line, by the first line of the usage under it. Behind an exit 1 alone, and where neither of the two names
+  its line, a third,
   `head -n 1 <capture> | grep -q -v '^kestrike-reconciler: '; echo $?`, tells by a 0 a first line that is not
   the program's, which is `sudo`'s own. Behind an exit 2 that read names nothing: a line of `sudo` can stand
   ahead of the program's own, which may be a refused `{config}`. Show the file (`cat <capture>`)
