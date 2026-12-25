@@ -21,8 +21,7 @@
 //!
 //! Invariants:
 //!
-//! - ONE-ENCODING: an absent field has a clear presence bit and zero-filled bytes. At version [`VERSION`],
-//!   [`decode`] accepts exactly the
+//! - ONE-ENCODING: an absent field has a clear presence bit and zero-filled bytes. [`decode`] accepts exactly the
 //!   encodings [`encode`] and [`encode_status`] write, so a decoded message re-encodes to the bytes it came from. A
 //!   short, long or wrong-version encoding, an unknown kind or label byte and a field outside its type each return
 //!   a typed [`LinkError`].
@@ -60,10 +59,8 @@ use crate::failover::report::{
 use crate::failover::retire::Target;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 
-/// Link version 6 carries each status's [`Incarnation`] and a 535-byte schema-7 report entry.
-/// Readers return [`LinkError::Version`] on a version mismatch before decoding the remaining fields.
-pub const VERSION: u16 = 6;
-const _: () = assert!(crate::failover::report::SCHEMA == 7 && ENTRY_LEN == 535 && VERSION == 6);
+pub const VERSION: u16 = 7;
+const _: () = assert!(crate::failover::report::SCHEMA == 7 && ENTRY_LEN == 535 && VERSION == 7);
 pub const REQUEST_MAX: usize = 128;
 pub const INBOX: usize = 8;
 
@@ -73,21 +70,22 @@ const TARGET: u8 = 1 << 1;
 const REPORT_AGE: u8 = 1 << 2;
 const READ_AGE: u8 = 1 << 3;
 const ENTRY: u8 = 1 << 4;
-const PRESENT: u8 = TENURE | TARGET | REPORT_AGE | READ_AGE | ENTRY;
+const SAMPLED: u8 = 1 << 5;
+const PRESENT: u8 = TENURE | TARGET | REPORT_AGE | READ_AGE | ENTRY | SAMPLED;
 
 const TARGET_LEN: usize = 8 + 8 + 4;
 pub const STATUS_LEN: usize = status_len(VERSION);
-pub const READS: (u16, u16) = (5, 6);
+pub const READS: (u16, u16) = (6, 7);
 
 const fn status_len(version: u16) -> usize {
     let entry = match version {
-        5 => ENTRY_6,
+        6 => ENTRY_6,
         _ => ENTRY_7,
     };
-    HEADER + 3 + 4 + 4 + 8 + VOLUME + 12 + TARGET_LEN + 5 * 8 + entry
+    HEADER + 3 + 4 + 4 + 8 + VOLUME + 12 + TARGET_LEN + 6 * 8 + entry
 }
 
-const ENDINGS_5: usize = 8;
+const ENDINGS_6: usize = 8;
 pub const NOMINATE_LEN: usize = HEADER + 4 + TARGET_LEN + 8;
 pub const PEER_LEN: usize = HEADER + 1 + 8;
 
@@ -237,15 +235,25 @@ pub struct Status {
     pub report_age_us: Option<u64>,
     /// `read_age_us` is the tenure's freshness-clock age, which a heartbeat entry carries as its read age.
     pub read_age_us: Option<u64>,
-    /// `io` counts the completed device commands of the tenure's attach.
+    /// `io` counts the payload and metadata commands that the volume's report counts as ended in the tenure's
+    /// attach, done or failed: its reads and writes and its metadata commands. No reservation command (the serving
+    /// machine's Report, the reclaim's preempt, the gate's Register and Acquire) moves it, at its end or at any
+    /// other time: a tenure on a volume with reservation support submits a Report each period whatever it serves,
+    /// so a Report counted at its end would read as progress for an owner that serves nothing.
     pub io: u64,
     /// `completions` counts the requests the owner answered in the tenure, each once at its answer, which a
     /// heartbeat header carries as its completions.
     pub completions: u64,
-    /// `pending` counts the device commands the owner's table holds pending or abandoned and the owner's live
-    /// requests, which a heartbeat header carries as its pending count.
+    /// `pending` counts the payload and metadata commands the owner's command table holds pending or abandoned and
+    /// the owner's live GETs and PUTs, which a heartbeat header carries as its pending count. A reservation
+    /// command counts in it in one state alone: a Report that the serving machine timed out at its deadline and
+    /// that the table still holds, from the deadline pass that timed it out until its late terminal or until the
+    /// stopped drain delivers it. So an owner with no payload or metadata command, no live request and no such
+    /// Report reads `pending` at 0 under its attached Report, and an idle owner whose device answers no Report
+    /// carries work pending beside counts that stand still.
     pub pending: u64,
     pub entry: Option<VolumeEntry>,
+    pub sampled_us: Option<u64>,
     /// `ended` labels the exit that ended the process's last incarnation.
     pub ended: Option<Ended>,
 }
@@ -273,6 +281,7 @@ impl Status {
             completions: 0,
             pending: 0,
             entry: None,
+            sampled_us: None,
             ended: None,
         }
     }
@@ -437,6 +446,7 @@ pub fn encode_status(status: &Status, out: &mut [u8]) -> Result<usize, LinkError
         (status.report_age_us.is_some(), REPORT_AGE),
         (status.read_age_us.is_some(), READ_AGE),
         (entry.is_some(), ENTRY),
+        (status.sampled_us.is_some(), SAMPLED),
     ];
     let presence = (present.iter()).fold(0, |bits, &(set, bit)| bits | if set { bit } else { 0 });
     out.put(&[phase_code(status.phase), presence, ended_code(status.ended)]);
@@ -454,6 +464,7 @@ pub fn encode_status(status: &Status, out: &mut [u8]) -> Result<usize, LinkError
         status.io,
         status.completions,
         status.pending,
+        status.sampled_us.unwrap_or(0),
     ] {
         out.put(&value.to_be_bytes());
     }
@@ -571,7 +582,7 @@ pub fn decode(bytes: &[u8]) -> Result<Message, LinkError> {
 fn status(body: &mut In<'_>) -> Result<Status, LinkError> {
     let version = u16::from_be_bytes([body.bytes[0], body.bytes[1]]);
     let endings = match version {
-        5 => &ENDINGS[..ENDINGS_5],
+        6 => &ENDINGS[..ENDINGS_6],
         _ => &ENDINGS[..],
     };
     let phase = usize::from(body.u8())
@@ -604,8 +615,9 @@ fn status(body: &mut In<'_>) -> Result<Status, LinkError> {
     let report_age_us = body.optional(presence & REPORT_AGE != 0)?;
     let read_age_us = body.optional(presence & READ_AGE != 0)?;
     let (io, completions, pending) = (body.u64(), body.u64(), body.u64());
+    let sampled_us = body.optional(presence & SAMPLED != 0)?;
     let entry = match version {
-        5 => entry::<ENTRY_6>(body, presence & ENTRY != 0)?,
+        6 => entry::<ENTRY_6>(body, presence & ENTRY != 0)?,
         _ => entry::<ENTRY_7>(body, presence & ENTRY != 0)?,
     };
     Ok(Status {
@@ -622,6 +634,7 @@ fn status(body: &mut In<'_>) -> Result<Status, LinkError> {
         completions,
         pending,
         entry,
+        sampled_us,
         ended,
     })
 }

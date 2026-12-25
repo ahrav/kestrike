@@ -35,14 +35,14 @@
 //! - SLOT-RECLAMATION: an attach ends in recorded steps, so a volume outlives any number of replacements while it
 //!   holds at most [`MAX_ATTACHED`] live attaches and [`MAX_EVENTS`] entries. `Reconciler::end_attach` ends the
 //!   attach of a host the shard record names neither owner nor standby, which takes the entry out of the live count at
-//!   that write: ending the attach frees one live slot for [`Attach::of`], and [`Census::released`] judges the host
+//!   that write: ending the attach frees one live slot for [`Attach::reserving`], and [`Census::released`] judges the host
 //!   as one with no live attach. The owner then drops the ended pair after a Report shows its key absent,
 //!   `Reconciler::detachable` witnesses the entry ended with no pair before the control-plane detach, and
 //!   `Reconciler::release_attach` marks it gone after two settled listings without its instance; a full record sheds
 //!   a gone entry at the next standby attach. Until its end, an attach whose request failed for good stays live with
 //!   no enrolled pair and is admitted through its entry's instance, or through `peers`
 //!   (`failover::poll::Reads::peers`) for a format-2 entry. A live, enrolled, attached host stays a designation
-//!   candidate, so a deposed owner designated again keeps its attach and its key; a host that attaches again
+//!   candidate and keeps its attach and its key when designated again; a host that attaches again
 //!   after its entry went takes a new key. Recorded pairs stay within [`Bounds::pair_cap`]: an ended pair leaves only
 //!   by the owner's drop, so successors that each enroll and end with no owner past its fencing boundary fill the
 //!   pair cap and the next attach refuses `Closed`. The chain-depth statement of SUPERSEDED-TENURE-PREEMPT in
@@ -56,10 +56,12 @@
 //! on its original attachment included; its takeover then runs under the reused attachment key (KEY-REUSE-EXPOSURE in
 //! `failover::takeover`), which costs availability and keeps safety.
 
+use crate::failover::attachments::InstanceId;
 use crate::failover::bounds::Bounds;
+use crate::failover::reconcile::{attach_fits, bound};
 use crate::failover::records::{
-    ATTEMPTS_MAX, CodecError, EventKind, Host, MAX_ATTACHED, MAX_EVENTS, Reach, Reader, Record,
-    ShardRecord, SuccessorRule, VolumeId, VolumeRecord, attachment_key, head,
+    ATTEMPTS_MAX, CodecError, ERA, EventKind, Host, MAX_ATTACHED, MAX_EVENTS, Reach, Reader,
+    Record, ShardRecord, SuccessorRule, VolumeId, VolumeRecord, attachment_key, head,
 };
 use crate::failover::report::{Gauge, HostReport, RecordedRole, VolumeEntry};
 use crate::failover::retire::Target;
@@ -493,9 +495,9 @@ pub enum Attach {
 }
 
 impl Attach {
-    /// The attach of `host` that `volume` shows under the owner's `bounds`, the rule `Reconciler::record_standby`
-    /// applies before it records a new attach: `Closed` exactly when [`Closed::of`] names a bound.
-    pub fn of(volume: &VolumeRecord, host: Host, bounds: &Bounds) -> Self {
+    /// [`Attach::of`] returns `Closed` when [`Closed::of`] names a bound, `Live` for a live attach and `Open`
+    /// otherwise.
+    pub(crate) fn of(volume: &VolumeRecord, host: Host, bounds: &Bounds) -> Self {
         match (volume.live(host), Closed::of(volume, host, bounds)) {
             (_, Some(_)) => Self::Closed,
             (Some(_), None) => Self::Live,
@@ -503,11 +505,16 @@ impl Attach {
         }
     }
 
-    /// [`Attach::of`] under [`Closed::reserving`]. `owner` is the host the shard record names owner.
-    pub fn reserving(volume: &VolumeRecord, owner: Host, host: Host, bounds: &Bounds) -> Self {
+    /// [`Attach::reserving`] returns `Closed` when [`Closed::reserving`] names a bound.
+    pub fn reserving(
+        volume: &VolumeRecord,
+        record: &ShardRecord,
+        (host, instance): (Host, Option<InstanceId>),
+        bounds: &Bounds,
+    ) -> Self {
         match (
             volume.live(host),
-            Closed::reserving(volume, owner, host, bounds),
+            Closed::reserving(volume, record, (host, instance), bounds),
         ) {
             (_, Some(_)) => Self::Closed,
             (Some(_), None) => Self::Live,
@@ -532,10 +539,8 @@ pub enum Closed {
     /// reclamation marks the entry gone. A latest format-2 detach or force-detach blocks it while that event stays the
     /// host's latest, since only an `Ended` entry turns gone. A takeover fence's mark is read as the entry behind it
     /// (`VolumeRecord::latest_entry`): it blocks while that entry is ended and admits the attach once it is gone.
-    /// A shed at the event cap removes that gone entry only when every candidate's shed closes a host
-    /// (`VolumeRecord::preferred_shed`).
-    /// The bare mark then stays the host's latest event, reads as a detach and blocks every later attach of the host on
-    /// this volume, because the record's writers remove only `Gone` entries.
+    /// The bare mark then reads as a detach and blocks the host's attaches on this volume while it remains the host's
+    /// latest event.
     OwnEntry,
     /// A recorded pair holds the key of the entry number the attach takes: the next entry's for a new attach, or the
     /// host's live unenrolled entry's own.
@@ -591,27 +596,37 @@ impl Closed {
         }
     }
 
-    /// `owner` identifies the host named as owner in the shard record.
+    /// `instance` is the instance of `host` that the attach entry would bind.
     pub fn reserving(
         volume: &VolumeRecord,
-        owner: Host,
-        host: Host,
+        record: &ShardRecord,
+        (host, instance): (Host, Option<InstanceId>),
         bounds: &Bounds,
     ) -> Option<Self> {
         let closed = Self::of(volume, host, bounds);
-        closed.or_else(|| mark_reserved(volume, owner, host).then_some(Self::EntryCap))
+        let reserved = || mark_reserved(volume, record, (host, instance));
+        closed.or_else(|| reserved().then_some(Self::EntryCap))
     }
 }
 
-/// TAKEOVER-FENCE reserves one event row for the pending mark on `owner`'s entry.
-pub(crate) fn mark_reserved(volume: &VolumeRecord, owner: Host, host: Host) -> bool {
-    let pending = volume.latest(owner).is_some_and(|(seq, event)| {
-        event.kind == EventKind::Ended
-            && event.instance.is_some()
-            && volume.pinned(owner, seq).is_some()
-    });
-    let new = host != owner && volume.live(host).is_none();
-    new && pending && volume.events.len() + 1 >= MAX_EVENTS
+pub(crate) fn mark_reserved(
+    volume: &VolumeRecord,
+    record: &ShardRecord,
+    (host, instance): (Host, Option<InstanceId>),
+) -> bool {
+    let attached = || {
+        let mut next = volume.clone();
+        if volume.events.len() >= MAX_EVENTS {
+            let shed = volume.preferred_shed(Some(host), volume.removable_gone(host))?;
+            next.events.remove(shed);
+        }
+        next.push(EventKind::Attach, host, ERA)?;
+        next.events.last_mut()?.instance = instance;
+        Some(next)
+    };
+    let fits = |next: VolumeRecord| attach_fits(&next, record, host, |gone| !bound(&next, gone));
+    let new = host != record.owner && volume.live(host).is_none();
+    new && volume.live(record.owner).is_none() && attached().is_some_and(|next| !fits(next))
 }
 
 /// Whether `host`'s own entries of `volume` admit no new attach of it ([`Closed::OwnEntry`]): `host` holds no live

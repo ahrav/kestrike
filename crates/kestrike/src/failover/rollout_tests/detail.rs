@@ -216,7 +216,7 @@ fn a_handoff_whose_owner_and_target_each_hold_an_unreleased_action_carries_the_o
     let mut world = World::new();
     let mut gate = gate_with(2, 2);
     let rows = [logged_transfer(&world, 7, 2), logged_transfer(&world, 8, 1)];
-    gate.rebuild(rows, [], [], None, world.now_us).unwrap();
+    gate.rebuild(rows, [], None, world.now_us).unwrap();
     let held: Vec<ExitOperation> = gate.unreleased().map(|action| action.id).collect();
     assert_eq!(held, [operation(7), operation(8)]);
     world.later(1);
@@ -242,7 +242,7 @@ fn a_handoff_whose_owner_host_holds_two_unreleased_actions_carries_the_older() {
             logged_transfer(&world, 7, older),
             logged_transfer(&world, 8, newer),
         ];
-        gate.rebuild(rows, [], [], None, world.now_us).unwrap();
+        gate.rebuild(rows, [], None, world.now_us).unwrap();
         let held: Vec<ExitOperation> = gate.unreleased().map(|action| action.id).collect();
         assert_eq!(held, [operation(7), operation(8)]);
         world.later(1);
@@ -265,7 +265,7 @@ fn a_handoff_whose_owner_host_holds_two_unreleased_actions_carries_the_older() {
 fn a_handoff_inside_the_spacing_of_a_busy_owner_host_is_refused_busy_with_its_fact() {
     let mut world = World::new();
     let mut gate = Gate::new(Bounds::new(2, 2, 10, 10_000, 5_000, 100, 50).unwrap());
-    gate.rebuild([], [], [], None, 0).unwrap();
+    gate.rebuild([], [], None, 0).unwrap();
     let command = handoff(&world, 1, 7);
     let first = tick(&mut gate, &mut world, vec![command]);
     assert_eq!(admitted_pairs(&first), [(1, 1)]);
@@ -514,7 +514,7 @@ fn a_rebuilt_gate_s_receipt_reads_the_rebuild_s_time() {
             ..logged(&world, 7, 1)
         };
         let mut gate = Gate::new(bounds());
-        gate.rebuild([row], [], [], None, 950).unwrap();
+        gate.rebuild([row], [], None, 950).unwrap();
         let command = handoff(&world, 1, 7);
         let answered = tick(&mut gate, &mut world, vec![command]);
         let restored = Action {

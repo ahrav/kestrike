@@ -257,16 +257,30 @@ impl FormatSet {
             ),
             Family::CoveragePage => Versions::one(version(records::PAGE_VERSION)),
             Family::Census => Versions::one(version(standbys::CENSUS_VERSION)),
-            Family::Receipt => Versions::one(version(loss::RECEIPT_VERSION)),
+            Family::Receipt => Versions {
+                reads: (
+                    version(loss::RECEIPT_VERSION),
+                    version(loss::RECEIPT_FENCE_VERSION),
+                ),
+                writes: (
+                    version(loss::RECEIPT_VERSION),
+                    version(loss::RECEIPT_WRITE_MAX),
+                ),
+            },
             Family::HostRecord => Versions::one(record::VERSION),
             Family::Activation => Versions::one(version(crate::storage::activation::VERSION)),
             Family::RecordHeader => Versions::one(crate::storage::RECORD_HEADER_VERSION),
             Family::RecoveryBlock => {
                 let atomic = version(crate::storage::RECOVERY_BLOCK_VERSION);
                 let sealed = version(crate::storage::RECOVERY_SEALED_VERSION);
+                let written = if cfg!(feature = "measure") {
+                    sealed
+                } else {
+                    atomic
+                };
                 Versions {
                     reads: (atomic, sealed),
-                    writes: (atomic, atomic),
+                    writes: (atomic, written),
                 }
             }
             Family::CheckpointUnit => Versions {
@@ -318,19 +332,25 @@ impl FormatSet {
     }
 }
 
-/// Whether the builds of `present` and `target` each read every version the other writes.
+/// Whether the builds of `present` and `target` each read every version the other writes. For [`Family::Link`]
+/// the check passes when one of the two builds reads every version the other writes.
 ///
 /// # Errors
 ///
 /// [`compatible`] reports the first incompatible family in [`Family::ALL`] order. The refusal identifies which
-/// build cannot read a version the other writes.
+/// build cannot read a version the other writes. A refusal that names [`Family::Link`] states that neither build
+/// reads the other's link version. When link compatibility holds in only one direction, the wave relies on restart
+/// order on each host: the agent restarts before the first owner process during rollout and after the last owner
+/// process during rollback.
 pub fn compatible(present: &FormatSet, target: &FormatSet) -> Result<(), FormatRefusal> {
     for family in Family::ALL {
         let (old, new) = (present.versions(family), target.versions(family));
-        if !old.reads_all(&new) {
+        let (reads, read) = (old.reads_all(&new), new.reads_all(&old));
+        let newest = family == Family::Link && (reads || read);
+        if !reads && !newest {
             return Err(FormatRefusal::PresentReads(family));
         }
-        if !new.reads_all(&old) {
+        if !read && !newest {
             return Err(FormatRefusal::TargetReads(family));
         }
     }

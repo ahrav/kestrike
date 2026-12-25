@@ -768,9 +768,9 @@ fn a_listed_package_with_tracked_files_that_no_path_dependency_reaches_refuses()
     let top = checkout(&[(source, "fn f() {}\n")]);
     assert_eq!(
         refused(check_surface_in(&top, &declared(&[], &[]), &isolated())),
-        "git ls-files lists files of crates/kept-threads, a package the judge reads, and no \
-         path dependency reaches it from crates/kestrike: the judge's list names a package the \
-         build does not compile"
+        "git ls-files lists files of crates/kept-threads, a package the judge reads, and \
+         no path dependency reaches it from crates/kestrike: the judge's list names a \
+         package the build does not compile"
     );
     let reached = checkout_of(REACHING, &[(SOURCE, "fn f() {}\n")]);
     match check_surface_in(&reached, &declared(&[], &[]), &isolated()) {
