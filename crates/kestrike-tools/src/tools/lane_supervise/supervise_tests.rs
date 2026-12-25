@@ -165,7 +165,11 @@ fn a_signal_recorded_as_the_wait_reads_the_leader_s_end_stops_the_group() {
 /// the grace behind the stop, in one pause or in many or in passes with no pause, reaches its
 /// KILL and fails the count with no wait for the grace's end. The count holds the supervisor's
 /// calls of the kernel's `live` and `pause` and no wait made past them, and the probe, the launch
-/// and the command's wait ahead of the drain keep their own clocks. The shell's job control is
+/// and the command's wait ahead of the drain keep their own clocks. The first pass behind the KILL
+/// answers that a member runs, whatever the group holds, and the case requires a later pass that
+/// finds the group empty with the leader unreaped: a supervisor that reaps its leader behind a
+/// stopped drain with no pass behind the KILL, or with one whose answer it drops, fails there.
+/// The shell's job control is
 /// off, so that a shell which would give a background start a group of its own keeps the member
 /// in the leader's group. The member writes to the null device, so one that a failed run leaves
 /// holds no stream of the test executable.
@@ -174,6 +178,7 @@ fn a_stop_recorded_inside_a_drain_s_grace_kills_the_group_with_no_further_pause(
     let interrupt = Interrupt::new();
     let (sends, lines) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
     let (group, further, at_kill) = (Cell::new(0), Cell::new(0), Cell::new(None));
+    let (behind, emptied) = (Cell::new(0), Cell::new(None));
     let in_grace = || *sends.borrow() == [libc::SIGTERM];
     let pause = |time: Duration| {
         if in_grace() && interrupt.recorded().is_some() {
@@ -190,7 +195,15 @@ fn a_stop_recorded_inside_a_drain_s_grace_kills_the_group_with_no_further_pause(
             }
             interrupt.record(libc::SIGTERM);
         }
-        (Kernel::REAL.live)(leader)
+        let killed = sends.borrow().contains(&libc::SIGKILL);
+        if killed && behind.replace(behind.get() + 1) == 0 {
+            return Ok(true);
+        }
+        let runs = (Kernel::REAL.live)(leader)?;
+        if killed && !runs {
+            emptied.set(process::held(leader).ok());
+        }
+        Ok(runs)
     };
     let signal = |to: libc::pid_t, signal: libc::c_int| {
         if signal == libc::SIGKILL {
@@ -238,9 +251,14 @@ fn a_stop_recorded_inside_a_drain_s_grace_kills_the_group_with_no_further_pause(
         "the leader is unreaped and the member runs at the KILL"
     );
     assert_eq!(
+        emptied.get(),
+        Some(Held::Ended(6)),
+        "no pass behind the KILL's first found the group empty with the leader unreaped"
+    );
+    assert_eq!(
         (left(leader), (Kernel::REAL.live)(leader).ok()),
         (Some(Held::Gone), Some(false)),
-        "the leader is reaped and the member gone behind the KILL"
+        "the leader is reaped and no member of its group runs behind the return"
     );
 }
 
