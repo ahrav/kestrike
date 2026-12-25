@@ -406,6 +406,8 @@ pub enum Detail {
     },
     /// The unreleased action `id` has `host` as its host or as its transfer's target.
     Unreleased { host: Host, id: ExitOperation },
+    /// The unreleased action `id` and the refused handoff share `shard`.
+    Predecessor { shard: Shard, id: ExitOperation },
     /// The decision answers a `Handoff` from its receipt ([`Gate::replayed`]): its action is the row the gate
     /// holds under the command's id, with the time and the target of its admission, and the answer adds nothing
     /// to the tick's admissions. A row that a rebuild restored holds the logged time, or the rebuild's clock where
@@ -3797,17 +3799,8 @@ impl Gate {
         (State::Admitting, None)
     }
 
-    /// Whether another unreleased action holds the host of the action at `at`, or the target of its transfer, as
-    /// its own host or as its transfer's target. No admission leaves two unreleased actions on one host
-    /// ([`Gate::check_in_place`]); a rebuilt log can hold them ([`Gate::rebuild`]).
     fn overlaps(&self, at: usize) -> bool {
-        let action = &self.actions[at].action;
-        let held = |host: Host| {
-            (self.unreleased()).any(|other| {
-                other.id != action.id && (other.host == host || target(other) == Some(host))
-            })
-        };
-        held(action.host) || target(action).is_some_and(held)
+        self.beside(&self.actions[at].action).is_some()
     }
 
     fn admit(&mut self, action: Action, out: &mut Vec<Action>) {
@@ -4293,18 +4286,26 @@ impl Gate {
                 None => Detail::Roll { host, shard, fresh },
             })
         };
-        let occupied = |host: Host| {
-            let held = (self.unreleased()).find(|admitted| {
-                admitted.id != action.id
-                    && (admitted.host == host || target(admitted) == Some(host))
-            })?;
-            Some(Detail::Unreleased { host, id: held.id })
-        };
         moving(action.host)
             .or_else(|| target(action).and_then(moving))
             .or_else(reporting)
-            .or_else(|| occupied(action.host))
+            .or_else(|| self.beside(action))
+    }
+
+    fn beside(&self, action: &Action) -> Option<Detail> {
+        let others = || (self.unreleased()).filter(|other| other.id != action.id);
+        let occupied = |host: Host| {
+            let held = others().find(|other| other.host == host || target(other) == Some(host))?;
+            Some(Detail::Unreleased { host, id: held.id })
+        };
+        let preceded = || {
+            let (shard, ..) = action.shard;
+            let held = others().find(|other| other.shard.0 == shard)?;
+            Some(Detail::Predecessor { shard, id: held.id })
+        };
+        occupied(action.host)
             .or_else(|| target(action).and_then(occupied))
+            .or_else(preceded)
     }
 }
 
