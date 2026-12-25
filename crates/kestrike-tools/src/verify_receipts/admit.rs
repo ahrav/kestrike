@@ -528,7 +528,10 @@ fn action_trims(here: char) -> bool {
 /// declaration as the command's first open of it found it. That open is
 /// the lookup's where the lookup asked first, so a declaration that was read stays judged where
 /// its file is gone or replaced by now, and only a first open that found no file is no
-/// declaration: such a checkout names no id under an upload that lists the directory.
+/// declaration: such a checkout names no id under an upload that lists the directory. It
+/// names none either, and ends in no fault of the declaration, where the upload answers false
+/// over a catalog that holds no shape-valid Quint record: no record asks for the file there,
+/// as none does under an upload that lists the directory.
 ///
 /// # Errors
 ///
@@ -537,8 +540,9 @@ fn action_trims(here: char) -> bool {
 /// whose open fails with another error than an absent file's or that gives no value once
 /// opened, and the fault of [`quint_gates`]. Where the upload answers false, it propagates, in
 /// this order, the fault of [`records_of`], the crash of [`QuintDeclaration::value`], that of
-/// an absent declaration among them, the fault of [`quint_gates`], and the faults of
-/// [`withheld`] for each record in the catalog's order.
+/// an absent declaration among them where the catalog holds a shape-valid Quint record, the
+/// fault of [`quint_gates`], and the faults of [`withheld`] for each record in the catalog's
+/// order.
 pub(super) fn saved_join_only(
     top: &Path,
     declaration: &QuintDeclaration<'_>,
@@ -556,6 +560,9 @@ pub(super) fn saved_join_only(
         .filter(|record| check_shape(record, fuzz).is_none())
         .filter(|record| matches!(member(record, "job"), Ok(Value::String(job)) if *job == "quint"))
         .collect();
+    if records.is_empty() && declaration.standing()?.is_none() {
+        return Ok(Vec::new());
+    }
     let blocked = quint_gates(declaration.value()?)?;
     let withheld = withheld(&blocked, records.iter().copied())?;
     let mut ids: Vec<Text> = records
@@ -623,7 +630,7 @@ fn judged(
     let joined = saved_join_only(top, &checkout.declaration, catalog, &checkout.fuzz)?;
     if !joined.is_empty() {
         notices.push_str(&format!(
-            "{}: {SAVED_JOIN_ONLY}: aggregation refuses the quint lane and credits none of its {} records, because the evidence-quint upload carries no shard run\n",
+            "{}: {SAVED_JOIN_ONLY}: aggregation refuses the quint lane and credits none of its {} records, because the path list of the evidence-quint upload names no shards directory\n",
             super::report::TOOL,
             joined.len()
         ));

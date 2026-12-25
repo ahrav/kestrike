@@ -1024,6 +1024,56 @@ fn the_committed_records_pass_on_the_trees_declarations_alone() {
     );
 }
 
+/// `check` refuses a frame whose `held_capacity` hardware source is a producer on a path that ends
+/// in `.py`, at that field and with the sentence on a Python file, with the file the tree plants
+/// there and with the file removed, and replies of the tree stay unread behind the refused field.
+/// A check that passed over such a producer would return its open items and read every reply, and
+/// one that judged the file or the path's lookup would word the refusal otherwise for one of the
+/// two. The same producer on `scripts/held.rs` passes and leaves no reply unread.
+#[test]
+fn a_producer_on_a_python_path_is_refused_at_its_field_whether_or_not_its_file_exists() {
+    let qualification = qualification();
+    let built = |path: &str| build(Some(&producer_at(path, "pub held_units")), None, None, true);
+    let tree = Tree::new(&anchored_at("scripts/held.py"), &[], &[]);
+    let file = tree.root().join("scripts/held.py");
+    for (kept, wrong) in [
+        (true, "judges the file there"),
+        (false, "looks up the missing file"),
+    ] {
+        if !kept {
+            std::fs::remove_file(&file).expect("the file is removed");
+        }
+        let sentence = refused(
+            checked(
+                &mut tree.sources(),
+                &built("scripts/held.py"),
+                &qualification,
+            ),
+            "a producer on a Python path",
+        );
+        assert_eq!(
+            sentence,
+            "malformed measurement records: held_capacity hardware source: source \
+             scripts/held.py is a Python file, and this check reads Rust sources alone",
+            "a check that {wrong} words the refusal otherwise"
+        );
+        assert!(
+            !tree.unread().is_empty(),
+            "a check that passes over the producer reads the replies behind its field"
+        );
+    }
+    let tree = Tree::new(&anchored_at("scripts/held.rs"), &[], &[]);
+    open(
+        checked(
+            &mut tree.sources(),
+            &built("scripts/held.rs"),
+            &qualification,
+        ),
+        "the producer on a Rust path",
+    );
+    assert_eq!(tree.unread(), Vec::<String>::new());
+}
+
 #[test]
 fn each_part_of_a_compound_condition_refuses_alone() {
     let tree = Tree::committed(&[], &[(POPULATION, POPULATION_BYTES)]);
