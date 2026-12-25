@@ -293,12 +293,11 @@ impl Cycle {
             clean: clean(dir, last, &noted, &self.base).unwrap(),
             event,
             peer: None,
-            boundary: None,
             start_us: None,
         };
         let (ledger, mut book) = self.ledger();
         let held = (ledger, &mut book);
-        super::exercise::judged_under(&scene, held, None, &mut || None, arm)
+        super::exercise::judged_under(&scene, None, held, None, &mut || None, arm)
             .map(|(result, ..)| result)
     }
 
@@ -330,7 +329,6 @@ impl Cycle {
             clean: clean(dir, last, &noted, &self.base).unwrap(),
             event,
             peer: peer.and_then(|(open, ledger)| beside(open, ledger)),
-            boundary: None,
             start_us: start_reading(&start, Some(BOOT), true),
         };
         let (ledger, mut book) = self.ledger();
@@ -567,7 +565,6 @@ fn a_refused_return_reads_every_key_where_an_owner_answers_and_a_hit_fails_rule_
         clean: true,
         event: Event::Return,
         peer: None,
-        boundary: None,
         start_us: Some(0),
     };
     let (ledger, mut book) = cycle.ledger();
@@ -953,7 +950,6 @@ fn fill_ends_where_the_owner_refuses_and_check_where_no_owner_answers() {
         clean: true,
         event: Event::Plain,
         peer: None,
-        boundary: None,
         start_us: Some(0),
     };
     let (ledger, mut book) = cycle.ledger();
@@ -1013,7 +1009,6 @@ fn admitted_times_of(
             clean: clean(dir, last, &noted, &cycle.base).unwrap(),
             event: Event::Plain,
             peer: None,
-            boundary: None,
             start_us: start_reading(&start, boot, host_time),
         };
         let (ledger, mut book) = cycle.ledger();
@@ -2350,7 +2345,6 @@ fn a_warm_open_under_a_higher_generation_fails_rule_4() {
             clean: true,
             event: Event::Replace,
             peer: None,
-            boundary: None,
             start_us: None,
         };
         let lines = ledger.lines.len();
@@ -3317,7 +3311,6 @@ fn check_refuses_a_peer_of_another_seed_before_its_first_request() {
         clean: true,
         event: Event::Successor,
         peer: beside(&peer, &foreign),
-        boundary: None,
         start_us: Some(0),
     };
     let (ledger, mut book) = cycle.ledger();
@@ -4189,7 +4182,6 @@ fn a_book_one_byte_short_of_a_row_s_room_sends_no_request_in_fill_and_in_check()
             clean: false,
             event: Event::Plain,
             peer: None,
-            boundary: None,
             start_us: None,
         };
         check(
@@ -4248,7 +4240,6 @@ fn a_refused_record_that_names_a_session_leaves_the_reads_unpinned_and_a_hit_fai
         clean: true,
         event: Event::Return,
         peer: None,
-        boundary: None,
         start_us: Some(0),
     };
     for hits in [false, true] {

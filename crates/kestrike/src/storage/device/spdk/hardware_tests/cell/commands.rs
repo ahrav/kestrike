@@ -3328,7 +3328,7 @@ pub(crate) fn checked<'p, C: Call>(
         let (_, stands) = patterned(exercise, &workload)?;
         let peer = peer(exercise)?;
         let marked = super::boundary::read(exercise)?;
-        // Behind a takeover the peer's ledger states the seed and the key count, so `check` judges a successor ahead of its own fill.
+        // With a takeover boundary, `check` judges a successor by the peer's ledger before the successor's own fill writes a pattern record.
         if !stands && opening.open != Opened::Refused && marked.is_none() {
             return Err(format!(
                 "the owner of start {last} opened and no pattern record stands"
@@ -3378,7 +3378,6 @@ pub(crate) fn checked<'p, C: Call>(
         clean,
         event: exercise.event,
         peer: peered,
-        boundary,
         start_us,
     };
     let mut call = match opening.open {
@@ -3397,7 +3396,8 @@ pub(crate) fn checked<'p, C: Call>(
     };
     let call = call.as_mut().map(|call| call as &mut dyn Call);
     let read = kept.is_some().then(|| ledger.clone());
-    match super::exercise::judged_under(&scene, (ledger, &mut book), call, clock, exercise.arm) {
+    let held = (ledger, &mut book);
+    match super::exercise::judged_under(&scene, boundary, held, call, clock, exercise.arm) {
         Ok((result, unanswered, invalidated)) => {
             let report = check_report(exercise, last, &result, unanswered);
             let published = match publisher {

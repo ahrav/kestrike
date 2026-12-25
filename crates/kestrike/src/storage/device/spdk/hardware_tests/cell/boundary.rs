@@ -13,11 +13,12 @@ use super::state;
 pub(crate) const BOUNDARY: &str = "BOUNDARY";
 pub(crate) const INVALIDATED: &str = "INVALIDATED";
 /// The successor opens a copy of the former's store. The harness detaches the former and reads the listings. Each store has one writer at a time.
-pub(crate) const LIMITS: [&str; 4] = [
+pub(crate) const LIMITS: [&str; 5] = [
     "store-carried",
     "zone-loop-played",
     "one-store-writer",
     "no-invalidation-asked",
+    "no-write-ruled-out",
 ];
 pub(crate) const UNMARKED: &str = "KESTRIKE_CELL_BOUNDARY: unset: a successor under the gated owner is judged by its takeover boundary";
 const MEMBERS: usize = 16;

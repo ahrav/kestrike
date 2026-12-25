@@ -349,7 +349,7 @@ open, end, tenure, took or ready record above the last start; the last start's s
 record, an open record of the last start with no tenure record, and a warm or cold open with no ready record;
 and, where the last open names no owner file, a record of an earlier start. check exits 2 too behind a warm
 or cold open with no pattern record, which it reads ahead of the end record; a check that is given the takeover
-boundary takes the seed and the key count from the peer's ledger, so it judges a successor ahead of that cell's
+boundary holds the peer's ledger to the cell's seed and key count and judges a successor ahead of that cell's
 own fill, with no pattern record and no ledger. fill and check exit 2 too where the
 pattern record that they read ahead of the ledger cannot be read or names another workload, seed or key count.
 stop exits 0 in three cases, each with the device released before the limit:
@@ -1470,7 +1470,6 @@ pub(crate) struct Scene<'c> {
     pub(crate) clean: bool,
     pub(crate) event: Event,
     pub(crate) peer: Option<Peer<'c>>,
-    pub(crate) boundary: Option<Boundary<'c>>,
     pub(crate) start_us: Option<u64>,
 }
 
@@ -1550,7 +1549,8 @@ pub(crate) fn judged(
     call: Option<&mut dyn Call>,
     clock: &mut dyn FnMut() -> Option<u64>,
 ) -> Result<(Value, u64), String> {
-    judged_under(scene, held, call, clock, Arm::Event).map(|(result, missed, _)| (result, missed))
+    judged_under(scene, None, held, call, clock, Arm::Event)
+        .map(|(result, missed, _)| (result, missed))
 }
 
 pub(crate) type Judgment = (Value, u64, Vec<(u64, u64, Stood)>);
@@ -1559,13 +1559,14 @@ pub(crate) type Judgment = (Value, u64, Vec<(u64, u64, Stood)>);
 /// of `Composition::Cache` whose checkpoint note is unread.
 pub(crate) fn judged_under(
     scene: &Scene<'_>,
+    boundary: Option<Boundary<'_>>,
     (mut ledger, book): (Ledger, &mut Book),
     call: Option<&mut dyn Call>,
     clock: &mut dyn FnMut() -> Option<u64>,
     arm: Arm,
 ) -> Result<Judgment, String> {
     let (pattern, open) = (scene.pattern, scene.open);
-    let given = (scene.peer.is_some(), scene.boundary.is_some());
+    let given = (scene.peer.is_some(), boundary.is_some());
     super::boundary::given(open.composition, scene.event, given)?;
     if open.unread() {
         return Err(UNREAD.to_owned());
@@ -1578,7 +1579,7 @@ pub(crate) fn judged_under(
         answers: &[],
         event: scene.event,
         peer: scene.peer,
-        boundary: scene.boundary,
+        boundary,
     };
     history.history_under(arm)?;
     let admitted = history.admitted();
@@ -1680,7 +1681,7 @@ pub(crate) fn judged_under(
         answers: &answers,
         event: scene.event,
         peer: scene.peer,
-        boundary: scene.boundary,
+        boundary,
     };
     let failed = case.verdict_under(arm)?;
     let timed = open.open == Opened::Warm || admitted;
