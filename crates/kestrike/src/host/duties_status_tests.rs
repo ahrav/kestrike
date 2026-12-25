@@ -631,7 +631,14 @@ struct Turned {
 }
 
 /// Serves `duties` on `stage` and returns each status they publish to `link` as a [`Turned`], until `done` holds
-/// of the statuses so far. `script` runs before each round with the statuses so far.
+/// of the statuses so far. `script` runs before each round with the statuses so far. The duties' status period is
+/// the round, so every turn publishes a status, and each status carries in `io` the payload and metadata commands
+/// its turn's volume report counts as ended.
+///
+/// # Panics
+///
+/// Where a turn publishes no status, where a status's `io` is another figure than its turn's report gives, or where
+/// the tenure ends before `done` holds.
 fn turned<'w>(
     stage: &mut Stage<'w>,
     duties: &mut LinkedDuties<'w>,
@@ -645,19 +652,25 @@ fn turned<'w>(
         |rounds, _, _| script(rounds, &turned.borrow()),
         |owner, now| {
             let exit = duties.turn(owner, now);
-            if let Some(status) = link.status.take() {
-                let registry = registry.borrow();
-                turned.borrow_mut().push(Turned {
-                    status,
-                    report: owner.volume_report(),
-                    commands: owner.report().retained.commands,
-                    live: owner.census().live(),
-                    reserved: registry.log.len(),
-                    reports: registry.reports(),
-                    unreserved: registry.refusals,
-                    published: (duties.capture.as_ref()).map_or(0, |capture| capture.published),
-                });
-            }
+            let status = link.status.take().expect("each turn publishes a status");
+            let report = owner.volume_report();
+            assert_eq!(
+                status.io,
+                ended(&report),
+                "the status counts each payload and metadata command its turn's report counts as ended: \
+                 {status:?} {report:?}"
+            );
+            let registry = registry.borrow();
+            turned.borrow_mut().push(Turned {
+                status,
+                report,
+                commands: owner.report().retained.commands,
+                live: owner.census().live(),
+                reserved: registry.log.len(),
+                reports: registry.reports(),
+                unreserved: registry.refusals,
+                published: (duties.capture.as_ref()).map_or(0, |capture| capture.published),
+            });
             if exit.is_some() {
                 return exit;
             }
@@ -665,7 +678,12 @@ fn turned<'w>(
         },
     );
     assert_eq!(served.exit, Exit::Stopped);
-    turned.into_inner()
+    let turned = turned.into_inner();
+    assert!(
+        done(&turned),
+        "the tenure stopped on the case's own condition: {turned:?}"
+    );
+    turned
 }
 
 /// The payload and metadata commands the volume's report counts as ended, done or failed.
@@ -760,7 +778,8 @@ fn a_status_behind_a_committed_publish_counts_the_metadata_commands_that_ended()
 /// more Report while the table held one command at each and no payload or metadata command was outstanding, so the
 /// earlier Report ended between them, and it alone: the six payload and metadata counts and the stale count stand
 /// still. Each status reads `pending` at zero under its outstanding Report, and the later one carries the earlier
-/// one's `io`.
+/// one's `io`. No status of the tenure counts a Report: each reads `pending` at the commands the report counts at
+/// the device beside the live requests.
 #[test]
 fn a_report_at_the_device_and_its_end_move_neither_io_nor_pending() {
     let statuses = staged(|mut stage| {
@@ -795,6 +814,13 @@ fn a_report_at_the_device_and_its_end_move_neither_io_nor_pending() {
         (0, 0),
         "a status under an outstanding Report alone reads no work pending: {lone:?}"
     );
+    for turned in &statuses {
+        assert_eq!(
+            turned.status.pending,
+            outstanding(&turned.report) + u64::from(turned.live),
+            "no status of the tenure counts a Report at the device: {turned:?}"
+        );
+    }
 }
 
 /// A Report the table detached at its deadline counts in `pending` until its late terminal. An idle tenure publishes
@@ -907,9 +933,11 @@ fn a_report_past_its_deadline_counts_in_pending_until_its_late_terminal() {
 /// GET's read while the serving machine's Reports go on ending, one a turn. Between the first and the last status
 /// built over the held read the device accepted two further Reports or more, so a Report ended between them, and
 /// no payload or metadata command did. The later status carries the earlier one's `io` and `completions`, and
-/// both carry work pending, so a heartbeat over the later one adds nothing to the detector's progress sum. The
-/// device then ends the read as failed, and the status behind that end raises `io` by each command the volume's
-/// report counts as ended since, the failed read among them.
+/// both carry the read and its request as work pending, so a heartbeat over the later one adds nothing to the
+/// detector's progress sum. The device then ends the read as failed, and the status behind that end raises `io` by
+/// each command the volume's report counts as ended since, the failed read among them. Once the request is
+/// answered and has left the owner's records, the status reads one completion more and no work pending. Every
+/// status of the tenure reads `pending` at the commands the report counts at the device beside the live requests.
 #[test]
 fn a_payload_command_held_at_the_device_reads_no_progress_while_reports_end() {
     const HELD: usize = 8;
@@ -936,12 +964,17 @@ fn a_payload_command_held_at_the_device_reads_no_progress_while_reports_end() {
             }
         };
         let enough = |turned: &[Turned]| {
-            turned
-                .last()
-                .is_some_and(|last| last.report.reads_failed > 0)
+            (turned.last()).is_some_and(|last| last.report.reads_failed > 0 && last.live == 0)
         };
         turned(&mut stage, &mut duties, link, script, enough)
     });
+    for turned in &statuses {
+        assert_eq!(
+            turned.status.pending,
+            outstanding(&turned.report) + u64::from(turned.live),
+            "the commands at the device and the live requests, and no Report: {turned:?}"
+        );
+    }
     let held: Vec<&Turned> = statuses.iter().filter(|turned| holding(turned)).collect();
     let (earlier, later) = (held[0], held[held.len() - 1]);
     assert!(
@@ -958,11 +991,13 @@ fn a_payload_command_held_at_the_device_reads_no_progress_while_reports_end() {
         (earlier.status.io, earlier.status.completions),
         "the Reports that ended moved no count: {earlier:?} then {later:?}"
     );
-    assert!(
-        earlier.status.pending > 0 && later.status.pending > 0,
-        "each status carries the held read as work pending: {earlier:?} then {later:?}"
+    assert_eq!(
+        (earlier.status.pending, later.status.pending),
+        (2, 2),
+        "each status carries the held read and its one request as work pending: {earlier:?} then {later:?}"
     );
-    let failed = statuses.last().expect("a status behind the failed read");
+    let failed = (statuses.iter()).find(|turned| turned.report.reads_failed > 0);
+    let failed = failed.expect("a status behind the failed read");
     assert_eq!(
         (failed.report.reads_failed, later.report.reads_failed),
         (1, 0),
@@ -972,6 +1007,12 @@ fn a_payload_command_held_at_the_device_reads_no_progress_while_reports_end() {
         failed.status.io - later.status.io,
         ended(&failed.report) - ended(&later.report),
         "a command that ends failed counts as one that ended: {later:?} then {failed:?}"
+    );
+    let drained = statuses.last().expect("a status behind the request's end");
+    assert_eq!(
+        (drained.status.completions, drained.status.pending),
+        (later.status.completions + 1, 0),
+        "the answered request and its ended read leave no work pending: {drained:?}"
     );
 }
 
@@ -1047,8 +1088,10 @@ fn turned_across_refusals(command: Command) -> Vec<Turned> {
 
 /// A refused submit stays out of both counts. For each kind of command, two statuses of a tenure stand on either
 /// side of a submit the device refused, with nothing else between them: no command accepted, none ended, and no
-/// request arrived or answered. The later status carries the earlier one's `io` and `pending`, and its `pending`
-/// is the payload and metadata commands the volume's report counts at the device beside the live requests.
+/// request arrived or answered. The later status carries the earlier one's `io` and `pending`, and every status of
+/// the tenure reads `pending` at the payload and metadata commands the volume's report counts at the device beside
+/// the live requests. With its Reports refused, a payload or a metadata tenure shows a status over a command at the
+/// device and no reservation command in the table.
 #[test]
 fn a_refused_submit_of_each_kind_moves_neither_io_nor_pending() {
     for command in [Command::Payload, Command::Metadata, Command::Reservation] {
@@ -1072,10 +1115,22 @@ fn a_refused_submit_of_each_kind_moves_neither_io_nor_pending() {
             (earlier.io, earlier.pending),
             "{command:?}: {apart:?}"
         );
-        assert_eq!(
-            later.pending,
-            outstanding(&apart[1].report) + u64::from(apart[1].live),
-            "{command:?}: the commands at the device and the live requests: {apart:?}"
+        for turned in &statuses {
+            assert_eq!(
+                turned.status.pending,
+                outstanding(&turned.report) + u64::from(turned.live),
+                "{command:?}: the commands at the device and the live requests: {turned:?}"
+            );
+        }
+        // With the tenure's Reports refused, a payload or metadata command stands at the device beside no
+        // reservation command.
+        let alone = |turned: &Turned| {
+            let held = outstanding(&turned.report);
+            held > 0 && held == u64::from(turned.commands)
+        };
+        assert!(
+            command == Command::Reservation || statuses.iter().any(alone),
+            "{command:?}: a status over a command at the device and no reservation command: {statuses:?}"
         );
     }
 }
