@@ -158,7 +158,7 @@
    "document": "docs/runbooks/failover/RB-blocker.md",
    "region": [{"section": "## A restart held on a store error"}, {"before": "### Step S1: "}],
    "in": ["Every other hold of this section whose incarnation ended `Exit::Held` hands its host a final status (`held_status` in `host/recover.rs`), three holds apart: a bump that the store denied, rejected or refused on its condition reads class `refused` as the bump that was not sent does, and the host code builds no final status for it",
-          "The agent latches the status of each other hold and each report seals its entry through the next incarnation's `Starting` status, so `hold-store` fires once for a fault that stands across reruns",
+          "The agent latches each other hold's status and each report seals its entry through the next incarnation's `Starting` status, so `hold-store` fires once for a fault whose reruns each end inside the restart grace",
           "The agent leaves the volume's status row as it stood, so this entry moves no health bit",
           "the reconciler reads it as the owner's entry at the record's tenure: the blocker of its check (`entry_hold` in `failover/zone_loop/plan.rs`) and the class `Blocked`",
           "For those three the host's reports hold no entry of the shard, as for an owner process that stopped publishing",

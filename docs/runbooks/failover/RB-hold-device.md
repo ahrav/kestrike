@@ -50,9 +50,10 @@ the device acceptance record, so no hold stands on that record's refusal.
   ([RB-blocker](RB-blocker.md#an-owner-that-stalls-while-its-health-bit-reads-true)), so the stall starts no restart
   and reaches no device check. A restart that holds at a device check ends its incarnation and hands its host one
   final status with the entry of that check, where its refusal names a record at `E` above 0 (`held_status` in
-  `recover.rs`). The host agent seals that entry from its latch through the next incarnation's `Starting` status
-  (the host agent's HELD-RESTART-LATCH), so a fault that stands across reruns keeps one entry in every report
-  and fires `hold-device` once. The entry moves no health bit: the bit reads false from the next incarnation's
+  `recover.rs`). The host agent seals that entry from its latch through the next incarnation's `Starting` status,
+  for at most the restart grace (the host agent's HELD-RESTART-LATCH), so a fault that stands across reruns keeps
+  one entry in every report and fires `hold-device` once, and again behind each refused run longer than that
+  grace. The entry moves no health bit: the bit reads false from the next incarnation's
   `Starting` status, or once the ended process is silent past the restart grace.
 - **Target proof:** the alarm's series (host, shard, volume) and the shard record naming that host owner of that
   active volume ([reading a store record](README.md#reading-a-store-record)). For the blocker: the shard of the row,

@@ -4989,10 +4989,7 @@ fn a_final_status_the_held_cell_refuses_returns_to_its_caller_and_a_free_cell_ta
 
 /// A final held status that the cell holds untaken when the volume's next incarnation publishes its `Starting`
 /// status is replaced there, so the agent's caller takes the successor's status alone and the cell drops the final
-/// one. The turn over the taken status leaves the agent as a turn over both statuses in their order
-/// leaves it: the successor's `Starting` status clears the predecessor's latch in the turn that receives it
-/// (HELD-RESTART-LATCH), so both agents keep the successor's row and incarnation with the latch clear, seal a
-/// report without the diagnostic entry and read healthy.
+/// one.
 #[test]
 fn a_final_status_replaced_untaken_by_a_successor_leaves_the_agent_as_both_in_order_do() {
     use super::super::link::StatusCell;
