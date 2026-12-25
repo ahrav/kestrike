@@ -31,7 +31,7 @@ use super::super::cell::units::{Systemd, unit_name};
 use super::hold::{self, Arming, Header, WRITES, Writes};
 use super::instant::{self, Instant};
 use super::instants::{self, Armed, Given};
-use super::owner::{BOUNDS, Direct, Gated, Tenured, boot_ticks, fills_held, limits};
+use super::owner::{BOUNDS, Direct, Gated, Inside, Tenured, boot_ticks, fills_held, limits};
 use super::reading::{self, Admission, Prebind};
 use super::sizing::{self, Pattern, Wide};
 use crate::failover::evidence::Pair;
@@ -603,6 +603,17 @@ pub(crate) fn owner_taking(
     kind: Kind<'_>,
     successor: Option<&super::successor::Taking>,
 ) -> i32 {
+    recorded_by(successor, |records| {
+        let caller = (0, (own_euid(), &Host::system()));
+        owner_under(var, caller, kind, records)
+    })
+}
+
+/// If `Imds::connect` fails, `recorded_by` still calls `run` with `Unanswered` as the metadata provider.
+pub(super) fn recorded_by(
+    successor: Option<&super::successor::Taking>,
+    run: impl FnOnce(&Records<'_>) -> i32,
+) -> i32 {
     let host = crate::bind::Host::system();
     let imds = crate::bind::Imds::connect(60);
     let metadata: &dyn crate::bind::Metadata = match &imds {
@@ -617,8 +628,7 @@ pub(crate) fn owner_taking(
         metadata,
         successor,
     };
-    let caller = (0, (own_euid(), &Host::system()));
-    owner_under(var, caller, kind, &records)
+    run(&records)
 }
 
 pub(crate) fn owner_under(
@@ -841,11 +851,58 @@ pub(crate) fn served(
             (shape, pattern),
             binder,
             records,
-            armed,
+            (armed, &mut Owned),
         )
     });
     drop(watching);
     exit
+}
+
+/// A `Road` gives the gated tenure its adapter and judges the tenure's end. The tenure calls `adapter` once
+/// behind the rig's build and `served` once behind the parting.
+pub(super) trait Road {
+    type Adapter<'a, 'l>: Inside<'a, Spdk<'a, 'l>>;
+
+    fn adapter<'a, 'l>(
+        &mut self,
+        direct: Direct,
+        rig: &Spdk<'a, 'l>,
+        local: &crate::bind::FreshRecords<'_>,
+    ) -> Self::Adapter<'a, 'l>;
+
+    /// `ended` states whether the driver's stop is proven with the environment's teardown finished, and whether
+    /// the device was handed back.
+    fn served(
+        &mut self,
+        tenured: &Tenured,
+        ended: (bool, bool),
+        readied: Option<&Result<Vec<String>, Vec<String>>>,
+    ) -> bool;
+}
+
+/// `Owned` is the gated owner's road: the driver's own adapter and [`tenure_served`].
+pub(super) struct Owned;
+
+impl Road for Owned {
+    type Adapter<'a, 'l> = Direct;
+
+    fn adapter<'a, 'l>(
+        &mut self,
+        direct: Direct,
+        _: &Spdk<'a, 'l>,
+        _: &crate::bind::FreshRecords<'_>,
+    ) -> Direct {
+        direct
+    }
+
+    fn served(
+        &mut self,
+        tenured: &Tenured,
+        (clean, _): (bool, bool),
+        readied: Option<&Result<Vec<String>, Vec<String>>>,
+    ) -> bool {
+        tenure_served(tenured, clean, readied)
+    }
 }
 
 /// `recorded` is what the tenure of the start `ordinal` runs under. The cycle's first tenure under an instant
@@ -952,7 +1009,7 @@ fn tenure(
     (shape, carried): (&Shape, (Pattern, u32)),
     binder: &dyn Owner,
     records: &Records<'_>,
-    armed: hold::Armed,
+    (armed, road): (hold::Armed, &mut impl Road),
 ) -> bool {
     let (wide, pattern) = handed(shape, carried);
     let shape = &wide;
@@ -1094,6 +1151,7 @@ fn tenure(
         launch: base.launch.as_ref().map(|launch| launch.id.clone()),
         successor: records.successor,
     };
+    let direct = road.adapter(direct, &rig, &gated.local);
     let (tenured, latched) = super::hold::tenured(&mut rig, direct, arming, gated);
     if let Some(readying) = readying.borrow().as_ref() {
         readying.withdraw();
@@ -1110,7 +1168,7 @@ fn tenure(
     let until = hand.until(&parting);
     let parted = hand.parted(boot, &binding, stopped, (lock, until));
     let readied = (readying.into_inner()).map(Readying::reported);
-    let served = tenure_served(&tenured, clean, readied.as_ref());
+    let served = road.served(&tenured, (clean, parted), readied.as_ref());
     for why in tenured.reason.iter().chain(&tenured.ended) {
         told(format_args!("{why}"));
     }
@@ -1129,6 +1187,19 @@ fn tenure(
     parted && served && !latched
 }
 
+pub(super) fn tenure_on(
+    exercise: &Exercise,
+    start: (u64, OwnerLock),
+    loaded: (&str, &str),
+    sized: (&Shape, (Pattern, u32)),
+    binder: &dyn Owner,
+    records: &Records<'_>,
+    road: (hold::Armed, &mut impl Road),
+) -> bool {
+    tenure(exercise, start, loaded, sized, binder, records, road)
+}
+
+/// `launched_start` returns the ordinal behind `before` where that start stands last in `state`.
 pub(super) fn launched_start(state: &Path, before: u64) -> Result<u64, String> {
     let ordinal = before.saturating_add(1);
     let last = last_start(state);
@@ -1333,10 +1404,23 @@ pub(crate) fn tenure_served(
     ended_clean(tenured) && stopped_clean && matches!(readied, Some(Ok(_)))
 }
 
-/// The gated start's command: [`start_under`] over the host's service manager and the cell's launch. The
-/// command observes the count of the device's bytes once, here, so that the cell's launch, which reads the
-/// owner unit's settings from the command's words, hands that unit the count [`start_under`] admitted.
+/// The gated start's command: [`start_under`] over [`hosted`]'s caller and launch and the host's service manager.
 fn start_command(var: Var<'_>) -> i32 {
+    hosted(var, |var, caller, launch| {
+        start_under(var, caller, |base| Systemd::new(base.limit_s), launch)
+    })
+}
+
+pub(super) type Launch<'l> =
+    &'l dyn Fn(&Exercise, &std::fs::File, &Manifest, &mut Systemd, &dyn Owner, &str) -> i32;
+
+/// `hosted` runs `start` as the host's root over the cell's launch. It observes the count of the device's
+/// bytes once, so that the cell's launch, which reads the owner unit's settings from the command's words, hands
+/// that unit the count `start` admitted.
+pub(super) fn hosted(
+    var: Var<'_>,
+    start: impl FnOnce(Var<'_>, (u32, (u32, &Host)), Launch<'_>) -> i32,
+) -> i32 {
     let var: Var<'_> = &instant::once(var, Reader::name(BYTES));
     let micros = |clock| crate::storage::os::clock_ticks(clock).map(|ticks| ticks / 1_000);
     let clocks = (
@@ -1346,11 +1430,10 @@ fn start_command(var: Var<'_>) -> i32 {
     );
     let host_time = in_host_time(Path::new("/proc")).unwrap_or(false);
     let host = Host::system();
-    start_under(
+    start(
         var,
         (0, (own_euid(), &host)),
-        |base| Systemd::new(base.limit_s),
-        |exercise, held, manifest, units, binder, workload_sha256| {
+        &|exercise, held, manifest, units, binder, workload_sha256| {
             commands::launched(
                 var,
                 held,
@@ -1490,6 +1573,24 @@ fn prepare() {
 #[ignore = "needs a cell: root, a disposable EBS volume that gated start bound, a state directory of this cell alone and the KESTRIKE_CELL_* variables of the usage text with the two words of the gated guide; the exercise's step check runs it behind the cycle's second gated start"]
 fn check() {
     commands::run(super::check::check_command);
+}
+
+#[test]
+#[ignore = "needs a cell: root, the volume another host took over and returned_start bound, the state directory of this host's own cycle and the KESTRIKE_CELL_* variables of the usage text with KESTRIKE_CELL_RETURNED_AT of the gated guide; returned_start runs it as a unit"]
+fn returned_owner() {
+    commands::run(super::returned::owner_command);
+}
+
+#[test]
+#[ignore = "needs a cell: root, the volume another host took over, attached to this host again, the state directory of this host's own cycle and the KESTRIKE_CELL_* variables of the usage text with KESTRIKE_CELL_RETURNED_AT of the gated guide"]
+fn returned_start() {
+    commands::run(super::returned::start_command);
+}
+
+#[test]
+#[ignore = "needs the variables KESTRIKE_CELL_RETURNED, KESTRIKE_CELL_PEER_OPEN and KESTRIKE_CELL_PEER_SUCCESSOR of the gated guide: a record of returned_owner and the peer's two records"]
+fn returned_read() {
+    commands::run(super::returned::read_command);
 }
 
 #[test]
