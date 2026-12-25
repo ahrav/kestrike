@@ -483,10 +483,10 @@ fn a_client_count_past_the_write_share_is_refused_with_the_clients_key() {
 /// handed: a volume on which the layout's four checkpoint slots do not fit, a volume off the storage's unit, a
 /// key count whose entry cap passes its type, an object whose bytes pass theirs, a volume whose warm guard
 /// passes the plan's limit and a key count whose slots alone pass it, two sizings whose storage charges the
-/// engine more than its budget for the layout's entries, and an object above the storage's ceiling. Of the two
-/// sizings the first would exceed the budget at one slot a key as well, and the second would not. The refusals
-/// at the guard's limit and at the engine budget say which keys lower each charge and that a sizing which
-/// needs them as they are needs more than one owner.
+/// engine more than its budget for the layout's entries and one that a wider volume alone takes past it, and an
+/// object above the storage's ceiling. Of the two sizings the first would exceed the budget at one slot a key
+/// as well, and the second would not. The refusals at the guard's limit and at the engine budget say which
+/// keys lower each charge and that a sizing which needs them as they are needs more than one owner.
 #[test]
 fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
     let sizing = vec!["volume_bytes", "keys_max", "object_bytes"];
@@ -596,8 +596,8 @@ fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
     let over = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: ";
     let lowered = " }; the engine budget is the plan's and no key sets it; the charge grows with the entry cap, \
         `keys_max` times one more than the extents of `object_bytes` and its metadata, and with the units of \
-        `volume_bytes`, so fewer keys or an `object_bytes` of fewer extents lower it, and a workload that needs \
-        both as they are needs more than one owner";
+        `volume_bytes`, so fewer keys, an `object_bytes` of fewer extents or a smaller `volume_bytes` lower it, \
+        and a workload that needs all three as they are needs more than one owner";
     assert!(
         words.starts_with(over) && words.ends_with(lowered),
         "{words}"
@@ -640,6 +640,21 @@ fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
         planned(&config).expect("six keys plan").layout().entries
     };
     assert_eq!((at_an_extent(253_888), at_an_extent(253_889)), (12, 18));
+    // A smaller volume lowers the charge too: 917,504 keys of 1 KiB, 1,835,008 entries, plan on 1 GiB and are
+    // refused at the engine budget on 64 GiB, for the units of the wider volume.
+    let wide_volume = |volume_bytes| Config {
+        volume_bytes,
+        keys_max: 917_504,
+        object_bytes: 1 << 10,
+        ..configured()
+    };
+    assert!(planned(&wide_volume(1 << 30)).is_ok());
+    let (keys, words) = refusal(&wide_volume(1 << 36));
+    assert_eq!(keys, sizing);
+    assert!(
+        words.starts_with(over) && words.ends_with(lowered),
+        "{words}"
+    );
     // Two keys do not pass the cap's two PUTs. Their two entries each make four slots, and the free-slot
     // floor, the two slots the keys do not take and two more, leaves none free of it, which the storage's own
     // validation refuses.

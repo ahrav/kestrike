@@ -278,8 +278,8 @@ const ENGINE_BUDGET: usize = 1 << 28;
 /// what a workload needs that needs them as they are.
 const ENGINE_WORDS: &str = "the engine budget is the plan's and no key sets it; the charge grows with the entry \
     cap, `keys_max` times one more than the extents of `object_bytes` and its metadata, and with the units of \
-    `volume_bytes`, so fewer keys or an `object_bytes` of fewer extents lower it, and a workload that needs \
-    both as they are needs more than one owner";
+    `volume_bytes`, so fewer keys, an `object_bytes` of fewer extents or a smaller `volume_bytes` lower it, and \
+    a workload that needs all three as they are needs more than one owner";
 /// The attach shape a host gate holds a serving owner's volume to. The volume's read values, the length of its
 /// read-response and receive-write buffers and the command table's depth are this shape's members, so the gate's
 /// comparison of them passes for every plan.
