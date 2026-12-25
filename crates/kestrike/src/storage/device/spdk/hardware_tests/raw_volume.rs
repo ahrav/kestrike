@@ -1464,10 +1464,11 @@ impl<D: Disk> Rig<'_, '_, D> {
     /// and returns the reading's lines for the samples file. Behind each page command that ended the driver
     /// submits a read of the Changed Namespace List by a request of its own, which stands outstanding from
     /// that reading's return to the case's next service call, the next reading's first or a look's. So the
-    /// driver submits the first reading's page command at the first service call behind the request and a
-    /// later reading's at the call behind the one that found the list read answered, the second at the
-    /// earliest, and publishes the reading at the service call that finds the page command answered: a
-    /// reading takes as many calls as that, and no count of them is fixed;
+    /// driver submits a reading's page command at the first service call behind the request where no list
+    /// read stands outstanding at the request, as for the first reading and for a reading behind a page
+    /// submit the driver refused, and otherwise at the call behind the one that found the list read
+    /// answered, the second at the earliest, and publishes the reading at the service call that finds the
+    /// page command answered: a reading takes as many calls as that, and no count of them is fixed;
     /// the clock is read ahead of the request and behind each service call, and the reading returned at the
     /// read behind the call that published it.
     ///
