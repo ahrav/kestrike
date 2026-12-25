@@ -12,11 +12,13 @@ use super::state;
 
 pub(crate) const BOUNDARY: &str = "BOUNDARY";
 pub(crate) const INVALIDATED: &str = "INVALIDATED";
+/// `LIMITS` are the record's limit words: the successor opened a copy of the former's store, the harness detached the former and read the listings, and each store had one writer at a time.
 pub(crate) const LIMITS: [&str; 3] = ["store-carried", "zone-loop-played", "one-store-writer"];
 pub(crate) const UNMARKED: &str = "KESTRIKE_CELL_BOUNDARY: unset: a successor under the gated owner is judged by its takeover boundary";
 const MEMBERS: usize = 13;
 const ASKS: [Op; 2] = [Op::Fill, Op::Get];
 
+/// `Last` identifies the former ledger's last line at the boundary. `at` is the ledger file's modification time when `mark` read it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Last {
     pub(crate) seq: u64,
@@ -24,6 +26,7 @@ pub(crate) struct Last {
     pub(crate) at: String,
 }
 
+/// `Silent` records why the probe got no reply: `Ended` when nobody listened at the former owner's socket, `Unanswered` when a listening owner gave no reply inside the limit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Silent {
     Ended,
@@ -40,6 +43,7 @@ impl Silent {
     }
 }
 
+/// `former` and `successor` pair each cell's instance ID with its open's session. The successor's session is `None` until `probe` records it. `at` holds the instants of the two listings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Record {
     pub(crate) run: String,
@@ -60,6 +64,7 @@ pub(crate) fn celled(cell: &str) -> bool {
         .is_some_and(|digits| matches!(digits.len(), 8 | 17) && digits.bytes().all(hex))
 }
 
+/// An instant has the form `YYYY-MM-DDThh:mm:ssZ` in UTC. Instants of this form order as their text orders.
 pub(crate) fn instant(text: &str) -> bool {
     let shaped = text.len() == 20
         && (text.bytes().zip(*b"dddd-dd-ddTdd:dd:ddZ")).all(|(byte, form)| match form {

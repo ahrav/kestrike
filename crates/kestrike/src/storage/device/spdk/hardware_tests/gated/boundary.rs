@@ -37,6 +37,7 @@ fn failed(why: &str) -> i32 {
     1
 }
 
+/// `dated` returns `None` before `UNIX_EPOCH`. Hinnant's `civil_from_days` converts days to Gregorian dates using 400-year eras counted from 1 March of year 0.
 pub(super) fn dated(time: SystemTime) -> Option<String> {
     let seconds = time.duration_since(UNIX_EPOCH).ok()?.as_secs();
     let (days, rest) = (seconds / 86_400, seconds % 86_400);
