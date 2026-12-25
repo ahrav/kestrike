@@ -2118,12 +2118,14 @@ fn the_exit_keeps_the_census_slot_of_a_lost_candidate_from_the_plan_that_ends_it
     assert!(gone(&cell, 1, candidate));
 }
 
-/// The slot's hold outlasts a survey that could not read the named shard. The scene is the slot's scene above.
-/// Behind the end of the candidate's entry one tick's reads of the other shard's record fail. The survey of that
-/// tick lists that shard unread, so it shows no exit and its plan holds no step of the candidate's entry; it
-/// refutes no exit either, and the census still lists the shard's slot on the candidate behind the tick, where a
-/// plan that reads a failed read as no exit releases the slot of the ended entry. The surveys behind it read both
-/// shards again: the entry's detach is requested and the entry marked gone, each proved by that slot.
+/// A survey that could not read the named shard plans no step of the candidate's entry and keeps the slot. The
+/// scene is the slot's scene above. On the first tick, with the entry live, and again behind the end of the
+/// entry, one tick's reads of the other shard's record fail. The survey of such a tick lists that shard unread,
+/// so it shows no exit and its plan holds no step of the candidate's entry: on the first tick the entry stays
+/// live, where a plan that takes an unread shard for an exit plans the end. The survey refutes no exit either,
+/// and the census still lists the shard's slot on the candidate behind each of the two ticks, where a plan that
+/// reads a failed read as no exit releases the slot of the ended entry. The surveys behind them read both shards
+/// again: the entry is ended, its detach requested and the entry marked gone, each proved by that slot.
 #[test]
 fn a_survey_that_cannot_read_the_named_shard_keeps_the_census_slot_of_an_exit_under_way() {
     let moved = |cell: &Cell, _: Host| plant_shard(cell, 1, |record| record.attempts += 1);
@@ -2131,32 +2133,48 @@ fn a_survey_that_cannot_read_the_named_shard_keeps_the_census_slot_of_an_exit_un
     let reserved = slot(&cell, 1).unwrap();
     assert_ne!(reserved.target, Target::of(&cell.shard(1)));
     let kind = |cell: &Cell| (cell.volume(1).latest(candidate)).map(|(_, event)| event.kind);
-    let mut seen = run(&mut cell, 20, |cell| kind(cell) == Some(EventKind::Ended));
-    assert_eq!(kind(&cell), Some(EventKind::Ended));
-    assert_eq!(slot(&cell, 1), Some(reserved));
-    cell.faults.borrow_mut().unread = Some(Key::Shard(shard(2)));
-    let at = cell.now_us;
-    let (survey, outcomes) = cell.tick();
-    cell.faults.borrow_mut().unread = None;
-    let zone = survey.observation().zone.as_ref().unwrap();
-    let read: Vec<bool> = (zone.shards.iter())
-        .map(|view| view.records.is_ok())
-        .collect();
-    assert_eq!(read, [true, false], "the other shard alone is unread");
-    let unread: Vec<(u64, Outcome)> = outcomes.into_iter().map(|outcome| (at, outcome)).collect();
-    assert_eq!(entry_steps(&unread, candidate), []);
-    assert_eq!(kind(&cell), Some(EventKind::Ended));
-    assert_eq!(
-        slot(&cell, 1),
-        Some(reserved),
-        "the slot left on the survey that could not read the named shard: {unread:?}"
-    );
+    // One tick whose reads of the other shard's record fail, and the outcomes of its steps.
+    let unread_tick = |cell: &mut Cell| {
+        cell.faults.borrow_mut().unread = Some(Key::Shard(shard(2)));
+        let at = cell.now_us;
+        let (survey, outcomes) = cell.tick();
+        cell.faults.borrow_mut().unread = None;
+        let zone = survey.observation().zone.as_ref().unwrap();
+        let read: Vec<bool> = (zone.shards.iter())
+            .map(|view| view.records.is_ok())
+            .collect();
+        assert_eq!(read, [true, false], "the other shard alone is unread");
+        let steps = outcomes.into_iter().map(|step| (at, step));
+        steps.collect::<Vec<(u64, Outcome)>>()
+    };
+    for state in [EventKind::Attach, EventKind::Ended] {
+        let unread = unread_tick(&mut cell);
+        assert_eq!(
+            entry_steps(&unread, candidate),
+            [],
+            "a step of the entry on a survey that could not read the named shard, over the {state:?} entry"
+        );
+        assert_eq!(kind(&cell), Some(state));
+        assert_eq!(
+            slot(&cell, 1),
+            Some(reserved),
+            "the slot left on the survey that could not read the named shard: {unread:?}"
+        );
+        if state == EventKind::Attach {
+            let ended = run(&mut cell, 20, |cell| kind(cell) == Some(EventKind::Ended));
+            assert_eq!(kind(&cell), Some(EventKind::Ended));
+            assert_eq!(slot(&cell, 1), Some(reserved));
+            let reclaimed = kinds(&reclaims_of(&ended, candidate));
+            assert_eq!(reclaimed, [Reclaim::Ended]);
+        }
+    }
+    let mut seen = Vec::new();
     seen.extend(run(&mut cell, 200, |cell| gone(cell, 1, candidate)));
     let reclaimed = kinds(&reclaims_of(&seen, candidate));
     assert_eq!(
         reclaimed,
-        [Reclaim::Ended, Reclaim::DetachRequested, Reclaim::Gone],
-        "the candidate's entry: {:?}",
+        [Reclaim::DetachRequested, Reclaim::Gone],
+        "the candidate's entry behind its end: {:?}",
         entry_steps(&seen, candidate)
     );
     assert_eq!(detach_requests(&cell, 1, candidate), 1);
