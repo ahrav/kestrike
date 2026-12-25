@@ -9,13 +9,13 @@
 //!     cargo test -p kestrike --lib storage::device::spdk::hardware_tests::quiet_route -- --ignored --nocapture
 //! ```
 //!
-//! It prints the function's shape, its command register ahead of the first open, and for each of two opens the command register and the low word of the controller's capabilities, its configuration and its status behind the open, then the command register behind the close. A stop at any line leaves every descriptor closed with the process and nothing written by the case.
+//! It prints the function's shape, its command register ahead of the first open, and for each of two opens the command register and the low word of the controller's capabilities, its configuration and its status behind the open, then the command register behind the close. It stops behind the first two lines, ahead of the first open, where the function's shape reads function-level reset or cannot be read, as the proof stops at its step 2. A stop at any line leaves every descriptor closed with the process and nothing written by the case.
 
-use super::super::quiet::{Config, Controller, OnHost, Registers};
+use super::super::quiet::{Controller, OnHost, Registers};
 use crate::bind::{Host, SysfsKernel};
-use crate::native::BUS_MASTER;
+use crate::native::{BUS_MASTER, MEMORY};
 
-/// Behind each of two opens of the device file the function's bus mastering reads clear and the controller's three registers read valid, and the second open, behind the close of every descriptor of the first, is not refused: the group is free again for the driver's own open in the same process.
+/// The function's shape reads no function-level reset, which the proof judges ahead of any open, and a shape that cannot be read fails the case there. Behind each of two opens of the device file the function's memory decoding reads set beside bus mastering clear, as the proof's step 4 asks, and the controller's three registers read valid. Behind each close bus mastering reads clear. The second open, behind the close of every descriptor of the first, is not refused: the group is free again for the driver's own open in the same process.
 #[test]
 #[ignore = "needs a cell: root and a spare controller of the kind on vfio-pci with no IOMMU behind it and no holder, named by KESTRIKE_QUIET_FUNCTION of the module documentation"]
 fn the_route_reads_a_controller_no_owner_holds_and_opens_again_behind_its_close() {
@@ -28,8 +28,11 @@ fn the_route_reads_a_controller_no_owner_holds_and_opens_again_behind_its_close(
         bdf: &bdf,
     };
     let config = controller.config().unwrap();
-    eprintln!("shape: function-level reset {:?}", config.flr());
+    let flr = config.flr();
+    eprintln!("shape: function-level reset {flr:?}");
     eprintln!("ahead of the first open: command {:x?}", config.command());
+    let flr = flr.expect("the function's shape, ahead of the first open");
+    assert!(!flr, "the function-level-reset bit reads set");
     for open in ["the first open", "the open behind the close"] {
         let registers = (controller.registers())
             .unwrap_or_else(|unopened| panic!("{open} of the device file: {unopened}"));
@@ -41,12 +44,13 @@ fn the_route_reads_a_controller_no_owner_holds_and_opens_again_behind_its_close(
             "behind {open}: command {command:x?}, capabilities' low word {capabilities:x?}, configuration {configuration:x?}, status {status:x?}"
         );
         let closed = registers.close();
-        eprintln!("behind the close: command {:x?}", config.command());
+        let behind_close = config.command();
+        eprintln!("behind the close: command {behind_close:x?}");
         closed.unwrap();
         assert_eq!(
-            command.unwrap() & BUS_MASTER,
-            0,
-            "bus mastering behind {open}"
+            command.unwrap() & (MEMORY | BUS_MASTER),
+            MEMORY,
+            "memory decoding set and bus mastering clear behind {open}"
         );
         assert_ne!(
             capabilities.unwrap(),
@@ -59,6 +63,11 @@ fn the_route_reads_a_controller_no_owner_holds_and_opens_again_behind_its_close(
             "the configuration behind {open}"
         );
         assert_ne!(status.unwrap(), u32::MAX, "the status behind {open}");
+        assert_eq!(
+            behind_close.unwrap() & BUS_MASTER,
+            0,
+            "bus mastering behind the close of {open}"
+        );
     }
     config.close().unwrap();
 }
