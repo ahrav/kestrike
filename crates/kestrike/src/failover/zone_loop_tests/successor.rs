@@ -1028,6 +1028,24 @@ fn a_device_fault_behind_an_owner_s_wait_fails_the_slot_at_the_bound() {
 }
 
 #[test]
+fn a_slot_whose_owner_fences_records_no_attach_while_another_slot_holds_the_one_unit() {
+    let mut config = config_of(2);
+    config.enroll_inflight_max = 1;
+    let mut cell = Cell::with(6, 2, false, config.validate().unwrap());
+    super::actuate::fence(cell.store(), 2);
+    let round = |cell: &mut Cell| {
+        let holds = slot_host(cell, 2).unwrap_or(crate::failover::sim::host(99));
+        held_round(cell, holds);
+        let first = slot_host(cell, 1).filter(|&host| host != holds);
+        first.map(|host| cell.volume(1).live(host).is_some())
+    };
+    let before = (0..12).map(|_| round(&mut cell)).last();
+    assert_eq!(before, Some(Some(false)));
+    super::actuate::fence(cell.store(), 1);
+    assert!((0..12).all(|_| round(&mut cell) == Some(false)));
+}
+
+#[test]
 fn every_shard_of_a_zone_names_a_standby_beside_a_host_that_holds_each_slot_it_draws() {
     for (hosts, draws) in [(6, 2), (30, 1)] {
         let mut cell = Cell::with(hosts, 24, true, config_of(24).validate().unwrap());
@@ -1043,11 +1061,7 @@ fn every_shard_of_a_zone_names_a_standby_beside_a_host_that_holds_each_slot_it_d
         let standbys = (1..=24).filter_map(|number| cell.shard(number).standby);
         let named: Vec<Host> = standbys.filter(|&host| host != holds).collect();
         let by = 70 + draws * 91;
-        assert_eq!(
-            (drew, named.len(), last <= by),
-            (true, 24, true),
-            "{hosts}: {last}"
-        );
+        assert!(drew && named.len() == 24 && last <= by, "{hosts}: {last}");
     }
 }
 

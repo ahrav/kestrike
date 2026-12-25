@@ -1945,6 +1945,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return (verdict, false);
         }
         match self.reconciler.standby_ready(shard, volume, host) {
+            Ok(true) if self.survey.slots.unready(shard, host) => {
+                return (Verdict::Wait(Reason::Budget), false);
+            }
             Ok(true) => {}
             Ok(false) => return (Verdict::Wait(Reason::OwnerNotReady), false),
             Err(error) => return (self.failed(error.into()), false),

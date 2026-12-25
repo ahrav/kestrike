@@ -25,7 +25,7 @@ struct Clock {
     volume: VolumeId,
     reached: Reached,
     since_us: u64,
-    waits: Option<Reason>,
+    unready: bool,
     waited: bool,
 }
 
@@ -37,20 +37,16 @@ pub struct Slots {
 
 impl Slots {
     pub(super) fn stepped(&mut self, shard: Shard, host: Host, verdict: Verdict) {
-        let waits = match verdict {
-            Verdict::Wait(reason @ (Reason::OwnerNotReady | Reason::Settling | Reason::Budget)) => {
-                Some(reason)
-            }
-            _ => None,
-        };
+        use Reason::{Budget, OwnerNotReady, Settling};
         if let Some(clock) = (self.clocks.get_mut(&shard)).filter(|clock| clock.host == host) {
-            (clock.waits, clock.waited) = (waits, waits.is_some());
+            clock.waited = matches!(verdict, Verdict::Wait(OwnerNotReady | Settling | Budget));
+            clock.unready = verdict == Verdict::Wait(OwnerNotReady);
         }
     }
 
     pub(super) fn unready(&self, shard: Shard, host: Host) -> bool {
         let clock = self.clocks.get(&shard);
-        clock.is_some_and(|clock| clock.host == host && clock.waits == Some(Reason::OwnerNotReady))
+        clock.is_some_and(|clock| clock.host == host && clock.unready && !clock.waited)
     }
 
     pub(super) fn failed(&self, shard: Shard, host: Host) -> bool {
@@ -159,7 +155,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 volume: record.active,
                 reached,
                 since_us: now_us,
-                waits: None,
+                unready: false,
                 waited: false,
             });
             let requested = (volume
