@@ -159,7 +159,7 @@ use super::recovery::{NO_RECORD, epoch_of, reusable};
 use super::reserve::{Returned, return_extent, return_last};
 use super::slot::Record;
 use super::tables::{SlotIndex, SlotState, Tables};
-use super::word::{self, ABANDONED, ANCHORED, EVICTED, LINKED, RESERVED, RETIRED, STATE};
+use super::word::{self, ABANDONED, ANCHORED, EVICTED, LINKED, RETIRED, STATE};
 
 /// Eligibility to return one allocation, valid for exactly its incarnation
 /// and only against the storage that issued it. Obtained only by consuming an
@@ -1483,8 +1483,8 @@ impl Cohort for PassCohort<'_, '_, '_, '_> {
 /// one included, takes that full decision.
 #[inline(always)]
 fn held_in_place(pass: Pass, sighted: u64, slot: usize) -> bool {
-    const CHECKED: u64 = RESERVED | ANCHORED | RETIRED | ABANDONED | STATE;
-    if word::refs(sighted) == 0 {
+    const CHECKED: u64 = ANCHORED | RETIRED | ABANDONED | STATE;
+    if word::refs(sighted) == 0 || !word::well_formed(sighted) {
         return false;
     }
     let held = match pass {
@@ -2865,12 +2865,18 @@ mod tests {
     /// and a right.
     #[test]
     fn the_held_fast_pass_accepts_exactly_the_quiet_held_words() {
-        use super::super::word::{LINKED, REF, STATE_SHIFT};
+        use super::super::word::{
+            LINKED, RANGE_DROPPED, REF, STATE_SHIFT, WRITE_FAILED, WRITE_MARKS,
+        };
         const FILLING: u64 = 1;
         const RESIDENT: u64 = 2;
         const RETIRED_STATE: u64 = 3;
         let reserved_bit = 1 << 43;
-        for state in 0..8u64 {
+        for (state, marks) in (0..8u64).flat_map(|state| {
+            [0, WRITE_FAILED, RANGE_DROPPED, WRITE_MARKS].map(|marks| (state, marks))
+        }) {
+            let marked = marks == 0
+                || marks & WRITE_FAILED != 0 && (state == FILLING || state == RETIRED_STATE);
             for flags in 0..8u64 {
                 let flag_bits = [ABANDONED, super::RETIRED, ANCHORED]
                     .iter()
@@ -2880,10 +2886,11 @@ mod tests {
                 for (refs, linked, reserved) in (0..8u64).map(|i| (i & 1, i >> 1 & 1, i >> 2)) {
                     let word = (state << STATE_SHIFT)
                         | flag_bits
+                        | marks
                         | (refs * REF)
                         | (linked * LINKED)
                         | (reserved * reserved_bit);
-                    let quiet = refs == 1 && reserved == 0 && flag_bits & ANCHORED == 0;
+                    let quiet = refs == 1 && reserved == 0 && marked && flag_bits & ANCHORED == 0;
                     let retired =
                         quiet && state == RETIRED_STATE && flag_bits == ABANDONED | super::RETIRED;
                     let parked = quiet

@@ -379,6 +379,7 @@ fn restart_check(check: &restart::Check) -> (RecoveryCheck, Option<&StoreError>)
         C::Lineage(restart::Lineage::Confirm(check)) => (R::RecordedHolder, restart_check(check).1),
         C::RecordedHolder | C::Lineage(_) => (R::RecordedHolder, None),
         C::Unheld => (R::Unheld, None),
+        C::Unfenced => (R::Unfenced, None),
         C::Fresh => (R::Fresh, None),
         C::Reach(_) | C::PastLimit(_) => (R::Records, None),
         C::Volume(_) => (R::Volume, None),
@@ -454,7 +455,6 @@ fn fresh_check(check: &fresh::Check) -> (RecoveryCheck, Option<&StoreError>) {
         C::Acquire(_) => (R::Acquire, None),
         C::Report(_) => (R::Report, None),
         C::NotSole(_) => (R::NotSole, None),
-        C::Hold(_) => (R::Hold, None),
         C::Write(_) => (R::Write, None),
         C::Read(_) => (R::Read, None),
         C::Activation(_) => (R::Activation, None),
@@ -465,7 +465,6 @@ fn fresh_check(check: &fresh::Check) -> (RecoveryCheck, Option<&StoreError>) {
         C::PageCap | C::Fencing(_) => (R::Fencing, None),
         C::Fence(withdraw) => (R::Fence, withdraw_store(withdraw)),
         C::UnresolvedPage { .. } => (R::UnresolvedPage, None),
-        C::Release(_) => (R::Release, None),
         C::Retention { original, .. } => (R::Retention, fresh_check(original).1),
     }
 }

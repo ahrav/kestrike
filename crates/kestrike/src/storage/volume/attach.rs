@@ -58,6 +58,8 @@ pub(super) enum Owner {
     Run(u32),
     /// The metadata command of a cell, the root cell or the journal cell.
     Metadata(u32),
+    /// The `following` module maps the following-read token to `Owner::Following`.
+    Following,
 }
 
 /// Token bindings a volume keeps, reserved at attach so recording one allocates nothing.
@@ -106,6 +108,7 @@ struct Plan {
     /// Units one checkpoint-unit write carries at most.
     checkpoint_run: u32,
     read_share: ReadShare,
+    following: Option<super::following::Following>,
 }
 
 /// Drops the authority an attach took at its claim and the physical clock it was given, each inside an unwind
@@ -193,6 +196,12 @@ pub struct VolumeReport {
     pub metadata_done: u64,
     /// Metadata terminals that reported `Failed`, `Quiesced` or `Abandoned`, a retried `Failed` terminal included.
     pub metadata_failed: u64,
+    /// Following reads the table accepted.
+    pub following_sent: u64,
+    /// Following reads whose terminal reported `Failed`.
+    pub following_failed: u64,
+    /// Following reads whose terminal the volume applied, on every outcome.
+    pub following_ended: u64,
     /// The physical-clock provider's trust state, the monotonic sample after its last trusted reading, and the publications that persisted no portable pair, by cause.
     pub clock: ClockReport,
 }
@@ -296,8 +305,8 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) reads: Records<ReadRecord<'a>>,
     /// Table slots reads may hold at once, `1 <= read_commands < depth`.
     pub(super) read_commands: u32,
-    /// Table slots of the read share no read command holds: `read_commands` less the read commands the table holds under a mapped token, from an accepted submit to its applied terminal.
-    /// `read_free` is zero exactly when reads occupy the entire read share. [`share_full`](Self::share_full) reports the share full when `read_free` is at most the number of read slots writes have borrowed.
+    /// `read_free` equals `read_commands` minus the number of occupied read slots. Each read command, including the following read, occupies one slot under a mapped token from submission acceptance through terminal application.
+    /// `read_free` is zero exactly when read commands occupy the entire read share. [`share_full`](Self::share_full) reports the share full when `read_free` is at most the number of read slots writes have borrowed.
     pub(super) read_free: u32,
     /// Commands a read may submit ahead of its current one, under the conditions [`can_read_ahead`](Self::can_read_ahead) checks.
     pub(super) read_ahead: u8,
@@ -309,8 +318,8 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) write_held: u32,
     /// Write commands whose end lowered their set's outstanding count: one for each applied terminal, and one for each submit whose driver call unwound, at the proven stop that fails it. A submit the driver refuses leaves its set's count as the call found it and adds nothing here. A set's outstanding count falls only where this rises, so while it stands every set's count is at or above the value last read.
     pub(super) write_ends: u64,
-    /// A flush sets `write_refused` when it saves a write set's first refusal; [`take_write_refused`](Self::take_write_refused) clears it.
-    pub(super) write_refused: bool,
+    /// A flush sets `refusal_saved` when it saves a refusal; [`take_refusal_saved`](Self::take_refusal_saved) clears the flag.
+    pub(super) refusal_saved: bool,
     /// The ready set contains read slots whose operations have tick work.
     /// A submit whose driver call unwound loses the volume; a tick that unwinds may leave its slot's bit set until the next tick, which visits every live record of the lost volume and clears it, and the unwound record ends at its deadline or at the first tick after the proven stop.
     pub(super) ready: SlotSet,
@@ -365,10 +374,11 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     /// Dropping the volume is a use of its storage and arena borrows.
     _borrows: (BorrowUntilDrop<'s>, BorrowUntilDrop<'a>),
     pub(super) pick_drained: std::cell::Cell<bool>,
-    /// The highest valid monotonic sample the bootstrap's metadata submits and deadline checks observed; a stamp and a deadline check take only a sample at or above it.
+    /// `metadata_step` uses samples at or above `sample_floor` for deadline checks and command stamps.
     pub(super) sample_floor: std::cell::Cell<super::metadata::Sample>,
     /// The next `metadata_step` call consumes the pending `asked` sample.
     pub(super) asked: std::cell::Cell<super::metadata::Sample>,
+    pub(super) following: Option<super::following::Following>,
 }
 
 impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
@@ -472,6 +482,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             cells,
             checkpoint_run,
             read_share,
+            following,
         } = match checked() {
             Ok(plan) => plan,
             Err(error) => return Err((error, disk)),
@@ -579,7 +590,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             read_share,
             write_held: 0,
             write_ends: 0,
-            write_refused: false,
+            refusal_saved: false,
             ready: SlotSet::new(read_ops),
             waiting: WaitingSet::new(read_ops),
             crcs: vec![0; read_ops as usize * max_chunks as usize].into_boxed_slice(),
@@ -627,6 +638,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             pick_drained: std::cell::Cell::new(false),
             sample_floor: std::cell::Cell::new(super::metadata::Sample::NONE),
             asked: std::cell::Cell::new(super::metadata::Sample::NONE),
+            following,
         })
     }
 
@@ -884,6 +896,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             cells,
             checkpoint_run,
             read_share: facts.read_share,
+            following: super::following::Following::on(facts, read.limit()),
         })
     }
 
@@ -965,9 +978,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let report_commands = disk
             .reservation_limits()
             .map_or(0, |limits| limits.commands());
-        if u64::from(read_commands) + u64::from(commands) + u64::from(report_commands)
-            >= u64::from(depth)
-        {
+        if !super::config::VolumeConfig::leaves_writes_a_slot(
+            read_commands,
+            commands,
+            report_commands,
+            depth,
+        ) {
             return Err(AttachError::MetadataCommandsOutOfRange {
                 read_commands,
                 metadata_commands: commands,
@@ -1674,6 +1690,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// Terminals it takes, including every outstanding command's after a proven stop, apply at the next [`poll_storage`](Self::poll_storage) whose output has two spare slots, which ends each affected operation once.
     /// A proven stop ends device access to host memory only: writes outstanding at the stop have unknown outcomes, and their sets fail when a tick applies their `Quiesced` terminals.
     /// A driver call of the quiesce that unwinds loses the volume, as one in a tick does.
+    /// When only following reads remain outstanding, `close` returns `Draining` during the FOLLOW-CLOSE wait. When the wait ends, `close` quiesces the table.
     pub fn close(&mut self) -> QuiesceProgress {
         self.lost =
             self.lost || self.armed.get() || Self::with_arm(&*self, |volume| volume.table.lost());
@@ -1688,6 +1705,19 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             self.wake_waiting();
         }
         self.fail_open_runs();
+        if self.closing_behind_following() {
+            let (stale, outstanding) = Self::with_arm(&mut *self, |volume| {
+                volume.table.close();
+                let picked = volume.table.poll(&mut volume.scratch);
+                let table = volume.table.report();
+                (picked.stale, table.pending + table.abandoned)
+            });
+            self.report.stale += stale as u64;
+            if !self.observe_recorded_loss() && outstanding > 0 {
+                return QuiesceProgress::Draining { outstanding };
+            }
+        }
+        self.close_reaches_quiesce();
         let progress = Self::with_arm(&mut *self, |volume| {
             volume.table.quiesce(&mut volume.scratch)
         });

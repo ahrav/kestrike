@@ -3,19 +3,15 @@ use std::fs;
 use kestrike_tools::json::Value;
 
 use super::fixture::{ROW, State, text};
-use super::{RETAINED, first_case, member, package_lines, packages};
+use super::{first_case, member, reset_role};
 use crate::restart::executable;
 
 const CHANNEL: &str = "spdk-containment";
 const CHANNEL_CASE: &str = "storage::device::spdk::hardware_tests::\
     a_watchdog_expiry_during_a_pre_proof_stall_escalates_to_the_controller";
 
-fn runnable() -> (State, &'static str) {
-    let mut state = State::new();
-    let [reset, _] = packages();
-    state.disposition(reset.profile, "runs");
-    let [residual, persisted] = package_lines();
-    state.plan(&reset.case, &[reset.fault, RETAINED, &residual, &persisted]);
+pub(super) fn runnable() -> (State, &'static str) {
+    let (state, reset, _) = reset_role();
     (state, reset.profile)
 }
 

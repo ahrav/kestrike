@@ -347,10 +347,19 @@ pub(in crate::tla_check) fn hold_clock(
     gate: impl Fn() -> bool + Send + Sync + 'static,
     shift: impl Fn(Observed) -> Duration + Send + Sync + 'static,
 ) -> Hold {
+    hold_clock_for(GATE_BUDGET, gate, shift)
+}
+
+/// [`hold_clock`] with `budget` in the place of [`GATE_BUDGET`].
+fn hold_clock_for(
+    budget: Duration,
+    gate: impl Fn() -> bool + Send + Sync + 'static,
+    shift: impl Fn(Observed) -> Duration + Send + Sync + 'static,
+) -> Hold {
     let clock = Arc::new(HeldClock {
         gate: Box::new(gate),
         shift: Box::new(shift),
-        budget: Instant::now() + GATE_BUDGET,
+        budget: Instant::now() + budget,
         state: Mutex::default(),
     });
     adopt_clock(Some(Arc::clone(&clock)));
@@ -962,6 +971,31 @@ fn a_violation_trace_must_take_the_mutated_action_and_end_as_declared() {
             false,
             Some("the counterexample does not end with a step of ['Act']"),
         ),
+        (
+            "temporal",
+            &["Act"],
+            13,
+            "Back to state 1: <Act line 1, col 1 to line 1, col 2 of module Small>\n",
+            false,
+            None,
+        ),
+        (
+            "temporal",
+            &["Act"],
+            13,
+            "",
+            false,
+            Some("the temporal counterexample holds no back-to-state line"),
+        ),
+        (
+            "temporal",
+            &["Act"],
+            13,
+            "Back to state 3: <Act line 1, col 1 to line 1, col 2 of module Small>\n",
+            false,
+            Some("the temporal counterexample holds no back-to-state line"),
+        ),
+        ("other-model", &["Act"], 13, "", false, None),
     ] {
         let scratch = Scratch::new("tlc-run-trace");
         let source = scratch.0.join("source");
@@ -981,15 +1015,19 @@ fn a_violation_trace_must_take_the_mutated_action_and_end_as_declared() {
         };
         new_file(&source.join("Small.tla"), model.as_bytes()).unwrap();
         let mut case = Case::new("made", "Small.cfg", "Small", "Small.tla", &[]);
-        case.expected = if mode == "ends" {
-            "Error: Action property Safe is violated.".into()
-        } else {
-            super::super::violation("Safe")
+        let temporal = matches!(mode, "temporal" | "other-model");
+        case.expected = match mode {
+            "ends" => "Error: Action property Safe is violated.".into(),
+            _ if temporal => "Error: Temporal property Live was violated.".into(),
+            _ => super::super::violation("Safe"),
         };
-        if mode != "ends" {
+        if mode == "temporal" {
+            case.target = "LossFence.tla".into();
+        }
+        if mode != "ends" && !temporal {
             case.mutation = Some(("x' = 1".into(), "x' = 2".into()));
         }
-        if mode != "mutation" {
+        if mode != "mutation" && !temporal {
             case.ends = vec!["Act".into()];
         }
         let terminal = if mode == "wrong-property" {
@@ -1135,10 +1173,19 @@ fn an_invalid_kill_outcome_or_empty_action_set_stops_before_java() {
     }
 }
 
+/// The wait for a stalled stand-in's mark. The mark follows the stand-in's install, whose writer
+/// starts through `fork`, and the steps ahead of the stalled one. Beside other cases such a start
+/// can take minutes: the `fork` copies the page tables of a test process grown to many gigabytes,
+/// and a child that another thread forked meanwhile can hold its return. The wait runs far past
+/// both.
+const STARTED: Duration = Duration::from_secs(600);
+
 /// The held clock returns its first reading until a read observes the stalled stand-in's `java.pid`
-/// or records expiry. If the read observes `java.pid` before expiry, the stalled step's 500 ms
-/// timeout runs from that observation. The stand-in sleeps 30 seconds, and the case requires the run
-/// to return within four seconds of that observation.
+/// or records expiry, [`STARTED`] behind the hold's making. If the read observes `java.pid` before
+/// expiry, the stalled step's 500 ms timeout runs from that observation. The stand-in sleeps an
+/// hour, so that no start beside other cases outlasts it, and the case requires the run to return
+/// within four seconds of that observation: the stalled step's start stands ahead of the
+/// observation, and the run starts nothing behind it.
 #[test]
 fn a_java_deadline_retains_only_the_files_reached_before_it() {
     for stalled in [None, Some("tla2sany.SANY"), Some("tlc2.TLC")] {
@@ -1146,7 +1193,7 @@ fn a_java_deadline_retains_only_the_files_reached_before_it() {
         let (source, output) = made_source(&scratch.0);
         let case = Case::new("bounded", "M.cfg", "M", "M.tla", &[]);
         let program = format!(
-            "#!/bin/sh\nif [ \"$5\" = '{}' ]; then printf '%s\\n' \"$$\" > java.pid; exec /usr/bin/sleep 30; fi\ncase $5 in tla2sany.SANY) printf '%s\\n' 'Semantic processing of module M';; tlc2.TLC) printf '%s\\n' '{}';; *) exit 98;; esac\n",
+            "#!/bin/sh\nif [ \"$5\" = '{}' ]; then printf '%s\\n' \"$$\" > java.pid; exec /usr/bin/sleep 3600; fi\ncase $5 in tla2sany.SANY) printf '%s\\n' 'Semantic processing of module M';; tlc2.TLC) printf '%s\\n' '{}';; *) exit 98;; esac\n",
             stalled.unwrap_or("control"),
             super::super::COMPLETED
         );
@@ -1167,7 +1214,8 @@ fn a_java_deadline_retains_only_the_files_reached_before_it() {
         let mut out = Vec::new();
         let case_dir = output.join("bounded");
         let stamp = case_dir.join("java.pid");
-        let hold = stalled.map(|_| hold_clock(move || java_pid(&stamp).is_some(), unshifted));
+        let hold =
+            stalled.map(|_| hold_clock_for(STARTED, move || java_pid(&stamp).is_some(), unshifted));
         let result = run_with(
             &case,
             Paths {
@@ -1226,14 +1274,34 @@ fn a_java_deadline_retains_only_the_files_reached_before_it() {
     }
 }
 
+/// The bound on the run's return behind the record of a stalled step's signal. The record can stand
+/// ahead of the return of that step's start, which beside other cases can take minutes where it
+/// goes through `fork`, so the bound outlasts such a start; a run that waits the stand-in out
+/// returns no sooner than the rest of its hour.
+const RETURNED: Duration = Duration::from_secs(600);
+
+/// A stalled step's signal is recorded once its stand-in's `java.pid` stands, or [`STARTED`] behind
+/// the case's start; the case requires the mark ahead of the record, so the signal finds the
+/// stand-in running. The stand-in sleeps an hour, and the case requires the run to return within
+/// [`RETURNED`] of the record, counted from an instant ahead of the record to the run's return.
+/// Each step's limit is that hour as well: a run that ends a stalled
+/// step only at its limit returns an hour behind that step's start, past [`RETURNED`] of a record
+/// that stands at most [`STARTED`] behind the case's start. Under the ordinary limit of
+/// `tla2sany.SANY`, which equals [`RETURNED`], such a run could return inside the bound.
 #[test]
 fn a_recorded_signal_ends_the_run_after_reaping_the_java_child() {
+    let hour = Duration::from_secs(3600);
+    let limits = Limits {
+        sany: hour,
+        tlc: hour,
+        ..LIMITS
+    };
     for stalled in [None, Some("tla2sany.SANY"), Some("tlc2.TLC")] {
         let scratch = Scratch::new("tlc-interrupt");
         let (source, output) = made_source(&scratch.0);
         let case = Case::new("bounded", "M.cfg", "M", "M.tla", &[]);
         let program = format!(
-            "#!/bin/sh\nif [ \"$5\" = '{}' ]; then printf '%s\\n' \"$$\" > java.pid; exec /usr/bin/sleep 30; fi\ncase $5 in tla2sany.SANY) printf '%s\\n' 'Semantic processing of module M';; tlc2.TLC) printf '%s\\n' '{}';; *) exit 98;; esac\n",
+            "#!/bin/sh\nif [ \"$5\" = '{}' ]; then printf '%s\\n' \"$$\" > java.pid; exec /usr/bin/sleep 3600; fi\ncase $5 in tla2sany.SANY) printf '%s\\n' 'Semantic processing of module M';; tlc2.TLC) printf '%s\\n' '{}';; *) exit 98;; esac\n",
             stalled.unwrap_or("control"),
             super::super::COMPLETED
         );
@@ -1248,16 +1316,24 @@ fn a_recorded_signal_ends_the_run_after_reaping_the_java_child() {
         };
         let mut out = Vec::new();
         let began = Instant::now();
-        let result = thread::scope(|scope| {
-            if stalled.is_some() {
+        let (result, returned, recorded) = thread::scope(|scope| {
+            let recording = stalled.map(|_| {
                 scope.spawn(|| {
-                    while java_pid(&marker).is_none() && began.elapsed() < Duration::from_secs(10) {
+                    let marked = loop {
+                        if java_pid(&marker).is_some() {
+                            break true;
+                        }
+                        if began.elapsed() >= STARTED {
+                            break false;
+                        }
                         thread::sleep(Duration::from_millis(5));
-                    }
+                    };
+                    let recorded = Instant::now();
                     interrupt.record(signal);
-                });
-            }
-            run_with(
+                    (marked, recorded)
+                })
+            });
+            let result = run_with(
                 &case,
                 Paths {
                     source: &source,
@@ -1267,11 +1343,25 @@ fn a_recorded_signal_ends_the_run_after_reaping_the_java_child() {
                 &Integer::from(1_u64),
                 &java(&scratch.0, &program),
                 &mut out,
-                LIMITS,
+                limits,
                 Some(&interrupt),
-            )
+            );
+            let returned = Instant::now();
+            // With no stalled step the signal stands ahead of the run, and no mark is owed.
+            let recorded = recording.map_or((true, began), |recording| recording.join().unwrap());
+            (result, returned, recorded)
         });
-        assert!(began.elapsed() < Duration::from_secs(20));
+        let (marked, recorded) = recorded;
+        assert!(
+            marked,
+            "the signal was recorded ahead of the stand-in's mark"
+        );
+        // A return ahead of the record is no answer to the signal and fails the bound as well.
+        let span = returned.checked_duration_since(recorded);
+        assert!(
+            span.is_some_and(|span| span < RETURNED),
+            "the run returned {span:?} behind the record"
+        );
         assert!(
             matches!(result, Err(RunFailure::Interrupted(found)) if found == signal),
             "{result:?}"
