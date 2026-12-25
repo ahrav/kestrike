@@ -6494,7 +6494,15 @@ fn a_finding_moved_away_is_stored_again_with_its_count_kept_and_no_second_line()
     mangled[at] = 0xff;
     let bare = format!("{}\n", json!({"id": name})).into_bytes();
     let long = named("a claim", &"r".repeat(65));
-    for row in [bare.clone(), named("another claim", "r"), mangled, long] {
+    let twice = String::from_utf8(named("a claim", "r")).unwrap();
+    let twice = twice.replacen('{', r#"{"run":0,"#, 1).into_bytes();
+    for row in [
+        bare.clone(),
+        named("another claim", "r"),
+        mangled,
+        long,
+        twice,
+    ] {
         std::fs::write(&list, &row).unwrap();
         repaired(session.root, &mut keys).unwrap();
         let appended = lines();
@@ -6529,6 +6537,12 @@ fn a_repair_refuses_directories_and_counts_past_the_key_bound_ahead_of_its_first
     assert!(
         matches!(&absent, Err(Error::Held(reason)) if reason.contains("more than the 256 keys")),
         "with no failures/: {absent:?}"
+    );
+    std::fs::create_dir(plan.root.join("failures")).unwrap();
+    let empty = repaired(session.root, &mut over);
+    assert!(
+        matches!(&empty, Err(Error::Held(reason)) if reason.contains("more than the 256 keys")),
+        "with an empty failures/: {empty:?}"
     );
     let mut full = keys.clone();
     full.extend([("a claim".to_owned(), 1), (OTHER.to_owned(), 1)]);
@@ -6652,6 +6666,15 @@ fn a_start_that_ends_at_a_standing_run_directory_stores_that_run_as_refused() {
     assert_eq!(next.number, 2);
     assert_eq!(names(&standing), ["first-failure.claim"]);
     assert!(findings(&plan.root).is_empty());
+    drop(next);
+    std::fs::write(plan.root.join("runs/3"), "a file at the next run's name").unwrap();
+    let unread = started(&plan, &worker, PEN, &locked).map(|session| session.number);
+    assert!(
+        matches!(&unread, Err(Error::Held(text)) if text.contains("the directory 3")),
+        "{unread:?}"
+    );
+    let last = read(&plan.root).unwrap().unwrap().last.unwrap();
+    assert_eq!((last.run, last.refused), (3, vec!["3".to_owned()]));
 }
 
 #[test]
@@ -7143,6 +7166,7 @@ fn a_change_at_the_stored_input_s_digest_read_keeps_or_holds_the_repeat() {
     for (change, reason) in [
         ("input", None),
         ("gone", None),
+        ("kind", None),
         ("record", changed),
         ("directory", changed),
     ] {
@@ -7168,10 +7192,12 @@ fn a_change_at_the_stored_input_s_digest_read_keeps_or_holds_the_repeat() {
             let (input, record) = (stored.join("input"), stored.join("record.json"));
             match change {
                 _ if Some(at) != read => {}
-                "input" | "gone" => {
+                "input" | "gone" | "kind" => {
                     std::fs::remove_file(&input).unwrap();
-                    if change == "input" {
-                        std::fs::write(&input, "THE INPUT").unwrap();
+                    match change {
+                        "input" => std::fs::write(&input, "THE INPUT").unwrap(),
+                        "kind" => std::fs::create_dir(&input).unwrap(),
+                        _ => {}
                     }
                 }
                 "record" => {
@@ -7252,10 +7278,18 @@ fn a_repeat_under_a_record_with_no_input_digest_is_counted_whatever_bytes_the_st
         let twice = record.to_string().replacen('{', &twice, 1);
         for unread in [malformed.to_string(), twice] {
             std::fs::write(stored.join("record.json"), &unread).unwrap();
-            let held = filed(&session, &left(&session, "w1", &files));
+            let kept = left(&session, "w1", &files);
+            let held = filed(&session, &kept);
             assert!(
                 matches!(&held, Err(Error::Held(reason)) if reason.contains("is no record")),
                 "{rerun}: {unread}: {held:?}"
+            );
+            assert_eq!(count(&plan.root, "a claim"), Some(2), "{rerun}");
+            assert_eq!(names(&kept), files.map(|(file, _)| file), "{rerun}");
+            let repair = repaired(session.root, &mut BTreeMap::new());
+            assert!(
+                matches!(&repair, Err(Error::Held(_))),
+                "{rerun}: {repair:?}"
             );
         }
         std::fs::write(stored.join("record.json"), record.to_string()).unwrap();
@@ -7263,7 +7297,10 @@ fn a_repeat_under_a_record_with_no_input_digest_is_counted_whatever_bytes_the_st
         std::os::unix::fs::symlink("record.json", stored.join("input")).unwrap();
         let linked = filed(&session, &left(&session, "w1", &files));
         match rerun {
-            "not run" => assert!(!linked.unwrap().kept),
+            "not run" => {
+                assert!(!linked.unwrap().kept);
+                assert_eq!(count(&plan.root, "a claim"), Some(3));
+            }
             _ => assert!(
                 matches!(&linked, Err(Error::Held(reason)) if reason.contains("no regular file")),
                 "{linked:?}"

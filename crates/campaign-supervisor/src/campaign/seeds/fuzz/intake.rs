@@ -732,8 +732,9 @@ pub(super) fn repaired(base: &HeldDir, keys: &mut BTreeMap<String, u64>) -> Resu
              root as the record and start a new root with its corpus"
         ))),
     };
+    within(bounded(keys.keys()))?;
     let Some(failures) = directory(base, OsStr::new("failures"))? else {
-        return within(bounded(keys.keys()));
+        return Ok(());
     };
     let mut stored = Vec::new();
     for found in failures.names_within(crate::scan_bound()).map_err(held)? {
@@ -889,12 +890,12 @@ impl Stored {
         if self.input.is_none() && self.record["rerun"] == "not run" {
             return Ok(true);
         }
-        let regular = match self.dir.regular(name) {
-            Err(error) if error.kind() == io::ErrorKind::InvalidData => false,
-            regular => regular.map_err(held)?,
+        let regular = || match self.dir.regular(name) {
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => Ok(false),
+            regular => regular.map_err(held),
         };
         let Some(staged) = self.input else {
-            if regular && self.dir.opened(name)?.is_some() {
+            if regular()? && self.dir.opened(name)?.is_some() {
                 return Ok(true);
             }
             return Err(Error::Held(format!(
@@ -903,10 +904,14 @@ impl Stored {
                 id(&self.key)
             )));
         };
-        if !regular {
+        if !regular()? {
             return Ok(false);
         }
-        let Copied::Same(input) = copied(&self.dir, name, None, staged)? else {
+        let copy = match copied(&self.dir, name, None, staged) {
+            Err(_) if !regular()? => return Ok(false),
+            copy => copy?,
+        };
+        let Copied::Same(input) = copy else {
             return Ok(false);
         };
         input.sync().and_then(|()| self.dir.sync()).map_err(held)?;

@@ -1441,8 +1441,15 @@ impl Session<'_> {
         self.leftover(pen)?;
         let corpus = regular_files(&self.plan.root.join("corpus")).map_err(held)?;
         self.before.store(corpus, Ordering::Relaxed);
-        let standing = !matches!(self.run_dir(self.number), Ok(None));
-        let refused = Vec::from_iter(standing.then(|| self.number.to_string()));
+        let standing = match self.run_dir(self.number) {
+            Ok(None) => None,
+            Ok(Some(_)) => Some(Error::Held(format!(
+                "an entry stands at runs/{}, which this start stored as refused",
+                self.number
+            ))),
+            Err(unread) => Some(unread),
+        };
+        let refused = Vec::from_iter(standing.iter().map(|_| self.number.to_string()));
         let mut filing = self.filing.lock().expect("no thread panics holding it");
         let record = &mut filing.record;
         record.next = self
@@ -1456,11 +1463,8 @@ impl Session<'_> {
         });
         store(self.root, record).map_err(held)?;
         drop(filing);
-        if standing {
-            return Err(Error::Held(format!(
-                "an entry stands at runs/{}, which this start stored as refused",
-                self.number
-            )));
+        if let Some(standing) = standing {
+            return Err(standing);
         }
         let runs = self.plan.root.join("runs");
         let seeds = self.directory.join("seeds");
