@@ -6565,6 +6565,11 @@ pull request that cites a mutation report, follow
   ended with no judged pass or failure or ran past its bound, and each other
   verdict says why the tool stopped; none of these shows that the case
   failed or that it passed.
+  Behind `build failure: the build exited N`, the compiler's words stand in
+  `build.stdout` of the run's directory, as the `rendered` member under
+  `message` of each line whose `reason` is `compiler-message`: the build
+  prints its messages as JSON, and `build.stderr` ends at Cargo's
+  `could not compile` line.
   `not reproduced` covers
   single-test isolation only. A count of attempts shows how rare a failure
   the run could still miss, and this rule sets no floor for it. Where a case
@@ -6620,6 +6625,13 @@ pull request that cites a mutation report, follow
   `RUSTFLAGS="-Zsanitizer=address -Cforce-frame-pointers=yes"`, and
   `ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1`, as
   `scripts/rust-lane.sh asan` sets them.
+  A whole lane started by hand, as `bash scripts/rust-lane.sh campaigns` at
+  the checkout's top, reads its pins from its environment and none from the
+  workflow: started with none, a lane other than `plants-due` ends at bash's
+  line `STABLE: unbound variable`. Give it each name of the top-level `env`
+  block of `.github/workflows/agent-checks.yml` with the block's value, less
+  `SPDK_PKG_CONFIG_PATH`, which names the `lib/pkgconfig` of the host's own
+  install.
 - A change to a site that `verification/orderings/expected.json` catalogs,
   or to a test one of its rows names, reruns those rows with the `run`
   command of `bash scripts/tool.sh weaken-orderings` on an aarch64 host. The pull
