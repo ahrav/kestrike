@@ -763,7 +763,9 @@ const DISPATCH: &str = r#"    let (config, load, serve): (_, Load, fn(&Service) 
 /// no other command. The case holds the text of `fn main` from its dispatch to its end whole ([`DISPATCH`]), so
 /// an arm of any shape, a second arm for the command, a name bound again behind the dispatch and a call of
 /// another function ahead of the last statement each fail it, and nothing ahead of the dispatch names
-/// `verdict`, so the name the arm hands on is the function's. The body of `fn verdict` is its two statements and
+/// `verdict`, so the name the arm hands on is the function's. The file names the command's variant in that one
+/// arm alone, so no statement ahead of the dispatch takes the command by its variant and hands it elsewhere. The
+/// body of `fn verdict` is its two statements and
 /// no other: it builds the zone's listings and ends in the call of `process::verdict` over the zone's bounds and
 /// the volume listing, so it hands the command on to no other function of the binary. No case runs
 /// `fn verdict`, whose listing calls the provider, so this one reads the statements as text.
@@ -773,6 +775,7 @@ fn the_dispatch_hands_the_verdict_command_to_fn_verdict_alone() {
     let ahead = body(main, ENTRY).strip_suffix(DISPATCH);
     let ahead = ahead.expect("fn main ends in the dispatch, the load and the one call");
     assert!(!ahead.contains("verdict"), "ahead of the dispatch: {ahead}");
+    assert_eq!(main.matches("Command::Verdict").count(), 1);
     let statements = [
         "    let (_, mut volumes) =",
         "        aws::listings(service).expect(\"config::load accepted the zone's listings\");",
