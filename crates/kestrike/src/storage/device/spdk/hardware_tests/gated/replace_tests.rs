@@ -81,7 +81,7 @@ impl Cell {
         state::publish(&self.base.state, &name, line.as_bytes()).unwrap();
     }
 
-    fn started(&self, ordinal: u64) {
+    pub(super) fn started(&self, ordinal: u64) {
         let clocks = (1_000_000, None, None);
         let line = start_record(&self.base, ordinal, &self.host.1, clocks, true);
         self.lodge("start", ordinal, line);

@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use serde_json::{Value, json};
 
 use super::super::cell::channel::{Call, Replied, Reply};
-use super::super::cell::exercise::Exercise;
+use super::super::cell::exercise::{Exercise, record_name};
 use super::super::cell::inputs::Base;
 use super::super::cell::ledger::{Book, Header, LEDGER, Ledger, Line};
 use super::super::cell::ops::{Op, Request};
@@ -191,16 +191,15 @@ fn cold(session: u64) -> Opening {
 /// The step takes the keys whose last row is an invalidation of the tenure ahead, each with that row's version:
 /// for this pattern, the keys of fate `Invalidated` at version 1. Fill rows under the judged open's session, as
 /// the cell's check appends for its refills, change nothing, and an invalidation under the judged session names
-/// no key of the tenure ahead. Rows ahead that are short of the pattern's last act, or stand in another order,
-/// end the check with exit 1, and a pattern that leaves no key invalidated ends it with exit 2.
+/// no key of the tenure ahead. A ledger that holds no such key ends the check with exit 1.
 #[test]
-fn the_covered_keys_are_those_the_tenure_ahead_left_invalidated_over_its_whole_pattern() {
+fn the_covered_keys_are_those_the_tenure_ahead_left_invalidated() {
     let acts = acts();
     let (gone, open) = (invalidated(&acts), cold(BEHIND));
     let expected: Vec<(u64, u64)> = gone.iter().map(|&key| (key, 1)).collect();
     let whole = lines(&acts, AHEAD);
     assert_eq!(
-        covered(&acts, &ledgered(&acts, whole.clone()), &open),
+        covered(&ledgered(&acts, whole.clone()), &open),
         Ok(expected.clone())
     );
 
@@ -216,34 +215,19 @@ fn the_covered_keys_are_those_the_tenure_ahead_left_invalidated_over_its_whole_p
     let mut refilled = whole.clone();
     refilled.push(row(Op::Fill, kept, 1));
     refilled.push(row(Op::Invalidate, kept, 1));
-    assert_eq!(
-        covered(&acts, &ledgered(&acts, refilled), &open),
-        Ok(expected)
-    );
+    assert_eq!(covered(&ledgered(&acts, refilled), &open), Ok(expected));
 
-    let mut short = whole.clone();
-    short.pop();
-    let mut swapped = whole.clone();
-    let last = swapped.len() - 1;
-    swapped.swap(0, last);
-    for (rows, why) in [(short, "short"), (swapped, "swapped"), (Vec::new(), "none")] {
-        let ended = covered(&acts, &ledgered(&acts, rows), &open).unwrap_err();
-        assert_eq!(ended.0, 1, "{why}: {ended:?}");
-    }
     let mut under_own = whole;
     for line in &mut under_own {
         line.session = BEHIND;
     }
-    let ended = covered(&acts, &ledgered(&acts, under_own), &open).unwrap_err();
-    assert_eq!(ended.0, 1, "rows under the judged session are none ahead");
-
-    let seed = (0..64).find(|&seed| {
-        let one = Acts::new(seed, 1, shape().classes.clone(), &[3, 1]).unwrap();
-        one.fate(0) != Fate::Invalidated
-    });
-    let one = Acts::new(seed.unwrap(), 1, shape().classes.clone(), &[3, 1]).unwrap();
-    let ended = covered(&one, &ledgered(&one, lines(&one, AHEAD)), &open).unwrap_err();
-    assert_eq!(ended.0, 2, "{ended:?}");
+    for (rows, why) in [
+        (under_own, "under the judged session"),
+        (Vec::new(), "none"),
+    ] {
+        let ended = covered(&ledgered(&acts, rows), &open).unwrap_err();
+        assert_eq!(ended.0, 1, "{why}: {ended:?}");
+    }
 }
 
 struct Scripted {
@@ -436,9 +420,9 @@ fn a_refused_reply_carries_the_owner_s_status_and_no_other_outcome_does() {
     }
 }
 
-/// The step reads its keys from the ledger ahead of its connection. Over the whole pattern of the tenure ahead
-/// an owner that does not connect ends the check with exit 1, and a ledger short of that pattern ends it with
-/// exit 1 and no connection.
+/// The step reads its keys from the ledger ahead of its connection. Over the pattern of the tenure ahead an
+/// owner that does not connect ends the check with exit 1, and a ledger with no row of that tenure ends it
+/// with exit 1 and no connection.
 #[test]
 fn the_step_connects_behind_its_reading_of_the_ledger_and_ends_where_no_owner_answers() {
     let cell = Cell::new();
@@ -456,10 +440,8 @@ fn the_step_connects_behind_its_reading_of_the_ledger_and_ends_where_no_owner_an
         (ended.0, ended.1.as_str(), connected.get()),
         (1, "no owner answers", 1)
     );
-    let mut short = lines(&acts, AHEAD);
-    short.pop();
-    let short = ledgered(&acts, short);
-    let ended = covered_over(&exercise, (&acts, &short, &open), unanswered).unwrap_err();
+    let none = ledgered(&acts, lines(&acts, BEHIND));
+    let ended = covered_over(&exercise, (&acts, &none, &open), unanswered).unwrap_err();
     assert_eq!((ended.0, connected.get()), (1, 1), "{ended:?}");
 }
 
@@ -557,6 +539,13 @@ struct Cycled {
     early: bool,
     /// The cell's check gets an acknowledgment for each fill it sends, and the owner gets none of them.
     forgetful: bool,
+    /// The step gets `Refused` with no status for each fill it sends, and the owner gets none of them.
+    unstated: bool,
+    /// The spare's first start left a start record alone, as a start whose bind was refused, and the start
+    /// behind it opens the spare.
+    refused_bind: bool,
+    /// The check runs a second time, with the owner's own answers.
+    again: bool,
 }
 
 impl Cycled {
@@ -568,6 +557,9 @@ impl Cycled {
             keys: KEYS,
             early: false,
             forgetful: false,
+            unstated: false,
+            refused_bind: false,
+            again: false,
         }
     }
 }
@@ -580,6 +572,8 @@ struct Checked {
     acts: Acts,
     behind: u64,
     report: Option<Value>,
+    /// The second check's exit and count of lines, and whether the report's text stood through it.
+    again: Option<(i32, usize, bool)>,
 }
 
 fn tagged_result(text: &str) -> Option<Value> {
@@ -587,26 +581,29 @@ fn tagged_result(text: &str) -> Option<Value> {
     serde_json::from_str(line).ok()
 }
 
-/// A connection that hands each request to the owner, or, where `acked_under` holds a session, answers each
-/// fill as acknowledged under that session and hands the owner no fill.
-struct Forgetting<C> {
+/// A connection that hands each request to the owner, or, where `fills` holds a reply and a session, answers
+/// each fill with that reply under that session, states no status, and hands the owner no fill.
+struct Standing<C> {
     call: C,
-    acked_under: Option<u64>,
+    fills: Option<(Replied, u64)>,
 }
 
-impl<C: Call> Call for Forgetting<C> {
+impl<C: Call> Call for Standing<C> {
     fn call(&mut self, request: Request) -> Result<Reply, String> {
-        match (request.op, self.acked_under) {
-            (Op::Fill, Some(session)) => Ok(Reply {
-                session,
-                replied: Replied::Acked,
+        match (request.op, &self.fills) {
+            (Op::Fill, Some((replied, session))) => Ok(Reply {
+                session: *session,
+                replied: replied.clone(),
             }),
             _ => self.call.call(request),
         }
     }
 
     fn refused_as(&self) -> Option<&str> {
-        self.call.refused_as()
+        match self.fills {
+            Some(_) => None,
+            None => self.call.refused_as(),
+        }
     }
 }
 
@@ -678,9 +675,17 @@ fn whole_cycle(cycled: &Cycled) -> Option<Checked> {
         words.insert(Reader::name("ARM"), arm.to_owned());
     }
     let var = |name: &str| words.get(name).map(OsString::from);
+    let ordinal = match cycled.refused_bind {
+        true => {
+            cell.started(2);
+            3
+        }
+        false => 2,
+    };
+    let report_name = record_name("check", ordinal);
     let checking = || {
+        let open = opening_of(&exercise.base, ordinal, keys);
         if cycled.early {
-            let open = opening_of(&exercise.base, 2, keys);
             let mut early = commands::remote(&exercise, &acts, &open).unwrap();
             let ahead = Request {
                 op: Op::Fill,
@@ -691,32 +696,51 @@ fn whole_cycle(cycled: &Cycled) -> Option<Checked> {
             assert_eq!(early.call(ahead).unwrap().replied, Replied::Acked);
         }
         let caller = (own_euid(), (0, &host));
-        let forgetful = cycled.forgetful;
-        let connect = |exercise: &Exercise, pattern: &Acts, opening: &Opening| {
-            let call = commands::remote(exercise, pattern, opening)?;
-            let acked_under = opening.session.filter(|_| forgetful);
-            Ok(Forgetting { call, acked_under })
+        let standing = |fills: Option<Replied>| {
+            move |exercise: &Exercise, pattern: &Acts, opening: &Opening| {
+                let call = commands::remote(exercise, pattern, opening)?;
+                let fills = fills.zip(opening.session);
+                Ok(Standing { call, fills })
+            }
         };
-        let seams = (commands::answering, connect);
-        let cell = |var: Var<'_>, printed: &mut Vec<u8>, _: &Witness| {
-            checked(var, caller, seams, commands::remote, &mut clock_us, printed)
+        let check = |forgetful: bool, unstated: bool| {
+            let seams = (
+                commands::answering,
+                standing(forgetful.then_some(Replied::Acked)),
+            );
+            let step = standing(unstated.then_some(Replied::Refused));
+            let cell = |var: Var<'_>, printed: &mut Vec<u8>, _: &Witness| {
+                checked(var, caller, seams, step, &mut clock_us, printed)
+            };
+            let mut out = Vec::new();
+            let exit = check_under(&var, own_euid(), cell, &mut out);
+            (exit, String::from_utf8(out).unwrap())
         };
-        let mut out = Vec::new();
-        let exit = check_under(&var, own_euid(), cell, &mut out);
-        (exit, String::from_utf8(out).unwrap())
+        let first = check(cycled.forgetful, cycled.unstated);
+        let report = state::read(&exercise.base.state, &report_name).unwrap();
+        let again = cycled.again.then(|| {
+            let (exit, out) = check(false, false);
+            let kept = state::read(&exercise.base.state, &report_name).unwrap() == report;
+            (
+                exit,
+                out.lines().filter(|line| !line.is_empty()).count(),
+                kept,
+            )
+        });
+        (first, report, again)
     };
     let (mut spare, _) = rig(&arena);
     let run = Run {
         pattern: counted,
         keys,
-        ..cell.on(SPARE, 2)
+        ..cell.on(SPARE, ordinal)
     };
     let on = (&mut spare, &mut Doubled::new());
-    let (tenured, (exit, out)) = cell.commanded(on, (run, WORKLOAD), checking);
+    let (tenured, ((exit, out), report, again)) = cell.commanded(on, (run, WORKLOAD), checking);
     assert_eq!(tenured.open, Opened::Cold, "{tenured:?}");
     let rows = Book::open(&base.state, &exercise.header()).unwrap();
-    let behind = super::owner_tests::record(&cell.setup, "cell-open.2")["session"].as_u64();
-    let report = state::read(&base.state, "cell-check.2").unwrap();
+    let open_name = record_name("open", ordinal);
+    let behind = super::owner_tests::record(&cell.setup, &open_name)["session"].as_u64();
     Some(Checked {
         exit,
         result: tagged_result(&out),
@@ -725,6 +749,7 @@ fn whole_cycle(cycled: &Cycled) -> Option<Checked> {
         acts,
         behind: behind.unwrap(),
         report: report.map(|text| serde_json::from_str(text.trim_end()).unwrap()),
+        again,
     })
 }
 
@@ -776,25 +801,33 @@ fn the_whole_cycle_passes_and_the_ledger_takes_the_refills_alone() {
 }
 
 /// The same cycle with one thing planted, each row with the printed result and the result of the report on
-/// disk. With the generation record of the judged start removed, the check reads `check:4`. With the coverage
-/// pages emptied behind the flip, the spare acknowledges a covered fill and the check reads
-/// `check:covered-fill`, in its line and in its report. Under the control arm the same emptied pages leave the
-/// cell's result standing: that arm sends no covered fill. A key that the spare answers with a hit ahead of
-/// any refill, and an owner that keeps no refill, read `check:4`. A result that the cell's check failed
-/// stands as it is where the step would end in an error: the step runs behind a passed result alone.
+/// disk. With the generation record of the judged start removed, the check reads `check:4`, also where the
+/// coverage is lost beside it: the step runs behind a passed result alone. With the coverage pages emptied
+/// behind the flip, the spare acknowledges a covered fill and the check reads `check:covered-fill`, in its
+/// line and in its report. Under the control arm the same emptied pages leave the cell's result standing: that
+/// arm sends no covered fill. A key that the spare answers with a hit ahead of any refill, and an owner that
+/// keeps no refill, read `check:4`. A spare whose first start left a start record alone, as a start whose bind
+/// was refused, and whose next start opens it, passes.
 #[test]
 fn the_whole_cycle_reads_its_rule_in_the_line_and_in_the_report_for_each_planted_fault() {
     let unrecorded: Plant = |cell| {
         std::fs::remove_file(cell.base.state.join("cell-generation.2")).unwrap();
     };
     let lost: Plant = |cell| assert!(emptied(cell) > 0, "premise: the pages held invalidations");
-    let event = |plant: Plant| Cycled {
-        arm: Some("event"),
-        ..Cycled::of(plant)
+    let neither: Plant = |cell| {
+        std::fs::remove_file(cell.base.state.join("cell-generation.2")).unwrap();
+        assert!(emptied(cell) > 0, "premise: the pages held invalidations");
     };
     let rows = [
         ("no record", Cycled::of(unrecorded), (false, "check:4")),
-        ("lost coverage", event(lost), (false, COVERED)),
+        (
+            "lost coverage",
+            Cycled {
+                arm: Some("event"),
+                ..Cycled::of(lost)
+            },
+            (false, COVERED),
+        ),
         (
             "the control arm",
             Cycled {
@@ -820,12 +853,17 @@ fn the_whole_cycle_reads_its_rule_in_the_line_and_in_the_report_for_each_planted
             (false, "check:4"),
         ),
         (
-            "no record and no key invalidated",
-            Cycled {
-                keys: 7,
-                ..Cycled::of(unrecorded)
-            },
+            "no record and lost coverage",
+            Cycled::of(neither),
             (false, "check:4"),
+        ),
+        (
+            "a start refused at its bind ahead of the spare's open",
+            Cycled {
+                refused_bind: true,
+                ..Cycled::of(|_| {})
+            },
+            (true, "opened fresh"),
         ),
     ];
     for (row, cycled, (ok, code)) in rows {
@@ -851,11 +889,10 @@ fn the_whole_cycle_reads_its_rule_in_the_line_and_in_the_report_for_each_planted
     }
 }
 
-/// A step that ends in an error leaves no report. With seven keys the pattern leaves no key invalidated: the
-/// cell's check passes, the step ends the check with exit 2, no line prints and no report of the judged start
-/// stands.
+/// A ledger with no witness ends the check with exit 2. With seven keys the pattern leaves no key invalidated:
+/// no line prints and no report of the judged start stands.
 #[test]
-fn a_step_that_ends_in_an_error_prints_no_line_and_leaves_no_report() {
+fn a_ledger_with_no_witness_ends_the_check_with_exit_2_and_leaves_no_report() {
     let seven = Cycled {
         keys: 7,
         ..Cycled::of(|_| {})
@@ -868,4 +905,44 @@ fn a_step_that_ends_in_an_error_prints_no_line_and_leaves_no_report() {
         (checked.exit, checked.lines, &checked.report),
         (2, 0, &None)
     );
+}
+
+/// A replace is checked once. Behind a check that passed, a second check exits 2 with no line, and the first
+/// report stands byte for byte.
+#[test]
+fn a_second_check_behind_a_passed_one_exits_2_and_the_first_report_stands() {
+    let twice = Cycled {
+        again: true,
+        ..Cycled::of(|_| {})
+    };
+    let Some(checked) = whole_cycle(&twice) else {
+        return;
+    };
+    assert_eq!(reason(&checked), (0, Some(true), Some("opened fresh")));
+    assert!(checked.report.is_some(), "the first check's report");
+    assert_eq!(checked.again, Some((2, 0, true)));
+}
+
+/// A step that ends in an error ends the cycle. The coverage is lost, and the step's fills are answered
+/// `Refused` with no status, as an owner answers that fails a fill for another cause than a covered version:
+/// the check exits 1 with no line and no report. A second check exits 2 with no line and no report, since the
+/// ledger holds the first check's refills under the judged open's session.
+#[test]
+fn a_step_that_ends_in_an_error_leaves_no_report_and_a_second_check_exits_2() {
+    let lost: Plant = |cell| assert!(emptied(cell) > 0, "premise: the pages held invalidations");
+    let ended = Cycled {
+        unstated: true,
+        again: true,
+        ..Cycled::of(lost)
+    };
+    let Some(checked) = whole_cycle(&ended) else {
+        return;
+    };
+    assert_eq!(
+        (checked.exit, checked.lines, &checked.report),
+        (1, 0, &None)
+    );
+    let refills = (checked.rows.iter()).filter(|line| line.session == checked.behind);
+    assert!(refills.count() > 0, "premise: the first check refilled");
+    assert_eq!(checked.again, Some((2, 0, true)));
 }

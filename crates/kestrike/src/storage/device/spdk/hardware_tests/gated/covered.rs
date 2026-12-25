@@ -12,7 +12,7 @@ use super::super::cell::commands::{
     Put, Var, check_as, check_with, last_open, pinned, state_held, stated_as, told,
 };
 use super::super::cell::exercise::Exercise;
-use super::super::cell::ledger::{Book, Ledger};
+use super::super::cell::ledger::{Book, LEDGER, Ledger, Line};
 use super::super::cell::ops::{Op, Request};
 use super::super::cell::pattern::Pattern;
 use super::super::cell::rules::{Arm, Event, Opening};
@@ -26,31 +26,19 @@ pub(crate) const CONTENDED: &str = "Contended";
 
 type Ended = (i32, String);
 
-pub(crate) fn covered(
-    pattern: &Pattern,
-    ledger: &Ledger,
-    open: &Opening,
-) -> Result<Vec<(u64, u64)>, Ended> {
-    let ahead = |session: u64| Some(session) != open.session;
-    let rows = (ledger.lines.iter())
-        .filter(|line| ahead(line.session))
-        .map(|line| (line.op, line.key, line.version));
-    if !rows.eq(pattern.steps().map(|act| (act.op, act.key, act.version))) {
-        let why = "the ledger's rows ahead of the judged open are not the pattern's acts in whole and in order";
-        return Err((1, why.to_owned()));
-    }
+pub(crate) fn covered(ledger: &Ledger, open: &Opening) -> Result<Vec<(u64, u64)>, Ended> {
     let mut last = BTreeMap::new();
     for line in &ledger.lines {
         last.insert(line.key, line);
     }
     let covered: Vec<(u64, u64)> = (last.into_values())
-        .filter(|line| line.op == Op::Invalidate && ahead(line.session))
+        .filter(|line| line.op == Op::Invalidate && Some(line.session) != open.session)
         .map(|line| (line.key, line.version))
         .collect();
     match covered.is_empty() {
         true => Err((
-            2,
-            "the pattern of this seed and key count leaves no key invalidated, so the check sends no covered fill"
+            1,
+            "the ledger holds no key whose last row is an invalidation of the tenure ahead"
                 .to_owned(),
         )),
         false => Ok(covered),
@@ -124,7 +112,7 @@ pub(crate) fn covered_over<C: Call>(
     (pattern, ledger, open): (&Pattern, &Ledger, &Opening),
     connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
 ) -> Result<Option<&'static str>, Ended> {
-    let covered = covered(pattern, ledger, open)?;
+    let covered = covered(ledger, open)?;
     let mut call = connect(exercise, pattern, open).map_err(|why| (1, why))?;
     let admitted = admitted(pattern, &covered, open, &mut call).map_err(|why| (1, why))?;
     Ok(admitted.map(|why| {
@@ -212,10 +200,21 @@ pub(crate) fn covered_as<C: Call>(
     }
 }
 
+const RECHECKED: &str = "the ledger holds a row under the judged open's session: a check of this start has \
+                         run, and a cycle whose check ended with 1 or 2 is ended";
+
+fn rechecked(exercise: &Exercise, open: &Opening) -> Result<bool, String> {
+    let unread = |error: std::io::Error| format!("the ledger: {:?}", error.kind());
+    let text = std::fs::read_to_string(exercise.base.state.join(LEDGER)).map_err(unread)?;
+    let ledger = Ledger::parse(&text, Some(&exercise.header()))?;
+    let judged = |line: &Line| Some(line.session) == open.session;
+    Ok(ledger.lines.iter().any(judged))
+}
+
 pub(crate) fn checked<C: Call, D: Call>(
     var: Var<'_>,
     caller: (u32, (u32, &Host)),
-    seams: (
+    (listening, connect_cell): (
         impl FnOnce(&Path) -> Result<bool, String>,
         impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
     ),
@@ -226,14 +225,24 @@ pub(crate) fn checked<C: Call, D: Call>(
     let replaced = Exercise::read(var)
         .is_ok_and(|exercise| (exercise.event, exercise.arm) == (Event::Replace, Arm::Event));
     if !replaced {
-        return check_as(var, caller, seams, clock, printed);
+        return check_as(var, caller, (listening, connect_cell), clock, printed);
     }
     let mut report = None;
     let mut hold = |_: &Path, name: &str, bytes: &[u8], _: Put| {
         report = Some((name.to_owned(), bytes.to_vec()));
         Ok(())
     };
+    let again = std::cell::Cell::new(false);
+    let once = |exercise: &Exercise, pattern: &Pattern, open: &Opening| {
+        again.set(rechecked(exercise, open)?);
+        match again.get() {
+            true => Err(RECHECKED.to_owned()),
+            false => connect_cell(exercise, pattern, open),
+        }
+    };
+    let seams = (listening, once);
     match check_with(var, caller, seams, clock, printed, Some(&mut hold)) {
+        _ if again.get() => 2,
         0 => covered_as(var, caller, connect, (printed, report)),
         exit => exit,
     }

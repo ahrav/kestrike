@@ -1252,15 +1252,17 @@ its own that fails behind the flip, and a line that does not print, behind which
 
 The cycle's `check` runs with `KESTRIKE_CELL_EVENT=replace` in the event arm. Under that event and arm the
 cell's check reads `check:4` unless the judged start opened cold at a higher generation than each line of the
-ledger and `cell-generation.<ordinal>` of that start names the two opens; a record there that does not read
-exits 2. Under that event and arm alone the case holds the cell's report back and runs one step behind a
-cell's check that ended with 0. Where the cell's result passed, the step judges the start the cell's check
-judged:
+ledger and `cell-generation.<ordinal>` names the two opens. The record's ordinal is that of B's first start:
+where that start left a start record alone, as a start whose bind was refused, and a later start opened B,
+the check reads the record at the first one. The cell's check exits 2 for a record that does not read, for a
+ledger that does not hold the pattern's whole fill or leaves no key invalidated or none live, and where
+`cell-check.<ordinal>` of the judged start stands: a replace is checked once.
 
-- it requires the ledger's rows ahead of the judged open's session to be the pattern's acts, whole and in
-  order, and ends with exit 1 where they are not. Each row is an act that A's owner acknowledged;
-- it takes each key that A left invalidated, a key whose last row is an invalidation of that tenure, and ends
-  with exit 2 where the seed and the key count leave no such key;
+Under that event and arm alone the case holds the cell's report back and runs one step behind a cell's check
+that ended with 0. Where the cell's result passed, the step judges the start the cell's check judged:
+
+- it takes each key that A left invalidated, a key whose last row is an invalidation of the tenure ahead,
+  and ends with exit 1 where the ledger holds none;
 - it sends each such key one fill at the invalidation's version and then one read, under the judged open's
   session. The owner has to refuse the fill as `Contended`, the status the cache gives a covered version,
   and the read has to miss. A fill that the owner acknowledges, and a hit behind a refused fill, read
@@ -1272,7 +1274,14 @@ The owner states the status of a refused fill in the reply's member `refused_as`
 the ledger. Behind the step the case publishes the report `cell-check.<ordinal>` once, under the ledger's
 lock: the cell's report as it was handed over, or, where a rule of the step failed, with that rule's result,
 which also replaces the cell's `RESULT` line. A step that ends with 1 or 2 publishes no report and prints no
-line. The control arm, and a check under another event, send no such fill: the cell's check publishes its
+line.
+
+A cycle whose check ended with 1 or 2 is ended. The cell's check appends a row for each refill ahead of the
+step, so a second check of the same start finds a row under the judged open's session in the ledger and
+exits 2 ahead of any request, with no line and no report. Behind a check that published its report, a second
+check exits 2 as well and the first report stands.
+
+The control arm, and a check under another event, send no covered fill: the cell's check publishes its
 report and the case prints the cell's result as it stands.
 
 A pass of the cycle shows one host and two volumes, neither physically removed. The cell reported the loss
