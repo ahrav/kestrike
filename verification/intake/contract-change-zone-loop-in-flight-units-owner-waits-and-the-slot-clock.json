@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-in-flight-units-owner-waits-and-the-slot-clock",
+  "kind": "contract-change",
+  "changed": "The invariant of zone-loop-in-flight-units changes in its last clause. It read: \"where the start that holds the unit stands under a hold that stops no clock (a device-failure hold of its slot host ahead of its attach record), the plan sets the waiting slot no bound, its shard reads enrolling on every tick and the status part counts it in enrolling_past once it has read so for longer than attach_stuck_us\". It reads: \"a slot whose shard reads OwnerUnknown, and a slot whose attach record step last answered Wait(OwnerNotReady) (OWNER-WAITS in failover/zone_loop/slot.rs), holds no unit, the second keeping its record step, so four shards whose owners never fenced their generation leave a shard that loses its standby's host the tick it has beside three; and where the start that holds the unit stands under a hold of its slot host (a device-failure hold ahead of its attach record), the slot fails for that host on the first survey more than attach_stuck_us behind the one that first read it (SLOT-CLOCK), the ninety-first at ticks of 10 s, the plan reserves another host and the unit passes with the reservation, a survey under the operator hold counting for nothing\". The limit, the two ways a slot takes a unit and every other clause stand as they were.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-in-flight-units",
+    "reason": "failover::zone_loop::tests::units_held::a_shard_whose_standby_s_host_ends_gets_another_beside_four_shards_whose_owner_never_fences reads the tick on which a shard that lost its standby's host names another, beside three and beside four shards whose owners never fenced; with the slots of those shards keeping their units the shard names none in 200 ticks. failover::zone_loop::tests::successor::a_slot_whose_host_holds_on_a_device_fault_fails_at_the_bound_and_another_host_takes_the_role reads the survey on which a reserved slot under its host's device-failure hold moves, the ninety-first, and the ninety-first behind an operator hold of a hundred surveys; on a loop with no clock for a slot without an attach entry the slot stays through the run."
+  }
+}

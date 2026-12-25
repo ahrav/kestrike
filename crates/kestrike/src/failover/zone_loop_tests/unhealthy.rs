@@ -264,7 +264,8 @@ fn the_successor_of_a_standby_that_yields_as_unhealthy_is_designated_once_its_ow
 }
 
 #[test]
-fn a_successor_whose_report_reads_unhealthy_takes_no_designation_until_a_report_reads_healthy() {
+fn a_successor_whose_report_reads_unhealthy_takes_no_designation_and_loses_its_place_on_a_full_volume()
+ {
     let mut cell = Cell::new(8, 1);
     cell.fixture.waiting = true;
     cell.run_until(80, Cell::designated);
