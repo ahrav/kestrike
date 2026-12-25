@@ -766,9 +766,13 @@ pub(crate) fn nominated(
 ) -> bool {
     let config = bounds.config();
     let period_us = config.report_period_us.saturating_add(config.tick_us);
-    if view.gap_us.is_none_or(|gap_us| gap_us > period_us) {
+    let measured = |gap_us: &u64| *gap_us <= period_us.saturating_add(view.over_us);
+    let Some(gap_us) = view.gap_us.filter(measured) else {
         return false;
-    }
+    };
+    let Some(elapsed_us) = elapsed_us.checked_add(gap_us.saturating_sub(period_us)) else {
+        return false;
+    };
     reported(bounds, view, record, elapsed_us)
 }
 
@@ -4177,6 +4181,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             tick: memory.tick,
             started_us,
         };
+        self.surveyed = Some(self.survey.tick);
         if let Ok(view) = &observation.zone {
             self.turns(view, &plan.steps, now_us);
         }

@@ -1306,10 +1306,27 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         self.client.read(key)
     }
 
+    pub(crate) fn read_resent<R: Tracked>(
+        &mut self,
+        key: Key,
+        resends: &mut u32,
+    ) -> Result<Read<R>, StoreError> {
+        self.client.read_resent(key, resends)
+    }
+
     /// The reconciler supplies its cached census to `Client::read_census` as the decoding memo and replaces the cache
     /// only on success.
     pub(crate) fn read_census(&mut self, zone: Zone) -> Result<Read<Census>, StoreError> {
-        let read = self.client.read_census(Key::Standbys(zone), &self.census)?;
+        self.read_census_resent(zone, &mut 0)
+    }
+
+    pub(crate) fn read_census_resent(
+        &mut self,
+        zone: Zone,
+        resends: &mut u32,
+    ) -> Result<Read<Census>, StoreError> {
+        let key = Key::Standbys(zone);
+        let read = (self.client).read_census_resent(key, &self.census, resends)?;
         self.census = Some(read.value().clone());
         Ok(read)
     }

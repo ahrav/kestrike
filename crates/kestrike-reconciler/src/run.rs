@@ -104,6 +104,18 @@ fn micros(duration: Duration) -> u64 {
     u64::try_from(duration.as_micros()).unwrap_or(u64::MAX)
 }
 
+/// The count measures store reads the tick sent a second time.
+struct SecondSends(u32);
+
+impl fmt::Display for SecondSends {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            0 => Ok(()),
+            count => write!(f, ", second sends: {count}"),
+        }
+    }
+}
+
 /// Microseconds since the Unix epoch on the wall clock, 0 for a clock before the epoch.
 fn wall_us() -> u64 {
     SystemTime::now()
@@ -363,9 +375,13 @@ where
         }
         if context.overran() {
             cli::report(format_args!(
-                "tick {} took {} us, longer than tick_us ({tick_us} us)",
-                tick.survey.status().tick,
-                context.duration_us()
+                "{}{}",
+                format_args!(
+                    "tick {} took {} us, longer than tick_us ({tick_us} us)",
+                    tick.survey.status().tick,
+                    context.duration_us()
+                ),
+                SecondSends(tick.resent)
             ));
         }
         let number = tick.survey.status().tick;

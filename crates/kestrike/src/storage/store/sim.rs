@@ -371,7 +371,7 @@ impl SimStore {
 }
 
 /// `get` and `write` return the configured fault so simulated requests use [`Dynamo`]'s production fault mapping.
-struct Faulting(Fault);
+pub(crate) struct Faulting(pub(crate) Fault);
 
 impl Exchange for Faulting {
     fn get(&mut self, _key: &str) -> Result<Option<Item>, Fault> {

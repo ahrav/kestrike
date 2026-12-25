@@ -27,7 +27,8 @@
 //!   admitted change of the host's report key end the run; any other duplicate leaves it standing.
 //! - ANSWERED-SILENCE: an unanswered report read, a report that marks a recorded earlier boot as returning, and a
 //!   tick that ends at the directory restart the silent window a loss from silence needs ([`tick_evidence`]).
-//!   A call more than `LISTING_GAP_TICKS` tick periods of loop time after the previous call marks every zone host's
+//!   A call more than `LISTING_GAP_TICKS` tick periods of loop time after the previous call restarts every zone
+//!   host's window. A call that also exceeds the REPORT-GAP bound marks every zone host's
 //!   read unanswered. `admit` forgets the report stamps of each host `Directory::rekeyed` names, which restarts that
 //!   host's window, and the tag of its last accepted report and its refused digests.
 //! - DIRECTORY-SUCCESSION: a loop admits its first snapshot of the bounds' zone, then a snapshot that repeats the
@@ -69,13 +70,15 @@ use crate::failover::zone_loop::directory::{
 };
 use crate::failover::zone_loop::evidence::{
     HostEvidence, HostRule, LISTING_GAP_TICKS, ListedVolumeState, ViewRun, VolumeCondition,
-    VolumeJudgement, VolumeMemory, answers_no_probe, loss_run, tick_evidence,
+    VolumeJudgement, VolumeMemory, answers_no_probe, gap_origin, loss_run, tick_evidence,
 };
 use crate::failover::zone_loop::sources::{
     InstanceSource, ListedVolume, ReportSource, Unreachable, VolumeSource,
 };
 use crate::net::ownership::{ActivatedEpoch, Shard};
-use crate::storage::store::{Key, Read, Store, StoreError, WatermarkLog};
+use crate::storage::store::{Key, Read, Store, StoreError, Tracked, WatermarkLog};
+
+pub const RESENDS_A_TICK: u32 = 16;
 
 /// The failure that kept an observation from using a source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,6 +133,8 @@ pub struct HostView {
     pub down: bool,
     pub held_us: u64,
     pub gap_us: Option<u64>,
+    /// `over_us` records the tick overrun from the advance that recorded `gap_us`.
+    pub over_us: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -511,6 +516,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         now_us: u64,
     ) -> Observation {
         self.survey.revoke();
+        self.surveyed = None;
         self.unread_now.clear();
         let floor_us = self.bounds.config().tick_us.div_ceil(2);
         let advanced = (self.counted_us)
@@ -518,12 +524,24 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if advanced {
             self.ticks = self.ticks.saturating_add(1);
             self.counted_us = Some(now_us);
+            self.resends = RESENDS_A_TICK;
         }
         let tick = self.ticks;
+        let tick_us = self.bounds.config().tick_us;
+        let gap_us = tick_us.saturating_mul(LISTING_GAP_TICKS);
+        let ended_us = self.ended_us.take().filter(|&ended_us| ended_us <= now_us);
+        let read_us = self.observed_us.replace(now_us);
+        let origin_us =
+            read_us.map(|read_us| gap_origin(read_us, ended_us.unwrap_or(read_us), tick_us));
+        let past = |from_us: Option<u64>| {
+            from_us.is_some_and(|from_us| now_us.saturating_sub(from_us) > gap_us)
+        };
+        let (gapped, stood) = (past(read_us), past(origin_us));
+        let over_us = (origin_us.zip(read_us))
+            .map_or(0, |(origin_us, read_us)| origin_us.saturating_sub(read_us));
         let directory = match self.admit(directory) {
             Ok(directory) => directory,
             Err(source) => {
-                self.observed_us = Some(now_us);
                 if let Some(held) = &self.directory {
                     for entry in held.zone_hosts() {
                         self.reports.unanswered(entry.host, now_us);
@@ -550,15 +568,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         // A shard the directory omits keeps no fence and no first clean listing of reclaim's: each pair of
         // listings that ends a fence or releases an ended entry starts behind the shard's return.
         self.unnamed(&named);
-        let gap_us = (self.bounds.config().tick_us).saturating_mul(LISTING_GAP_TICKS);
-        let gapped = (self.observed_us)
-            .is_some_and(|observed_us| now_us.saturating_sub(observed_us) > gap_us);
-        self.observed_us = Some(now_us);
         let zone = directory.zone();
         self.reports.track(&directory, now_us);
-        if gapped {
-            for entry in directory.zone_hosts() {
-                self.reports.unanswered(entry.host, now_us);
+        self.reports.ran_over(over_us);
+        for entry in directory.zone_hosts().filter(|_| gapped) {
+            match stood {
+                true => self.reports.unanswered(entry.host, now_us),
+                false => self.reports.restart(entry.host, now_us),
             }
         }
         let (unanswered, dropped) = self.intake(&directory, sources, now_us);
@@ -608,7 +624,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Err(_) => self.none_listed(),
         }
         let hosts = self.verdicts(&directory, &unanswered, tick, now_us);
-        let census = present(self.reconciler.read_census(zone))
+        let census = present(self.reconciler.read_census_resent(zone, &mut self.resends))
             .map(|held| held.unwrap_or_else(|| Census::empty(zone)));
         let entries = match census {
             Ok(_) => entries_by_shard(&hosts),
@@ -672,9 +688,17 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
     }
 
+    pub fn resent(&self) -> u32 {
+        RESENDS_A_TICK.saturating_sub(self.resends)
+    }
+
     pub fn ended(&mut self, tick: u64, ended_us: u64) {
-        self.instances.ended(tick, ended_us);
-        self.volumes.ended(tick, ended_us);
+        if self.surveyed != Some(tick) || self.ended_us.is_some() {
+            return;
+        }
+        self.ended_us = Some(ended_us);
+        self.instances.ended(self.ticks, ended_us);
+        self.volumes.ended(self.ticks, ended_us);
     }
 
     fn admit(
@@ -785,13 +809,18 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 down: answers_no_probe(&rule, silence, answered_us, instance),
                 held_us: silence.silent_us,
                 gap_us: self.reports.gap_us(host),
+                over_us: self.reports.over_us(host),
             }
         };
         directory.zone_hosts().map(view).collect()
     }
 
+    fn read<R: Tracked>(&mut self, key: Key) -> Result<Read<R>, StoreError> {
+        self.reconciler.read_resent(key, &mut self.resends)
+    }
+
     fn volume(&mut self, id: VolumeId) -> Result<VolumeRecord, Source> {
-        let read = self.reconciler.read::<VolumeRecord>(Key::Volume(id));
+        let read = self.read::<VolumeRecord>(Key::Volume(id));
         read.map(Read::into_value).map_err(Source::Store)
     }
 
@@ -801,12 +830,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         held: &[(Host, &VolumeEntry)],
         live: &BTreeSet<Host>,
     ) -> Result<Option<ShardRecords>, Source> {
-        let Some(record) = present(self.reconciler.read::<ShardRecord>(Key::Shard(shard)))? else {
+        let Some(record) = present(self.read::<ShardRecord>(Key::Shard(shard)))? else {
             return Ok(None);
         };
         let active = self.volume(record.active)?;
         let spare = record.spare.map(|(id, _)| self.volume(id)).transpose()?;
-        let receipt = present(self.reconciler.read::<Receipt>(Key::Replacement(shard)))?;
+        let receipt = present(self.read::<Receipt>(Key::Replacement(shard)))?;
         let named = |id: &VolumeId| {
             *id == record.active || record.spare.is_some_and(|(spare, _)| spare == *id)
         };
@@ -959,7 +988,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             if known || self.uncounted.contains(&volume) || !self.unsound(volume, tick) {
                 continue;
             }
-            match present(self.reconciler.read::<VolumeRecord>(Key::Volume(volume))) {
+            match present(self.read::<VolumeRecord>(Key::Volume(volume))) {
                 Ok(Some(record)) if live(&record) => count = count.map(|n| n.saturating_add(1)),
                 Ok(Some(_)) => {
                     self.uncounted.insert(volume);
@@ -1032,7 +1061,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let mut orphans = 0u32;
         let unseen: Vec<Shard> = self.issuers.difference(listed).copied().collect();
         for shard in unseen {
-            match present(self.reconciler.read::<Receipt>(Key::Replacement(shard))) {
+            match present(self.read::<Receipt>(Key::Replacement(shard))) {
                 Ok(Some(receipt)) if receipt.phase == Phase::Issued => {
                     issuers.insert(shard);
                 }
@@ -1045,7 +1074,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
         }
         for volume in unnamed {
-            match present(self.reconciler.read::<VolumeRecord>(Key::Volume(volume))) {
+            match present(self.read::<VolumeRecord>(Key::Volume(volume))) {
                 Ok(Some(record)) if live(&record) => {
                     named.insert(volume);
                     orphans = orphans.saturating_add(u32::from(self.unsound(volume, tick)));
@@ -1091,7 +1120,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             unread: BTreeSet::new(),
         };
         for &volume in due {
-            let held = present(self.reconciler.read::<VolumeRecord>(Key::Volume(volume)));
+            let held = present(self.read::<VolumeRecord>(Key::Volume(volume)));
             let selected = held.map(|held| held.and_then(|held| held.shard.zip(debtor(&held))));
             match selected {
                 Ok(Some((shard, host)))
@@ -1122,7 +1151,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if let Ok(at) = view.shards.binary_search_by_key(&shard, |held| held.shard) {
             return match &view.shards[at].records {
                 Ok(Some(read)) => {
-                    let receipt = present(self.reconciler.read::<Receipt>(Key::Replacement(shard)));
+                    let receipt = present(self.read::<Receipt>(Key::Replacement(shard)));
                     receipt.is_ok_and(|held| created(&read.record, held.as_ref()) != Some(volume))
                 }
                 Ok(None) => true,

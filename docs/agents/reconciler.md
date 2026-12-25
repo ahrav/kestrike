@@ -361,7 +361,9 @@ shards. Each added read has its condition (`shard_records`, `look_up`,
 
 Each listing has
 a deadline of 10 s and each store read one of 1 s
-(`crates/kestrike-aws/src/config.rs`), and each is sent once. No deadline
+(`crates/kestrike-aws/src/config.rs`). Each listing is sent once, and so
+is each store read but one whose request is lost, which a tick sends a
+second time for up to 16 of its reads ([Store reads](#store-reads)). No deadline
 bounds the whole tick. A tick takes the two listings' time, the count of
 its store reads times one read's time, and the seal and publish of its
 status: at 7 ms a read, 1,000 shards take 21.007 s of store reads, more
@@ -379,7 +381,10 @@ standard output, ahead of its first status line.
 - `tick <n> took <d> us, longer than tick_us (<t> us)`: the tick ran over.
   Its `status.json` reads `overran` true and `ended_us - observed_us` reads
   `<d>`. The tick's listings and store reads count as they stand: an
-  overrun voids no evidence.
+  overrun voids no evidence. Where the tick sent store reads a second time
+  ([Store reads](#store-reads)), the line ends with `, second sends: <k>`,
+  their count in the tick; a tick that sent none prints the line without
+  that ending.
 - `tick <n> published and printed its status for <p> us, longer than tick_us (<t> us)`:
   the publish of the tick's status files and the print of its lines, which
   follow the reading `ended_us`, took `<p>`. That time counts as the tick's
@@ -445,6 +450,67 @@ before restarts it for every host. Under ticks longer than two tick periods
 it restarts on every tick with no gap line, and a host then reads lost by
 its directory retirement alone.
 
+The gap between two advances of a host's reports dates a standby's
+nomination for the takeover fence (REPORT-GAP in
+`crates/kestrike/src/failover/zone_loop/evidence.rs`, `nominated` in
+`crates/kestrike/src/failover/zone_loop/plan.rs`). The gap runs from the
+host's previous advance, or from its baseline before the first one. A
+call marks every host's read unanswered, which leaves each host's next
+advance with no measured gap, where the call starts more than two tick
+periods behind the origin a listing counts from: the start of the call
+before it or, behind a tick that ran over, one tick period before the
+end the run reported for that tick's survey. Behind a tick that ran over
+and reported its end, a tick that starts at most one tick period behind
+that end therefore keeps each gap measured. The loop then admits a gap
+of at most one report period, one tick period and the time that tick ran
+past its period, and counts the part of the gap above one report period
+and one tick period as age of the nomination. That age, with the
+attempt's age at its seal, the time the loop has held the report and the
+time from the survey to the call that acts on it, stays within the
+silent window (`silent=` of the run's first line, 60 s at a report
+period of 10 s). At ticks of 21.007 s the gap adds 1.007 s there. A gap
+of at most one report period and one tick period adds nothing. The loop
+reads the gap's length, the overrun and whether each read answered, and
+no cause of a late report: a gap above that bound nominates nothing, as
+where a read between two advances showed the earlier report across a
+tick that ran over, and a late report whose gap fits the bound nominates
+with its excess counted. The dating rests on the report source
+returning the newest report its host has sealed, which the loop does not
+check. A gap is also unmeasured behind a tick over two tick periods that
+reported no end, or reported it under another survey's number or behind
+the next tick's start, as a tick that stood still or a run that ended
+inside its tick gives, behind a failed read, a refused duplicate and a
+tick whose directory was unread or refused, and at a host's first
+report, the first report of a new boot of its agent and the first
+report a new run reads. A zone whose ticks start more than
+`silent_us + report_period_us + tick_us` apart, 80 s at a report period
+of 10 s and the default `tick_us`, reads no nomination and so starts no
+takeover fence, and it says so by the overrun line,
+`tick <n> took <d> us, longer than tick_us (<t> us)`, whose `<d>` is
+above that sum on every tick
+([a late status](../runbooks/failover/RB-control-plane.md#a-late-status)).
+The spacing of two tick starts is the difference of `observed_us` in two
+consecutive documents of one run, and `<d>` is a lower reading of it.
+No alarm row and no field of the status names that state, and the
+shard's row reads `Protected`. `status-late` fires once for each spacing
+of accepted statuses above its window, which such a zone opens on every
+status where that sum is at least the window, as at the default
+`tick_us`; the row also fires far below that spacing, so it shows a late
+status and no cutoff. A loop that acts meets an earlier limit: TICK-ORDER
+refuses an actuation one tick period or more behind its survey's time,
+so a survey whose own reads take that long plans a step and acts on
+none.
+
+The silent standby's rule (SILENT-STANDBY in
+`crates/kestrike/src/failover/zone_loop/silent.rs`) keeps a run of
+surveys, and a survey more than the fresh window, `fresh=` of the run's
+first line and 30 s at a report period of 10 s, behind the run's latest
+starts a new run. Under ticks that start more than the fresh window
+apart the loop therefore reads no named standby silent: a standby whose
+host reports while its waiting process is gone keeps its designation,
+and a shard with no other fault reads `Protected` and takes no
+successor for it.
+
 A dwell (`stopped_dwell_us`, `impaired_dwell_us`) grows by the time
 between two such listings, at most two tick periods a pair. Under ticks
 longer than two periods a dwell therefore takes longer than its configured
@@ -509,7 +575,38 @@ record, and a receipt of a later generation that names another volume adds
 that volume's record. The restart read and the lookups of
 [Tick timing](#tick-timing) come on top. Every read is one strongly
 consistent `GetItem` with a deadline of 1 s
-(`crates/kestrike-aws/src/config.rs`), sent once.
+(`crates/kestrike-aws/src/config.rs`), sent once, or twice where its first
+request is lost.
+
+A read whose request is lost is sent once more in its place, ahead of the
+tick's next read, and the tick takes the second send's answer. A request
+is lost where the call ended before its first request byte (`Unsent`) or
+ended at its deadline, in transport, or with a 5xx or another reply the
+client cannot use (`Transport`): the store judged nothing of the read
+(`ReadFailure::Lost` in `crates/kestrike/src/storage/store/contract.rs`,
+`Dynamo::read_cause` in `crates/kestrike/src/storage/store/dynamo.rs`). A
+4xx reply with an error code is the store's answer and is sent once: a
+throttled read (`ThrottlingException`,
+`ProvisionedThroughputExceededException`), a denied one and every other
+code. A record that does not decode, one of a format the build does not
+read and an absent record are answers as well. The store client sends no
+call again by itself, so every second send is the loop's.
+
+A tick makes at most 16 second sends (`RESENDS_A_TICK` in
+`crates/kestrike/src/failover/zone_loop/observe.rs`), over all its store
+reads, the restart read and the lookups among them. Behind the sixteenth,
+a lost read fails at its first send. The count bounds what the loop adds
+to a store that fails widely: 16 requests a tick, 0.5 % of the 3,001 reads
+of 1,000 shards, and 16 s where each second send runs to its deadline.
+The second sends run inside the tick: its duration, its overrun line and
+its marks of progress hold them, and an overrun line ends with their
+count ([A tick that runs over](#a-tick-that-runs-over)). Each failed send
+is one failed read of the tick's `store:` line
+([Failed reads](#failed-reads)) and of the sealed status's
+`zones.store.outcomes.unavailable`, also where the second send answered.
+A 5xx reply, such as `InternalServerError` or `ServiceUnavailable`, reaches
+the loop as `Transport` and is sent again: the count holds what the loop
+adds behind such replies to 16 reads a tick.
 
 A tick reads its shards once round the directory's list and, while the
 directory lists the same shards, starts one shard on from the start of the
@@ -519,8 +616,8 @@ whose start passes the list's end starts at the first shard again
 (READ-ROTATION in `crates/kestrike/src/failover/zone_loop/observe.rs`).
 The document's rows stay in the directory's order.
 
-A read that fails leaves its shard `Unobserved` with source `Store` on that
-tick and clears `complete.store`. The tick skips the shard's remaining reads
+A read that fails, at its one send or at both, leaves its shard
+`Unobserved` with source `Store` on that tick and clears `complete.store`. The tick skips the shard's remaining reads
 and the next tick reads the shard again. A failed census read leaves every
 shard of the zone `Unobserved` on that tick. An `Unobserved` row's `ticks`
 counts the consecutive ticks of the run, this one included, on which the
@@ -552,10 +649,16 @@ Two readings wait on a tick that leaves a shard unread:
   `crates/kestrike/src/failover/report/status/build.rs`).
 
 The share of ticks that leave a shard unread grows with the zone. As an
-example, where each read fails independently with one chance in 1,000 and a
-tick makes its 1 + 3 x shards reads, a zone of 100 shards reads every shard
-on three ticks in four, and a zone of 1,000 shards on one tick in twenty.
-Failures with one cause cluster, so the same rate can give another share.
+example, where each send is lost independently with one chance in 1,000 and
+a tick makes its 1 + 3 x shards reads, a zone of 1,000 shards loses three
+reads a tick in the mean and reads every shard on 997 ticks in 1,000: the
+three in 1,000 that leave a shard unread lose a read at both sends. With
+each read sent once, the same zone read every shard on one tick in twenty.
+A zone of 4,096 shards loses 12.3 reads a tick in the mean and more than
+16 on 12 ticks in 100, so it reads every shard on 87 ticks in 100.
+Failures with one cause cluster, so the same rate can give another share,
+and a second send that follows its first within a read's time meets the
+same cause more often than an independent chance gives.
 
 The store table has to give a tick's reads inside each tick period: for
 1,000 shards at the default `tick_us`, 3,001 reads every 10 s, 300 a second.
@@ -1493,7 +1596,10 @@ kestrike-reconciler: tick 4: store: GetItem of shard#7 returned Transport; 5 rea
 The source is `store`, `instances` or `volumes`, the words of the status
 line's `complete=`. The line names the source's first failed read of the
 tick, and a count follows where more than one read of the source failed
-in it. A tick whose reads all answered prints no such line.
+in it. A tick whose sends all answered prints no such line. A store read
+that failed at its first send and answered at its second
+([Store reads](#store-reads)) counts as one failed read, so a tick that
+read every shard can print a `store:` line.
 
 - `store`: the key of the record the read asked for (`standbys#<zone>` for
   the census, `shard#<n>`, `replacement#<n>`, `page#<n>#<page>` or

@@ -352,7 +352,7 @@
    "region": [],
    "in": ["\"AccessDeniedException\" => Outcome::NotCommitted(Refusal::Denied),",
           "_ => Outcome::Unknown,",
-          "self.0.get(&text(key)).map_err(|_| Unavailable)",
+          "Fault::Error(_) => ReadFailure::Other,",
           "Err(Fault::Error(code)) => classify(&code),",
           "Key::Shard(shard) => format!(\"shard#{}\", shard.get()),"]},
   {"case": "a_committed_impaired_volume_clears_only_on_a_status_ok_in_a_state_the_loop_reads_available",
