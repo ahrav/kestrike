@@ -246,12 +246,25 @@ impl LockedState {
     }
 
     pub fn swept(self) -> Result<State, StateError> {
+        let path = self.state.path.clone();
+        let mut removed = Vec::new();
+        let swept = self.swept_into(&mut removed);
+        for line in &removed {
+            crate::cli::report(format_args!("{}", line.located(&path, "")));
+        }
+        swept
+    }
+
+    /// `swept_into` appends a `KeptStaging` record to `removed` for each entry the watermark's staging sweep
+    /// removes. `init` prints the records after the returned `State` drops and releases the directory's lock.
+    pub fn swept_into(
+        self,
+        removed: &mut Vec<kestrike::bind::KeptStaging>,
+    ) -> Result<State, StateError> {
         let State { path, handle } = &self.state;
         let log = FileLog::in_dir(handle.as_fd(), WATERMARK).map_err(StateError::Io)?;
-        let (removed, kept) = log.swept(handle.as_fd());
-        for line in &removed {
-            crate::cli::report(format_args!("{}", line.located(path, "")));
-        }
+        let (gone, kept) = log.swept(handle.as_fd());
+        removed.extend(gone);
         if !kept.is_empty() {
             let unread = log.load().err().and_then(|error| UnreadFormat::of(&error));
             return Err(StateError::Staging(path.clone(), kept, unread));

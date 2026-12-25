@@ -560,6 +560,60 @@ mod init {
     }
 
     #[test]
+    fn an_init_whose_standard_error_stalls_at_a_removal_line_holds_no_lock_of_the_state_directory()
+    {
+        use std::io::{Read, Write};
+        use std::os::fd::OwnedFd;
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+        use std::os::unix::net::UnixStream;
+        let scratch = Scratch::new("init-swept-stalled");
+        let config = scratch.config(|_| {});
+        let state = scratch.path().join("state");
+        fs::DirBuilder::new().mode(0o700).create(&state).unwrap();
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true).mode(0o600);
+        drop(options.open(state.join("watermark.tmp")).unwrap());
+        let (mut reader, mut writer) = UnixStream::pair().unwrap();
+        writer.set_nonblocking(true).unwrap();
+        for piece in [&[b'.'; 4096][..], b"."] {
+            while writer.write(piece).is_ok() {}
+        }
+        writer.set_nonblocking(false).unwrap();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"))
+            .args(["init".as_ref(), "--config".as_ref(), config.as_os_str()])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::from(OwnedFd::from(writer)))
+            .spawn()
+            .unwrap();
+        let until = Instant::now() + Duration::from_secs(20);
+        let recorded = || fs::metadata(state.join("watermark")).is_ok_and(|meta| meta.len() > 0);
+        while !recorded() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let recorded = recorded();
+        let directory = fs::File::open(&state).unwrap();
+        let free = directory.try_lock().is_ok();
+        let waits = child.try_wait().unwrap().is_none();
+        let mut filler = Vec::new();
+        let drained = std::thread::spawn(move || reader.read_to_end(&mut filler).map(|_| filler));
+        let output = child.wait_with_output().unwrap();
+        let said = drained.join().unwrap().unwrap();
+        let said = String::from_utf8_lossy(&said);
+        let removed = format!(
+            "kestrike-reconciler: removed the staging entry \"watermark.tmp\" in {}: a file of user {} with one \
+             name, empty\n",
+            state.display(),
+            fs::metadata("/proc/self").unwrap().uid()
+        );
+        assert_eq!(
+            (recorded, free, waits, output.status.code()),
+            (true, true, true, Some(0)),
+            "(the watermark is recorded, the directory's lock is free, the init waits on its stream, its exit)"
+        );
+        assert_eq!(said.trim_start_matches('.'), removed);
+    }
+
+    #[test]
     fn an_init_whose_write_back_passes_the_file_size_limit_exits_4_naming_the_kept_stage() {
         use std::os::unix::process::CommandExt;
 
