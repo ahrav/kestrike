@@ -27,8 +27,8 @@
 //! `fork` on threads outside [`exempt`]. Group signaling covers descendants that remain in a
 //! registered child's group.
 //!
-//! Ahead of a `fork`, the process [`arrange`] ran in returns the system allocator's free memory
-//! to the system, at most once in `TRIM_EVERY` (`trim`, on glibc).
+//! Ahead of a `fork`, the process [`arrange`] ran in asks the system allocator to return free
+//! memory to the system, at most one claim of a trim in `TRIM_EVERY` (`trim`, on glibc).
 
 use std::cell::Cell;
 use std::io;
@@ -167,11 +167,15 @@ extern "C" fn arrange() {
         SPARE.store(spare, Ordering::SeqCst);
         GROUPS.store(answer == GROUPED, Ordering::SeqCst);
     }
-    // SAFETY: `forked` calls async-signal-safe functions, reads and writes atomics and reads one
-    // thread-local cell. `entering` runs on the thread that calls `fork`, ahead of the locks the
-    // C library's `fork` takes, and takes the allocator's locks in `trim`, as that `fork` does
-    // behind it in a process of more than one thread: it must not run in a signal handler that
-    // interrupted the allocator. Both stay registered for the life of the process.
+    // SAFETY: `forked` calls async-signal-safe functions, reads atomics and reads one
+    // thread-local cell. `entering` runs on the thread that calls `fork`, ahead of the stdio and
+    // allocator locks that the C library's `fork` takes behind it in a process of more than one
+    // thread. It writes one atomic and, in `trim`, waits on a one-time initializer, writes one
+    // more atomic and takes the allocator's locks. So no signal handler of this process may
+    // call the C library's `fork`: on a thread it interrupted inside that initializer or inside
+    // the allocator, `entering` would wait for what the thread itself holds. [`exempt`] does
+    // not lift this, since `EXEMPT` is read in the child alone. Both handlers stay registered
+    // for the life of the process.
     let registered = unsafe { libc::pthread_atfork(Some(entering), None, Some(forked)) };
     HANDLED.store(registered == 0, Ordering::SeqCst);
 }
@@ -368,31 +372,44 @@ extern "C" fn entering() {
     }
 }
 
-/// The least time between two calls of `malloc_trim` in one process.
+/// The least time from one claim of a trim to the next in one process. A claim stands ahead of
+/// its call of `malloc_trim`, so two calls lie closer where the first waits ahead of its call.
 #[cfg(target_env = "gnu")]
 const TRIM_EVERY: Duration = Duration::from_secs(2);
 
-/// `trim` returns the system allocator's free memory to the system where [`TRIM_EVERY`] has
-/// passed since the process's last trim or, for the first, since its first call. [`entering`]
-/// calls it on the thread that is about to fork, in the process [`arrange`] ran in.
+/// `trim` asks the system allocator to return free memory to the system (`malloc_trim`) where
+/// [`TRIM_EVERY`] has passed since the process's last claim of a trim or, for the first, since
+/// its first call. [`entering`] calls it on the thread that is about to fork, in the process
+/// [`arrange`] ran in. A trim returns the free pages inside the arenas and the free top of the
+/// main arena. The free tops of the other arenas stay, and a trim can return nothing.
 ///
-/// A `fork` copies the page tables of what the process holds resident, and the forks of one
-/// process run one behind another, so a start through `fork` waits for the forks ahead of it
-/// for as long as the process's size makes each of them. In the library's whole test run most
-/// of that size is memory the cases have freed and the allocator keeps.
+/// A `fork` copies page tables for the anonymous memory the process holds resident, and the
+/// forks of one process run one behind another, so a start through `fork` waits for the forks
+/// ahead of it for as long as that memory makes each of them. In the library's whole test run
+/// most of it is memory the cases have freed and the allocator keeps.
 ///
-/// What a trim leaves as it is:
+/// When a process trims:
 ///
-/// - The peak of the resident size: at the peak the memory is in use.
-/// - The starts of a run's first minutes, while the process holds little: they wait for the
-///   number of forks ahead of them. A process trims nothing until [`TRIM_EVERY`] has passed
-///   since its first `fork`, and a process that never forks through the C library never trims.
+/// - Not until [`TRIM_EVERY`] has passed since its first call of `trim`, which its first `fork`
+///   that runs [`entering`] makes: the watcher's start in [`arrange`] comes ahead of the
+///   handlers' registration and starts no clock. A trim then runs at a later such `fork`, at
+///   no set time.
+/// - Never, where the process never forks through the C library.
+///
+/// What the library's whole test run showed of a trim, as observations of that run:
+///
+/// - The peak of the resident size stood as it was: at that peak the memory was in use.
+/// - The starts of the run's first minutes, while the process held little, waited as before
+///   for the number of forks ahead of them.
 ///
 /// What a trim costs:
 ///
-/// - A thread that takes memory again behind a trim pays the page faults of what it gets.
-/// - The trim runs ahead of its thread's `fork`, so that start waits for it. A `fork` of
-///   another thread runs on beside a trim and takes longer there.
+/// - A thread that touches again a page a trim returned pays its page fault.
+/// - The trim runs ahead of its thread's `fork`, so that start waits for it, and a thread that
+///   needs an arena's lock waits while the trim walks that arena. Where the C library holds its
+///   lock on the fork handlers across a prepare handler, a `fork` of another thread waits for
+///   the trim. Where it frees that lock around the handler, that `fork` runs on beside the trim
+///   and takes longer there.
 #[cfg(target_env = "gnu")]
 fn trim() {
     use std::sync::LazyLock;
@@ -400,7 +417,7 @@ fn trim() {
 
     /// The first call's time, from which `TRIMMED` counts.
     static BEGAN: LazyLock<Instant> = LazyLock::new(Instant::now);
-    /// The milliseconds from `BEGAN` to the last trim, 0 until the first.
+    /// The milliseconds from `BEGAN` to the last claim of a trim, 0 until the first.
     static TRIMMED: AtomicU64 = AtomicU64::new(0);
     let now = u64::try_from(BEGAN.elapsed().as_millis()).unwrap_or(u64::MAX);
     let last = TRIMMED.load(Ordering::SeqCst);

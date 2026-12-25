@@ -68,14 +68,19 @@ pub(crate) fn install(
 /// the directory's name by then.
 ///
 /// - On Linux the writer's working directory is `Stage::anchor`, the entry of the staging
-///   directory's descriptor under `/proc/self/fd`. The start needs a procfs at `/proc`: without
-///   one it fails with the error of that lookup, `NotFound` where `/proc` holds no such entry.
-///   The start registers no `pre_exec` hook, so the standard library can start the writer
-///   through `posix_spawn`, which copies no page table of this process; a hook would make it
-///   `fork`, whose cost grows with the memory this process holds. A writer started without
-///   `fork` runs no fork handler: in the library's test executable it stands outside the
-///   arrangement of `restart::watcher`, so an end of this process that runs no destructor
-///   leaves the writer to its script.
+///   directory's descriptor under `/proc/self/fd`. The writer works in the held directory only
+///   where a genuine procfs stands at `/proc`. The start fails with the error of that lookup,
+///   `NotFound`, where no entry stands at the path, and a tree at `/proc` that is no procfs can
+///   hold another directory there. The start registers no `pre_exec` hook, so the standard
+///   library can start the writer through `posix_spawn`, which copies no page table of this
+///   process; a hook would make it `fork`, whose cost grows with the anonymous memory this
+///   process holds. The library forks all the same where `posix_spawn` takes no working
+///   directory, as under a glibc before 2.29 or a statically linked glibc, and the entry names
+///   the directory to the forked child as well. A writer started without `fork` runs no fork
+///   handler: in the library's test executable the watcher of `restart::watcher` holds no
+///   record of it and it carries no parent-death signal. Neither ends it behind an end of this
+///   process that runs no destructor, so it can outlive this process; a signal to its process
+///   group still reaches it.
 /// - On every other target, where no procfs need stand at `/proc`, a `pre_exec` hook calls
 ///   `fchdir` on a copy of the staging directory's descriptor (`Stage::directory`), so the
 ///   standard library starts the writer through `fork`.

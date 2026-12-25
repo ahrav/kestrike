@@ -77,8 +77,9 @@ fn a_moved_stage_keeps_its_output_and_cleanup_keeps_the_directory_at_its_old_nam
     assert!(fs::symlink_metadata(old_name.unwrap()).unwrap().is_dir());
 }
 
-/// The writer takes its working directory from the descriptor of the staging directory and from
-/// no path. The leaf is named through this thread's entry of `/proc/self/task`, which stands in
+/// The writer takes its working directory from the descriptor of the staging directory, through
+/// the descriptor's entry under `/proc/self/fd`, and from no path that names the staging
+/// directory. The leaf is named through this thread's entry of `/proc/self/task`, which stands in
 /// this process alone: the writer's process has no task of that id. The case rejects a writer
 /// started with the staging directory's path as its working directory, which finds no directory
 /// at that path in its own process and fails its start. The case needs Linux's procfs for that
