@@ -270,6 +270,8 @@ fn a_full_volume_at_the_rule_s_population_acks_each_fill_replace_and_invalidatio
     for word in ["replace", "invalidate"] {
         assert!(count(&steady["ended"][word]["acked"]) > 0, "{steady}");
     }
+    let invalidated = count(&steady["ended"]["invalidate"]["acked"]);
+    assert!(count(&steady["absent"]) <= invalidated, "{steady}");
     for phase in ["load", "refill"] {
         let acked = count(&phased(&ran, phase)["ended"]["fill"]["acked"]);
         assert_eq!(acked, population, "{phase}");
