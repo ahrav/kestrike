@@ -29,7 +29,9 @@
 //! whose every call toward the owner fails.
 //!
 //! Each test records what it saw in plain values, ends the fixture, and
-//! asserts last, so a failed check ends in the test's own result line.
+//! asserts its premises and its property last, so a failed check of those
+//! ends in the test's own result line. The fixture's own checks, and a GET
+//! the client cannot begin, end a test ahead of that.
 
 use crate::failover::records::Host;
 use crate::failover::serving::{Cause, Event};
@@ -41,7 +43,7 @@ use crate::storage::CacheVersion;
 use crate::storage::owner_fixture::{arena, storage};
 
 use super::composed_tests::composed;
-use super::fetch::Outcome;
+use super::fetch::{Decider, Outcome};
 use super::frame::Status;
 use super::geometry::FRAGMENT_LEN;
 use super::link::{Faults, network};
@@ -227,11 +229,13 @@ struct Closed {
     /// Whether the owner's receive had returned its transport closed behind
     /// that turn.
     closed: bool,
+    /// Whether the owner's admission was still open behind that turn.
+    open: bool,
     /// The exit `ended` names for the owner behind that turn.
     exit: Option<Exit>,
-    /// How a GET ended that the client began once the port had closed, for
-    /// a volume that kept its device.
-    get: Option<Outcome>,
+    /// How a GET ended that the client began once the port had closed, and
+    /// who decided it, for a volume that kept its device.
+    get: Option<(Outcome, Decider)>,
 }
 
 /// The port asks for a reset on its next service, and the recovery the
@@ -253,6 +257,7 @@ fn closed_behind_a_reset(gone: bool, port: impl FnOnce(&mut MockPort)) -> Closed
     c.turn();
     let link = c.owner.transport().link();
     let closed = c.owner.transport_closed();
+    let open = c.owner.blockers().is_some_and(|blockers| blockers.open);
     let exit = ended(&c.owner);
     let get = (!gone).then(|| {
         let get = c
@@ -260,12 +265,15 @@ fn closed_behind_a_reset(gone: bool, port: impl FnOnce(&mut MockPort)) -> Closed
             .get(key(1), 0, 1 << 20, c.turn * 100, 2_000_000)
             .expect("premise: the client begins a GET");
         c.turns_until(TURNS, |c| c.client.outcome(get).is_some());
-        c.client.outcome(get)
+        c.client
+            .terminal(get)
+            .map(|terminal| (terminal.outcome, terminal.decided_by))
     });
     let seen = Closed {
         lost,
         link,
         closed,
+        open,
         exit,
         get: get.flatten(),
     };
@@ -289,8 +297,12 @@ fn a_port_that_stays_down_ends_the_tenure() {
     );
     assert_eq!(
         seen.get,
-        Some(Outcome::Failed(Status::OwnerUnavailable)),
-        "premise: the owner behind the closed port answers no GET"
+        Some((Outcome::Failed(Status::OwnerUnavailable), Decider::Wait)),
+        "premise: the owner behind the closed port answers no GET, and the client's own wait ends it"
+    );
+    assert!(
+        seen.open,
+        "a closed transport leaves the owner's admission as it was"
     );
     assert_eq!(
         seen.exit,
@@ -314,8 +326,12 @@ fn a_link_left_lost_ends_the_tenure() {
     );
     assert_eq!(
         seen.get,
-        Some(Outcome::Failed(Status::OwnerUnavailable)),
-        "premise: the owner behind the closed port answers no GET"
+        Some((Outcome::Failed(Status::OwnerUnavailable), Decider::Wait)),
+        "premise: the owner behind the closed port answers no GET, and the client's own wait ends it"
+    );
+    assert!(
+        seen.open,
+        "a closed transport leaves the owner's admission as it was"
     );
     assert_eq!(
         seen.exit,
