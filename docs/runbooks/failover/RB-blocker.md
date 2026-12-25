@@ -2567,8 +2567,9 @@ for this park:
   for the same park.
 - A sealed entry of phase `parked` counts the owner's role as produced, so `producer-missing` counts that role
   only over reports that omit the entry.
-- The entry carries no tenure, so the zone loop joins it to no shard: the reconciler's status counts the shard
-  `silent`, `shard-silent` tickets it on the telemetry route, and `shard-blocked` does not count it.
+- The entry carries no tenure, so the zone loop joins it to no shard: where the shard's state fixes no other
+  class and the owner's host is not read lost, the reconciler's status counts the shard `silent`, `shard-silent`
+  tickets it on the telemetry route, and `shard-blocked` does not count it.
 - During a rollout, where the deploy gate watches an admitted restart of this shard on that host, the gate grades
   the entry of the shard's active volume as a refused restart and halts the wave: `wave-halted` pages with
   `gate.reason` `restart-refused`, and [RB-wave](RB-wave.md#step-5-a-halted-wave) step 5 opens this runbook for
@@ -2586,7 +2587,8 @@ Read the two records ahead of any act ([reading a store record](README.md#readin
 - The volume record's shard and state, and the shard record's owner and active volume. Where the shard record
   no longer names the entry's volume active, the entry is a displaced process's: its volume reads retired, a
   retired role keeps a park, and the park publishes its entry to its stop. Where the record names another
-  owner, the park ends at its next role read and the entry is its last. In both, keep the entry as evidence,
+  owner and still this volume active, the park ends at its next role read and the entry is its last. In both,
+  keep the entry as evidence,
   repair nothing on its word and take the shard through step 1 at its current owner and active volume. Where
   the volume record names another shard, the park reads a retired role as well, and a repair of the shard record
   does not end it while that name stands.
@@ -2608,10 +2610,14 @@ holds no last-read checkpoint, so its restart reads the rewritten record. Only w
 same session and capture under the other slot or unit count, by a write of this host's own, does every read
 refuse the rewrite; the repair then names a later capture, one that the medium holds, at the slot that holds
 it. A rewrite that names a later capture, or that changes `page_cap` alone, is read by the parked client and
-ends the park `Rerun::RoleChanged`.
+ends the park `Rerun::RoleChanged`. Whichever rewrite is chosen, the name is a capture that the medium holds, at
+the slot that holds it, and no earlier than the one this host last read or adopted: the two checks read no
+medium.
 
 The repair ends the park, at the record's owner and `E` as they stand; the park compares no attempt count, so a
-rewrite that also raises `E` under the same owner ends it as well. The park rereads its role once a view period,
+rewrite of `page_cap` that also raises `E` under the same owner ends it as well. One write that changes the name
+and raises `E` is refused by the parked client, as a rewrite that keeps the capture is: the park ends
+`Rerun::Records`, and the next incarnation restarts. The park rereads its role once a view period,
 whose length its caller sets and this runbook states no value for. Its first read that returns the restart
 role, with this host still the record's owner past `E = 0` and the volume active, over a shard record that
 passes both checks ends the park `Rerun::RoleChanged` (`host/exit.rs`), and the next incarnation runs the
@@ -2633,7 +2639,8 @@ Verify on the owner's entry for the shard record's current active volume, on rep
   the agent's last receipt of its status is older than `STALE_US`, as behind a role read that outlasts that
   bound, where a later status of the volume replaced it, or where other entries took the report's 128; and
   `producer-missing` counts a host's missing roles and names none. Past `{recovery_wait}` with no entry, the
-  parked process hangs or is suspended, it ended, or the next incarnation has published no entry.
+  parked process hangs or is suspended, it ended, the next incarnation has published no entry, or the park's
+  entry still finds no place in the report.
 
 The parked status adds no silence to the host's health bit while the agent that received it runs: while the
 park stands, while its process hangs or is suspended, and after it ended. So no standby is nominated for the
