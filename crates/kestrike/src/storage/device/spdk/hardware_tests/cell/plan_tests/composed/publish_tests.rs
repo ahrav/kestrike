@@ -5,12 +5,15 @@ use super::cell::binding::BOOT;
 use super::cell::inputs_tests::fifo;
 use super::cell::measure::{Device, Standing};
 use super::cell::owner_tests::Scratch;
+use super::cell::phases::Plan;
 use super::cell::record::Binding;
+use super::cell::shape::{Arena, charged};
 use super::cell::state;
 use super::file::COMPOSED;
-use super::input::Composed;
+use super::input::{Composed, history};
 use super::input_tests::{TAPE, WORKLOAD};
 use super::measure::{begun_composed, published, retired, tenured};
+use super::plan::watermarked;
 use super::tape::Taped;
 
 const TEXT: &str = "{\"form\":1}\n";
@@ -160,7 +163,7 @@ fn a_retirement_that_fails_ends_the_beginning_with_the_admitted_step_s_standing(
 }
 
 #[test]
-fn the_input_check_holds_the_population_again_on_the_plan_that_the_tape_s_new_keys_sized() {
+fn the_plan_that_the_tape_s_new_keys_sized_is_held_to_its_watermarks_and_its_attach_charge_alone() {
     let (population, rate, new) = (7008u64, 200u64, 512u64);
     let workload = WORKLOAD
         .replace("\"population_objects\": 8", "\"population_objects\": 7008")
@@ -196,13 +199,68 @@ fn the_input_check_holds_the_population_again_on_the_plan_that_the_tape_s_new_ke
     );
     let sized = tenured(&composed, &plan, &taped(0)).unwrap();
     assert_eq!(sized.shape.keys, population);
-    let sized = composed.sized(&plan, &taped(new)).unwrap();
+    let tape = taped(new);
+    let sized = tenured(&composed, &plan, &tape).unwrap();
     assert_eq!(sized.shape.keys, population + new);
-    let refused = tenured(&composed, &plan, &taped(new)).unwrap_err();
+    let refused = composed.held(&sized).unwrap_err();
     assert!(
         refused.starts_with(
             "KESTRIKE_CELL_WORKLOAD: sizes.population_objects: its 7008 objects charge "
         ),
-        "{refused}"
+        "the population rule is the input check's, over the population's own keys: {refused}"
     );
+
+    let (dry, larger) = (
+        charged(&plan.shape, Arena::Cell).unwrap(),
+        charged(&sized.shape, Arena::Cell).unwrap(),
+    );
+    assert!(
+        dry < larger,
+        "the new keys raise the dry charge: {dry} and {larger}"
+    );
+    let with = |attach_budget: usize| {
+        let mut other = Composed::parse(workload.as_bytes()).unwrap();
+        other.member.attach_budget = attach_budget;
+        other
+    };
+    let history = history(population).unwrap();
+    assert_eq!(
+        tenured(&with(larger + history), &plan, &tape).map(drop),
+        Ok(())
+    );
+    let short = with(larger + history - 1);
+    assert_eq!(short.held(&plan), Ok(()), "the population's own plan fits");
+    let refused = tenured(&short, &plan, &tape).unwrap_err();
+    assert!(refused.ends_with(": Envelope"), "{refused}");
+
+    let placed = |composed: &Composed, plan: &Plan| {
+        watermarked(&plan.shape, false, composed.member.retired_units).is_ok()
+    };
+    let retired = |retired_units: u64| {
+        let mut other = Composed::parse(workload.as_bytes()).unwrap();
+        other.member.retired_units = retired_units;
+        other
+    };
+    let (mut fits, mut past) = (composed.member.retired_units, u64::from(u32::MAX));
+    assert!(placed(&retired(fits), &plan) && !placed(&retired(past), &plan));
+    while past - fits > 1 {
+        let middle = fits + (past - fits) / 2;
+        match placed(&retired(middle), &plan) {
+            true => fits = middle,
+            false => past = middle,
+        }
+    }
+    let widest = retired(fits);
+    assert_eq!(
+        widest.held(&plan),
+        Ok(()),
+        "the widest allowance the population's plan places"
+    );
+    assert!(
+        !placed(&widest, &sized),
+        "the sized plan's payload places less"
+    );
+    let refused = tenured(&widest, &plan, &tape).unwrap_err();
+    assert!(refused.starts_with("KESTRIKE_CELL_WORKLOAD: "), "{refused}");
+    assert!(!refused.contains("population_objects"), "{refused}");
 }

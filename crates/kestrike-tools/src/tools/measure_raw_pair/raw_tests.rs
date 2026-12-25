@@ -361,22 +361,38 @@ pub(crate) fn drained(extra: usize, lasting_us: u64, end_us: u64) -> String {
 
 /// [`drained`] for the file of `which`, whose last part holds 400 rows on the volume and 800 on the wire.
 pub(crate) fn drained_of(which: Which, extra: usize, lasting_us: u64, end_us: u64) -> String {
-    let text = samples(which, 3);
+    drained_for(which, 1, extra, lasting_us, end_us)
+}
+
+/// [`drained_of`] for the fixture file whose rate parts span `saturation_s` seconds: each further row starts
+/// a microsecond ahead of the end of the last part's span.
+fn drained_for(
+    which: Which,
+    saturation_s: u64,
+    extra: usize,
+    lasting_us: u64,
+    end_us: u64,
+) -> String {
+    let text = samples_for(which, 3, saturation_s);
     let (name, op, rows) = match which {
         Which::Volume => ("write", "write", 400),
         Which::Wire => ("fill", "fill", 800),
     };
-    let closing = closing_line(which, name, 10_021_040);
+    // The open part closes at 6,021,000, and each of the four rate parts begins 10 microseconds behind the
+    // part before it and closes at its span's end: at 10,021,040 for a span of one second.
+    let span_end_us = BEGIN_US + 6_020_000 + 4 * (10 + saturation_s * 1_000_000);
+    let closing = closing_line(which, name, span_end_us);
     let mut text = text
         .strip_suffix(closing.as_str())
         .expect("the last part's closing line")
         .to_owned();
-    let load = taped(3).load;
+    let load = taped_for(3, saturation_s).load;
+    let started = span_end_us - 1;
     for k in 0..extra {
         let class = load[(rows + k) % load.len()];
-        let ended = 10_021_039 + lasting_us;
+        let ended = started + lasting_us;
         text.push_str(&format!(
-            "[10021039,10021039,{ended},\"{op}\",{class},\"ok\"]\n"
+            "[{started},{started},{ended},\"{op}\",{class},\"ok\"]\n"
         ));
     }
     text.push_str(&closing_line(which, name, end_us));
@@ -1057,7 +1073,10 @@ fn a_rate_part_of_the_limit_s_rows_is_refused_at_its_last_row() {
 /// part's rows where those are more, or, on the volume, the commands of the queue where those are more. A
 /// case ends a rate part that filled that storage with no line of the part written. For the fixture workload
 /// of one second the storage holds 300,000 rows: a last part of 300,000 rows is refused at its last row, on
-/// the volume and on the wire, and one of 299,999 rows is read.
+/// the volume and on the wire, and one of 299,999 rows is read. The storage follows the workload's
+/// `saturation_s`: for the workload of two seconds it holds 600,000 rows, so a last part of 300,000 rows,
+/// each further row started a microsecond ahead of the end of the part's two seconds at 14,021,040, is read
+/// on both, where a reader that hands `storage` one second refuses it at its last row.
 #[test]
 fn a_rate_part_of_the_rows_a_raw_case_stores_is_refused_at_its_last_row() {
     assert_eq!(ROWS_PER_SECOND, 300_000);
@@ -1090,6 +1109,14 @@ fn a_rate_part_of_the_rows_a_raw_case_stores_is_refused_at_its_last_row() {
             "the part {name} holds the 300000 rows of a part's storage, and a raw case writes no rate part that filled them"
         );
         assert_eq!(part(300_000 - rows), Err((first + 300_000, reason)));
+        let long = drained_for(which, 2, 300_000 - rows, 0, 14_021_040);
+        let read = read_for(which, &long, &workload_for(2));
+        let read = read.map(|raw| raw.rate(true).samples().len());
+        assert_eq!(
+            read.map_err(|refused| (refused.line, refused.reason)),
+            Ok(300_000),
+            "half the storage of two seconds"
+        );
     }
 }
 
@@ -1796,9 +1823,13 @@ fn drained_by(which: Which, late: &[(u64, u64)]) -> String {
 /// starts as they end, so that none is in flight at its start, is refused at its line: four rows end at or
 /// behind the span, and it does too. A fifth row that starts a microsecond behind their end is refused as a
 /// start behind such an end, and so is the second of two rows where the first ends behind the span and the
-/// second starts behind that end, though the part holds one row in flight at a time. Two rows that start in
-/// the first one's last microsecond are read on the wire, whose pinger may leave fewer than its depth in
-/// flight.
+/// second starts behind that end, though the part holds one row in flight at a time. The end that bounds the
+/// starts is the earliest of those ends and not the last one read: of three rows whose first two start in
+/// the span's last microsecond and end five and nine microseconds behind the span, the third, started six
+/// microseconds behind it, is refused at its line on both files. A reader that keeps the last such end takes
+/// that start, reads the wire's file and refuses the volume's at the part's closing line alone, for its
+/// three such rows. Two rows that start in the first one's last microsecond are read on the wire, whose
+/// pinger may leave fewer than its depth in flight.
 ///
 /// The volume's file is held from below as well where its last row starts at or behind the span's end: the raw
 /// volume case's turn that starts a row leaves the depth in flight ahead of its one pick of completions. So
@@ -1849,7 +1880,16 @@ fn a_rate_part_holds_its_depth_of_rows_that_end_at_or_behind_its_span() {
         ];
         assert_eq!(
             refusal(which, &drained_by(which, &pair)),
-            (last(&pair), behind)
+            (last(&pair), behind.clone())
+        );
+        let tail = [
+            (SPAN_END_US - 1, SPAN_END_US + 5),
+            (SPAN_END_US - 1, SPAN_END_US + 9),
+            (SPAN_END_US + 6, SPAN_END_US + 9),
+        ];
+        assert_eq!(
+            refusal(which, &drained_by(which, &tail)),
+            (last(&tail), behind)
         );
         let touching = [
             (SPAN_END_US - 1, SPAN_END_US + 5),
