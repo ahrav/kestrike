@@ -770,9 +770,8 @@ detach of that instance goes out for another host's entry, whatever the
 rows name and whatever that host's own entry binds. This holds the
 relisted detach of a gone entry (`Reconciler::relisted`), the detach of an
 ended entry (`Reconciler::detachable`) and, for an owner's entry that binds
-its instance, the takeover fence's guard (`Reconciler::deposition`, and
-the fenced end by the fresh statements it is given). Each refuses
-`Conflict`. A report of a host with no entry in the record holds
+its instance, the takeover fence's guard (`Reconciler::deposition` and the
+fenced end). Each refuses `Conflict`. A report of a host with no entry in the record holds
 nothing, and neither does the report of the entry's own host. A
 contradicted row gives up its hold of a relisted instance under a fresh
 report of its own host, and only where no such statement stands.
@@ -792,10 +791,14 @@ While the hold stands, the outcomes name it on every tick. An owner's held
 entry whose instance the listing shows, stand in `Plan::refused` and read
 `Alarm(Binding)`. The held `Detach` of an ended owner also starts the
 takeover fence's clock at its first held survey and reads `Alarm(Fence)`
-from the fence's bound on (`ZoneLoop::unlisted`). In the loop the hold
-keeps the gone mark of the held entry back as well, since the release step
-takes the detach's witness (`Reconciler::detachable`);
-`Reconciler::release_attach` itself reads no report. The hold covers the
+from the fence's bound on (`ZoneLoop::unlisted`). The hold is on the
+detach alone. The gone mark of an ended entry and the owner's mark remove
+no attachment: once the listing omits the instance, each goes behind its
+two settled listings whatever a last statement says (`Zone::unwinds`,
+`Zone::fences`, `ZoneLoop::release_attach`, `ZoneLoop::mark`). The fenced
+end asks its hold of the same last statements that its deposition read,
+and its other questions of the fresh ones (`Reconciler::end_deposed`).
+The hold covers the
 reports that the loop accepted in the survey its step acts on. A report
 sealed behind that survey is read on the next one, and a detach request
 carries no condition on reports, so a reread ahead of the request would
@@ -917,7 +920,11 @@ names the cause in the order in which the record's writer asks
 the held record and its line. A recorded
 slot host whose report comes to contradict its row takes no attach
 request, its `Attach` step reading `Alarm(RowMismatch)`
-(`ZoneLoop::attach`), and the plan
+(`ZoneLoop::attach`). Its entry then counts as one that takes no request
+(`ZoneLoop::stuck`): it ages from the first survey that reads the
+contradiction, the plan ends it `attach_stuck_us` later, and the slot
+moves to another host, also while every read of the host's report source
+fails behind the statement. The plan
 ends no other host's
 attach to make room for a first record that the rule refuses
 (`Zone::crowded`). The plan asks the statements of the candidate's row and
@@ -981,10 +988,12 @@ The fenced end proves the standby attached before it ends the owner
 (`standby_listed`): the listing shows the instance that the standby's
 entry binds or, for an entry that binds none, the instance that the
 standby's own fresh report states, and with no such report the instance of
-its row. A row that the standby's own report contradicts proves nothing.
-Where that row alone would prove the standby attached,
-`Reconciler::end_deposed` refuses `RowMismatch` with no write, and the
-plan holds the owner's `End` in `Plan::mismatched`.
+its row where no report of another host states that instance. A row that
+a report contradicts proves nothing. Where the standby states an instance
+that the listing shows, the end asks nothing of the row. Where the row
+alone would prove the standby attached, `Reconciler::end_deposed` refuses
+`RowMismatch` with no write, and the plan holds the owner's `End` in
+`Plan::mismatched`.
 
 The loss flip's fence asks the rule of the rows it would act on. Its
 witness (`Reconciler::displacement`) looks up the row of each attach or
@@ -1014,7 +1023,11 @@ detach steps and runs on a tick whose budgets are spent
 What the fence certifies stands under a contradicted row. The flip commits
 over two settled listings that are empty (`fenced`), and a listed instance
 that neither the witness binds nor a contradicted row names alarms
-`Foreign` and stops every detach of that listing. So the instance that a
+`Foreign` and stops every detach of that listing. The witness also holds
+the instance that each host of a contradicted row states
+(`Displacement::stated`): a sighting of it writes the barrier as a
+sighting of the witness's own instances does, so a flip parked at its
+commit fails its condition, and no detach takes it. So the instance that a
 host states stands in no listing of the displaced volume when the flip
 commits. The refusal ends when the host's report states its row's
 instance, when the listed instance of a contradicted row detaches, when a
@@ -1027,8 +1040,13 @@ gives a replacement to no host whose fresh report contradicts its row
 the replacement's record holds contradicts its row, the step reads
 `Alarm(RowMismatch)` ahead of the attach request and the naming, and for a
 named spare the flip's fence refuses as above, with its clock and its
-listing. The two barrier roads take their witness with no statement, since
-they write two records back unchanged and bind no row.
+listing. Such a step needs no unit of the tick's budgets either
+(`ZoneLoop::free`), and the listing check of the replacement by a
+contradicted row latches no rejection (`actuate::row_check`), so the loop
+retires no replacement by a row that a report contradicts. The two barrier
+roads take their witness with the survey's statements, so that they sight
+a contradicted row's instance and a stated one; they write two records
+back unchanged and bind no row.
 
 Both writers read every row of the directory. An entry's host can be one
 that the directory places in another zone: the end takes that host's

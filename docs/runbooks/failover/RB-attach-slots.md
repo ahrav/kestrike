@@ -352,7 +352,9 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
       keeps its unit of `replacements_inflight_max`, so at the default of one no other shard's
       replacement starts. An `Attach` of a slot's host that reads
       `Alarm(RowMismatch)` is a recorded standby whose report came to contradict its row: the
-      loop sends no attach request for the row's instance while the report stands. A
+      loop sends no attach request for the row's instance while the report stands, ends the
+      entry `attach_stuck_us` behind the first survey that read the contradiction, and gives the
+      slot to another host. A
       `RecordAttach` of a slot's host
       that reads `Alarm(Binding)` or `Alarm(RowMismatch)` on every tick outside warm-up is a first
       standby record that the plan parks (`Plan::parked`, `Plan::mismatched` in
