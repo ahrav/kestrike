@@ -50,13 +50,17 @@ fn serial(volume: &str) -> String {
 
 impl Cell {
     pub(super) fn new() -> Self {
+        Self::sized(shape().bytes)
+    }
+
+    pub(super) fn sized(bytes: u64) -> Self {
         let setup = owner_setup();
         let host = setup.host().shown_instance_and_boot().unwrap();
         let base = Base {
             run: RUN.to_owned(),
             cycle: CYCLE,
             device: PathBuf::from("/dev").join(NODES.1),
-            bytes: shape().bytes,
+            bytes,
             state: setup.state.clone(),
             limit_s: 160,
             wc_manifest: PathBuf::new(),
@@ -136,7 +140,44 @@ impl Cell {
         (tenured, judged)
     }
 
-    fn handed_back(&self) {
+    pub(super) fn commanded<T: Send>(
+        &self,
+        (rig, doubled): (&mut Sim<'_>, &mut Doubled),
+        (run, workload): (Run<'_>, &[u8]),
+        commands: impl FnOnce() -> T + Send,
+    ) -> (Tenured, T) {
+        use super::super::cell::commands::readied;
+        use super::super::cell::exercise::tenure_record;
+        use super::super::cell::tools::sha256_of;
+        use super::commands_tests::{Raised, SPAN};
+        let ordinal = run.ordinal;
+        self.started(ordinal);
+        self.lodge("tenure", ordinal, tenure_record(&self.base, ordinal));
+        readied(&self.base, ordinal, &sha256_of(workload)).unwrap();
+        let requested = std::sync::atomic::AtomicBool::new(false);
+        let open = self.base.state.join(record_name("open", ordinal));
+        let (tenured, done) = std::thread::scope(|threads| {
+            let client = threads.spawn(|| {
+                let _requested = Raised(&requested);
+                let begun = std::time::Instant::now();
+                while !open.exists() && begun.elapsed() < SPAN {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                commands()
+            });
+            let run = Run {
+                requested: Some(&requested),
+                stops_at_open: false,
+                ..run
+            };
+            let tenured = tenured_by(rig, doubled, &self.setup, run);
+            (tenured, client.join().unwrap())
+        });
+        self.ended(ordinal, &tenured);
+        (tenured, done)
+    }
+
+    pub(super) fn handed_back(&self) {
         std::fs::remove_file(self.base.state.join("mappings")).unwrap();
     }
 
@@ -176,7 +217,7 @@ fn spare_device(cell: &Cell) -> Device {
     Device {
         serial: serial(SPARE),
         namespace: NODES.1.to_owned(),
-        size: shape().bytes + (1 << 20),
+        size: cell.base.bytes + (1 << 20),
         step: Step::Bind,
         bound: None,
         resolved: None,

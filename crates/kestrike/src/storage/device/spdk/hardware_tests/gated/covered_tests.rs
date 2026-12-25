@@ -458,3 +458,201 @@ fn the_command_runs_the_step_behind_a_status_0_of_the_cell_s_check() {
     let other = command.find("exit => exit,");
     assert!(cell < step && step < other && cell.is_some(), "{command}");
 }
+
+const KEYS: u64 = 12;
+const WORKLOAD: &[u8] = include_bytes!("../cell/fixtures/workload.json");
+const FIXTURE: &str = "src/storage/device/spdk/hardware_tests/cell/fixtures/workload.json";
+
+type Plant = fn(&Cell);
+
+struct Checked {
+    exit: i32,
+    result: Option<Value>,
+    lines: usize,
+    rows: Vec<Line>,
+    acts: Acts,
+    behind: u64,
+}
+
+fn tagged_result(text: &str) -> Option<Value> {
+    let line = text.lines().find_map(|line| line.strip_prefix("RESULT "))?;
+    serde_json::from_str(line).ok()
+}
+
+/// `whole_cycle` runs the exercise's cycle through the cell's own commands over the simulated disk: the gated
+/// owner's tenure on the volume ahead with the cell's `fill`, the change, `plant`, and the gated owner's tenure
+/// on the spare with the gated check's composition, the cell's `check` and then the step, under `arm`.
+fn whole_cycle(plant: Plant, arm: Option<&str>) -> Option<Checked> {
+    use std::collections::HashMap;
+    use std::ffi::OsString;
+
+    use super::super::cell::binding::Host;
+    use super::super::cell::commands::{self, Var, own_euid};
+    use super::super::cell::inputs::Reader;
+    use super::super::cell::measure::{Stopped, clock_us};
+    use super::check::{Witness, check_under};
+    use super::owner_tests::Run;
+    let host = Host::system();
+    if host.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("skipped: the commands need the host's PID namespace");
+        return None;
+    }
+    let mut cell = Cell::sized(1 << 30);
+    let exercise = Exercise {
+        workload: std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(FIXTURE),
+        keys: KEYS,
+        ..exercise(&cell.base, Event::Replace, Arm::Event)
+    };
+    let (acts, _) = exercise.loaded().unwrap();
+    assert!(
+        !invalidated(&acts).is_empty(),
+        "premise: an invalidated key"
+    );
+    let counted = super::commands::counted(&acts);
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut ahead, _) = rig(&arena);
+    let run = Run {
+        pattern: counted,
+        keys: KEYS,
+        ..Run::of(1)
+    };
+    let filling = || commands::filled(&exercise, commands::remote);
+    let on = (&mut ahead, &mut Doubled::new());
+    let (tenured, filled) = cell.commanded(on, (run, WORKLOAD), filling);
+    assert_eq!(
+        (tenured.open, &tenured.stopped, filled),
+        (Opened::Cold, &Stopped::Clean, 0),
+        "premise: {tenured:?}"
+    );
+    cell.handed_back();
+    act(&mut cell).unwrap();
+    plant(&cell);
+    cell.presented(SPARE);
+
+    let base = &cell.base;
+    let mut words: HashMap<String, String> = [
+        ("RUN", base.run.clone()),
+        ("CYCLE", base.cycle.to_string()),
+        ("DEVICE", base.device.to_str().unwrap().to_owned()),
+        ("BYTES", base.bytes.to_string()),
+        ("STATE", base.state.to_str().unwrap().to_owned()),
+        ("LIMIT_S", base.limit_s.to_string()),
+        ("WC_MANIFEST", "/etc/kestrike/wc.json".to_owned()),
+        ("WORKLOAD", exercise.workload.to_str().unwrap().to_owned()),
+        ("SEED", SEED.to_string()),
+        ("KEYS", KEYS.to_string()),
+        ("EVENT", "replace".to_owned()),
+    ]
+    .into_iter()
+    .map(|(name, word)| (Reader::name(name), word))
+    .collect();
+    if let Some(arm) = arm {
+        words.insert(Reader::name("ARM"), arm.to_owned());
+    }
+    let var = |name: &str| words.get(name).map(OsString::from);
+    let checking = || {
+        let caller = (own_euid(), (0, &host));
+        let seams = (commands::answering, commands::remote);
+        let cell = |var: Var<'_>, printed: &mut Vec<u8>, _: &Witness| match commands::check_as(
+            var,
+            caller,
+            seams,
+            &mut clock_us,
+            printed,
+        ) {
+            0 => covered_as(var, caller, commands::remote, printed),
+            exit => exit,
+        };
+        let mut out = Vec::new();
+        let exit = check_under(&var, own_euid(), cell, &mut out);
+        (exit, String::from_utf8(out).unwrap())
+    };
+    let (mut spare, _) = rig(&arena);
+    let run = Run {
+        pattern: counted,
+        keys: KEYS,
+        ..cell.on(SPARE, 2)
+    };
+    let on = (&mut spare, &mut Doubled::new());
+    let (tenured, (exit, out)) = cell.commanded(on, (run, WORKLOAD), checking);
+    assert_eq!(tenured.open, Opened::Cold, "{tenured:?}");
+    let rows = Book::open(&base.state, &exercise.header()).unwrap();
+    let behind = super::owner_tests::record(&cell.setup, "cell-open.2")["session"].as_u64();
+    Some(Checked {
+        exit,
+        result: tagged_result(&out),
+        lines: out.lines().filter(|line| !line.is_empty()).count(),
+        rows: rows.unwrap().0.lines,
+        acts,
+        behind: behind.unwrap(),
+    })
+}
+
+fn reason(checked: &Checked) -> (i32, Option<bool>, Option<&str>) {
+    let result = checked.result.as_ref();
+    (
+        checked.exit,
+        result.and_then(|result| result["ok"].as_bool()),
+        result.and_then(|result| result["reason_code"].as_str()),
+    )
+}
+
+/// The cycle through the cell's own commands passes: the check prints its two lines with `ok` true behind a
+/// cold open, and the ledger's rows under the spare's session are the refills of the keys whose last act on
+/// the volume ahead is a fill, one each. The step's fills at the covered versions leave no row.
+#[test]
+fn the_whole_cycle_passes_and_the_ledger_takes_the_refills_alone() {
+    let Some(checked) = whole_cycle(|_| {}, None) else {
+        return;
+    };
+    assert_eq!(checked.exit, 0);
+    let result = checked.result.as_ref().expect("a RESULT line");
+    assert_eq!(
+        (
+            result["ok"].as_bool(),
+            result["open"].as_str(),
+            checked.lines
+        ),
+        (Some(true), Some("cold"), 2),
+        "{result}"
+    );
+    let acts = &checked.acts;
+    let (ahead, behind): (Vec<&Line>, Vec<&Line>) =
+        (checked.rows.iter()).partition(|line| line.session != checked.behind);
+    assert_eq!(ahead.len(), acts.steps().count());
+    let refilled: Vec<(Op, u64)> = behind.iter().map(|line| (line.op, line.key)).collect();
+    let live: Vec<(Op, u64)> = (0..acts.keys)
+        .filter(|&key| acts.fate(key) != Fate::Invalidated)
+        .map(|key| (Op::Fill, key))
+        .collect();
+    assert_eq!(refilled, live);
+}
+
+/// The same cycle with one thing planted. With the generation record of the judged start removed, the check
+/// reads `check:4`. With the coverage pages emptied behind the flip, the spare acknowledges a covered fill and
+/// the check reads `check:covered-fill`. Under the control arm the same emptied pages leave the cell's result
+/// standing: that arm sends no covered fill.
+#[test]
+fn the_whole_cycle_reads_rule_4_without_its_record_and_covered_fill_without_the_coverage() {
+    let unrecorded: Plant = |cell| {
+        std::fs::remove_file(cell.base.state.join("cell-generation.2")).unwrap();
+    };
+    let lost: Plant = |cell| assert!(emptied(cell) > 0, "premise: the pages held invalidations");
+    let rows: [(Plant, Option<&str>, (bool, &str)); 3] = [
+        (unrecorded, None, (false, "check:4")),
+        (lost, Some("event"), (false, COVERED)),
+        (lost, Some("control"), (true, "opened fresh")),
+    ];
+    for (plant, arm, (ok, code)) in rows {
+        let Some(checked) = whole_cycle(plant, arm) else {
+            return;
+        };
+        assert_eq!(
+            reason(&checked),
+            (0, Some(ok), Some(code)),
+            "{arm:?}: {:?}",
+            checked.result
+        );
+        assert_eq!(checked.lines, 2, "{arm:?}");
+    }
+}
