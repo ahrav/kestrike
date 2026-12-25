@@ -653,17 +653,28 @@ lane fails where either judgment refuses.
 Each declaration names its own herd7 version, model, options and the digest of
 each file of the model's closure in herd7's library, and the judge holds its
 set's run to them. One judge serves both sets with one set of rules: the
+declared options are `-model`, the declared model, `-speedcheck` and `false`,
+so herd7 runs the model whose closure the declaration pins; the declared
+closure holds that model's digest; the
 recorded identity equals the declaration, each recorded command is the
 identified herd7 with exactly the declared options on the set's committed
 litmus file, each test has one completed result with the declared header,
-condition and outcome, and the base and variant rules of
+condition and outcome over one final state at least, and the base and variant
+rules of
 `crates/kestrike-tools/src/rc11/relation.rs` hold. A base is declared `Never`,
 each of its fences is dropped alone by a variant, and one variant at least is
 `Sometimes`. A fence is an `atomic_thread_fence` statement in a C test and a
-`DMB` instruction in an AArch64 test. To add a set, add its row to `SETS` of
-`crates/kestrike-tools/src/rc11/mod.rs` and its name to `RC11_SETS` of
-`scripts/rust-lane.sh`; a case of `rc11_declaration` holds the two lists
-equal.
+`DMB` instruction in an AArch64 test. To add a set, add its row to `SETS` and
+its name to `SET_NAMES` of `crates/kestrike-tools/src/rc11/mod.rs`, to the
+help of `crates/kestrike-tools/src/rc11/command.rs` and to `RC11_SETS` of
+`scripts/rust-lane.sh`; a case of `rc11_declaration` holds the script's list
+equal to `SETS`.
+
+Ahead of each set's runs the lane unlinks that set's `herd-*` records, its
+`exit.txt`, the identity step's log and a link at its graph directory, so a
+record of an earlier run, a link or a FIFO left at one of those names is gone
+before the lane opens the name. A name made while the run goes is opened as
+it stands.
 
 Each judgment writes `report.json` and `receipt.json` into its set's evidence
 directory, and the receipt of the set `aarch64` names the set in `module`.
@@ -682,12 +693,17 @@ clock daemon's segment against one attempt of the segment reader: a writer
 that stores the odd generation with release, runs a full barrier (`DMB ISH`),
 stores the body and stores the even generation with release, and a reader
 that loads the header, the body and the header again with a load barrier
-(`DMB ISHLD`) between each two. A pass shows that herd7's `aarch64.cat`
-forbids, for those instruction sequences with one update and with two, a
-reader that reads one even generation twice around a body that is not that
-generation's own, and that each control reaches that outcome: the writer
-without its fence, the reader without either of its two load barriers, a
-plain store of the even generation, and a load barrier in the fence's place.
+(`DMB ISHLD`) between each two. The tests take that writer as given: they
+read no executable, and which writer the reader trusts is the reader's own
+rule, `Host::writer_stores_ordered` of
+`crates/kestrike/src/storage/portable/segment_v2.rs`. A pass shows that
+herd7's `aarch64.cat` forbids, for those instruction sequences with one
+update and with two, a reader that reads one even generation twice around a
+body that is not that generation's own, and that each of five controls
+reaches that outcome with one update: the writer without its fence, the
+reader without its opening load barrier, the reader without its closing one,
+a plain store of the even generation, and a load barrier in the fence's
+place.
 
 A pass of the set `aarch64` leaves out:
 
@@ -708,13 +724,13 @@ A pass of the set `aarch64` leaves out:
 
 The slowest test of the set `aarch64` is
 `K6-clock-writer-fenced-two-updates`, the fenced writer with two updates. On
-an aarch64 host (Neoverse V2, 32 CPUs) it ran 3.07, 3.09 and 3.08 seconds in
-three runs under herd7 7.58, of the lane's limit of 1 minute a test, and each
-other test of the set under 1 second. It holds the body as one word: with two
-words it ran 27.70, 27.72 and 27.74 seconds there, which a host at half that
-speed does not finish inside the limit. Where a test meets the limit, the
-lane records exit 124 for it, the judge reads the run as incomplete and exits
-3, and the lane fails with
+an aarch64 host (Neoverse V2, 32 CPUs) it ran 3.07, 3.09 and 3.08 seconds of
+wall time in three runs under herd7 7.58, of the lane's limit of 1 minute a
+test, and each other test of the set under 1 second. It holds the body as one
+word: with two words it ran 27.70, 27.72 and 27.74 seconds there, close to
+half the limit. Where a test of the set `aarch64` meets the limit and the
+judgment of the set `rc11` passes, the lane records exit 124 for the test,
+the judge reads the run as incomplete and exits 3, and the lane fails with
 `the aarch64 judgment refused: <test> was interrupted (exit 124)` in
 `failure.txt` and in its summary; `aarch64/report.json` holds the verdict
 `incomplete` and `aarch64/receipt.json` the completion `timeout`, and the

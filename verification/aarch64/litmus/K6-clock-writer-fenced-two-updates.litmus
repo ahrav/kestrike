@@ -1,6 +1,7 @@
 AArch64 K6-clock-writer-fenced-two-updates
-(* Two fenced updates in a row against one attempt of the reader, so the
-   reader's two header loads can stand on either side of a whole update.
+(* Two updates in a row by a writer that holds a fence behind each odd
+   store, against one attempt of the reader, so the reader's two header
+   loads can stand on either side of a whole update.
    Events: P0 is the writer, twice a store-release of an odd generation,
    the full barrier DMB ISH, the body store and a store-release of the
    even generation: 3 and 4 over the body 1, then 5 and 6 over the body

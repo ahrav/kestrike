@@ -1,6 +1,6 @@
 AArch64 K0-clock-writer-fenced
-(* The clock daemon's update of its segment against one attempt of the
-   reader, with the writer's fence.
+(* One update of the clock daemon's segment by a writer that holds a
+   fence behind its odd store, against one attempt of the reader.
    Events: P0 is the writer, a store-release of the odd generation 3, the
    full barrier DMB ISH, the two body stores and a store-release of the
    even generation 4; P1 is the reader, its opening header load, DMB
