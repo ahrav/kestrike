@@ -102,7 +102,9 @@ pub struct Header {
     /// its owner processes counted them: its agent adds each accepted status's increase of `io`, and the whole
     /// count of a tenure's first status, since the agent started.
     pub io: u64,
-    /// Requests the sender answered since boot.
+    /// The sender's total of requests answered, as the statuses of its owner processes counted them: its agent adds
+    /// each accepted status's increase of `completions`, and the whole count of a tenure's first status, since the
+    /// agent started.
     pub completions: u64,
     /// The sum of `pending` over the sender's fresh statuses when it built the heartbeat: the live requests of its
     /// owner processes, the payload and metadata device commands their volumes held, and each Report a volume had
