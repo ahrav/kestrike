@@ -752,6 +752,20 @@ fn the_successor_restarts_on_the_store_it_wrote_and_its_record_keeps_its_first_r
     );
     parsed.held_to(&opening(&again.setup.state, 2)).unwrap();
     assert_eq!(again.drivers, 1);
+    let dir = &again.setup.state;
+    for ordinal in [1, 2] {
+        std::fs::write(dir.join(format!("cell-start.{ordinal}")), "{}\n").unwrap();
+    }
+    assert_eq!(
+        successor::recorded(dir, false),
+        0,
+        "a warm restart passes the start's verdict"
+    );
+    assert_eq!(
+        successor::recorded(dir, true),
+        1,
+        "a restart's record behind a takeover's start"
+    );
 }
 
 #[test]
@@ -1130,7 +1144,7 @@ fn the_reader_holds_each_member_of_the_record_to_its_form() {
         alter(&mut altered);
         assert!(Record::parse(&format!("{altered}\n")).is_err(), "{what}");
     }
-    let unheld: [(&str, Alter); 10] = [
+    let unheld: [(&str, Alter); 12] = [
         ("enroll", |value| value["acts"][1]["outcome"] = "ok".into()),
         ("mark ahead", |value| value["acts"][5]["at_us"] = 1.into()),
         ("mark stale", |value| {
@@ -1140,6 +1154,12 @@ fn the_reader_holds_each_member_of_the_record_to_its_form() {
         ("report", |value| value["reports"][0]["at_us"] = 1.into()),
         ("holder", |value| {
             value["former"]["pair"]["host_id"] = "03".repeat(16).into()
+        }),
+        ("former key", |value| {
+            value["former"]["pair"]["key"] = 7.into()
+        }),
+        ("own key", |value| {
+            value["successor"]["pair"]["key"] = 7.into()
         }),
         ("alone", |value| {
             value["successor"]["pair"]["host_id"] = "03".repeat(16).into()
