@@ -32,7 +32,11 @@ pub struct AuditedWriter {
 }
 
 /// A reader on AArch64 trusts a reading only when the writer's digest matches an entry's `sha256`. With the table empty, every AArch64 reading is untrusted.
-pub const AUDITED_WRITERS: &[AuditedWriter] = &[];
+pub const AUDITED_WRITERS: &[AuditedWriter] = &[AuditedWriter {
+    sha256: "3833149cd3c218ab343adfa8c2c942a22690153d7fa0d399d06ffe15ee948dbd",
+    version: "2.0.3",
+    commit: "75b754b234c7001021300a3ee10876e98cdfbc71",
+}];
 
 const _: () = assert!(
     digests_well_formed(AUDITED_WRITERS),
