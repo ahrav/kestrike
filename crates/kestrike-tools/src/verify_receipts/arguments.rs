@@ -114,7 +114,12 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     or others can write with no sticky bit, is exit 2.\n\
     A stored run of the workspace, the loom or the tlc lane is judged where its evidence\n\
     holds commit.txt, which the lane writes ahead of its first build, with HEAD's commit and\n\
-    one line feed: evidence with no such record, or with another commit, is exit 2.\n\
+    one line feed: evidence with no such record, or with another commit, is exit 2, and so is\n\
+    a lane receipt that binds another digest of the record than row's own read gives, or none.\n\
+    The rc11, genmc, verus, kani, tlc and quint lanes record their own end behind their judge.\n\
+    credit, aggregate and row take a credited receipt of one only beside an exit.txt of 0 and\n\
+    no failure.txt, but for a Quint join, which also passes with neither file; another end is\n\
+    tool-failure, exit 2 in row. No digest of the receipt binds the two files.\n\
     For the quint lane row judges a record on a stored lane run alone: with no EVIDENCE it is\n\
     exit 2, and exact tests are exit 2. A run of one job is judged in the evidence directory\n\
     its runner wrote, and a join of shards as the run its shards name: the caller's\n\
@@ -149,13 +154,12 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     directory or an intact copy of it, with the receipt the lane's judge saved there. A run\n\
     that the lane's judge refused as a whole attributes no case: one that the lane's limit\n\
     stopped is exit 3, and every other is exit 2 with the lane's reason, under --mutant as\n\
-    well. A credited receipt gives a verdict where the lane ended on it: an\n\
-    exit.txt of the evidence that records another exit than 0, and a failure.txt there, are\n\
-    exit 2. An entry directly under tla/ whose name ends in .tla or .cfg and that is no\n\
+    well. An entry directly under tla/ whose name ends in .tla or .cfg and that is no\n\
     regular file of the checkout and of HEAD is exit 2, ahead of the lane and at the run's\n\
     close. With no EVIDENCE row runs the hosted tlc job's two steps in a clean copy\n\
     under the caller's home directory, where the lane keeps the pinned JDK and TLA+ tools jar\n\
-    and checks both against the digests of verification/tlc/expected.json; a cold cache needs\n\
+    and compares both with the digests of verification/tlc/expected.json ahead of its first\n\
+    start of either; a cold cache, or a cached tool that differs, needs\n\
     GH_TOKEN, and the run takes the lane's whole time. A case's entry in a detail is its name\n\
     with ok for a check that completes, and otherwise with the outcome line its case declares.\n\
     There --mutant reruns nothing. Of the record's controls it takes the one whose case\n\

@@ -4132,7 +4132,9 @@ that starts elsewhere writes no record, and its run is judged from no
 stored evidence. The lane's receipt binds the record's digest, and the
 receipt step and the TLC lane's judge refuse a record of another commit
 than the revision they write, as where a checkout moved between the lane
-and the receipt step. A scratch copy stands under `TMPDIR`, which names a
+and the receipt step. `row` reads the record once and holds the judged
+receipt to the digest of those bytes: a receipt that binds no digest of
+the record, or another, is exit 2. A scratch copy stands under `TMPDIR`, which names a
 directory that the caller alone controls: one that another user owns or
 can write, a plain `/tmp` among them, is exit 2. Every run, one on a stored
 lane run among them, stages the files of the admission's census under
@@ -4279,10 +4281,9 @@ limit stopped is an incomplete one, exit 3, and `row` ends every other
 at exit 2 with the lane's reason, under `--mutant` as well, and a live
 run of the lane gives no exit 1.
 The lane's judge saves its receipt inside the lane, so a credited receipt
-gives a verdict only where the lane ended on it: an `exit.txt` of the
-evidence that records another exit than `0`, as behind a stop, and a
-`failure.txt` there, which a lane that fails behind its judge writes, are
-exit 2. `row` lists the entries directly under `tla/` whose names end in
+gives a verdict only where
+[the lane's own end](#lane-evidence-and-flaky-tests) is that credit, and
+every other end is exit 2. `row` lists the entries directly under `tla/` whose names end in
 `.tla` or `.cfg`, the files the lane's judge reads by their names, and
 is exit 2 where one of them is no regular file of the checkout and of
 the judged commit, by its name: ahead of the lane's run or of a stored
@@ -4298,9 +4299,13 @@ scratch copy under the workflow's `STABLE` and `NIGHTLY`, and judges the
 receipt that the lane's judge wrote. That run keeps the caller's home
 directory: the lane holds the pinned JDK and the TLA+ tools jar in its
 cache there, installs them on a cold cache where `GH_TOKEN` grants the
-fetch, and checks both against the digests of
-`verification/tlc/expected.json` on every run. The run takes the lane's
-whole time, up to 215 minutes. `--mutant` reruns nothing: the lane ran
+fetch, and compares both with the digests of
+`verification/tlc/expected.json` on every run, ahead of its first start
+of either. A cached tool that differs is installed anew under `GH_TOKEN`,
+and without the token the lane fails with the tool's path and starts
+nothing of the entry. The comparison covers the files as it read them; a
+process that rewrites the cache behind it is outside it. The run takes the
+lane's whole time, up to 215 minutes. `--mutant` reruns nothing: the lane ran
 each control of the record on a copy of its model with the control's
 mutation made, and a credited record is one whose controls each ended in
 their declared outcome. Of the record's controls `row` takes the one
@@ -6475,6 +6480,24 @@ pull request that cites a mutation report, follow
   cancelled lane step records exit 143 and its receipt completes as `timeout`.
   An earlier failure stays under the flaky-test policy until its reproduction
   is cited.
+- Six lanes record their own end behind their judge, which saves the receipt
+  inside the lane: `rc11`, `genmc`, `verus`, `kani`, `tlc` and `quint`. Each
+  writes `exit.txt`, with `0` behind a credit and another code behind a
+  refusal or a stop, and `failure.txt` where it fails. `verify-receipts
+  credit`, `aggregate` and `row` take a credited receipt of such a lane only
+  beside an `exit.txt` of `0` and one line feed and no `failure.txt`. They
+  refuse every other end as `tool-failure`, which is exit 2 in `row`. The
+  hosted `quint` job judges its join with no lane script, so a join's receipt
+  also passes with neither file. No digest of the receipt binds the two
+  files, which the lane writes behind the receipt, so a file copied from
+  another run reads as the lane's own. The `tlc` lane writes its `0` behind
+  its last checks, and the other five write theirs ahead of the closing lock
+  check, so one of the five that is killed between the two leaves `0`. Every
+  other lane writes no such record. The `exit.txt` of the `workspace`, the
+  `loom` and each other test lane is the test run's own exit; their receipt
+  step runs behind the lane and binds that file, and `failure.txt` where one
+  stands, by digest. The `exit.txt` of the barrier lane and of a tag
+  comparison lane is its callers' exit.
 - A lane writes into `EVIDENCE`, by default `evidence` under the directory it
   starts in. `scripts/rust-lane.sh` anchors a relative value to that
   directory and folds the `..` steps the value starts with against the
