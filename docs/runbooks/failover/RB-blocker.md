@@ -1428,7 +1428,8 @@ The code tells a volume of another format from a damaged one by the root pair:
   into the table's caller behind that record, and a table whose record holds a loss asks its driver for none at a
   later pick or stop request. The calls that hold the volume
   exclusively consume it: the start of each tick, each pick, each submit the driver accepted, a Report or a
-  preempt the driver refused, the confirming read's completion behind its authority sample, a Report's
+  preempt the driver refused, the step that holds a bootstrap for a command past its bound, the confirming read's
+  completion behind its authority sample, a Report's
   terminal ahead of its renewal, a naming read's renewal, the start and the completion of replay, a format, the
   gate's medium admission, the driver's
   service, the volume's close, the verdict ahead of a decision to drop and the fallback's loss check ask the
@@ -1444,9 +1445,12 @@ The code tells a volume of another format from a damaged one by the root pair:
   and applies the withdrawal alone, which leaves a closed readiness closed. A fill's receive, ahead of each
   further segment it takes, and a fill's publication, inside its visibility bracket behind the authority's
   admission, read the loss as a shared read does: the receive takes no further byte and the publication
-  refuses `Closed`. The owner's reply sites, behind each admission and ahead of each send, and a capture's unit,
-  encode and discard staging make such reads, and the store lane reads the driver's shared loss word immediately
-  ahead of a queued Publish's write, which a loss it reads refuses with no store request. Once the volume
+  refuses `Closed`. The owner's reply sites read the loss as a shared read does, behind an admission that passed
+  and ahead of each send; a bound ownership reply makes that one read behind the second of its two admissions, and
+  makes none where either denies. A capture's unit, encode and discard staging make such reads too. The store lane
+  reads the driver's shared loss word once for a queued Publish that carries one, ahead of the call that publishes
+  it, and a loss it reads there refuses the Publish with no store request; a Publish that carries no word reads
+  nothing. Once the volume
   consumed a loss, the
   verdict, the fallback's loss check and a shared query answer from it and ask the table nothing, and the start
   of each later tick still asks the table. A tick, a close or a housekeeping call that unwinds, in a driver
