@@ -367,15 +367,37 @@ fn an_aarch64_table_reads_as_one_thread_a_column_with_its_empty_cells_left_out()
     let one_line = once(&one_line, "1:X2=y;\n}", "1:X2=y; }");
     assert_eq!(read_table(&one_line), base);
     for (entry, held) in [
-        ("x = -1;", "x= -1;"),
+        ("x = -1;", "x=-1;"),
         ("x=-1;", "x=-1;"),
-        ("0:X4 = -1;", "0:X4= -1;"),
+        ("0:X4 = -1;", "0:X4=-1;"),
+        ("0:X4=-1;", "0:X4=-1;"),
     ] {
         let (from, state) = match entry.strip_prefix("0:") {
             Some(_) => ("0:X4=1;", base.state.replacen("0:X4=1;", held, 1)),
             None => ("x=0;", base.state.replacen("x=0;", held, 1)),
         };
         assert_eq!(read_table(&once(&table(K0), from, entry)).state, state);
+    }
+}
+
+#[test]
+fn a_negative_initializer_in_either_spelling_gives_a_base_and_its_variant_one_state() {
+    let variant = table("K1-clock-writer-fence-dropped");
+    for (from, spaced, joined, other) in [
+        ("x=0;", "x = -1;", "x=-1;", "x=-2;"),
+        ("0:X4=1;", "0:X4 = -1;", "0:X4=-1;", "0:X4=-2;"),
+    ] {
+        let base = read_table(&once(&table(K0), from, spaced));
+        assert_eq!(
+            dropped(&base, &read_table(&once(&variant, from, joined))),
+            Some(fences(&[("P0", 2)])),
+            "{from}"
+        );
+        assert_eq!(
+            dropped(&base, &read_table(&once(&variant, from, other))),
+            None,
+            "{from}: another value is another state"
+        );
     }
 }
 
@@ -403,13 +425,75 @@ fn an_aarch64_variant_drops_the_barriers_of_its_base_and_a_changed_instruction_i
 }
 
 #[test]
+fn each_replacing_control_is_the_base_with_its_one_writer_instruction_replaced() {
+    let base = read_table(&table(K0));
+    for (control, at, from, to) in [
+        (
+            "K4-clock-even-store-plain",
+            4,
+            "STLRH W5,[X0]",
+            "STRH W5,[X0]",
+        ),
+        ("K5-clock-writer-load-fence", 1, "DMB ISH", "DMB ISHLD"),
+    ] {
+        let mut wanted = base.clone();
+        assert_eq!(wanted.threads[0].body[at], from, "{control}");
+        wanted.threads[0].body[at] = to.to_owned();
+        assert_eq!(read_table(&table(control)), wanted, "{control}");
+    }
+}
+
+#[test]
+fn the_test_with_two_updates_holds_both_updates_and_a_case_for_each_of_three_generations() {
+    let read = read_table(&table("K6-clock-writer-fenced-two-updates"));
+    assert_eq!(
+        read.state,
+        "{uint16_t g=2;x=0;0:X0=g;0:X1=x;0:X3=3;0:X4=1;0:X5=4;0:X6=5;0:X7=2;0:X8=6;1:X0=g;1:X1=x;}"
+    );
+    let bodies: Vec<Vec<&str>> = read
+        .threads
+        .iter()
+        .map(|thread| thread.body.iter().map(String::as_str).collect())
+        .collect();
+    assert_eq!(
+        bodies,
+        [
+            vec![
+                "STLRH W3,[X0]",
+                "DMB ISH",
+                "STR W4,[X1]",
+                "STLRH W5,[X0]",
+                "STLRH W6,[X0]",
+                "DMB ISH",
+                "STR W7,[X1]",
+                "STLRH W8,[X0]"
+            ],
+            vec![
+                "LDRH W5,[X0]",
+                "DMB ISHLD",
+                "LDR W6,[X1]",
+                "DMB ISHLD",
+                "LDRH W8,[X0]"
+            ],
+        ]
+    );
+    assert_eq!(
+        read.condition,
+        "exists((1:X5=2/\\1:X8=2/\\~(1:X6=0))\\/(1:X5=4/\\1:X8=4/\\~(1:X6=1))\\/(1:X5=6/\\1:X8=6/\\~(1:X6=2)))"
+    );
+}
+
+#[test]
 fn aarch64_text_outside_the_read_shape_is_refused_with_its_first_broken_rule() {
     let base = table(K0);
     let row = " STR W4,[X1]     | LDR W6,[X1]     ;\n";
     let instruction = |cell: &str| {
-        format!("thread P0 holds '{cell}', which is no single straight-line instruction")
+        format!(
+            "thread P0 holds '{cell}', which is no single straight-line instruction of DMB, LDR, \
+             LDRH, STR, STRH or STLRH"
+        )
     };
-    let plants = vec![
+    let mut plants = vec![
         (
             once(&base, "AArch64 K0", "C K0"),
             "its first line is no `AArch64 NAME` line".to_owned(),
@@ -476,6 +560,28 @@ fn aarch64_text_outside_the_read_shape_is_refused_with_its_first_broken_rule() {
             ),
         ),
     ];
+    for cell in [
+        "B L0",
+        "BL L0",
+        "BR X1",
+        "BLR X1",
+        "RET",
+        "CBNZ W4,L0",
+        "TBZ W4,0,L0",
+        "TBNZ W4,0,L0",
+        "ERET",
+        "SVC 0",
+        "UDF 0",
+        "DSB ISH",
+        "ISB",
+        "NOP",
+        "LDAR W4,[X1]",
+    ] {
+        plants.push((
+            once(&base, row, &format!(" {cell} | LDR W6,[X1]     ;\n")),
+            instruction(cell),
+        ));
+    }
     for (planted, reason) in plants {
         assert_ne!(planted, base);
         let refused = program(&planted, Form::AArch64).expect_err(&reason);

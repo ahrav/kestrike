@@ -77,7 +77,7 @@ static INSTRUCTION: LazyLock<Regex> =
     LazyLock::new(|| compiled(r"([A-Z][A-Z0-9]*)(?: [A-Za-z0-9,\[\]#]+)*"));
 static BARRIER: LazyLock<Regex> = LazyLock::new(|| compiled(r"DMB [A-Z]+"));
 
-const BRANCHES: [&str; 9] = ["B", "BL", "BR", "BLR", "RET", "CBZ", "CBNZ", "TBZ", "TBNZ"];
+const MNEMONICS: [&str; 6] = ["DMB", "LDR", "LDRH", "STR", "STRH", "STLRH"];
 
 /// `compiled` anchors `pattern` at both ends, so a match is Python's `fullmatch`.
 fn compiled(pattern: &str) -> Regex {
@@ -260,21 +260,18 @@ fn statements(lines: &[String]) -> Result<(String, Vec<Thread>, usize), Unreadab
 
 /// `table` returns the state block and the threads of an AArch64 text, and the index of the line
 /// after the last row. Each row ends with `;` and holds one cell for each thread, with `|` between
-/// two cells.
+/// two cells. `table` normalizes `x = -1;` and `x=-1;` to the same state.
 fn table(lines: &[String]) -> Result<(String, Vec<Thread>, usize), Unreadable> {
     let block = "its initial state is no `{ ... }` block of `NAME=INTEGER;` and \
                  `N:REGISTER=VALUE;` items";
-    let close = lines
-        .iter()
-        .position(|line| line.ends_with('}'))
-        .filter(|_| lines.first().is_some_and(|line| line.starts_with('{')));
-    let Some(close) = close else {
+    let Some(close) = lines.iter().position(|line| line.ends_with('}')) else {
         return refused(block);
     };
     let state = compact(&lines[..=close].join(" "));
     if !TABLE_STATE.is_match(&state) {
         return refused(block);
     }
+    let state = state.replace("= -", "=-");
     let names: Vec<String> = match lines.get(close + 1) {
         Some(row) if TABLE_THREADS.is_match(row) => cells(row).map(str::to_owned).collect(),
         _ => Vec::new(),
@@ -323,8 +320,8 @@ fn cells(row: &str) -> impl Iterator<Item = &str> {
 /// `check_body` rejects a fence written twice within one run of adjacent fence lines, whose removed
 /// positions would be ambiguous. For [`Form::C`] it rejects a line that holds `atomic_thread_fence`
 /// where [`is_fence`] fails on it, a nonempty line outside [`STATEMENT`] and one that opens with a
-/// control keyword. For [`Form::AArch64`] it rejects a cell outside [`INSTRUCTION`], a mnemonic of
-/// [`BRANCHES`] and a `DMB` cell where [`is_fence`] fails on it.
+/// control keyword. For [`Form::AArch64`], `check_body` requires each instruction cell to match
+/// [`INSTRUCTION`] with a mnemonic of [`MNEMONICS`], and each `DMB` cell to pass [`is_fence`].
 fn check_body(name: &str, body: &[String], form: Form) -> Result<(), Unreadable> {
     let mut run: Vec<&str> = Vec::new();
     for line in body.iter().map(String::as_str).chain([""]) {
@@ -339,8 +336,8 @@ fn check_body(name: &str, body: &[String], form: Form) -> Result<(), Unreadable>
                 let mnemonic = INSTRUCTION.captures(line).map(|found| found[1].to_owned());
                 (
                     mnemonic.as_deref() == Some("DMB"),
-                    mnemonic.is_some_and(|mnemonic| !BRANCHES.contains(&mnemonic.as_str())),
-                    "instruction",
+                    mnemonic.is_some_and(|mnemonic| MNEMONICS.contains(&mnemonic.as_str())),
+                    "instruction of DMB, LDR, LDRH, STR, STRH or STLRH",
                 )
             }
         };
