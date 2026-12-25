@@ -293,12 +293,13 @@ impl Cycle {
             clean: clean(dir, last, &noted, &self.base).unwrap(),
             event,
             peer: None,
+            boundary: None,
             start_us: None,
         };
         let (ledger, mut book) = self.ledger();
         let held = (ledger, &mut book);
         super::exercise::judged_under(&scene, held, None, &mut || None, arm)
-            .map(|(result, _)| result)
+            .map(|(result, ..)| result)
     }
 
     fn judged(
@@ -329,6 +330,7 @@ impl Cycle {
             clean: clean(dir, last, &noted, &self.base).unwrap(),
             event,
             peer: peer.and_then(|(open, ledger)| beside(open, ledger)),
+            boundary: None,
             start_us: start_reading(&start, Some(BOOT), true),
         };
         let (ledger, mut book) = self.ledger();
@@ -565,6 +567,7 @@ fn a_refused_return_reads_every_key_where_an_owner_answers_and_a_hit_fails_rule_
         clean: true,
         event: Event::Return,
         peer: None,
+        boundary: None,
         start_us: Some(0),
     };
     let (ledger, mut book) = cycle.ledger();
@@ -950,6 +953,7 @@ fn fill_ends_where_the_owner_refuses_and_check_where_no_owner_answers() {
         clean: true,
         event: Event::Plain,
         peer: None,
+        boundary: None,
         start_us: Some(0),
     };
     let (ledger, mut book) = cycle.ledger();
@@ -1002,6 +1006,7 @@ fn admitted_times_of(
             clean: clean(dir, last, &noted, &cycle.base).unwrap(),
             event: Event::Plain,
             peer: None,
+            boundary: None,
             start_us: start_reading(&start, boot, host_time),
         };
         let (ledger, mut book) = cycle.ledger();
@@ -1253,6 +1258,7 @@ fn the_workload_file_gives_the_pattern_and_the_owners_shape() {
         event: Event::Plain,
         arm: super::rules::Arm::Event,
         peer: None,
+        boundary: None,
     };
     assert_eq!(exercise.loaded(), Err("KESTRIKE_CELL_BYTES".to_owned()));
     exercise.base.bytes = 1 << 30;
@@ -1290,6 +1296,7 @@ fn the_kind_word_comes_with_the_pattern_and_shape_of_the_same_bytes() {
         event: Event::Plain,
         arm: super::rules::Arm::Event,
         peer: None,
+        boundary: None,
     };
     exercise.base.bytes = 1 << 30;
     let text = include_str!("fixtures/workload.json");
@@ -1347,6 +1354,7 @@ fn a_kinded_shape_that_holds_a_pair_is_planned_on_that_pair() {
             event: Event::Plain,
             arm: super::rules::Arm::Event,
             peer: None,
+            boundary: None,
         };
         exercise.base.bytes = 1 << 30;
         let text = include_str!("fixtures/workload.json");
@@ -2335,6 +2343,7 @@ fn a_warm_open_under_a_higher_generation_fails_rule_4() {
             clean: true,
             event: Event::Replace,
             peer: None,
+            boundary: None,
             start_us: None,
         };
         let lines = ledger.lines.len();
@@ -2549,6 +2558,7 @@ fn a_workload_past_one_mebibyte_or_of_no_regular_file_is_refused() {
         event: Event::Plain,
         arm: super::rules::Arm::Event,
         peer: None,
+        boundary: None,
     };
     exercise.base.bytes = 1 << 30;
     std::fs::write(&exercise.workload, padded(1 << 20)).unwrap();
@@ -3300,6 +3310,7 @@ fn check_refuses_a_peer_of_another_seed_before_its_first_request() {
         clean: true,
         event: Event::Successor,
         peer: beside(&peer, &foreign),
+        boundary: None,
         start_us: Some(0),
     };
     let (ledger, mut book) = cycle.ledger();
@@ -4171,6 +4182,7 @@ fn a_book_one_byte_short_of_a_row_s_room_sends_no_request_in_fill_and_in_check()
             clean: false,
             event: Event::Plain,
             peer: None,
+            boundary: None,
             start_us: None,
         };
         check(
@@ -4229,6 +4241,7 @@ fn a_refused_record_that_names_a_session_leaves_the_reads_unpinned_and_a_hit_fai
         clean: true,
         event: Event::Return,
         peer: None,
+        boundary: None,
         start_us: Some(0),
     };
     for hits in [false, true] {
