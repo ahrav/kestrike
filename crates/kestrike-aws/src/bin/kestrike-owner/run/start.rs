@@ -62,7 +62,7 @@ use std::fmt::Display;
 use std::io::{self, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use kestrike::bind::{BootMarkRefusal, FreshRecords, Host, Metadata, OwnerLock};
 use kestrike::failover::assignment::Content;
@@ -84,7 +84,7 @@ use kestrike::storage::{CpuSet, EngineBudget, LinuxPlatform, Storage};
 
 use super::exits::{End, LABELS, usage, word};
 use super::hold::{Parked, hold, in_reach};
-use super::lines::{Lines, written};
+use super::lines::{Lines, kept_panic, quiet_panics, written};
 use super::stage::Stage;
 use super::tenure::{Cycle, Outcome, Parts, incarnation};
 
@@ -142,8 +142,8 @@ pub(crate) struct Start<'a> {
 /// is asked to contain the process while the run's thread stands inside the bring-up can write its cause
 /// (`hold`).
 ///
-/// The run stands under the process's quiet panic hook ([`quiet_panics`]). A panic that no boundary of the
-/// run took comes back here as an unwind, behind every custody the run held or kept: its text is written
+/// The run stands under the process's quiet panic hook (`lines::quiet_panics`). A panic that no boundary of
+/// the run took comes back here as an unwind, behind the drop of what the run held: its text is written
 /// then, and the unwind goes on.
 pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
     let (word, words) = words.split_first()?;
@@ -156,7 +156,7 @@ pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
     match catch_unwind(AssertUnwindSafe(run)) {
         Ok(status) => Some(status),
         Err(unwound) => {
-            if let Some(panicked) = PANICKED.get() {
+            if let Some(panicked) = kept_panic() {
                 let _ = writeln!(io::stderr(), "kestrike-owner: run: {panicked}");
             }
             resume_unwind(unwound)
@@ -180,28 +180,6 @@ pub(crate) fn permits_format(content: Content) -> Result<(), String> {
              brings a volume up to no expected content"
         )),
     }
-}
-
-/// The first panic of the process behind [`quiet_panics`]: its place and message, as one line.
-static PANICKED: OnceLock<String> = OnceLock::new();
-
-/// A panic's text as the one line the run names it by: `text` is the hook's information as it prints,
-/// the place and then the message, on lines of their own.
-pub(crate) fn panicked(text: &str) -> String {
-    let words: Vec<&str> = text.lines().map(str::trim).collect();
-    format!("a panic stood: {}", words.join(" "))
-}
-
-/// Sets the process's panic hook to one that writes to no descriptor and keeps the first panic's place and
-/// message in memory. The incarnation function contains a panic of the owner's thread and goes on to its
-/// teardown and the caller's stop, and it runs the process's hook on that thread first: the default hook
-/// writes to standard error there, a write that can wait on a reader while the thread holds a device. The
-/// run's end names the kept text on standard error through its handoff, and the cause of a kept process
-/// holds it. The hook is the process's own, so no case sets it: the cases of one test process share theirs.
-fn quiet_panics() {
-    std::panic::set_hook(Box::new(|information| {
-        let _ = PANICKED.set(panicked(&information.to_string()));
-    }));
 }
 
 /// The run of `words` on `host`, with the lines of an end ahead of its handoffs on `err` and its handoffs
@@ -247,8 +225,7 @@ pub(crate) fn left(up: impl FnOnce() -> Ended<Outcome, String>) -> Custody<((End
             std::mem::forget(unwound);
             let why = "the dataplane's start, the incarnation behind it or its release unwound, and no whole \
                        release is proven; a device may be left in reach of memory";
-            let panicked = PANICKED.get().map(|panicked| format!("; {panicked}"));
-            return Custody::Kept(format!("{why}{}", panicked.unwrap_or_default()));
+            return Custody::Kept(why.to_owned());
         }
     };
     let reach = in_reach(&ended);
@@ -318,7 +295,7 @@ pub(crate) fn guarded<T>(
 /// (`Lines::finish`), and returns the status of the end as the one rule for an unwritten line reads it from
 /// the end and the tallies (`lines::written`).
 pub(crate) fn finished(end: End, line: impl Display, lines: Lines) -> u8 {
-    if let Some(panicked) = PANICKED.get() {
+    if let Some(panicked) = kept_panic() {
         lines.say(panicked);
     }
     lines.say(line);

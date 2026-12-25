@@ -9,10 +9,18 @@
 //! their own ([`written`]), by its status. The three signals a
 //! write to a descriptor can be answered with are ignored for the process ahead of every lab word, by the
 //! binary's entry, so a refused write fails as a write on every thread.
+//!
+//! A panic writes nothing either. The incarnation function contains a panic of the owner's thread and goes
+//! on to its teardown and its caller's stop, and the process's panic hook runs on that thread first: the
+//! default hook writes to standard error there, a write that can wait on a reader while the thread holds a
+//! device. So the process's own run sets a hook that keeps the first panic's text in memory
+//! ([`quiet_panics`]), cut to a bound a handoff takes whole, and the text is written where a line of the
+//! run is: by the run's end, through standard error's handoff, and in the line of a kept process.
 
 use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::AsFd;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use kestrike::native::{Handoff, Tally};
@@ -93,6 +101,44 @@ impl Lines {
         }
         (out, err.finish(drain))
     }
+}
+
+/// The first panic of the process behind [`quiet_panics`]: its place and message, as one line.
+static PANICKED: OnceLock<String> = OnceLock::new();
+
+/// The longest text of a panic the process keeps, in bytes: a quarter of the longest line a handoff takes,
+/// so a line that holds it is taken whole.
+const PANIC_BYTES: usize = LINE_BYTES / 4;
+
+/// A panic's text as the one line the run names it by: `text` is the hook's information as it prints, the
+/// place and then the message, on lines of their own. A text longer than [`PANIC_BYTES`] is cut at the
+/// last character's boundary inside them, and the line says that it is cut.
+pub(crate) fn panicked(text: &str) -> String {
+    let words: Vec<&str> = text.lines().map(str::trim).collect();
+    let whole = words.join(" ");
+    let mut end = whole.len().min(PANIC_BYTES);
+    while !whole.is_char_boundary(end) {
+        end -= 1;
+    }
+    let cut = match end < whole.len() {
+        true => format!(" (cut at {PANIC_BYTES} bytes)"),
+        false => String::new(),
+    };
+    format!("a panic stood: {}{cut}", &whole[..end])
+}
+
+/// Sets the process's panic hook to one that writes to no descriptor and keeps the first panic's place and
+/// message in memory, of whichever thread. The hook is the process's own: the process's run sets it, and
+/// no case of a test process that runs other cases does, since such cases share one hook.
+pub(crate) fn quiet_panics() {
+    std::panic::set_hook(Box::new(|information| {
+        let _ = PANICKED.set(panicked(&information.to_string()));
+    }));
+}
+
+/// The text of the first panic the process's hook kept, where it kept one.
+pub(crate) fn kept_panic() -> Option<&'static str> {
+    PANICKED.get().map(String::as_str)
 }
 
 /// Offers `line` to `err`, the handoff in front of standard error, as one of the run's own lines.

@@ -19,7 +19,7 @@
 
 use std::cell::Cell;
 use std::ffi::OsString;
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -52,11 +52,9 @@ use kestrike::storage::store::{
 use kestrike::storage::{BufferConfigError, CpuSet, ServingClock};
 
 use super::exits::{ENDS, End, LABELS, usage, word};
-use super::hold::in_reach;
-use super::lines::Lines;
-use super::start::{
-    Custody, Start, Words, closed, finished, guarded, left, on, panicked, permits_format,
-};
+use super::hold::{hold, in_reach};
+use super::lines::{Lines, kept_panic, panicked, quiet_panics};
+use super::start::{Custody, Start, Words, closed, finished, guarded, left, on, permits_format};
 use super::tenure::{Cycle, Outcome, Parking, Turns, lane_behind, park, reading};
 use crate::lab_tests::{identity_host, lab_host, locking, snapshot, spawning, verified};
 
@@ -1657,6 +1655,9 @@ const LIMIT_CASE: &str = "run::tests::a_run_whose_standard_output_is_a_file_at_i
 /// The case whose child raises its own stop request inside the run's end.
 const TERM_CASE: &str =
     "run::tests::a_stop_request_inside_the_run_s_end_sets_its_flag_and_the_run_returns_its_status";
+/// The case whose child keeps a panic as the process's own run does.
+const KEPT_CASE: &str =
+    "run::tests::a_kept_process_s_line_and_a_run_s_end_each_name_the_panic_the_process_kept";
 /// The case whose child answers a lab word with its standard error a regular file at its soft size limit.
 const UNPROTECTED_CASE: &str = "run::tests::a_lab_word_answered_under_a_file_size_limit_ends_with_its_status_and_not_on_a_signal";
 
@@ -1868,9 +1869,12 @@ fn unprotected() {
         let _filed = swapped(file.as_fd(), io::stderr().as_fd());
         ["run", "reset"].map(|word| crate::answered(&words(&[word])))
     };
-    // The answer to `run` set the process's quiet panic hook; the child takes the default one back, so
-    // that an assertion that fails below prints.
+    // The answer to `run` set the process's quiet panic hook: a panic the child contains is kept. The
+    // child then takes the default hook back, so that an assertion that fails below prints.
+    let contained = std::panic::catch_unwind(|| panic!("contained behind the answer"));
+    let kept = kept_panic().map(|kept| kept.ends_with(": contained behind the answer"));
     drop(std::panic::take_hook());
+    assert_eq!((contained.is_err(), kept), (true, Some(true)));
     assert_eq!(file.metadata().expect("the file's size").len(), size);
     let refused = [Some(2), Some(2)];
     assert_eq!(answers, refused, "`run` and `reset`, each refused");
@@ -1950,15 +1954,78 @@ fn a_run_whose_standard_output_is_a_file_at_its_size_limit_ends_with_the_unwritt
     assert!(reports.iter().any(|said| said == "ended 8"), "{reports:?}");
 }
 
-/// The text the quiet panic hook keeps is one line: the hook's information prints a panic's place and then
-/// its message on lines of their own, and the run names the panic in one line of standard error. A text
-/// kept with its line feeds would break the run's line in two.
+/// The text the quiet panic hook keeps is one line a handoff takes whole: the hook's information prints a
+/// panic's place and then its message on lines of their own, and the run names the panic in one line of
+/// standard error. A text above 1,024 bytes is cut there, or at the character's boundary below where the
+/// bound falls inside a character, and says that it is cut: the place takes 22 bytes of the joined text, so
+/// 1,002 of a message's bytes are kept, and 1,001 where the next character is one of two bytes. A text kept
+/// with its line feeds breaks the run's line in two, and one kept whole is a line the handoff refuses, which
+/// loses the panic and turns the run's status into the unwritten one; each fails the case.
 #[test]
 fn a_panic_s_place_and_message_are_kept_as_one_line() {
     let information =
         "panicked at crates/kestrike/src/host/serve.rs:1062:9:\nthe owner's poll\n  failed";
     let line = "a panic stood: panicked at crates/kestrike/src/host/serve.rs:1062:9: the owner's poll failed";
     assert_eq!(panicked(information), line);
+
+    let kept = |message: &str| panicked(&format!("panicked at a.rs:1:1:\n{message}"));
+    let cut = |kept: usize| {
+        let message = "x".repeat(kept);
+        format!("a panic stood: panicked at a.rs:1:1: {message} (cut at 1024 bytes)")
+    };
+    assert_eq!(kept(&"x".repeat(2_000)), cut(1_002));
+    let split = format!("{}\u{e9}{}", "x".repeat(1_001), "y".repeat(100));
+    assert_eq!(kept(&split), cut(1_001));
+    let whole = "x".repeat(1_002);
+    let uncut = format!("a panic stood: panicked at a.rs:1:1: {whole}");
+    assert_eq!(kept(&whole), uncut);
+}
+
+/// A child that keeps a panic as the process's own `run` does: it sets the process's quiet hook and contains
+/// one panic. The run's end then offers the kept text ahead of its last line, and a kept process's one line
+/// holds it between its cause and its last words. The kept process is a thread of the child that `hold`
+/// parks for good; the child reads its line from a pipe that stands as standard error for that write.
+fn panicking() {
+    quiet_panics();
+    let contained = std::panic::catch_unwind(|| panic!("the owner's poll failed"));
+    assert!(contained.is_err(), "the panic is contained");
+    let err = Kept::default();
+    let lines = patient(io::sink(), err.clone()).expect("the handoffs");
+    let status = finished(End::Rerun, "ended rerun", lines);
+    let ended = err.text();
+    let (said, saying) = io::pipe().expect("a pipe");
+    let kept = {
+        let _said = swapped(saying.as_fd(), io::stderr().as_fd());
+        std::thread::spawn(|| -> () { hold("a stop stayed unproven") });
+        let mut line = String::new();
+        let read = io::BufReader::new(&said).read_line(&mut line);
+        read.expect("the kept process's line");
+        line
+    };
+    // The default hook again, so that an assertion that fails below prints.
+    drop(std::panic::take_hook());
+    let text = "panicked at crates/kestrike-aws/src/bin/kestrike-owner/run/tests.rs:";
+    let message = ": the owner's poll failed";
+    let named = |line: &str, head: &str, tail: &str| {
+        let stood = format!("{head}a panic stood: {text}");
+        line.starts_with(&stood) && line.ends_with(&format!("{message}{tail}"))
+    };
+    let said: Vec<&str> = ended.lines().collect();
+    assert_eq!((status, said.len()), (3, 2), "{ended}");
+    assert!(named(said[0], "kestrike-owner: run: ", ""), "{ended}");
+    assert_eq!(said[1], "kestrike-owner: run: ended rerun");
+    let head = "kestrike-owner: run: a stop stayed unproven; ";
+    let tail = "; the process keeps its custody until the host is contained\n";
+    assert!(named(&kept, head, tail), "{kept}");
+}
+
+/// The panic a process kept is named where a line of the run is written ([`panicking`]): by the run's end,
+/// ahead of its last line, and in the one line of a kept process, which never reaches that end. A `hold`
+/// that appends nothing, which leaves the operator a held host with no place or message of the panic, and
+/// an end that offers no kept text each fail it.
+#[test]
+fn a_kept_process_s_line_and_a_run_s_end_each_name_the_panic_the_process_kept() {
+    child::run_through(alone, KEPT_CASE, Duration::from_secs(60), panicking);
 }
 
 /// A sink of standard error that raises the process's stop request at its first write, as a SIGTERM that
