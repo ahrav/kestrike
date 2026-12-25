@@ -96,6 +96,9 @@
 //! or holds a carriage return, in a bindings-only build as well. The build
 //! compares the two digests with nothing and refuses no install for them.
 //!
+//! When the build receives `SPDK_SYS_ARCHIVE_ROWS`, it requires each linked
+//! archive copy's SHA-256 digest to match the digest in its row.
+//!
 //! Each supported install has a record in `src/generated/installs`, named
 //! `<target triple>-<core>`, or `<target triple>-<core>-asan` for an install
 //! built with `--enable-asan`, where the core is the one the install's
@@ -173,6 +176,7 @@ fn main() {
     println!("cargo::rerun-if-env-changed=SPDK_PKG_CONFIG_PATH");
     println!("cargo::rerun-if-env-changed=SPDK_SYS_BINDINGS_ONLY");
     println!("cargo::rerun-if-env-changed=SPDK_SYS_ARCHIVES");
+    println!("cargo::rerun-if-env-changed=SPDK_SYS_ARCHIVE_ROWS");
     // With only search permission on `native`, Cargo reads the time of that directory alone.
     // A patch rewritten in place then reruns the script through the input `PATCHES`.
     for path in ["build.rs", "native", PATCHES, "regenerate.sh", GENERATED] {
@@ -409,6 +413,24 @@ fn main() {
     };
     let _ = fs::remove_dir_all(other);
     let (patches, copied) = installed.unwrap_or_default();
+    // When `SPDK_SYS_ARCHIVE_ROWS` is set and the digest is withheld, each linked archive copy
+    // must match the SHA-256 digest in its row.
+    let rows = lane_rows(measured.as_deref()).unwrap_or_else(|reason| fail(&reason));
+    if let Some(rows) = rows.filter(|_| withheld) {
+        for (copy, name) in &copies {
+            let standing = copy.file_name().map(|file| staged.join(file));
+            let read = standing.and_then(|file| fs::read(file).ok());
+            let digest = read
+                .map(|archive| sha256::hex(&archive))
+                .unwrap_or_else(|| {
+                    fail(&format!(
+                        "the copy of {} cannot be read",
+                        libdir.join(name).display()
+                    ))
+                });
+            select::measured(&rows, &libdir, name, &digest).unwrap_or_else(|reason| fail(&reason));
+        }
+    }
     println!("cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES={patches}");
     let archive = |name: &str| Archive {
         copy: staged.join(copy_file(name)),
@@ -497,6 +519,27 @@ fn main() {
     // The registry tests link their probes with the rustc that builds this crate.
     let rustc = env::var("RUSTC").unwrap_or_else(|_| fail("RUSTC is unset"));
     println!("cargo::rustc-env=SPDK_SYS_RUSTC={rustc}");
+}
+
+/// `lane_rows` returns `Some(rows)` for validated `SPDK_SYS_ARCHIVE_ROWS` and `None` when the
+/// variable is unset. `measured` is the value of `SPDK_SYS_ARCHIVES`, which must be the SHA-256
+/// of the rows.
+fn lane_rows(measured: Option<&std::ffi::OsStr>) -> Result<Option<String>, String> {
+    let Some(rows) = env::var_os("SPDK_SYS_ARCHIVE_ROWS") else {
+        return Ok(None);
+    };
+    let rows = rows
+        .into_string()
+        .map_err(|_| "SPDK_SYS_ARCHIVE_ROWS holds a value that is no UTF-8".to_string())?;
+    let digest = sha256::hex(rows.as_bytes());
+    match measured.and_then(std::ffi::OsStr::to_str) {
+        Some(stated) if stated == digest => Ok(Some(rows)),
+        stated => Err(format!(
+            "SPDK_SYS_ARCHIVE_ROWS holds rows with the SHA-256 {digest}, and SPDK_SYS_ARCHIVES \
+             states {}; a lane exports both from one measure",
+            stated.unwrap_or("none")
+        )),
+    }
 }
 
 fn copy_file(archive: &str) -> String {
@@ -1183,7 +1226,9 @@ impl PkgConfig {
             .map_err(|e| format!("running pkg-config: {e}"))?;
         if !out.status.success() {
             return Err(format!(
-                "no usable pkg-config metadata in {} (pkg-config {}: {})",
+                "no usable pkg-config metadata in {}, the value of SPDK_PKG_CONFIG_PATH or its \
+                 default (pkg-config {}: {}); crates/spdk-sys/native/install.sh build PREFIX makes \
+                 the install, and SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig names it",
                 self.path,
                 args.join(" "),
                 String::from_utf8_lossy(&out.stderr).trim()
