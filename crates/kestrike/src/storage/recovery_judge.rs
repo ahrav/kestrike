@@ -16,7 +16,8 @@
 //! - ENCODES-BACK: an accepted journal block sealed again from its decoded parts equals its bytes, and so does an
 //!   accepted slot of the written form encoded again from its entries. An accepted slot of the compact form, which no
 //!   build writes, loads the same entries as its encoding. A slot is accepted where every unit decodes and the load
-//!   installs every entry of it, none withheld. This holds for the image and for a copy whose differing units the
+//!   installs every entry of it, none withheld. The sealer and the encoder fill buffers that hold other bytes, so a
+//!   byte that one of them leaves unwritten differs. This holds for the image and for a copy whose differing units the
 //!   judge seals again, over which the load also runs to its end. The judge writes checksums and no write identity, so
 //!   a sealed block with an edited identity in a later sector stays refused in the copy, under checksums that hold. A
 //!   checkpoint unit of the sealed encoding stays in the copy as it is.
@@ -463,7 +464,9 @@ impl Generation {
                 };
                 let members = (&entries[..], Counted::of(&entries));
                 let (write, units) = ((crc, self.write), self.units() as u32);
-                let encoded = encode_counted(write, checkpoint, members, units, &mut Vec::new())
+                // The encode fills buffers that hold other bytes, so a byte it leaves unwritten differs.
+                let mut kept = vec![Box::new([!0; UNIT_LEN]); units as usize];
+                let encoded = encode_counted(write, checkpoint, members, units, &mut kept)
                     .expect("a slot holds the entries it loads");
                 let encoded = flat(&encoded);
                 // A slot that mixes forms is refused, so unit 0 speaks for it. The compact form alone need not encode
@@ -480,7 +483,8 @@ impl Generation {
                 let Ok(parts) = parts else {
                     return Ok(());
                 };
-                let mut again = [0; UNIT_LEN];
+                // As for a slot, the sealer fills a buffer that holds other bytes.
+                let mut again = [!0; UNIT_LEN];
                 delta::seal_under(crc, self.write, block, &packed(&parts), &mut again);
                 held(seals_to(&again, unit(bytes, at)), BLOCK)
             }),

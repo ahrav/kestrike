@@ -1,10 +1,13 @@
 //! The judge's cases: each stored generation loads whole under the judge's literals, a seeded sweep of its edits
 //! agrees, a sealed edit that a decoder accepts encodes back, the two runs of a pair of blocks and a withheld entry
-//! count as the judge states, and so do a unit's three checksums and its spare table entry. The controls run the judge
-//! over a block reader that admits a block on its magic alone, over a reader that skips the write identity of a sealed
-//! unit, and over a slot encoder that writes a word behind each row.
+//! count as the judge states, and so do a unit's three checksums and its spare table entry. Each byte of a generation
+//! edited alone under checksums that hold agrees, a slot that miscounts its rows is not accepted, and a unit of an
+//! earlier session is refused. The controls run the judge over a block reader that admits a block on its magic alone,
+//! over a reader that skips the write identity of a sealed unit, and over a slot encoder that writes a word behind
+//! each row or leaves its buffer's bytes there.
 
-use super::super::recovery::checkpoint::ROW_TAIL;
+use super::super::record::HeaderMismatch;
+use super::super::recovery::checkpoint::{ROW_TAIL, STALE_TAIL, UnitDamage};
 use super::super::recovery::compact_unit_tests::{capacity, compact_slot};
 use super::super::recovery::sealed_tests::skips_identity;
 use super::super::seeded::SplitMix64;
@@ -22,6 +25,25 @@ const INSERT_KEY: usize = HEADER + 10 + 16;
 
 /// The first byte of the key of the atomic slot's second entry, whose one row is the fifth of unit 2.
 const ROW_KEY: usize = 2 * UNIT_LEN + HEADER + 8 + 4 * 96;
+
+/// The lowest byte of the session in a unit's header, behind the key and the allocation word: the low byte of the
+/// session's epoch.
+const HEADER_EPOCH: usize = 56;
+
+/// `bytes` with every checksum of unit `at` computed again.
+fn sealed(mut bytes: Vec<u8>, at: usize) -> Vec<u8> {
+    let unit = &mut bytes.as_chunks_mut().0[at];
+    CHECKSUMS.into_iter().for_each(|crc| write_crc(unit, crc));
+    bytes
+}
+
+/// The bytes of `stored` with the header of unit `at` naming the session two epochs before its own, under checksums
+/// that hold: the unit of an earlier tenure of the reader's generation.
+fn earlier_session(stored: &Generation, at: usize) -> Vec<u8> {
+    let mut image = stored.bytes.to_vec();
+    image[at * UNIT_LEN + HEADER_EPOCH] -= 2;
+    sealed(image, at)
+}
 
 fn flipped(bytes: &[u8], at: usize) -> Vec<u8> {
     let mut bytes = bytes.to_vec();
@@ -180,15 +202,23 @@ fn a_slot_with_a_withheld_entry_is_not_compared_with_its_encoding() {
     assert_eq!(stored.judged(&image), Ok(true));
 }
 
-/// A compact slot of three units and its fifty entries, for the reader of `stored`. The first data unit holds the
-/// fewest rows a unit before the last may.
+/// A compact slot of three units and its fifty entries, for the reader of `stored`. The entries share a deadline, a
+/// lifetime and a tail that differ from each other and from zero, so a reader that takes one field for another loads
+/// other entries. The first data unit states all seven shared fields once and holds the fewest rows a unit before the
+/// last may; the last unit states none, so each of its rows holds them.
 fn compact(stored: &Generation) -> (Vec<u8>, Vec<CaptureEntry>) {
     let Format::Slot(checkpoint) = stored.format else {
         unreachable!("a compact slot is read as a slot generation");
     };
     let least = capacity(stored.write, 0);
-    let entries: Vec<_> = (0..50).map(|slot| numbered(slot, 2, 8 * slot, 1)).collect();
-    let plan = [(0, least), (0, 50 - least)];
+    let timed = |slot| CaptureEntry {
+        deadline_ns: 0x4455_6677_8899_AABB,
+        lifetime_ms: 0x3B3C_3D3E,
+        tail: 0x0234,
+        ..numbered(slot, 2, 8 * slot, 1)
+    };
+    let entries: Vec<_> = (0..50).map(timed).collect();
+    let plan = [(0x7F, least), (0, 50 - least)];
     let image = flat(&compact_slot(stored.write, checkpoint, &entries, &plan));
     assert_eq!(image[SLOT_FORM], COMPACT_FORM.to_le_bytes());
     (image, entries)
@@ -234,6 +264,99 @@ fn a_nonzero_spare_table_entry_is_the_one_difference_an_accepted_unit_may_hold()
     }
 }
 
+/// Each byte of each stored generation is edited alone, in its lowest bit and in its highest, under its unit's three
+/// checksums computed again, so the edit lies behind every checksum: in the header's identity and lengths, in a
+/// sealed unit's write identities, in a count, a form, a reserved byte, a part's header or a record's body. The judge
+/// agrees with each image. In each generation some load installs an edited entry, so the walk reaches units that a
+/// reader accepts with their edit. A reader that passes over one of these bytes accepts a unit that the sealer or the
+/// encoder writes otherwise, or reads past a unit's end. The walk takes seconds, so each generation's runs on a thread
+/// of its own.
+#[test]
+fn every_byte_of_each_stored_generation_edited_alone_under_checksums_that_hold_agrees() {
+    let walk = |(n, stored): (usize, &Generation)| {
+        let foreign = |entry: &CaptureEntry| !stored.entries.contains(entry);
+        let mut edited = 0;
+        for place in 0..stored.bytes.len() {
+            for bit in [0x01, 0x80] {
+                let mut image = stored.bytes.to_vec();
+                image[place] ^= bit;
+                let image = sealed(image, place / UNIT_LEN);
+                let judged = stored.judged(&image);
+                let at = format!("generation {n}, byte {place}, bit {bit:#04x}");
+                assert!(judged.is_ok(), "{at}: {judged:?}");
+                edited += usize::from(stored.installs(&image).iter().flatten().any(foreign));
+            }
+        }
+        assert!(edited > 0, "generation {n}");
+    };
+    std::thread::scope(|scope| {
+        for generation in GENERATIONS.iter().enumerate() {
+            scope.spawn(move || walk(generation));
+        }
+    });
+}
+
+/// Unit 0 of each stored slot counts one row or one entry more or fewer than its units hold, under checksums that
+/// hold. No such slot is accepted, and the judge agrees with each. A decode that does not hold the rows and entries
+/// it decoded to unit 0's counts accepts one, and the encoder counts what it writes.
+#[test]
+fn a_slot_whose_unit_0_miscounts_its_rows_or_entries_by_one_is_not_accepted() {
+    for (n, stored) in GENERATIONS[..2].iter().enumerate() {
+        let Format::Slot(checkpoint) = stored.format else {
+            unreachable!("the first two generations are slots");
+        };
+        // The low byte of the row count and of the entry count, each one up and one down.
+        for (count, step) in [(0, 1), (0, 0xFF), (8, 1), (8, 0xFF)] {
+            let mut image = stored.bytes.to_vec();
+            image[HEADER + count] = image[HEADER + count].wrapping_add(step);
+            let image = sealed(image, 0);
+            let at = format!("generation {n}, count {count}, step {step:#04x}");
+            assert_eq!(accepted(&stored.loaded(checkpoint, &image)), None, "{at}");
+            let judged = stored.judged(&image);
+            assert!(judged.is_ok(), "{at}: {judged:?}");
+        }
+    }
+}
+
+/// The header mismatch for which the reader of `stored` refuses unit `at` of `image`, where it refuses it for one.
+fn header_refusal(stored: &Generation, image: &[u8], at: usize) -> Option<HeaderMismatch> {
+    match stored.format {
+        Format::Slot(checkpoint) => match stored.loaded(checkpoint, image).damage?.first {
+            UnitDamage::Header { unit, mismatch } if unit as usize == at => Some(mismatch),
+            _ => None,
+        },
+        Format::Blocks(first) => {
+            let (crc, block, mut read) = (Crc32c::detect(), nth(first, at), *unit(image, at));
+            match delta::open(crc, stored.write, block, block.session, &mut read, vec![]) {
+                Err(BlockHole::Header(mismatch)) => Some(mismatch),
+                _ => None,
+            }
+        }
+    }
+}
+
+/// The reader refuses a unit of an earlier session for its session, and the judge agrees. A reader that admits every
+/// session its generation issued up to its own accepts the unit, and the sealer or the encoder writes the session it
+/// was asked for.
+#[test]
+fn a_unit_of_an_earlier_session_under_checksums_that_hold_is_refused() {
+    for (n, stored) in GENERATIONS.iter().enumerate() {
+        let expected = match stored.format {
+            Format::Slot(checkpoint) => checkpoint.session,
+            Format::Blocks(first) => first.session,
+        };
+        let found = expected - 2;
+        for at in 0..stored.units() {
+            let image = earlier_session(stored, at);
+            let refusal = header_refusal(stored, &image, at);
+            let session = HeaderMismatch::Session { expected, found };
+            assert_eq!(refusal, Some(session), "generation {n}, unit {at}");
+            let judged = stored.judged(&image);
+            assert!(judged.is_ok(), "generation {n}, unit {at}: {judged:?}");
+        }
+    }
+}
+
 /// Holds that `image` agrees with no load that installs, and that the judge returns `fails` for it over a reader that
 /// admits a block on its magic alone. A judge that panics with the same words returns no verdict and fails the case.
 fn fails_on_magic_alone(image: &[u8], fails: &'static str) {
@@ -261,13 +384,13 @@ fn control_a_reader_that_admits_a_block_on_its_magic_alone_installs_a_foreign_en
     fails_on_magic_alone(&flipped(GENERATIONS[2].bytes, INSERT_KEY + 56), foreign);
 }
 
-/// The same reader admits a block whose header names another key, and the sealer writes the block's own.
+/// The same reader admits a block whose header names another key, and one of an earlier session under checksums that
+/// hold, and the sealer writes the block's own key and session.
 #[test]
 fn control_a_reader_that_admits_a_block_on_its_magic_alone_admits_one_that_does_not_encode_back() {
-    fails_on_magic_alone(
-        &flipped(GENERATIONS[2].bytes, 16),
-        "an accepted journal block sealed again differs from its bytes",
-    );
+    let fails = "an accepted journal block sealed again differs from its bytes";
+    fails_on_magic_alone(&flipped(GENERATIONS[2].bytes, 16), fails);
+    fails_on_magic_alone(&earlier_session(&GENERATIONS[2], 0), fails);
 }
 
 /// The second sealed block carries another write identity in its second sector, under checksums that hold, and is
@@ -288,9 +411,7 @@ fn control_a_reader_that_skips_the_write_identity_admits_a_sealed_block_that_doe
 /// hold, and is damage. A reader that skips the identity accepts the slot, and the encoder writes the slot's own.
 #[test]
 fn control_a_reader_that_skips_the_write_identity_admits_a_sealed_slot_that_does_not_encode_back() {
-    let mut image = flipped(GENERATIONS[1].bytes, UNIT_LEN + 512);
-    let edited = &mut image.as_chunks_mut().0[1];
-    CHECKSUMS.into_iter().for_each(|crc| write_crc(edited, crc));
+    let image = sealed(flipped(GENERATIONS[1].bytes, UNIT_LEN + 512), 1);
     let agrees = RecoveryVerdict::Agree { installed: true };
     assert_eq!(judge_recovery(&image), agrees);
     let _planted = skips_identity();
@@ -309,6 +430,25 @@ fn control_an_encoder_that_leaves_a_word_behind_each_row_does_not_encode_a_slot_
     ROW_TAIL.set(true);
     let judged = [stored.bytes, &edited, &image].map(|image| stored.judged(image));
     ROW_TAIL.set(false);
+    let written = "an accepted slot of the written form encoded again differs from its bytes";
+    let compact = "an accepted slot of the compact form loads other entries than its encoding";
+    assert_eq!(judged, [Err(written), Err(written), Err(compact)]);
+}
+
+/// A slot encoder whose seal leaves the payload behind what it filled as the buffer held it writes the bytes of the
+/// judge's buffer there: neither stored slot encodes back, and unit 0 of its encoding of a compact slot holds no form
+/// that a reader knows.
+#[test]
+fn control_an_encoder_that_leaves_its_buffer_s_bytes_in_a_unit_does_not_encode_a_slot_back() {
+    let (image, _) = compact(&GENERATIONS[0]);
+    let slots = [
+        (&GENERATIONS[0], GENERATIONS[0].bytes),
+        (&GENERATIONS[1], GENERATIONS[1].bytes),
+        (&GENERATIONS[0], &image),
+    ];
+    STALE_TAIL.set(true);
+    let judged = slots.map(|(stored, image)| stored.judged(image));
+    STALE_TAIL.set(false);
     let written = "an accepted slot of the written form encoded again differs from its bytes";
     let compact = "an accepted slot of the compact form loads other entries than its encoding";
     assert_eq!(judged, [Err(written), Err(written), Err(compact)]);
