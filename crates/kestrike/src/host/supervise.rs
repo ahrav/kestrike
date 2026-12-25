@@ -28,7 +28,8 @@
 //!
 //! The core is total: an event that is out of place in a state changes nothing and has no output.
 //!
-//! The core reads two fields of a status, its incarnation and its phase, and holds no status. [`Unpublished`] is
+//! The core reads two facts of a status: its incarnation and whether it shows a served tenure
+//! ([`Status::served`]). [`Unpublished`] is
 //! where a caller holds one: it gives each end to the core, keeps the final status the ended child returned
 //! unpublished where the end names the child the core's state holds, and hands the status out for an
 //! [`Output::Publish`] that names the same incarnation and for no other. Every value of the protocol is then a
@@ -66,17 +67,21 @@
 //!   [`RESTART_GRACE_US`], or beside a [`Wait`] that names the wait past the grace and its effect (HOST-HEALTH of
 //!   [`super::agent`]). The sum bounds the host agent's count of silence across one restart, which HOST-HEALTH
 //!   takes from receipt to receipt: from the agent's last receipt, at or before the child's end, of a status of
-//!   the ended incarnation that it kept, to its receipt of the successor's first status. The run-behind bound
+//!   the ended incarnation that renewed the agent's silence clock, to the agent's receipt of the successor's
+//!   first status. The run-behind bound
 //!   covers the time from the earlier receipt to the child's end, the backoff the time from the end to the tick
 //!   that the [`Output::Start`] answers, and the start bound the time from that tick's reading, which the core
 //!   keeps as the child's start, to the later receipt, the caller's launch of the child included. A status the
 //!   child published that was replaced untaken in the cell, or that the agent dropped, moves no receipt, so
-//!   the run-behind bound counts from the last status the agent kept and not from the last one the child
-//!   published. A status of the ended incarnation that the agent receives after the end starts its count again
+//!   the run-behind bound counts from the last status that renewed the agent's silence clock. A second
+//!   `Starting` status of an incarnation, such as the final status of an early end, keeps the silence clock of
+//!   the first. A status of the ended incarnation that the agent receives after the end and that renews the
+//!   agent's silence clock starts the agent's count again
 //!   at that receipt, which shortens the silence the agent reads from then on and leaves the bound's interval
-//!   as it was. The run-behind bound is stated for the ends whose silence the agent counts, those whose last
-//!   kept status reads `Starting`, `Recovering`, `Standby`, `Serving` or `Withdrawn`: an end whose last kept
-//!   status reads `Parked` or `Closing`, and a held end, are outside it. The sum holds for one restart: a
+//!   as it was. The run-behind bound covers ends whose silence the agent counts. The agent exempts a `Parked`
+//!   or `Closing` row only while its receipt is fresh, and reads a held end as a hold. The agent's count ends at
+//!   the successor's first status only among the first eight starts since the shard's last `Serving` status
+//!   (HOST-HEALTH), so the sum bounds the silence of those restarts. The sum holds for one restart: a
 //!   successor that the caller starts and that reaches its first status, behind an end the caller read as the
 //!   child ended, a hand-over it closed inside the backoff and a tick at the wake. The core starts at the first
 //!   tick at or past the backoff's end and behind the hand-over's close, while [`Incarnation::next`] assigns
@@ -86,7 +91,7 @@
 
 use super::agent::RESTART_GRACE_US;
 use super::link::{Incarnation, Status};
-use crate::failover::report::{Ended, Phase};
+use crate::failover::report::Ended;
 
 /// A first backoff of 1 s.
 pub const BACKOFF_US: u64 = 1_000_000;
@@ -102,11 +107,10 @@ pub struct Terms {
     pub backoff_us: u64,
     /// The longest backoff.
     pub cap_us: u64,
-    /// The longest time from the host agent's last receipt, at or before an incarnation's end, of a status of
-    /// that incarnation that the agent kept, to that end, over the ends whose last kept status reads `Starting`,
-    /// `Recovering`, `Standby`, `Serving` or `Withdrawn`. A status that was replaced untaken in the cell, or that
-    /// the agent dropped, is no such receipt, and an end whose last kept status reads `Parked` or `Closing`, and
-    /// a held end, are outside the bound (GRACE-SUM).
+    /// The longest time, over each end whose silence the agent counts, from the agent's last receipt at or
+    /// before the end of a status of the ended incarnation that renewed the agent's silence clock to that end.
+    /// The agent reads a held end as a hold. Only statuses that renew the agent's silence clock qualify as
+    /// receipts (GRACE-SUM).
     pub run_behind_us: u64,
     /// The longest time from the reading of the tick that an [`Output::Start`] answers to the host agent's
     /// receipt of that incarnation's first status, the caller's launch of the child included.
@@ -117,7 +121,8 @@ pub struct Terms {
 
 impl Terms {
     /// The longest time from the host agent's last receipt, at or before an ended incarnation's end, of a status
-    /// it kept of that incarnation to its receipt of the successor's first, for one restart behind an end inside
+    /// of that incarnation that renewed the agent's silence clock to the agent's receipt of the successor's
+    /// first status, for one restart behind an end inside
     /// the run-behind bound and under the caller's conditions that GRACE-SUM states: the run-behind bound, the
     /// cap and the start bound together, and `None` where the sum passes `u64::MAX`.
     pub const fn sum_us(&self) -> Option<u64> {
@@ -231,7 +236,7 @@ pub enum State {
         incarnation: Incarnation,
         /// The time of the tick that started it.
         started_us: u64,
-        /// Whether it has published a `Serving` status.
+        /// True when the running incarnation has published a status for which [`Status::served`] holds.
         served: bool,
     },
     /// The ended incarnation's unpublished final status has one publish try with the caller.
@@ -284,10 +289,11 @@ impl State {
 pub enum Event {
     /// The caller's clock reads `now_us`.
     Tick { now_us: u64 },
-    /// The child published a status of `incarnation` in `phase`; [`Event::status`] builds it.
+    /// The child published a status of `incarnation`, and `served` is [`Status::served`] of that status.
+    /// [`Event::status`] constructs the `Status` event.
     Status {
         incarnation: Incarnation,
-        phase: Phase,
+        served: bool,
     },
     /// The child started as `incarnation` ended, and the caller's clock read `now_us` once it had read that
     /// end; [`Unpublished::end`] builds it.
@@ -316,7 +322,7 @@ impl Event {
     pub const fn status(status: &Status) -> Self {
         Self::Status {
             incarnation: status.incarnation,
-            phase: status.phase,
+            served: status.served(),
         }
     }
 
@@ -555,8 +561,14 @@ impl Core {
     pub fn step(&mut self, event: Event) -> Option<Output> {
         match (TABLE[self.state.row()][event.column()], event) {
             (Arm::Start, Event::Tick { now_us }) => self.start(now_us),
-            (Arm::Note, Event::Status { incarnation, phase }) => {
-                self.note(incarnation, phase);
+            (
+                Arm::Note,
+                Event::Status {
+                    incarnation,
+                    served,
+                },
+            ) => {
+                self.note(incarnation, served);
                 None
             }
             (
@@ -612,26 +624,17 @@ impl Core {
         })
     }
 
-    /// Notes that the running incarnation published `Serving`. A status of any other incarnation is a late one
-    /// (STALE-DROPPED).
-    fn note(&mut self, incarnation: Incarnation, phase: Phase) {
+    /// Notes that the running incarnation published a status of a served tenure. The handler drops statuses from
+    /// other incarnations as late (STALE-DROPPED).
+    fn note(&mut self, incarnation: Incarnation, served: bool) {
         if let State::Running {
             incarnation: running,
-            served,
+            served: noted,
             ..
         } = &mut self.state
             && *running == incarnation
         {
-            *served |= match phase {
-                Phase::Serving => true,
-                Phase::Starting
-                | Phase::Recovering
-                | Phase::Held
-                | Phase::Standby
-                | Phase::Withdrawn
-                | Phase::Closing
-                | Phase::Parked => false,
-            };
+            *noted |= served;
         }
     }
 

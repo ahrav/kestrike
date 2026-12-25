@@ -46,6 +46,7 @@ thread_local! {
     static KEPT_ORDER: Cell<bool> = const { Cell::new(false) };
     static EARLY_CREDIT: Cell<bool> = const { Cell::new(false) };
     static HELD_CREDIT: Cell<bool> = const { Cell::new(false) };
+    static UNBOUNDED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The health rule's mutant: a held or silent process makes the host unhealthy whether or not its shard names a
@@ -60,6 +61,10 @@ pub(super) fn any_hold(quiet: bool) -> bool {
 /// [`fired`].
 pub(super) fn unordered(older: bool) -> bool {
     fire(&UNORDERED, older)
+}
+
+pub(super) fn unbounded(bounded: bool) -> bool {
+    fire(&UNBOUNDED, bounded)
 }
 
 /// The plant under which a latched held restart seals only while its status is fresh.
@@ -128,6 +133,7 @@ pub(crate) fn armed() -> bool {
         &KEPT_ORDER,
         &EARLY_CREDIT,
         &HELD_CREDIT,
+        &UNBOUNDED,
     ]
     .into_iter()
     .any(|plant| plant.with(Cell::get))
@@ -155,6 +161,7 @@ fn cell_of(plant: &'static str) -> &'static std::thread::LocalKey<Cell<bool>> {
         "kept-order" => &KEPT_ORDER,
         "early-credit" => &EARLY_CREDIT,
         "held-credit" => &HELD_CREDIT,
+        "unbounded" => &UNBOUNDED,
         _ => panic!("no plant {plant}"),
     }
 }
@@ -518,14 +525,14 @@ fn the_host_is_unhealthy_only_for_a_held_or_silent_process_whose_shard_has_a_sta
     assert!(health(&unnamed, &serving, grace + H), "no standby: silent");
     let own_standby = [record(1, OWN, Some(OWN)), tracked];
     assert!(health(&own_standby, &held, H), "the standby is this host");
-    for quiet in [Phase::Parked, Phase::Closing] {
-        assert!(health(&named, &[status(1, quiet)], grace + H), "{quiet:?}");
-    }
     let stopped = Status {
         ended: Some(Ended::Stopped),
         ..status(1, Phase::Closing)
     };
-    assert!(health(&named, &[stopped], grace + H), "a stopped process");
+    assert!(
+        !health(&named, &[stopped], grace + H),
+        "a process that stopped behind a Closing status"
+    );
     let restarted = Status {
         ended: Some(Ended::Stopped),
         ..status(1, Phase::Starting)
@@ -544,12 +551,22 @@ fn the_host_is_unhealthy_only_for_a_held_or_silent_process_whose_shard_has_a_sta
         ..status(1, Phase::Serving)
     };
     assert!(health(&named, &[served], H), "the rerun serves");
+    let misbound = Status {
+        tenure: None,
+        ..served
+    };
+    assert!(
+        health(&named, &[misbound], H),
+        "a Serving status that names no tenure ends the hold too"
+    );
     for phase in [
         Phase::Starting,
         Phase::Recovering,
         Phase::Standby,
         Phase::Serving,
         Phase::Withdrawn,
+        Phase::Closing,
+        Phase::Parked,
     ] {
         assert!(
             !health(&named, &[status(1, phase)], grace + H),
@@ -619,6 +636,7 @@ fn a_planted_body_that_unwinds_leaves_no_plant_armed_on_the_thread() {
         "kept-order",
         "early-credit",
         "held-credit",
+        "unbounded",
     ] {
         let seen = Cell::new(false);
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -3341,8 +3359,8 @@ fn sync_at(agent: &mut Agent, now: u64, records: &[ShardRecord], statuses: &[Sta
 /// A status of the role's volume that the table holds from before the role's current run ends the no-status
 /// check, and the hold and silence rules judge it. The sync at `H` lists the shard for other hosts and the sync
 /// at `2 * H` names the role again; the row received at 0 is inside the restart grace at both, so it stays. A
-/// parked or closing row keeps the host healthy past the new run's grace, a serving row reads silent one grace
-/// after its own receipt, and a held row reads unhealthy at once.
+/// Parked, Closing, or Serving row counts as silent when its age exceeds `RESTART_GRACE_US`. A Held row makes
+/// the host unhealthy immediately.
 #[test]
 fn a_status_kept_from_before_a_roles_run_reports_the_role() {
     let grace = RESTART_GRACE_US;
@@ -3353,23 +3371,18 @@ fn a_status_kept_from_before_a_roles_run_reports_the_role() {
         let out = sync_at(&mut agent, 2 * H, &named, &[]);
         (agent, beat_to(&out, 11).0.healthy)
     };
-    for quiet in [Phase::Parked, Phase::Closing] {
-        let (mut agent, healthy) = relisted(quiet);
-        assert!(healthy, "{quiet:?}: at the sync that names the role again");
+    for phase in [Phase::Parked, Phase::Closing, Phase::Serving] {
+        let (mut agent, healthy) = relisted(phase);
+        assert!(healthy, "{phase:?}: inside the grace of its receipt");
         assert!(
-            beat_to(&at(&mut agent, 2 * H + grace + H, &[]), 11)
-                .0
-                .healthy,
-            "{quiet:?}: past the grace of the new run"
+            beat_to(&at(&mut agent, grace, &[]), 11).0.healthy,
+            "{phase:?}: at the grace"
+        );
+        assert!(
+            !beat_to(&at(&mut agent, grace + H, &[]), 11).0.healthy,
+            "{phase:?}: silent one grace after its receipt at 0"
         );
     }
-    let (mut agent, healthy) = relisted(Phase::Serving);
-    assert!(healthy, "a serving row inside the grace of its receipt");
-    assert!(beat_to(&at(&mut agent, grace, &[]), 11).0.healthy);
-    assert!(
-        !beat_to(&at(&mut agent, grace + H, &[]), 11).0.healthy,
-        "a serving row is silent one grace after its receipt at 0"
-    );
     assert!(!relisted(Phase::Held).1, "a held row counts at once");
 }
 
@@ -5020,7 +5033,10 @@ fn a_final_status_replaced_untaken_by_a_successor_leaves_the_agent_as_both_in_or
             Some((run(8), Phase::Starting)),
             "{received}"
         );
-        assert_eq!(agent.newest, [(volume, incarnation(8))], "{received}");
+        let newest: Vec<_> = (agent.newest.iter())
+            .map(|kept| (kept.volume, kept.incarnation))
+            .collect();
+        assert_eq!(newest, [(volume, incarnation(8))], "{received}");
         assert!(agent.latched.is_empty(), "{received}");
         assert!(agent.healthy(REPORT_US), "{received}");
     }
@@ -5993,11 +6009,16 @@ fn an_unheld_parked_status_reads_silent_once_its_receipt_is_older_than_the_resta
         ("the report's replacement-restarting shape", restarting),
         ("a closing status with the no-holder entry", closing),
     ];
-    let silent: Vec<&str> = (rows.iter())
-        .filter(|(_, parked)| !health(&named, &[*parked], 10 * grace))
+    let stale: Vec<&str> = (rows.iter())
+        .filter(|(_, parked)| !health(&named, &[*parked], STALE_US))
         .map(|(name, _)| *name)
         .collect();
-    assert_eq!(silent, [""; 0], "each row is exempt at ten graces");
+    assert_eq!(stale, [""; 0], "each row reads healthy at 3 s");
+    let exempt: Vec<&str> = (rows.iter())
+        .filter(|(_, parked)| health(&named, &[*parked], 10 * grace))
+        .map(|(name, _)| *name)
+        .collect();
+    assert_eq!(exempt, [""; 0], "each row reads unhealthy at ten graces");
     let mut agent = synced(&named, &[unheld]);
     let mut now = 0;
     while now <= 2 * grace {

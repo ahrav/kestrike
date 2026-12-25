@@ -247,6 +247,20 @@ impl Status {
         (self.pid, self.incarnation)
     }
 
+    /// Returns true when the status has the phase `Serving` and names a tenure.
+    pub const fn served(&self) -> bool {
+        match self.phase {
+            Phase::Serving => self.tenure.is_some(),
+            Phase::Starting
+            | Phase::Recovering
+            | Phase::Held
+            | Phase::Standby
+            | Phase::Withdrawn
+            | Phase::Closing
+            | Phase::Parked => false,
+        }
+    }
+
     pub fn idle(shard: Shard, volume: VolumeId, (pid, incarnation): Run, phase: Phase) -> Self {
         Self {
             shard,
