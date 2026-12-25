@@ -1276,19 +1276,15 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
     // the matching for the first start that asks which `<` the `>` behind its receiver
     // closes, and charged to the room as the other lists are.
     let mut openers: Option<Vec<usize>> = None;
-    // Whether the piece at `end` is the mark of a repetition `$(..)` that opens behind the
-    // `<` at `open`: its `)` stands directly ahead of the mark, or ahead of a separator
-    // that `repeats` reads. `list` holds the piece that opens each group.
+    // The place of the `$` of a repetition `$(..)` that opens behind the `<` at `open` and
+    // whose mark is the piece at `end`: its `)` stands directly ahead of the mark, or ahead
+    // of a separator that `repeats` reads. `list` holds the piece that opens each group.
     let turns = |list: &[usize], open: usize, end: usize| {
-        (1..=3).any(|back| {
-            let Some(close) = end.checked_sub(back).filter(|close| mark(*close, b')')) else {
-                return false;
-            };
+        (1..=3).find_map(|back| {
+            let close = end.checked_sub(back).filter(|close| mark(*close, b')'))?;
             let opens = list[close];
-            repeats(close) == Some(end)
-                && open + 1 < opens
-                && opens < close
-                && mark(opens - 1, b'$')
+            let marked = repeats(close) == Some(end) && open + 1 < opens && opens < close;
+            (marked && mark(opens - 1, b'$')).then_some(opens - 1)
         })
     };
     // Whether the pieces between the `<` at `open` and the word at `index` spell a path that
@@ -1298,22 +1294,27 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
     // reference, a pointer and a type behind `dyn` or `impl` spell no such path. `dyn` or
     // `impl` ahead of a path that opens with `::`, as in `<dyn ::api::Command>`, reads as a
     // word of the path, so that receiver counts as a path to `Command` and its `new` is
-    // refused on the safe side. Where the
-    // walk meets the mark of a repetition, the pieces count as such a path: the reader
-    // expands no macro, and a call can spell a path through the repetition.
+    // refused on the safe side. A repetition of a macro's text may stand ahead of a part,
+    // at either side of its `::` or in its place: the reader expands no macro, and a call
+    // can spell a path through the repetition, so the walk goes on ahead of the
+    // repetition's `$`, where the pieces must spell a path as well.
     let path = |list: &[usize], open: usize, index: usize| {
         let mut part = index;
         loop {
             part -= usize::from(mark(part - 1, b'$'));
-            if part - 1 == open {
-                return true;
-            }
-            if !(mark(part - 1, b':') && mark(part - 2, b':')) {
-                return turns(list, open, part - 1);
-            }
-            part -= 2;
-            if part - 1 == open {
-                return true;
+            let (mut stepped, mut colons) = (false, false);
+            loop {
+                if part - 1 == open {
+                    return true;
+                }
+                if !colons && mark(part - 1, b':') && mark(part - 2, b':') {
+                    (part, colons) = (part - 2, true);
+                } else if let Some(dollar) = turns(list, open, part - 1) {
+                    (part, colons) = (dollar, false);
+                } else {
+                    break;
+                }
+                stepped = true;
             }
             let mut ahead = part - 1;
             if mark(ahead, b'>') {
@@ -1323,7 +1324,10 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                 }
                 ahead -= usize::from(matches!(at(ahead - 1), Some(Piece::Word(_))));
             } else if !matches!(at(ahead), Some(Piece::Word(_))) {
-                return turns(list, open, ahead);
+                return false;
+            }
+            if !stepped {
+                return false;
             }
             part = ahead;
         }
