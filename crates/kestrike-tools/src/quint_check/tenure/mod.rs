@@ -1,6 +1,7 @@
 //! The tenure family's case inputs.
 
 mod cases;
+mod exits;
 mod family;
 mod handoff;
 mod head;

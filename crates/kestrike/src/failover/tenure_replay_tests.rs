@@ -60,7 +60,7 @@ use crate::failover::restart::{self, Check, Driver as DriverRefusal, Failed, Lin
 use crate::failover::retire::Target;
 use crate::failover::serving::{Cause, Denial, Event, Operation, OwnReport, Readiness, Token};
 use crate::failover::takeover::tests as takeover_tests;
-use crate::failover::takeover::{self};
+use crate::failover::takeover::{self, Committed};
 use crate::host::HostGate;
 use crate::host::fencer::{Fencer, KEEPS_COMMAND, Release};
 use crate::host::fencer_tests::Driving;
@@ -86,7 +86,7 @@ macro_rules! fixtures {
 }
 
 /// The replay consumes traces that `tenure_fixtures` regenerates.
-const FIXTURES: [(&str, &str); 21] = fixtures![
+const FIXTURES: [(&str, &str); 22] = fixtures![
     "arm_preempt_fails",
     "arm_register_fails",
     "fresh_activates",
@@ -106,12 +106,15 @@ const FIXTURES: [(&str, &str); 21] = fixtures![
     "takeover_crash_then_arm",
     "takeover_reaches_fb",
     "takeover_reply_lost_then_arm",
+    "takeover_unheld_then_exit",
     "takeover_unnamed_refuses",
     "takeover_wins_the_race",
 ];
 
+const NOBODY: &str = "nobody";
+
 /// Action vocabulary for recipes from `tenure_fixtures`.
-const ACTIONS: [&str; 26] = [
+const ACTIONS: [&str; 31] = [
     "start",
     "decideAny",
     "decideOf",
@@ -119,15 +122,20 @@ const ACTIONS: [&str; 26] = [
     "timeout",
     "command",
     "observe",
+    "midTenure",
+    "land",
     "freshReport",
     "freshWrite",
     "restartRecords",
     "restartReady",
     "restartReport1",
+    "restartReport1Exits",
     "restartBump",
     "restartPreempt",
     "restartRegister",
     "restartReread",
+    "restartUnheldReread",
+    "restartAcquire",
     "restartLineagePreempt",
     "restartReport2",
     "restartDeviceFail",
@@ -142,7 +150,7 @@ const ACTIONS: [&str; 26] = [
 
 /// The events the committed traces must reach, by the name the model's `ev.act` gives each: every event a recipe
 /// action records.
-const EVENTS: [&str; 26] = [
+const EVENTS: [&str; 31] = [
     "start",
     "nameStandby",
     "restartLineagePreemptFailed",
@@ -151,15 +159,20 @@ const EVENTS: [&str; 26] = [
     "timeout",
     "command",
     "observe",
+    "midTenure",
+    "land",
     "freshReport",
     "freshWrite",
     "restartRecords",
     "restartReady",
     "restartReport1",
+    "restartReport1Exits",
     "restartBump",
     "restartPreempt",
     "restartRegister",
     "restartReread",
+    "restartUnheldReread",
+    "restartAcquire",
     "restartLineagePreempt",
     "restartReport2",
     "restartDeviceFail",
@@ -200,16 +213,20 @@ fn observed(st: &Value, id: u64) -> Option<&str> {
     own[1].as_str()
 }
 
+fn registers(st: &Value, key: &str) -> Option<bool> {
+    let keys = var(st, "rc")["regs"]["#set"].as_array()?;
+    Some(keys.iter().any(|k| k.as_str() == Some(key)))
+}
+
 /// Whether the step from `before` to `after` shows that the preempt of restart `id` unregistered its own key:
 /// `None` where the registrants show neither, since the key was not registered or did not hold before the step.
 fn unregistered(before: &Value, after: &Value, id: u64) -> Option<bool> {
     let key = at(var(before, "procs"), id, "procs").ok()??["key"].as_str()?;
-    let registered = |st: &Value| {
-        let keys = var(st, "rc")["regs"]["#set"].as_array()?;
-        Some(keys.iter().any(|k| k.as_str() == Some(key)))
-    };
-    let shows = registered(before)? && var(before, "holder").as_str() == Some(key);
-    shows.then(|| registered(after)).flatten().map(|kept| !kept)
+    let shows = registers(before, key)? && var(before, "holder").as_str() == Some(key);
+    shows
+        .then(|| registers(after, key))
+        .flatten()
+        .map(|kept| !kept)
 }
 
 /// The action the recipe entry `entry` names, when the step from `before` to `after` is one it records: the event
@@ -225,7 +242,13 @@ fn named<'a>(entry: &'a str, before: &Value, after: &Value) -> Option<&'a str> {
     let process = |p: &str| p.parse() == Ok(id);
     let host = |h: &str| host_of(h).ok();
     let bound = match (action, arguments.as_slice()) {
-        ("decideAny", arguments) => arguments.is_empty(),
+        ("decideAny" | "land", arguments) => arguments.is_empty(),
+        ("midTenure", [p, cause, keep]) => {
+            let ended = procs(before).ok()?.get(&id)?.key.clone();
+            let kept = registers(after, &ended)?;
+            let queued = var(after, "queued").as_u64()? == 1;
+            process(p) && keep.parse() == Ok(kept) && queued == (*cause == "reset")
+        }
         ("fenceEnd" | "fenceMark", [h]) => entry_host(after, id).ok() == host(h),
         ("start" | "restartRecords" | "takeoverStart", [h]) => {
             procs(after).ok()?.get(&id).map(|q| q.host) == host(h)
@@ -283,6 +306,7 @@ fn host_of(name: &str) -> Result<usize, String> {
 #[derive(Debug, Clone)]
 struct Proc {
     host: usize,
+    key: String,
     phase: String,
     prkey: String,
     registered: bool,
@@ -301,6 +325,7 @@ fn procs(st: &Value) -> Result<BTreeMap<u64, Proc>, String> {
                 id,
                 Proc {
                     host: host_of(text("host")?)?,
+                    key: text("key")?.to_owned(),
                     phase: text("phase")?.to_owned(),
                     prkey: text("prkey")?.to_owned(),
                     registered: registered.ok_or(format!("process {id}'s registered"))?,
@@ -594,6 +619,7 @@ enum Kind {
 enum Fb {
     Restarted(Box<Restarted>),
     Activated(Box<Activated>),
+    Refused(Option<Committed>),
 }
 
 /// How the replay drives the code: as the model's steps say, or with the one defect a control plants.
@@ -637,10 +663,15 @@ fn restarted(result: Result<Restarted, restart::Refused>, fb: &Sender<Fb>) -> St
                 | Check::Preempt(_)
                 | Check::SecondReport(_)
                 | Check::Lineage(Lineage::Register(_) | Lineage::Preempt(_))
+                | Check::UnheldExit(Lineage::Register(_) | Lineage::Acquire(_))
         )
     };
     let phase = match &refused.check {
-        Check::Lineage(Lineage::Confirm(inner)) if failed(inner) => "refusedDevice",
+        Check::Lineage(Lineage::Confirm(inner)) | Check::UnheldExit(Lineage::Confirm(inner))
+            if failed(inner) =>
+        {
+            "refusedDevice"
+        }
         check if failed(check) => "refusedDevice",
         Check::Unheld => "refusedUnheld",
         Check::RecordedHolder => "refusedRecorded",
@@ -660,7 +691,7 @@ fn restarted(result: Result<Restarted, restart::Refused>, fb: &Sender<Fb>) -> St
 /// returns at its fencing boundary goes to `fb`, and the fencer's release is the attempt's last device wait.
 fn attempt(
     (fresh, kind, h): (bool, Kind, usize),
-    target: Target,
+    (target, behind): (Target, Option<Committed>),
     driver: Driver,
     fb: Sender<Fb>,
 ) -> impl FnOnce(Proxy) -> String + Send + 'static {
@@ -696,7 +727,10 @@ fn attempt(
         };
         let mut client = Client::open(proxy.clone(), MemLog::default()).unwrap();
         let holder = takeover_tests::holder_of(host(h));
-        let sequence = restart_tests::restart_of(shard(), holder);
+        let sequence = restart::Restart {
+            behind,
+            ..restart_tests::restart_of(shard(), holder)
+        };
         let plant = match driver {
             Driver::PreemptsBeforeBump => Some(Plant::PreemptBeforeBump),
             Driver::StartsBeforeRecords => Some(Plant::StartBeforeRecords),
@@ -718,7 +752,12 @@ fn attempt(
                         let _ = fb.send(Fb::Restarted(Box::new(value)));
                         "fb".into()
                     }
-                    Err(refused) => format!("refused {:?}", refused.check),
+                    Err(refused) => {
+                        if let takeover::Next::Restart(next) = taken.next(&refused) {
+                            let _ = fb.send(Fb::Refused(next.behind));
+                        }
+                        format!("refused {:?}", refused.check)
+                    }
                 }
             }
             Kind::Fresh => {
@@ -784,6 +823,9 @@ struct Attempt {
     /// The sequence's result and its fencer's release.
     ended: Option<(String, &'static str)>,
     authority: Option<(ServingAuthority, Token)>,
+    behind: Option<Committed>,
+    fenced: bool,
+    unregistered: bool,
 }
 
 impl Attempt {
@@ -803,6 +845,9 @@ impl Attempt {
             reread: false,
             ended: None,
             authority: None,
+            behind: None,
+            fenced: false,
+            unregistered: false,
         }
     }
 
@@ -1009,6 +1054,10 @@ impl Replay {
         let Ok(value) = attempt.fb.try_recv() else {
             return Ok(());
         };
+        if let Fb::Refused(behind) = value {
+            attempt.behind = behind;
+            return Ok(());
+        }
         if attempt.ended.as_ref().map(|ended| ended.1) != Some("driver") {
             return Err(format!(
                 "attempt {id} reached its boundary and its fencer released {:?}",
@@ -1020,6 +1069,7 @@ impl Replay {
         let authority = match value {
             Fb::Restarted(value) => ServingAuthority::restarted(bounds, clock, *value).0,
             Fb::Activated(value) => ServingAuthority::activated(bounds, clock, *value).0,
+            Fb::Refused(_) => return Err("a refusal holds no boundary value".into()),
         };
         let serving = self.serve(authority, None, own)?;
         self.attempts
@@ -1034,7 +1084,9 @@ impl Replay {
     fn begin(&mut self, id: u64, kind: Kind, h: usize) -> Result<(), String> {
         let target = Target::of(&self.stored()?);
         let (value, fb) = channel();
-        let op = Op::start(attempt((self.fresh, kind, h), target, self.driver, value))?;
+        let last = self.attempts.values().rfind(|attempt| attempt.host == h);
+        let from = (target, last.and_then(|attempt| attempt.behind));
+        let op = Op::start(attempt((self.fresh, kind, h), from, self.driver, value))?;
         self.attempts
             .insert(id, Attempt::new(kind, h, Some(op), fb));
         self.settle(id)?;
@@ -1138,8 +1190,15 @@ impl Replay {
             "timeout" => self.reply(id, true),
             "restartBump" => self.submit(id),
             "restartReady" => self.device(id, "start", None, false, &one("connect".into())),
-            "restartReport1" => {
-                let arm = q()?.phase == "reportedHolder";
+            "midTenure" => {
+                let attempt = self.attempts.get_mut(&id).ok_or("no such attempt")?;
+                let served = attempt.authority.take().is_some();
+                (attempt.op, attempt.fenced) = (None, served);
+                Ok(())
+            }
+            "land" => Ok(()),
+            "restartReport1" | "restartReport1Exits" => {
+                let arm = ["reportedHolder", "reportedUnheld"].contains(&q()?.phase.as_str());
                 self.attempts.get_mut(&id).ok_or("no such attempt")?.arm = arm;
                 self.device(id, "report", Some(before), false, &one("report".into()))
             }
@@ -1152,7 +1211,17 @@ impl Replay {
                 let leaves = one(format!("register {}", own(&q()?)));
                 self.device(id, "register", Some(before), false, &leaves)
             }
-            "restartReread" => {
+            "restartAcquire" => {
+                let own = own(&q()?);
+                if stands(self).as_deref() == Some("register") {
+                    let leaves = one(format!("register {own}"));
+                    self.device(id, "register", Some(before), false, &leaves)?;
+                    return self.device(id, "acquire", None, false, &one(format!("acquire {own}")));
+                }
+                let leaves = one(format!("acquire {own}"));
+                self.device(id, "acquire", Some(before), false, &leaves)
+            }
+            "restartReread" | "restartUnheldReread" => {
                 self.attempts.get_mut(&id).ok_or("no such attempt")?.reread = true;
                 self.settle(id)
             }
@@ -1179,6 +1248,9 @@ impl Replay {
                 self.device(id, "start", None, false, &one("connect".into()))?;
                 self.device(id, "report", Some(before), false, &one("report".into()))?;
                 if stands(self).as_deref() != Some("register") {
+                    let refused = stands(self).as_deref() == Some("refused");
+                    let attempt = self.attempts.get_mut(&id).ok_or("no such attempt")?;
+                    attempt.unregistered = refused;
                     return Ok(());
                 }
                 let leaves = one(format!("register {}", own(&q()?)));
@@ -1312,8 +1384,11 @@ impl Replay {
     fn phase(q: &Proc, fb: bool, attempt: &Attempt) -> Result<&'static [&'static str], String> {
         let running = attempt.op.is_some();
         Ok(match (attempt.kind, q.phase.as_str()) {
+            (_, "reread") if q.prkey == NOBODY && q.registered => &["acquire"],
+            (_, "reread") if q.prkey == NOBODY => &["register"],
             (_, "reread") | (Kind::Takeover, "reported") => &["lineage"],
-            (_, "sent" | "reported" | "reportedHolder") => &["write"],
+            (_, "sent" | "reported" | "reportedHolder" | "reportedUnheld") => &["write"],
+            (Kind::Restart, "bumped") if q.prkey == NOBODY => &["read"],
             (_, "ended") => &["stopped"],
             (_, "active") if fb && running => &["write"],
             (_, "active") if fb => &["fb", "serving"],
@@ -1402,14 +1477,14 @@ impl Replay {
                 ));
             }
             let fences = |event: &String| event != "connect" && event != "report";
-            let fenced = serving || attempt.seen.iter().any(fences);
+            let fenced = serving || attempt.fenced || attempt.seen.iter().any(fences);
             match (fenced, holds(var(st, "fencing"), *id, "fencing")?) {
                 (true, false) => {
                     return Err(format!(
                         "attempt {id} issued a fencing command the model's fencing lacks"
                     ));
                 }
-                (false, true) => {
+                (false, true) if !attempt.unregistered => {
                     return Err(format!(
                         "the model's fencing holds attempt {id}, which issued no fencing command"
                     ));

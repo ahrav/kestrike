@@ -62,7 +62,10 @@
 /// `OwnBumpBeforePreempt`: every Register and preempt, issued with success or failure, follows the issuing attempt's
 /// own acknowledged write. `ArmFbConfirmed`: every FB of the arm follows the host's admitted preempt of the key
 /// Report #1 captured, the attempt's own reread that named its tenure and its own confirming Report #2, each
-/// recorded as its own observation. A
+/// recorded as its own observation. When Report #1 shows nobody holding, the restart refuses `refusedUnheld`, or takes
+/// the unheld exit (`restartReport1Exits`) behind its own host's refused takeover and the fence of every other host:
+/// after its acknowledged bump it rereads the records (`restartUnheldReread`), registers and acquires
+/// (`restartAcquire`), and takes Report #2. A
 /// mid-tenure controller event (`midTenure`: a reset, an Abort or a queue delete) ends the incarnation with one write
 /// card-held, and a reset also with one outstanding. `RecordsBeforeDevice`: every restart or takeover that issued a
 /// device command read records that passed its step-1 checks, checked under the restart and the takeover schedules. `BumpAtOwnGeneration`: every committed bump, a restart's
@@ -159,8 +162,8 @@ module tenure {
   type Shard = { g: int, active: str, owner: str, e: int, spare: str, spareHost: str, standby: str }
   type Req = { id: int, kind: str, g: int, active: str, owner: str, e: int, spare: str, spareHost: str, to: str }
   /// A process: its host, phase, the generation and `E` it read, its volume, its kind, the key it captured for its
-  /// preempt (`prkey`), the reservation key of its host's attach (`key`) and, for a restart on the lineage arm,
-  /// whether the Report #1 that captured `prkey` listed a registration of `key` (`registered`); every other
+  /// preempt (`prkey`), the reservation key of its host's attach (`key`) and, for a restart on the lineage arm or the
+  /// unheld exit, whether the Report #1 that set `prkey` listed a registration of `key` (`registered`); every other
   /// process holds it false.
   type Proc = { host: str, phase: str, g: int, n: int, vol: str, restart: bool, takeover: bool, prkey: str, key: str,
     registered: bool }
@@ -210,6 +213,8 @@ module tenure {
   /// outside the protocol, absent from the events.
   pure val STALE = "hs"
   pure val UNRECORDED = "x"
+  /// The key a restart on the unheld exit keeps in `prkey`, where the lineage arm keeps the holder's key.
+  pure val NOBODY = "nobody"
   pure val FOREIGN_MAX = 1
   /// The most live attach entries a volume record holds (`MAX_ATTACHED`), the most entries it retains before a gone
   /// entry leaves, and the key of each entry by its sequence number: the first three are the attaches of `HOSTS`.
@@ -221,8 +226,8 @@ module tenure {
   pure val LOSSES = Set("flipped", "newerFence", "laterTenure", "regression", "trigger", "planned")
   /// The phases of an attempt that has not ended: from its bump or takeover request through its FB, serving and
   /// draining. A poll verdict that withdraws withdraws every such attempt of the owner at the record's generation.
-  pure val UNENDED = Set("sent", "active", "draining", "records", "ready", "reported", "reportedHolder", "bumped",
-    "registered", "reread", "preempted")
+  pure val UNENDED = Set("sent", "active", "draining", "records", "ready", "reported", "reportedHolder",
+    "reportedUnheld", "bumped", "registered", "reread", "preempted")
   var rec: Shard
   var pending: Set[Req]
   var decided: int -> bool
@@ -1316,6 +1321,59 @@ module tenure {
       shown' = shown.union(Set((p, if (holding) holder else "", holding and paired(holder) and keyHost(holder) != q.host))),
     }
   }
+  /// Whether the newest attempt of restart `p`'s host before `p` is a takeover that activated tenure
+  /// `(g, n + 1)`, refused, and left the record at the tenure `p` read (`takeover::Committed`).
+  def carries(p: int): bool = procs.keys().exists(t => t < p and procs.get(t).takeover
+    and procs.get(t).host == procs.get(p).host and procs.get(t).phase == "refused"
+    and procs.get(t).g == procs.get(p).g and procs.get(t).n + 1 == procs.get(p).n
+    and activations.exists(a => a._3 == t)
+    and procs.keys().forall(r => r <= t or r >= p or procs.get(r).host != procs.get(p).host))
+  /// Report #1 of restart `p` shows nobody holding, and the restart takes the exit (`Restart::exits`): `carries(p)`
+  /// holds, every registrant is the own key or a recorded pair, and `fencedBeside` holds. `restartReport1` stays
+  /// enabled in the same state and refuses `refusedUnheld`.
+  action restartReport1Exits(p: int): bool = {
+    val q = procs.get(p)
+    val known = rc.regs.forall(k => k == q.key or paired(k))
+    all {
+      tick("restartReport1Exits", p), procs.keys().contains(p), q.phase == "ready", liveKey(q.key), not(holding),
+      carries(p), known, fencedBeside(q.host),
+      procs' = procs.set(p, { ...q, phase: "reportedUnheld", prkey: NOBODY, registered: rc.regs.contains(q.key) }),
+      deviceActs' = deviceActs.union(Set(p)), fencing' = fencing, writes' = writes,
+      holding' = holding, holder' = holder, preempts' = preempts, held' = held, queued' = queued, landed' = landed, fb' = fb, recordsRead' = recordsRead,
+      unchangedRecords,
+      listed' = listed, events' = events, unchangedStandbyAttach, foreignWritten' = foreignWritten, foreign' = foreign, retired' = retired,
+      kept' = kept, freshChecks' = freshChecks, refusedAt' = refusedAt, unchangedLoss,
+      restartRetired' = restartRetired, shown' = shown.union(Set((p, "", false))),
+    }
+  }
+  /// After the exit's acknowledged bump, the restart rereads the records. It goes on only while the shard record names
+  /// the bumped tenure, its own attach is live and `fencedBeside` holds, and otherwise refuses with no flip.
+  action restartUnheldReread(p: int): bool = {
+    val q = procs.get(p)
+    val bumpStands = liveKey(q.key) and rec.g == q.g and rec.owner == q.host and rec.e == q.n + 1
+    val goesOn = bumpStands and fencedBeside(q.host)
+    all {
+      procs.keys().contains(p), q.restart, q.prkey == NOBODY, q.phase == "bumped", tick("restartUnheldReread", p),
+      procs' = procs.set(p, { ...q, phase: if (goesOn) "reread" else "refused" }),
+      unchangedRestart, unchangedRecords, unchangedAttachments,
+    }
+  }
+  /// The exit's Register, issued where Report #1 listed no registration of the own key, and its Acquire, as one step.
+  /// The Acquire takes the reservation when nobody holds it and the own key is registered, and otherwise the restart
+  /// refuses into `refusedDevice` with no flip.
+  action restartAcquire(p: int): bool = {
+    val q = procs.get(p)
+    val registers = not(q.registered)
+    val takes = not(holding) and (registers or rc.regs.contains(q.key))
+    all {
+      procs.keys().contains(p), q.restart, q.prkey == NOBODY, advance("restartAcquire", p),
+      rc' = if (registers) withRegister(q.key) else rc,
+      deviceStep(p, "reread", if (takes) "preempted" else "refusedDevice", q.prkey, true),
+      holding' = (holding or takes), holder' = if (takes) q.key else holder,
+      preempts' = preempts, held' = held, queued' = queued, landed' = landed, fb' = fb, recordsRead' = recordsRead,
+      unchangedRecords, unchangedAttachments,
+    }
+  }
   /// A restart refusal requesting a flip retires the volume at the exact target its records held.
   /// A recorded pair of another host takes the lineage arm, and nobody holding and a device failure refuse without a
   /// flip, so interrupted takeovers and host-local faults preserve the volume.
@@ -1347,8 +1405,8 @@ module tenure {
     val commands = not(q.phase == "bumped" and q.registered)
     all {
       procs.keys().contains(p), q.restart, Set("records", "ready", "bumped", "reread", "preempted").contains(q.phase),
-      commands,
-      tick(if (q.phase == "reread") "restartLineagePreemptFailed" else "restartDeviceFail", p),
+      commands, not(q.phase == "bumped" and q.prkey == NOBODY),
+      tick(if (q.phase == "reread" and q.prkey != NOBODY) "restartLineagePreemptFailed" else "restartDeviceFail", p),
       deviceStep(p, q.phase, if (deviceFailureServes) "active" else "refusedDevice", q.prkey,
         Set("bumped", "reread").contains(q.phase)),
       fb' = if (deviceFailureServes) fb.put(p, turn + 1) else fb,
@@ -1368,7 +1426,8 @@ module tenure {
     val q = procs.get(p)
     val request = { id: p, kind: "bump", g: q.g, active: q.vol, owner: q.host, e: q.n, spare: "", spareHost: "", to: "" }
     all {
-      procs.keys().contains(p), q.restart, Set("reported", "reportedHolder").contains(q.phase), tick("restartBump", p),
+      procs.keys().contains(p), q.restart, Set("reported", "reportedHolder").union(Set("reportedUnheld")).contains(q.phase),
+      tick("restartBump", p),
       pending' = pending.union(Set(request)),
       procs' = procs.set(p, { ...q, phase: "sent" }),
       holding' = holding, holder' = holder, preempts' = preempts, held' = held, queued' = queued, landed' = landed, fb' = fb, recordsRead' = recordsRead,
@@ -1409,7 +1468,7 @@ module tenure {
     val bumped = q.phase == "bumped"
     val issues = not(q.registered)
     all {
-      procs.keys().contains(p), q.restart, q.prkey != "", bumped, advance("restartRegister", p),
+      procs.keys().contains(p), q.restart, q.prkey != "", q.prkey != NOBODY, bumped, advance("restartRegister", p),
       rc' = if (issues) withRegister(q.key) else rc,
       deviceStep(p, q.phase, "registered", q.prkey, issues),
       holding' = holding, holder' = holder, preempts' = preempts, held' = held, queued' = queued, landed' = landed,
@@ -1443,7 +1502,7 @@ module tenure {
     val q = procs.get(p)
     val issuerRegistered = rc.regs.contains(q.key)
     all {
-      procs.keys().contains(p), q.restart, holding, advance("restartLineagePreempt", p),
+      procs.keys().contains(p), q.restart, q.prkey != NOBODY, holding, advance("restartLineagePreempt", p),
       rc' = if (issuerRegistered) { ...rc, regs: rc.regs.exclude(Set(q.prkey)) } else rc,
       deviceStep(p, "reread", if (issuerRegistered) "preempted" else "refused", q.prkey, true),
       holding' = holding, holder' = if (issuerRegistered and holder == q.prkey) q.key else holder,
@@ -1460,7 +1519,7 @@ module tenure {
   /// `(g, active, owner, n)` and the standby; any other host refuses with no request. The process keeps the owner it
   /// read, its predecessor, as `prkey`. The start does not require a holder: a takeover between the owner's bump and
   /// its fresh Report finds nobody holding, its Report #1 refuses with no preempt, and its successor's restart refuses
-  /// `refusedUnheld`. That takeover is an abstract witness: Rust enrolls a standby only after the owner's fresh
+  /// `refusedUnheld` or takes the unheld exit. That takeover is an abstract witness: Rust enrolls a standby only after the owner's fresh
   /// Report fenced page 0 (OWNER-FENCED-BEFORE-STANDBY), so no Rust takeover commits before that Report. A serving
   /// Report with nobody holding is a Rust test boundary (no-holder-hold-retains-volume). The takeover schedules keep a registration once it holds: their mid-tenure event is an Abort
   /// that keeps it and their self preempt keeps a caller that holds, and the attaches they end are the fence's,
@@ -1674,6 +1733,24 @@ module tenure {
       restartReread(p), restartLineagePreempt(p), restartReport2(p), restartDeviceFail(p), freshReport(p),
       takeoverReport1(p),
       takeoverPreempt(p), takeoverCrash(p), restartRetire(p) },
+    reportPoll,
+    nondet unrecorded = Set(false, true).oneOf()
+    statusDeposition(unrecorded),
+  }
+
+  /// The restart and takeover schedules with the unheld exit, further attach entries of `HOSTS` and their ends.
+  action unheldStep = any {
+    nondet r = pending.union(Set({ id: 0, kind: "none", g: 0, active: "", owner: "", e: 0, spare: "", spareHost: "", to: "" })).oneOf()
+    decide(r),
+    nondet h = HOSTS.oneOf()
+    any { restartRecords(h), takeoverStart(h), nameStandby(h), fenceEnd(h), fenceMark(h), recordAttach(h) },
+    nondet i = rc.attaches.keys().oneOf()
+    any { attachRequest(i, true), enroll(i), endRead(i), endWrite(i) },
+    nondet p = 1.to(REQUESTS).oneOf()
+    any { reply(p), timeout(p), takeoverReport1(p), takeoverPreempt(p), takeoverCrash(p), restartReady(p),
+      restartReport1(p), restartReport1Exits(p), restartBump(p), restartPreempt(p, false), restartRegister(p),
+      restartReread(p), restartUnheldReread(p), restartLineagePreempt(p), restartAcquire(p), restartReport2(p),
+      restartDeviceFail(p), restartRetire(p) },
     reportPoll,
     nondet unrecorded = Set(false, true).oneOf()
     statusDeposition(unrecorded),
@@ -1906,9 +1983,24 @@ module tenure {
   /// tenure its bump activated with its attach live (`rc.rereads`), and Report #2 showed the attempt's own key holding
   /// and its shard read named that tenure with the attach live (`rc.report2s`). The preempt is matched by host and
   /// key, so it may be an earlier attempt's of that host.
-  val ArmFbConfirmed = fb.keys().forall(p => not(procs.get(p).restart) or procs.get(p).prkey == ""
+  val ArmFbConfirmed = fb.keys().forall(p => not(procs.get(p).restart) or Set("", NOBODY).contains(procs.get(p).prkey)
     or (preempts.contains((procs.get(p).host, procs.get(p).prkey, true)) and rc.grants.contains(("fb", p, false))
       and rc.rereads.contains((p, true)) and rc.report2s.contains((p, procs.get(p).key, true))))
+  /// At the exit's Report #1 and at its reread, a restart that goes on finds each entry of another host gone, or
+  /// ended with the fence's mark behind it.
+  val UnheldExitBehindFence = Set("restartReport1Exits", "restartUnheldReread").contains(ev.act) implies (
+    procs.get(ev.id).phase == "refused" or rc.attaches.keys().forall(i => rc.attaches.get(i).host == procs.get(ev.id).host
+      or rc.attaches.get(i).state == "gone"
+      or (rc.attaches.get(i).state == "ended" and rc.attaches.get(i).req == "deposed")))
+  /// Every restart on the unheld exit read the tenure that an earlier takeover of its own host activated, and that
+  /// takeover refused with no FB.
+  val UnheldExitBehindOwnTakeover = procs.keys().forall(p => procs.get(p).prkey != NOBODY or lineage.exists(l =>
+    l._1 == procs.get(p).host and l._4 < p and l._5 + 1 == procs.get(p).n and procs.get(l._4).phase == "refused"
+    and activations.exists(a => a._3 == l._4) and not(fb.keys().contains(l._4))))
+  /// Every FB of the unheld exit follows the attempt's own Report #2, which showed its key holding, its attach live
+  /// and the shard record at its bumped tenure.
+  val UnheldExitFbConfirmed = fb.keys().forall(p => procs.get(p).prkey != NOBODY
+    or (rc.grants.contains(("fb", p, false)) and rc.report2s.contains((p, procs.get(p).key, true))))
   /// Every committed bump, a restart's included, commits at the generation its attempt read at its start or its
   /// step 1: `NoBumpAfterFlip` under the restart schedules.
   val BumpAtOwnGeneration = NoBumpAfterFlip
@@ -1919,7 +2011,7 @@ module tenure {
   /// drains them all, including a deposed predecessor's; the Rust ready wait drains the restarting host's own.
   /// The property reads an active attempt alone: it judges no attempt that drains past its FB, though
   /// `servingPastFb` counts one as serving.
-  val NoPredecessorEffectAfterFB = fb.keys().forall(p => procs.get(p).takeover or procs.get(p).phase != "active"
+  val NoPredecessorEffectAfterFB = fb.keys().forall(p => procs.get(p).takeover or procs.get(p).prkey == NOBODY or procs.get(p).phase != "active"
     or procs.get(p).host != rec.owner or procs.get(p).g != rec.g or procs.get(p).n + 1 != rec.e
     or landed.forall(t => t <= fb.get(p)))
   /// No retirement follows from a listed attachment of a retained entry, a registrant with a recorded pair or a
@@ -2095,7 +2187,9 @@ module tenure {
     and Set("refused", "refusedDevice").contains(procs.get(p).phase)
     and procs.keys().exists(r => r > p and procs.get(r).restart and procs.get(r).host == procs.get(p).host))
   /// A restart reaches its FB through the lineage arm.
-  val witnessArmFb = fb.keys().exists(p => procs.get(p).restart and procs.get(p).prkey != "")
+  val witnessArmFb = fb.keys().exists(p => procs.get(p).restart and not(Set("", NOBODY).contains(procs.get(p).prkey)))
+  /// A restart reaches its FB through the unheld exit.
+  val witnessUnheldExitFb = fb.keys().exists(p => procs.get(p).prkey == NOBODY)
   /// The lineage arm's reread shows another tenure than the one its bump activated, or its own attach ended, and the
   /// restart refuses with no preempt.
   val witnessArmRereadRefused = ev.act == "restartReread" and procs.get(ev.id).phase == "refused"

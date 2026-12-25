@@ -180,6 +180,7 @@ pub(super) fn cases(
         &*RECLAIM_MUTANTS,
         mutants,
     )?);
+    cases.extend(exits::cases()?);
     let replay = CaseFields {
         command: Command::Replay,
         family: "tenure".into(),

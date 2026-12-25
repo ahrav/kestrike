@@ -11,7 +11,7 @@ use crate::quint_check::{Declaration, Refusal, Trace};
 
 const DIRECTORY: &str = "crates/kestrike/src/failover/tenure_replay_fixtures";
 const SEED: u64 = 0x7e00;
-const ACTIONS: [&str; 26] = [
+const ACTIONS: [&str; 31] = [
     "start",
     "decideAny",
     "decideOf",
@@ -19,15 +19,20 @@ const ACTIONS: [&str; 26] = [
     "timeout",
     "command",
     "observe",
+    "midTenure",
+    "land",
     "freshReport",
     "freshWrite",
     "restartRecords",
     "restartReady",
     "restartReport1",
+    "restartReport1Exits",
     "restartBump",
     "restartPreempt",
     "restartRegister",
     "restartReread",
+    "restartUnheldReread",
+    "restartAcquire",
     "restartLineagePreempt",
     "restartReport2",
     "restartDeviceFail",
@@ -191,6 +196,9 @@ fn project<T>(make: impl Fn(Recipe<'_>) -> Result<T, Refusal>) -> Result<Vec<T>,
               "restartReport2(2)"];
     let race = [r#"restartRecords("h1")"#, "restartReady(2)", "restartReport1(2)"];
     let racing = [r#"takeoverStart("h2")"#, "restartBump(2)"];
+    let ended = [r#"midTenure(1, "reset", false)"#, "land"];
+    let exits = [report[0], report[1], "restartReport1Exits(3)", "restartBump(3)", "decideAny", "reply(3)",
+                 "restartUnheldReread(3)", "restartAcquire(3)", "restartReport2(3)", "command(3)"];
     let rows = [
         recipe("fresh_activates", "fresh", &[&fresh, &["command(1)", r#"observe(1, "newerFence")"#]]),
         recipe("fresh_reply_lost", "fresh", &[&[fresh[0], "decideAny", "timeout(1)"]]),
@@ -199,6 +207,7 @@ fn project<T>(make: impl Fn(Recipe<'_>) -> Result<T, Refusal>) -> Result<Vec<T>,
         recipe("takeover_unnamed_refuses", "serving", &[&[r#"takeoverStart("h3")"#], &fence, &[cas[0], "decideAny", "reply(3)"], &win3]),
         recipe("takeover_after_redesignation", "serving", &[&[r#"nameStandby("h3")"#], &beside_h3, &h3]),
         recipe("takeover_reply_lost_then_arm", "serving", &[&fence, &lost, &report, &arm, &["command(3)"]]),
+        recipe("takeover_unheld_then_exit", "serving", &[&ended, &fence, &cas, &["takeoverReport1(2)"], &exits]),
         recipe("takeover_crash_then_arm", "serving", &[&fence, &cas, &["takeoverCrash(2)"], &report, &arm]),
         recipe("takeover_crash_registered_then_arm", "serving", &[&fence, &cas, &["takeoverReport1(2)", "takeoverCrash(2)"], &report, &arm]),
         recipe("arm_register_fails", "serving", &[&fence, &lost, &report, &arm[..3], &["restartDeviceFail(3)"]]),

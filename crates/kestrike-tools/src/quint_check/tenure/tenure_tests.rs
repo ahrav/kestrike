@@ -20,7 +20,7 @@ use crate::quint_check::recorded_tests::{
     self, blobs, changed_copy, frozen_modules_hold, noticed, other_blob, rows,
 };
 use crate::quint_check::standbys::reduce::{Names, entries, prune};
-use crate::quint_check::{Case, DISPATCH, InputTexts, Refusal};
+use crate::quint_check::{Case, DISPATCH, InputTexts, Refusal, names_tests};
 use crate::red_green::tree::blob_id;
 use crate::text::newlines;
 
@@ -141,7 +141,12 @@ fn os_texts(argv: &[OsString]) -> Vec<String> {
         .collect()
 }
 
-static ALL: LazyLock<Vec<Case>> = LazyLock::new(|| family_cases().unwrap());
+static FAMILY: LazyLock<Vec<Case>> = LazyLock::new(|| family_cases().unwrap());
+
+static ALL: LazyLock<Vec<Case>> = LazyLock::new(|| {
+    let recorded = |case: &&Case| !names_tests::added(&case.fields().name);
+    FAMILY.iter().filter(recorded).cloned().collect()
+});
 
 fn subject(row: &Value) -> Case {
     let Value::String(name) = field(row, "case") else {
@@ -266,7 +271,7 @@ fn the_tenure_cases_equal_their_rows() {
     }
     let mut listed = DISPATCH.cases(&source()).unwrap();
     listed.retain(|case| case.fields().family == "tenure");
-    assert_eq!(listed, *ALL);
+    assert_eq!(listed, *FAMILY);
 }
 
 #[test]
@@ -311,7 +316,7 @@ fn every_tenure_case_gives_its_recorded_argv_and_texts() {
     }
     let replay = named("tenure-replay");
     let declared = DISPATCH.replay_traces(replay).unwrap().unwrap();
-    assert_eq!(declared.traces().len(), 21);
+    assert_eq!(declared.traces().len(), 22);
     assert_eq!(
         DISPATCH.inputs(replay, &source()).unwrap()[0].0,
         "tenure.qnt"
@@ -488,7 +493,7 @@ fn a_missing_run_mutation_mutant_or_action_is_refused_with_no_case() {
         refusal(&cut, &RUN_MUTATIONS, &MUTANTS),
         "tenure-run-takeoverLosesToRestart-ignores-e: its recipe holds no action reply(3)"
     );
-    assert_eq!(cases(&*RUNS, &RUN_MUTATIONS, &MUTANTS).unwrap().len(), 500);
+    assert_eq!(cases(&*RUNS, &RUN_MUTATIONS, &MUTANTS).unwrap().len(), 512);
 }
 
 fn emptied(name: &str) -> Vec<ModelMutant> {
