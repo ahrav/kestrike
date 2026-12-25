@@ -213,7 +213,9 @@ enum Seen {
 }
 
 /// The owner's poll of the volume it serves for `shard` under `target`; a request the poll issues names that
-/// shard. Its census of the Report admits as non-holding
+/// shard. The poll compares no shard itself: the shard record a caller hands it in `reads` is the one read under
+/// `shard`'s key, which the store's client holds, since it refuses a record that does not name the key it was
+/// read under. Its census of the Report admits as non-holding
 /// registrants the recorded pairs of the volume record in `reads` and each pair that record classes
 /// [`Registration::Ended`] (ENDED-NEVER-RETIRES). RECORDED-HOLDER-HOLD: a parsed Report whose
 /// `ForeignHolder` refusal the volume record cannot refute, a holder the holder resolver validates as a recorded pair
