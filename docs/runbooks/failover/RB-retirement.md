@@ -979,24 +979,26 @@ nothing: step F1 reads every shard of the zone.
 
   For `fence-overdue`:
   - An end that is held back: a displaced host's latest entry reads live, and the standby's report carries the
-    nomination, or the owner's latest entry is no live attach. With no nomination nothing sends the end: the standby
-    has to report again, or the loop has to name another. The causes that follow are read under a nomination. One of these holds the end: the listing shows the host's instance and omits the standby's, which is
-    also the reading where the standby's entry binds no instance and its directory row names another host's instance,
-    listed or not; the volume
-    record holds its most entries and none that the fence's mark removes, by the rule that
+    nomination, or the owner's latest entry is no live attach. With no nomination nothing sends the end: the standby has
+    to report again, or the loop has to name another. Such a host can also be the next standby on its way in: the loop
+    attached it, and the shard record does not name it yet. The shard's row then reads `Enrolling` with that host;
+    detach nothing of it, since its enrollment, once it completes, ends this reading. The causes that follow are read
+    under a nomination. One of these holds the end: the listing shows the host's instance and omits the standby's, which
+    is also the reading where the standby's entry binds no instance and its directory row names another host's instance,
+    listed or not; the volume record holds its most entries and none that the fence's mark removes, by the rule that
     [RB-attach-slots step 2](RB-attach-slots.md#step-2-choose-the-stall) states in its case `EntryCap`; the volume
     record's next sequence number is spent (it reads 4294967295); the host's entry binds no instance and the directory
-    lists none for it that is free; another entry of the record holds the host's instance; the owner's live entry has
-    no recorded pair of its own number; another displaced host of the shard holds one of the last three, or an entry
-    that can take no mark; the listing stays unread, or its source reports it late on each survey; the listing shows a
-    stray attachment, which `fence-foreign` pages for as well; or the shard awaits a
-    loss flip, where a receipt is pending at `Created`, held or unheld, and the shard record names its volume spare
-    (`flip_awaits` in `failover/zone_loop/plan.rs`). Under an unheld receipt that flip's own bound pages. An awaited
-    flip stops holding the end once the loop's own loss fence of that attempt passed its bound with no detach sent,
-    while the receipt holds no fence mark (`ZoneLoop::lapse`); the loop then sends the end itself. A build that writes
-    no fence mark has no lapse, and no build outside the tests writes one: there an awaited flip holds the end until
-    the flip, or until the abandon of the attempt, which under a held receipt follows the release. Behind the owner's
-    mark an awaited flip holds no other host's end.
+    lists none for it that is free; another entry of the record holds the host's instance; the owner's live entry has no
+    recorded pair of its own number; another displaced host of the shard holds one of the last three, or an entry that
+    can take no mark; the listing stays unread, or its source reports it late on each survey; the listing shows a stray
+    attachment, which `fence-foreign` pages for as well; or the shard awaits a loss flip, where a receipt is pending at
+    `Created`, held or unheld, and the shard record names its volume spare (`flip_awaits` in
+    `failover/zone_loop/plan.rs`). Under an unheld receipt that flip's own bound pages. An awaited flip stops holding
+    the end once the loop's own loss fence of that attempt passed its bound with no detach sent, while the receipt holds
+    no fence mark (`ZoneLoop::lapse`); the loop then sends the end itself. A build that writes no fence mark has no
+    lapse, and no build outside the tests writes one: there an awaited flip holds the end until the flip, or until the
+    abandon of the attempt, which under a held receipt follows the release. Behind the owner's mark an awaited flip
+    holds no other host's end.
   - An entry that can take no mark: a displaced host's ended entry binds no instance, or its latest event is a detach
     or a force-detach while the record holds an attach, a force-detach or an ended entry of the host with no fence
     mark. The takeover asks more of the owner, a mark behind an entry that holds its pair: his latest entry reads gone,
