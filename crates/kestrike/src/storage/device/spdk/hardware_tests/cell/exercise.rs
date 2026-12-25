@@ -110,15 +110,16 @@ record with the device's; a failure of either write is exit 1. Each replacement 
 reads it once more, and where it names another serial than the former's, start exits 1 and leaves it.
 Behind a generation change, a fill whose event is replace or return writes the cycle's second pattern once:
 where cell-generation.<ordinal> stands with a successor generation one above its former's and no successor
-attempt, the cycle's pattern record stands, the last start's open is accepted under that successor generation,
-and the ledger holds a prefix of the first pattern's acts, all under earlier generations. The second pattern
-starts one version above the highest among those rows and the first pattern's next act, and its rows go to the
-same ledger under the open's session. Every other ledger that holds an act is exit 2, a ledger that a check
-refilled among them. A check whose event is replace or return reads a ledger of both as the first pattern's
-written acts followed by the second pattern, whose first version is that of the first row behind them, and
-exits 2 where that version stands at or below a version of the first pattern; rows that refill the first
-pattern are no second pattern. Such a fill and such a check exit 2 where cell-generation.<ordinal> stands and
-is refused or two such records stand. A fill and a check of another event read no generation record.
+attempt, the cycle's pattern record stands, the last start's open is the fixture owner's, accepted under that
+successor generation, and the ledger holds a prefix of the first pattern's acts, all under earlier generations.
+The second pattern starts one version above the highest among those rows and the first pattern's next act,
+and its rows go to the same ledger under the open's session. Every other ledger that holds an act is exit 2,
+a ledger that a check refilled among them. A check whose event is replace or return reads a ledger of both as
+the first pattern's written acts followed by the second pattern, whose first version is that of the first row
+behind them, and exits 2 where that version stands at or below a version of the first pattern; rows that
+refill the first pattern are no second pattern. Such a fill and such a check exit 2 where
+cell-generation.<ordinal> stands and is refused or two such records stand. A fill and a check of another
+event read no generation record.
 Under the event return, a start in the test build takes the former disk of the cycle's generation change
 again: where the identity record is of this run, cycle and size and names another serial than the device's,
 the cycle's one cell-generation record names the device's serial former and the identity record's serial
@@ -200,12 +201,13 @@ where the refused draw's own text names the kind's stated volume as the one it r
 cell-generation.<ordinal> names the owner's disk former with a successor generation one above and no
 successor attempt, the intent record of that change names the stated volume the former's and the text's
 active volume the successor's, and the store's shard record reads whole with that active volume at the
-generation and attempts of the session of the successor's accepted open. Such an open draws no session: its
-record states the generation g and the session g * 2^32 + 2 * attempts of the generation record's former side,
-the last tenure of generation g. On a disk with a serial of its own that is the successor's blank first open
-under the former's name, and on a network volume the former's own. Every other refused draw reads store with
-no session: a retirement mark, a later draw, a shard record or a watermark that does not read, a text that
-names another volume and a store set back inside the successor generation among them.
+generation and attempts of the session of the successor's accepted open, read from an open record of any launch.
+A store-superseded open draws no session: its record states the generation g and the session
+g * 2^32 + 2 * attempts of the generation record's former side, the last tenure of generation g. On a disk
+with a serial of its own that is the successor's blank first open under the former's name, and on a network
+volume the former's own. Every other refused draw reads store with no session: a retirement mark, a later
+draw, a shard record or a watermark that does not read, a text that names another volume and a store set
+back inside the successor generation among them.
 Rule 5 takes store-superseded as the fixture owner's second code of a return. Behind a generation change the
 event arm of a check of a return passes one history alone: the judged open reads store-superseded with that
 generation and session, the identity record names the generation record's former serial, the first start at
