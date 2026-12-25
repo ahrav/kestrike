@@ -220,8 +220,9 @@ impl LockedState {
     }
 
     /// Whether `file`, a device and an inode number, is the entry at a name the service writes in the directory:
-    /// the watermark and its staging name, and the two status files with their staged names. Each name is looked
-    /// up through the held descriptor with no link followed, so a link there is an entry of its own.
+    /// the watermark, its staging name and its displaced name, and the two status files with their staged names.
+    /// Each name is looked up through the held descriptor with no link followed, so a link there is an entry of
+    /// its own.
     ///
     /// # Errors
     ///
@@ -230,9 +231,10 @@ impl LockedState {
         let names = [WATERMARK, crate::status::JSON, crate::status::SEALED];
         let staged = [crate::status::JSON, crate::status::SEALED].map(crate::status::staged);
         let staging = format!("{WATERMARK}.tmp");
+        let displaced = format!("{WATERMARK}.displaced");
         let written = names
             .into_iter()
-            .chain([staging.as_str()])
+            .chain([staging.as_str(), displaced.as_str()])
             .chain(staged.iter().map(String::as_str));
         for name in written {
             match within(&self.state.handle, name).symlink_metadata() {
