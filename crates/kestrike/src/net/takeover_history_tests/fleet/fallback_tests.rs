@@ -342,15 +342,14 @@ fn a_damaged_fallback_earns_its_credit_through_every_shards_retained_set() {
         Verdict::Unrun(oracles::UNSWEPT),
         "a refused load with no recorded drop owes its sweep"
     );
+    let roster = "a report's shard rows are not one for each shard of its shape in shard order, or the settled rows of a run whose reconcilers run are not one for each shard row, or an unknown-reply run that faulted the duty shard holds no row of it";
+    assert_eq!(roster, oracles::SHARD_ROWS);
     let judgment = |report: &Report| (report.verdicts.retained.clone(), report.credit());
     let unlisted = |report: &Report| {
         let rows = report.shards.iter().map(|row| row.placement.shard.get());
         let rows: Vec<u32> = rows.collect();
         let shards = report.config.shape.shards;
-        let failed = Verdict::Fail(
-            oracles::SHARD_ROWS,
-            format!("shard rows {rows:?} of {shards} shards"),
-        );
+        let failed = Verdict::Fail(roster, format!("shard rows {rows:?} of {shards} shards"));
         (failed.clone(), failed)
     };
     let planned = run_shared(&Config::planned_handoff(1)).expect("a run that ends");

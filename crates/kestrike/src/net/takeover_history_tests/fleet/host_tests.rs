@@ -8498,6 +8498,14 @@ fn a_crash_that_drops_a_tenure_whose_session_opened_leaves_its_sweep_due() {
     assert_eq!(owed, logged);
     let unswept = Verdict::Unrun("the retained-set sweep did not run");
     assert_eq!(report.verdicts.retained, unswept, "{}", report.summary());
+    let mut crashed = report.clone();
+    let entries = crashed.evidence.activations.iter_mut();
+    let opened: Vec<_> = entries
+        .filter(|(.., ended)| *ended == BringUp::Opened)
+        .map(|entry| entry.3 = BringUp::Crashed)
+        .collect();
+    assert_eq!(opened.len(), 2, "both loads opened their sessions");
+    assert_eq!(crashed.judged().retained, Verdict::Pass);
 }
 
 /// The flat-progress gray owner: under plant `FlatProgress` (code 56) every tenure of H0 publishes flat device and
