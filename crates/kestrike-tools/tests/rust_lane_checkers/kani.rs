@@ -5,7 +5,7 @@
 mod batches;
 mod compare_outputs;
 mod fixture;
-mod left;
+pub(super) mod left;
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
