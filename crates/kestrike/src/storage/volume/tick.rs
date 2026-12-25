@@ -217,7 +217,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     }
 
     /// `lose` records a submit refused for the device's loss and withdraws the attempt.
-    fn lose(&mut self) {
+    pub(super) fn lose(&mut self) {
         self.lost = true;
         let _ = self
             .storage
@@ -335,8 +335,9 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         } else {
             (0, 0)
         };
+        let followed = self.follow(reads - submitted);
         TickReport {
-            submitted: submitted + metadata + reports,
+            submitted: submitted + metadata + reports + followed,
             terminals,
             validated_bytes,
         }
@@ -699,6 +700,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             Owner::Write { slot, span } => self.apply_write(slot, Ending::of(&terminal), span),
             Owner::Run(index) => self.apply_run(index, Ending::of(&terminal)),
             Owner::Metadata(cell) => self.apply_metadata(cell, terminal),
+            Owner::Following => self.apply_following(terminal),
         }
     }
 
@@ -713,6 +715,9 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                 "a read terminal applies to a command the share counts"
             );
             self.read_free += 1;
+            if let Some(following) = self.following.as_mut() {
+                following.read_ended(None);
+            }
             let arrived = matches!(terminal, Terminal::Read { .. });
             self.report.reads_done += u64::from(arrived);
             self.report.reads_failed += u64::from(!arrived);
@@ -751,6 +756,10 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             "a read terminal applies to a command the share counts"
         );
         self.read_free += 1;
+        if let Some(following) = self.following.as_mut() {
+            let whole = (record.whole()).then_some((record.start_unit, record.command.len));
+            following.read_ended(whole);
+        }
         let arrived = matches!(terminal, Terminal::Read { .. });
         self.report.reads_done += u64::from(arrived);
         self.report.reads_failed += u64::from(!arrived);
