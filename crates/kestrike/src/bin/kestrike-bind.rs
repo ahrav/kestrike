@@ -1290,7 +1290,7 @@ fn loaded_slip(name: &str, arguments: &Arguments, manifest: Option<&WcManifest>)
 fn ended(
     result: Result<String, impl std::fmt::Display>,
     kept: impl IntoIterator<Item = impl std::fmt::Display>,
-    asked: u32,
+    asked: impl IntoIterator<Item = impl std::fmt::Display>,
     shared: impl FnOnce() -> bool + Send + 'static,
 ) -> u8 {
     let status = match result {
@@ -1307,9 +1307,9 @@ fn ended(
         .into_iter()
         .map(|kept| format!("kestrike-bind: owner lock: {kept}\n"))
         .collect();
-    for count in 1..=asked {
+    for (count, cause) in (1..).zip(asked) {
         lines.push_str(&format!(
-            "kestrike-bind: identity: asked again what=loops count={count}\n"
+            "kestrike-bind: identity: asked again what={cause} count={count}\n"
         ));
     }
     if let Err(error) = &result {
@@ -1586,7 +1586,7 @@ fn main() -> ExitCode {
     };
     let mut approved = None;
     let mut classes = EniClasses::default();
-    let mut asked = 0;
+    let mut asked = Vec::new();
     let (result, kept) = match &arguments.action {
         Action::Release => {
             let (released, kept) = binder.release_kept(&arguments.others);
@@ -1652,7 +1652,7 @@ fn main() -> ExitCode {
 fn reported(
     result: Result<String, BindError>,
     kept: impl IntoIterator<Item = impl std::fmt::Display>,
-    asked: u32,
+    asked: Vec<&'static str>,
     arguments: &Arguments,
     approved: Option<&WcManifest>,
     classes: &EniClasses,
@@ -4047,8 +4047,8 @@ mod tests {
             "format!(\"kestrike-bind: owner lock: {kept}\\n\")",
         ),
         (
-            "`identity: asked again what=loops count=<n>`",
-            "\"kestrike-bind: identity: asked again what=loops count={count}\\n\"",
+            "`identity: asked again what=<cause> count=<n>`",
+            "\"kestrike-bind: identity: asked again what={cause} count={count}\\n\"",
         ),
         ("`kestrike-bind: cause:`", "\"kestrike-bind: cause: {}\""),
         ("`kestrike-bind: remedy:`", "\"kestrike-bind: remedy: {}\""),
@@ -4267,10 +4267,11 @@ mod tests {
             "failed" | "asked again and failed" => Err("the release refused".to_owned()),
             _ => Ok("released".to_owned()),
         };
-        let asked = [("asked again", 1), ("asked again and failed", 3)]
-            .into_iter()
-            .find_map(|(named, asked)| (named == scenario).then_some(asked))
-            .unwrap_or(0);
+        let asked: &[&str] = match scenario.as_str() {
+            "asked again" => &["loops"],
+            "asked again and failed" => &["loops", "rings-listing", "processes-listing"],
+            _ => &[],
+        };
         let kept: &[&str] = match scenario.as_str() {
             "bare" => &[],
             _ => &KEPT,
@@ -4360,8 +4361,9 @@ mod tests {
         }
         std::fs::remove_dir_all(&dir).unwrap();
         let kept = KEPT_LINES;
-        let asked =
-            |count: u32| format!("kestrike-bind: identity: asked again what=loops count={count}\n");
+        let asked = |cause: &str, count: u32| {
+            format!("kestrike-bind: identity: asked again what={cause} count={count}\n")
+        };
         assert_eq!(
             seen,
             [
@@ -4371,15 +4373,15 @@ mod tests {
                     false,
                     format!("{kept}kestrike-bind: the release refused\n")
                 ),
-                (Some(0), true, format!("{kept}{}", asked(1))),
+                (Some(0), true, format!("{kept}{}", asked("loops", 1))),
                 (
                     Some(1),
                     false,
                     format!(
                         "{kept}{}{}{}kestrike-bind: the release refused\n",
-                        asked(1),
-                        asked(2),
-                        asked(3)
+                        asked("loops", 1),
+                        asked("rings-listing", 2),
+                        asked("processes-listing", 3)
                     )
                 ),
             ],
@@ -4392,13 +4394,20 @@ mod tests {
             Ok("a release over a record of another boot") => {
                 let error = BindError::EarlierBoot(EarlierBoot::BootId);
                 let unread = EniClasses::default();
-                reported(Err(error), KEPT, 0, &release_request(&[]), None, &unread)
+                reported(
+                    Err(error),
+                    KEPT,
+                    vec![],
+                    &release_request(&[]),
+                    None,
+                    &unread,
+                )
             }
             Ok("a bind whose module file differs from its line") => {
                 let manifest = approving("module=vfio_pci:/m/vfio_pci.ko:ab12:CD34\n");
                 let error = BindError::Wc(WcError::Module("vfio_pci".into()));
                 let (bind, unread) = (bind_request(&[]), EniClasses::default());
-                reported(Err(error), [""; 0], 0, &bind, Some(&manifest), &unread)
+                reported(Err(error), [""; 0], vec![], &bind, Some(&manifest), &unread)
             }
             Ok("a bind whose capture read a rule that names the ENI") => {
                 let error = BindError::Eni(EniError::Unverifiable("rules"));
@@ -4406,7 +4415,7 @@ mod tests {
                     rules: class(&["32765: from 10.0.1.5 lookup 10001"], true),
                     ..EniClasses::default()
                 };
-                reported(Err(error), [""; 0], 0, &eni_request(), None, &classes)
+                reported(Err(error), [""; 0], vec![], &eni_request(), None, &classes)
             }
             other => panic!("premise: a scenario of this case: {other:?}"),
         };
@@ -4456,7 +4465,14 @@ mod tests {
             let boot = EARLIER.to_owned();
             let cleared = Ok(verdict(Released::Cleared { boot }));
             let unread = EniClasses::default();
-            let status = reported(cleared, [""; 0], 0, &release_request(&[]), None, &unread);
+            let status = reported(
+                cleared,
+                [""; 0],
+                vec![],
+                &release_request(&[]),
+                None,
+                &unread,
+            );
             std::process::exit(i32::from(status))
         }
         let id =
@@ -4549,7 +4565,7 @@ mod tests {
             std::process::exit(i32::from(ended(
                 result,
                 located(&kept, Path::new(&dir)),
-                0,
+                [""; 0],
                 one_pipe,
             )))
         }
@@ -4640,7 +4656,7 @@ mod tests {
         let refused = refused.expect_err("premise: the standard stream refuses a write");
         assert_eq!(refused.raw_os_error(), Some(errno), "premise: {scenario}");
         a_panic_ends_the_child();
-        std::process::exit(i32::from(ended(result, [""; 0], 0, one_pipe)))
+        std::process::exit(i32::from(ended(result, [""; 0], [""; 0], one_pipe)))
     }
 
     #[test]

@@ -244,6 +244,19 @@ owners, the standbys and the retained rollback artifact, carries the rule, and a
 shard record of the zone holds a suffix that a later session's suffix follows with a certified end below its
 recorded end; a published checkpoint whose cut passes the suffix ends that state.
 
+An owner build whose table of audited clock daemons holds the entry stores a deadline with each fill of an AArch64
+volume behind the audited daemon, and from the first such fill a start of that volume with no trusted reading holds
+it, where a volume that only builds without the entry filled holds no deadline and opened empty.
+A rollback to an owner build whose table holds no entry therefore holds each AArch64 volume whose
+entries carry a deadline at its next start. The reader of that build trusts no reading on AArch64, so a warm load
+that holds a present expiry pair is refused with the clock named as its cause
+([RB-activation check 12.12](RB-activation.md#step-12-a-warm-restart-reads-a-trusted-clock)). The same hold stands on
+a build with the entry while the writer's record cannot be made. The volume's state is kept and nothing is
+deleted. The way back is the build whose table holds the entry or, where the record alone is missing, the record's
+unit (`systemctl restart kestrike-clock-record.service`). Where the daemon's own start is refused,
+`systemctl status kestrike-clock.service` shows it and that unit's journal names the check that failed: correct
+chronyd's configuration and restart chronyd, and the unit tries again each second.
+
 A rollback rewinds nothing: each restart bumps `E`, and the store client's watermark refuses a lower version,
 `(g, E)` or page fence (`storage/store/watermark.rs`). Attempt counters, record versions, coverage fences and
 generations only rise across it. A shard record that names no checkpoint where the client adopted one is no `Checkpoint` regression when it is the cold fallback's clear ([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load)): no checkpoint, cut 0 and no suffix, where the adopted checkpoint's capturing session is one a tenure activates (a generation below `2^32 - 1` and a nonzero even epoch `2E`) and the record's `E` is above that `E`. The client keeps the adopted checkpoint as its floor, so an older checkpoint, or the adopted one under another slot or unit count, still withdraws it. This admission is in a build whose `Watermark::check_checkpoint` asks `cleared`; no record format and no watermark format carries it. A store client of an earlier artifact that adopted a checkpoint at the record's generation reads the cleared record as a `Checkpoint` regression and withdraws. The format sets of step 1 are equal for the two builds, so an `Accepted` rollback does not show that the earlier artifact admits a cleared record the store holds: before a composition that drops runs in a zone, every store client that can hold a checkpoint as adopted (owners, standbys, former owners that restart from their logs, the reconciler) and the retained rollback artifact run a build with the admission, and a rollback below that build is unsupported while a cleared record stands or a drop is unanswered. At this revision no deployed composition drops ([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load)).
