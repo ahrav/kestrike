@@ -743,6 +743,117 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
     }
 }
 
+/// Callers strip comments and literal contents from `code`. After removing whitespace, `direct_child_starts` reports `ExactChild::spawn` and `ExactChild::spawn_under` references that violate the call contract: the last argument must be `&[]`, contain `child_env(`, or name a local whose last preceding `let` initializer contains `child_env(`. Local references may include a leading `&` and a trailing `.as_slice()`.
+fn direct_child_starts(code: &str) -> Vec<String> {
+    let code: String = code.chars().filter(|c| !c.is_whitespace()).collect();
+    let name = concat!("ExactChild", "::spawn");
+    let (mut direct, mut from) = (Vec::new(), 0);
+    while let Some(found) = code[from..].find(name) {
+        let at = from + found;
+        let call = &code[at..];
+        let behind = &call[name.len()..];
+        let behind = behind.strip_prefix("_under").unwrap_or(behind);
+        let head = call.len() - behind.len();
+        let (mut depth, mut start, mut arguments, mut end) = (0_i32, 1, Vec::new(), None);
+        for (at, c) in behind.char_indices() {
+            depth += i32::from("([{".contains(c)) - i32::from(")]}".contains(c));
+            if depth == 0 || (depth == 1 && c == ',') {
+                arguments.push(&behind[start.min(at)..at]);
+                start = at + 1;
+            }
+            if depth == 0 {
+                end = Some(at);
+                break;
+            }
+        }
+        let bound = |env: &str| {
+            let local = env.strip_prefix('&').unwrap_or(env);
+            let local = local.strip_suffix(".as_slice()").unwrap_or(local);
+            let named = !local.is_empty() && local.chars().all(|c| c.is_alphanumeric() || c == '_');
+            let binding = format!("let{local}=");
+            let last = code[..at].rfind(&binding).filter(|_| named);
+            last.is_some_and(|last| {
+                let value = &code[last + binding.len()..at];
+                let value = value.split(';').next().unwrap_or(value);
+                value.contains("child_env(")
+            })
+        };
+        let env = arguments.iter().rev().find(|argument| !argument.is_empty());
+        let called = behind.starts_with('(') && end.is_some();
+        let through =
+            env.is_some_and(|env| *env == "&[]" || env.contains("child_env(") || bound(env));
+        if !(called && through) {
+            let shown = end.map_or(call.len(), |end| head + end + 1);
+            direct.push(call[..shown].to_owned());
+        }
+        from = at + name.len();
+    }
+    direct
+}
+
+#[test]
+fn each_child_a_shared_file_of_the_cell_starts_takes_its_environment_through_child_env() {
+    let rows: [(&str, &[&str]); 13] = [
+        ("let child = ExactChild::spawn(ID, &[]).unwrap();", &[]),
+        ("ExactChild::spawn(id, child_env(env).as_slice())", &[]),
+        (
+            "ExactChild::spawn_under(program, &WORDS, id, super::tools_tests::child_env(&env).as_slice(),\n)",
+            &[],
+        ),
+        (
+            "let env = super::tools_tests::child_env(env.as_slice());\nlet child = ExactChild::spawn_under(program, &WORDS, id, env.as_slice());",
+            &[],
+        ),
+        (
+            "let inherited = child_env(&inherited); ExactChild::spawn(CASE, &inherited)",
+            &[],
+        ),
+        (
+            "let env = given; ExactChild::spawn(id, env.as_slice())",
+            &["ExactChild::spawn(id,env.as_slice())"],
+        ),
+        (
+            "let env = child_env(&given); let env = other; ExactChild::spawn(id, &env)",
+            &["ExactChild::spawn(id,&env)"],
+        ),
+        (
+            "crate::exact_child::ExactChild::spawn(id, env).unwrap()",
+            &["ExactChild::spawn(id,env)"],
+        ),
+        (
+            "ExactChild::spawn(child_env(id), &inherited)",
+            &["ExactChild::spawn(child_env(id),&inherited)"],
+        ),
+        (
+            "ExactChild::spawn_under(program, &[], id, env.as_slice())",
+            &["ExactChild::spawn_under(program,&[],id,env.as_slice())"],
+        ),
+        (
+            "ExactChild::\n    spawn(pair(id, &[]), env)",
+            &["ExactChild::spawn(pair(id,&[]),env)"],
+        ),
+        ("let start = ExactChild::spawn;", &["ExactChild::spawn;"]),
+        (
+            "ExactChild::spawn(a, &[]); ExactChild::spawn(b, c)",
+            &["ExactChild::spawn(b,c)"],
+        ),
+    ];
+    for (code, direct) in rows {
+        assert_eq!(direct_child_starts(code), direct, "{code}");
+    }
+    let mut direct = Vec::new();
+    for (name, text) in cell_sources() {
+        let form = ["binding.rs", "binding_start.rs"];
+        if form.contains(&name.as_str()) || name.starts_with("binding/") {
+            continue;
+        }
+        let code = outside_head_form(&uncommented(&text, true));
+        let found = direct_child_starts(&code).into_iter();
+        direct.extend(found.map(|call| format!("{name}: {call}")));
+    }
+    assert_eq!(direct, Vec::<String>::new());
+}
+
 fn record_names(source: &str) -> std::collections::BTreeSet<String> {
     let tokens = crate::oracle::guard_tests::tokens(source);
     let path = [concat!("rec", "ords"), "::"];
