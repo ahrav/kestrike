@@ -1902,23 +1902,28 @@ fn a_parameter_ahead_of_as_brings_its_word_behind_a_word_use_that_is_no_keyword(
 /// The keyword `use` opens an import, and so does a parameter `$use`, which a call can fill
 /// with the keyword, unless `as` or one `:` stands directly behind it, as in a cast and in
 /// the matcher that names it. A name `r#use` opens none.
-/// The first five texts hold no import where the word stands: a cast by the name, a cast by
+/// The first six texts hold no import where the word stands: a cast by the name, a cast by
 /// the parameter, a cast of a path through the name, a qualified path behind an import
-/// that its `;` ended, and a cast of a parameter behind the name under a matcher that names
-/// a parameter `$use`. None draws a line, though the constant names the interpreter: a
-/// reader that reads a rename behind every word `use` refuses all five, and one that opens
+/// that its `;` ended, a cast of a parameter behind the name under a matcher that names
+/// a parameter `$use`, and a path through the name behind a statement that the `)` of a
+/// call and a `;` end ahead of a `*`, where the keyword stands inside that call. None draws
+/// a line, though the constant names the interpreter: a
+/// reader that reads a rename behind every word `use` refuses all six, one that opens
 /// a walk at the matcher, where one `:` stands behind the parameter, refuses the second and
-/// the fifth. In the next four
+/// the fifth, and one that takes each `;` between a `)` and a `*` for the separator of a
+/// repetition refuses the sixth. In the next four
 /// the word stands inside an import whose walk ended ahead of it, at a repetition whose
 /// separator is two pieces or at a group with no mark, and the rename behind it counts: each
 /// start draws its line, written by hand. In the last of them the rename stands behind a
 /// repetition of its own, which the walk taken up at the name reads: a reader that opens a
-/// walk at the keyword alone passes that start. In the last three texts a call can make an
+/// walk at the keyword alone passes that start. In the last four texts a call can make an
 /// import that the keyword does not spell or that a `;` of the text does not end: the
-/// parameter `$use` ahead of a path, a `;` in a group that may stand no time, and a `;`
-/// that separates the turns of a repetition inside the import's braces. Each start draws
-/// its line: a reader that opens no walk at a parameter passes the first, and one that ends
-/// an import at every `;` passes the other two. None of the seven draws a line with the
+/// parameter `$use` ahead of a path, a `;` in a group that may stand no time, a `;`
+/// that separates the turns of a repetition inside the import's braces, and one that
+/// separates the turns of a repetition outside every bracket of the import. Each start draws
+/// its line: a reader that opens no walk at a parameter passes the first, one that ends
+/// an import at every `;` passes the other three, and one that ends it at every `;` outside
+/// its brackets passes the last. None of the eight draws a line with the
 /// values of the two constants changed about: a reader that refuses each start behind such
 /// a word draws one. Each source's macro has a matcher that names
 /// the parameters of its text, and none where the text names no parameter.
@@ -1936,6 +1941,12 @@ fn a_word_use_that_is_no_keyword_opens_a_walk_inside_an_import_alone() {
             "T",
         ),
         ("$use:ident, $P:ident", "P", "let _ = r#use::$P as T;", "T"),
+        (
+            "",
+            "P",
+            "let _ = stringify!(use); *slot = stringify!(r#use::P$(as T)?);",
+            "T",
+        ),
     ] {
         let (source, _) = started_under(matcher, constant, values, text, name);
         assert_eq!(launched(&source), [] as [&str; 0], "{text}");
@@ -1963,6 +1974,11 @@ fn a_word_use_that_is_no_keyword_opens_a_walk_inside_an_import_alone() {
             "$($m:ident),*; $($n:ident)=>+",
             "r#use",
             "use crate::{$($m,);* $($n)=>+, r#use as T};",
+        ),
+        (
+            "$($m:ident)=>+; $($n:ident);*",
+            "r#use",
+            "use $($m::)=>+ $($n::);* r#use as T;",
         ),
     ] {
         let (source, start) = started_under(matcher, constant, values, text, "T");
