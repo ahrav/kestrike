@@ -48,11 +48,11 @@
     "crates/kestrike/src/storage/record/arithmetic.rs": "abd9584e94fa3b1bc230bfb515864ec7740c7894b814fba627318dc076eb1fce",
     "crates/kestrike/src/storage/record/header.rs": "ab219dc4860a2e7b485ffc6fd1eb0e46079360fe97c3ab32b0e90fe69a791103",
     "crates/kestrike/src/storage/record/predicate.rs": "8ec01e2d1937e87e79ff82f9feed91c67e637dcb2ff6769f20fd6e38a63227db",
-    "crates/kestrike/src/storage/volume/read.rs": "488f5dd3d0a632e26e629dc2cc01a9f3baa8a1c5bf63a09cb98f4af1d925ad98",
+    "crates/kestrike/src/storage/volume/read.rs": "83e1dc25b5ee2432d9554b39aa250e179ba3a86b7996c2d44bf352d85228909f",
     "crates/kestrike/src/storage/extent/partition.rs": "ed17938377fe70fec853142119127c4a82e47a907624e3bb84d75d8c08b09a37",
     "crates/kestrike/src/storage/image.rs": "275d0442fac3d487d16655d46591b4d3fc26650d971ed2d16f873c1f04d99da5",
     "crates/kestrike/src/storage/volume/write.rs": "11d66d6494dfa1e4f6e97a1a79263a5d7fa8ac72221557aad6970712329a42df",
-    "crates/kestrike/src/storage/volume/attach.rs": "f847c63f8277b7b9ca019972c2d7f283a9432ab1e726b6e6f0c9cf831cb46267",
+    "crates/kestrike/src/storage/volume/attach.rs": "559919576a70614a02fd907c17092ac4ef968766f2e0ea1b0f74cee7ee9ad8ad",
     "crates/kestrike/src/storage/recovery/layout.rs": "67a59fea5141024ea9b2edf25c15a0996127871bef98b5d9eedbb5e1dd31a614",
     "crates/kestrike/src/storage/volume/metadata.rs": "cf31b988035bdedf38858893301ccebaf854e698da02e29e1e4869a68b10a28c",
     "crates/kestrike/src/storage/recovery/root.rs": "8a6d95c9fed24d64b949ea0b47c20ea68ef7f9e0bc2b31dc1965496b1828dc77",
@@ -63,7 +63,8 @@
     "crates/kestrike/src/storage/portable/expiry.rs": "1e029f2b2e4392d2c5767f17622b245c1164eb9ed214e754811c16ece5498781",
     "crates/kestrike/src/storage/coverage/step.rs": "109e128e1595098041fadba8a086ff271f63604a0cf4d13592b7267bbded42d5",
     "crates/kestrike/src/storage/coverage/epochs.rs": "da316e314f580612ddc0f5355c6e63ccffccdf18fb3b4bee7fcf23663419e911",
-    "crates/kestrike/src/storage/volume/clock.rs": "159911209b66d94f5e127982a8c596db42f1fc11e9c1924919ac3f93c20c12df"
+    "crates/kestrike/src/storage/volume/clock.rs": "159911209b66d94f5e127982a8c596db42f1fc11e9c1924919ac3f93c20c12df",
+    "crates/kestrike/src/storage/volume/following.rs": "64945ded7415cb5b33174253d486679c80b9f21b64d15fbb30ba051a65e023b8"
   },
   "rows": [
     {"item": "window::contains: exact half-open interval membership", "source": "crates/kestrike/src/failover/window.rs", "class": "verified"},
@@ -185,6 +186,7 @@
     {"item": "effect site ExtentAllocator::init: the ledger starts as RawPartition::new(metadata_units * IO_UNIT, payload_units * IO_UNIT), and tables' init passes the payload and metadata units of ValidatedConfig::geometry and the largest geometry's first-extent units as the charge", "class": "excluded", "source": "crates/kestrike/src/storage/extent/allocator.rs"},
     {"item": "effect site PoolDescriptor::device_range: calls payload_device_start with the descriptor's metadata_units and volume_units, both from ValidatedConfig::geometry, so V = M + P, M < V and V <= 2^37 hold, the last because validation refuses VolumeTooLarge before it builds the geometry, and builds the range with DeviceRange::new; PoolDescriptor::payload_unit names the payload unit of a device byte at or past the metadata prefix as the byte's unit less M, which the write terminal reads for the first unit of a joined command's member", "class": "excluded", "source": "crates/kestrike/src/storage/image.rs"},
     {"item": "effect site Volume::write_at: every write command's device range comes from PoolDescriptor::device_range for the set's start unit and the command's unit offset, and None refuses OutOfCapacity; at a nonzero write_join each member's range comes from PoolDescriptor::device_range alike, and a joined command's range is the union of its members' adjacent ranges", "class": "excluded", "source": "crates/kestrike/src/storage/volume/write.rs"},
+    {"item": "effect site Volume::send_following: the following read's device range comes from PoolDescriptor::device_range for a start unit at most the payload units less the read's units and a zero byte offset, and None submits nothing", "class": "excluded", "source": "crates/kestrike/src/storage/volume/following.rs"},
     {"item": "effect site Volume read submit: every read command's device range comes from PoolDescriptor::device_range for the command's start unit and byte offset, and None refuses OutOfCapacity", "class": "excluded", "source": "crates/kestrike/src/storage/volume/attach.rs"},
     {"item": "layout::tile, first_slot", "class": "verified", "source": "crates/kestrike/src/storage/recovery/layout.rs"},
     {"item": "effect site Area::new: admits only the blocks tile returns, bounds the two root blocks by the root area, requires the prefix to hold the activation unit and qualifies each; under the Atomic verdict a block qualifies by the profile and tile takes the profile's unit, and under the Sealed verdict, admitted only for a unit below 4096 bytes, tile takes 4096 bytes and a block qualifies by its range alone", "class": "excluded", "source": "crates/kestrike/src/storage/recovery/persisted.rs"},
