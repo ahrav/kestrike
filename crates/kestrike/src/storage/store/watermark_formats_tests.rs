@@ -940,6 +940,7 @@ fn a_converting_reload_displaced_behind_a_failed_cleanup_names_it_and_the_opener
         let next = FileLog::new(path.clone()).unwrap();
         let kept: Vec<String> = next
             .swept(held.as_fd())
+            .1
             .iter()
             .map(ToString::to_string)
             .collect();
@@ -1091,7 +1092,7 @@ fn the_sweep_holds_a_marked_staged_watermark_no_longer_than_its_decode() {
     let log = FileLog::new(path).unwrap();
     let live = crate::instrument::live_bytes();
     crate::instrument::reset_peak();
-    let kept = log.swept(held.as_fd());
+    let kept = log.swept(held.as_fd()).1;
     let most = crate::instrument::peak_bytes().wrapping_sub(live);
     let kept = crate::bind::KeptStaging::joined(&kept, &scratch.0, crate::bind::KEPT_ACT);
     assert_eq!(kept, "", "the entries the sweep kept");
@@ -1304,7 +1305,7 @@ fn a_crash_or_a_failure_inside_the_reload_s_record_leaves_a_whole_file_that_load
             reached: Vec::new(),
             observe: Box::new(|_| ()),
         }));
-        let kept = log.swept(held.as_fd()).len();
+        let kept = log.swept(held.as_fd()).1.len();
         let reached = SCRIPT.take().expect("the script of the sweep").reached;
         let log_synced = (reached.iter()).any(|(step, _)| *step == RecordStep::FileSync);
         assert_eq!(
@@ -1471,7 +1472,7 @@ fn a_refusal_of_the_reload_s_record_over_its_staging_entry_is_told_from_a_refusa
             // away ahead of the reload, as at each open of the log.
             let held = std::fs::File::open(&directory).unwrap();
             let mut next = FileLog::new(path.clone()).unwrap();
-            let kept = next.swept(held.as_fd()).len();
+            let kept = next.swept(held.as_fd()).1.len();
             assert_eq!(kept, 0, "{case}: the entries the sweep kept");
             let next = next.reload();
             let next = next.map_err(|error| error.kind());
@@ -1555,12 +1556,13 @@ fn a_failed_lookup_of_the_log_s_user_in_the_sweep_keeps_the_marked_stage_and_nam
     super::OWNER_ERRNO.set(Some(libc::ENOENT));
     let kept: Vec<String> = log
         .swept(held.as_fd())
+        .1
         .iter()
         .map(ToString::to_string)
         .collect();
     assert_eq!(super::OWNER_ERRNO.take(), None, "the lookup ran");
     let stands = [&path, &staged].map(|file| std::fs::read(file).unwrap() == V2);
-    let cleared = log.swept(held.as_fd()).len();
+    let cleared = log.swept(held.as_fd()).1.len();
     let left = (staged.exists(), std::fs::read(&path).unwrap() == V2);
     std::fs::remove_dir_all(&directory).unwrap();
     let named = "kept the staging entry \"mark.tmp\": its read failed: it holds marks and the lookup of the log's \
@@ -2011,7 +2013,7 @@ fn a_stop_inside_the_reload_s_record_of_a_table_filled_past_half_leaves_a_siblin
     put(&staged, &sibling);
     let held = std::fs::File::open(&directory).unwrap();
     let mut log = FileLog::new(path.clone()).unwrap();
-    let kept = log.swept(held.as_fd()).len();
+    let kept = log.swept(held.as_fd()).1.len();
     assert_eq!(
         (kept, staged.exists()),
         (0, false),
@@ -2151,6 +2153,7 @@ fn the_sweep_keeps_a_stage_in_a_converted_table_s_layout_beside_a_log_of_other_m
         let log = FileLog::new(path.clone()).unwrap();
         let kept: Vec<String> = log
             .swept(held.as_fd())
+            .1
             .iter()
             .map(ToString::to_string)
             .collect();
@@ -2326,7 +2329,7 @@ fn the_sweep_removes_a_format_3_stage_in_a_layout_its_writer_stages_and_keeps_an
         put(&staged, &stage);
         let held = std::fs::File::open(&directory).unwrap();
         let log = FileLog::new(path.clone()).unwrap();
-        let (kept, reached) = scripted_run(&[], |_| (), || log.swept(held.as_fd()));
+        let (kept, reached) = scripted_run(&[], |_| (), || log.swept(held.as_fd()).1);
         let kept: Vec<String> = kept.iter().map(ToString::to_string).collect();
         let reached: Vec<RecordStep> = reached.into_iter().map(|(step, _)| step).collect();
         let stands = std::fs::read(&staged).ok().map(|bytes| bytes == stage);
@@ -2407,6 +2410,7 @@ fn a_load_and_a_reload_name_an_unread_version_behind_the_header_s_digest_and_mag
         let held = std::fs::File::open(&directory).unwrap();
         let kept: Vec<String> = log
             .swept(held.as_fd())
+            .1
             .iter()
             .map(ToString::to_string)
             .collect();

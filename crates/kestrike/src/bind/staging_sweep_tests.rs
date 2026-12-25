@@ -17,6 +17,7 @@ const REFUSED: &str =
 const HELD: &str =
     "authority-unconfirmed-1111111111111111111111111111111111111111111111111111111111111111.tmp";
 const PROOF: &str = "bytes its record's proof refuses";
+const KEPT: &str = "kept the staging entry \"mappings.tmp\": ";
 const SPELLING: &str = "another spelling of a record's staging name";
 
 fn scratch(name: &str) -> PathBuf {
@@ -76,6 +77,14 @@ fn listed(dir: &Path) -> Vec<String> {
 
 fn reports(kept: &[KeptStaging]) -> Vec<String> {
     kept.iter().map(ToString::to_string).collect()
+}
+
+fn removed(name: &str, user: u32, bytes: usize) -> String {
+    let held = match bytes {
+        0 => "empty".to_owned(),
+        _ => format!("{bytes} bytes that its record's proof accepts"),
+    };
+    format!("removed the staging entry {name:?}: a file of user {user} with one name, {held}")
 }
 
 /// `Foreign` marks an entry outside the owner's records. The sweep skips such entries.
@@ -256,6 +265,7 @@ fn the_sweep_removes_an_empty_or_whole_staging_file_of_the_owner_and_keeps_and_n
         sample(None).write(&dir.join("mappings")).unwrap();
         let record = fs::read(dir.join("mappings")).unwrap();
         plant(&dir.join(name));
+        let planted = fs::symlink_metadata(dir.join(name)).unwrap().len();
         SCRIPT.set(Some(Script {
             outcomes: Vec::new(),
             reached: Vec::new(),
@@ -269,7 +279,10 @@ fn the_sweep_removes_an_empty_or_whole_staging_file_of_the_owner_and_keeps_and_n
         assert_eq!(fs::read(dir.join("mappings")).unwrap(), record, "{name}");
         fs::remove_dir_all(&dir).unwrap();
         let (listing, report) = match swept_as {
-            Swept::Removed => (vec!["mappings".to_owned()], vec![]),
+            Swept::Removed => (
+                vec!["mappings".to_owned()],
+                vec![removed(name, owner, planted as usize)],
+            ),
             Swept::Kept(cause) => (
                 listed_with(name),
                 vec![format!("kept the staging entry {name:?}: {cause}")],
@@ -315,8 +328,10 @@ fn the_sweep_removes_a_digest_named_stage_only_under_the_name_its_record_derives
     fs::remove_dir_all(&dir).unwrap();
     let mut reported = reports(&kept);
     reported.sort();
-    let mut expected =
-        [REFUSED, HELD].map(|name| format!("kept the staging entry {name:?}: {PROOF}"));
+    let mut expected = [REFUSED, HELD]
+        .map(|name| format!("kept the staging entry {name:?}: {PROOF}"))
+        .to_vec();
+    expected.extend([&refusal, &hold].map(|name| removed(name, owner, authority_bytes().len())));
     expected.sort();
     assert_eq!(reported, expected);
     let mut stood = vec![REFUSED.to_owned(), HELD.to_owned()];
@@ -486,7 +501,8 @@ fn the_owner_sweep_holds_a_staging_file_to_the_filesystem_uid_of_its_status_and_
         let stands = vec!["mappings.tmp".to_owned()];
         match read {
             Ok(owner) if owner == user => {
-                assert_eq!((kept, names), (vec![], vec![]), "{name}");
+                let gone = vec![removed("mappings.tmp", user, 0)];
+                assert_eq!((kept, names), (gone, vec![]), "{name}");
             }
             Ok(_) => {
                 let another =
@@ -524,7 +540,8 @@ fn the_owner_sweep_reads_its_user_on_a_thread_whose_name_is_no_utf_8() {
         let kept = reports(&super::mappings::sweep(&held, &OWNER_RECORDS));
         let names = listed(&dir);
         fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(kept, Vec::<String>::new());
+        let user = fs::metadata("/proc/thread-self").unwrap().uid();
+        assert_eq!(kept, [removed("mappings.tmp", user, 0)]);
         assert_eq!(names, Vec::<String>::new(), "the sweep removed the file");
     })
     .join()
@@ -569,7 +586,11 @@ fn the_sweep_s_allocations_do_not_grow_with_the_plain_entries_of_its_directory()
         let names = listed(&dir).len();
         drop(held);
         fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(reports(&kept), Vec::<String>::new(), "{count}");
+        assert_eq!(
+            reports(&kept),
+            [removed("mappings.tmp", user, 0)],
+            "{count}"
+        );
         assert_eq!(
             names, count,
             "{count}: the sweep removed the empty staging file"
@@ -590,15 +611,17 @@ fn a_failed_unlink_keeps_its_staging_file_and_a_failed_sync_is_reported_behind_t
         (
             RecordStep::Unlink,
             vec!["mappings.tmp"],
+            vec![],
             "kept the staging entry \"mappings.tmp\": its unlink failed",
         ),
         (
             RecordStep::DirectorySync,
             vec![],
+            vec![removed("mappings.tmp", owner, 0)],
             "the directory sync behind the staging sweep's unlinks failed",
         ),
     ];
-    for (step, left, report) in rows {
+    for (step, left, gone, report) in rows {
         let dir = scratch("failed-step");
         private(&dir.join("mappings.tmp"), b"");
         SCRIPT.set(Some(Script {
@@ -614,10 +637,9 @@ fn a_failed_unlink_keeps_its_staging_file_and_a_failed_sync_is_reported_behind_t
         assert!(reached.contains(&failed), "{reached:?}");
         assert_eq!(names, left, "{step:?}");
         let reported = reports(&kept);
-        assert!(
-            matches!(&reported[..], [line] if line.starts_with(report)),
-            "{step:?}: {reported:?}"
-        );
+        let (failed, removals) = reported.split_last().unwrap();
+        assert_eq!(removals, gone, "{step:?}: the removals reported");
+        assert!(failed.starts_with(report), "{step:?}: {reported:?}");
     }
 }
 
@@ -637,7 +659,15 @@ fn the_owner_lock_removes_a_whole_and_an_empty_staging_file_and_the_next_writes_
     let written = (listed(&dir), fs::read(dir.join("authority")).unwrap());
     drop(lock);
     fs::remove_dir_all(&dir).unwrap();
-    assert_eq!(kept, Vec::<String>::new());
+    let user = fs::metadata("/proc/thread-self").unwrap().uid();
+    let mut gone = [
+        removed("mappings.tmp", user, mappings_bytes().len()),
+        removed("authority.tmp", user, 0),
+    ];
+    gone.sort();
+    let mut kept = kept;
+    kept.sort();
+    assert_eq!(kept, gone);
     assert_eq!(swept_names, ["bind.lock"]);
     assert_eq!(
         written,
@@ -647,6 +677,71 @@ fn the_owner_lock_removes_a_whole_and_an_empty_staging_file_and_the_next_writes_
                 .to_vec(),
             authority
         )
+    );
+}
+
+fn volume_bytes(volume: &str) -> Vec<u8> {
+    let dir = scratch("encoded-volume");
+    let mut record = sample(None);
+    let nvme = record.nvme.as_mut().unwrap();
+    nvme.volume = format!("vol-{volume}");
+    nvme.serial = format!("vol{volume}");
+    record.write(&dir.join("mappings")).unwrap();
+    let bytes = fs::read(dir.join("mappings")).unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    bytes
+}
+
+#[test]
+fn the_owner_lock_keeps_and_names_a_whole_staged_record_of_another_volume_than_the_record_beside_it()
+ {
+    let _live = super::fixture::Live::enter();
+    let user = fs::metadata("/proc/thread-self").unwrap().uid();
+    let (own, other) = (
+        volume_bytes("0123456789abcdef0"),
+        volume_bytes("0fedcba9876543210"),
+    );
+    assert_ne!(own, other, "premise: the two records differ");
+    let unread = b"format=4\ninstance=cut".to_vec();
+    let rows = [
+        ("the directory's volume", Some(&own), &own, true),
+        ("another volume", Some(&own), &other, false),
+        ("no record beside it", None, &other, true),
+        (
+            "a record beside it that does not parse",
+            Some(&unread),
+            &other,
+            false,
+        ),
+    ];
+    let mut seen = Vec::new();
+    let mut expected = Vec::new();
+    for (case, beside, staged, gone) in rows {
+        let dir = scratch("other-volume");
+        if let Some(beside) = beside {
+            private(&dir.join("mappings"), beside);
+        }
+        private(&dir.join("mappings.tmp"), staged);
+        let mut lock = OwnerLock::acquire(&dir).unwrap();
+        let report = reports(&lock.take_kept());
+        let left = fs::read(dir.join("mappings.tmp")).ok();
+        drop(lock);
+        fs::remove_dir_all(&dir).unwrap();
+        let line = match (case, gone) {
+            (_, true) => removed("mappings.tmp", user, staged.len()),
+            ("another volume", false) => {
+                format!("{KEPT}a whole record of another volume than the record beside it")
+            }
+            _ => format!("{KEPT}its read failed: the record beside it does not read: Format("),
+        };
+        let stated = matches!(&report[..], [only] if only.starts_with(&line) && (gone == only.starts_with("removed ")));
+        let whole = case == "a record beside it that does not parse" || report == [line];
+        seen.push((case, stated && whole, left));
+        expected.push((case, true, (!gone).then(|| staged.clone())));
+    }
+    assert_eq!(
+        seen, expected,
+        "(the case, the one report line reads as stated, the staged bytes that stand)"
     );
 }
 
@@ -679,7 +774,7 @@ fn the_owner_lock_s_sweep_removes_a_staging_file_of_the_calling_thread_s_user_wh
     private(&dir.join("mappings.tmp"), &mappings_bytes());
     super::mappings::PROCFS_USER.set(Some(("/proc/self", other)));
     let acquired = OwnerLock::acquire(&dir).map(|mut lock| reports(&lock.take_kept()));
-    let removed = listed(&dir);
+    let swept_names = listed(&dir);
     private(&dir.join("authority.tmp"), &authority_bytes());
     let opened = fs::File::open(&dir).unwrap();
     let at_leader = reports(&super::mappings::sweep_at(opened.as_fd(), &OWNER_RECORDS));
@@ -689,8 +784,11 @@ fn the_owner_lock_s_sweep_removes_a_staging_file_of_the_calling_thread_s_user_wh
     super::mappings::PROCFS_USER.set(None);
     let kept = listed(&dir);
     fs::remove_dir_all(&dir).unwrap();
-    assert_eq!(acquired.unwrap(), Vec::<String>::new());
-    assert_eq!(removed, ["bind.lock"]);
+    assert_eq!(
+        acquired.unwrap(),
+        [removed("mappings.tmp", user, mappings_bytes().len())]
+    );
+    assert_eq!(swept_names, ["bind.lock"]);
     let kept_of = |name: &str| format!("kept the staging entry {name:?}: a file of user {user}");
     assert_eq!(
         at_leader,

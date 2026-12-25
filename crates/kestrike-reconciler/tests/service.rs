@@ -488,6 +488,30 @@ mod init {
     }
 
     #[test]
+    fn an_init_over_an_empty_staged_watermark_names_its_removal_on_standard_error() {
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        let scratch = Scratch::new("init-swept");
+        let config = scratch.config(|_| {});
+        let first = command("init", &config);
+        assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
+        let state = scratch.path().join("state");
+        let staged = state.join("watermark.tmp");
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true).mode(0o600);
+        drop(options.open(&staged).unwrap());
+        let second = command("init", &config);
+        assert_eq!(second.status.code(), Some(4), "{}", stderr(&second));
+        let removed = format!(
+            "kestrike-reconciler: removed the staging entry \"watermark.tmp\" in {}: a file of user {} with one \
+             name, empty\n",
+            state.display(),
+            fs::metadata("/proc/self").unwrap().uid()
+        );
+        assert!(stderr(&second).starts_with(&removed), "{}", stderr(&second));
+        assert!(!staged.exists(), "the sweep removed the empty stage");
+    }
+
+    #[test]
     fn an_init_whose_write_back_passes_the_file_size_limit_exits_4_naming_the_kept_stage() {
         use std::os::unix::process::CommandExt;
 

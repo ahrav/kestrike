@@ -5637,7 +5637,10 @@ fn the_reset_s_look_refuses_a_plan_where_a_first_run_record_s_staging_name_resol
         );
         // The sweep of the store's records over the same file, under the listed spelling and under the
         // exact name.
-        let swept = || -> Vec<String> { store.swept().iter().map(ToString::to_string).collect() };
+        let swept = || -> Vec<String> {
+            let (_, kept) = KeptStaging::parted(store.swept());
+            kept.iter().map(ToString::to_string).collect()
+        };
         fs::rename(directory.join(staging), directory.join(respelled)).unwrap();
         let spelling = "another spelling of a record's staging name";
         assert_eq!(
@@ -5913,7 +5916,23 @@ fn the_store_s_open_removes_a_whole_and_an_empty_staging_record_and_the_next_cre
     let after = names(&state);
     drop(lock);
     remove(&state);
-    assert_eq!((kept, swept), (Vec::<String>::new(), Vec::new()));
+    let gone = |name: &str, held: &str| {
+        format!("removed the staging entry {name:?}: a file of user {owner} with one name, {held}")
+    };
+    let whole = format!(
+        "{} bytes that its record's proof accepts",
+        slot(0, &created).len()
+    );
+    assert_eq!(
+        (kept, swept),
+        (
+            vec![
+                gone("shard-1.tmp", &whole),
+                gone("volume-vol-0a.tmp", "empty")
+            ],
+            Vec::new()
+        )
+    );
     assert_eq!(written, Outcome::Committed(Version::FIRST));
     assert_eq!(read, Some(item));
     assert_eq!(after, ["shard-1"]);
@@ -6032,7 +6051,7 @@ fn the_store_s_open_keeps_a_staging_record_that_holds_more_than_one_first_versio
         "premise: each refused row's value is one its key's proof accepts at the first version and its own length"
     );
     let (dir, owner) = store_dir(&lock).unwrap();
-    let kept = LocalStore::over(dir, owner).unwrap().swept();
+    let (_, kept) = KeptStaging::parted(LocalStore::over(dir, owner).unwrap().swept());
     let mut kept: Vec<String> = kept.iter().map(ToString::to_string).collect();
     kept.sort();
     let left: Vec<Vec<u8>> = rows
@@ -6109,7 +6128,7 @@ fn the_store_s_open_keeps_a_staged_first_slot_whose_record_names_another_key() {
         staged(&state.join("soak-store").join(name), bytes);
     }
     let (dir, owner) = store_dir(&lock).unwrap();
-    let kept = LocalStore::over(dir, owner).unwrap().swept();
+    let (_, kept) = KeptStaging::parted(LocalStore::over(dir, owner).unwrap().swept());
     let mut kept: Vec<String> = kept.iter().map(ToString::to_string).collect();
     kept.sort();
     let left: Vec<Option<Vec<u8>>> = rows
@@ -6226,7 +6245,7 @@ fn the_store_s_open_keeps_a_staged_slot_of_a_later_version_and_one_with_bytes_be
         staged(&state.join("soak-store").join(name), bytes);
     }
     let (dir, owner) = store_dir(&lock).unwrap();
-    let kept = LocalStore::over(dir, owner).unwrap().swept();
+    let (_, kept) = KeptStaging::parted(LocalStore::over(dir, owner).unwrap().swept());
     let mut kept: Vec<String> = kept.iter().map(ToString::to_string).collect();
     kept.sort();
     let left: Vec<Option<Vec<u8>>> = rows

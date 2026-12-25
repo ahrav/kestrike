@@ -517,7 +517,18 @@ impl OwnerLock {
                 return Err(error);
             }
         };
-        let kept = sweep(&directory, &OWNER_RECORDS);
+        let own = |_: &[u8], staged: &File| Mappings::staged_beside(&directory, staged);
+        let [mappings, authority] = OWNER_RECORDS;
+        let kept = sweep(
+            &directory,
+            &[
+                Family {
+                    whole: &own,
+                    ..mappings
+                },
+                authority,
+            ],
+        );
         Ok(Self {
             _file: file,
             directory,
@@ -666,7 +677,7 @@ impl OwnerLock {
     }
 
     /// `take_kept` returns the staging entries the acquisition sweep retained, and leaves the lock holding none.
-    pub(crate) fn take_kept(&mut self) -> Vec<KeptStaging> {
+    pub fn take_kept(&mut self) -> Vec<KeptStaging> {
         std::mem::take(&mut self.kept)
     }
 

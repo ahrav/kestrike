@@ -776,7 +776,10 @@ Behind a bind or a release that took the state directory's lock, the tool
 prints `owner lock: <report>` on standard error, once for each staging
 entry the lock kept, as
 `kept the staging entry "<name>" in <state-dir>: <cause>; see RB-bind-volume step 3`,
-and once for a failure of its sweep, as
+once for each staging entry the lock removed, as
+`removed the staging entry "<name>" in <state-dir>: a file of user <uid> with one name, empty`,
+or with `<n> bytes that its record's proof accepts` in the place of
+`empty`, and once for a failure of its sweep, as
 `the staging sweep listed no entry: <error>`. The lines stand ahead of a
 refusal's line and also beside a `bound` or `released` line or the line
 of a release that cleared the record of an earlier boot, and the exit
@@ -784,7 +787,8 @@ status is the bind's or the release's with them or without.
 RB-bind-volume step 3 routes the line of a kept entry, which names the
 step unless its cause is that the mount of the entry or of its directory
 could not be read: that line ends at its cause. The line of a failed
-sweep names no entry and no step.
+sweep names no entry and no step. The line of a removed entry reports a
+removal that is made and names no step.
 
 The first line of a bind or a release that refused or failed names one of
 these codes:

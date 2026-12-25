@@ -5056,6 +5056,68 @@ fn a_start_removes_a_whole_or_empty_staged_record_and_then_publishes_its_records
 }
 
 #[test]
+fn a_start_and_a_check_print_a_line_for_each_entry_their_sweeps_removed_or_kept() {
+    let user = std::fs::metadata("/proc/thread-self").unwrap().uid();
+    let listened = || {
+        let heard = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let listener = Rc::clone(&heard);
+        super::hosted::HEARD.set(Some(Box::new(move |line: &str| {
+            listener.borrow_mut().push(line.to_owned());
+        })));
+        heard
+    };
+    let client = Client::new("serve", false);
+    mappings(false)
+        .write(&client.bound.join("mappings"))
+        .unwrap();
+    staged_record(
+        &client.bound.join("mappings.tmp"),
+        b"format=4\ninstance=cut",
+    );
+    staged_record(&client.state.join("authority.tmp"), b"");
+    staged_record(&client.state.join("ready.tmp"), b"");
+    let heard = listened();
+    let admitted = super::hosted::admitted(&client.start, Duration::ZERO);
+    super::hosted::HEARD.set(None);
+    drop(admitted.expect("the start is admitted beside the kept entry"));
+    let (bound, state) = (client.bound.display(), client.state.display());
+    let gone = |name: &str| {
+        format!(
+            "removed the staging entry {name:?} in {state}: a file of user {user} with one name, empty"
+        )
+    };
+    assert_eq!(
+        *heard.borrow(),
+        [
+            format!(
+                "the mappings' directory: kept the staging entry \"mappings.tmp\" in {bound}: bytes its \
+                 record's proof refuses; see RB-bind-volume step 3"
+            ),
+            format!("the state directory: {}", gone("authority.tmp")),
+            format!("the state directory: {}", gone("ready.tmp")),
+        ],
+        "the start's lines: its two locks' sweeps, then the sweep of its own records"
+    );
+    let checked = Client::new("serve", false);
+    staged_record(&checked.state.join("authority.tmp"), b"");
+    let heard = listened();
+    let mut out = Vec::new();
+    super::hosted::checked(&checked.state, &mut || free(10), &mut out);
+    super::hosted::HEARD.set(None);
+    let state = checked.state.display();
+    let gone = format!(
+        "removed the staging entry \"authority.tmp\" in {state}: a file of user {user} with one name, empty"
+    );
+    assert_eq!(
+        heard.borrow().first(),
+        Some(&format!("--state: {gone}")),
+        "the check's first line: {:?}",
+        heard.borrow()
+    );
+    assert!(out.starts_with(b"RESULT "), "the check's line stands");
+}
+
+#[test]
 fn a_start_removes_a_staged_record_of_the_calling_thread_s_user_where_the_leader_s_differs() {
     let client = Client::new("serve", false);
     mappings(false)

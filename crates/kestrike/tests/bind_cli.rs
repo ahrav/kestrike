@@ -106,6 +106,8 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
         "a symbolic link or behind more links than the kernel follows, a directory, below an entry that is no directory or named with a trailing separator,",
         "RB-bind-volume step 3 routes the line of a kept entry, which names the step unless its cause is that the mount of the entry or of its directory could not be read: that line ends at its cause. The line of a failed sweep names no entry and no step.",
         "Behind a bind or a release that took the state directory's lock, the tool prints `owner lock: <report>` on standard error",
+        "once for each staging entry the lock removed, as `removed the staging entry \"<name>\" in <state-dir>: a file of user <uid> with one name, empty`, or with `<n> bytes that its record's proof accepts` in the place of `empty`,",
+        "The line of a removed entry reports a removal that is made and names no step.",
         "The lines stand ahead of a refusal's line and also beside a `bound` or `released` line or the line of a release that cleared the record of an earlier boot, and the exit status is the bind's or the release's with them or without.",
         "while another error of its open, `fstat` or read prints `Manifest(\"file\")` alone",
         "A `patch` that ends in a carriage return, which a last line with no line feed behind it can hold, passes the parser and fails the bind at its `mappings` step, before any driver write: the record would not read back as written.",

@@ -1104,7 +1104,8 @@ impl HeldLog {
     /// [`FileLog::new`]'s, and an error of kind `Other` that lists the entries the sweep kept.
     fn in_dir(dir: &HeldDir) -> io::Result<Self> {
         let log = FileLog::in_dir(dir.0.as_fd(), "watermark")?;
-        let kept = log.swept(dir.0.as_fd());
+        let (removed, kept) = log.swept(dir.0.as_fd());
+        reported(&removed, dir);
         if !kept.is_empty() {
             let placed = !kept.iter().any(KeptStaging::misplaced);
             let kept = KeptStaging::joined(&kept, &dir.shown(), KEPT_ACT);

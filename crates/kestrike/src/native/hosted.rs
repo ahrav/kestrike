@@ -2179,6 +2179,14 @@ fn taken(directory: &Path, what: &str, wait: Duration) -> Result<OwnerLock, Stri
     }
 }
 
+/// `what` labels `directory` in both sweep diagnostics and refusal messages.
+fn swept(report: &[crate::bind::KeptStaging], what: &str, directory: &Path) {
+    for line in report {
+        let line = line.located(directory, crate::bind::KEPT_ACT);
+        complain(format_args!("{what}: {line}"));
+    }
+}
+
 /// Sets SIGTERM to its default action and opens it on the calling thread,
 /// which a start does ahead of its first lock: a process started with
 /// SIGTERM ignored would lose a stop that arrives ahead of the guard, and
@@ -2262,16 +2270,21 @@ pub(crate) fn admitted_on(
             one.map_err(|error| format!("the mappings' directory: {error}"))
         })?;
     let patience = if one { wait } else { Duration::ZERO };
-    let lock = taken(directory, "the mappings' directory", patience)?;
+    let mut lock = taken(directory, "the mappings' directory", patience)?;
+    swept(&lock.take_kept(), "the mappings' directory", directory);
     // Where the state directory is the mappings' own, its lock is the one this start holds already: the lock's own directory decides it.
     let shared = std::fs::metadata(&words.state).and_then(|state| lock.directory().is(&state));
-    let own = match shared {
+    let mut own = match shared {
         Ok(true) => None,
         Ok(false) => Some(taken(&words.state, "the state directory", wait)?),
         Err(error) => return Err(format!("the state directory: {error}")),
     };
+    if let Some(own) = &mut own {
+        swept(&own.take_kept(), "the state directory", &words.state);
+    }
     let state = own.as_ref().map_or(lock.directory(), OwnerLock::directory);
-    let kept = crate::bind::sweep(state, &RECORDS);
+    let (removed, kept) = crate::bind::KeptStaging::parted(crate::bind::sweep(state, &RECORDS));
+    swept(&removed, "the state directory", &words.state);
     if !kept.is_empty() {
         let kept = crate::bind::KeptStaging::joined(&kept, &words.state, crate::bind::KEPT_ACT);
         return Err(format!("the state directory: {kept}"));
@@ -2590,13 +2603,18 @@ fn unended(state: &HeldDirectory, trusted: Trusted) -> String {
 /// ahead of the refusal's line on the error stream. Returns the step's
 /// status: 0 once `out` took the line whole and flushed, 1 where it did
 /// not.
-fn checked(state: &Path, counts: &mut dyn FnMut() -> Option<Free>, out: &mut dyn Write) -> u8 {
+pub(crate) fn checked(
+    state: &Path,
+    counts: &mut dyn FnMut() -> Option<Free>,
+    out: &mut dyn Write,
+) -> u8 {
     // STATUS: a start keeps the state directory's lock until its process exits, so the lock in this step's hands puts the host's count behind that exit. The lock is tried once: the step answers at once, and a start beside it waits for the lock in its place.
+    let mut report = Vec::new();
     let lock = trust()
         .and_then(|trusted| private(&Host::system(), state, trusted).map(|_| trusted))
         .map_err(|refused| (refused, "check:state"))
         .and_then(|trusted| {
-            let lock = OwnerLock::acquire(state).map_err(|error| match error.kind() {
+            let mut lock = OwnerLock::acquire(state).map_err(|error| match error.kind() {
                 std::io::ErrorKind::WouldBlock => (
                     "another holder has the lock: a start of this client has not exited, or another check runs"
                         .to_owned(),
@@ -2607,6 +2625,7 @@ fn checked(state: &Path, counts: &mut dyn FnMut() -> Option<Free>, out: &mut dyn
                     "check:state",
                 ),
             })?;
+            report = lock.take_kept();
             Ok((lock, trusted))
         });
     let held = lock
@@ -2616,6 +2635,7 @@ fn checked(state: &Path, counts: &mut dyn FnMut() -> Option<Free>, out: &mut dyn
     // RECORDS: the lock goes back here, ahead of the write, which can wait on its reader.
     let refused = lock.err();
     let written = out.write_all(line.as_bytes()).and_then(|()| out.flush());
+    swept(&report, "--state", state);
     if let Some((refused, code)) = refused {
         complain(format_args!(
             "{code}: --state: {refused}; no record was read"

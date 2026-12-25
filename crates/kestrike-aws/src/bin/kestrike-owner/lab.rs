@@ -49,7 +49,7 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
-use kestrike::bind::{Host, Imds, Metadata, OwnerLock};
+use kestrike::bind::{Host, Imds, KEPT_ACT, KeptStaging, Metadata, OwnerLock};
 use kestrike::failover::identity::is_az;
 use kestrike::host::config::Config;
 use kestrike::host::lab::lab_provision;
@@ -169,9 +169,14 @@ impl Lab<'_> {
         })
     }
 
-    /// The owner lock of `config`'s state directory, or the status of its refusal.
-    fn locked(&mut self, command: &str, config: &Config) -> Result<OwnerLock, u8> {
-        OwnerLock::acquire(&config.state).map_err(|error| {
+    /// On success, `locked` returns the owner lock for `config`'s state directory and the directory sweep
+    /// report. On refusal, `locked` returns the refusal status.
+    fn locked(
+        &mut self,
+        command: &str,
+        config: &Config,
+    ) -> Result<(OwnerLock, Vec<KeptStaging>), u8> {
+        let mut lock = OwnerLock::acquire(&config.state).map_err(|error| {
             let line = match error.kind() {
                 io::ErrorKind::WouldBlock => {
                     format!("{command}: refused: the state directory's lock is held")
@@ -179,7 +184,16 @@ impl Lab<'_> {
                 _ => format!("{command}: the state directory's lock: {error}"),
             };
             self.ended(FAILED, line)
-        })
+        })?;
+        let swept = lock.take_kept();
+        Ok((lock, swept))
+    }
+
+    fn swept(&mut self, command: &str, report: &[KeptStaging], state: &Path) {
+        for line in report {
+            let line = line.located(state, KEPT_ACT);
+            let _ = writeln!(self.err, "kestrike-owner: {command}: {line}");
+        }
     }
 
     fn init(&mut self, path: &Path) -> u8 {
@@ -204,14 +218,16 @@ impl Lab<'_> {
         let Some(az) = read.ok().filter(|az| is_az(az.trim())) else {
             return self.ended(FAILED, "init: the host's zone cannot be read");
         };
-        let lock = match self.locked("init", &config) {
-            Ok(lock) => lock,
+        let (lock, mut swept) = match self.locked("init", &config) {
+            Ok(locked) => locked,
             Err(status) => return status,
         };
         let host = (instance.as_str(), boot.as_str());
         // The lock is released ahead of the line, so a stream that blocks holds no owner out.
-        let ended = provision.write(&lock, host, az.trim());
+        let (ended, removed) = provision.write(&lock, host, az.trim());
         drop(lock);
+        swept.extend(removed);
+        self.swept("init", &swept, &config.state);
         match ended {
             Ok(files) => self.ended(DONE, format!("init: {files}")),
             Err(ended) => self.ended(FAILED, format!("init: {ended}")),
@@ -225,12 +241,13 @@ impl Lab<'_> {
             Ok(admitted) => admitted,
             Err(status) => return status,
         };
-        let mut lock = match self.locked("reset", &config) {
-            Ok(lock) => lock,
+        let (mut lock, swept) = match self.locked("reset", &config) {
+            Ok(locked) => locked,
             Err(status) => return status,
         };
         let ended = provision.reset(&mut lock);
         drop(lock);
+        self.swept("reset", &swept, &config.state);
         match ended {
             Ok(removed) => self.ended(DONE, format!("reset: {removed} entries removed")),
             Err(ended) => self.ended(FAILED, format!("reset: {ended}")),

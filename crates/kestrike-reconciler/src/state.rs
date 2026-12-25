@@ -248,7 +248,10 @@ impl LockedState {
     pub fn swept(self) -> Result<State, StateError> {
         let State { path, handle } = &self.state;
         let log = FileLog::in_dir(handle.as_fd(), WATERMARK).map_err(StateError::Io)?;
-        let kept = log.swept(handle.as_fd());
+        let (removed, kept) = log.swept(handle.as_fd());
+        for line in &removed {
+            crate::cli::report(format_args!("{}", line.located(path, "")));
+        }
         if !kept.is_empty() {
             let unread = log.load().err().and_then(|error| UnreadFormat::of(&error));
             return Err(StateError::Staging(path.clone(), kept, unread));
