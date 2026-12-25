@@ -106,7 +106,9 @@ enum Sign<T = Held> {
     Output(io::Result<Vec<u8>>),
     Said(io::Result<Vec<u8>>),
     Asked(io::Result<()>),
-    /// The reader signals progress after each complete batch reply.
+    /// The reader signals progress behind each reply of the batch that it has read and
+    /// judged. The reader of a tree sends it behind each listed entry, so also behind one
+    /// that asks Git for no object, as a link.
     Reply,
     Read(Result<T, String>),
 }
@@ -813,7 +815,9 @@ fn worded<T>(
 /// and gives its standard output to `read`, which reads one reply for each id and sends a
 /// [`Sign::Reply`] behind each. `limit` bounds the wait from one sign to the next, a sign
 /// being a stream's result or a reply read and judged, and the wait for the exit of a child
-/// whose streams have ended. It is no bound on one reply or on the whole read. Behind a
+/// whose streams have ended. The reader of a tree sends that sign behind each listed entry,
+/// one that asks Git for no object among them, so the wait there can end with no reply of
+/// Git. It is no bound on one reply or on the whole read. Behind a
 /// refusal the waits are [`WORDS`] for standard error and [`REAP`] for the killed child.
 ///
 /// # Errors
@@ -892,9 +896,10 @@ pub fn entered(start: Start<'_>, tree: Tree<'_>) -> Result<Vec<Entry>, String> {
 /// `read_within` lists the entries of `tree` and reads each regular file from one
 /// `git cat-file --batch` child. It returns the entries' findings and, when [`LEFT_PATH`] is
 /// present, the port-list bytes. `limit` bounds the wait from one sign of a child to the
-/// next, a sign being a stream's result or a batch reply read and judged, and the wait for
-/// the exit of a child whose streams have ended. It is no bound on one reply or on the
-/// whole read.
+/// next, a sign being a stream's result or a listed entry judged, and the wait for
+/// the exit of a child whose streams have ended. An entry is judged behind its batch reply,
+/// and with no reply where it asks Git for no object, as a link does. It is no bound on
+/// one reply or on the whole read.
 ///
 /// # Errors
 ///

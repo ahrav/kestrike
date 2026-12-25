@@ -1112,8 +1112,9 @@ done
 exec git "$@"
 "#;
 
-/// A reply that names the commits at which a shallow base's history ends is checked line by
-/// line as it is read, so a long reply of another form ends the run at its first such line.
+/// A reply that names the commits at which a shallow base's history ends is held whole and
+/// then checked line by line, so a long reply of another form keeps no id behind its first
+/// such line.
 /// The stand-in answers that the repository is shallow and names the base and, behind it,
 /// 32 MiB of empty lines. Under a limit of 400,000 KiB of memory the tool ends at exit 2
 /// with the line on the reply's form. A reader that gathers every line ahead of the check

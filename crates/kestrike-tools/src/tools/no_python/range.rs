@@ -184,8 +184,8 @@ pub fn chain(
                 );
             }
         };
-        // Each line is checked as it is read, so a reply of another form ends the read at
-        // its first such line, whatever stands behind it.
+        // The reply is held whole, as the tool's `output` gives it. Each line is then
+        // checked as it is taken, so no id is kept behind the first line of another form.
         let form = || "git rev-list --max-parents=0: a line has another form".to_owned();
         let ids = std::str::from_utf8(&ends)
             .map_err(|_| form())?
