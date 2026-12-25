@@ -175,6 +175,46 @@ pub(super) fn signal_of(probe: &str) -> Option<i32> {
 
 const WAITER: Duration = Duration::from_secs(30);
 
+/// For a `deadline` row with a nonempty recorded `quint.log`, the start hook `wait` waits up
+/// to `LONG` for the stub's log to reach the recorded line count.
+pub(super) struct Logged {
+    lines: usize,
+    read: std::cell::Cell<Option<std::io::Result<bool>>>,
+}
+
+impl Logged {
+    pub(super) fn of(row: &Object) -> Self {
+        let lines = match (text(row.get("probe").unwrap()), row.get("files")) {
+            ("deadline", Some(Value::Object(files))) => match files.get("quint.log") {
+                Some(Value::String(log)) => log.to_str().unwrap().lines().count(),
+                _ => 0,
+            },
+            _ => 0,
+        };
+        Self {
+            lines,
+            read: std::cell::Cell::new(None),
+        }
+    }
+
+    pub(super) fn wait(&self, directory: &Path) {
+        use crate::quint_check::run::tests::{LONG, lines_within};
+        if self.lines > 0 {
+            let log = directory.join("quint.log");
+            self.read.set(Some(lines_within(&log, self.lines, LONG)));
+        }
+    }
+
+    pub(super) fn checked(self, label: &str) {
+        let read = self.read.take();
+        assert!(
+            self.lines == 0 || matches!(read, Some(Ok(true))),
+            "{label}: the stub writes its {} lines ahead of the cutoff: {read:?}",
+            self.lines
+        );
+    }
+}
+
 pub(super) fn signaled_at_marker<T>(
     log: &Path,
     interrupt: &Arc<Interrupt>,
@@ -238,8 +278,11 @@ fn actual(
         shim: shim.clone(),
         installed: None,
     };
-    let mut runner =
-        Runner::new(&env, &interrupt, &mut progress).with_bounds(seconds, Duration::from_secs(1));
+    let logged = Logged::of(row);
+    let hook = |directory: &Path| logged.wait(directory);
+    let mut runner = Runner::new(&env, &interrupt, &mut progress)
+        .with_bounds(seconds, Duration::from_secs(1))
+        .with_start_hook(&hook);
     let log = directory.join("quint.log");
     let (end, signaled) = signaled_at_marker(&log, &interrupt, signal, || {
         runner.run_case(
@@ -255,6 +298,7 @@ fn actual(
         panic!("{}: {reason}: {end:?}", text(row.get("label").unwrap()));
     }
     let status = runner.child_status();
+    logged.checked(text(row.get("label").unwrap()));
     if status.is_some() {
         let standing = fs::metadata(&shim).ok().map(|shim| shim.ino());
         assert_eq!(

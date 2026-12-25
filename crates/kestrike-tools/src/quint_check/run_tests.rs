@@ -17,7 +17,7 @@ mod cases;
 
 const SHIMS: &str = include_str!("run_shims_recorded.json");
 const SHORT: Duration = Duration::from_secs(1);
-const LONG: Duration = Duration::from_secs(60);
+pub(in crate::quint_check) const LONG: Duration = Duration::from_secs(60);
 
 static SHIM_ROWS: LazyLock<Vec<Value>> =
     LazyLock::new(|| recorded_tests::rows(SHIMS, "rows").unwrap());
@@ -167,7 +167,11 @@ fn complete(path: &Path) -> io::Result<usize> {
     }
 }
 
-fn lines_within(path: &Path, count: usize, limit: Duration) -> io::Result<bool> {
+pub(in crate::quint_check) fn lines_within(
+    path: &Path,
+    count: usize,
+    limit: Duration,
+) -> io::Result<bool> {
     let mut refused = None;
     let written = sampled(
         Instant::now() + limit,
@@ -184,7 +188,7 @@ fn lines_within(path: &Path, count: usize, limit: Duration) -> io::Result<bool> 
 }
 
 fn lines(path: &Path, count: usize) -> bool {
-    lines_within(path, count, Duration::from_secs(10)).unwrap()
+    lines_within(path, count, LONG).unwrap()
 }
 
 #[test]
@@ -467,8 +471,7 @@ fn a_signal_recorded_during_the_start_stops_the_group_of_a_leader_that_exits_at_
     let script = "sleep 60 & echo $! > pids; exit 0";
     let written = Cell::new(None);
     let run = ran(script, (LONG, SHORT), &interrupt, &mut |_, directory| {
-        let limit = Duration::from_secs(10);
-        written.set(Some(lines_within(&directory.join("pids"), 1, limit)));
+        written.set(Some(lines_within(&directory.join("pids"), 1, LONG)));
         interrupt.record(libc::SIGINT);
     });
     let written = written.take();
@@ -541,15 +544,9 @@ fn a_native_case_closes_inherited_descriptors_before_exec() {
     let log_path = scratch.0.join("quint.log");
     let log = File::create_new(&log_path).unwrap();
     let argv = ["/bin/sh", "-c", body.as_str()].map(OsString::from);
-    let end = run_bounded(
-        &argv,
-        &scratch.0,
-        &Environ::new(),
-        &log,
-        LONG,
-        SHORT,
-        &Interrupt::new(),
-    );
+    let end = bounded(&Interrupt::new(), LONG, SHORT, || {
+        case_child(&argv, &scratch.0, &Environ::new(), &log)
+    });
     assert_eq!(end.unwrap(), Bounded::Exited(0));
     assert_eq!(fs::read_to_string(log_path).unwrap(), "closed");
     drop(inherited);
@@ -626,15 +623,9 @@ fn a_missing_program_is_a_start_failure() {
     let scratch = Scratch::new("quint-run");
     let log = File::create(scratch.0.join("quint.log")).unwrap();
     let argv = [OsString::from("/nonexistent/quint")];
-    let ended = run_bounded(
-        &argv,
-        &scratch.0,
-        &Environ::new(),
-        &log,
-        LONG,
-        SHORT,
-        &Interrupt::new(),
-    );
+    let ended = bounded(&Interrupt::new(), LONG, SHORT, || {
+        case_child(&argv, &scratch.0, &Environ::new(), &log)
+    });
     let error = ended.unwrap_err();
     assert!(
         matches!(error, ProcessError::Start(ref why) if why.kind() == io::ErrorKind::NotFound),

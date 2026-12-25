@@ -653,6 +653,16 @@ struct Own {
 }
 
 fn own(case: &Case, quint: &str, seconds: u64, interrupt: &Interrupt) -> Own {
+    own_behind(case, quint, seconds, interrupt, &|_| ())
+}
+
+fn own_behind(
+    case: &Case,
+    quint: &str,
+    seconds: u64,
+    interrupt: &Interrupt,
+    started: &dyn Fn(&Path),
+) -> Own {
     let source = source();
     let loaded = DISPATCH.load_cases(&source).unwrap();
     let standins = Scratch::new("quint-standins");
@@ -664,6 +674,7 @@ fn own(case: &Case, quint: &str, seconds: u64, interrupt: &Interrupt) -> Own {
     let workers = Integer::from(1u64);
     let end = Runner::new(&environ, interrupt, &mut out)
         .with_bounds(seconds, Duration::from_secs(1))
+        .with_start_hook(started)
         .run_case(
             &loaded,
             case,
@@ -707,16 +718,32 @@ fn pids(directory: &Path) -> Vec<u32> {
     read.lines().map(|line| line.parse().unwrap()).collect()
 }
 
+fn slept(case: &Case, seconds: u64) -> (Own, Vec<u32>) {
+    let written = std::cell::Cell::new(None);
+    let ran = own_behind(case, SLEEPER, seconds, &Interrupt::new(), &|directory| {
+        written.set(Some(super::lines_within(
+            &directory.join("pids"),
+            2,
+            super::LONG,
+        )));
+    });
+    let written = written.take();
+    assert!(
+        matches!(written, Some(Ok(true))),
+        "the stand-in writes its two IDs: {written:?}"
+    );
+    let started = pids(&ran.output.0.join(&case.fields().name));
+    assert_eq!(started.len(), 2);
+    (ran, started)
+}
+
 #[test]
 fn a_case_with_no_deadline_runs_under_the_runner_s_seconds_and_ends_as_the_sentence_with_124() {
     let case = typecheck("deadline", None);
-    let ran = own(&case, SLEEPER, 1, &Interrupt::new());
+    let (ran, started) = slept(&case, 1);
     let sentence = "deadline: incomplete command exit 124".to_owned();
     assert_eq!(ran.end, End::Incomplete(sentence));
     assert_eq!(ran.lines, "RUN  deadline\n");
-    let directory = ran.output.0.join("deadline");
-    let started = pids(&directory);
-    assert_eq!(started.len(), 2);
     assert!(started.into_iter().all(gone));
 }
 
@@ -728,13 +755,13 @@ fn a_declared_deadline_stands_in_the_place_of_the_runner_s_seconds() {
     const RUNNER: u64 = 600;
     let case = typecheck("declared", Some(Integer::from(1u64)));
     let at = std::time::Instant::now();
-    let ran = own(&case, SLEEPER, RUNNER, &Interrupt::new());
+    let (ran, started) = slept(&case, RUNNER);
     assert_eq!(
         ran.end,
         End::Incomplete("declared: incomplete command exit 124".into())
     );
     assert!(at.elapsed() < Duration::from_secs(RUNNER));
-    assert!(pids(&ran.output.0.join("declared")).into_iter().all(gone));
+    assert!(started.into_iter().all(gone));
     let safety = listed("safety");
     assert_eq!(safety.fields().deadline, Some(Integer::from(5400u64)));
 }
