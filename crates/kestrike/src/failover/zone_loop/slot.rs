@@ -41,8 +41,14 @@ impl Slots {
     pub(super) fn stepped(&mut self, shard: Shard, host: Host, verdict: Verdict) {
         use Reason::{Budget, OwnerNotReady, Settling};
         if let Some(clock) = (self.clocks.get_mut(&shard)).filter(|clock| clock.host == host) {
-            clock.waited = matches!(verdict, Verdict::Wait(OwnerNotReady | Settling | Budget));
-            clock.unready = verdict == Verdict::Wait(OwnerNotReady);
+            clock.waited |= matches!(verdict, Verdict::Wait(Settling | Budget));
+            clock.unready &= verdict == Verdict::Wait(OwnerNotReady);
+        }
+    }
+
+    pub(super) fn owner_waits(&mut self, shard: Shard, host: Host) {
+        if let Some(clock) = (self.clocks.get_mut(&shard)).filter(|clock| clock.host == host) {
+            (clock.unready, clock.waited) = (true, true);
         }
     }
 

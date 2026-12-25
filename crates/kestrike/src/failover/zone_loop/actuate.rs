@@ -1949,7 +1949,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 return (Verdict::Wait(Reason::Budget), false);
             }
             Ok(true) => {}
-            Ok(false) => return (Verdict::Wait(Reason::OwnerNotReady), false),
+            Ok(false) => {
+                self.survey.slots.owner_waits(shard, host);
+                return (Verdict::Wait(Reason::OwnerNotReady), false);
+            }
             Err(error) => return (self.failed(error.into()), false),
         }
         let unbound = peers(view.directory.hosts().iter());

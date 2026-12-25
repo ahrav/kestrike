@@ -3240,6 +3240,9 @@ fn a_record_step_on_a_volume_that_filled_after_the_survey_waits_owner_not_ready(
         "each refused record counts one conflict"
     );
     assert_eq!(cell.volume(1), before);
+    cell.survey();
+    let slots = &cell.zone.survey.slots;
+    assert!(!slots.unready(shard(1), candidate));
 }
 
 #[test]
