@@ -1657,6 +1657,18 @@ fn a_predecessor_s_device_hold_behind_the_fence_s_mark_keeps_the_guard_while_the
     );
 }
 
+/// DEVICE-HOLD-GUARD reads a predecessor's hold from an entry of its report: beside a held successor, a former
+/// owner whose report lists no entry of the shard is reserved as the shard's standby, as one whose report reads
+/// `Standby` is. The scene with the former owner's held entry plans no standby, and the same scene with that
+/// host's entries cleared reserves it.
+#[test]
+fn a_former_owner_with_no_entry_is_reserved_beside_a_held_successor() {
+    let mut scene = guard_scene(true, true);
+    assert!(guarded(&scene.plan()));
+    scene.reports.get_mut(&12).unwrap().entries.clear();
+    assert_eq!(reserves(&scene.plan()), [(1, 12)]);
+}
+
 /// With a serving owner, a slot host that reports the device-failure hold on the shard's active volume retains its
 /// slot and counts as one in-flight unit. The hold blocks `Attach` in `Recorded` and `Designate` in `Enrolled`.
 #[test]

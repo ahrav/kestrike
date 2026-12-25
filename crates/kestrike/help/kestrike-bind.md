@@ -374,20 +374,29 @@ times that: a bind of a volume on a host that keeps starting tasks can
 run more than 90 seconds before it answers, and it holds its owner
 lock, its device locks and its record that long. A check also reads
 the host's count of device events ahead of its three readings and
-behind them. Where that count moved and no reading found the volume in
-use, the tool makes the whole check again from its first reading, four
-times in all at the most, and refuses the bind as `loops` where the
-count moved in each of the four. A check that waits longer leaves such
-an event more time to fall inside it, and a bind whose checks are made
-again holds its locks and its record for each of them. Behind the
-bind, ahead of a refusal's line and beside a `bound` line, the tool
-prints `identity: asked again what=loops count=<n>` on standard error,
-once for each check it made again, where `<n>` counts them through
-the run; the exit status is the bind's.
+behind them. The tool makes the whole check again from its first
+reading where no reading found the volume in use and one of three
+causes ended the check: that count moved between its two readings of
+the loop devices (`loops`), or every listing of the process table that
+a reading of the rings or of the open descriptors allows found a new
+process (the two `listing` labels below). A check is made four times in
+all at the most, whatever mix of the three causes ended its tries, and
+the bind is then refused under the cause of the fourth. Ahead of a
+check made again behind a listing the tool waits 10 seconds, and behind
+a moved count it waits none. A check that waits longer leaves such an
+event more time to fall inside it, and a bind whose checks are made
+again holds its locks and its record for each of them and for each
+wait. Behind the bind, ahead of a refusal's line and beside a `bound`
+line, the tool prints `identity: asked again what=<cause> count=<n>` on
+standard error, once for each check it made again, with the cause that
+ended the check before it, where `<n>` counts them through the run;
+the exit status is the bind's.
 A reading that has no answer refuses the bind before any driver write,
 and the tool prints `identity: unverifiable what=<label>` with the
 label of the reading's cause. The list of labels is closed, and of a
-check's three readings the first that has no answer names the label.
+check's three readings the first that has no answer names the label,
+but for a listing: a check whose reading ended on one makes its other
+readings, and a use they find or another label of theirs is its answer.
 Ahead of the first
 reading each check tests the tool's capability and user namespace,
 and a tool without them prints the capability's label, whatever a
@@ -853,9 +862,13 @@ these codes:
   the bind refuses and leaves in place. `Limit("<what>")`: the metadata
   lists more interfaces than the bind reads (`listing`), or its requests
   ended past their bound (`deadline`).
-- `Changed`: the device is off its kernel driver, or its identity, driver
-  or override changed between the bind's two checks; at a release, the
-  device sits on a driver that a release does not unbind.
+- `Changed`: at a bind, the request named another controller once a
+  check of the volume's use had passed, in either of the bind's two
+  checks; the device is off its kernel driver; the controller, its
+  driver or its override differs between the two checks; or the ENI,
+  its driver or its network configuration differs from its first check.
+  At a release, the device sits on a driver that a release does not
+  unbind, or its driver could not be read.
 - `Posture` and `Group`: stated above.
 - `Host`: the host's instance ID or boot ID could not be read.
 - `Mappings(<code>)`. `Io(<error>)`: the record, or another owner's state

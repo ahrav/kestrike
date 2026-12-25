@@ -1,7 +1,7 @@
 //! Controller resolution and the in-use checks over a fixture host tree.
 
 use std::array;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
@@ -36,7 +36,9 @@ use crate::exact_child;
 /// fails this, 40 bytes against 32; a boxed path passes it.
 #[test]
 fn the_check_s_result_is_no_wider_for_the_claimed_node_s_path() {
-    fn width_of<T>(_: fn(&Host, &str, bool, &Cell<u32>) -> T) -> usize {
+    type Asked = RefCell<Vec<&'static str>>;
+    type Pause<'p> = &'p dyn Fn(Duration);
+    fn width_of<T>(_: fn(&Host, &str, bool, &Asked, Pause<'_>) -> T) -> usize {
         size_of::<T>()
     }
     assert_eq!(
@@ -993,7 +995,7 @@ fn a_caller_the_walk_would_refuse_reads_the_capability_label_ahead_of_the_first_
     // caller the same way.
     assert_eq!(
         (capability.host)
-            .check_unused_through("nvme1n1", false, &Cell::new(0))
+            .check_unused_through("nvme1n1", false, &RefCell::default(), &|_| ())
             .map(drop),
         Err(IdentityError::Unverifiable("processes-capability")),
         "a caller without the capability, in the check without closing passes"
@@ -6271,9 +6273,9 @@ fn a_namespace_handed_to_a_loop_device_and_back_during_the_check_is_in_use() {
             let _sent = sink.write_all(b"/var/disk.img\n");
         })
     };
-    let asked = Cell::new(0);
+    let asked = RefCell::default();
     let checked = (fixture.host)
-        .check_unused_through("nvme1n1", true, &asked)
+        .check_unused_through("nvme1n1", true, &asked, &|_| ())
         .map(drop);
     // A check that never read a FIFO releases the writer here.
     while !writer.is_finished() {
@@ -6296,8 +6298,8 @@ fn a_namespace_handed_to_a_loop_device_and_back_during_the_check_is_in_use() {
         "premise: after both handoffs the descriptor alone is found"
     );
     assert_eq!(
-        (asked.get(), checked),
-        (1, Err(IdentityError::InUse("nvme1n1".into()))),
+        (asked.take(), checked),
+        (vec!["loops"], Err(IdentityError::InUse("nvme1n1".into()))),
         "(retries, answer): a namespace in use at every instant of the check was admitted"
     );
 }

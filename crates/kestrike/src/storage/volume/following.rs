@@ -4,7 +4,8 @@
 //! A following read starts at the short read's first unit unless it would extend past the payload area; then it starts at the last unit from which it fits.
 //!
 //! - FOLLOW-SPARES: After the tick applies a whole short read's terminal, the work step may submit one following read. Submission requires a command table that holds following reads alone, an empty waiting set, zero joined write runs or staged metadata commands awaiting submission, available tick submit quota, an open volume, a live device, serving authority that admits a read, and at least two free read-response buffers and two free read-share slots. The work step discards the opportunity if any check fails. At most [`MOST`] following reads can be outstanding; each occupies a read-share slot from accepted submission through terminal application.
-//! - FOLLOW-SILENT: A following read's token maps to `Owner::Following`. Its terminal frees its read-share slot and drops its buffer into the pool on every outcome; read records, checksums, [`ReadEvent`](super::ReadEvent)s and the read counters belong to the reads of GETs. The table holds its command as it holds a read's: `close`, a loss and the proven stop wait for its terminal, and a submit whose driver call unwinds loses the volume under the tick's arm and the readiness guard. A `Failed` terminal increments `following_failed` and drops the module's state, which ends following reads for the tenure.
+//! - FOLLOW-SILENT: A following read's token maps to `Owner::Following`. Every terminal releases the read-share slot, returns the buffer to the pool, and increments `following_ended`. GET reads own the read records, checksums, [`ReadEvent`](super::ReadEvent)s, and read counters. The table retains the following-read command until its terminal across `close`, loss, and proven stop. A driver unwind during submit loses the volume under the tick's arm and readiness guard. A `Failed` terminal also increments `following_failed` and ends following-read submission for the tenure. The remaining following reads still count toward FOLLOW-CLOSE.
+//! - FOLLOW-CLOSE: A `close` returns `Draining` and leaves the driver running while four conditions hold: following reads are the only commands outstanding, the volume is live, every earlier `close` returned from this wait, and the platform's monotonic clock reads less than [`CLOSE_WAIT_NS`] past its sample at the first such `close`. A `close` whose sample is `None` goes on to the table's quiesce. From the first `close` that reaches the table's quiesce, every later `close` goes on to it.
 
 use super::super::device::{AttachFacts, Disk, IO_UNIT, PoolKind, Rejected, Terminal, hdd_on_ebs};
 use super::super::os::Platform;
@@ -17,8 +18,8 @@ pub(super) const SHORTEST: u32 = 196_608;
 
 pub(super) const MOST: u32 = 3;
 
-/// `close` waits up to one second for outstanding following reads to finish before asking the driver to stop.
-pub(super) const CLOSE_WAIT: u64 = 1_000_000;
+/// `close` measures the 250-millisecond FOLLOW-CLOSE window from the first waiting call's [`Platform::now_ticks`] sample, in nanoseconds.
+pub(super) const CLOSE_WAIT_NS: u64 = 250_000_000;
 
 #[derive(Debug)]
 pub(super) struct Following {
@@ -28,7 +29,12 @@ pub(super) struct Following {
     ended: Option<u64>,
     /// The count of outstanding following reads, at most [`MOST`].
     out: u32,
+    /// A following read's `Failed` terminal sets `failed`, ending following-read submission for the tenure.
+    failed: bool,
+    /// `closing` holds the platform's sample at the first `close` that waited.
     closing: Option<u64>,
+    /// A `close` that goes on to the table's quiesce sets `stopping`, and every later `close` goes on to the quiesce.
+    stopping: bool,
 }
 
 impl Following {
@@ -38,7 +44,9 @@ impl Following {
             len,
             ended: None,
             out: 0,
+            failed: false,
             closing: None,
+            stopping: false,
         })
     }
 
@@ -51,12 +59,12 @@ impl Following {
 }
 
 impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
+    /// Returns whether this `close` waits under FOLLOW-CLOSE. It samples the platform's clock after every other condition holds.
     pub(super) fn closing_behind_following(&mut self) -> bool {
-        let now = self.recovery.now();
         let Some(following) = self.following.as_mut() else {
             return false;
         };
-        if self.lost || following.out == 0 {
+        if following.stopping || self.lost || following.out == 0 {
             return false;
         }
         let table = self.table.report();
@@ -64,8 +72,18 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         if held != following.out {
             return false;
         }
+        let Some(now) = self.storage.platform.now_ticks() else {
+            return false;
+        };
         let since = *following.closing.get_or_insert(now);
-        now.saturating_sub(since) < CLOSE_WAIT
+        now.saturating_sub(since) < CLOSE_WAIT_NS
+    }
+
+    /// Sets `stopping`, which ends the wait of FOLLOW-CLOSE for the tenure.
+    pub(super) fn close_reaches_quiesce(&mut self) {
+        if let Some(following) = self.following.as_mut() {
+            following.stopping = true;
+        }
     }
 
     /// `follow` consumes the send armed by a whole short read's terminal. If FOLLOW-SPARES holds and `quota` is positive, `follow` attempts one following read at the earlier of the short read's first unit and the last start unit that fits the following read in the payload area. It returns the number of commands submitted (0 or 1).
@@ -79,10 +97,14 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
 
     #[inline(never)]
     fn send_following(&mut self, unit: u64, quota: u32) -> u32 {
-        let Some(&Following { len, out, .. }) = self.following.as_ref() else {
+        let Some(&Following {
+            len, out, failed, ..
+        }) = self.following.as_ref()
+        else {
             return 0;
         };
-        if out >= MOST
+        if failed
+            || out >= MOST
             || quota == 0
             || self.closed
             || self.lost
@@ -141,7 +163,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         }
     }
 
-    /// Every following-read terminal releases its read-share slot. A `Failed` terminal also increments `following_failed` and disables following reads for the rest of the tenure.
+    /// Every following-read terminal releases its read-share slot, decrements the count of outstanding following reads and increments `following_ended`. A `Failed` terminal also increments `following_failed` and ends following-read submission for the rest of the tenure.
     /// Dropping `terminal` returns its buffer to the pool.
     pub(super) fn apply_following(&mut self, terminal: Terminal<'a>) {
         debug_assert!(
@@ -149,11 +171,12 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             "a following read's terminal applies to a command the share counts"
         );
         self.read_free += 1;
-        if matches!(terminal, Terminal::Failed { .. }) {
-            self.report.following_failed += 1;
-            self.following = None;
-        } else if let Some(following) = self.following.as_mut() {
-            following.out -= 1;
+        self.report.following_ended += 1;
+        let failed = matches!(terminal, Terminal::Failed { .. });
+        self.report.following_failed += u64::from(failed);
+        if let Some(following) = self.following.as_mut() {
+            following.out = following.out.saturating_sub(1);
+            following.failed |= failed;
         }
     }
 }

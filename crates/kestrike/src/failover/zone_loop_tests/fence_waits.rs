@@ -8,7 +8,7 @@ use crate::net::takeover_history_tests::fleet::degraded::{Deadlines, sent};
 use crate::net::takeover_history_tests::fleet::reconcile::Stepped;
 use crate::storage::store::Key;
 
-use super::actuate::{Cell, plant_volume};
+use super::actuate::{Cell, plant_volume, shard};
 use super::directory::instance;
 use super::observe::volume;
 use super::takeover_fence::{
@@ -907,7 +907,8 @@ fn no_further_mark_lands_while_a_marked_host_of_the_set_lists_again() {
         assert!(case.cell.volume(1).deposed(marked).is_some(), "{row}");
         case.hold(Wait::DetachLingers, true);
         (case.cell.fixture.world).detach(volume(1), instance(due.get()));
-        let entry = (volume(1), case.cell.volume(1).latest_entry(due).unwrap().0);
+        let seq = case.cell.volume(1).latest_entry(due).unwrap().0;
+        let entry = (shard(1), volume(1), seq);
         run(&mut case.cell, Some(standby), TICKS, |cell| {
             cell.zone.clean.contains_key(&entry)
         });
@@ -978,7 +979,7 @@ fn a_kept_listing_of_another_attempt_starts_the_mark_s_pair_again() {
         let mut case = Case::new(false, true);
         let owner = case.host;
         let seq = case.cell.volume(1).latest_entry(owner).unwrap().0;
-        let entry = (volume(1), seq);
+        let entry = (shard(1), volume(1), seq);
         run(&mut case.cell, Some(case.standby), TICKS, |cell| {
             cell.zone.clean.contains_key(&entry)
         });
@@ -1033,7 +1034,6 @@ fn a_marked_host_that_lists_again_behind_the_drop_of_its_pair_alarms_fence() {
 
 #[test]
 fn a_second_shard_that_names_the_volume_counts_its_own_bound() {
-    use super::actuate::shard;
     use super::takeover_fence::nominating;
     use crate::failover::records::ShardRecord;
     use crate::storage::store::{Outcome as Written, Store, Tracked, Write};

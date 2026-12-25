@@ -1133,6 +1133,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 replaced,
             });
         }
+        self.mark_barriers(gate, &tick, &survey.plan().awaited);
         self.unplanned_barriers(gate, &tick);
         let unheld = self.held_barriers(gate, &tick);
         // `ZoneLoop::leftovers` can spend calls reserved for `Replace` to detach a retired displaced volume's
@@ -1783,12 +1784,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 None => requested.returned_us.is_none_or(recent),
             },
         );
-        self.clean.retain(
-            |(volume, seq), listing| match by_shard.get(&listing.shard) {
+        self.clean
+            .retain(|(shard, volume, seq), _| match by_shard.get(shard) {
                 Some(held) => held.volume == *volume && kept(held, *seq),
-                None => listed.contains(&listing.shard),
-            },
-        );
+                None => listed.contains(shard),
+            });
         (self.confirmed).retain(|(volume, seq), shard| match by_shard.get(shard) {
             Some(held) => held.volume == *volume && held.event(*seq).is_some(),
             None => listed.contains(shard),
