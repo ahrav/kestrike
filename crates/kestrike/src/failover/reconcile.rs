@@ -1551,10 +1551,17 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         shard: Shard,
         volume: VolumeId,
         host: Host,
-    ) -> Result<bool, StoreError> {
+    ) -> Result<Readiness, StoreError> {
         let read = self.client.read::<VolumeRecord>(Key::Volume(volume))?;
         let tenure = self.client.read::<ShardRecord>(Key::Shard(shard))?;
-        Ok(standing(&mut self.client, tenure.value(), read.value(), host)? == Standing::Serving)
+        let (tenure, held) = (tenure.value(), read.value());
+        if !records_admit_standby(tenure, held, host) {
+            return Ok(Readiness::Refused);
+        }
+        Ok(match serving(&mut self.client, held, tenure)? {
+            true => Readiness::Ready,
+            false => Readiness::Unfenced(Target::of(tenure)),
+        })
     }
 
     /// A successful call ends only the attach identified by `seq`, even if `host` later reattaches to `volume`: a
@@ -4172,6 +4179,19 @@ pub(crate) fn binding_refusal(
 /// shard read, before `persist`. When it is true, the fence of coverage page 0 decides.
 pub(crate) fn records_admit_standby(tenure: &ShardRecord, held: &VolumeRecord, host: Host) -> bool {
     standby_tenure(tenure, held.volume, host) && owner_recorded(held, tenure)
+}
+
+/// `Readiness` distinguishes a refusal by the shard and volume records from a failed fence check after those
+/// records admit the standby.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Readiness {
+    /// The records admit the standby, and the coverage page 0 fence check succeeds.
+    Ready,
+    /// The records admit the standby, and the coverage page 0 fence check fails. The value is [`Target::of`] the
+    /// shard record the call read.
+    Unfenced(Target),
+    /// The records refuse the standby, and the call returns ahead of the page read.
+    Refused,
 }
 
 /// `standing` returns [`Standing::SingleReach`] for `Instance` or `Attached` reach. For `Shared` reach, it checks

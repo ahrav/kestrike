@@ -2296,6 +2296,7 @@
     "budget-generation",
     "budget-lsn",
     "enumeration-foreign",
+    "owner-lost-unfenced",
     "registrant-foreign",
     "stale-serving",
     "withdrawn-unverified"

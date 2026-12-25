@@ -226,7 +226,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::failover::attachments::{ControlPlane, InstanceId, Mismatch, Unlisted, check};
 use crate::failover::loss::{Health, Phase, Provider, Request};
 use crate::failover::reconcile::{
-    Binding, ReconcileError, StandbyGate, belongs, bindings_hold, foreign, nameable, reservable,
+    Binding, Readiness, ReconcileError, StandbyGate, belongs, bindings_hold, foreign, nameable,
+    reservable,
 };
 use crate::failover::records::{
     EventKind, Host, MAX_EVENTS, MIN_ERA, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
@@ -561,6 +562,10 @@ pub(crate) type Sightings = BTreeMap<(VolumeId, u32), (Shard, u64)>;
 /// whether the last survey that read the shard left it unjudged, which is where it found the entry waiting for its
 /// first attach request under a listing of its volume that cannot tell. Keyed as [`Sightings`].
 pub(crate) type Sighted = BTreeMap<(VolumeId, u32), (Shard, u64, bool)>;
+
+/// `Fenceless` records the `Target` from each shard's latest [`Readiness::Unfenced`] result since survey
+/// admission.
+pub(crate) type Fenceless = BTreeMap<Shard, Target>;
 
 /// Why the attach step sends no attach request for a host's entry, read from the volume record alone. The attach
 /// step refuses by it ([`Unrequestable::verdict`]), and [`ZoneLoop::stuck`] reads an entry with any of them as
@@ -935,6 +940,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     ) -> Result<Vec<Outcome>, Discard> {
         let (surveyed_us, started_us) = self.admits(survey, now_us)?;
         self.actuated = survey.status().tick;
+        self.fenceless.clear();
         let Ok(view) = &survey.observation().zone else {
             return Ok(Vec::new());
         };
@@ -2035,8 +2041,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return (verdict, false);
         }
         match self.reconciler.standby_ready(shard, volume, host) {
-            Ok(true) => {}
-            Ok(false) => return (Verdict::Wait(Reason::OwnerNotReady), false),
+            Ok(Readiness::Ready) => {}
+            Ok(Readiness::Unfenced(read)) => {
+                self.fenceless.insert(shard, read);
+                return (Verdict::Wait(Reason::OwnerNotReady), false);
+            }
+            Ok(Readiness::Refused) => return (Verdict::Wait(Reason::OwnerNotReady), false),
             Err(error) => return (self.failed(error.into()), false),
         }
         let unbound = peers(view.directory.hosts().iter());

@@ -2696,3 +2696,182 @@ fn a_volume_last_read_lost_counts_as_lost_through_failed_listings_and_the_first_
         }
     }
 }
+
+fn unfenced_counts(
+    hosts: &[HostView],
+    shards: &[(ShardStatus, Option<ShardRecords>)],
+    fenceless: &[(Shard, Target)],
+) -> (u32, u32) {
+    let mut status = zone_status(shards.iter().map(|(row, _)| *row).collect());
+    status.verdicts = Some(VerdictCounts::of(hosts));
+    let tally = Tally::default();
+    let clock = Clock {
+        now_us: 5,
+        fresh_us: FRESH_US,
+        stuck_us: STUCK_US,
+    };
+    let (mut memory, bounds) = (Memory::default(), wide());
+    let fed = hosts.iter().map(|view| (view, false));
+    let store = (Alarm::Clear, &tally);
+    let mut builder = Builder::new((Zone(1), &status), fed, &mut memory, &bounds, store, clock);
+    builder.fenceless(fenceless.iter().copied());
+    for (row, records) in shards {
+        builder.shard(row, records.as_ref(), false);
+    }
+    let part = builder.finish();
+    (
+        part.owners_lost_unfenced,
+        part.owners_lost_unfenced_replaced,
+    )
+}
+
+fn at_attempt(number: u32, attempts: u32) -> ShardRecords {
+    let mut held = records(number, v3(), Vec::new());
+    held.record.attempts = attempts;
+    held
+}
+
+#[test]
+fn a_record_at_e_0_counts_unfenced_only_under_an_owner_the_tick_reads_lost() {
+    let initial = row(1, ShardState::Initial, None);
+    let count = |hosts: &[HostView], records: Option<ShardRecords>| {
+        unfenced_counts(hosts, &[(initial, records)], &[])
+    };
+    for (verdict, counted) in [
+        (HostEvidence::Lost, 1),
+        (HostEvidence::Live, 0),
+        (HostEvidence::Unknown, 0),
+        (HostEvidence::Conflict, 0),
+    ] {
+        let hosts = [host_view(11, verdict, None)];
+        assert_eq!(
+            count(&hosts, Some(at_attempt(1, 0))),
+            (counted, 0),
+            "{verdict:?}"
+        );
+    }
+    let other = [host_view(12, HostEvidence::Lost, None)];
+    assert_eq!(
+        count(&other, Some(at_attempt(1, 0))),
+        (0, 0),
+        "a tick that fed no view of the owner reads it unknown"
+    );
+    let lost = [host_view(11, HostEvidence::Lost, None)];
+    assert_eq!(count(&lost, None), (0, 0), "a shard with no record read");
+    for state in [
+        ShardState::VolumeImpaired,
+        ShardState::LossUnconfirmed,
+        ShardState::ReplacementHeld,
+        ShardState::Replacing {
+            phase: crate::failover::loss::Phase::Open,
+        },
+    ] {
+        let other = [(row(1, state, None), Some(at_attempt(1, 0)))];
+        let part = build(&lost, &other, &mut Memory::default(), &wide(), 5);
+        assert_eq!(part.classes[at_code(CLASSES, Class::Fresh)], 0, "{state:?}");
+        assert_eq!(
+            unfenced_counts(&lost, &other, &[]),
+            (0, 0),
+            "{state:?}: a shard of another class than fresh"
+        );
+    }
+}
+
+#[test]
+fn a_record_past_e_0_counts_unfenced_only_at_the_target_the_builder_took_for_its_shard() {
+    let state = ShardState::Enrolling {
+        need: Need::Fresh,
+        phase: EnrollPhase::Reserved,
+        host: host(13),
+    };
+    let enrolling = row(1, state, Some(0));
+    let held = at_attempt(1, 1);
+    let read = Target::of(&held.record);
+    let count = |hosts: &[HostView], fenceless: &[(Shard, Target)]| {
+        unfenced_counts(hosts, &[(enrolling, Some(held.clone()))], fenceless).0
+    };
+    let lost = [host_view(11, HostEvidence::Lost, None)];
+    assert_eq!(count(&lost, &[]), 0, "no target for the shard");
+    assert_eq!(count(&lost, &[(shard(1), read)]), 1);
+    let later = Target {
+        attempts: 2,
+        ..read
+    };
+    let other = Target {
+        owner: host(12),
+        ..read
+    };
+    let next = Target {
+        generation: ShardGeneration::new(read.generation.get() + 1).unwrap(),
+        ..read
+    };
+    for (stale, why) in [
+        (later, "a target of another attempt"),
+        (other, "a target of another owner"),
+        (next, "a target of another generation"),
+    ] {
+        assert_eq!(count(&lost, &[(shard(1), stale)]), 0, "{why}");
+    }
+    assert_eq!(
+        count(&lost, &[(shard(2), read)]),
+        0,
+        "a target of another shard"
+    );
+    for verdict in [
+        HostEvidence::Live,
+        HostEvidence::Unknown,
+        HostEvidence::Conflict,
+    ] {
+        let hosts = [host_view(11, verdict, None)];
+        assert_eq!(count(&hosts, &[(shard(1), read)]), 0, "{verdict:?}");
+    }
+}
+
+#[test]
+fn a_counted_shard_counts_as_replaced_only_behind_a_named_volume_and_a_created_receipt_of_its_generation()
+ {
+    use crate::failover::loss::Phase as ReceiptPhase;
+    let initial = row(1, ShardState::Initial, None);
+    let counts = |verdict: HostEvidence, change: &dyn Fn(&mut ShardRecords)| {
+        let mut held = at_attempt(1, 0);
+        held.active.volume = held.record.active;
+        held.active.shard = Some(shard(1));
+        let mut receipt = crate::failover::loss::tests::receipt();
+        receipt.request.generation = held.record.generation;
+        receipt.phase = ReceiptPhase::Created(held.record.active);
+        held.receipt = Some(receipt);
+        change(&mut held);
+        let hosts = [host_view(11, verdict, None)];
+        unfenced_counts(&hosts, &[(initial, Some(held))], &[])
+    };
+    let replaced = |change: &dyn Fn(&mut ShardRecords)| counts(HostEvidence::Lost, change);
+    assert_eq!(replaced(&|_| {}), (1, 1));
+    assert_eq!(
+        counts(HostEvidence::Live, &|_| {}),
+        (0, 0),
+        "a shard the first count leaves out"
+    );
+    let unnamed = |held: &mut ShardRecords| held.active.shard = None;
+    assert_eq!(replaced(&unnamed), (1, 0), "a volume that names no shard");
+    let foreign = |held: &mut ShardRecords| held.active.shard = Some(shard(2));
+    assert_eq!(replaced(&foreign), (1, 0), "a volume of another shard");
+    let bare = |held: &mut ShardRecords| held.receipt = None;
+    assert_eq!(replaced(&bare), (1, 0), "no receipt");
+    let later = |held: &mut ShardRecords| {
+        let next = ShardGeneration::new(held.record.generation.get() + 1).unwrap();
+        held.receipt.as_mut().unwrap().request.generation = next;
+    };
+    assert_eq!(replaced(&later), (1, 0), "a receipt of the next generation");
+    let issued =
+        |held: &mut ShardRecords| held.receipt.as_mut().unwrap().phase = ReceiptPhase::Issued;
+    assert_eq!(replaced(&issued), (1, 0), "an issued receipt");
+    assert_ne!(v3().volume, at_attempt(1, 0).record.active);
+    let elsewhere = |held: &mut ShardRecords| {
+        held.receipt.as_mut().unwrap().phase = ReceiptPhase::Created(v3().volume);
+    };
+    assert_eq!(
+        replaced(&elsewhere),
+        (1, 0),
+        "a receipt that created another volume"
+    );
+}
