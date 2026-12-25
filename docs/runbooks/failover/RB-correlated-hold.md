@@ -330,7 +330,7 @@ pending receipt step 2 admits, does not wait for it.
   fence mark keeps stands in place of the reading, on a tick whose view is complete (`ZoneLoop::loss_kept`), and the
   flip follows two clean listings of the active volume. A restarted loop keeps no such detach and waits.
   Otherwise read the receipt as step 2 does and go by its phase.
-  At `Open` one of five holds: the released receipt waits for a free in-flight unit
+  At `Open` one of six holds: the released receipt waits for a free in-flight unit
   (`replacements_inflight_max`), which a receipt behind a `RetirementRequested` row that reads `held: false` and is
   past `Open`, released or not, can hold with no row showing it: read `replacement#<shard>` of each such shard, as
   step 1 does; the previous attempt's created volume read lost, or the host its attach event names read lost or was
@@ -345,7 +345,7 @@ pending receipt step 2 admits, does not wait for it.
   `create_attempts_max` (default 3), where the plan gives the receipt its step with no in-flight unit
   (`fn replacements` in `failover/zone_loop/plan.rs`) and the step sends no create; or earlier steps of the
   tick spent its write and
-  call budget, and the step waits ahead of the provider call and repeats that on each tick of a busy zone. At
+  call budget, and the step waits ahead of the provider call and repeats that on each tick of a busy zone. The sixth is the receipt's own layout, where this build refuses it ahead of the issue (`unissuable` in `failover/zone_loop/plan.rs`), as it refuses a delta region of fewer than six blocks, which a receipt that a build older than that floor started can hold: the step sends no create and spends no budget, each replace step that reaches its layout check ends in the `Layout` step error, and the receipt holds no in-flight unit. The receipt keeps its layout through every attempt, and a changed `replacement` layout in the zone configuration reaches a receipt started behind the change alone (`Reconciler::replacement` in `failover/reconcile.rs` refuses `Conflict` for a layout other than a pending receipt's). Read the `layout` line of the decoded receipt: where its `units`, less 9 and less `slots` times `slot_units`, is below 6, the escalation to `{escalation_owner}` below names that count beside the receipt. At
   `Issued` the receipt records no outcome of the create, and the step repeats the token once the settle time
   `create_settle_us` (default 300 s) has passed since the loop's previous call for that attempt and the tick's
   budget reaches it; so a repeat comes about once per settle time and not on each tick, and a restarted loop,
@@ -506,7 +506,7 @@ provisions none for such a record: the row reads `ReplacementExhausted`, the ala
   token EC2 dropped shows as two or more volumes under one token value ([RB-orphan-cleanup](RB-orphan-cleanup.md)).
   `Replacing` at `Open` for many ticks: the receipt waits for a free in-flight unit, the previous attempt's
   created volume read lost, or its attach host read lost or was listed retired, and the step retired the volume,
-  which moved the receipt to its next attempt, that attempt waits out its backoff, its `attempt` stands above `create_attempts_max`, where the step sends no create, or the
+  which moved the receipt to its next attempt, that attempt waits out its backoff, its `attempt` stands above `create_attempts_max`, where the step sends no create, its layout is one this build refuses ahead of its issue, where the step sends no create either, or the
   tick's budget was spent before its create; the receipt read of step 2 shows the raised `attempt` and the
   bound, and a raised `attempt` names one more lost volume for the provider case where that volume lists in state
   `error`, as step 5's Deviation says.
