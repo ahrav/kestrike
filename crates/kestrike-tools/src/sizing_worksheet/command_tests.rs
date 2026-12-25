@@ -167,6 +167,7 @@ impl Inputs {
             added(&scratch.0.join(&name), text.as_bytes());
         }
         if let Some(link) = row.get("linked") {
+            below(word(link));
             std::os::unix::fs::symlink("records", scratch.0.join(word(link)))
                 .expect("the link is made");
         }
@@ -882,6 +883,33 @@ fn the_write_s_refusals_and_faults_come_through_the_refusal_line_and_leave_no_fi
         }
     );
     assert!(!inputs.scratch.0.join("absent").exists());
+}
+
+/// `Inputs::of` holds a row's `linked` name to [`below`] before it makes the link, as it holds the
+/// evidence keys. The row `an output in a linked directory` with a name that climbs out of its
+/// scratch directory into a second one is refused, and the second directory stays empty. An
+/// `Inputs::of` that joins the name as recorded makes the link in the second directory and
+/// returns.
+#[test]
+fn a_linked_name_that_leaves_the_scratch_directory_is_refused_and_no_link_is_made() {
+    let outside = Scratch::new("sizing-command-outside");
+    let name = outside.0.file_name().and_then(|name| name.to_str());
+    let linked = format!("../{}/escaped", name.expect("a scratch name is UTF-8"));
+    let mut row = row("an output in a linked directory").clone();
+    row.insert("linked", Value::String(Text::from(linked.as_str())));
+    let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        Inputs::of(&row, Receipt::Admitted);
+    }));
+    let entries = std::fs::read_dir(&outside.0)
+        .expect("the second directory reads")
+        .count();
+    assert_eq!(entries, 0, "a link stands outside the inputs' directory");
+    let message = found
+        .expect_err("the inputs refuse the linked name")
+        .downcast::<String>()
+        .map(|message| *message)
+        .expect("the refusal's message is a text");
+    assert_eq!(message, format!("{linked:?} names a file below the tree"));
 }
 
 fn listing(inputs: &Inputs) -> Vec<String> {
