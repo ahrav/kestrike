@@ -216,8 +216,8 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   action releases it and ends the refusal. The gate's unreleased actions therefore name one owner and tenure for each shard, which
   a rebuild requires of an action log (`Gate::rebuild`).
 - Grading (`failover/rollout/grade.rs`): a restart refusal or an unhealthy result halts (`restart-refused`,
-  `withdrawal`, `load-damage`, `takeover`); an omitted entry grades `load-damage` under either clock; a restart whose warm load is refused with a cause the cold fallback covers holds and reopens cold at the next incarnation ([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load)): the refusing tenure clears the named checkpoint and the next record names none; a missing or stale report grades `Inconclusive` until
-  the report arrives; an unreleased action that the gate has not read resumed in place and that stays
+  `withdrawal`, `load-damage`, `takeover`); an omitted entry at the record's tenure above the action's attempt grades `load-damage` under either clock; a restart whose warm load is refused with a cause the cold fallback covers holds and reopens cold at the next incarnation ([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load)): the refusing tenure clears the named checkpoint; a missing or stale report grades `Inconclusive` until
+  it arrives; an unreleased action that the gate has not read resumed in place and stays
   unverified past the progress bound halts as `progress-unverified` (`Gate::action_halt`). A resumed first
   attempt is exempt from the bound and waits for its one retry (`Gate::retry`): the gate then reads `Held` with
   `resumed`, `moved`, `authorization` or the refusal of the retry's admission checks, or `Verifying` while that
