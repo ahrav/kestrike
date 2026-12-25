@@ -802,9 +802,10 @@ fn a_report_at_the_device_and_its_end_move_neither_io_nor_pending() {
 /// Report passes its deadline: the table detaches it and holds it, and the status's entry reads the `ReportTimeout`
 /// refusal under a `Serving` state. Each status behind the deadline carries work pending, with reservation commands
 /// alone in the table, beside the `io` of the last status ahead of the deadline, so a heartbeat over it brings the
-/// detector no progress. The device then ends its reservation commands again. Once the late terminals applied and
-/// the table holds one command or none, each status reads `pending` at zero and the same `io`: a reservation
-/// command's end moves no count.
+/// detector no progress. A status whose turn's device accepted a further Report counts every command of the table
+/// but that Report, and a status whose table holds two detached Reports counts both. The device then ends its
+/// reservation commands again. Once the late terminals applied and the table holds one command or none, each
+/// status reads `pending` at zero and the same `io`: a reservation command's end moves no count.
 #[test]
 fn a_report_past_its_deadline_counts_in_pending_until_its_late_terminal() {
     const LATE: usize = 6;
@@ -848,6 +849,8 @@ fn a_report_past_its_deadline_counts_in_pending_until_its_late_terminal() {
         "the tenure served idle ahead of the deadline: {ahead:?}"
     );
     let held = &statuses[at..at + LATE];
+    let mut before = ahead;
+    let mut replaced = 0;
     for turned in held {
         let serving = turned.status.entry.and_then(|entry| entry.serving);
         assert!(
@@ -867,10 +870,25 @@ fn a_report_past_its_deadline_counts_in_pending_until_its_late_terminal() {
             (ahead.status.io, ahead.status.completions),
             "no count of progress moves: {turned:?}"
         );
+        // A Report the device accepted on this turn stands attached, and every other command of the table is a
+        // Report past its deadline.
+        if turned.reports > before.reports {
+            replaced += 1;
+            assert_eq!(
+                turned.status.pending,
+                u64::from(turned.commands) - 1,
+                "the Report accepted on this turn counts as no work pending: {turned:?}"
+            );
+        }
+        before = turned;
     }
     assert!(
-        (held.iter()).any(|turned| turned.status.pending == u64::from(turned.commands)),
-        "a status whose table holds detached Reports alone counts each of them: {held:?}"
+        replaced > 0,
+        "the device accepted a further Report beside a detached one: {held:?}"
+    );
+    assert!(
+        (held.iter()).any(|turned| turned.commands == 2 && turned.status.pending == 2),
+        "a status whose table holds two detached Reports counts both: {held:?}"
     );
     for turned in settled(&statuses) {
         assert!(
