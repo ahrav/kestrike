@@ -45,6 +45,7 @@ pub fn attempt(
         spelled.push(Text::from("--ignored"));
     }
     let argv: Vec<OsString> = spelled.iter().map(encoded).collect();
+    spelled[0] = run.public(&spelled[0]);
     let started = now();
     let words: Vec<Value> = spelled.into_iter().map(Value::String).collect();
     let mut entry = Object::new();

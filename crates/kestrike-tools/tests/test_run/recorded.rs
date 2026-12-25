@@ -183,7 +183,7 @@ fn replaced(state: &State, library: Option<&Value>, after: &Value) -> Option<Str
             text = text.replace(&string(Some(from)), &string(Some(to)));
         }
     }
-    Some(text)
+    Some(fixture::published(&text))
 }
 
 fn replayed(row: &Object, state: &State) {
@@ -237,9 +237,8 @@ fn replayed(row: &Object, state: &State) {
                     .iter()
                     .map(|word| string(Some(word)))
                     .collect();
-                let cargo = state.marked("<state>/cargo");
                 let wanted = [
-                    cargo.as_str(),
+                    "cargo",
                     "test",
                     "-p",
                     "kestrike",

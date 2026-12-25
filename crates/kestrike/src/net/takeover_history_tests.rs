@@ -121,13 +121,14 @@ use crate::storage::store::sim::Shared;
 use crate::storage::store::{Client as StoreClient, Store, WatermarkLog};
 use crate::storage::store_tests::{client as store_client, shard};
 use crate::storage::warm_sim::{
-    Appended, TenureA, acknowledged_invalidation, attach_successor, checkpoint_entries, object_key,
-    payload_unit, row_unit, shard_store, storage, tenure_a_with,
+    Appended, TenureA, acknowledged_invalidation, attach_successor_with, checkpoint_entries,
+    object_key, payload_unit, row_unit, shard_store, storage, tenure_a_with,
 };
 use crate::storage::write_guard::{self, Guarded};
 use crate::storage::{
-    CacheVersion, CommandToken, DeviceStatus, EngineBudget, IO_UNIT, LoadRefusal, MetadataOutcome,
-    Operation, Readiness, ServingAuthority, Storage, WorkBudget,
+    CacheVersion, CommandToken, DELTA_REPLAY_PLANT, DeltaReplayPlant, DeviceStatus, EngineBudget,
+    IO_UNIT, LoadRefusal, MetadataOutcome, Operation, Readiness, ServingAuthority, Storage,
+    WorkBudget,
 };
 
 use super::ShardRoutes;
@@ -140,8 +141,10 @@ use super::owner_tests::{Mux, OWNER, PRINCIPALS, collect, entries};
 use super::requests::RequestId;
 
 mod alarm_histories;
+mod closed_end;
 pub(crate) mod cycles;
 mod deposed_commands;
+mod failed_tail;
 #[warn(clippy::disallowed_methods, clippy::disallowed_types)]
 pub(crate) mod fleet;
 mod gameday_export;
@@ -149,6 +152,7 @@ pub(crate) mod held_write;
 mod hold_order;
 mod live_only;
 mod pair_histories;
+mod readmitted;
 mod report_match;
 mod second_load;
 mod stale_owner;
@@ -203,8 +207,8 @@ pub(crate) fn fence_ahead(
         return false;
     };
     let enrolled = (volume.live(standby)).and_then(|seq| volume.pinned(standby, seq));
-    let live = volume.live(record.owner).is_some();
-    if enrolled.is_none() || !live || volume.state >= VolumeState::Retired {
+    let fenced = volume.fenced_beside(standby).is_ok();
+    if enrolled.is_none() || fenced || volume.state >= VolumeState::Retired {
         return false;
     }
     crate::failover::takeover::tests::fence_of(records, shard);
@@ -265,7 +269,9 @@ enum Answer {
     /// [`Event::record`] delivers them as `lost`. `Fetched::Failed` is a GET that handed out no byte.
     Failed(Label, Vec<u8>),
     Missing,
+    /// The owner's ERROR ended the GET before the client admitted a START or DATA.
     Refused,
+    /// The client ended the GET before it admitted a START or DATA.
     /// [`Event::record`] maps `Decider::Wait`, `Decider::Cancel` and `Decider::Session` to
     /// `NoInformation::TimedOut`, `NoInformation::Cancelled` and `NoInformation::Dropped`, respectively.
     Unanswered(Decider),
@@ -316,7 +322,6 @@ enum Event {
         n: u8,
         tenure: Tenure,
         high_water: Option<Tenure>,
-        accepted: bool,
         answer: Answer,
     },
     /// The history's witness that the clock provider the test gave the publishing tenure read untrusted at the
@@ -415,7 +420,6 @@ impl GetRecord {
             n: self.n,
             tenure: self.tenure,
             high_water,
-            accepted: true,
             answer,
         }
     }
@@ -510,13 +514,20 @@ impl GetRecord {
 
 impl Event {
     fn answered(&self) -> Option<(Tenure, u8)> {
-        match self {
-            Self::Read {
-                answer: Answer::Unanswered(_) | Answer::Receipt,
-                ..
-            } => None,
-            Self::Read { n, tenure, .. } => Some((*tenure, *n)),
-            _ => None,
+        let Self::Read {
+            n, tenure, answer, ..
+        } = self
+        else {
+            return None;
+        };
+        match answer {
+            Answer::Hit(..)
+            | Answer::Unreadable(_)
+            | Answer::Cut(..)
+            | Answer::Failed(..)
+            | Answer::Missing
+            | Answer::Refused => Some((*tenure, *n)),
+            Answer::Unanswered(_) | Answer::Receipt => None,
         }
     }
 
@@ -589,18 +600,21 @@ impl Event {
                 n,
                 tenure,
                 high_water,
-                accepted,
                 answer,
             } => {
                 script.in_tenure(Some(*tenure));
                 script.by_client(Some(CLIENT));
                 let (key, lengths) = (KeyId(*n), (METADATA, BODY));
-                if !matches!(answer, Answer::Unanswered(_)) {
-                    script.observe_next(Acceptance {
-                        high_water: *high_water,
-                        accepted: *accepted,
-                    });
-                }
+                let observed = Acceptance {
+                    high_water: *high_water,
+                    accepted: true,
+                };
+                let lookup = |script: &mut Script, outcome: Outcome, label| {
+                    if outcome.is_answer() {
+                        script.observe_next(observed);
+                    }
+                    script.lookup(key, outcome, label)
+                };
                 let lost = Outcome::Damaged(Failure::Lost);
                 let delivered: Option<(Label, Outcome, &[u8])> = match answer {
                     Answer::Hit(label, bytes) => Some((*label, Outcome::Complete, bytes)),
@@ -613,12 +627,12 @@ impl Event {
                     }
                     Answer::Failed(label, bytes) => Some((*label, lost, bytes)),
                     Answer::Missing => {
-                        script.lookup(key, Outcome::Missing, None);
+                        lookup(script, Outcome::Missing, None);
                         None
                     }
                     Answer::Refused | Answer::Receipt => {
                         let refused = Outcome::NoInformation(NoInformation::Refused);
-                        script.lookup(key, refused, None);
+                        lookup(script, refused, None);
                         None
                     }
                     Answer::Unanswered(decider) => {
@@ -630,15 +644,12 @@ impl Event {
                                 panic!("object {n}: an owner's reply recorded as none")
                             }
                         };
-                        script.lookup(key, Outcome::NoInformation(ended), None);
+                        lookup(script, Outcome::NoInformation(ended), None);
                         None
                     }
                 };
                 if let Some((label, outcome, bytes)) = delivered {
-                    let op = script.lookup(key, Outcome::Hit, Some(label));
-                    if !accepted {
-                        script.reject_next();
-                    }
+                    let op = lookup(script, Outcome::Hit, Some(label));
                     script.deliver_sized(op, key, label, lengths, outcome, bytes.to_vec());
                 }
                 script.by_client(None);
@@ -731,6 +742,7 @@ struct World {
     /// [`open`] starts and no other: a tenure started beside it, as a fleet's is ([`Serving::started`]), keeps
     /// its device's own bound.
     capture_bound: Option<usize>,
+    untrusted: bool,
 }
 
 /// How the device answers a successor's bootstrap read of a listed unit: with success and other bytes than the
@@ -1016,6 +1028,7 @@ impl World {
             repairs: Vec::new(),
             image,
             capture_bound: None,
+            untrusted: false,
         }
     }
 
@@ -1564,7 +1577,7 @@ impl World {
     /// The shard record's generation, volume, checkpoint, cut and ancestry, and the media's metadata prefix.
     fn evidence(&self) -> (crate::storage::warm_sim::Manifest, Vec<u8>) {
         self.fixture_only("evidence");
-        let prefix = crate::storage::warm_sim::PREFIX as usize * IO_UNIT;
+        let prefix = crate::storage::warm_sim::prefix() as usize * IO_UNIT;
         let manifest = crate::storage::warm_sim::manifest(&self.records);
         (manifest, self.a.media.borrow()[..prefix].to_vec())
     }
@@ -1574,18 +1587,30 @@ impl World {
         high_water(&self.routes, self.shard)
     }
 
-    fn outrank(&mut self) -> Tenure {
+    fn raise_route(&self, kind: crate::failover::route::FrameKind) {
         use crate::failover::route::{FrameKind, HighWater, HolderFrame};
         use crate::net::ownership::ActivatedEpoch;
-        let Some(HighWater::Bound(held)) = self.routes.route(self.shard) else {
+        let Some(HighWater::Bound(bound)) = self.routes.route(self.shard) else {
             panic!("premise: the route binds a tenure");
         };
         let tenure = crate::net::ownership::Tenure {
-            epoch: ActivatedEpoch::new(held.epoch.get() + 2).expect("a later epoch"),
-            ..held
+            epoch: ActivatedEpoch::new(bound.epoch.get() + 2).expect("a later epoch"),
+            ..bound
         };
-        let kind = FrameKind::Ready;
-        (self.routes).observe(self.shard, HolderFrame { tenure, kind });
+        let raised = (self.routes).observe(self.shard, HolderFrame { tenure, kind });
+        let expected = match kind {
+            FrameKind::Ready => HighWater::Bound(tenure),
+            FrameKind::Candidate | FrameKind::Invalid => HighWater::Candidate(tenure),
+            FrameKind::Retired => HighWater::Dark {
+                generation: tenure.generation,
+                epoch: tenure.epoch,
+            },
+        };
+        assert_eq!(raised, Some(expected));
+    }
+
+    fn outrank(&mut self) -> Tenure {
+        self.raise_route(crate::failover::route::FrameKind::Ready);
         let later = self.high_water().expect("the raised route");
         self.events.push(Event::Activate {
             tenure: later,
@@ -1712,13 +1737,14 @@ impl World {
                 } if from == cut => *by,
                 Event::Read {
                     tenure: by, answer, ..
-                } if !matches!(
-                    answer,
-                    Answer::Refused | Answer::Unanswered(_) | Answer::Receipt
-                ) =>
-                {
-                    *by
-                }
+                } => match answer {
+                    Answer::Hit(..)
+                    | Answer::Unreadable(_)
+                    | Answer::Cut(..)
+                    | Answer::Failed(..)
+                    | Answer::Missing => *by,
+                    Answer::Refused | Answer::Unanswered(_) | Answer::Receipt => continue,
+                },
                 Event::Publish { tenure: by, .. } | Event::Invalidate { tenure: by, .. } => {
                     by.unwrap_or(active)
                 }
@@ -1734,8 +1760,7 @@ impl World {
 
     fn damage_outside_reads(&self) {
         let reads: Vec<(usize, Tenure, u8)> = (self.events.iter().enumerate())
-            .filter_map(|(at, event)| Some((at, event.answered()?)))
-            .map(|(at, (tenure, n))| (at, tenure, n))
+            .filter_map(|(at, event)| event.answered().map(|(tenure, n)| (at, tenure, n)))
             .collect();
         for (at, event) in self.events.iter().enumerate() {
             let row = match event {
@@ -2034,7 +2059,6 @@ fn missed(n: u8, tenure: Tenure) -> Event {
         n,
         tenure,
         high_water: Some(tenure),
-        accepted: true,
         answer: Answer::Missing,
     }
 }
@@ -2093,23 +2117,31 @@ fn a_get_its_client_ended_with_no_reply_is_no_read_before_a_damage_row() {
         n: 1,
         tenure,
         high_water: Some(tenure),
-        accepted: true,
         answer: Answer::Unanswered(Decider::Wait),
     });
     world.events.push(Event::Damaged { unit: 7 });
     world.damage_outside_reads();
 }
 
+fn answers_behind_damage() -> [(Answer, bool); 8] {
+    let (label, whole) = (first(1), content(1, first(1)));
+    [
+        (Answer::Hit(label, whole.clone()), true),
+        (Answer::Unreadable(label), true),
+        (Answer::Cut(label, Vec::new()), true),
+        (Answer::Failed(label, whole), true),
+        (Answer::Missing, true),
+        (Answer::Refused, true),
+        (Answer::Receipt, false),
+        (Answer::Unanswered(Decider::Wait), false),
+    ]
+}
+
 #[test]
-fn an_owner_s_error_behind_a_damage_row_is_no_second_read_and_a_refusal_is() {
+fn a_receipt_or_an_unanswered_get_behind_a_damage_row_is_no_second_read_and_an_answer_is() {
     let tenure = Tenure { g: 3, a: 10 };
     let between = "damage on unit 7 lies between two reads of one tenure";
-    let answers: [fn() -> Answer; 3] = [
-        || Answer::Receipt,
-        || Answer::Unanswered(Decider::Wait),
-        || Answer::Refused,
-    ];
-    for (kind, answer) in answers.into_iter().enumerate() {
+    for (kind, (answer, reads)) in answers_behind_damage().into_iter().enumerate() {
         let mut world = World::new(4, false);
         (world.events).extend((1..=4).map(|n| missed(n, tenure)));
         world.events.push(Event::Damaged { unit: 7 });
@@ -2117,18 +2149,17 @@ fn an_owner_s_error_behind_a_damage_row_is_no_second_read_and_a_refusal_is() {
             n: 1,
             tenure,
             high_water: Some(tenure),
-            accepted: true,
-            answer: answer(),
+            answer,
         });
         let premise = std::panic::AssertUnwindSafe(|| world.damage_outside_reads());
         let judged = std::panic::catch_unwind(premise);
-        match kind {
-            2 => {
-                let refusal = judged.expect_err("a refusal behind the damage row is a second read");
+        match reads {
+            true => {
+                let refusal = judged.expect_err("an answer behind the damage row is a second read");
                 let said = refusal.downcast_ref::<String>().map(String::as_str);
-                assert_eq!(said, Some(between));
+                assert_eq!(said, Some(between), "answer {kind}");
             }
-            _ => assert!(judged.is_ok(), "answer {kind}: the premise passes"),
+            false => assert!(judged.is_ok(), "answer {kind}: the premise passes"),
         }
     }
 }
@@ -2229,7 +2260,6 @@ fn drop_behind_a_refused_read(world: &mut World, tenure: Tenure, refused: u8) {
         n: refused,
         tenure,
         high_water: Some(tenure),
-        accepted: true,
         answer: Answer::Refused,
     });
     world.events.push(Event::Dropped {
@@ -2319,7 +2349,6 @@ fn read_cold(world: &mut World, n: u8, answer: Answer) {
         n,
         tenure,
         high_water: Some(tenure),
-        accepted: true,
         answer,
     });
 }
@@ -2396,7 +2425,6 @@ fn a_whole_history_is_refused_for_each_kind_of_row_that_names_an_unlisted_object
                 n: 205,
                 tenure,
                 high_water: Some(tenure),
-                accepted: true,
                 answer: Answer::Cut(first(205), prefix),
             },
             "a read that was served bytes of object 205",
@@ -2446,7 +2474,6 @@ fn a_read_of_an_unlisted_object_that_was_served_nothing_is_judged_by_no_key_grou
         n: 200,
         tenure,
         high_water: None,
-        accepted: true,
         answer: Answer::Refused,
     });
     assert_eq!(summed, figures(account(world.judged_group(&[1, 2]))));
@@ -2605,6 +2632,8 @@ type FleetDuties<'w> = crate::host::Duties<
     TestPlatform,
 >;
 
+const SUFFIX_STEP: u64 = 6;
+
 /// The suffix bounds of a tenure's suffix open: the World's own (`Serving::open_suffix`) and a fleet tenure's serving
 /// duties take the same bounds.
 fn suffix_bounds() -> crate::storage::checkpoint::SuffixBounds {
@@ -2615,8 +2644,8 @@ fn suffix_bounds() -> crate::storage::checkpoint::SuffixBounds {
             oldest_ns: 1 << 40,
             uncertified: 16,
         },
-        step: 2,
-        margin: 1,
+        step: SUFFIX_STEP,
+        margin: 5,
     }
 }
 
@@ -2674,6 +2703,9 @@ struct Serving<'w> {
     storage: &'w Storage<TestPlatform>,
     reservation: Rc<RefCell<Reservation>>,
     own: Pair,
+    host: Host,
+    volume: crate::failover::records::VolumeId,
+    detaches: bool,
     shard: crate::net::ownership::Shard,
     turn: u64,
     tenure: Tenure,
@@ -2728,6 +2760,7 @@ struct Serving<'w> {
     /// Whether a turn's `Commands` step read a lower count than `accepted` held then, as it does behind a rebase
     /// of the device ([`Serving::rebased`]).
     fell: bool,
+    readings: Option<crate::storage::portable::scripted::ClockScript>,
 }
 
 impl<'w> Serving<'w> {
@@ -2755,8 +2788,24 @@ impl<'w> Serving<'w> {
 
     /// The device's round ([`device_round`]), fenced once the tenure is `deposed` while `scripts_conflict` holds.
     fn device_round(&mut self, deposed: bool) {
-        let fenced = deposed && self.scripts_conflict;
+        let fenced = self.fenced(deposed);
         device_round(&self.control, &mut self.conflicted, fenced);
+    }
+
+    fn fenced(&self, deposed: bool) -> bool {
+        (deposed && self.scripts_conflict) || (self.detaches && self.detached())
+    }
+
+    fn detached(&self) -> bool {
+        use crate::failover::records::VolumeRecord;
+        let store = self.records.0.borrow();
+        let item = store.current(&crate::storage::store::Key::Volume(self.volume));
+        let held = item.and_then(|item| VolumeRecord::decode(&item.value).ok());
+        held.is_some_and(|held| detached_in(&held, self.host))
+    }
+
+    fn fence(&mut self, fenced: bool) {
+        (self.scripts_conflict, self.detaches) = (fenced, fenced);
     }
 
     /// The device's part of the owner's turn at the current time: once the tenure is deposed, its Report table
@@ -2934,7 +2983,7 @@ impl<'w> Serving<'w> {
     /// while the owner closed. Returns whether the owner shut down with its parts returned.
     fn tear_down(self, rounds: u64) -> bool {
         let deposed = self.deposed();
-        let fenced = deposed && self.scripts_conflict;
+        let fenced = self.fenced(deposed);
         let Serving {
             owner,
             control,
@@ -3137,7 +3186,31 @@ impl<'w> Serving<'w> {
         records: &Shared,
         bounds: crate::storage::checkpoint::SuffixBounds,
     ) -> bool {
-        use crate::storage::checkpoint::{PossiblyNamed, WriteRefused, open_suffix};
+        self.open_suffix_over(records, bounds, &[])
+    }
+
+    fn open_certifying(&self, records: &Shared, ends: &[(u64, u64)]) -> bool {
+        self.open_suffix_over(records, suffix_bounds(), ends)
+    }
+
+    fn open_suffix_over(
+        &self,
+        records: &Shared,
+        bounds: crate::storage::checkpoint::SuffixBounds,
+        ends: &[(u64, u64)],
+    ) -> bool {
+        let opened = self.open_suffix_refusal(records, bounds, ends);
+        opened.unwrap_or_else(|refused| panic!("the suffix reservation: {refused:?}"))
+    }
+
+    fn open_suffix_refusal(
+        &self,
+        records: &Shared,
+        bounds: crate::storage::checkpoint::SuffixBounds,
+        ends: &[(u64, u64)],
+    ) -> Result<bool, crate::storage::checkpoint::WriteRefused> {
+        use crate::storage::checkpoint::tests::open_suffix;
+        use crate::storage::checkpoint::{PossiblyNamed, WriteRefused};
         let mut host = store_client(records);
         let key = crate::storage::store::Key::Shard(self.shard);
         let read = (host.read::<crate::failover::records::ShardRecord>(key)).unwrap();
@@ -3151,17 +3224,17 @@ impl<'w> Serving<'w> {
             &mut host,
             &mut possible,
             (read, own),
-            (self.storage, &[]),
+            (self.storage, ends),
             bounds,
         )
         .0;
         match opened {
             Ok((_, opened)) => {
                 assert!(opened, "a recorded suffix opens the tenure's log");
-                true
+                Ok(true)
             }
-            Err(WriteRefused::Chain) => false,
-            Err(refused) => panic!("the suffix reservation: {refused:?}"),
+            Err(WriteRefused::Chain) => Ok(false),
+            Err(refused) => Err(refused),
         }
     }
 
@@ -3266,6 +3339,14 @@ fn sample_units(records: &Shared, shard: crate::net::ownership::Shard, landed: &
         item.map_or(0, |item| item.version.get())
     };
     landed.borrow_mut().sample(version);
+}
+
+fn detached_in(held: &crate::failover::records::VolumeRecord, host: Host) -> bool {
+    use crate::failover::records::EventKind;
+    let gone = held
+        .latest_entry(host)
+        .is_some_and(|(_, entry)| entry.kind == EventKind::Gone && entry.instance.is_some());
+    gone || held.marked(host).is_some()
 }
 
 /// Whether no entry of `reservation` is `own`'s: a takeover's preempt removed the tenure's registration.
@@ -3434,8 +3515,12 @@ thread_local! {
 
 impl Grounds {
     fn over(storage: Storage<TestPlatform>) -> Self {
+        Self::reading(storage, IO_UNIT as u32)
+    }
+
+    fn reading(storage: Storage<TestPlatform>, read_len: u32) -> Self {
         use crate::storage::volume_fixture::{BUFFER, pools_maintained};
-        let maintenance = (MAINTENANCE.get(), 4096);
+        let maintenance = (MAINTENANCE.get(), read_len);
         Self {
             storage,
             buffers: pools_maintained(
@@ -3453,7 +3538,22 @@ impl Grounds {
             fencer: fleet::owners::FencerClock::default(),
         }
     }
+
+    fn shared(share: crate::storage::HostShare) -> Self {
+        let read = u64::from(FLEET_READ_BLOCKS) * IO_UNIT as u64;
+        let roles = u64::from(share.owners.max(fleet::ROLES_MAX));
+        let admitted = share.bytes / roles >= read + IO_UNIT as u64;
+        let read_len = if admitted { read } else { IO_UNIT as u64 };
+        Self::reading(
+            crate::storage::warm_sim::storage_shared(1, share),
+            read_len as u32,
+        )
+    }
 }
+
+const FLEET_READ_BLOCKS: u32 = 4;
+
+const _: () = assert!(SUFFIX_STEP.div_ceil(FLEET_READ_BLOCKS as u64) == 2);
 
 struct Pools<'g> {
     receive: super::packet::PacketPool<'g>,
@@ -3619,8 +3719,14 @@ fn open<'w>(
         drop(authority.take_warm());
     }
     let storage = &grounds.storage;
+    use crate::storage::portable::scripted::{ScriptedClock, TEST_EARLIEST};
+    let (clock, readings) = ScriptedClock::with_script();
+    if !world.untrusted {
+        readings.trusted(TEST_EARLIEST, TEST_EARLIEST + 2_000_000);
+    }
+    let attached = (authority, own);
     let (volume, control, registry) =
-        attach_successor(storage, &grounds.buffers, &world.a.media, authority, own);
+        attach_successor_with(storage, &grounds.buffers, &world.a.media, attached, clock);
     if let Some(bound) = world.capture_bound {
         control.set_capture_bound(bound);
     }
@@ -3664,6 +3770,7 @@ fn open<'w>(
         (client_end, net),
     );
     serving.restores = restores.filter(|_| source == Source::Named);
+    serving.readings = Some(readings);
     serving
 }
 
@@ -3702,6 +3809,7 @@ impl<'w> Serving<'w> {
         (client_end, net): (LinkEnd<'w>, Rc<RefCell<Net<'w>>>),
     ) -> Self {
         let reports_from = registry.borrow().reports();
+        let (host, volume) = (owner.tenure().target().owner, owner.tenure().active());
         let mut scripted = [0; 16];
         boot_nonce(world.served, 1)(&mut scripted).expect("a scripted fill");
         assert_eq!(
@@ -3732,6 +3840,9 @@ impl<'w> Serving<'w> {
             storage: &grounds.storage,
             reservation: Rc::clone(&world.reservation),
             own,
+            host,
+            volume,
+            detaches: true,
             shard: world.shard,
             turn,
             tenure,
@@ -3754,6 +3865,7 @@ impl<'w> Serving<'w> {
             damaged: world.damaged().count(),
             accepted,
             fell: false,
+            readings: None,
         }
     }
 }
@@ -4664,7 +4776,7 @@ fn a_whole_record_behind_an_owner_s_read_failure_fails_the_history_and_behind_a_
 }
 
 #[test]
-fn a_read_the_client_rejected_states_the_rejection_on_its_lookup_and_on_its_delivery() {
+fn a_read_of_a_deposed_tenure_states_its_acceptance_on_its_lookup_and_on_its_delivery() {
     let whole = content(1, first(1));
     let below = "a client accepted a response tagged below its high-water";
     let answers: [fn(Vec<u8>) -> Answer; 4] = [
@@ -4674,47 +4786,41 @@ fn a_read_the_client_rejected_states_the_rejection_on_its_lookup_and_on_its_deli
         |bytes| Answer::Failed(first(1), bytes),
     ];
     for (kind, answer) in answers.into_iter().enumerate() {
-        for accepted in [false, true] {
-            let mut world = World::new(4, false);
-            let older = serve_taken(&mut world, c_host(), |world, c, _| {
-                assert_eq!(c.read_all(world).len(), 4);
-                c.tenure
-            });
-            let newer = Tenure {
-                g: older.g,
-                a: older.a + 2,
-            };
-            world.events.push(Event::Activate {
-                tenure: newer,
-                cut: None,
-            });
-            world.events.push(Event::Read {
-                n: 1,
-                tenure: older,
-                high_water: Some(newer),
-                accepted,
-                answer: answer(whole.clone()),
-            });
-            let history = world.history(None);
-            let decided = history.rows().iter().filter_map(|row| row.acceptance);
-            let decided: Vec<Acceptance> = decided.collect();
-            let observed = Acceptance {
-                high_water: Some(newer),
-                accepted,
-            };
-            let response = &decided[decided.len() - 2..];
-            assert_eq!(response, [observed, observed], "answer {kind}");
-            let judged = check_clients(&history);
-            match accepted {
-                false => judged.unwrap_or_else(|verdict| panic!("answer {kind}: {verdict:?}")),
-                true => assert_eq!(violated(judged), (Obligation::History, below)),
-            }
-        }
+        let mut world = World::new(4, false);
+        let older = serve_taken(&mut world, c_host(), |world, c, _| {
+            assert_eq!(c.read_all(world).len(), 4);
+            c.tenure
+        });
+        let newer = Tenure {
+            g: older.g,
+            a: older.a + 2,
+        };
+        world.events.push(Event::Activate {
+            tenure: newer,
+            cut: None,
+        });
+        world.events.push(Event::Read {
+            n: 1,
+            tenure: older,
+            high_water: Some(newer),
+            answer: answer(whole.clone()),
+        });
+        let history = world.history(None);
+        let decided = history.rows().iter().filter_map(|row| row.acceptance);
+        let decided: Vec<Acceptance> = decided.collect();
+        let observed = Acceptance {
+            high_water: Some(newer),
+            accepted: true,
+        };
+        let response = &decided[decided.len() - 2..];
+        assert_eq!(response, [observed, observed], "answer {kind}");
+        let judged = check_clients(&history);
+        assert_eq!(violated(judged), (Obligation::History, below));
     }
 }
 
 #[test]
-fn a_read_cut_short_is_judged_in_the_row_its_first_byte_reserved() {
+fn a_read_cut_short_is_judged_in_the_row_its_first_admitted_frame_reserved() {
     let covered = "a hit of a version an acknowledged invalidation covered";
     let fell = "a client's recorded high-water fell";
     for (invalidated, reserved) in [(true, true), (true, false), (false, true), (false, false)] {
@@ -4722,7 +4828,7 @@ fn a_read_cut_short_is_judged_in_the_row_its_first_byte_reserved() {
         serve_taken(&mut world, c_host(), |world, c, _| {
             assert_eq!(c.read_all(world).len(), 4);
             let high_water = world.high_water();
-            let first_byte = reserved.then(|| Surfaced::reserve(&mut world.events, high_water));
+            let admitted = reserved.then(|| Surfaced::reserve(&mut world.events, high_water));
             let place = world.events.len() - usize::from(reserved);
             let later = Tenure {
                 g: c.tenure.g,
@@ -4742,7 +4848,6 @@ fn a_read_cut_short_is_judged_in_the_row_its_first_byte_reserved() {
                         n: 2,
                         tenure: later,
                         high_water: Some(later),
-                        accepted: true,
                         answer: Answer::Missing,
                     },
                 ],
@@ -4752,7 +4857,7 @@ fn a_read_cut_short_is_judged_in_the_row_its_first_byte_reserved() {
             let whole = content(1, first(1));
             let cut_short = Fetched::Incomplete(Status::OwnerUnavailable);
             let got = (cut_short, whole, Decider::Wait);
-            c.record(world, 1, &[first(1)], got, first_byte);
+            c.record(world, 1, &[first(1)], got, admitted);
             let cut = |event: &Event| {
                 matches!(
                     event,
@@ -4819,7 +4924,6 @@ fn an_owner_s_end_with_no_byte_behind_an_admitted_frame_keeps_the_found_object_i
             let found = matches!(
                 &world.events[row.place],
                 Event::Read {
-                    accepted: true,
                     answer: Answer::Cut(label, bytes),
                     ..
                 } if *label == first(1) && bytes.is_empty()
@@ -4925,17 +5029,13 @@ fn a_read_cut_short_carries_the_reading_of_its_cut_and_a_complete_read_the_readi
             let got = (outcome, content(1, first(1)), decided_by);
             get.settle(world, got, surfaced);
             let Some(Event::Read {
-                high_water,
-                accepted,
-                answer,
-                ..
+                high_water, answer, ..
             }) = world.events.last()
             else {
                 panic!("{outcome:?}: the GET added no read to the history");
             };
             assert_eq!(
-                (*high_water, *accepted),
-                (reading, true),
+                *high_water, reading,
                 "{outcome:?} under {surfaced:?}, behind a refused frame of the client: {refused}"
             );
             assert_eq!(
@@ -4948,7 +5048,7 @@ fn a_read_cut_short_carries_the_reading_of_its_cut_and_a_complete_read_the_readi
 }
 
 #[test]
-fn a_get_its_client_ended_with_no_frame_received_joins_the_history_as_no_reply() {
+fn a_get_that_ended_with_no_byte_joins_as_no_reply_as_a_found_object_or_as_a_refusal() {
     let below = "a client accepted a response tagged below its high-water";
     let arms = [
         (Decider::Session, Status::SessionMismatch, false),
@@ -4992,6 +5092,7 @@ fn a_get_its_client_ended_with_no_frame_received_joins_the_history_as_no_reply()
             let dropped = matches!(answer, Answer::Unanswered(Decider::Session));
             assert!(dropped, "the unsent GET joins as no reply");
             let events = world.events.len();
+            let rows = world.history(None).rows().len();
             let high_water = world.high_water();
             let row = admitted.then(|| Surfaced::reserve(&mut world.events, high_water));
             let get = GetRecord::new(RequestId::from_wire(1), (1, &[first(1)]), c);
@@ -5007,6 +5108,32 @@ fn a_get_its_client_ended_with_no_frame_received_joins_the_history_as_no_reply()
             let found = matches!(answer, Answer::Cut(label, bytes) if *label == first(1) && bytes.is_empty());
             assert_eq!(found, admitted, "{arm}");
             assert!(unanswered || found || matches!(answer, Answer::Refused));
+            if found {
+                return;
+            }
+            let no_reply = match decided_by {
+                Decider::Wait => NoInformation::TimedOut,
+                Decider::Cancel => NoInformation::Cancelled,
+                Decider::Session => NoInformation::Dropped,
+                Decider::Owner => NoInformation::Refused,
+            };
+            let exported = world.history(None);
+            let [lookup] = &exported.rows()[rows..] else {
+                panic!("{arm}: the GET left the history as no single lookup");
+            };
+            let acceptance = replied.then_some(Acceptance {
+                high_water,
+                accepted: true,
+            });
+            assert_eq!(
+                (lookup.key(), lookup.outcome, lookup.acceptance),
+                (
+                    Some(KeyId(1)),
+                    Some(Outcome::NoInformation(no_reply)),
+                    acceptance
+                ),
+                "{arm}: the exported lookup"
+            );
         });
         if replied {
             assert_eq!(violated(world.judged()), (Obligation::History, below));
@@ -5096,7 +5223,6 @@ fn a_get_that_ended_behind_a_takeover_is_judged_at_the_turn_its_client_admitted_
             let Event::Read {
                 tenure,
                 high_water,
-                accepted,
                 answer: Answer::Cut(label, bytes),
                 ..
             } = &world.events[row.place]
@@ -5109,8 +5235,8 @@ fn a_get_that_ended_behind_a_takeover_is_judged_at_the_turn_its_client_admitted_
                 false => c.tenure,
             };
             assert_eq!(
-                (*tenure, *high_water, *accepted),
-                (c.tenure, Some(admitted_under), true),
+                (*tenure, *high_water),
+                (c.tenure, Some(admitted_under)),
                 "{arm}"
             );
         });
@@ -5218,7 +5344,6 @@ fn a_get_that_ended_behind_a_data_its_client_admitted_ahead_of_its_start_reads_a
             &world.events[row.place],
             Event::Read {
                 high_water,
-                accepted: true,
                 answer: Answer::Cut(_, bytes),
                 ..
             } if *high_water == Some(later) && bytes.is_empty()
@@ -5240,6 +5365,8 @@ fn a_start_sent_again_and_admitted_under_a_later_route_is_judged_at_that_route()
     serve_taken(&mut world, c_host(), |world, c, _| {
         assert_eq!(c.read_all(world).len(), 4);
         let mut get = c.ask(1, &[first(1)]);
+        let wire = c.client.get_wire(get.id).expect("a live GET");
+        let frames = c.owner.report().get_frames;
         let (mut starts, mut data) = (Vec::new(), Vec::new());
         for _ in 0..4_000 {
             if starts.len() == 2 {
@@ -5248,7 +5375,8 @@ fn a_start_sent_again_and_admitted_under_a_later_route_is_judged_at_that_route()
             c.step();
             assert_eq!(c.observe(world, &mut get), None);
             let (queued, held) = hold_replies(c, |_, _| true);
-            for ((kind, _), datagram) in queued.into_iter().zip(held) {
+            for ((kind, request), datagram) in queued.into_iter().zip(held) {
+                assert_eq!(request, wire, "premise: each reply frame names the GET");
                 match kind {
                     Kind::Start => starts.push(datagram),
                     Kind::Data => data.push(datagram),
@@ -5258,7 +5386,12 @@ fn a_start_sent_again_and_admitted_under_a_later_route_is_judged_at_that_route()
         }
         assert!(
             starts.len() == 2 && !data.is_empty(),
-            "premise: C answered the GET and its resend, a START and a DATA each"
+            "premise: C sent its START twice and a DATA"
+        );
+        assert_eq!(
+            c.owner.report().get_frames,
+            frames + 1,
+            "premise: C took the GET once and sent its START again unasked"
         );
         let mut admit = |world: &mut World, c: &mut Serving<'_>, start: &[u8], planted: bool| {
             c.net.borrow_mut().inject(0, start);
@@ -5294,7 +5427,6 @@ fn a_start_sent_again_and_admitted_under_a_later_route_is_judged_at_that_route()
             &world.events[row.place],
             Event::Read {
                 high_water,
-                accepted: true,
                 answer: Answer::Cut(_, bytes),
                 ..
             } if *high_water == Some(later) && bytes.is_empty()
@@ -5349,7 +5481,6 @@ fn a_cut_read_of_a_deposed_tenure_reads_accepted_when_its_get_finishes_behind_a_
             &world.events[row.place],
             Event::Read {
                 high_water,
-                accepted: true,
                 answer: Answer::Cut(..),
                 ..
             } if *high_water == Some(later)
@@ -5365,11 +5496,11 @@ fn a_read_whose_owner_s_error_stands_behind_a_damage_row_passes_the_premise() {
     serve_taken(&mut world, c_host(), |world, c, _| {
         assert_eq!(c.read_all(world).len(), 4);
         let high_water = world.high_water();
-        let first_byte = Surfaced::reserve(&mut world.events, high_water);
+        let admitted = Surfaced::reserve(&mut world.events, high_water);
         world.events.push(Event::Damaged { unit: 7 });
         let failed = Fetched::Incomplete(Status::IntegrityError);
         let got = (failed, content(1, first(1)), Decider::Owner);
-        c.record(world, 1, &[first(1)], got, Some(first_byte));
+        c.record(world, 1, &[first(1)], got, Some(admitted));
         let receipt = matches!(
             world.events.last(),
             Some(Event::Read {
@@ -5396,7 +5527,7 @@ fn an_owner_s_error_behind_surfaced_bytes_joins_the_history_at_its_settle() {
         serve_taken(&mut world, c_host(), |world, c, _| {
             assert_eq!(c.read_all(world).len(), 4);
             let high_water = world.high_water();
-            let first_byte = Surfaced::reserve(&mut world.events, high_water);
+            let admitted = Surfaced::reserve(&mut world.events, high_water);
             world.designate_fresh();
             c.idle_device();
             let (taken, _) = world.takeover(d_host());
@@ -5411,32 +5542,30 @@ fn an_owner_s_error_behind_surfaced_bytes_joins_the_history_at_its_settle() {
             let get = GetRecord::new(RequestId::from_wire(1), (1, &[first(1)]), c);
             c.unrouted += u32::from(refused);
             let got = (cut_short, content(1, first(1)), decided_by);
-            get.settle(world, got, Some(first_byte));
+            get.settle(world, got, Some(admitted));
             let reserved = matches!(
-                &world.events[first_byte.place],
+                &world.events[admitted.place],
                 Event::Read {
                     high_water,
-                    accepted: true,
                     answer: Answer::Cut(..),
                     ..
                 } if *high_water == Some(c.tenure)
             );
             assert!(
                 reserved,
-                "the read stands in its row with its first byte's pair"
+                "the read stands in its row with the route of its admission"
             );
             let arrived = world.events[events..].iter().map(|event| match event {
                 Event::Read {
                     tenure,
                     high_water,
-                    accepted,
                     answer: Answer::Receipt,
                     ..
-                } => (*tenure, *high_water, *accepted),
+                } => (*tenure, *high_water),
                 _ => panic!("{decided_by:?}: another row than the owner's ERROR joined"),
             });
             let arrived: Vec<_> = arrived.collect();
-            let refusal = (c.tenure, Some(later), true);
+            let refusal = (c.tenure, Some(later));
             match decided_by {
                 Decider::Owner => assert_eq!(arrived, [refusal]),
                 _ => assert_eq!(arrived, [], "{decided_by:?}"),
@@ -5453,6 +5582,39 @@ fn an_owner_s_error_behind_surfaced_bytes_joins_the_history_at_its_settle() {
             ),
         }
     }
+}
+
+#[test]
+fn an_owner_s_error_leaves_the_history_with_the_route_of_the_get_s_end() {
+    let below = "a client accepted a response tagged below its high-water";
+    let mut world = World::new(4, false);
+    let later = serve_taken(&mut world, c_host(), |world, c, _| {
+        assert_eq!(c.read_all(world).len(), 4);
+        let high_water = world.high_water();
+        let admitted = Surfaced::reserve(&mut world.events, high_water);
+        let later = world.outrank();
+        let cut_short = Fetched::Incomplete(Status::OwnerUnavailable);
+        let got = (cut_short, content(1, first(1)), Decider::Owner);
+        c.record(world, 1, &[first(1)], got, Some(admitted));
+        later
+    });
+    let history = world.history(None);
+    let receipt = history.rows().last().expect("the receipt's lookup");
+    let observed = Acceptance {
+        high_water: Some(later),
+        accepted: true,
+    };
+    assert_eq!(
+        (receipt.outcome, receipt.acceptance),
+        (
+            Some(Outcome::NoInformation(NoInformation::Refused)),
+            Some(observed)
+        )
+    );
+    let Err(Verdict::Violation(violation)) = check_clients(&history) else {
+        panic!("the history passed the client judgment");
+    };
+    assert_eq!((violation.rule, violation.op), (below, receipt.op));
 }
 
 #[test]
@@ -5548,6 +5710,7 @@ fn control_a_client_that_checks_no_route_accepts_a_deposed_tenures_reply_and_fai
 /// the media changed, and C's authority report and readiness after the fill.
 fn deposed_fill(
     scripts_conflict: bool,
+    detaches: bool,
 ) -> (World, bool, crate::storage::AuthorityReport, Readiness) {
     let mut world = World::new(4, false);
     let (changed, authority, readiness) = serve_taken(&mut world, c_host(), |world, c, _| {
@@ -5558,7 +5721,7 @@ fn deposed_fill(
         assert!(taken.is_ok() && c.deposed());
         let media = world.a.media.borrow().clone();
         let writes = c.control.accepted(Operation::Write);
-        c.scripts_conflict = scripts_conflict;
+        (c.scripts_conflict, c.detaches) = (scripts_conflict, detaches);
         assert!(!c.fill(world, 9), "the deposed fill publishes nothing");
         assert!(
             c.control.accepted(Operation::Write) > writes,
@@ -5593,7 +5756,7 @@ fn deposed_fill(
 fn a_deposed_tenures_fill_after_the_successors_fence_writes_nothing_and_withdraws_it() {
     use crate::failover::serving::State;
     use crate::storage::AuthorityRefusal;
-    let (world, changed, authority, readiness) = deposed_fill(true);
+    let (world, changed, authority, readiness) = deposed_fill(true, true);
     assert!(!changed, "no deposed write landed");
     assert!(world.guarded.checked > 0, "the guard checked C's write");
     assert_eq!(
@@ -5658,10 +5821,108 @@ fn a_deposed_tenures_fill_after_the_successors_fence_writes_nothing_and_withdraw
 /// completes C's write with Reservation Conflict.
 #[test]
 fn control_a_deposed_fill_with_no_fence_lands_and_fails_one_owner_at_a_time() {
-    let (world, changed, _, _) = deposed_fill(false);
+    let (world, changed, _, _) = deposed_fill(false, false);
     assert!(changed, "the deposed write landed");
     let rule = "a deposed tenure's medium command, accepted after its successor's fence, succeeded";
     assert_eq!(violated(world.judged()), (Obligation::Restart, rule));
+}
+
+#[test]
+fn a_deposed_tenure_s_fill_fails_behind_its_host_s_mark_with_the_reservation_script_off() {
+    let (world, changed, _, _) = deposed_fill(false, true);
+    assert!(!changed, "a write of the marked host landed");
+    let accounts = world
+        .judged()
+        .unwrap_or_else(|verdict| panic!("{verdict:?}"));
+    let served: Vec<_> = accounts.iter().map(|a| (a.tenure.a, a.served)).collect();
+    assert_eq!(served, [(10, 4), (12, 4)]);
+}
+
+#[test]
+fn a_host_is_detached_behind_a_bound_gone_entry_or_a_marked_ended_one_alone() {
+    use crate::failover::records::{AttachmentEvent, EventKind};
+    use EventKind::{Attach, Detach, Ended, Force, Gone};
+    let host = c_host();
+    let rows: [(&[(EventKind, bool)], bool); 9] = [
+        (&[(Attach, true)], false),
+        (&[(Ended, true)], false),
+        (&[(Ended, true), (Detach, false)], true),
+        (&[(Ended, false), (Detach, false)], false),
+        (&[(Gone, true)], true),
+        (&[(Gone, true), (Detach, false)], true),
+        (&[(Gone, false)], false),
+        (&[(Detach, false)], false),
+        (&[(Gone, true), (Force, false)], false),
+    ];
+    for (kinds, detached) in rows {
+        let mut held = restart_tests::volume_record();
+        held.events = (0..)
+            .zip(kinds)
+            .map(|(seq, &(kind, bound))| AttachmentEvent {
+                seq,
+                kind,
+                host,
+                era: crate::failover::records::ERA,
+                instance: bound.then(|| crate::failover::sim::instance_of_host(host)),
+            })
+            .collect();
+        assert_eq!(detached_in(&held, host), detached, "{kinds:?}");
+        assert!(!detached_in(&held, d_host()), "{kinds:?}: another host");
+    }
+}
+
+#[test]
+fn a_registered_holder_s_fill_lands_beside_another_host_s_mark_and_fails_behind_its_own() {
+    use crate::failover::records::VolumeRecord;
+    use crate::storage::AuthorityRefusal;
+    for own_mark in [false, true] {
+        let mut world = World::new(4, false);
+        serve_taken(&mut world, c_host(), |world, c, _| {
+            assert_eq!(c.read_all(world).len(), 4);
+            assert!(c.open_suffix(&world.records));
+            world.designate_fresh();
+            c.idle_device();
+            if own_mark {
+                crate::failover::takeover::tests::fence_of(&world.records, world.shard);
+            }
+            let key = crate::storage::store::Key::Volume(c.volume);
+            let held = world
+                .records
+                .0
+                .borrow()
+                .current(&key)
+                .map(|item| item.value.clone());
+            let held = VolumeRecord::decode(&held.expect("the volume's record")).unwrap();
+            let marked = [restart_tests::host(), c_host()].map(|host| held.fenced(host));
+            assert_eq!(marked, [true, own_mark], "the displaced hosts' marks");
+            assert!(!c.deposed(), "C holds the reservation");
+            let media = world.a.media.borrow().clone();
+            let writes = c.control.accepted(Operation::Write);
+            (c.scripts_conflict, c.detaches) = (false, true);
+            assert_eq!(c.fill(world, 9), !own_mark, "own mark {own_mark}");
+            assert!(
+                c.control.accepted(Operation::Write) > writes,
+                "own mark {own_mark}: the fill reached the device"
+            );
+            assert!(!c.deposed());
+            let changed = world.a.media.borrow()[..] != media[..];
+            assert_eq!(changed, !own_mark, "own mark {own_mark}");
+            let refusal = c.owner.authority_report().refusal;
+            let conflict = own_mark.then_some(AuthorityRefusal::Conflict);
+            assert_eq!(refusal, conflict, "own mark {own_mark}");
+        });
+    }
+}
+
+#[test]
+fn a_deposed_tenure_s_fill_fails_at_the_reservation_with_the_mark_s_refusal_off() {
+    let (world, changed, _, _) = deposed_fill(true, false);
+    assert!(!changed, "a write of the preempted host landed");
+    let accounts = world
+        .judged()
+        .unwrap_or_else(|verdict| panic!("{verdict:?}"));
+    let served: Vec<_> = accounts.iter().map(|a| (a.tenure.a, a.served)).collect();
+    assert_eq!(served, [(10, 4), (12, 4)]);
 }
 
 /// The client's high-water spans every key of the shard. When the client's read of the first object of the second
@@ -5753,7 +6014,6 @@ fn a_drop_behind_a_restore_or_a_read_in_another_key_group_keeps_every_groups_ret
             n: 1,
             tenure,
             high_water: Some(tenure),
-            accepted: true,
             answer: Answer::Refused,
         });
         unused.events.push(Event::Dropped {
@@ -5886,7 +6146,6 @@ fn a_drop_behind_a_hit_on_an_uncaptured_key_of_another_group_fails_the_whole_his
             n,
             tenure,
             high_water: Some(tenure),
-            accepted: true,
             answer: Answer::Hit(label, content(n, label)),
         });
         world.events.push(Event::Dropped {
@@ -6728,6 +6987,28 @@ fn refusal(run: impl FnOnce()) -> String {
         Ok(message) => *message,
         Err(payload) => (*payload.downcast::<&str>().expect("a message")).to_owned(),
     }
+}
+
+/// The message of the failure that `run` ends in while the replay's planted defect `plant` is armed on this thread,
+/// where every warm load of this harness replays; a `run` that returns gives the message that it passed. The plant
+/// is cleared when `run` ends, by its failure as by its return.
+///
+/// # Panics
+///
+/// When the panic of `run` carries no message.
+fn failure_under(plant: DeltaReplayPlant, run: impl FnOnce()) -> String {
+    struct Cleared;
+    impl Drop for Cleared {
+        fn drop(&mut self) {
+            DELTA_REPLAY_PLANT.with(|cell| cell.set(None));
+        }
+    }
+    refusal(|| {
+        let _cleared = Cleared;
+        DELTA_REPLAY_PLANT.with(|cell| cell.set(Some(plant)));
+        run();
+        panic!("the history passes under the replay's plant {plant:?}");
+    })
 }
 
 /// [`check_moving`] refuses a `Slow` divisor of 0 or 1, an `Honest` error of 19 µs (above `tau`, granule 20 µs) and an

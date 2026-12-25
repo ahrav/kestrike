@@ -10,11 +10,11 @@ use super::fetch::Outcome;
 use super::frame::{Header, Kind, Status};
 use super::link::{Faults, network};
 use super::owner::{Bundle, Keys, MAINTAIN_REST_US, Owner, OwnerConfig};
-use super::owner_tests::{Mux, OWNER, PRINCIPALS, entries, key, payload, pool};
+use super::owner_tests::{Mux, ONE_REPLY_RING, OWNER, PRINCIPALS, entries, key, payload, pool};
 use super::put::{PutConfig, PutReport};
 use super::put_tests::{Scene, error, refusal_parts, request, scene_over, scene_with};
 use super::requests::GENERATION_LIMIT;
-use super::serve::{ServeConfig, ServeReport};
+use super::serve::ServeReport;
 
 const SECOND: u64 = 1_000_000_000;
 
@@ -60,15 +60,7 @@ fn attributed(report: &ServeReport) {
 
 #[test]
 fn each_get_refusal_counts_once_under_its_status_and_pressure_cause() {
-    let config = OwnerConfig {
-        serve: ServeConfig {
-            replies: 1,
-            ..OWNER.serve
-        },
-        follow: super::parked::FollowConfig::OFF,
-        ..OWNER
-    };
-    scene_with(config, &PRINCIPALS, |mut scene| {
+    scene_with(ONE_REPLY_RING, &PRINCIPALS, |mut scene| {
         saturate(&mut scene);
         let quiet = scene.owner.serve_report();
         assert_eq!(pressure(&quiet), (0, 0, 0));
@@ -980,4 +972,31 @@ fn the_first_failed_check_names_the_reason_and_each_group_fragment_counts_once()
         assert_eq!(moved(&before, &after), [(Some(DropReason::Declined), 2)]);
         assert_eq!(accounted(&after), None);
     });
+}
+
+/// The owner's report reads the pool's count of the capture mutex's lost tries on the owner thread at the report.
+/// The pool counts from the storage's initialization, so the report of an owner that starts behind one lost try
+/// reads 1 before the owner lost any, and 2, the pool's own count, once a capture pass's call found the mutex held
+/// again.
+#[test]
+fn the_owner_report_reads_the_pool_s_count_of_lost_capture_tries() {
+    use crate::storage::CaptureError;
+    let storage = storage(8);
+    let lose = || {
+        let refused = storage.with_suffix(|_| storage.capture_side_len(1));
+        assert_eq!(refused, Ok(Err(CaptureError::Unavailable)));
+    };
+    lose();
+    let buffers = arena(8);
+    let receive = pool();
+    let device = Device::new(&storage, &buffers);
+    let owner = maintaining(&storage, device, &receive);
+    let before = owner.report().capture_lost;
+    lose();
+    let pool = storage.pool_report().expect("a live pool").capture_lost;
+    assert_eq!(
+        (before, owner.report().capture_lost, pool),
+        (1, 2, 2),
+        "the report's count at the owner's start and behind its lost try, and the pool's"
+    );
 }

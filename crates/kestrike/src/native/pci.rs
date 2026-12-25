@@ -9,12 +9,14 @@
 //! relaxed nor ID-based ordering, so PCIe orders it behind them. That
 //! read-back is the device-stop proof a driver hands its registration.
 //!
-//! The proof rests on the register being the function's own, so
-//! [`Function::open`] takes `config` and `reset` through two judgments. The
-//! bind module judges both paths under one read of the calling thread's
-//! mount table and refuses a mount over either, and each descriptor must be
-//! a regular file on sysfs before anything is read from it or written to
-//! it. Every later write and read-back goes through those two descriptors.
+//! The proof rests on the register being the function's own, so both
+//! opens take their paths through two judgments. [`Command::open`] takes
+//! `config`, which is all a clear and its read-back need, and
+//! [`Function::open`] takes `config` and `reset`. The bind module judges
+//! the paths under one read of the calling thread's mount table and refuses
+//! a mount over one of them, and each descriptor must be a regular file on
+//! sysfs before anything is read from it or written to it. Every later
+//! write and read-back goes through those descriptors.
 //! The two judgments rest on two premises. The mount table is the kernel's
 //! own text and lists every mount that stands when the paths are opened.
 //! And the file admitted at each path is the function's attribute: the
@@ -46,14 +48,20 @@ const PCI_EXPRESS: u8 = 0x10;
 const DEVICE_CAPABILITIES: u64 = 4;
 const FLR: u32 = 1 << 28;
 
+/// The command register of one PCI function, through the function's `config` alone: the bus-master enable, whose clear the function confirms on read-back. A clear needs nothing else of the function, so a caller that owes a clear and no reset opens this and not the whole [`Function`].
+#[derive(Debug)]
+pub(crate) struct Command {
+    config: File,
+    #[cfg(test)]
+    stall: Stall,
+}
+
 /// The configuration space and reset control of one PCI function.
 #[derive(Debug)]
 pub struct Function {
-    config: File,
+    command: Command,
     reset: File,
     flr: bool,
-    #[cfg(test)]
-    stall: Stall,
 }
 
 /// A pause the next bus-master clear takes after its write and before its read-back.
@@ -81,7 +89,7 @@ impl Function {
         let config = attribute(Access::ReadWrite, &config)?;
         // sysfs exposes `reset` as write-only; requesting read access causes the open to fail.
         let reset = attribute(Access::Write, &reset)?;
-        Self::over(config, reset)
+        Self::over(Command::over(config), reset)
     }
 
     /// Opens the function over the files `config` and `reset` of `dir` by their paths alone: the file-backed function of the unit cases.
@@ -91,29 +99,107 @@ impl Function {
     /// The I/O error of opening or reading `config` or opening `reset`.
     #[cfg(test)]
     pub(crate) fn file_backed(dir: &Path) -> io::Result<Self> {
-        let config = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(dir.join("config"))?;
+        let command = Command::file_backed(dir)?;
         let reset = OpenOptions::new().write(true).open(dir.join("reset"))?;
-        Self::over(config, reset)
+        Self::over(command, reset)
     }
 
-    /// The function over its two descriptors, reading from `config` whether it supports function-level reset.
-    fn over(config: File, reset: File) -> io::Result<Self> {
-        let flr = flr_capable(&config)?;
+    /// The function over its command register and its `reset`, reading from `config` whether it supports function-level reset.
+    fn over(command: Command, reset: File) -> io::Result<Self> {
+        let flr = flr_capable(&command.config)?;
         Ok(Self {
-            config,
+            command,
             reset,
             flr,
-            #[cfg(test)]
-            stall: Stall::default(),
         })
     }
 
     /// Whether the function advertises function-level reset in its PCI Express capability.
     pub fn flr(&self) -> bool {
         self.flr
+    }
+
+    /// Reads the command register, as [`Command::command`] reads it, for a case's stop certificate.
+    ///
+    /// # Errors
+    ///
+    /// As [`Command::command`].
+    #[cfg(test)]
+    pub(crate) fn command(&self) -> io::Result<u16> {
+        self.command.command()
+    }
+
+    /// Sets or clears bus-master enable, as [`Command::set_bus_master`] does: the port and a caller that holds the command register alone make one and the same clear.
+    ///
+    /// # Errors
+    ///
+    /// As [`Command::set_bus_master`].
+    pub fn set_bus_master(&self, on: bool) -> io::Result<()> {
+        self.command.set_bus_master(on)
+    }
+
+    /// Makes the next bus-master clear run `stall` after its write and before its read-back.
+    #[cfg(test)]
+    pub(crate) fn stall_before_readback(&self, stall: impl FnOnce() + Send + 'static) {
+        self.command.stall_before_readback(stall);
+    }
+
+    /// Resets the function through the kernel, which saves and restores its configuration around the reset.
+    ///
+    /// # Errors
+    ///
+    /// `Unsupported` without function-level reset, or the I/O error of the write.
+    pub fn reset(&self) -> io::Result<()> {
+        if !self.flr {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        self.reset.write_all_at(b"1", 0)
+    }
+}
+
+impl Command {
+    /// Opens the `config` of the function at `bdf` under `host`'s sysfs, and no other entry of the function.
+    ///
+    /// [`Host::function_config`] first judges the function's `config` under one read of the calling thread's mount table, and [`attribute`] then admits its descriptor as a regular file on sysfs before anything is read from it or written to it: the judgments [`Function::open`] holds `config` to. The function's `reset` is neither judged nor opened, so a `reset` that is absent, covered or refused refuses nothing here.
+    ///
+    /// # Errors
+    ///
+    /// The bind module's error where it refuses: `InvalidInput` where `bdf` is no canonical PCI address, and `Other` where its rule does not show `config` as the kernel's own or the mount table cannot be read or does not pass that module's check of it. `InvalidInput` as well where the descriptor is no regular file on sysfs. Otherwise the I/O error of opening `config`.
+    pub(crate) fn open(host: &Host, bdf: &str) -> io::Result<Self> {
+        let config = host.function_config(bdf)?;
+        Ok(Self::over(attribute(Access::ReadWrite, &config)?))
+    }
+
+    /// Opens the command register over the file `config` of `dir` by its path alone: the file-backed function of the unit cases.
+    ///
+    /// # Errors
+    ///
+    /// The I/O error of opening `config`.
+    #[cfg(test)]
+    pub(crate) fn file_backed(dir: &Path) -> io::Result<Self> {
+        let config = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(dir.join("config"))?;
+        Ok(Self::over(config))
+    }
+
+    /// Opens the command register over the file `config` of `dir` for reading alone: an access that reads the register and takes no write, for the cases of a clear that fails at its write.
+    ///
+    /// # Errors
+    ///
+    /// The I/O error of opening `config`.
+    #[cfg(test)]
+    pub(crate) fn read_only(dir: &Path) -> io::Result<Self> {
+        Ok(Self::over(File::open(dir.join("config"))?))
+    }
+
+    fn over(config: File) -> Self {
+        Self {
+            config,
+            #[cfg(test)]
+            stall: Stall::default(),
+        }
     }
 
     /// Reads the command register, whose [`BUS_MASTER`] bit a stop
@@ -135,7 +221,7 @@ impl Function {
     /// # Errors
     ///
     /// An I/O error, or `InvalidData` when the command register reads all zeroes, before the write or on the read-back, or does not read back exactly as written. A clear that wrote zero therefore proves nothing: its read-back is the all-zero read [`command`](Self::command) refuses.
-    pub fn set_bus_master(&self, on: bool) -> io::Result<()> {
+    pub(crate) fn set_bus_master(&self, on: bool) -> io::Result<()> {
         let command = self.command()?;
         let wanted = if on {
             command | BUS_MASTER
@@ -166,18 +252,6 @@ impl Function {
     #[cfg(test)]
     pub(crate) fn stall_before_readback(&self, stall: impl FnOnce() + Send + 'static) {
         *self.stall.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(stall));
-    }
-
-    /// Resets the function through the kernel, which saves and restores its configuration around the reset.
-    ///
-    /// # Errors
-    ///
-    /// `Unsupported` without function-level reset, or the I/O error of the write.
-    pub fn reset(&self) -> io::Result<()> {
-        if !self.flr {
-            return Err(io::ErrorKind::Unsupported.into());
-        }
-        self.reset.write_all_at(b"1", 0)
     }
 }
 

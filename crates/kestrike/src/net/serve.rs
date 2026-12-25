@@ -15,7 +15,7 @@
 //! - An ACK's receipt mask names the fragments the client holds above its base; the fragments below the highest held one that the mask leaves out are holes, and the core queues them for resending ahead of new fragments, at most once per guard interval per request, so one lost fragment costs about a round trip instead of a retry interval; the guard is [`HOLE_GUARD_US`] before a request's first round and before the first round after its receipt base advances, and doubles with each further round while the base stands, up to [`HOLE_GUARD_DOUBLINGS`] times, so a request whose holes lie on a flow that delivers nothing resends into that flow at lengthening intervals; a hole round never names an unsent fragment, and a mask that does is stale. Retries restart from the receipt base after a wait without progress that starts at `retry_us` and doubles with each retry since the request's last progress, up to [`RETRY_DOUBLINGS`](super::RETRY_DOUBLINGS) times, at most `attempts` times, and clear the queued holes; the deadline and attempt exhaustion end the request with one ERROR. A duplicate GET with the same fingerprint and session tightens the deadline and requeues the unacknowledged work of the live request and its one read, or replays the cached terminal; a duplicate from the same session with another fingerprint is refused `ConflictingRequest`, and one from another session is refused `SessionMismatch` while the request is live and dropped with no reply once it ended.
 //! - A logical end stops every send except a queued ERROR at once and drops every retained chunk no device reads. The request keeps its table slot and peer share, draining, until three conditions hold together: its ERROR, if any, was sent or cleared by a matching CANCEL or the session's retirement; every device reference to its chunks returned; and the caller's drain predicate proves its read drained.
 //! - GET, ACK and CANCEL name a peer's wire ID, which the namespace resolves. [`GetOutcome::Read`] returns the namespace's table handle for subsequent read events and drain checks.
-//! - GET bound: `gets` equals the namespace's live GET records, active and draining, since [`ServeCore::get`] admits each one and [`ServeCore::release_drained`] releases each one. A fresh GET is admitted only while `gets` stands below the read-backed count the core was created with, so the caller's reads back every live GET record. At that count a GET the namespace has room for is refused `RequestPressure` under [`PressureRefusals::reads`], settled as every pressure refusal is; a GET the namespace itself refuses keeps the namespace's refusal and its cause.
+//! - GET bound: `gets` equals the namespace's live GET records, active and draining, since [`ServeCore::get`] admits each one and [`ServeCore::release_drained`] releases each one. A fresh GET is admitted only while `gets` stands below the read-backed count the core was created with, and each live GET record is charged against that count until its release. At that count a GET the namespace has room for is refused `RequestPressure` under [`PressureRefusals::reads`], settled as every pressure refusal is; a GET the namespace itself refuses keeps the namespace's refusal and its cause.
 //! - A PARKED answer identifies only its frame's wire request, key and session in the peer's reply ring. [`ServeCore::queue_parked`] queues one when its caller took a GET frame for a request it holds parked, unless the peer's ring still queues that request's answer, which then answers the frame too: a ring queues one answer at most for a request. [`ServeCore::answer_read`] queues one for a request that waits on its read. The core starts none on a timer. It stages under its peer's pacer and the egress shaper, and binds no manifest: sending it, dropping it at a full ring with the count, or emptying it at a matching CANCEL, at the request's end or wake, at the chunk or read end that ends its wait on its read, or at the session's retirement changes no request.
 //! - A cached terminal answers duplicates with a matching session and fingerprint while `now_us < max(deadline_us, end_us) + linger_us`, with the expiry addition saturating. Fresh admission clears the row and advances the watermark; session retirement clears both.
 //! - Bounded idle work: every request with a frame to send has its ready bit set; each unended request's due time is at most its deadline and, while it waits on receipt, its retry time, an ended request's due time is `u64::MAX`, and `tick_due_us` is at most every due time; a slot's ended bit is set exactly while it holds an ended request; a reply round runs only while a ring entry is queued, and a peer's busy bit is set exactly while its ring queues an entry, so a round jumps from an empty ring to the next peer whose ring queues one. A poll with no ready bit set reads only the ready count, a poll whose ready requests have nothing to send clears each of their bits once, and a data round visits a request whose peer is out of pacing tokens at most once per poll; a tick before its bound returns at once, and otherwise visits only requests whose due time has passed, which includes every request whose deadline or retry is due; a drain release visits only ended requests whose holding bit is clear, since an ended request keeps a chunk exactly while its holding bit is set; a reap visits only requests whose holding bit is set, which every request keeping a passed or ended chunk a device reads has, and a reap with no holding bit set reads only the holder count.
@@ -80,12 +80,15 @@ pub struct ServeConfig {
     /// Client request slots tracked per peer: the negotiated slot cap.
     pub slots: u32,
     /// Capacity of each peer's reply ring, which queues refusals, cached-terminal replays, PUT replies, PARKED answers and the
-    /// INVALIDATED acknowledgments the owner queues between polls, which occupy the ring when a receive step starts.
-    /// A full ring drops the reply and counts it. One receive step of the owner, the part of a poll that handles one receive
+    /// INVALIDATED acknowledgments the owner queues between polls and behind a poll's send, which occupy the ring when a
+    /// receive step starts. A full ring drops the reply and counts it, an INVALIDATED excepted: a full ring refuses it
+    /// uncounted, and the owner keeps it while its asker's session is active and offers it again behind each poll's send. The kept answers take the slots a send frees ahead of the next receive step's replies: a ring's room for a peer's other replies in a step is `replies` less the answers kept for that peer, and where none is left the ring drops and counts them, the peer's PUT replies among them. One receive step of the owner, the part of a poll that handles one receive
     /// call's datagrams, handles up to `OwnerConfig::batch * MAX_PACKED_GETS` GET frames. A peer's ring drops none of
     /// that step's replies when the step starts with the ring empty and `replies` is at least the replies that peer's
     /// frames in the step can draw: refusals, replays, PUT replies and one queued PARKED answer for each parked
-    /// request, of which one peer may hold `FollowConfig::peer_followers`.
+    /// request, of which one peer may hold `FollowConfig::peer_followers`. Of that relation start checks one part: with
+    /// joins on it refuses `replies` below `FollowConfig::peer_followers`, a ring that the answers of that many parked
+    /// requests alone overfill. It checks neither the room for the refusals, replays and PUT replies beside them nor the ring's drain.
     pub replies: u32,
     /// The longest a request may run, in microseconds, whatever duration its GET names.
     pub max_wait_us: u64,
@@ -498,7 +501,7 @@ pub struct ServeReport {
     pub hole_resends: u64,
     /// The egress shaper's rate at the report, in bytes per second.
     pub shaped_bytes_per_s: u64,
-    /// Replies dropped because the reply queue was full.
+    /// Replies dropped because the reply queue was full. An INVALIDATED that a full ring refuses is not among them, whether the owner keeps it or drops it with its asker's ended session.
     pub dropped_replies: u64,
     /// The most replies one peer's ring held at once over the core's life, out of `reply_capacity`.
     pub reply_high_water: u32,
@@ -1291,8 +1294,17 @@ impl ServeCore {
         }
     }
 
-    /// Queues INVALIDATED answering request `request` of key `key` under session `epoch`, for the interval `interval`.
-    pub(super) fn queue_invalidated(&mut self, asker: Asker, (key, interval): CoverageEntry) {
+    /// Offers INVALIDATED answering request `request` of key `key` under session `epoch`, for the interval `interval`, to `asker`'s reply ring and returns whether the ring took it. A full ring takes nothing and counts no drop: the caller decides whether it keeps the answer and offers it again. `asker` names a peer of the core, as every admitted session does.
+    #[must_use = "a full ring took nothing, and the caller decides whether it keeps the answer"]
+    pub(super) fn queue_invalidated(
+        &mut self,
+        asker: Asker,
+        (key, interval): CoverageEntry,
+    ) -> bool {
+        let heads = self.reply_heads.get(usize::from(asker.peer.0));
+        if heads.is_some_and(|&(_, len)| len == self.config.replies) {
+            return false;
+        }
         self.queue_reply(Reply {
             table: None,
             peer: asker.peer,
@@ -1301,7 +1313,7 @@ impl ServeCore {
             key,
             terminal: Terminal::Invalidated(interval.low().0, interval.high().0),
             first: false,
-        });
+        })
     }
 
     /// Queues an ERROR of `status` answering `ask`, which holds no request.
