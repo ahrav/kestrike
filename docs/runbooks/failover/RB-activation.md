@@ -780,26 +780,26 @@ the deployment runs on AArch64.
     at a check of the metadata step in a drained tick, a tick whose pick ran with room, returned no completion and
     whose driver stated its queue empty (`Disk::drained`), on a valid sample of the platform's monotonic clock
     strictly more than `BOOTSTRAP_COMMAND_BOUND_US` (30,000,000 microseconds of awake time, so a suspend of the host
-    adds nothing; `storage/volume/metadata.rs`) past the stamp of a command still outstanding: the sample of its
-    accepted submit where that sample is at or above the highest sample the bootstrap has observed or, where that
-    sample failed or fell below it, once, the first valid sample of a later check at or above that highest sample.
-    For a command stamped at a later check, the count starts at that check: it omits the awake time between the
-    acceptance and the stamp, can run short of the command's awake age and never over it, and is no admission age. A
-    failed sample, and a sample below that highest one, starts no count and shows no expiry, and nothing is rebased;
-    while samples keep failing no count starts or advances and no finite time to a held exit holds. The bound
+    adds nothing; `storage/volume/metadata.rs`) past the stamp of a command still outstanding, and only where one more pick, made behind that sample, also ran with room, returned
+    no completion and read the driver's queue empty. An accepted submit leaves its command without a stamp, and the command takes as its stamp, once, the first valid sample at or
+    above the highest sample the bootstrap has observed that a check of the metadata step takes in a drained tick behind that submit. The count starts at that check, behind the
+    driver's poll of that tick, which on the SPDK driver rings the doorbell of each queue entry written before it: it omits the awake time between the acceptance and the stamp, a
+    stall of the owner ahead of that poll included, can run short of the command's awake age and never over it, and is no admission age. A failed sample, and a sample below that
+    highest one, starts no count and shows no expiry, and nothing is rebased; while samples keep failing no count starts, no check reads an expiry and no finite time to a held
+    exit holds, while the count of a stamped command is the next valid sample less its stamp, so the time across failed samples counts in full at that check. The bound
     assumes faithful monotonic readings: a single false forward reading raises the highest sample, so every lower
     reading after it starts no count and shows no expiry until the clock reaches that reading, and a check in a
     drained tick that takes that reading compares every older stamp with it, while a check in any other tick
-    compares none. A terminal delivered in that tick is applied ahead of the deadline's check, so the deadline does
-    not act in that tick, while a loss the same pick observed still ends the bootstrap lost. No finite time to a
-    held exit holds without drained ticks and progress of the
-    clock: not while every tick skips its pick, its pick returns a completion, a stale one among them, or its driver
-    does not state the queue empty. A driver that states nothing reads no expiry. The measurement cell's capped
-    driver forwards its inner driver's statement, latched loss and loss word, and no run of the measurement cell
-    measures the deadline. With a standing authority, a stamp and valid advancing
-    samples, the open ends held at the first drained tick strictly past the bound with the command still
-    outstanding. The device command itself stays in the command table's custody. The bound of 30,000,000
-    microseconds is assumed and unmeasured; the condition below the list adopts it against a measured figure.
+    compares none. A terminal delivered in that tick is applied ahead of the deadline's check, so the deadline does not act in that tick,
+    while a loss the same pick observed still ends the bootstrap lost. A completion that the pick behind an overdue sample returns defers
+    the hold, and a later tick applies it ahead of its check; a loss that pick observes ends the bootstrap
+    lost. No finite time to a held exit holds without drained ticks and progress of
+    the clock: not while every tick skips its pick, its pick returns a completion, a stale one among them, or its driver does not state
+    the queue empty. A driver that states nothing reads no expiry. The measurement cell's capped driver forwards its inner driver's
+    statement, latched loss and loss word, and no run of the measurement cell measures the deadline. With a standing authority, a stamp
+    and valid advancing samples, the open ends held at the first drained tick strictly past the bound whose pick behind the sample is
+    empty and drained as well, with the command still outstanding. The device command itself stays in the command table's custody. The
+    bound of 30,000,000 microseconds is assumed and unmeasured; the condition below the list adopts it against a measured figure.
   - The caller hands the fallback the checkpoint its load refused as a value of its own. On this tree `fall_back`
     and `settle` take that checkpoint as a parameter and read none from the read the drop conditions on, and
     `incarnate` (module `host::incarnation`) hands `settle` the checkpoint the tenure's warm source names, read
@@ -1317,10 +1317,10 @@ the deployment runs on AArch64.
   read the check reads and what the Evidence names for that check. Each check's failure is a case of the
   Deviation, and a check that reads blocked holds the gate closed as a failure does. A warm restart loads saved
   state only under a trusted reading of the bounded-clock daemon's segment. The warm stage takes one reading and,
-  where no earlier refusal stands, refuses the load where the reading is untrusted, no monotonic sample precedes
-  it, or it is wider than the configured clock contract's maximum uncertainty (`Recovery::verdict`). A load that
-  an earlier check refuses ends with that refusal, so where the slot's verdict refuses nothing, a load with an
-  unread unit and a clock error reads `unreadable`. A tenure whose record names no checkpoint and no suffix starts
+  where no earlier refusal stands and a saved pair may be present, refuses the load where the reading is
+  untrusted, no monotonic sample precedes it, or it is wider than the configured clock contract's maximum
+  uncertainty (`Recovery::verdict`). An earlier refusal stands: where the slot's verdict refuses nothing, a load with
+  an unread unit and a clock error reads `unreadable`. A tenure whose record names no checkpoint and no suffix starts
   cold, and no warm stage runs for it; a record that names suffixes and no checkpoint is refused at the restart's
   first step ([RB-blocker](RB-blocker.md#a-suffix-only-record)). What a refused load leaves, and the clock step of
   its route: [the recovery route's section](RB-route-recovery.md#a-warm-load-refused-unrestorable). While an
@@ -1561,9 +1561,9 @@ the deployment runs on AArch64.
     The text of the reader's AArch64 case in `storage/portable/segment_v2_tests.rs` says that on AArch64 the
     daemon's release store of its odd generation orders only the accesses before it, so its body stores can
     reach the reader first, and the module doc of `storage/portable/segment_v2.rs` says that the reader
-    therefore marks every reading that passes its other checks untrusted there. A restart of a tenure whose
-    record names a checkpoint can end unloadable, with admission closed and the host held short of live, with
-    the media and the record kept; this is no unattended cold fallback.
+    therefore marks every reading that passes its other checks untrusted there. A restart there opens with an
+    empty cache and no operator, since no entry written under this reader survives it; one present pair, from
+    another host or provider, still ends it unloadable and held.
     - Pass: no host that runs an owner process of a deployment enabled for warm recovery runs on AArch64.
     - Blocked: a warm deployment on AArch64, whatever executable of the daemon runs: `TBD - BLOCKS EXECUTION`.
   - 12.13 x86-64, the daemon's writer: the trusted reading rests on a premise that the repository does not

@@ -367,6 +367,10 @@ pub const CASES: &[(&str, fn())] = &[
         a_paused_runner_keeps_its_stored_record_fresh,
     ),
     (
+        "a_slow_record_put_delays_the_next_one_until_it_ends",
+        a_slow_record_put_delays_the_next_one_until_it_ends,
+    ),
+    (
         "a_record_written_inside_a_planned_stop_keeps_the_pauses_phase_and_reason",
         a_record_written_inside_a_planned_stop_keeps_the_pauses_phase_and_reason,
     ),
@@ -7233,12 +7237,10 @@ fn a_hung_record_put_delays_no_stint_and_no_stop() {
 }
 
 /// A runner paused in `blocked` because its assigned build left the disk
-/// and the bucket keeps storing its record, with its reason, at least
-/// every half stint length.
-fn a_paused_runner_keeps_its_stored_record_fresh() {
-    let case = Case::new("record-paused");
+/// and the bucket, once its first record of that phase is stored.
+fn paused_runner(case: &Case) -> Running {
     let build = case.build("one");
-    case.assign(&build, &["a"], 2);
+    case.assign(&build, &["a"], RECORD_STINT);
     let runner = case.start();
     case.wait_for("a stint", |case| !case.events("sweep", "exit").is_empty());
     stop(runner);
@@ -7248,48 +7250,186 @@ fn a_paused_runner_keeps_its_stored_record_fresh() {
             .expect("the stored build leaves");
     }
     fs::remove_file(case.bucket().join(RECORD)).expect("the stored record leaves");
-    let runner = case.start();
-    case.wait_for("a stored blocked record", |case| {
+    let mut runner = case.start();
+    case.wait_on(&mut runner, "a stored blocked record", |case| {
         stored_record(case, RECORD)
             .is_some_and(|record| record["phase"] == "blocked" && record["reason"].is_string())
     });
+    runner
+}
+
+/// One put of the record as the fake logged it.
+#[derive(Debug)]
+struct RecordPut {
+    /// The fake's first act, on its monotonic clock.
+    start: u64,
+    /// The place of the put's `call` line in the fake's log.
+    called: usize,
+    /// The fake's last act before its reply, once it has stored the object.
+    end: Option<PutEnd>,
+}
+
+/// The end of a put, on the monotonic clock of its start and in Unix
+/// milliseconds.
+#[derive(Clone, Copy, Debug)]
+struct PutEnd {
+    t: u64,
+    unix_ms: u64,
+    /// The place of the put's `done` line in the fake's log.
+    logged: usize,
+}
+
+impl RecordPut {
+    fn took(&self) -> Option<u64> {
+        self.end.map(|end| {
+            end.t
+                .checked_sub(self.start)
+                .expect("a put's end stands at or after its start")
+        })
+    }
+}
+
+/// The puts of the record, in call order. A `done` line ends the earliest
+/// put of its `began` that has no end yet, so two puts that started in one
+/// millisecond share no end.
+fn record_puts(case: &Case) -> Vec<RecordPut> {
+    let mut puts: Vec<RecordPut> = Vec::new();
+    for (place, entry) in case.log().iter().enumerate() {
+        if entry["command"] != "aws" || entry["op"] != "put-object" || entry["key"] != RECORD {
+            continue;
+        }
+        if entry["event"] == "call" {
+            puts.push(RecordPut {
+                start: time(entry),
+                called: place,
+                end: None,
+            });
+        } else if entry["event"] == "done"
+            && let Some(put) = puts
+                .iter_mut()
+                .find(|put| put.end.is_none() && entry["began"] == put.start)
+        {
+            put.end = Some(PutEnd {
+                t: time(entry),
+                unix_ms: entry["unix_ms"].as_u64().expect("a Unix time"),
+                logged: place,
+            });
+        }
+    }
+    puts
+}
+
+/// The stint length of the cases of [`paused_runner`], in seconds.
+const RECORD_STINT: u64 = 4;
+/// The runner's poll, in milliseconds.
+const RECORD_POLL: u64 = 100;
+/// The runner's period between two starts of the record's upload at that
+/// stint: half the stint less one poll, in milliseconds.
+const RECORD_PERIOD: u64 = RECORD_STINT * 1_000 / 2 - RECORD_POLL;
+/// The gap between two starts of a runner that stored once a stint: the
+/// stint less one poll, in milliseconds.
+const RECORD_ONCE_A_STINT: u64 = RECORD_STINT * 1_000 - RECORD_POLL;
+/// What the fake's clock may add to the bound of [`assert_record_cadence`],
+/// in milliseconds: the write of the local record and a late poll ahead of
+/// the runner's start of an upload; the upload's thread, staged copy and
+/// `aws` process between that start and the fake's first act; and, behind
+/// the `done` line of the put before, the fake's reply and exit, the
+/// runner's look for that exit, its drain of the output and the poll that
+/// collects the upload's thread. It is the most the stint leaves: with a
+/// put shorter than the period the bound stays one poll under
+/// [`RECORD_ONCE_A_STINT`].
+const RECORD_ALLOWANCE: u64 = RECORD_ONCE_A_STINT - RECORD_POLL - (RECORD_PERIOD + RECORD_POLL);
+/// The delay of the slow case's puts, in milliseconds: one stint length.
+/// It passes the bound of [`assert_record_cadence`] for a put shorter than
+/// the period, so the pair of a slow put holds that bound by the put's own
+/// time alone.
+const SLOW_PUT: u64 = RECORD_STINT * 1_000;
+const _: () = assert!(SLOW_PUT > RECORD_PERIOD + RECORD_POLL + RECORD_ALLOWANCE);
+
+/// Holds each two neighbouring puts of the record to the runner's rule on
+/// an upload in flight: the `done` line of the earlier put stands ahead of
+/// the `call` line of the later one in the fake's log. The last put alone
+/// may have no end yet.
+fn assert_record_order(puts: &[RecordPut]) {
+    for pair in puts.windows(2) {
+        let Some(end) = pair[0].end else {
+            panic!(
+                "a put of the record that another one follows has no end in the log: it \
+                 failed, was killed or was in flight when the next one started: {puts:?}"
+            );
+        };
+        assert!(
+            end.logged < pair[1].called,
+            "a put of the record starts once the one before it has ended: {puts:?}"
+        );
+    }
+}
+
+/// Holds each two neighbouring puts of the record to the rule the
+/// operator's guide states for the record's cadence, at the stint of
+/// [`RECORD_STINT`]. The later put starts once the earlier one has ended
+/// ([`assert_record_order`]). Counted from the earlier put's start, it
+/// starts at most one poll and [`RECORD_ALLOWANCE`] after the later of the
+/// period's end and the earlier put's end.
+fn assert_record_cadence(puts: &[RecordPut]) {
+    assert_record_order(puts);
+    for pair in puts.windows(2) {
+        let took = pair[0].took().expect("a put with an end");
+        assert!(
+            pair[1].start - pair[0].start
+                <= RECORD_PERIOD.max(took) + RECORD_POLL + RECORD_ALLOWANCE,
+            "a put starts within one poll and the allowance of the later of the period and \
+             the time the put before it took: {puts:?}"
+        );
+    }
+}
+
+/// A runner paused in `blocked` because its assigned build left the disk
+/// and the bucket keeps storing its record, with its phase and its reason:
+/// each put follows the one before it by the rule of
+/// [`assert_record_cadence`], and the stored `written` advances.
+fn a_paused_runner_keeps_its_stored_record_fresh() {
+    let case = Case::new("record-paused");
+    let mut runner = paused_runner(&case);
     let first = stored_record(&case, RECORD).expect("the record")["written"]
         .as_u64()
         .expect("a written second");
     let from = puts(&case, RECORD);
-    std::thread::sleep(Duration::from_millis(4_500));
-    let read_at = fake::unix_ms();
+    case.wait_on(&mut runner, "three more puts of the record", |case| {
+        puts(case, RECORD) >= from + 3
+    });
+    let logged = record_puts(&case);
     let later = stored_record(&case, RECORD).expect("the record");
-    let starts = put_times(&case, RECORD);
     stop(runner);
-    let settled = calls(&case, "aws")
+    // The fake stores an object before it logs the put's end, so the record
+    // read after the log is the last ended put's or a later one's, and the
+    // runner wrote it once the put before that one had ended.
+    let settled = logged
         .iter()
-        .filter(|call| call["op"] == "put-object" && call["key"] == RECORD)
-        .filter_map(|call| call["unix_ms"].as_u64())
-        .filter(|start| *start + 1_000 < read_at)
-        .max()
-        .expect("a settled put");
+        .rev()
+        .filter_map(|put| put.end)
+        .nth(1)
+        .expect("two ended puts")
+        .unix_ms;
     assert!(
         later["written"]
             .as_u64()
             .is_some_and(|written| written * 1_000 + 1_000 > settled),
-        "the stored written is the upload's start, {settled} Unix ms: {later:#}"
+        "the stored written is not before the second of {settled} Unix ms, the end of the put \
+         before the last ended one in the log: {later:#}"
     );
     assert_eq!(later["phase"], "blocked");
+    assert!(
+        later["reason"].is_string(),
+        "a refreshed record of the pause keeps its reason: {later:#}"
+    );
     assert!(
         later["written"]
             .as_u64()
             .is_some_and(|written| written > first),
         "the stored written advances in a paused phase: {later:#}"
     );
-    let paused = &starts[from.saturating_sub(1)..];
-    assert!(paused.len() >= 4, "{starts:?}");
-    for pair in paused.windows(2) {
-        assert!(
-            pair[1] - pair[0] <= 1_500,
-            "a put starts at least every half stint length: {starts:?}"
-        );
-    }
+    assert_record_cadence(&logged[from.saturating_sub(1)..]);
     let stopped = stored_record(&case, RECORD).expect("the stopped record");
     assert_eq!(
         (&stopped["phase"], &stopped["reason"]),
@@ -7441,6 +7581,36 @@ fn a_restart_whose_stored_build_left_the_disk_sweeps_once_a_build_is_usable() {
         "the wait ends once the new build is fetched and its pair admitted"
     );
     stop(runner);
+}
+
+/// The first put of the record that took at least the [`SLOW_PUT`] of the
+/// slow case's delay, with the put after it.
+fn slow_pair(puts: &[RecordPut]) -> Option<&[RecordPut]> {
+    puts.windows(2)
+        .find(|pair| pair[0].took() >= Some(SLOW_PUT))
+}
+
+/// A put of the record that takes longer than the period delays the next
+/// one until it ends: each put the case logs behind its control starts once
+/// the one before it has ended ([`assert_record_order`]), and the first
+/// slow put with the put after it is within the rule of
+/// [`assert_record_cadence`].
+fn a_slow_record_put_delays_the_next_one_until_it_ends() {
+    let case = Case::new("record-slow");
+    let mut runner = paused_runner(&case);
+    let slow = case
+        .dir
+        .join(format!("aws.delay.{}", RECORD.replace('/', "_")));
+    let from = puts(&case, RECORD);
+    fs::write(&slow, SLOW_PUT.to_string()).expect("slow puts of the record");
+    case.wait_on(&mut runner, "a put after a slow one", |case| {
+        slow_pair(&record_puts(case)[from..]).is_some()
+    });
+    fs::remove_file(&slow).expect("the puts answer at once again");
+    let logged = record_puts(&case);
+    stop(runner);
+    assert_record_order(&logged[from..]);
+    assert_record_cadence(slow_pair(&logged[from..]).expect("a put after a slow one"));
 }
 
 /// After a stop signal during a sweep, one put of the record follows the

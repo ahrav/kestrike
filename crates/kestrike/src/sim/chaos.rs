@@ -286,7 +286,7 @@ const RETRIES: &str = "the failure branch retries and returns no outcome";
 /// `IncrementError::Contended` when its budget ends after a failed exchange,
 /// the outcome of the `exchange-lost` point.
 #[cfg(test)]
-pub(crate) const DECLINED: [Candidate; 45] = [
+pub(crate) const DECLINED: [Candidate; 46] = [
     Candidate {
         function: "TableImage::try_lock",
         file: "storage/tables.rs",
@@ -455,6 +455,20 @@ pub(crate) const DECLINED: [Candidate; 45] = [
         kind: Attempt::TryLock,
         outcome: "`WouldBlock` while another process holds the file lock",
         disposition: Disposition::Declined(NO_PROFILE),
+    },
+    Candidate {
+        function: "waited",
+        file: "bind/lock.rs",
+        kind: Attempt::TryLock,
+        outcome: "a wait for the lock on a thread of its own while another open file holds it, \
+                  and `TimedOut` where the wait reaches its bound",
+        disposition: Disposition::Declined(
+            "no profile enters the function: by the callers in the source, only \
+             `RouteStepLock::acquire_within` calls it, and only `Binder::restore_net_at`, \
+             through `RouteStepLock::acquire`, and the crate's tests call that; the binder \
+             replays an ENI's network state in a release and in a failed bind's rollback, \
+             and no profile's plan runs them",
+        ),
     },
     Candidate {
         function: "opened",
