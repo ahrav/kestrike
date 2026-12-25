@@ -6876,7 +6876,7 @@
       ],
       "controls": [
         {
-          "test": "storage::volume::warm::suffix_sim_tests::negative_control_an_invalidation_with_no_committed_coverage_page_serves_the_invalidated_version",
+          "test": "storage::volume::warm::suffix_sim_tests::negative_control_an_invalidation_with_no_committed_coverage_write_serves_the_invalidated_version",
           "violation": "no read behind the load returns a byte of the invalidated version"
         }
       ],

@@ -7309,7 +7309,7 @@
             "storage::volume::warm::suffix_sim_tests::entry_cap::negative_control_a_record_of_the_promised_key_on_the_returned_extent_fails_the_successors_read",
             "storage::volume::warm::suffix_sim_tests::negative_control_a_record_of_another_key_on_the_returned_extent_fails_the_successors_read",
             "storage::volume::warm::suffix_sim_tests::negative_control_a_record_of_the_removed_identity_that_carries_the_refills_bytes_fails_the_byte_assertion",
-            "storage::volume::warm::suffix_sim_tests::negative_control_an_invalidation_with_no_committed_coverage_page_serves_the_invalidated_version",
+            "storage::volume::warm::suffix_sim_tests::negative_control_an_invalidation_with_no_committed_coverage_write_serves_the_invalidated_version",
             "storage::volume::warm::suffix_sim_tests::open_suffix_leaves_the_log_closed_while_another_slot_stays_possibly_named",
             "storage::volume::warm::suffix_sim_tests::open_suffix_opens_the_log_only_over_a_committed_reservation",
             "storage::volume::warm::suffix_sim_tests::suffix_step_clamps_its_extension_to_the_capacity_and_certifies_up_to_the_handoff",

@@ -13,9 +13,10 @@
 //! the entry's key delivers nothing that is not the entry's own published bytes, also where a fill of another key took
 //! its unit. Where it was an INVALIDATE whose coverage page is committed, the load omits the entry by the successor's
 //! fenced coverage, and no read behind the load returns a byte of the invalidated version. In `suffix_failed_tail_tests`,
-//! `a_failed_last_suffix_block_revives_no_invalidated_key_and_restores_an_evicted_or_replaced_entry` holds that miss
-//! and that omission over a suffix whose records it builds itself; here the resident storage call records the removal,
-//! the volume's delta writer lands its block and slot service returns the entry's slot.
+//! `a_failed_last_suffix_block_revives_no_invalidated_key_and_restores_an_evicted_or_replaced_entry` holds the key's
+//! miss and that omission over a suffix whose records it builds itself; here one history runs from
+//! `Storage::invalidate` through the delta writer's block and the slot's return to the takeover that fences the
+//! committed page and the read of the key.
 
 use super::super::super::checkpoint::{
     PossiblyNamed, StagedCheckpoint, SuffixBounds, SuffixDue, SuffixLimits, open_suffix,
@@ -835,11 +836,11 @@ enum Removal {
     ReplacedRefilled,
     /// A second publication of the entry's key replaces it, and no fill follows.
     Replaced,
-    /// An INVALIDATE whose coverage page is committed removes the entry, and no fill follows. It is two acts: the
-    /// storage call, which records the REMOVE, then the key's coverage page, which a helper commits under the tenure's
-    /// session with no owner driven.
+    /// An INVALIDATE whose coverage page is committed removes the entry, and no fill follows. It is two acts:
+    /// `Storage::invalidate`, which records the REMOVE, then the commit of the key's interval to its coverage page,
+    /// which a helper makes under the tenure's session with no owner driven.
     Invalidated,
-    /// The control: the storage call of an INVALIDATE removes the entry, no coverage page is committed, and no fill
+    /// The control: `Storage::invalidate` removes the entry, no coverage write of the key is committed, and no fill
     /// follows.
     Uncovered,
 }
@@ -971,17 +972,17 @@ struct RemovalSeen {
 /// suffix's first hole is its unflushed tail when it lies at or above the certified end, in a block that failed
 /// its identity or crc check and that no block of the suffix passing those two checks follows. The history shows
 /// what the two give together once the block of a durable removal is lost at rest after the removed entry's unit
-/// went to another key: behind an eviction or a replacement the load restores the entry, and a read of its key is a
-/// miss or the entry's own published bytes. Behind an INVALIDATE whose coverage page is committed that page is the one
-/// exclusion left, and the successor fences it ahead of its load: the load omits the entry, and no read returns a byte
-/// of the invalidated version.
+/// returned: behind an eviction or a replacement the load restores the entry, and a read of its key is a miss or the
+/// entry's own published bytes. Behind an INVALIDATE whose coverage page is committed, that page is the one exclusion
+/// left, and the successor fences it ahead of its load: the load omits the entry, and no read returns a byte of the
+/// invalidated version.
 ///
 /// 1. A tenure over an open suffix publishes the bystanders and the entry, then publishes one capture pass through
 ///    the store double, whose record names from then on that pass's checkpoint, its cut and the tenure's suffix
 ///    with the certified end the harness gave it, which the root draws from 0 to `r`.
 /// 2. The entry is removed as `removal` says. The log's head `r` is read first, so the removal's record lands in
-///    block `r`. Behind the storage call of an INVALIDATE the key's coverage page is committed at version 0 in the
-///    store double, and the control leaves that page unwritten.
+///    block `r`. Behind the storage call of an INVALIDATE the key's interval `[0, 0]` is committed to its coverage page
+///    in the store double, and the control leaves that write out.
 /// 3. The tenure ticks until the durable prefix passes `r`.
 /// 4. The volume ticks the drawn times, and one service drain runs and then the drawn further ones, which returns
 ///    the entry's unit. A drain is one call of the fill-table service, then eight rounds of one
@@ -1146,9 +1147,9 @@ fn damaged_removal(removal: Removal, at_rest: AtRest, draw: &RemovalDraw) -> Rem
             [
                 Record::Remove {
                     identity: gone,
-                    cause: Cause::Invalidate,
+                    cause,
                 },
-            ] => removal.invalidates() && *gone == identity,
+            ] if removal.invalidates() => *gone == identity && *cause == Cause::Invalidate,
             _ if removal.invalidates() => false,
             [Record::Remove { identity: gone, .. }] => evicted && *gone == identity,
             [Record::Replace { old, .. }] => !evicted && *old == identity,
@@ -1356,7 +1357,7 @@ fn judge_removal(seen: &RemovalSeen) {
         (Damaged | Planted, Replaced) => (complete(own), 1),
         (Damaged | Planted, EvictedRefilled | ReplacedRefilled) => (refused, 1),
         // The intact block's tombstone excludes an invalidated entry too, and behind the damage the successor's fenced
-        // coverage does.
+        // coverage does. The control's damaged run has neither exclusion and fails the byte assertion above.
         (_, Invalidated | Uncovered) => (Some(Err(LookupError::Missing)), 0),
     };
     assert_eq!(
@@ -1377,7 +1378,7 @@ fn judge_removal(seen: &RemovalSeen) {
     assert_eq!(
         seen.omitted,
         u64::from(seen.removal.invalidates() && !intact),
-        "the load omits the invalidated entry behind the damage and no entry of any other run: {seen:?}"
+        "the load omits the invalidated entry behind the damage and no entry in any other run: {seen:?}"
     );
     // The count states what this load keeps. It passes no judgment on whether a recovery should keep a restored
     // entry.
@@ -1541,13 +1542,13 @@ fn negative_control_a_record_of_the_removed_identity_that_carries_the_refills_by
     judge_removal(&seen);
 }
 
-/// The control of the INVALIDATE's history: the same steps and the same damage with no coverage page committed, so
-/// neither exclusion stands. The load ends open, omits nothing and restores the entry, whose read completes with the
-/// invalidated version's bytes, and the judgment refuses that read.
+/// The control of the INVALIDATE's history: the same steps and the same damage with no coverage write of the key
+/// committed, so neither exclusion stands. The load ends open, omits nothing and restores the entry, whose read
+/// completes with the invalidated version's bytes, and the judgment refuses that read.
 #[test]
 #[should_panic(expected = "no read behind the load returns a byte of the invalidated version")]
-fn negative_control_an_invalidation_with_no_committed_coverage_page_serves_the_invalidated_version()
-{
+fn negative_control_an_invalidation_with_no_committed_coverage_write_serves_the_invalidated_version()
+ {
     let draw = RemovalDraw::of(REMOVAL_ROOTS[2]);
     let seen = damaged_removal(Removal::Uncovered, AtRest::Damaged, &draw);
     let invalidated = bytes(&key(draw.entry), &draw.body(draw.entry));
