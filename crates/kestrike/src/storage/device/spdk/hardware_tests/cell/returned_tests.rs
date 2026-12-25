@@ -23,7 +23,7 @@ use super::replace_tests::{BOOT, device, listed, open_of, publish, session, star
 use super::returned::{
     Changed, SUPERSEDED, listed as listed_change, patterned, readmitted, recorded, refused, ruled,
 };
-use super::rules::{Arm, Event, Opening};
+use super::rules::{Arm, Composition, Event, Opening};
 use super::rules_tests::{KEYS, SEED, pattern};
 use super::state;
 
@@ -608,6 +608,21 @@ fn a_first_pattern_followed_by_refills_or_a_refused_open_takes_no_second_fill() 
     );
     assert_eq!(a.asked, 0);
     assert_eq!(listed(&reopened.held()), standing);
+
+    let gated = replaced(reach);
+    {
+        let _cache = super::exercise::composing(Composition::Cache { named: None });
+        let line = open_record(gated.base(), reach.recorded(), &cold((2, 1)));
+        publish(&gated.held(), &record_name("open", reach.recorded()), &line);
+    }
+    let (standing, mut b) = (listed(&gated.held()), owner(&pattern, (2, 1)));
+    let unread = gated.fill(&mut b);
+    assert_eq!(
+        unread, 2,
+        "an open of the cache's composition takes no second pattern"
+    );
+    assert_eq!(b.asked, 0);
+    assert_eq!(listed(&gated.held()), standing);
 }
 
 #[test]
@@ -982,18 +997,53 @@ fn a_start_refused_at_its_bind_is_passed_over_in_each_reading_of_the_starts() {
         .iter()
         .flat_map(|reach| places.iter().enumerate().map(move |place| (*reach, place)))
     {
-        let (cycle, bare) = rerun(reach, place);
+        let (cycle, _) = rerun(reach, place);
         let (exit, result) = cycle.check(Arm::Event, None);
         assert_eq!(exit, 0, "{named}, {reach:?}");
         let shown = (true, SUPERSEDED, Some("shown"));
         assert_eq!(verdict(&result), shown, "{named}, {reach:?}");
 
-        let entered = super::exercise::tenure_record(cycle.base(), bare);
-        publish(&cycle.held(), &record_name("tenure", bare), &entered);
-        let (exit, result) = cycle.check(Arm::Event, None);
-        assert_eq!(exit, 0, "{named}, {reach:?}");
-        let unopened = "a start that entered and left no open record";
-        assert_eq!(verdict(&result), FAILED, "{unopened}, {named}, {reach:?}");
+        for kind in ["tenure", "ready", "took", "end"] {
+            let (entered, bare) = rerun(reach, place);
+            match kind {
+                "tenure" => {
+                    let line = super::exercise::tenure_record(entered.base(), bare);
+                    publish(&entered.held(), &record_name(kind, bare), &line);
+                }
+                "ready" => {
+                    let digest = super::tools::sha256_of(include_bytes!("fixtures/workload.json"));
+                    let held = Base {
+                        state: entered.held(),
+                        ..entered.base().clone()
+                    };
+                    readied(&held, bare, &digest).unwrap();
+                }
+                "took" => {
+                    let line = super::commands::took_record(bare, BOOT);
+                    publish(&entered.held(), &record_name(kind, bare), &line);
+                }
+                _ => entered.end(bare, Ended::Failed),
+            }
+            let (exit, result) = entered.check(Arm::Event, None);
+            let left = "a start that left a record of an owner or a stop and no open record";
+            match (kind, place) {
+                ("ready" | "took" | "end", 2) => {
+                    assert_eq!(
+                        (exit, result),
+                        (2, None),
+                        "{left}, {kind}, {named}, {reach:?}"
+                    );
+                }
+                _ => {
+                    assert_eq!(exit, 0, "{kind}, {named}, {reach:?}");
+                    assert_eq!(
+                        verdict(&result),
+                        FAILED,
+                        "{left}, {kind}, {named}, {reach:?}"
+                    );
+                }
+            }
+        }
 
         let (unread, bare) = rerun(reach, place);
         let other = Base {
@@ -1217,14 +1267,22 @@ fn the_store_s_own_refusal_reads_superseded_with_the_last_tenure_of_the_former_g
             "KESTRIKE_CELL_KEYS" => Some(KEYS.to_string().into()),
             _ => None,
         };
-        let handed: HashMap<String, String> = unit_env(&starter_s, 4, "").into_iter().collect();
+        let held = std::fs::File::open(cycle.held()).unwrap();
+        let drawn = || super::commands::launch_of(&held).expect("a launch identifier");
+        let mut handed: HashMap<String, String> = unit_env(&starter_s, 4, "").into_iter().collect();
+        handed.extend(drawn().passed());
         let unit = |name: &str| handed.get(name).map(std::ffi::OsString::from);
-        let exercise = Exercise::read(&unit).expect("the owner's variables");
+        let mut exercise = Exercise::read(&unit).expect("the owner's variables");
         assert_eq!(exercise.event, Event::Plain, "start withholds its event");
-        let exercise = Exercise {
-            base: starter.base.clone(),
-            ..exercise
+        exercise.base.launch = super::inputs::Reader(&unit).launch().unwrap();
+        let (owner_s, successor_s) = (exercise.base.launch.clone(), drawn());
+        assert_ne!(owner_s.as_ref(), Some(&successor_s), "two launches");
+        let opened = Base {
+            launch: Some(successor_s),
+            ..cycle.base().clone()
         };
+        let line = open_record(&opened, reach.recorded(), &cold((2, 1)));
+        publish(&cycle.held(), &record_name("open", reach.recorded()), &line);
 
         let record = refused(&exercise, named(), successor, own.clone());
         let superseded = OpenRecord {
@@ -1361,6 +1419,18 @@ fn the_store_s_own_refusal_reads_superseded_with_the_last_tenure_of_the_former_g
         cycle.unrecorded();
         let kept = refused(&exercise, named(), unasked, own.clone());
         assert_eq!(kept, own, "no generation record");
+
+        let (later, _) = rerun(reach, 1);
+        let elsewhere = Exercise {
+            base: Base {
+                launch: exercise.base.launch.clone(),
+                ..later.returning(Arm::Event).base.clone()
+            },
+            ..exercise.clone()
+        };
+        let read = refused(&elsewhere, named(), successor, own.clone());
+        let bare = "a start refused at its bind at the generation record's ordinal";
+        assert_eq!(read, superseded, "{bare}, {reach:?}");
     }
 }
 

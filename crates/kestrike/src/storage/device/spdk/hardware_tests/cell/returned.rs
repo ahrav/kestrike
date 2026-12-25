@@ -84,7 +84,9 @@ pub(crate) fn second(
     let successor = (change.as_ref())
         .filter(|change| stepped(change).is_some())
         .map(|change| change.successor.generation);
-    let succeeded = opening.open != Opened::Refused && opening.generation == successor;
+    let succeeded = opening.composition == Composition::Fixture
+        && opening.open != Opened::Refused
+        && opening.generation == successor;
     let recorded = super::state::read(dir, super::commands::PATTERN)
         .map_err(|error| format!("the pattern record: {:?}", error.kind()))?;
     let Some(successor) = successor.filter(|_| succeeded && recorded.is_some()) else {
@@ -144,6 +146,10 @@ pub(crate) fn patterned(
 }
 
 fn start_of(dir: &Path, base: &Base, ordinal: u64) -> Option<Option<Opening>> {
+    let base = &Base {
+        launch: None,
+        ..base.clone()
+    };
     match opening(dir, ordinal, base) {
         Ok(Some((open, _))) => Some(Some(open)),
         Ok(None) => {

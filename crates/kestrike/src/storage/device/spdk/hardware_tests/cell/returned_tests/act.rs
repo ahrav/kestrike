@@ -38,13 +38,21 @@ fn copied(from: &Path, to: &Path) {
     }
 }
 
+fn launched(base: &Base) -> Base {
+    let held = std::fs::File::open(&base.state).unwrap();
+    Base {
+        launch: Some(super::super::commands::launch_of(&held).unwrap()),
+        ..base.clone()
+    }
+}
+
 fn changed_on(reached: &Reached) -> Changed {
     let mut setup = Setup::new();
     mapped(&mut setup, reached, reached.a);
     let a = served(&mut setup, reached.reach);
     let base = base(&setup.state);
     publish(&setup.state, IDENTITY, &identity(&base, reached.a.0, NODE));
-    started(&setup.state, &base, 1, &a.open, Some(Ended::Clean));
+    started(&setup.state, &launched(&base), 1, &a.open, Some(Ended::Clean));
     handed_back(&setup);
     let earlier = Scratch::new();
     copied(&setup.state.join(crate::soak::STORE_DIR), earlier.path());
@@ -60,7 +68,7 @@ fn changed_on(reached: &Reached) -> Changed {
             mapped(&mut setup, reached, (reached.b.0, reached.a.1));
             let (blank, opened) = unopened_or(&mut setup, reached.reach, Medium::Blank);
             assert_eq!((opened, blank.reason_code.as_str()), (false, "BlankDevice"));
-            started(&setup.state, &base, 2, &blank, Some(Ended::Failed));
+            started(&setup.state, &launched(&base), 2, &blank, Some(Ended::Failed));
             handed_back(&setup);
             let stepped = observed_by(&base, &setup.lock, &admitted, (BOOT, Some(9)), &STORE);
             assert_eq!(stepped, Ok(()));
@@ -79,14 +87,14 @@ fn changed_on(reached: &Reached) -> Changed {
     copied(&setup.state.join(crate::soak::STORE_DIR), stepped.path());
     mapped(&mut setup, reached, reached.b);
     let b = served(&mut setup, reached.reach);
-    started(&setup.state, &base, ordinal, &b.open, Some(Ended::Clean));
+    started(&setup.state, &launched(&base), ordinal, &b.open, Some(Ended::Clean));
     handed_back(&setup);
     Changed { setup, base, a, b, former, earlier, stepped }
 }
 
 fn returning(base: &Base) -> Exercise {
     Exercise {
-        base: base.clone(),
+        base: launched(base),
         workload: "/etc/kestrike/workload.json".into(),
         seed: SEED,
         keys: KEYS,
