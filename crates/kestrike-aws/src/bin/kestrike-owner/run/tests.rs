@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 
 use kept_threads::child::{self, ExactChild, Launch, Launched};
 use kestrike::bind::{Host, Metadata, OwnerLock};
+use kestrike::failover::assignment::Content;
 use kestrike::failover::records::{CoveragePage, Namespace, VolumeId};
 use kestrike::failover::report::Ended as Label;
 use kestrike::failover::restart::Check;
@@ -50,9 +51,11 @@ use kestrike::storage::{BufferConfigError, CpuSet, ServingClock};
 use super::exits::{ENDS, End, LABELS, usage, word};
 use super::hold::in_reach;
 use super::lines::Lines;
-use super::start::{Custody, Start, Words, closed, finished, guarded, left, on, panicked};
+use super::start::{
+    Custody, Start, Words, closed, finished, guarded, left, on, panicked, permits_format,
+};
 use super::tenure::{Cycle, Outcome, Parking, Turns, lane_behind, park, reading};
-use crate::lab_tests::{identity_host, lab_host, locking, snapshot, spawning};
+use crate::lab_tests::{identity_host, lab_host, locking, snapshot, spawning, verified};
 
 /// The usage text, whole.
 const USAGE: &str = concat!(
@@ -1057,6 +1060,21 @@ fn the_bring_up_s_end_or_its_unwind_is_read_into_a_kept_or_a_released_custody() 
         read(Some(attached)),
         format!("released Stopped, the lock kept: {ended}{held}")
     );
+}
+
+/// ORDER, the assignment's content. A bring-up formats a medium that reads unformatted whatever the
+/// assignment says, so a start takes an assignment that permits a format alone. The lab cases' stored
+/// assignment, which the kernel crate's sample signs with the expected content of incarnation 9, is refused
+/// with that incarnation in its words, and a content that permits a format is taken. A start that reads no
+/// content, and so lets a bring-up format a volume whose issuer expects content on it, fails the case.
+#[test]
+fn a_start_takes_an_assignment_that_permits_a_format_and_refuses_one_that_expects_content() {
+    let stored = verified().fields().content;
+    assert_eq!(stored, Content::Incarnation(9), "the stored assignment");
+    let refused = "it expects the content of incarnation 9 and gives no permission to format; this build \
+                   brings a volume up to no expected content";
+    assert_eq!(permits_format(stored), Err(refused.to_owned()));
+    assert_eq!(permits_format(Content::Format), Ok(()));
 }
 
 /// The lab configuration, which a lab host's owner starts from, names a largest object that rests in one

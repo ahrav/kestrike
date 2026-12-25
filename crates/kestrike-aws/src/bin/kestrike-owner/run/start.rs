@@ -34,10 +34,11 @@
 //!   read, or whose mappings are another instance's or another boot's, ends there, on a listed host and on
 //!   an unlisted one.
 //! - ORDER: under the mark's rule the start reads the mappings and the verified assignment with the binding
-//!   its admission checks admit, builds the qualification and both lab gates from that assignment, opens the
-//!   file store's client, and only then brings the dataplane up, whose owner stage takes its bound claim
-//!   ahead of every acquisition and, behind a claim that held, attaches the volume's controller with the
-//!   medium withheld. The incarnation is the bring-up's body.
+//!   its admission checks admit, ends short where that assignment gives no permission to format
+//!   (`permits_format`), builds the qualification and both lab gates from that assignment, opens the file
+//!   store's client, and only then brings the dataplane up, whose owner stage takes its bound claim ahead of
+//!   every acquisition and, behind a claim that held, attaches the volume's controller with the medium
+//!   withheld. The incarnation is the bring-up's body.
 //! - KEPT-IN-REACH: an end that left a device in reach keeps the process (`hold`) and returns no status, on
 //!   a host with an IOMMU and on one without, and so does a bring-up that unwinds, or whose body, the
 //!   incarnation, unwinds: no whole release is proven behind it. A kept process keeps what its stage held:
@@ -61,6 +62,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 use kestrike::bind::{BootMarkRefusal, FreshRecords, Host, Metadata, OwnerLock};
+use kestrike::failover::assignment::Content;
 use kestrike::failover::attachments::InstanceId;
 use kestrike::failover::identity::Key;
 use kestrike::failover::poll::Holder;
@@ -154,6 +156,24 @@ pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
             }
             resume_unwind(unwound)
         }
+    }
+}
+
+/// Whether an assignment of `content` lets this build bring its volume up (ORDER). A bring-up formats a
+/// medium that reads unformatted whatever the assignment says, and this build brings a volume up to no
+/// expected content, so a start takes only an assignment that permits a format, as the lab's `init` writes
+/// it.
+///
+/// # Errors
+///
+/// The refusal's words, for an assignment that expects the content of an incarnation.
+pub(crate) fn permits_format(content: Content) -> Result<(), String> {
+    match content {
+        Content::Format => Ok(()),
+        Content::Incarnation(root) => Err(format!(
+            "it expects the content of incarnation {root} and gives no permission to format; this build \
+             brings a volume up to no expected content"
+        )),
     }
 }
 
@@ -468,6 +488,9 @@ impl Start<'_> {
                 Ok(admitted) => admitted,
                 Err(error) => return short(format!("the assignment: {error:?}")),
             };
+            if let Err(refused) = permits_format(assignment.fields().content) {
+                return short(format!("the assignment: {refused}"));
+            }
             let qualification = LabQualification::new(&assignment);
             let (gate, standby) = (
                 HostGate::lab(&qualification),
