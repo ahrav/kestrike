@@ -1,14 +1,14 @@
 //! Retention and preservation read a `LoadRefused` row by its tenure, its
-//! cut and its unit: it excuses the members of a cut that the tenure's load
-//! refused whole, and only beside the damage row of the journal block it
-//! names.
+//! cut and its unit: while the tenure made no use of the cut, it excuses the
+//! members of a cut that the tenure's load refused whole, and only beside the
+//! damage row of the journal block it names.
 
 use super::checker::check;
 use super::golden::*;
 use super::ids::{CutId, OpId, Tenure};
 use super::obligation::Obligation;
 use super::outcome::{NoInformation, Outcome};
-use super::preservation::preserved;
+use super::preservation::{NEVER_SERVED, preserved};
 use super::script::Script;
 use super::tenure_golden::{CUT, T1};
 use super::verdict::{Verdict, Violation};
@@ -18,7 +18,7 @@ const T1_SECOND: Tenure = Tenure { g: 1, a: 2 };
 
 /// The row unit of `(K, A)`, a checkpoint unit that holds no other entry of [`captured`].
 const ROW: u32 = 0;
-/// The unit of the journal block on which `T1`'s load refuses, and one of another journal block.
+/// The unit of the journal block that `T1`'s refusal row names, and one of another journal block.
 const BLOCK: u32 = 20;
 const OTHER_BLOCK: u32 = 21;
 
@@ -48,7 +48,7 @@ fn refused(s: &mut Script) {
     s.load_refused(RECOVERED, (T1, CUT), BLOCK);
 }
 
-/// `T1`'s load of `CUT` refuses whole on the recorded fault of `BLOCK`.
+/// `T1`'s load of `CUT` refuses whole, and its refusal row names `BLOCK`, whose fault is recorded ahead of the load.
 fn excused(s: &mut Script) -> [OpId; 2] {
     let captures = captured(s);
     damaged(s);
@@ -70,7 +70,7 @@ fn assert_lost(s: Script, rule: &'static str, lost: OpId, what: &str) {
 #[test]
 fn a_cut_refused_whole_on_recorded_journal_damage_passes_with_each_member_excused() {
     type Rows = fn(&mut Script);
-    let cases: [(&str, Rows); 6] = [
+    let cases: [(&str, Rows); 7] = [
         ("damage at rest", |s| _ = excused(s)),
         ("damage behind the activation, as of a lying read", |s| {
             captured(s);
@@ -84,6 +84,10 @@ fn a_cut_refused_whole_on_recorded_journal_damage_passes_with_each_member_excuse
             activated(s, T1);
             s.load_refused(RECOVERED, (T1, CUT), OTHER_BLOCK);
             refused(s);
+        }),
+        ("a second refusal row whose block no fault names", |s| {
+            excused(s);
+            s.load_refused(RECOVERED, (T1, CUT), OTHER_BLOCK);
         }),
         ("a GET with no reply ahead of the damage", |s| {
             captured(s);
@@ -146,7 +150,7 @@ fn a_later_load_of_a_refused_cut_owes_its_restores() {
     activated(&mut s, T1_SECOND);
     assert_lost(s.clone(), lost, first, "nothing restored");
 
-    // The fault of the block lasts, so a second load that refuses on it is excused as the first is.
+    // The fault of the block lasts, so a second load whose refusal row names it is excused as the first is.
     let mut again = s.clone();
     again.load_refused(RECOVERED, (T1_SECOND, CUT), BLOCK);
     assert_eq!(accounts(again), [(T1, 2, 0, 2), (T1_SECOND, 2, 0, 2)]);
@@ -166,7 +170,7 @@ fn a_refused_cut_loses_its_members_without_recorded_damage_on_a_block_its_unused
     // Each case returns the capture its history loses first: that of `(K, A)`, or that of `(J, C)` where the damage
     // names the row unit of `(K, A)` alone, where `(K, A)` is restored, and where an invalidation removed it.
     type Rows = fn(&mut Script) -> OpId;
-    let cases: [(&str, Rows); 15] = [
+    let cases: [(&str, Rows); 16] = [
         ("no damage row", |s| {
             let [first, _] = captured(s);
             activated(s, T1);
@@ -217,6 +221,14 @@ fn a_refused_cut_loses_its_members_without_recorded_damage_on_a_block_its_unused
             damaged(s);
             first
         }),
+        ("damage between two refusal rows", |s| {
+            let [first, _] = captured(s);
+            activated(s, T1);
+            s.load_refused(RECOVERED, (T1, CUT), OTHER_BLOCK);
+            damaged(s);
+            refused(s);
+            first
+        }),
         ("a refusal row behind the next activation", |s| {
             let [first, _] = captured(s);
             damaged(s);
@@ -247,8 +259,7 @@ fn a_refused_cut_loses_its_members_without_recorded_damage_on_a_block_its_unused
             let [first, _] = captured(s);
             damaged(s);
             activated(s, T1);
-            activated(s, T1_SECOND);
-            s.load_refused(RECOVERED, (T1_SECOND, CUT), BLOCK);
+            s.load_refused(RECOVERED, (Tenure::INITIAL, CUT), BLOCK);
             first
         }),
         ("a refusal row of another cut", |s| {
@@ -278,5 +289,38 @@ fn a_refused_cut_loses_its_members_without_recorded_damage_on_a_block_its_unused
         let mut s = Script::new();
         let first = rows(&mut s);
         assert_lost(s, lost, first, what);
+    }
+}
+
+/// The preservation judgment bounds a member's own damage by the first reply to its own key, and the damage that a
+/// refusal row names by the tenure's first reply to any key. Earlier damage of the whole volume, which preservation
+/// does not read, carries each history past retention.
+#[test]
+fn journal_damage_behind_the_tenures_first_reply_leaves_a_refused_member_unserved() {
+    for late in [false, true] {
+        let mut s = Script::new();
+        s.publish(K, A, BODY);
+        s.captured(RECOVERED, (K, A), CUT, (ROW, 10));
+        s.damaged(RECOVERED, None);
+        activated(&mut s, T1);
+        if !late {
+            damaged(&mut s);
+        }
+        s.lookup(J, Outcome::NoInformation(NoInformation::Refused), None);
+        if late {
+            damaged(&mut s);
+        }
+        refused(&mut s);
+        s.lookup(K, Outcome::NoInformation(NoInformation::Refused), None);
+        let history = s.finish();
+        let verdict = check(&history);
+        assert!(verdict.satisfies(&[Obligation::Restart]), "{verdict:?}");
+        match preserved(&history) {
+            Ok(accounts) => assert_eq!((late, &accounts[0].excused[..]), (false, &[(K, A)][..])),
+            Err(verdict) => {
+                let unserved = Some((Obligation::Restart, NEVER_SERVED));
+                assert_eq!((late, verdict.violated()), (true, unserved));
+            }
+        }
     }
 }

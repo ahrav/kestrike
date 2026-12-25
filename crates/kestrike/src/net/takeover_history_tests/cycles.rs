@@ -2783,6 +2783,11 @@ fn sampled(
 /// tenure's own events. The oracle admits at most `MAX_KEYS` keys and a bounded number of rows a history, so a run
 /// is judged one tenure and one group at a time: an earlier tenure's activation, restores and reads are left out,
 /// and its effects stay as effects below the judged tenure, which is how the retained set reads them.
+///
+/// # Panics
+///
+/// When a drop row or a refusal row stands ahead of the window's end: the window leaves out the activation that
+/// qualifies it and the uses of the cut by other groups' objects.
 fn windowed(
     world: &World,
     group: &[u8],

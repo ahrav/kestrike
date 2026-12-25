@@ -181,7 +181,8 @@ pub(super) struct Load {
     /// The device units of the journal blocks that the load read below their suffix's certified end: each at or above
     /// the record's cut and within one region of the suffix's start, outside which no replay reads and an LSN shares
     /// its unit with one a region away, whose unit the tenure's device delivered in a read with success
-    /// ([`Serving::journal`]). The units are those of the fixture's layout.
+    /// ([`Serving::journal`]). None where `slot` names no unit: the units are those of the fixture's layout, which
+    /// places no block of a load that read under another one.
     journal: Vec<u32>,
     /// Whether the device's capture held every event when `activate` noted the load: it passed no bound, it
     /// holds as many submitted commands as the device accepted, and the device's count of accepted commands had
@@ -286,6 +287,12 @@ fn read_whole(read: &[Range<u64>], unit: u32) -> bool {
     read.iter().any(covers)
 }
 
+/// Whether a load that read `units` of its checkpoint read under the fixture's layout, by which
+/// [`block_unit`] places a journal block.
+fn placed(units: Option<&Range<u32>>) -> bool {
+    units.is_some_and(|units| !units.is_empty())
+}
+
 /// The units of `slot` that no range of `read` covers whole: no check of the load read them.
 fn undelivered(read: &[Range<u64>], slot: &Range<u32>) -> Vec<u32> {
     let unread = |unit: &u32| !read_whole(read, *unit);
@@ -321,7 +328,11 @@ impl Load {
             .as_ref()
             .map_or_else(|_| Vec::new(), |units| undelivered(&read, units));
         let (from, suffixes) = &serving.journal;
-        let certified = (suffixes.as_slice().iter())
+        let suffixes = match placed(slot.as_ref().ok()) {
+            true => suffixes.as_slice(),
+            false => &[],
+        };
+        let certified = (suffixes.iter())
             .flat_map(|suffix| {
                 let end = suffix.certified.min(suffix.start.saturating_add(region()));
                 suffix.start.max(*from)..end
@@ -368,8 +379,7 @@ impl Load {
             && warm.suffix_damage > 0;
         let read_alike = (warm.unread_units, warm.disputed_units) == (0, 0)
             && (warm.suffix_unread, warm.suffix_missed, warm.disputed_blocks) == (0, 0, 0);
-        let mapped = (self.slot.as_ref()).is_ok_and(|units| !units.is_empty());
-        if !(refused && read_alike && self.complete && mapped) {
+        if !(refused && read_alike && self.complete && placed(self.slot.as_ref().ok())) {
             return Vec::new();
         }
         let of_cut = |cut: &CutId| Some(*cut) == self.cut;
@@ -851,8 +861,9 @@ fn a_wrong_figure_of_a_loads_report_over_a_right_set_fails_by_the_leg_that_names
     assert_eq!(violated(refused.judged()), (Obligation::Restart, retention));
 }
 
-/// [`Load::refused_on`] names the journal block of a refused load only where the load's report, its device's reads
-/// and a recorded fault agree on it, on the history of a [`suffixed`] shard whose certified removal block is flipped
+/// [`Load::refused_on`] names the journal block of a refused load only where the load's report counts a damaged
+/// suffix, its device delivered a read of the block and a recorded fault names it, on the history of a [`suffixed`]
+/// shard whose certified removal block is flipped
 /// with its damage row. The load read both certified blocks, and the flipped one is named. No block is named once one
 /// of these departs: the load's outcome, each figure of the report the condition reads, the capture, the cut or the
 /// layout of the note. Ahead of the load the rows name the block where its damage row stands behind the cut's record
@@ -890,16 +901,28 @@ fn a_refused_load_names_a_block_only_where_its_report_its_reads_and_a_recorded_f
     let (mut both, _) = suffixed(1, Suffix::Certified, Chain::Short);
     both.corrupt(replacement);
     both.corrupt(removal);
-    let damage = serve_taken(&mut both, c_host(), |_, serving, _| {
-        serving.owner.recovery_report().warm.suffix_damage
+    let (tenure, outcome, warm) = serve_taken(&mut both, c_host(), |_, serving, outcome| {
+        (
+            serving.tenure,
+            outcome,
+            serving.owner.recovery_report().warm,
+        )
     });
-    let rows = refusals(&both);
-    assert_eq!((damage, rows), (2, vec![replacement, removal]));
+    let stale = MetadataOutcome::Unloadable(LoadRefusal::StaleWrite);
+    assert_eq!((outcome, warm.installed, warm.suffix_damage), (stale, 0, 2));
+    let mut rows = refusal_rows(&both);
+    rows.sort_unstable_by_key(|(.., unit)| *unit);
+    let mut expected = [replacement, removal].map(|unit| (tenure, CUT, unit));
+    expected.sort_unstable_by_key(|(.., unit)| *unit);
+    assert_eq!(rows, expected);
+    let whole = account(both.judged());
+    let counts = (whole.members, whole.served, whole.excused.len());
+    assert_eq!(counts, (3, 0, 3));
 
     let (mut world, _) = suffixed(1, Suffix::Certified, Chain::Short);
     world.corrupt(removal);
-    let stale = serve_taken(&mut world, c_host(), |_, _, outcome| outcome);
-    assert_eq!(stale, MetadataOutcome::Unloadable(LoadRefusal::StaleWrite));
+    let outcome = serve_taken(&mut world, c_host(), |_, _, outcome| outcome);
+    assert_eq!(outcome, stale);
     let load = world.loads[0].clone();
     assert_eq!(load.journal, [replacement, removal]);
     assert_eq!(load.refused_on(&world.events, stale), [removal]);
@@ -913,7 +936,7 @@ fn a_refused_load_names_a_block_only_where_its_report_its_reads_and_a_recorded_f
         assert_eq!(named, [0; 0], "{outcome:?}");
     }
     type Edit = fn(&mut Load);
-    let edits: [(&str, Edit); 10] = [
+    let edits: [(&str, Edit); 11] = [
         ("an install", |load| load.report.warm.installed = 1),
         ("no damaged suffix", |load| {
             load.report.warm.suffix_damage = 0;
@@ -930,6 +953,7 @@ fn a_refused_load_names_a_block_only_where_its_report_its_reads_and_a_recorded_f
         ("no whole capture", |load| load.complete = false),
         ("another cut", |load| load.cut = Some(CutId(CUT.0 + 1))),
         ("another layout", |load| load.slot = Err(OTHER_LAYOUT)),
+        ("no unit of the checkpoint", |load| load.slot = Ok(0..0)),
     ];
     for (what, edit) in edits {
         let mut edited = load.clone();
@@ -945,16 +969,41 @@ fn a_refused_load_names_a_block_only_where_its_report_its_reads_and_a_recorded_f
         tenure,
         cut: Some(cut),
     };
-    let restored = || Event::Restore {
+    let restored_from = |cut| Event::Restore {
         n: 1,
         label: first(1),
         tenure,
         cut,
     };
+    let restored = || restored_from(cut);
     let slot = row_unit(world.a.named, 0);
     // The rows ahead of the load's activation, the units of the load's lies and the units named.
     type Placed<'a> = (&'a str, Vec<Event>, &'a [u32], &'a [u32]);
-    let placed: [Placed<'_>; 9] = [
+    let placed: [Placed<'_>; 13] = [
+        (
+            "a fault between two restores",
+            vec![record(), restored(), fault(removal), restored()],
+            &[],
+            &[],
+        ),
+        (
+            "a fault between two records of the cut",
+            vec![record(), fault(removal), record()],
+            &[],
+            &[],
+        ),
+        (
+            "a fault behind a restore and ahead of a later record",
+            vec![record(), restored(), fault(removal), record()],
+            &[],
+            &[],
+        ),
+        (
+            "a fault ahead of a restore from another cut",
+            vec![record(), fault(removal), restored_from(CutId(CUT.0 + 1))],
+            &[],
+            &[removal],
+        ),
         (
             "a fault of a checkpoint unit",
             vec![record(), fault(slot)],
@@ -1020,14 +1069,15 @@ fn a_refused_load_names_a_block_only_where_its_report_its_reads_and_a_recorded_f
     }
 }
 
-/// A load whose journal blocks the note cannot place, or whose suffix runs past the region, gets no refusal row: the
-/// history of each fails the retention rule by its rows alone, though the load read the damaged replacement block of
-/// a [`suffixed`] shard and a damage row names it.
+/// A load that read under another layout than the note's, or whose suffix runs past the region, gets no refusal row:
+/// the history of each fails the retention rule by its rows alone, though the load read the damaged replacement block
+/// of a [`suffixed`] shard and a damage row names it.
 ///
-/// In the first the fixture's layout becomes another one behind the attach, under which the removal's LSN has the unit
-/// of the replacement's block, so the note holds that unit under a wrong LSN. In the second A's certified suffix ends
-/// one block past the region from its start: the note holds each LSN of the region once and not the one behind it,
-/// which has the unit of the suffix's first block, and the load ends `Unloadable(Unreadable)`.
+/// In the first and the third the fixture's layout becomes another one behind the attach, under which the removal's
+/// LSN has the unit of the replacement's block, so a note that placed blocks by it would hold that unit under a wrong
+/// LSN: the note holds none. In the second and the third A's certified suffix ends one block past the region from its
+/// start, and the load ends `Unloadable(Unreadable)`: the second's note holds each LSN of the region once and not the
+/// one behind it, which has the unit of the suffix's first block.
 #[test]
 fn a_load_of_another_layout_or_of_an_overlong_suffix_gets_no_refusal_row() {
     use crate::storage::warm_sim::{regioned, shard_store_with};
@@ -1037,47 +1087,54 @@ fn a_load_of_another_layout_or_of_an_overlong_suffix_gets_no_refusal_row() {
     );
     let region = region();
     let replacement = block_unit(region);
-    let damaged = || {
+    for (other, overlong) in [(true, false), (false, true), (true, true)] {
+        let name = format!("another layout {other}, an overlong suffix {overlong}");
         let (mut world, _) = suffixed(1, Suffix::Certified, Chain::Short);
         world.corrupt(replacement);
-        world
-    };
-
-    let mut world = damaged();
-    let (taken, _) = world.takeover(c_host());
-    let taken = taken.expect("the takeover");
-    let mut other = None;
-    let round = |_: &mut World, serving: &mut Serving<'_>| {
-        other.get_or_insert_with(|| regioned(2 * region - 1));
-        serving.step();
-    };
-    let ended = |_: &mut World, _: &mut Serving<'_>, outcome| outcome;
-    let outcome = serve_rounds(&mut world, taken, Source::Named, round, ended);
-    drop(other);
-    let stale = MetadataOutcome::Unloadable(LoadRefusal::StaleWrite);
-    assert_eq!(outcome, stale);
-    let load = &world.loads[0];
-    assert_eq!(load.slot, Err(OTHER_LAYOUT));
-    assert_eq!(load.journal, [replacement]);
-    assert_eq!(refusals(&world), [0; 0], "another layout");
-    assert_eq!(violated(world.judged_group(&[1, 4])), lost);
-
-    let mut world = damaged();
-    let record = restart_tests::shard_now(&world.records);
-    let mut suffixes = record.ancestry.as_slice().to_vec();
-    let own = suffixes.last_mut().expect("A's suffix");
-    let within = own.start..own.start + region;
-    (own.certified, own.end) = (within.end + 1, within.end + 1);
-    let journal = (record.cut, &suffixes[..]);
-    world.records = shard_store_with(world.a.named, false, record.attempts, journal);
-    fence_page_zero(&world.records);
-    let outcome = serve_taken(&mut world, c_host(), |_, _, outcome| outcome);
-    let unreadable = MetadataOutcome::Unloadable(LoadRefusal::Unreadable);
-    assert_eq!(outcome, unreadable);
-    let read: Vec<u32> = [region].into_iter().chain(within).map(block_unit).collect();
-    assert_eq!(world.loads[0].journal, read);
-    assert_eq!(refusals(&world), [0; 0], "an overlong suffix");
-    assert_eq!(violated(world.judged_group(&[1, 4])), lost);
+        let record = restart_tests::shard_now(&world.records);
+        let mut suffixes = record.ancestry.as_slice().to_vec();
+        let own = suffixes.last_mut().expect("A's suffix");
+        let within = own.start..own.start + region;
+        if overlong {
+            (own.certified, own.end) = (within.end + 1, within.end + 1);
+            let journal = (record.cut, &suffixes[..]);
+            world.records = shard_store_with(world.a.named, false, record.attempts, journal);
+            fence_page_zero(&world.records);
+        }
+        let read: Vec<u32> = [region].into_iter().chain(within).map(block_unit).collect();
+        let (taken, _) = world.takeover(c_host());
+        let taken = taken.expect("the takeover");
+        let mut changed = None;
+        let round = |_: &mut World, serving: &mut Serving<'_>| {
+            if other && changed.is_none() {
+                changed = Some(regioned(2 * region - 1));
+                assert_eq!(block_unit(2 * region - 1), replacement, "{name}");
+            }
+            serving.step();
+        };
+        let ended = |_: &mut World, serving: &mut Serving<'_>, outcome| {
+            let capture = crate::net::adapters::boundary(&serving.control.capture());
+            let delivered = read_whole(&read_ranges(&capture), replacement);
+            assert!(delivered, "{name}: the replacement's block was read");
+            outcome
+        };
+        let outcome = serve_rounds(&mut world, taken, Source::Named, round, ended);
+        drop(changed);
+        let refusal = match overlong {
+            true => LoadRefusal::Unreadable,
+            false => LoadRefusal::StaleWrite,
+        };
+        assert_eq!(outcome, MetadataOutcome::Unloadable(refusal), "{name}");
+        let load = &world.loads[0];
+        if other {
+            assert_eq!(load.slot, Err(OTHER_LAYOUT), "{name}");
+            assert_eq!(load.journal, [0; 0], "{name}");
+        } else {
+            assert_eq!(load.journal, read, "{name}");
+        }
+        assert_eq!(refusal_rows(&world), [], "{name}");
+        assert_eq!(violated(world.judged_group(&[1, 4])), lost, "{name}");
+    }
 }
 
 /// A leg judges no load whose rows give it no ground, and the judgment stops on a note it cannot judge, on the
@@ -1600,7 +1657,7 @@ fn a_damaged_unit_stops_counting_only_behind_a_restore_that_read_it_whole() {
         tenure,
     };
     let invalidated = |tenure| Event::Invalidate { n: 1, tenure };
-    let refused = Event::LoadRefused {
+    let refused = |tenure| Event::LoadRefused {
         tenure,
         cut: CUT,
         unit: 20,
@@ -1608,7 +1665,7 @@ fn a_damaged_unit_stops_counting_only_behind_a_restore_that_read_it_whole() {
     let unmatched = [
         (
             "a damage row behind the tenure's own LoadRefused row",
-            [vec![], vec![], vec![refused, damaged(unit)]],
+            [vec![], vec![], vec![refused(tenure), damaged(unit)]],
         ),
         (
             "a whole-volume row in the lie's place",
@@ -1642,6 +1699,11 @@ fn a_damaged_unit_stops_counting_only_behind_a_restore_that_read_it_whole() {
         assert!(stop.starts_with(NO_LIE_ROWS), "{name}: {stop}");
     }
     let matched = [
+        (
+            "another tenure's LoadRefused row ahead of the lie row",
+            [vec![], vec![], vec![refused(earlier), damaged(unit)]],
+            Some(1),
+        ),
         (
             "a whole-volume row behind the lie row",
             [vec![], vec![], vec![damaged(unit), lost()]],

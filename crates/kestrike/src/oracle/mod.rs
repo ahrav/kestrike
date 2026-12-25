@@ -3,8 +3,8 @@
 //! only as `Pass` with every declared obligation activated.
 //! `preservation` judges a passing history's retained sets for the stronger
 //! claim that every member was served or lies on a damaged unit, or that its
-//! load refused the whole cut and a recorded fault names a journal block the
-//! load read.
+//! load refused the whole cut, its tenure made no use of the cut, and a
+//! recorded fault names a journal block the load read.
 //! `ownership` judges one volume's ownership steps, which are separate from the
 //! history rows, and returns a pass or a `Restart` violation or a malformed
 //! verdict; its verdicts pass through no ledger and activate no obligation.

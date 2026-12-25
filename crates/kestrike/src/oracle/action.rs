@@ -99,9 +99,8 @@ pub(crate) enum ActionKind {
     /// `Dropped` identifies the retained cut and the tenure that dropped it.
     Dropped,
     /// A tenure's load of the cut refused whole on a damaged journal history. The row's unit holds a journal block
-    /// that the load read below its suffix's certified end and that a recorded fault names, a lie to the load itself or
-    /// damage recorded since the cut's record and the last restore from the cut. A load whose device capture is whole
-    /// has one row for each such block, and one whose capture is not whole has none.
+    /// that the load read and that a recorded fault names. The row's writer holds the conditions on the load, its
+    /// reads and the fault, and writes one row for each block that meets them; the oracle checks none of them.
     LoadRefused,
 }
 

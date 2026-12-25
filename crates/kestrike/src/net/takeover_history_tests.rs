@@ -52,9 +52,10 @@
 //! that the load read below its suffix's certified end and that a fault names, a lie to the load's own bootstrap or
 //! damage recorded behind the cut's record and the last restore from the cut. The row stands under a whole capture of
 //! the tenure's device alone, and [`report_match::Load::refused_on`] states each condition. That fault's damage row
-//! then excuses every member of the refused cut for that tenure. The refusal row reads the load's own report, which
-//! counts damaged suffixes and names no block. A refused load with no such fault gets no refusal row, and its history
-//! fails unless another rule accounts for each member, as a drop of the cut by its tenure does.
+//! then excuses every member of the refused cut for that tenure, until a use of the cut by the tenure in any key
+//! group takes the information from the row in every group ([`World::unused`]). The refusal row reads the load's own
+//! report, which counts damaged suffixes and names no block. A refused load with no such fault gets no refusal row,
+//! and its history fails unless another rule accounts for each member, as a drop of the cut by its tenure does.
 //!
 //! The client high-water rule spans every key of the shard, so [`check_clients`] first judges the client's
 //! acceptances over the whole recorded history. The oracle
@@ -733,6 +734,8 @@ struct World {
     /// Each lie armed in the bootstrap that runs: its unit, the acceptance ordinal of its read on the tenure's
     /// device, and the bytes its arming kept ([`Kept`]), which [`World::lies_spent`] holds to the media.
     lied: Vec<(u32, u64, Kept)>,
+    /// The unit and the acceptance ordinal of each lied read that [`World::lies_spent`] found delivered.
+    spent: Vec<(u32, u64)>,
     /// The tenure whose bootstrap took a listed lie.
     lie_taken: Option<Tenure>,
     /// Each load [`activate`] recorded, in activation order, noted with its report for the legs of
@@ -1039,6 +1042,7 @@ impl World {
             landings: vec![(CUT, 0)],
             lies: Vec::new(),
             lied: Vec::new(),
+            spent: Vec::new(),
             lie_taken: None,
             loads: Vec::new(),
             repairs: Vec::new(),
@@ -1427,7 +1431,8 @@ impl World {
             }
         }
         let mut units: Vec<u32> = Vec::new();
-        for (unit, ..) in std::mem::take(&mut self.lied) {
+        for (unit, ordinal, _) in std::mem::take(&mut self.lied) {
+            self.spent.push((unit, ordinal));
             if !units.contains(&unit) {
                 units.push(unit);
             }
@@ -1879,7 +1884,9 @@ impl World {
         );
     }
 
-    /// The verdict of the history of `group` beside the rows that name no object ([`World::key_groups`]).
+    /// The verdict of the history of `group` beside the rows that name no object ([`World::key_groups`]). It holds for
+    /// the whole history where [`World::damage_outside_reads`] does, which [`World::judged_history`] asserts: a group
+    /// lacks a reply to a GET of another group's object that closed the window of a later damage row.
     fn judged_group(&self, group: &[u8]) -> Result<Vec<Preserved>, Verdict> {
         preserved(&self.history(Some(group)))
     }
@@ -3884,7 +3891,8 @@ impl<'w> Serving<'w> {
 ///
 /// Behind those rows stands one [`Event::LoadRefused`] for each journal block that a load which refused the whole cut
 /// on a damaged journal history read and that a recorded fault names ([`report_match::Load::refused_on`]). Beside the
-/// block's damage row it excuses the cut's members in the oracle.
+/// block's damage row it excuses the cut's members in the oracle while the tenure makes no use of the cut
+/// ([`World::unused`]).
 ///
 /// `source` is how the attach found its entries: [`Source::Named`] when the tenure's authority carried a warm source
 /// into the attach and [`Source::Cold`] when it carried none. `serve` passes the source its history names, which
@@ -5917,6 +5925,9 @@ fn a_refused_load_that_answered_a_get_in_another_key_group_excuses_no_group() {
             for account in judged.map(account) {
                 assert_eq!((account.members, account.excused.len()), (2, 2));
             }
+            let whole = account(world.judged_history());
+            let counts = (whole.members, whole.served, whole.dropped);
+            assert_eq!((counts, whole.excused.len()), ((4, 0, 0), 4));
         }
     }
 }
@@ -6634,10 +6645,10 @@ fn a_takeover_replays_the_suffixes_and_a_removal_that_never_landed_keeps_its_ent
     }
 }
 
-/// The units the refusal rows of `world` name, in row order.
-fn refusals(world: &World) -> Vec<u32> {
+/// The tenure, the cut and the unit of each refusal row of `world`, in row order.
+fn refusal_rows(world: &World) -> Vec<(Tenure, CutId, u32)> {
     let rows = world.events.iter().filter_map(|event| match event {
-        Event::LoadRefused { unit, .. } => Some(*unit),
+        Event::LoadRefused { tenure, cut, unit } => Some((*tenure, *cut, *unit)),
         _ => None,
     });
     rows.collect()
@@ -6680,21 +6691,22 @@ fn a_damaged_certified_suffix_block_refuses_the_whole_load_and_excuses_every_mem
         let before = world.evidence();
         let damaged = world.a.media.borrow().clone();
         assert!(damaged != intact, "block {lsn}: the flip changed the media");
-        let (outcome, report) = serve_taken(&mut world, c_host(), |world, serving, outcome| {
-            assert!(serving.resident().is_empty(), "nothing was restored");
-            let report = serving.owner.recovery_report().warm;
-            assert_eq!((report.installed, report.suffix_damage), (0, 1));
-            assert_eq!(serving.control.accepted(Operation::Write), 0);
-            let recovered = Step::Recovered {
-                tenure: serving.tenure,
-                cut: Some(CUT),
-            };
-            assert!(
-                world.steps.borrow().list.contains(&recovered),
-                "the refused load's recovery is a step"
-            );
-            (outcome, report)
-        });
+        let (outcome, tenure, report) =
+            serve_taken(&mut world, c_host(), |world, serving, outcome| {
+                assert!(serving.resident().is_empty(), "nothing was restored");
+                let report = serving.owner.recovery_report().warm;
+                assert_eq!((report.installed, report.suffix_damage), (0, 1));
+                assert_eq!(serving.control.accepted(Operation::Write), 0);
+                let recovered = Step::Recovered {
+                    tenure: serving.tenure,
+                    cut: Some(CUT),
+                };
+                assert!(
+                    world.steps.borrow().list.contains(&recovered),
+                    "the refused load's recovery is a step"
+                );
+                (outcome, serving.tenure, report)
+            });
         assert_eq!(
             outcome,
             MetadataOutcome::Unloadable(LoadRefusal::StaleWrite),
@@ -6709,10 +6721,14 @@ fn a_damaged_certified_suffix_block_refuses_the_whole_load_and_excuses_every_mem
             *world.a.media.borrow() == damaged,
             "block {lsn}: every unit of the media is as the takeover found it"
         );
-        let refusals = refusals(&world);
+        let rows = refusal_rows(&world);
         if !recorded {
-            assert_eq!(Some(report), reported, "block {lsn}: the same report");
-            assert_eq!(refusals, [0; 0], "block {lsn}: no recorded fault");
+            assert_eq!(
+                Some((lsn, report)),
+                reported,
+                "block {lsn}: the same report"
+            );
+            assert_eq!(rows, [], "block {lsn}: no recorded fault");
             assert_eq!(
                 violated(world.judged()),
                 (Obligation::Restart, lost),
@@ -6720,11 +6736,11 @@ fn a_damaged_certified_suffix_block_refuses_the_whole_load_and_excuses_every_mem
             );
             continue;
         }
-        reported = Some(report);
-        assert_eq!(refusals, [unit], "block {lsn}: the refusal names the block");
-        let account = account(world.judged());
-        assert_eq!((account.members, account.served), (3, 0), "block {lsn}");
-        let mut excused = account.excused;
+        reported = Some((lsn, report));
+        assert_eq!(rows, [(tenure, CUT, unit)], "block {lsn}: the refusal row");
+        let whole = account(world.judged());
+        assert_eq!((whole.members, whole.served), (3, 0), "block {lsn}");
+        let mut excused = whole.excused;
         excused.sort_unstable_by_key(|(key, _)| key.0);
         let members = [(1, first(1)), (2, SECOND), (4, first(4))];
         assert_eq!(
@@ -6732,16 +6748,18 @@ fn a_damaged_certified_suffix_block_refuses_the_whole_load_and_excuses_every_mem
             members.map(|(n, label)| (KeyId(n), label)),
             "block {lsn}: each member is excused"
         );
-        let refusal = |event: &Event| matches!(event, Event::LoadRefused { .. });
-        world.events.retain(|event| !refusal(event));
-        for (n, _) in members {
-            let alone = world.judged_group(&[n]).err();
-            let fails = (n, lsn) != (2, region());
-            assert_eq!(
-                alone.map(|verdict| verdict.violated()),
-                fails.then_some(Some((Obligation::Restart, lost))),
-                "block {lsn}: object {n} by the damage row alone"
-            );
+        let is_refusal_row = |event: &Event| matches!(event, Event::LoadRefused { .. });
+        world.events.retain(|event| !is_refusal_row(event));
+        for (n, label) in members {
+            let judged = world.judged_group(&[n]);
+            if (n, lsn) == (2, region()) {
+                let alone = account(judged);
+                assert_eq!((alone.members, alone.served), (1, 0), "object {n}");
+                assert_eq!(alone.excused, [(KeyId(n), label)], "block {lsn}");
+            } else {
+                let failed = violated(judged);
+                assert_eq!(failed, (Obligation::Restart, lost), "{lsn}: object {n}");
+            }
         }
     }
 }
@@ -7655,6 +7673,12 @@ fn lying_read(root: u64, arm: Lying) -> (Option<(Obligation, &'static str)>, boo
     });
     let damaged: Vec<u32> = damaged.collect();
     assert_eq!(damaged, Vec::from_iter(lied), "{name}: the damage rows");
+    // A lie to one of the two reads alone is a dispute, which gives neither the unit arm's nor the block arm's end.
+    let spent: BTreeSet<(u32, u64)> = world.spent.iter().copied().collect();
+    assert!(
+        spent.iter().all(|(unit, _)| Some(*unit) == lied) && (lied.is_none() || spent.len() >= 2),
+        "{name}: the first and the confirming read of the lied unit each lied: {spent:?}"
+    );
     let refused = MetadataOutcome::Unloadable(LoadRefusal::StaleWrite);
     match arm {
         Lying::Honest | Lying::Unit => {

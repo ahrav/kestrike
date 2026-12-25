@@ -11,7 +11,7 @@
 //! leaves in only some legal orders, or that a cancelled or timed-out one
 //! that may still land may cover or supersede, is optional. Every required
 //! entry is restored in the activated tenure from that cut unless a damage
-//! row recorded before the tenure's first lookup names one of its units, the
+//! row recorded before the tenure's first answered lookup names one of its units, the
 //! whole volume, or a journal block that a refusal of the tenure's load of the
 //! cut names ([`refusals`]); an eviction of it recorded in that tenure before any
 //! restore is a stale refusal standing in for a recorded eviction. A restore
@@ -181,7 +181,7 @@
 //!   account then succeeds where an unknown exclusion is due.
 //!
 //! [`dropped_by`] counts a `Dropped` row that records its event as the drop of an activation's cut when the row carries that activation's tenure and cut, a `load_cause` of `LoadCause::Saved` or `LoadCause::Limit`, and a response ordinal after that activation and before the next activation, if there is one.
-//! [`dropped_by`] returns `None` for an activation whose tenure used its cut ([`uses_cut`]): a restore from the activation's cut, a live lookup, eviction, expiry, visibility end, publication, replacement or invalidation, or an acknowledged live fill.
+//! [`dropped_by`] returns `None` for an activation whose tenure used its cut ([`uses_cut`]) by a row that carries information: a restore from the activation's cut, a live lookup, eviction, expiry, visibility end, publication, replacement or invalidation, or an acknowledged live fill.
 //! The retained set of an activation whose drop [`dropped_by`] counts is empty ([`retained_set`]): the drop releases that activation's tenure from restoring the dropped cut's entries.
 //! [`dropped_count`] gives the number of entries that cut captured before the activation, each key and label once however many capture rows of the cut name it, and 0 for an activation whose tenure did not drop its cut. A capture of the cut recorded after the activation does not count, though [`revived`] reads the dropped cut's entries up to the drop.
 //! [`behind_drop`] admits a cold start naming no cut when [`dropped_by`] counts a drop for the latest earlier activation naming a cut.
@@ -191,9 +191,10 @@
 //!
 //! A `LoadRefused` row records that a tenure's load of the cut refused whole on a damaged journal history, and names
 //! the device unit of one journal block that the load read. It excuses no entry by itself: a damage row that names
-//! the unit does, behind the entry's capture, ahead of the tenure's first answered lookup and of the refusal row, and
-//! at or below the tenure. It excuses each member of that activation's retained set while the tenure made no use of
-//! the cut, and a refusal row counts between its activation and the next one alone ([`refusals`]).
+//! the unit does, behind the entry's capture, ahead of the tenure's first answered lookup and of the activation's
+//! first refusal row, with which the load had ended, and at or below the tenure. It excuses each member of that
+//! activation's retained set while the tenure made no use of the cut, and a refusal row counts between its activation
+//! and the next one alone ([`refusals`]).
 //! No restore retires a damage row here: the row's writer names a block only for damage recorded behind the cut's
 //! record and the last restore from the cut. The rows do not tell which block failed the load's checks, so the pair
 //! accounts for the refusal and proves no cause. The members stay in the retained set and the cut stays
@@ -681,7 +682,8 @@ fn damaged_before_serving(
 
 /// Whether `damage` accounts for the loss of `entry` when `activation` is
 /// judged. It does where a row of `refused`, the activation's [`refusals`],
-/// stands behind it and names its unit, whatever units the entry holds. It
+/// names its unit, and it stands ahead of each of them and of the tenure's
+/// first answered lookup, whatever units the entry holds. It
 /// does as well where it names the entry's row
 /// unit or payload unit and nothing retired it. Evidence that the
 /// named unit was read whole after the damage row retires it: for the row
@@ -704,8 +706,11 @@ pub(super) fn damages(
     let Some(((row_unit, payload), unit)) = entry.captured_units.zip(damage.damaged_unit) else {
         return false;
     };
-    let names = |row: &&Row| row.damaged_unit == Some(unit) && row.responded > damage.responded;
-    if refused.iter().any(names) {
+    let ahead_of = |at: Option<Ordinal>| at.is_none_or(|at| damage.responded < Some(at));
+    if refused.iter().any(|row| row.damaged_unit == Some(unit))
+        && refused.iter().all(|row| ahead_of(row.responded))
+        && ahead_of(first_lookup(rows, log, activation))
+    {
         return true;
     }
     let after = |row: &Row| row.responded > damage.responded;
@@ -770,14 +775,9 @@ fn recorded_before(rows: &[&Row], activation: &Activation, cut: CutId) -> bool {
     })
 }
 
-/// Whether a response ordinal lies behind `activation` and ahead of the next activation.
-fn span(log: &ActivationLog, activation: &Activation) -> impl Fn(Ordinal) -> bool {
-    let from = activation.at;
-    let next = (log.activations().iter())
-        .map(|later| later.at)
-        .filter(|&at| at > from)
-        .min();
-    move |at| at > from && next.is_none_or(|next| at < next)
+/// Whether `row` stands behind `activation` and ahead of the next activation.
+fn in_span(row: &Row, log: &ActivationLog, activation: &Activation) -> bool {
+    row.responded > Some(activation.at) && log.latest(row) == activation.tenure
 }
 
 /// The response ordinal of the drop of `activation`'s cut by its own tenure.
@@ -787,7 +787,6 @@ fn dropped_by(rows: &[&Row], log: &ActivationLog, activation: &Activation) -> Op
     DROP_QUALIFICATIONS.with(|count| count.set(count.get() + 1));
     let cut = activation.cut?;
     let tenure = activation.tenure;
-    let within = span(log, activation);
     let dropped = rows
         .iter()
         .filter(|row| {
@@ -796,9 +795,9 @@ fn dropped_by(rows: &[&Row], log: &ActivationLog, activation: &Activation) -> Op
                 && row.tenure == Some(tenure)
                 && row.cut == Some(cut)
                 && row.load_cause.is_some_and(LoadCause::counts)
+                && in_span(row, log, activation)
         })
         .filter_map(|row| row.responded)
-        .filter(|&at| within(at))
         .min()?;
     (!uses_cut(rows, log, tenure, cut)).then_some(dropped)
 }
@@ -816,14 +815,13 @@ pub(super) fn refusals<'r>(
     if uses_cut(rows, log, tenure, cut) {
         return Vec::new();
     }
-    let within = span(log, activation);
     (rows.iter().copied())
         .filter(|row| {
             row.kind == ActionKind::LoadRefused
                 && row.records_event()
                 && row.tenure == Some(tenure)
                 && row.cut == Some(cut)
-                && row.responded.is_some_and(&within)
+                && in_span(row, log, activation)
         })
         .collect()
 }

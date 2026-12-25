@@ -39,7 +39,7 @@
 //! accepting both wherever the history records its decision; `check` has
 //! judged the delivered bytes against the label's content. A member is
 //! excused when a damage row names its row unit or its payload unit, or the
-//! unit that a later `LoadRefused` row of the activation names (the
+//! unit that a `LoadRefused` row of the activation names (the
 //! retention module states the rule, [`damages`]), is
 //! recorded after its capture, is tagged at or below the activated tenure,
 //! and precedes the first lookup of the member's key answered at or above
@@ -47,7 +47,8 @@
 //! the key was never looked up. The bound is the member's own key's first
 //! lookup because damage recorded after that lookup cannot explain what it
 //! answered; retention's bound, the tenure's first lookup of any key, is a
-//! conservative tenure-wide choice. A damage row stops excusing a member by
+//! conservative tenure-wide choice, and it bounds here as well a damage row
+//! that excuses by a `LoadRefused` row. A damage row stops excusing a member by
 //! the member's own unit once that unit was read whole after it, as the
 //! retention module
 //! states. A damage row that names
