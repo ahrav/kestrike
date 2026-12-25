@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 104 |
+| Revision | 105 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach is retired to the spare through [RB-retirement](RB-retirement.md) exit B, unless [step M1](#step-m1-recognise-the-refusal) holds its request, which is then escalated; every other refusal is escalated, with the volume retained and unchanged. For a held single-reach open that ends `other-device`, `blank-device` or `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the last serving build's `build.digest`. The record's label prints in the `label:` line of `kestrike-record 'shard#<shard>'` ([reading a store record](README.md#reading-a-store-record)), by its state and its format ID in hexadecimal; reading a root's format ID from the device waits for its command (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a held single-reach open whose owner entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held owner entry at the record's tenure on a fresh owner report classes its shard blocked where the shard's state fixes no class and the loop does not read the owner lost (step 1's Action states the order), so `shard-blocked` can ticket it through step 1. One such entry is the exception: the entry of a restart held on a bump that was not sent ([A restart held on a store error](#a-restart-held-on-a-store-error)) gives its shard no class, so the shard reads `silent` unless its state, a lost owner or a successor's entry fixes another class, and `hold-store` is its page. |
@@ -35,12 +35,18 @@ A restart refusal requests a retirement, holds, or does neither (`fn disposition
   the shard record names a standby on another host, the host's health bit reads false, so the standby's detector
   reads a declared failure and can take the shard over once (HOST-HEALTH in `host/agent.rs`).
 - A **park** (`Exit::Retire`, `Exit::Refused`, `Exit::Retired`) keeps the process running with no device,
-  rereading its role; it leaves when its role changes, when a role read fails on a withdrawn store client
-  (`Rerun::Records`), when a role read unwinds (`Rerun::Unwound`) or on a stop request (`host/exit.rs`). A parked
+  rereading its role; it leaves when a role read returns another role than the one it waits in, a retired role
+  excepted, when a role read fails on a withdrawn store client
+  (`Rerun::Records`), when a role read unwinds (`Rerun::Unwound`) or on a stop request (`host/exit.rs`). A park
+  that published a parked status for another shard's name on its volume also leaves at its first role read whose
+  volume record no longer names another shard (`parked` in `host/incarnation.rs`). A parked
   status adds no silence to the health bit at any age, but for one. The parked status of a restart refused for want of a holder reads silent once the agent
   received it more than `RESTART_GRACE_US` (60 s) ago (`healthy` and `unheld_park` in `host/agent.rs`), and the
   bit then reads false where the shard record names this host owner and a standby on another host. A park that
   publishes no parked status leaves its `Starting` status with the agent, which reads silent on the same terms.
+  Such a park takes a parked status with no entry where its first role read finds another shard's name on the
+  volume that the shard record still names active with this host as owner, and a park that follows a role read
+  of such a name holds that status from its start (`incarnate` and `parked` in `host/incarnation.rs`).
   A restart sequence can park on `Exit::Retire` without
   publishing another status after `Starting`. If the last synced shard record names this host owner of the active
   volume and a standby on another host, silence past `RESTART_GRACE_US` (60 s) from receipt of `Starting` sets the
@@ -89,7 +95,10 @@ status), in either case built from the same process's recovery status for this v
   ([reading a host report](README.md#reading-a-host-report)), so no owner entry gives a row its class. The shard
   of an owner that holds or parks then reads `Silent` where its state fixes no other class (`Fresh` where the
   loop reads the owner's host lost, as it reads a host the directory lists retired in the document's zone), and
-  that owner's report entry is the read. A shard of the directory the loop last admitted that the tick could not
+  that owner's report entry is the read where its hold or its park published one. Of the parks ahead of a served
+  tenure, only the park of a restart refused for want of a holder publishes an entry
+  ([a restart that finds nobody holding](#a-restart-that-finds-nobody-holding)); every other such park publishes
+  none. A shard of the directory the loop last admitted that the tick could not
   read prints the state `Unobserved` and reads `Silent`, so the list does not hold it, whatever the shard read on
   an earlier tick. A document holds no row of a shard outside that directory, and no row at all while the run has
   admitted no directory. The list holds each
@@ -135,7 +144,9 @@ status), in either case built from the same process's recovery status for this v
   class: the shard reads the class its state fixes, `fresh` for a lost owner, the class of a successor's entry,
   or `silent`, and `hold-store` is its page
   ([A restart held on a store error](#a-restart-held-on-a-store-error)). A record at
-  `E = 0` reads class `fresh`, so a fresh acquisition that parked is shown by its report entry alone.
+  `E = 0` reads class `fresh`, and no report entry shows a fresh acquisition that parked: its park publishes a
+  parked status labelled `retire` with no entry for a request to retire, and nothing behind its `Starting` status
+  for every other refusal.
 - **Expected invariant:** one state and at most one blocker per shard (ONE-STATE).
 - **Timeout:** none for the reads; for every wait of this step for a next document, a row's or that of an alarm
   that names no shard, the window of the alarm row `status-absent`, 60 s, counted from the read of the last
@@ -462,8 +473,9 @@ Alarm `hold-store` (slug `RB-hold-store`): the restart refused at a check that c
 `unknown` and holds (`Check::Bump`, the lineage arm's `Reread` or `Confirm` of a failed read, or a coverage fence
 that failed on a store error). The hold retains the volume. A hold whose incarnation ended `Exit::Held` ends at
 the rerun after the store answers again. One hold of this section parks and has no rerun: a coverage fence that
-failed with store class `codec` or `absent` (`entries.ended` `refused`; `restart_exit` in `host/recover.rs`),
-since it would refuse again on every rerun over the same pages. The rerun bumps from the same `E` when the refusal
+failed with store class `codec` or `absent` (`restart_exit` in `host/recover.rs`),
+since it would refuse again on every rerun over the same pages. That park publishes no entry, so no report shows
+this refusal and `hold-store` does not fire on it. The rerun bumps from the same `E` when the refusal
 came before the bump, and from the next `E` after a bump the store committed: an acknowledged bump, or a bump
 refused `log` or `regression`, which the client returns only after the commit (`bump_target` in
 `failover/restart.rs`; NoEpochReuse). Where the host is the target of a planned handoff whose action the deploy
@@ -578,7 +590,13 @@ are the only signal: follow [RB-route-telemetry](RB-route-telemetry.md) from the
 Alarm `suffix-only` (slug `RB-suffix-only`). The shard record names suffixes and no checkpoint. The restart
 refuses before any write with no flip and no recovery hint; every restart and takeover of the record refuses the
 same way, and the shard stays unavailable until an operator rewrites the record or its volume is replaced
-(`Check::SuffixOnly`, `failover/restart.rs`).
+(`Check::SuffixOnly`, `failover/restart.rs`). The host exit parks the process (`Exit::Refused`, `host/recover.rs`),
+and that park publishes no entry: nothing behind its `Starting` status, or a parked status with no entry under
+another shard's name on the volume (`incarnate` in `host/incarnation.rs`). So no report
+entry carries the check: `suffix-only` does not fire on such a park, and no report of it meets step X1's
+Precondition. The refusal then shows in the shard record, which names suffixes and no checkpoint, and in the
+incarnation's refused `open` line where one was kept and passes
+[the line check](#a-record-read-failed-or-a-host-local-refusal).
 
 ### Step X1: Confirm the record
 
@@ -1020,9 +1038,10 @@ hands over the held final status as before, and its entry reads `unloadable` wit
 entry that reads `unloadable` again on the next incarnation is held: the fallback did not cover it, or its one
 attempt ended with the clear not committed. A composition that calls `bring_up` and not `fall_back` publishes no
 held final status for a refusal the fallback covers: the bring-up keeps that status for the fallback, so no entry
-of that incarnation reads `unloadable`, and the refusal stays with the bring-up's result. At this head the gated
-composition of the crate's test build alone calls
-the fallback (the production gates stay closed), so a deployed owner holds as the sections above and below state.
+of that incarnation reads `unloadable`, and the refusal stays with the bring-up's result. At this head `settle`,
+which `incarnate` of `host/incarnation.rs` calls on each bring-up that ends short of `Live`, is the one caller of
+the fallback outside test code, and no default build calls `incarnate`
+(the production gates stay closed), so a deployed owner holds as the sections above and below state.
 The change that opens a gate for a composition that drops states the order of builds first: every store client
 that can hold a checkpoint as adopted runs the admission of the cleared record before any composition drops
 ([RB-rollback](RB-rollback.md)).
@@ -1181,14 +1200,17 @@ The code tells a volume of another format from a damaged one by the root pair:
   `entries.metadata` `foreign-format` and `entries.readiness` `withheld`, and while the tenure's authority stands,
   neither withdrawn nor closed, the bring-up parks with `Exit::Retire` at the tenure's `(g, owner, E)`
   (STORED-FORMAT-RETIRES in `host/serve.rs`): the retirement request a restart refused on `Check::Volume` raises.
+  That park offers a parked status labelled `retire` with no entry (`incarnate` in `host/incarnation.rs`), so no
+  report shows the two labels for the bring-up that parked.
   A bring-up whose authority withdrew with no flip request, or closed, by the turn that reads the refusal holds
   (`Exit::Held`), and on a shard of shared reach the tenure that next attaches the volume raises the request. A single-reach tenure (the shard
   record's `reach` reads `Instance` or `Attached`) whose authority stands raises no retirement request: its record names no spare and the
   reconciler flips shared records alone, so the bring-up ends the process as `Exit::Fault` with the text
   `serve: a single-reach tenure found a foreign format and requests no flip` (`SINGLE_REACH_FOREIGN` in
-  `host/serve.rs`). Which entry and which exit label of that bring-up reach the host report is the supervisor's, as
-  for every bring-up that parked, held or faulted (the item on the report below): where its end is published, the
-  entry reads `entries.ended` `fault` beside the label, with `entries.flip` false. Escalate such an entry to `{escalation_owner}` with the entry and the shard row; step M3 serves
+  `host/serve.rs`). That bring-up hands over no final status: of the bring-ups that end short of `Live`, the host
+  code hands one over for the ends the item on the report below lists, and this fault is none of them
+  (`ended_short` in `host/serve.rs`). So no report entry shows the fault for the incarnation that met it. Where an
+  entry does read `entries.ended` `fault` beside the label, with `entries.flip` false, escalate it to `{escalation_owner}` with the entry and the shard row; step M3 serves
   no request for it. The zone loop reads an owner
   entry of `foreign-format` as a retirement request only on a shard of shared reach, and there only while the entry carries an `entries.serving` state other
   than `withdrawn` or `closed`: the shard's state and blocker then read `RetirementRequested`, and the loop plans no
@@ -1573,8 +1595,11 @@ The code tells a volume of another format from a damaged one by the root pair:
   (`held_load_status`), a fresh
   first acquisition that refused with no retirement request and reruns (`fresh_rerun_status`), a bring-up that
   ended on a setup fault (`setup_fault_status`) and a bring-up that held over a root of an unsupported version
-  (`unsupported_status`), so which entry and which exit label of a bring-up that parked, held or faulted reach the host
-  report is set by the supervisor, which ships on no tree ([production reach](README.md#production-reach-on-this-tree)). An
+  (`unsupported_status`). A bring-up that parks on its request to retire publishes a parked status labelled
+  `retire` with no entry, and a bring-up that holds or faults at any other end publishes nothing (`incarnate` in
+  `host/incarnation.rs`; `ended_short` in `host/serve.rs`). No default build runs this code: `incarnate` takes a
+  `HostGate`, and a default build compiles no constructor of one
+  ([RB-activation step 1](RB-activation.md#step-1-the-supervisor-backs-off-and-keeps-retrying)). An
   owner with no entry reads silent: step 2's deviation.
 
 While the remedy is open, the operator does not:
@@ -1767,7 +1792,8 @@ While the remedy is open, the operator does not:
   attach, and the report names no slot. It is no report of the fencer's `Unsupplied` refusal, which no host path
   publishes. The entry shows no other format, so step M3 does not
   serve it: retain the volume. With `next` `stop` it is the park of
-  [a single-reach sequence that refused](#a-single-reach-sequence-that-refused), which escalates it; with `next`
+  [a single-reach sequence that refused](#a-single-reach-sequence-that-refused), which escalates it, and which no
+  park publishes through `incarnate` (that section's second paragraph); with `next`
   `hold` it is an attach error, which
   [RB-hold-device step D1](RB-hold-device.md#step-d1-read-the-hold) reads and keeps out
   of the provider case.
@@ -1795,7 +1821,9 @@ While the remedy is open, the operator does not:
   `entries.flip` reads true, and step M3 does not serve it (step M1). List apart again every shard whose entry
   reads `entries.recovery.check` `volume` with `next` `flip`: the label names no trigger, so a prefix below this
   build's floor reads as the check's other triggers do, and step 3's row for `next` `flip` opens
-  [RB-retirement](RB-retirement.md) for each. Read the zone's replacements in flight and its correlated hold on
+  [RB-retirement](RB-retirement.md) for each. A restart or a fresh acquisition that parked on this request
+  supplies no such entry (the item on a prefix below the floor, in this section's text above), so this list holds
+  no shard for such a park. Read the zone's replacements in flight and its correlated hold on
   the `shards` rows of `status.json`
   ([reading the reconciler status](README.md#reading-the-reconciler-status)): each row whose `state` reads
   `Replacing`, with its `phase` (`Open`, `Issued` or `Created`) and its `volume`, which names the created volume
@@ -1833,8 +1861,9 @@ While the remedy is open, the operator does not:
   rule, unless the row's `error` is one the Deviation leaves unknown. Read the served shard's own receipt by
   this rule as well: step M3 charges that receipt and its flip as one unit and counts the other shards' units
   beside it.
-- **Expected invariant:** on a shard of shared reach a `foreign-format` entry whose bring-up parked with its
-  request stays at the same `(g, owner, E)`: no bump follows until the request is served. A held entry rises by
+- **Expected invariant:** on a shard of shared reach a bring-up that parked with its request over a
+  `foreign-format` root leaves the record at the same `(g, owner, E)`: no bump follows until the request is
+  served, and the park publishes no entry. A held entry rises by
   one `E` each incarnation and reads the same refusal; a `foreign-format` entry that held rises the same way,
   until an incarnation whose authority stands at the refusal parks with the request on a shard of shared reach.
   On a shard of single reach that incarnation ends as a fault with no request, and the rise goes on: the next
@@ -1846,7 +1875,9 @@ While the remedy is open, the operator does not:
   reads `serving` on a later report: record it and stop. The record names another active volume: resume this shard's
   pass at step 1. A held entry reads
   `entries.recovery.check` `exhausted` with `next` `flip`: return to step 3, whose row for `next` `flip` opens
-  [RB-retirement](RB-retirement.md). A refused root area, once the list is read: step M3 does not serve it, since
+  [RB-retirement](RB-retirement.md). No held entry reads so through `incarnate`: a restart refused `exhausted`
+  with a flip request parks with `Exit::Retire` and publishes no entry, and a captured `Exit::Retire` or parked
+  status labelled `retire` opens [RB-retirement step 1](RB-retirement.md#step-1-confirm-the-request) for it. A refused root area, once the list is read: step M3 does not serve it, since
   the unit is the device's and a spare that reports the same unit refuses the same way; escalate to
   `{escalation_owner}` with the unit, the list and the evidence of step M1, and stop. A read of
   `replacement#<shard>` or of `shard#<shard>` for the count of units fails, or returns an item the operator
@@ -2325,8 +2356,10 @@ deployment until a build seals the entry. A refusal whose store result is unknow
 [RB-unknown-write](RB-unknown-write.md) comes first for that entry, and this section follows it.
 
 A fresh first acquisition's refusal never holds. Its bring-up after the acquisition can hold as every bring-up
-can (`short_of_live` in `host/serve.rs`): that entry reads `entries.phase` held with no `entries.recovery.check`,
-and step 3 routes it by its labels. A fresh acquisition that refuses with no flip request ends in one of four ways
+can (`short_of_live` in `host/serve.rs`). A fresh tenure names no warm source, so such a hold hands over an entry
+only over a root of an unsupported version (`unsupported_status` in `host/recover.rs`): that entry reads
+`entries.metadata` `unsupported` and `entries.ended` `held` in phase `recovering`, `withdrawn` or `closing`,
+and step 3 routes it by its labels. Every other such hold publishes no entry. A fresh acquisition that refuses with no flip request ends in one of four ways
 (`fresh_exit` in `host/recover.rs`):
 
 - `deposed` and `superseded` end the process `Deposed`: a later tenure exists, and there is nothing to do.
@@ -2336,11 +2369,14 @@ and step 3 routes it by its labels. A fresh acquisition that refuses with no fli
   [a coverage fencing refusal](#a-coverage-fencing-refusal): it parks for the classes that section lists, ends
   `Deposed` on a newer fence of an activated session, and ends `Rerun::Unactivated` otherwise. One of those
   parks stands ahead of the bump: a shard record whose `page_cap` is below the encoded empty page is refused by
-  the record checks, and its entry reads `entries.recovery.check` `fencing` with `entries.recovery.next` `stop`.
+  the record checks (`fresh::Check::PageCap`).
   The record stays at `E = 0`, no device command and no host-local record precede the park, and the park is
-  entered again at every start over that record, so `fresh-refused` fires on the third consecutive report of
-  that entry. The act is the repair of `page_cap` in the shard record: `TBD - BLOCKS EXECUTION`; escalate to
-  `{escalation_owner}` with the entry and the record's `page_cap`.
+  entered again at every start over that record. The park publishes no entry (nothing behind its `Starting`
+  status, or a parked status with no entry under another shard's name on the volume), so no
+  report entry carries the refusal and `fresh-refused` does not fire on it: the record's `page_cap` shows it,
+  beside the incarnation's refused `open` line where one was kept and passes
+  [the line check](#a-record-read-failed-or-a-host-local-refusal). The act is the repair of `page_cap` in the shard record: `TBD - BLOCKS EXECUTION`; escalate to
+  `{escalation_owner}` with the record's `page_cap` and that line where it was read.
 - Every other check ends the incarnation `Rerun::Unactivated`, and the next incarnation reads its role at the
   record's current `E`. A `retention` refusal takes the exit of the check it wraps.
 
@@ -2354,7 +2390,18 @@ report arrives: escalate to `{escalation_owner}` with the entries and the shard 
 A shard whose record states single reach (`Reach::Instance` or `Reach::Attached`) recovers through the
 single-reach restart at `E > 0` and the single-reach fresh acquisition at `E = 0`. Neither issues a reservation
 command or requests a flip, so no refusal of one reads `next` `flip` and none opens
-[RB-retirement](RB-retirement.md). A refusal ends in one of five ways (`single_exit` in `host/recover.rs`):
+[RB-retirement](RB-retirement.md). A refusal ends in one of five ways (`single_exit` in `host/recover.rs`), which
+the list below states.
+
+Through `incarnate` (`host/incarnation.rs`) neither sequence runs. `begin` builds the reserving fencer alone, so
+it refuses a restart or a fresh role over a record of single reach behind its role read and ahead of every
+sequence, with no write to the store, to the host-local record or to the hold and no device touched
+(`SingleReachCheck::Reach`). The process parks (`Exit::Refused`) and publishes no entry: nothing behind its
+`Starting` status, or a parked status with no entry under another shard's name on the volume. Every start
+refuses the same way while the record states that reach. So no report entry shows the
+refusal, and no row of the alarm catalog names it by its cause. The list below states what the two sequences do
+where a caller runs `recover` with a single-reach fencer, as cases of the crate's test build do; each entry it
+names exists only where such a caller publishes the refusal in a status of its own.
 
 - `deposed` and `superseded` end the process `Deposed`. `deposed` is a record that names another owner or
   another active volume. `superseded` comes from the fresh acquisition's read of the record behind its bump: it
@@ -2364,17 +2411,19 @@ command or requests a flip, so no refusal of one reads `next` `flip` and none op
   Where it names another owner, a later generation or a later attempt, a later tenure exists: confirm on a
   later report that the owner the record names reads `serving`, and stand down; where that owner does not read
   `serving` within `{recovery_wait}`, return to step 1 for the shard. Where it names another active
-  volume, this host's volume is no longer the shard's, and the next incarnation reads `Retired` and parks with
-  `entries.ended` `retired`. Where it still names this host, this volume and the refused attempt, the
-  next incarnation runs the same-host restart of the reach the record states at that `E`, the single-reach
-  restart for single reach and the reservation restart for `Reach::Shared`: return to step 2 on the next report, and escalate to
+  volume, this host's volume is no longer the shard's, and the next incarnation reads `Retired` and parks, and
+  no report entry shows that park. Where it still names this host, this volume and the refused attempt, the
+  next incarnation runs the reservation restart for `Reach::Shared`; for single reach a caller of `recover`
+  runs the single-reach restart at that `E`, and `begin` refuses the record's reach and parks with no entry
+  (above): return to step 2 on the next report, and escalate to
   `{escalation_owner}` with the record and the entry where that owner does not reach `serving`.
 - `records`, `fresh`, `restart` and an unreadable host-local record (`local`) end it `Rerun::Records`, and the
   next incarnation reads its role from the record. A restart's `local` of this kind also covers a state
   directory whose hold entry (below) cannot be inspected, or whose sync behind an absent hold failed. `records` with a store label is a failed record read; a store
   outage is the usual cause: follow [RB-store-degraded](RB-store-degraded.md). `records` with no store label is
   a shard record of another reach than the sequence was started for.
-- A park (`entries.ended` `refused`, `next` `stop`): `volume` for a volume-record trigger, `exhausted`,
+- A park (`entries.ended` `refused`, `next` `stop`, where a caller publishes the refusal; no park publishes an
+  entry through `incarnate`): `volume` for a volume-record trigger, `exhausted`,
   `suffix-only`, `origin`, every other host-local refusal (`local`), `enroll-refused`, `persist` on a retained
   refusal marker, `named` at any `E`, `confirm` where the fresh acquisition's read of the shard record behind a
   confirming write that was refused or whose reply was lost did not judge the record
@@ -2399,18 +2448,25 @@ command or requests a flip, so no refusal of one reads `next` `flip` and none op
   acquisition, and that class leaves the store client usable: the park then holds until a stop or a changed
   role. To end it, read the shard record, and where it is as the acquisition's bump left it, stop the owner
   process under the approvals of [step T2](#step-t2-stop-the-stalled-owner-process); its next start runs the
-  single-reach restart. A `coverage` park that a single-reach sequence took in its record step, before any
+  single-reach restart only where its caller runs `recover` with a single-reach fencer. A start through
+  `incarnate` refuses the record's reach (`SingleReachCheck::Reach`) and parks again with no entry, so the stop
+  ends no such hold there. A `coverage` park that a single-reach sequence took in its record step, before any
   device call, names no malformed page: the shard record's `page_cap` is below the encoded empty page
   (`FencingRefusal::PageCap`); escalate with the entry and the record's `page_cap`. A mapped kind this build
   attaches no device of refuses where the fencer is built, before any sequence runs, and no composition
   publishes an entry for it at this head.
-  A park ends at its process's end, or where a role read fails while the store client reads withdrawn, which
-  ends the process with a rerun request. A new process that follows a `named` park at `E = 1` runs the
+  A park ends at its process's end, on a role read that returns another role than the one it waits in, a
+  retired role excepted, on a role read that unwinds, or where a role read fails while the store client reads
+  withdrawn, which
+  ends the process with a rerun request. Where a caller runs `recover` with a single-reach fencer, a new process
+  that follows a `named` park at `E = 1` runs the
   single-reach restart at epoch 1. While the hold stands (below) that restart refuses the name before its
   connect and parks `named` again (`SingleReachCheck::Unconfirmed`), with `E` unchanged and no device command;
   no start ends that park, and it is escalated. Behind a parked `confirm` the restart does the same where the
   record names a checkpoint, and where the record names nothing it bumps, releases the hold and opens cold,
-  with no operator's act. Where the failed read itself withdrew the store client the park's first role read
+  with no operator's act. A new process through `incarnate` runs no restart and reads neither the name nor the
+  hold: it parks on `SingleReachCheck::Reach` whatever the record names, with `E` unchanged, no bump, no device
+  command and no cold open, and is escalated. Where the failed read itself withdrew the store client the park's first role read
   fails. A park at `E = 0` is entered again at every start.
 - Every other refusal of the restart holds with the volume retained (`next` `hold`).
   Step 3 routes it by its check: `driver` and `ready` to
@@ -2515,9 +2571,11 @@ report arrives: escalate to `{escalation_owner}` with the entries and the shard 
 replacement volume reads unchanged; the shard stays unavailable until an operator rewrites the page or the record
 (`failover/restart.rs`). The host exit parks a refusal of class `Malformed`, `Store(Codec|Absent)`,
 `Fencing(PageCap)` or a newer fence of a session not activated, and ends `Deposed` on a newer fence of an activated
-session (`host/recover.rs`). Rewriting a page: `TBD - BLOCKS EXECUTION`; escalate to `{escalation_owner}` with
-the entry and the page, or for `Fencing(PageCap)`, which names no page, with the entry and the record's
-`page_cap`. A page also refuses as `Malformed` where it holds more intervals of one key than the
+session (`host/recover.rs`). A park on one of those classes publishes no entry: nothing behind its `Starting`
+status, or a parked status with no entry where the park's first role read finds another shard's name on the
+volume (`incarnate` in `host/incarnation.rs`). So no report shows a parked coverage refusal. Rewriting a page: `TBD - BLOCKS EXECUTION`; escalate to `{escalation_owner}` with
+the page, or for `Fencing(PageCap)`, which names no page, with the record's `page_cap`, and with the entry
+where a report carries one. A page also refuses as `Malformed` where it holds more intervals of one key than the
 host's fencing bound (`intervals` of its host inputs, or 1 where that input reads 0), as on a successor host of a single-reach
 shard that runs a smaller bound than an earlier tenure did ([RB-retirement](RB-retirement.md#a-single-reach-shard)): that page's bytes are valid, the
 remedy is the host's setting, and the page stays as it is; name the bound in the escalation. A page that reads
