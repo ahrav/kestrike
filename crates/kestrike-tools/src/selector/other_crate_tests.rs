@@ -488,7 +488,13 @@ fn a_test_another_crate_lists_is_runnable_by_its_own_target_s_rules() {
 /// id: the list alone places a cited test, so an id of both crates is the lister's and the
 /// holder's test of that id is required by no list. The checkout case compares the two lists
 /// sorted, so the names stand here in any order, each once.
-const LISTED_BY_ANOTHER_CRATE: [&str; 19] = [
+const LISTED_BY_ANOTHER_CRATE: &[&str] = &[
+    "hardware_host::launch::tests::a_mappings_file_at_the_byte_limit_gives_its_facts",
+    "hardware_host::launch::tests::a_mappings_file_one_byte_past_the_limit_is_refused",
+    "hardware_host::launch::tests::a_reader_that_returns_more_bytes_than_its_descriptor_reported_is_refused",
+    "hardware_host::launch::tests::the_type_check_reads_the_opened_descriptor_and_not_the_name",
+    "hardware_run::an_oversized_mappings_file_ahead_of_a_case_leaves_the_case_unstarted_and_the_stand_in_not_run",
+    "hardware_run::a_mappings_file_that_grows_past_the_limit_while_its_case_runs_fails_the_case",
     "runbook_commands::every_command_word_of_a_failover_runbook_stands_in_its_program_s_source",
     "runbook_commands::a_fixture_runbook_that_names_an_absent_word_is_refused_by_its_step",
     "probe_fence::a_receipt_the_tool_writes_passes_the_validator_s_check_of_its_fence",
@@ -500,6 +506,27 @@ const LISTED_BY_ANOTHER_CRATE: [&str; 19] = [
     "probe_fence::a_ledger_of_another_checkout_ends_the_tool_ahead_of_both_commands",
     "probe_fence::a_fence_id_that_stands_twice_ends_the_tool_ahead_of_both_commands",
     "probe_fence::a_receipt_for_another_command_than_its_row_s_reads_stale",
+    "verify_receipts_replay::declaration::the_admission_refuses_a_declaration_that_repeats_a_member_as_unreadable",
+    "verify_receipts_replay::declaration::a_fifo_where_the_declaration_stands_is_an_unreadable_declaration_and_holds_no_run",
+    "verify_receipts_replay::declaration::a_run_with_no_quint_record_and_no_declaration_ends_with_no_error_under_a_glob_spelling",
+    "verify_receipts_replay::admit_prints_the_saved_join_only_notice_over_one_unwithheld_quint_record_while_the_upload_lists_no_shards_directory",
+    "verify_receipts_replay::declaration::an_absent_declaration_stays_absent_and_a_use_that_needs_the_file_ends_in_its_crash",
+    "kani::judge::tests::the_committed_list_names_each_local_package_that_a_path_dependency_reaches",
+    "kani::judge::tests::a_complete_run_credits_the_profile_and_its_receipt_binds_each_hashed_source_of_the_judge",
+    "kani::surface::tests::a_kani_path_in_a_package_that_a_path_dependency_reaches_refuses",
+    "kani::surface::tests::a_path_dependency_on_a_package_outside_the_judge_s_list_refuses_by_the_package",
+    "kani::surface::tests::a_listed_package_with_tracked_files_that_no_path_dependency_reaches_refuses",
+    "verify_receipts_replay::declaration::the_admission_passes_the_declaration_it_read_where_a_refused_one_replaces_it_behind_its_lookup",
+    "pins::every_struct_of_the_header_has_one_layout_in_rust_c_cpp_and_the_committed_rows",
+    "pins::the_committed_rows_hold_every_struct_and_member_of_the_header_s_text",
+    "pins::the_shipped_library_defines_the_committed_names_and_no_other",
+    "pins::the_shipped_library_holds_the_flag_and_stays_mapped_behind_a_close",
+    "pins::control_the_layout_comparison_fails_on_a_changed_width_and_on_exchanged_offsets",
+    "pins::control_the_probe_under_a_packing_of_one_byte_does_not_compile",
+    "pins::control_each_closed_form_refuses_what_stands_outside_it",
+    "pins::control_the_set_comparison_fails_on_an_added_name_a_stray_name_and_a_lost_export",
+    "pins::control_the_flag_s_read_is_red_on_an_object_linked_without_it",
+    "pins::control_a_member_retyped_at_an_equal_width_reads_red",
     "ec2::volumes::tests::another_zone_s_rows_without_a_recorded_volume_are_no_listing",
     "ec2::volumes::tests::a_reply_whose_rows_name_another_zone_is_unlisted",
     "ec2::volumes::tests::a_row_of_another_zone_among_the_zone_s_own_leaves_the_zone_unlisted",
@@ -675,7 +702,7 @@ fn the_checkout_s_derived_lists_are_the_holder_s_less_the_named_tests_of_other_c
     );
     assert_eq!(
         sorted(&taken),
-        sorted(&LISTED_BY_ANOTHER_CRATE),
+        sorted(LISTED_BY_ANOTHER_CRATE),
         "a workspace record cites a test that a required target of another crate lists, so the \
          test left the holder's list. Check whether the holder's crate also holds a test function \
          of that id and which of the two the record means: the rule gives the id to the crate \

@@ -1638,6 +1638,7 @@ fn the_loop_ends_no_attach_of_a_volume_whose_record_names_another_shard() {
     let end = Step::End {
         shard: shard(1),
         host: candidate,
+        fenced: false,
     };
     let mut planned = None;
     for _ in 0..100 {
@@ -2024,6 +2025,7 @@ fn a_stuck_slot_host_whose_entry_binds_no_instance_keeps_its_attach_while_anothe
     let end = Step::End {
         shard: shard(1),
         host: candidate,
+        fenced: false,
     };
     let alarm = Verdict::Alarm(Reason::Binding);
     while cell.now_us - sighted_us < stuck_us + 50 * S {
@@ -2067,6 +2069,7 @@ fn a_stuck_entry_that_binds_no_instance_of_a_host_the_directory_does_not_list_is
     let end = Step::End {
         shard: shard(1),
         host: candidate,
+        fenced: false,
     };
     let alarm = Verdict::Alarm(Reason::Binding);
     let mut refusals = 0;
@@ -2128,6 +2131,7 @@ fn a_stuck_entry_that_binds_no_instance_is_refused_its_end_under_a_row_the_listi
     let end = Step::End {
         shard: shard(1),
         host: candidate,
+        fenced: false,
     };
     while cell.now_us - restarted < stuck_us + 50 * S {
         let at = cell.now_us;
@@ -2189,6 +2193,7 @@ fn a_listed_instance_that_no_entry_accounts_for_holds_the_end_of_a_listed_stuck_
     let end = Step::End {
         shard: shard(1),
         host: candidate,
+        fenced: false,
     };
     let mut refusals = 0;
     while cell.now_us - sighted_us < stuck_us + 50 * S {
@@ -2335,6 +2340,7 @@ fn refused_end(refused: Refused, writes: u32) -> (Cell, (VolumeId, u32), Step) {
     let end = Step::End {
         shard: shard(1),
         host: candidate,
+        fenced: false,
     };
     (cell, entry, end)
 }
@@ -2416,7 +2422,8 @@ fn reserve_beside(refused: Refused, writes: u32) {
     assert_ne!(
         Step::End {
             shard: shard(1),
-            host: slot.host
+            host: slot.host,
+            fenced: false
         },
         end
     );
@@ -2561,6 +2568,7 @@ fn a_stuck_peer_whose_row_names_the_owner_s_listed_instance_is_refused_its_end()
     let end = Step::End {
         shard: shard(1),
         host: peer,
+        fenced: false,
     };
     let mut seen = Vec::new();
     while cell.now_us - restarted < stuck_us + 100 * S {
@@ -2591,6 +2599,15 @@ fn a_stuck_peer_whose_row_names_the_owner_s_listed_instance_is_refused_its_end()
 
 #[test]
 fn an_end_of_an_unbound_entry_waits_unlisted_on_a_survey_without_a_volume_listing() {
+    unbound_end_waits_unlisted(false);
+}
+
+#[test]
+fn an_end_of_an_unbound_entry_waits_unlisted_on_a_survey_whose_volume_listing_comes_late() {
+    unbound_end_waits_unlisted(true);
+}
+
+fn unbound_end_waits_unlisted(late: bool) {
     let (mut cell, candidate, entry, sighted_us) =
         unrequestable_slot_host(|cell, candidate| rebind(cell, candidate, None));
     let stuck_us = cell.bounds.config().attach_stuck_us;
@@ -2600,14 +2617,16 @@ fn an_end_of_an_unbound_entry_waits_unlisted_on_a_survey_without_a_volume_listin
     let end = Step::End {
         shard: shard(1),
         host: candidate,
+        fenced: false,
     };
     let before = cell.volume(1);
-    cell.fixture.world.faults.volumes = true;
+    let faults = &mut cell.fixture.world.faults;
+    (faults.volumes, faults.late.1) = (!late, late);
     for _ in 0..3 {
         let at = cell.now_us;
         let (survey, outcomes) = cell.tick();
         let view = survey.observation().zone.as_ref().unwrap();
-        assert!(view.listing(volume(1)).is_none());
+        assert_eq!(view.listing(volume(1)).is_some(), late);
         assert!(survey.plan().steps.contains(&end), "{at}");
         let seen: Vec<(u64, Outcome)> = outcomes.into_iter().map(|outcome| (at, outcome)).collect();
         let waits = Some((Verdict::Wait(Reason::Unlisted), None));
@@ -2615,7 +2634,8 @@ fn an_end_of_an_unbound_entry_waits_unlisted_on_a_survey_without_a_volume_listin
     }
     assert_eq!(cell.volume(1), before);
 
-    cell.fixture.world.faults.volumes = false;
+    let faults = &mut cell.fixture.world.faults;
+    (faults.volumes, faults.late.1) = (false, false);
     let at = cell.now_us;
     let (_, outcomes) = cell.tick();
     let seen: Vec<(u64, Outcome)> = outcomes.into_iter().map(|outcome| (at, outcome)).collect();
@@ -2642,6 +2662,7 @@ fn an_end_step_over_a_record_that_moved_behind_its_survey_alarms_binding_where_t
     let end = Step::End {
         shard: shard(1),
         host: candidate,
+        fenced: false,
     };
     let survey = cell.survey();
     assert!(survey.plan().steps.contains(&end), "{:?}", survey.plan());
@@ -2678,6 +2699,7 @@ fn an_end_of_an_entry_that_binds_its_instance_advances_on_a_survey_without_a_vol
     let end = Step::End {
         shard: shard(1),
         host: candidate,
+        fenced: false,
     };
     cell.fixture.world.faults.volumes = true;
     let at = cell.now_us;
@@ -2837,6 +2859,7 @@ fn an_end_binds_an_unbound_entry_by_the_row_of_a_host_the_directory_places_in_an
     let end = Step::End {
         shard: shard(1),
         host: candidate,
+        fenced: false,
     };
     loop {
         let at = cell.now_us;
@@ -2940,6 +2963,7 @@ fn stuck_beside_an_unnamed_shard() -> (Cell, Host, Step) {
     let end = Step::End {
         shard: shard(1),
         host: candidate,
+        fenced: false,
     };
     (cell, candidate, end)
 }
@@ -3026,6 +3050,7 @@ fn a_slot_whose_end_the_plan_refuses_holds_no_unit_and_takes_no_attach_until_the
     let end = Step::End {
         shard: shard(1),
         host: candidate,
+        fenced: false,
     };
     let attaching = |step: &Step| matches!(step, Step::Attach { host, .. } if *host == candidate);
     let unit = |survey: &Survey| {
@@ -3083,6 +3108,7 @@ fn waiting_end_holds_no_unit(third: bool) {
     let end = Step::End {
         shard: shard(1),
         host: candidate,
+        fenced: false,
     };
     let unit = |survey: &Survey| {
         let mut rows = survey.plan().shards.iter();
@@ -3160,6 +3186,7 @@ fn capacity_end_beside(refused: Refused) {
     let freed = Step::End {
         shard: shard(1),
         host: third,
+        fenced: false,
     };
     let ends = |step: &&Step| matches!(step, Step::End { .. });
     let planned: Vec<&Step> = survey.plan().steps.iter().filter(ends).collect();
@@ -3242,11 +3269,13 @@ fn the_plan_names_its_refused_ends_by_shard_and_then_by_entry() {
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
+        fenced: &BTreeSet::new(),
     };
     let planned = plan(&observation, &context);
     let end = |number: u32, host: Host| Step::End {
         shard: shard(number),
         host,
+        fenced: false,
     };
     assert_eq!(planned.refused, [end(1, high), end(1, low), end(2, other)]);
     let ends = |step: &Step| matches!(step, Step::End { .. });
@@ -3302,6 +3331,7 @@ fn a_plan_under_warm_up_withholds_a_refused_end_and_the_first_tick_outside_it_re
     let end = Step::End {
         shard: shard(1),
         host: candidate,
+        fenced: false,
     };
     let alarm = Verdict::Alarm(Reason::Binding);
     let mut stuck_ticks = 0;
@@ -3345,6 +3375,7 @@ fn a_survey_that_plans_an_end_is_refused_behind_a_drain_of_its_host_and_the_next
     let end = Step::End {
         shard: shard(1),
         host: candidate,
+        fenced: false,
     };
     let before = cell.volume(1);
     let survey = cell.survey();
@@ -4585,6 +4616,7 @@ fn an_end_of_a_host_the_record_names_after_the_survey_is_refused_under_its_role(
         let end = Step::End {
             shard: shard(1),
             host: third,
+            fenced: false,
         };
         assert_eq!(survey.plan().steps, [end]);
         survey.edit().plan.steps.push(end);
@@ -4910,6 +4942,7 @@ fn a_draining_slot_host_keeps_its_slot_until_its_attach_is_ended() {
     let end = Step::End {
         shard: shard(1),
         host: first,
+        fenced: false,
     };
     assert_eq!(survey.plan().steps[0], end);
     assert!(survey.plan().steps.iter().any(reserving));
@@ -5107,6 +5140,7 @@ fn a_refused_end_whose_reread_withdraws_the_client_raises_its_alarm() {
     let end = Step::End {
         shard: shard(1),
         host: third,
+        fenced: false,
     };
     assert_eq!(survey.plan().steps, [end]);
     let mut client = owner(cell.store());
@@ -5444,6 +5478,7 @@ fn an_end_on_one_shard_is_no_loss_evidence_for_another_shards_slot() {
     let end = Step::End {
         shard: shard(1),
         host: held,
+        fenced: false,
     };
     let reserve = Step::Reserve {
         shard: shard(2),
@@ -5470,6 +5505,7 @@ fn a_lost_slot_host_whose_pair_key_refuses_its_end_keeps_its_attach_and_is_repla
     let end = Step::End {
         shard: shard(1),
         host: lost,
+        fenced: false,
     };
     let mut planned = false;
     for _ in 0..200 {
@@ -5571,6 +5607,7 @@ fn a_draining_slot_host_whose_pair_key_refuses_its_end_is_not_designated_and_its
     let end = Step::End {
         shard: shard(1),
         host: drained,
+        fenced: false,
     };
     assert!(!planned.contains(&end), "{planned:?}");
     assert!(cell.volume(1).enrolled(drained).is_some());
@@ -5599,6 +5636,7 @@ fn a_draining_slot_host_whose_entry_binds_no_instance_yields_its_slot_and_is_end
     let end = Step::End {
         shard: shard(1),
         host: drained,
+        fenced: false,
     };
     let mut seen = seen;
     for _ in 0..40 {

@@ -133,8 +133,11 @@ fn the_index_is_read_from_below_the_top_under_a_relative_git_dir_and_work_tree()
     // The directory above the work tree holds a second repository whose index passes, the one
     // that the relative variables name once Git's working directory is the work tree's top.
     let outer = |args: &[&str]| {
-        let mut git = repo.command("git");
-        let done = git.current_dir(&repo.temp).args(args).output();
+        let mut git = repo.command(crate::git_support::git_under(&repo.env));
+        let done = crate::git_support::unmaintained(&mut git)
+            .current_dir(&repo.temp)
+            .args(args)
+            .output();
         let done = done.expect("git starts");
         assert!(done.status.success(), "{args:?}: {done:?}");
     };
@@ -721,16 +724,66 @@ fn a_listed_path_with_a_dot_component_has_no_verdict() {
 
 const TIGHT: usize = 120 << 20;
 
+/// A blob within the reader's bound that the tool's memory cannot hold gets exit status 2 and
+/// one sentence, for the file read whole and for the file read by its first line where that
+/// line does not fit.
+///
+/// The tool starts under a limit `L` of 122,880 KiB on its address space, [`TIGHT`] bytes, and
+/// the staged blob holds `B` bytes: [`TIGHT`] behind one opening byte or two. `scripts/whole`
+/// is read whole by its path. `data/line` opens with `#!` and holds no line feed, so its first
+/// line is the whole blob. With `S` the address space the tool holds when it asks for the blob
+/// and `A` what the C library reserves beside it, the case rests on three inequalities:
+///
+/// - `B <= WHOLE`: 125,829,122 <= 134,217,728 bytes for the longer blob, on any host, so the
+///   blob passes the reader's bound.
+/// - `S + B > L`: `B` alone exceeds `L`, 125,829,121 > 125,829,120 bytes for the shorter blob,
+///   so the blob does not fit whatever the tool holds.
+/// - `S + A + margin <= L`: the tool reaches its judgment. `MALLOC_ARENA_MAX=1` makes `A` zero.
+///   The least limit under which the tool then reached its judgment bounds `S` from above. On
+///   aarch64 it was about 60 MiB for a dev-profile build and about 37 MiB for a build with the
+///   workspace lane's profile values, when this doc was written. On x86-64 an earlier build of
+///   the tool held at most about 69 MiB and about 42 MiB. `L` lies more than 40 MiB above each
+///   figure. `S` grows with the tool's binary, and the margin shrinks by as much.
+///
+/// The case takes these settings of the host out of its scratch repository's environment, with
+/// which the tool and its Git children start. `GLIBC_TUNABLES` and each name that opens with
+/// `MALLOC_`: an arena bound in `GLIBC_TUNABLES` overrides `MALLOC_ARENA_MAX`. `RUST_MIN_STACK`:
+/// it sizes the stack of each thread the tool starts. `LD_PRELOAD`, `LD_DEBUG` and `SHELLOPTS`:
+/// under them a preloaded library, the loader or the shell can write lines of their own to
+/// standard error. Other settings of the host still reach the tool.
+///
+/// Where glibc may make more than one arena, it can give an allocating thread an arena of its
+/// own. On a 64-bit host, as read with glibc 2.34, it asks for 128 MiB with no access, which
+/// `L` refuses, and then for 64 MiB, which `L` grants while the tool holds 57,344 KiB or less.
+/// glibc unmaps those 64 MiB again unless they start at a multiple of 64 MiB. A dev-profile
+/// build for aarch64 held about 55 MiB when its first thread started, read at the same head as the
+/// aarch64 figures above, so less than a thread's stack remained while they stood. A stack that the
+/// tool asks for in that time is refused, and the tool then ends with another sentence before
+/// it reads the blob. Where `L` refuses the 64 MiB as well, or glibc unmaps them before the
+/// tool asks for a stack, the tool reaches the blob.
 #[test]
 fn a_file_within_the_bound_that_fits_no_memory_has_no_verdict_in_one_line() {
     assert!(u64::try_from(TIGHT).is_ok_and(|tight| tight < WHOLE));
-    let repo = passing("no-python-tight");
+    let mut repo = passing("no-python-tight");
+    repo.env.retain(|(name, _)| {
+        let name = name.as_encoded_bytes();
+        let named: [&[u8]; 5] = [
+            b"GLIBC_TUNABLES",
+            b"RUST_MIN_STACK",
+            b"LD_PRELOAD",
+            b"LD_DEBUG",
+            b"SHELLOPTS",
+        ];
+        !name.starts_with(b"MALLOC_") && !named.contains(&name)
+    });
     repo.git(&["config", "core.bigFileThreshold", "1m"]);
     let unfit = |path: &str, opens: &[u8]| {
         let blob = filled_to(&repo, opens, TIGHT);
         repo.stage("100644", &blob, path.as_bytes());
         let run = finished(spawn_with_input(
-            limited(&repo, "122880").arg("--staged"),
+            limited(&repo, "122880")
+                .env("MALLOC_ARENA_MAX", "1")
+                .arg("--staged"),
             "",
         ));
         let size = opens.len() + TIGHT;
