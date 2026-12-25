@@ -898,6 +898,7 @@ fn a_fuzz_log_keeps_the_digest_of_the_bytes_its_completion_read() {
     // replacement bytes.
     fs::write(evidence.join("run.txt"), frame.replace("500", "900")).unwrap();
     fs::write(evidence.join("wire.txt"), "fuzz: other\n").unwrap();
+    let mut opens = Opens::own(&evidence);
     for name in ["run.txt", "wire.txt"] {
         let fault = logs.read(name, 1 << 20).unwrap_err().to_string();
         assert_eq!(
@@ -905,6 +906,7 @@ fn a_fuzz_log_keeps_the_digest_of_the_bytes_its_completion_read() {
             format!("Crash: the receipt reads {name} for its content a second time")
         );
     }
+    assert_eq!(opens.counted(), BTreeMap::new());
     assert_eq!(logs.frame.as_deref(), Some(frame.as_bytes()));
     for (name, read) in [
         ("run.txt", frame),
@@ -933,6 +935,7 @@ fn a_name_read_for_its_content_keeps_its_first_digest_and_is_read_no_second_time
     // Another run replaces the one read, and the absent exit code appears.
     fs::write(evidence.join("run.txt"), RUN.replace("a::two", "a::six")).unwrap();
     fs::write(evidence.join("exit.txt"), "0\n").unwrap();
+    let mut opens = Opens::own(&evidence);
     for name in ["run.txt", "exit.txt"] {
         let fault = held.bytes(name).unwrap_err().to_string();
         assert_eq!(
@@ -949,6 +952,7 @@ fn a_name_read_for_its_content_keeps_its_first_digest_and_is_read_no_second_time
         );
         assert_eq!(held.digest("exit.txt").unwrap(), None);
     }
+    assert_eq!(opens.counted(), BTreeMap::new());
     // A name first asked for its digest is read then, once.
     fs::write(evidence.join("pins.txt"), "rustc 1.99.0\n").unwrap();
     let pins = python::hexdigest(b"rustc 1.99.0\n");
