@@ -5,7 +5,8 @@
 //! The incarnation function writes on the owner's thread and returns nothing of a writer's answer, so each
 //! descriptor stands behind a handoff that takes a line whole or refuses it without a wait, and the run reads
 //! the handoffs' tallies at its end, each behind its handoff's own end: an end whose lines were not all
-//! taken and written whole says so by its status and by one line on standard error. The three signals a
+//! taken and written whole says so by one line on standard error and, but for the three ends that keep
+//! their own ([`written`]), by its status. The three signals a
 //! write to a descriptor can be answered with are ignored for the process ahead of every lab word, by the
 //! binary's entry, so a refused write fails as a write on every thread.
 
@@ -92,12 +93,14 @@ fn said(mut err: &Handoff, line: impl std::fmt::Display) {
     let _ = err.write(format!("kestrike-owner: run: {line}\n").as_bytes());
 }
 
-/// The end of an incarnation that ended `end` and whose handoffs counted `tallies`: [`End::Unwritten`] where
-/// a line was refused, failed or was left unwritten, except behind the end of a store cycle, which keeps its
-/// own status, and `end` otherwise.
+/// The end of a run that ended `end` and whose handoffs counted `tallies` at its end: the one rule for the
+/// status behind an unwritten line. Three ends keep their own status whatever the tallies read: a start
+/// that ended short and a mark of the boot opened nothing, and the end of a store cycle tells its starter
+/// to reset. Every other end is [`End::Unwritten`] where a line was refused, failed or was left unwritten,
+/// and `end` otherwise.
 pub(crate) fn written(end: End, (out, err): (Tally, Tally)) -> End {
     match end {
-        End::Cycle => end,
+        End::Failed | End::Marked | End::Cycle => end,
         _ if out.whole() && err.whole() => end,
         _ => End::Unwritten,
     }

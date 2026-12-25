@@ -48,9 +48,10 @@
 //!   handoffs behind a bounded wait for their drain threads, standard output's first, so a line a handoff
 //!   took is written before the process ends, the open's line among them. The stop guard stands from ahead
 //!   of the bind until behind that drain, so a stop request inside the run's end sets its flag and ends no
-//!   process ahead of its lines and its status. An end whose lines were not all
-//!   written whole says so by its status, and by one line on standard error that names standard output's
-//!   last tally, which stands behind that handoff's end, where standard error still takes a line.
+//!   process ahead of its lines and its status. An end whose lines were not all written whole says so by
+//!   one line on standard error that names standard output's last tally, which stands behind that
+//!   handoff's end, where standard error still takes a line, and by its status, but for the three ends
+//!   that keep their own (`lines::written`).
 
 use std::ffi::OsString;
 use std::fmt::Display;
@@ -251,16 +252,11 @@ pub(crate) fn guarded<T>(
 
 /// Ends a run behind its handoffs (DRAINED): offers `line` as the run's last line, ends standard output's
 /// handoff and then standard error's behind their bounded waits, with one more line on standard error where
-/// a line was not written whole (`Lines::finish`), and returns the status. A start that ended short, or on
-/// the mark, opened nothing, and its status is its own; every other end whose lines were not all written
-/// whole ends with the status that says so.
+/// a line was not written whole (`Lines::finish`), and returns the status of the end as the one rule for
+/// an unwritten line reads it from the end and the tallies (`lines::written`).
 pub(crate) fn finished(end: End, line: impl Display, lines: Lines) -> u8 {
     lines.say(line);
-    let tallies = lines.finish();
-    match end {
-        End::Failed | End::Marked => end.status(),
-        _ => written(end, tallies).status(),
-    }
+    written(end, lines.finish()).status()
 }
 
 /// What a start built ahead of its first lock, store, device or port.
