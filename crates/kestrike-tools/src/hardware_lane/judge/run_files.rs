@@ -31,13 +31,19 @@
 //! null, as a role with no observer directory writes it, has a defect beside any log.
 //!
 //! A transcript is opened and not read, so a case's summary and witnesses are not counted again
-//! from it. Each open follows links. The log is read with no lock, behind the run: a judge started
-//! while a role still appends can read a part of a line, which is a log that cannot be read.
+//! from it. Each recorded case claims its pair of transcripts once for a whole judgment, by the
+//! identity of the receipt's directory and the case's stem, and a second case or receipt that
+//! names the same pair has a defect: two receipts laid in one directory whose cases share a stem
+//! are not both credited by one pair. A pair copied beside a receipt that stands alone in its
+//! directory is still credited. Each open follows links. The log is read with no lock, behind the
+//! run: a judge started while a role still appends can read a part of a line, which is a log that
+//! cannot be read.
 
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
-use std::fs::{File, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::Read;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
 use crate::hardware_lane::record::keyed;
@@ -54,6 +60,12 @@ const TRANSCRIPTS: [(&str, &str); 2] =
 
 /// The observer directory's name under a sweep's artifacts directory where the sweep is given none.
 const OBSERVER: &str = "observer";
+
+/// The pairs of transcripts the cases of one judgment have claimed, each by the identity of the
+/// receipt's directory, its device and inode, and the case's stem. The identity is the directory's
+/// own, so another spelling of its path and a link to it name the same claim; a transcript's own
+/// inode is no part of it.
+pub(super) type Claims = BTreeSet<((u64, u64), String)>;
 
 /// The exit events of one role in the observer's log of its episode, each the object its line
 /// holds, and the log's path as a reason writes it.
@@ -74,15 +86,19 @@ struct Exits {
 /// 1. The standard output transcript `<stem>.stdout` and the standard error transcript
 ///    `<stem>.stderr` in the receipt's own directory, with the stem [`artifact_name`] gives the
 ///    case's `id`. Each must open, through any links, as a regular file; neither is read.
-/// 2. The log `../observer/<episode>.jsonl` from that directory, for an `episode` that is one file
+/// 2. The claim of that pair in `claims`, which the caller keeps for one whole judgment: the
+///    identity of the receipt's directory with the stem. A case that names a pair another case of
+///    the judgment has claimed, of this receipt or of one read ahead of it, has a defect. Two
+///    stems in one directory are two claims, and so is one stem in two directories.
+/// 3. The log `../observer/<episode>.jsonl` from that directory, for an `episode` that is one file
 ///    name by [`is_episode_name`]. It must open as a regular file of UTF-8 text whose nonblank lines
 ///    are each one JSON document that repeats no member of an object, with `\r\n` and `\r` read as
 ///    `\n`. A line of another role's event that repeats a member leaves this receipt with the defect
 ///    too.
-/// 3. The log's events of kind `exit` that carry the section's `episode`, `profile` and `role` and
+/// 4. The log's events of kind `exit` that carry the section's `episode`, `profile` and `role` and
 ///    the case's `id`. One must stand, and the `status` of each must equal the case's `exit`, an
 ///    absent member read as null.
-/// 4. The case's `end`: the exit event the lane's observer appended for the case, which the role
+/// 5. The case's `end`: the exit event the lane's observer appended for the case, which the role
 ///    wrote whole into the receipt, and null where the role ran with no observer directory. It must
 ///    be an object, and one of those events of the log must equal it in every member. The log then
 ///    holds the exit event of the receipt's own run, where an event of another run of the role
@@ -94,12 +110,18 @@ struct Exits {
 /// their order. `defect` rests on none of that: an absent section, `cases` other than an array that
 /// holds a case, and a case whose `id` is no text or whose stem is no single file name are defects
 /// too.
-pub(super) fn defect(receipt: &Path, section: Option<&Object>) -> Option<Text> {
+pub(super) fn defect(
+    receipt: &Path,
+    section: Option<&Object>,
+    claims: &mut Claims,
+) -> Option<Text> {
     let run = receipt.parent().unwrap_or(Path::new(""));
     let found = match keyed(section, "cases") {
         Value::Array(cases) if !cases.is_empty() => {
             let exits = exits(run, section);
-            cases.iter().find_map(|case| case_defect(run, case, &exits))
+            let directory = identity(run);
+            let mut cases = cases.iter();
+            cases.find_map(|case| case_defect(run, case, &exits, &directory, claims))
         }
         _ => Some(Text::from("the receipt records no case")),
     };
@@ -107,9 +129,31 @@ pub(super) fn defect(receipt: &Path, section: Option<&Object>) -> Option<Text> {
     found.map(|defect| text!("role ", role, " uncredited by its run's files: ", defect))
 }
 
-/// The first defect of the recorded case `case` among the files of the run directory `run` and the
-/// role's exit events `exits`, as [`defect`] orders them.
-fn case_defect(run: &Path, case: &Value, exits: &Result<Exits, Text>) -> Option<Text> {
+/// The identity of the directory `run`: its device and inode behind every link. An empty path is
+/// the working directory.
+///
+/// # Errors
+///
+/// `identity` returns the text of the status read's error.
+fn identity(run: &Path) -> Result<(u64, u64), String> {
+    let run = match run.as_os_str().is_empty() {
+        true => Path::new("."),
+        false => run,
+    };
+    let held = fs::metadata(run).map_err(|error| error.to_string())?;
+    Ok((held.dev(), held.ino()))
+}
+
+/// The first defect of the recorded case `case` among the files of the run directory `run`, of the
+/// identity `directory`, the claims `claims` of the judgment's earlier cases and the role's exit
+/// events `exits`, as [`defect`] orders them. A case whose two transcripts open claims them.
+fn case_defect(
+    run: &Path,
+    case: &Value,
+    exits: &Result<Exits, Text>,
+    directory: &Result<(u64, u64), String>,
+    claims: &mut Claims,
+) -> Option<Text> {
     let entry = shape::object(case).ok();
     let id = keyed(entry, "id");
     let named = shape::string(id).ok();
@@ -133,6 +177,30 @@ fn case_defect(run: &Path, case: &Value, exits: &Result<Exits, Text>) -> Option<
             ));
         }
     }
+    let own = match directory {
+        Ok(directory) => (*directory, stem),
+        Err(cause) => {
+            let at = shown(run);
+            return Some(text!(
+                name,
+                " has no transcripts of its own: the directory ",
+                at,
+                " cannot be read: ",
+                cause
+            ));
+        }
+    };
+    if claims.contains(&own) {
+        let (stem, at) = (Text::from(own.1.as_str()).repr(), shown(run));
+        return Some(text!(
+            name,
+            " has no transcripts of its own: a case judged ahead of it claims the stem ",
+            stem,
+            " in ",
+            at
+        ));
+    }
+    claims.insert(own);
     let exits = match exits {
         Ok(exits) => exits,
         Err(cause) => return Some(text!(name, " has no exit event: ", cause)),

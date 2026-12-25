@@ -1866,7 +1866,10 @@ fn revision_of(name: &str) -> &'static str {
 /// case id, so their transcripts carry one name in two run directories. With the first owner's exit
 /// event retold as an exit of 0 the judge refuses that owner by both values, and with the second
 /// owner's standard error transcript gone it refuses that owner by that path while the first owner
-/// keeps the transcript of the same name.
+/// keeps the transcript of the same name. Laid in one directory, the three receipts of the killed
+/// set stand beside one pair of transcripts for the two owners, with both owners' recorded exit
+/// events in the log: the judge turns the second owner's claim of that pair back, where a judge
+/// that opens a pair for each receipt credits both owners by it.
 #[test]
 fn a_whole_set_credits_with_the_files_of_each_run_beside_its_receipt() {
     let paired = ["@run:paired-owner", "@run:paired-client"];
@@ -1953,6 +1956,35 @@ fn a_whole_set_credits_with_the_files_of_each_run_beside_its_receipt() {
     refused(
         "owner-b",
         format!("has no standard error transcript at {lost}: {GONE}"),
+    );
+    let mut flat = Written::new();
+    let flattened = [
+        "@receipt:killed-client-a",
+        "@receipt:killed-owner-a",
+        "@receipt:killed-owner-b",
+    ];
+    let args = set(&mut flat, kill, None, &flattened);
+    let run = resolved(&flat.scratch.0);
+    let log = planted_log(&run.join(format!("../observer/{episode}.jsonl")));
+    for role in ["owner-a", "owner-b"] {
+        let ended = format!(r#""role": "{role}""#);
+        assert!(log.lines().any(|line| line.contains(&ended)), "{role}");
+    }
+    let stem = case("killed-owner-b").replace("::", "-");
+    for extension in ["stdout", "stderr"] {
+        assert!(run.join(format!("{stem}.{extension}")).is_file());
+    }
+    let judged = judged(&args);
+    let at = shown(&run);
+    let defect = format!(
+        "has no transcripts of its own: a case judged ahead of it claims the stem '{stem}' in {at}"
+    );
+    let reason = uncredited("owner-b", case("killed-owner-b"), &defect);
+    let line = format!("host-pair-two-owners-sigkill: not credited: {reason}\n");
+    assert_eq!(
+        (judged.code, judged.out.as_str(), judged.err.as_str()),
+        (1, line.as_str(), ""),
+        "two owners beside one pair of transcripts"
     );
 }
 
@@ -2612,7 +2644,8 @@ fn the_reads_refuse_a_section_the_pass_refuses() {
     let unlisted = "the receipt records no case";
     let unnamed = |id: &str| format!("a recorded case names no transcript by its id {id}");
     assert_eq!(
-        super::run_files::defect(receipt, None).map(|defect| defect.to_string()),
+        super::run_files::defect(receipt, None, &mut Default::default())
+            .map(|defect| defect.to_string()),
         Some(format!(
             "role None uncredited by its run's files: {unlisted}"
         ))
@@ -2626,7 +2659,8 @@ fn the_reads_refuse_a_section_the_pass_refuses() {
         (r#"[{"id": "a/b"}]"#, unnamed("'a/b'")),
     ] {
         let section = parsed(&format!(r#"{{"role": "owner", "cases": {cases}}}"#));
-        let found = super::run_files::defect(receipt, Some(object(&section)));
+        let found =
+            super::run_files::defect(receipt, Some(object(&section)), &mut Default::default());
         assert_eq!(
             found.map(|defect| defect.to_string()),
             Some(format!(

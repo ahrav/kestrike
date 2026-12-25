@@ -249,7 +249,10 @@ const OPTIONS: [Opt; 5] = [
 /// empty. It then judges the receipts with [`judge_profile`] under that revision. Where that judgment
 /// leaves no reason, `judge` reads the files of each role's run beside its receipt, in the order of
 /// the receipt paths, and the first defect of each receipt is a reason: a case's standard output or
-/// standard error transcript that does not open as a regular file in the receipt's own directory; an
+/// standard error transcript that does not open as a regular file in the receipt's own directory; a
+/// pair of transcripts that another case of the same judgment has claimed, by the identity of that
+/// directory and the case's stem, as two receipts laid in one directory claim one pair where their
+/// cases share a stem; an
 /// `episode` that is no log's name by [`is_episode_name`](crate::hardware_lane::is_episode_name),
 /// for which no log is opened; and an observer's log `../observer/<episode>.jsonl` from that
 /// directory that cannot be read, holds no exit event of the case, holds one whose `status` is not
@@ -274,7 +277,8 @@ const OPTIONS: [Opt; 5] = [
 /// reads each observer's log whole at the places that file's path, the receipt's `episode` and the
 /// `id`s of its cases name, so the caller trusts the receipt's directory and the directory
 /// `observer` beside it as well: a receipt copied beside another run's files is held to those
-/// files.
+/// files, and a pair of transcripts copied beside a receipt that stands alone in its directory is
+/// credited.
 ///
 /// # Errors
 ///
@@ -417,9 +421,10 @@ fn judged<E: fmt::Display, R: fmt::Display>(
         Some(&revision),
     )?;
     if reasons.is_empty() {
-        let read = places.iter().zip(&receipts);
-        reasons
-            .extend(read.filter_map(|(place, receipt)| run_files::defect(place, section(receipt))));
+        let mut claims = run_files::Claims::new();
+        for (place, receipt) in places.iter().zip(&receipts) {
+            reasons.extend(run_files::defect(place, section(receipt), &mut claims));
+        }
     }
     if !reasons.is_empty() {
         let reasons = Text::join("; ", &reasons);
