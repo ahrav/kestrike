@@ -45,8 +45,8 @@ pub(crate) enum End {
     /// tallies, and the line ahead of it the end.
     Unwritten = 8,
     /// A store request ended unknown or failed as unavailable, or no proof stands that none did (the
-    /// incarnation returned no store client, or an exit of it unwound): the cycle ended, and the next start
-    /// follows a reset.
+    /// incarnation returned no store client, an exit of it unwound, or the process kept a panic, also one
+    /// that stood in no store call): the cycle ended, and the next start follows a reset.
     Cycle = 9,
     /// The admission of the boot's mark refused the start, with no memory of the dataplane taken and no
     /// device touched: a mark of the running boot stands; a mark stands and the host's boot id was not read;
@@ -111,8 +111,8 @@ pub(crate) const ENDS: [(End, u8, &str); 11] = [
     (
         End::Cycle,
         End::Cycle.status(),
-        "a store request ended unknown or failed as unavailable, or the cycle's end is not proven; the \
-         next start follows a reset",
+        "a store request ended unknown or failed as unavailable, or the cycle's end is not proven, as \
+         behind any panic the process contained; the next start follows a reset",
     ),
     (
         End::Marked,

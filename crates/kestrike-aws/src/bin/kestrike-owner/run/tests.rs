@@ -80,8 +80,8 @@ const USAGE: &str = concat!(
     "recovery ran\n",
     "  8  a line of the run was not written whole; the last line on standard error names the tallies of ",
     "the two streams, and the line ahead of it the end\n",
-    "  9  a store request ended unknown or failed as unavailable, or the cycle's end is not proven; the ",
-    "next start follows a reset\n",
+    "  9  a store request ended unknown or failed as unavailable, or the cycle's end is not proven, as ",
+    "behind any panic the process contained; the next start follows a reset\n",
     "  10  the mark of the boot in the state directory refused the start, with no memory of the dataplane ",
     "taken and no device touched: a mark of this boot stands that no proven stop lifted, or the mark ",
     "cannot be read, told stale or removed; the run's line says which refusal it is, and names the reboot ",
@@ -1246,21 +1246,39 @@ fn an_incarnation_ends_by_its_exit_by_a_store_cycle_s_end_or_as_a_waiting_role()
 /// back with a tally that names no end and exits that did not unwind, a park's end by a changed role among
 /// them. It is ended where the tally or a turn names an end, and the whole tally is read first: a turn that
 /// read an unavailable read does not hide the unknown write the tally holds. It is not proven where the
-/// incarnation returned no client, where its exit unwound, and where its park ended on an unwind. A
-/// reading that takes a lost client for a tally that names no end, and one that reads an unwound exit as
-/// every rerun, each fail it.
+/// incarnation returned no client, where its exit unwound, where its park ended on an unwind, and where
+/// the process kept a panic: a store job that panicked on the lane's thread counts nothing in the tally,
+/// and a stop request or a later tenure can end its incarnation with a clean client and an exit that did
+/// not unwind. A reading that takes a lost client for a tally that names no end, one that reads an unwound
+/// exit as every rerun, and one that reads a stopped or deposed end behind a kept panic as whole each fail
+/// it.
 #[test]
 fn a_run_reads_its_cycle_as_whole_only_behind_a_returned_client_and_exits_that_did_not_unwind() {
     let clean = Some(None);
     let changed = Exit::Rerun(Rerun::RoleChanged);
     let unwound = Exit::Rerun(Rerun::Unwound);
-    let read = Cycle::read;
+    let read = |seen, tallied, exit: &Exit, left| Cycle::read(seen, tallied, exit, left, false);
     assert_eq!(read(None, clean, &Exit::Stopped, None), Cycle::Whole);
     assert_eq!(read(None, clean, &changed, None), Cycle::Whole);
     assert_eq!(
         read(None, clean, &Exit::Retired, Some(&changed)),
         Cycle::Whole
     );
+    // The process kept a panic: a store call may stand behind it that no tally counted.
+    for exit in [Exit::Stopped, Exit::Deposed, changed.clone()] {
+        let kept = Cycle::read(None, clean, &exit, None, true);
+        assert_eq!(kept, Cycle::Unproven, "{exit:?}");
+    }
+    let parked = Cycle::read(None, clean, &Exit::Retired, Some(&Exit::Stopped), true);
+    assert_eq!(parked, Cycle::Unproven);
+    let named = Cycle::read(
+        None,
+        Some(Some(CycleEnd::Unknown)),
+        &Exit::Stopped,
+        None,
+        true,
+    );
+    assert_eq!(named, Cycle::Ended(CycleEnd::Unknown));
 
     let (unknown, unavailable) = (CycleEnd::Unknown, CycleEnd::Unavailable);
     let ended = [

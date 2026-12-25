@@ -35,10 +35,11 @@
 //!   park behind an exit holds the client inside the incarnation function, so an end a parked
 //!   incarnation's requests name is read only when that park ends. What the library's reading of a tally
 //!   leaves to the tenure's caller is decided here ([`Cycle::read`]): an incarnation that returns no store
-//!   client, and an exit of the incarnation or of its park that unwound, behind which a store call may
-//!   stand that no tally counted, hold no proof that the cycle named no end, and the run ends as behind an
-//!   end of the cycle. The client's alarm behind a failed watermark write follows a request whose own
-//!   outcome the client knows, and its run ends by its exit.
+//!   client, an exit of the incarnation or of its park that unwound, and a process that kept a panic, a
+//!   store job's on the lane's thread among them, behind each of which a store call may stand that no
+//!   tally counted, hold no proof that the cycle named no end, and the run ends as behind an end of the
+//!   cycle. The client's alarm behind a failed watermark write follows a request whose own outcome the
+//!   client knows, and its run ends by its exit.
 //! - TURNS-GO-ON: the turn clock is boot time in microseconds and never stands still ([`Turns`]). A suspend
 //!   the boot clock detects is acknowledged at the reading that meets it, so the clock goes on with the
 //!   suspended time counted. A clock that gives no reading behind that is failed for the incarnation's
@@ -89,6 +90,7 @@ use kestrike::storage::store::{Client, Store, WatermarkLog};
 use kestrike::storage::{BootClock, CpuSet, LinuxPlatform, ServingClock, SpdkAttachError, Storage};
 
 use super::hold::hold;
+use super::lines::kept_panic;
 use super::stage::Stage;
 
 /// The tries of the `Starting` publication and of each hand-over of a final status: no agent takes a status
@@ -151,11 +153,14 @@ pub(crate) enum Outcome {
 /// What a run holds of its store cycle at its incarnation's end (CYCLE-ENDS-THE-RUN).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Cycle {
-    /// The returned client's whole tally names no end, and no exit unwound: the cycle goes on.
+    /// The returned client's whole tally names no end, no exit unwound and the process kept no panic: the
+    /// cycle goes on.
     Whole,
     /// A request of the incarnation ended unknown or failed as unavailable.
     Ended(CycleEnd),
-    /// No proof stands that the cycle named no end.
+    /// No proof stands that the cycle named no end: no client came back, an exit unwound, or the process
+    /// kept a panic. A panic that stood in no store call ends the cycle the same way, on the safe side: the
+    /// kept text does not say where a panic stood.
     Unproven,
 }
 
@@ -164,20 +169,23 @@ impl Cycle {
     /// `tallied` is the reading of the returned client's whole tally, `None` where the incarnation returned
     /// no client; `exit` and `left` are its exit and its park's end. The whole tally is read first: it
     /// holds every request the client returned, a turn's reading among them. Where neither names an end,
-    /// the cycle is whole only behind a client that came back and exits that did not unwind: a fallback
-    /// that unwound ends its incarnation unwound as well.
+    /// the cycle is whole only behind a client that came back, exits that did not unwind and a process
+    /// that kept no panic (`panicked`). A fallback that unwound ends its incarnation unwound as well. A
+    /// store job that panicked on the lane's thread is contained there and counts nothing in the tally,
+    /// and its incarnation can end by a stop request or by an exit the owner's state names first, so the
+    /// exit alone does not show it: the process's kept panic does.
     pub(crate) fn read(
         seen: Option<CycleEnd>,
         tallied: Option<Option<CycleEnd>>,
         exit: &Exit,
         left: Option<&Exit>,
+        panicked: bool,
     ) -> Self {
         let unwound = |ended: &Exit| matches!(ended, Exit::Rerun(Rerun::Unwound));
+        let unproven = tallied.is_none() || unwound(exit) || left.is_some_and(unwound) || panicked;
         match tallied.flatten().or(seen) {
             Some(end) => Self::Ended(end),
-            None if tallied.is_none() || unwound(exit) || left.is_some_and(unwound) => {
-                Self::Unproven
-            }
+            None if unproven => Self::Unproven,
             None => Self::Whole,
         }
     }
@@ -522,7 +530,13 @@ where
             let outcome = match parking.get() {
                 Parking::Standby => Outcome::Standby,
                 Parking::Unstopped | Parking::Stopped => Outcome::Ended {
-                    cycle: Cycle::read(cycle.get(), tallied, &exit, left.as_ref()),
+                    cycle: Cycle::read(
+                        cycle.get(),
+                        tallied,
+                        &exit,
+                        left.as_ref(),
+                        kept_panic().is_some(),
+                    ),
                     exit,
                     left,
                     install,
