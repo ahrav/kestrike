@@ -32,7 +32,7 @@ mod verification {
     //!
     //! Bounds of the two: two places; [`LOAN_STEPS`] symbolic steps for the loans and [`STEPS`] for the kept values, each harness at an unwinding of its steps plus one; a token's slot and a ticket's entry range one past the table, since a wider index names no place, and a generation over every value of its 64 bits, so a history reaches a place's second loan, a stale token of its first and a token whose low half alone is a held loan's. The loans' fifth step lets a spent token's `back` meet its place's later loan while that loan is out, which four steps reach only while the later loan is held. The record array the loans stand on has proofs of its own, of its generations and its retirement; a loan's place is not retired within these bounds. Six checks of each of the two read unreachable, each an overflow check inside the standard library's own code (a vector's growth, the allocator's, a pointer's alignment test, an absolute difference and a format's arguments) and none an assertion of a harness.
 
-    use super::super::KeyFunction;
+    use super::super::config::KeyFunction;
     use super::abi::{self, Client, Config, CountersRecord, Peer, Pool, VERSION};
     use super::checks::{counted, head_words, placed, sized};
     use super::tables::{Kept, Loans};

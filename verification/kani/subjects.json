@@ -126,6 +126,7 @@
    "crates/kestrike/src/native/hosted/boundary/abi.rs",
    "crates/kestrike/src/native/hosted/boundary/checks.rs",
    "crates/kestrike/src/native/hosted/boundary/tables.rs",
+   "crates/kestrike/src/native/hosted/config.rs",
    "crates/kestrike/src/storage/mod.rs"
   ],
   "crates/kestrike/src/net/activation.rs": [],
