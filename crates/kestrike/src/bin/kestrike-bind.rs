@@ -5079,6 +5079,8 @@ mod tests {
             (writer, true, false),
             (0, false, false),
             (0, false, true),
+            (writer, false, true),
+            (writer, true, true),
         ]
         .map(|(waited, stopped, overdue)| reaped(waited, writer, stopped, overdue));
         assert_eq!(
@@ -5090,9 +5092,11 @@ mod tests {
                 Reaped::Killed(3),
                 Reaped::Wait,
                 Reaped::Killed(5),
+                Reaped::Ended,
+                Reaped::Killed(3),
             ],
-            "a failed wait, a failed wait past the deadline, an exit, a stop, a running writer, and one past \
-             the deadline"
+            "a failed wait, a failed wait past the deadline, an exit, a stop, a running writer, one past \
+             the deadline, an exit that the wait reaped at or behind the deadline, and a stop read there"
         );
     }
 
