@@ -189,10 +189,12 @@ const RECEIPT: &str = "this run is no verdict on the volume: a line of its recei
 
 const STALE_SESSION: &str = "a valid root slot of the volume holds a session at or above the one this run took from the soak store in the state directory's soak-store directory, so that store is not the one that last attached the volume. Do not repeat the run under this store: each run raises its session, so a repeat passes once the count is above the volume's, and the volume then holds the sessions of two stores. Restore the soak-store of the state directory that last attached the volume, or bind a replacement volume into a new state directory; zeroing the root slots leaves its payload records under sessions a new store would issue again";
 
+const HELD_BACK: &str = "this run wrote no byte to the volume. Its root slots hold no root of this cache and its first format was held back: a root slot holds bytes that are not this cache's, a Btrfs or ZFS signature stands in the volume's first 262144 bytes, or a read of those bytes failed. The volume can be another owner's, as a mistyped volume ID binds it, so compare the volume in the receipt's run line with the volume meant. Keep the receipt, the volume and its binding as they stand: start no run, release, bind, zeroing or reboot for this volume, and escalate with this failure's lines and the receipt. This is the one ending whose escalation can order a zeroing, for the volume meant alone and behind a read of its namespace under the kernel's nvme driver (lsblk -f, blkid -p; a read that finds no signature shows no empty volume): the volume's first 262144 bytes, and then a new bind. A store that stopped inside its own first format asks for none, since its record holds the format pending and its next run formats again. A next run at the same receipt path replaces the receipt at its first write";
+
 macro_rules! format_mismatch {
     ($($tail:literal)?) => {
         concat!(
-            "the volume's root slots record another metadata layout or format. Zeroing the root area, the volume's first 32768 bytes, where every layout of this build puts both root slots, discards its recovery state and every object its payload holds, so zero it only for a volume whose contents may go, while kestrike-bind --release has returned it to its kernel driver, and only under the soak store that last attached the volume: the next run formats it under that store's next session, which is above every session its leftover payload records carry. A volume this store did not last attach is replaced, and its replacement takes a new state directory"
+            "the volume's root slots record another metadata layout or format. Zeroing the root area, the volume's first 32768 bytes, where every layout of this build puts both root slots, discards its recovery state and every object its payload holds, so zero it only for the volume this state directory was bound for, never for one that can be another owner's, and only where its contents may go, while kestrike-bind --release has returned it to its kernel driver, and only under the soak store that last attached the volume: the next run formats it under that store's next session, which is above every session its leftover payload records carry. A volume this store did not last attach is replaced, and its replacement takes a new state directory"
             $(, $tail)?
         )
     };
@@ -233,8 +235,8 @@ impl SoakFailure {
                     "the volume's root slots are blank while the soak store in the state directory's soak-store directory holds a committed label of this volume, as a zeroing behind that label leaves it. The label stays with the store: restore the volume the store last attached, or replace the volume, and its replacement takes a new state directory; zeroing the root slots leaves its payload records under sessions a new store would issue again"
                 }
                 MetadataOutcome::StaleSession => STALE_SESSION,
+                MetadataOutcome::Unformatted => HELD_BACK,
                 MetadataOutcome::Bootstrapping
-                | MetadataOutcome::Unformatted
                 | MetadataOutcome::Open
                 | MetadataOutcome::SlotUnreadable { .. }
                 | MetadataOutcome::Unsupported { .. }

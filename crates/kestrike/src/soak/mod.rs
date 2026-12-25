@@ -559,11 +559,12 @@ fn end_residency(
 impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     pub fn new(
         storage: &'s Storage<P>,
-        volume: Volume<'s, 'a, P, D>,
+        mut volume: Volume<'s, 'a, P, D>,
         reader: Registration<'s, P>,
         config: SoakConfig,
         receipt: W,
     ) -> Self {
+        volume.guard_first_format();
         // A `poll_storage` call can emit up to one chunk and one outcome per read operation. It applies terminals while the output has at least two spare slots.
         let events = (2 * volume.read_shape().read_ops as usize + 2).max(8);
         Self {
@@ -757,15 +758,18 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             }
         }
         let paused = self.observed_pause();
+        let looking = self.volume.looking();
         let outcome = if paused {
             self.paused_turns += 1;
             self.pause();
+            Ok(())
+        } else if looking {
             Ok(())
         } else {
             self.act()
         };
         self.poll_with(records.as_deref_mut());
-        self.stepped += u32::from(!paused);
+        self.stepped += u32::from(!paused && !looking);
         if outcome.is_err() {
             self.refused += 1;
             self.fail(SoakFailure::Inconclusive);
@@ -1159,6 +1163,9 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         }
         let outcome = match self.volume.metadata_outcome() {
             MetadataOutcome::Unformatted if records.is_none() && self.enrolled => None,
+            MetadataOutcome::Unformatted if self.volume.first_format_barred() => {
+                Some(MetadataOutcome::Unformatted)
+            }
             MetadataOutcome::Unformatted => {
                 self.format(records);
                 None
