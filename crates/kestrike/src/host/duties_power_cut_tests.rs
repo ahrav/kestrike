@@ -2621,7 +2621,7 @@ fn a_cut_before_a_cold_tenure_s_first_named_checkpoint_restarts_cold_and_a_later
     let unnamed: Vec<&Row> = swept.rows.iter().filter(|row| !row.named).collect();
     assert!(unnamed.iter().any(|row| row.ledger > 0));
     assert!(
-        unnamed.iter().all(|row| row.prefix == Some(0)),
+        (unnamed.iter()).all(|row| row.prefix.is_some() && row.shown == 0),
         "{unnamed:#?}"
     );
 }
@@ -3462,6 +3462,47 @@ fn a_key_under_an_unacknowledged_cover_restarts_missing_or_at_the_value_of_the_s
     assert_eq!(
         marks,
         ["COVERED: object 1 is served behind an acknowledged INVALIDATE"]
+    );
+    let k = 9_u8;
+    let other = sized(k, 2, 40);
+    let start: Held = [(n, kept.clone()), (k, other.clone())].into();
+    let acked = [
+        Mutation::Invalidate(n),
+        Mutation::Invalidate(k),
+        Mutation::Fill(m, filled.clone()),
+    ];
+    let beside = |durable: usize, shown: &[(u8, &Vec<u8>)]| {
+        let served: BTreeMap<u8, Got> = KEYS
+            .map(|key| {
+                let bytes = shown.iter().find(|(of, _)| *of == key);
+                (
+                    key,
+                    bytes.map_or(Got::Missing, |(_, bytes)| Got::Bytes((*bytes).clone())),
+                )
+            })
+            .collect();
+        let ledger = Ledger {
+            acked: &acked,
+            pending: None,
+            durable,
+            covers: &[n, k],
+            acknowledged: &[n],
+        };
+        prefix_and_marks(&ledger, &start, &served)
+    };
+    assert_eq!(
+        beside(0, &[(n, &kept), (k, &other)]),
+        (
+            Some(1),
+            vec!["COVERED: object 1 is served behind an acknowledged INVALIDATE".to_owned()]
+        )
+    );
+    assert_eq!(
+        beside(2, &[(k, &other)]),
+        (
+            Some(1),
+            vec!["DURABLE: the served prefix 1 is below the durable prefix 2".to_owned()]
+        )
     );
 }
 
