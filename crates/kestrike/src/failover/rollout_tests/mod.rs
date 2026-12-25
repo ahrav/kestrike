@@ -37,6 +37,7 @@ mod refused;
 mod reopen;
 mod rules;
 mod send;
+mod stood;
 mod succession;
 mod unknown_build;
 mod wait;

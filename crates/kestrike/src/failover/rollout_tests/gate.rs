@@ -13,9 +13,9 @@ pub(crate) const HEALTHY: &str = "an action was verified without fresh evidence 
 pub(crate) fn tick(gate: &mut Gate, world: &mut World, commands: Vec<Command>) -> TickOutcome {
     let observation = world.observation();
     let outcome = gate.tick(&observation, commands);
-    let waiting: Vec<ExitOperation> = (gate.unreleased())
-        .filter(|action| gate.deliverable(action.id, &observation).is_ok())
-        .map(|action| action.id)
+    let unreleased: Vec<ExitOperation> = gate.unreleased().map(|action| action.id).collect();
+    let waiting: Vec<ExitOperation> = (unreleased.into_iter())
+        .filter(|id| gate.deliverable(*id, &observation).is_ok())
         .collect();
     for id in waiting {
         gate.sent(id);

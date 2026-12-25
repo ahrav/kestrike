@@ -11,14 +11,15 @@
 //!   then delivers the same operation under a new sequence. Transport acceptance still permits `Deploy::resend`
 //!   to repeat that operation. When [`Gate::resumed`] returns `true` for `action.id`, `Deploy::resend`
 //!   suppresses further copies of the operation. The gate's
-//!   progress bound runs from the action's admission. `open_deploy` admits only bounds that hold one resend tick
-//!   inside it for a first copy sent on the tick after the admission. A first copy that a hold delays, or that a
-//!   successor sends for a rebuilt row, takes what is left of the bound: past it the gate halts `ProgressUnverified`
-//!   with the action and its slot kept, `Resume` proceeds once the owner's report verifies the action, and `Abandon`
-//!   ends an action whose copy reached no owner.
+//!   progress bound runs from the first view on which [`Gate::deliverable`] returns `Ok` for the action.
+//!   `open_deploy` requires a bound that allows a resend tick when the first copy leaves on the tick after admission.
+//!   Past the bound the gate halts `ProgressUnverified` with the action and its slot kept.
+//!   `Resume` proceeds once the owner's report verifies the action.
+//!   `Abandon` ends an action whose copy reached no owner.
 //! - LOGGED-FIRST: the admission tick returns the action in [`ZoneLoop::deployed`]; its first copy leaves on a
 //!   later tick. The caller logs every admitted action before its next [`ZoneLoop::actuate`], so a successor that
 //!   rebuilds from the log counts every request in transit as in flight.
+//!   A logged row that repeats a row the gate holds changes nothing, so the log may keep a verified restart.
 //! - DELIVERABLE: every send, a first copy, a resend and a rebuilt row's first send alike, waits until
 //!   [`Gate::deliverable`] holds for its action on the tick's view, so a request reaches its owner only under the
 //!   standby, headroom, exclusion, halt and hold evidence a fresh admission needs. A copy already in transit stays
@@ -160,8 +161,7 @@ pub enum OpenRefusal {
     Unserved,
     /// `started_s` is at or below the open phase's.
     Stale,
-    /// The resend interval leaves no resend tick inside the gate's progress bound for a first copy sent on the tick
-    /// after its admission.
+    /// One tick plus the resend interval, rounded up to the loop's tick, reaches the gate's progress bound.
     RetryWindow,
     /// The open phase's gate holds a latched halt, and [`Gate::fits`] rejects the new bounds for the state retained
     /// across a reopen.
@@ -282,10 +282,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// under a move from that refusal on (SERVED).
     /// [`OpenRefusal::Stale`] when `started_s` is at or below the open phase's `started_s`, and
     /// [`OpenRefusal::RetryWindow`] when one tick plus the resend interval (the larger of `deadline_us` and one report
-    /// period plus one tick), rounded up to the loop's tick, reaches the gate's progress bound, so a first copy sent on
-    /// the tick after its admission and delivered `Unknown` would halt before its resend. An accepted open holds one
-    /// resend tick inside the bound for that copy; each copy still waits for [`Gate::deliverable`], and the bound
-    /// runs from the admission whenever the first copy leaves. [`OpenRefusal::Unfit`] when the open phase's gate
+    /// period plus one tick), rounded up to the loop's tick, reaches the gate's progress bound.
+    /// If a first copy returns `Unknown`, an accepted open allows one resend tick before the progress bound.
+    /// Each copy waits for [`Gate::deliverable`], whose first `Ok` for the action sets the `begun_us` the bound counts from.
+    /// [`OpenRefusal::Unfit`] when the open phase's gate
     /// holds a latched halt and the state that the reopen keeps ([`Gate::succeeding`]) does not fit `bounds`
     /// ([`Gate::fits`]). A refused open leaves the phase as it stood: a
     /// refused reopen keeps the open phase and its gate, and a refused first open leaves the phase closed.
@@ -449,12 +449,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         };
         let commands = std::mem::take(&mut deploy.commands);
         let outcome = deploy.gate.tick(&observation, commands);
-        let deliverable =
-            |action: &Action| deploy.gate.deliverable(action.id, &observation).is_ok();
-        let waiting: Vec<Action> = (deploy.gate.unreleased())
+        let due: Vec<Action> = (deploy.gate.unreleased())
             .filter(|action| !outcome.admitted.contains(action))
-            .filter(|action| deploy.resend(action, view, now_us) && deliverable(action))
+            .filter(|action| deploy.resend(action, view, now_us))
             .copied()
+            .collect();
+        let waiting: Vec<Action> = (due.into_iter())
+            .filter(|action| deploy.gate.deliverable(action.id, &observation).is_ok())
             .collect();
         for action in &waiting {
             deploy.send(action, view, sink, now_us);
@@ -634,7 +635,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
             let mut gate = deploy.gate.clone();
             let outcome = gate.tick(&observation, deploy.commands.clone());
-            let deliverable = (gate.unreleased())
+            let unreleased: Vec<Action> = gate.unreleased().copied().collect();
+            let deliverable = (unreleased.iter())
                 .map(|action| gate.deliverable(action.id, &observation))
                 .collect();
             (outcome, deliverable, format!("{gate:?}"))

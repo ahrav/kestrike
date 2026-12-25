@@ -3067,13 +3067,16 @@ fn a_delivery_on_a_view_no_tick_read_is_refused_for_each_standing_halt_input_of_
 }
 
 #[test]
-fn a_delivery_of_an_unsent_transfer_on_a_view_no_tick_read_is_refused_past_the_progress_bound() {
+fn a_delivery_of_a_transfer_on_a_view_no_tick_read_is_refused_past_the_progress_bound_behind_its_first_copy()
+ {
     let mut world = World::new();
     let mut gate = gate();
     let command = handoff(&world, 1, 7);
     let admitted = gate.tick(&world.observation(), vec![command]);
     assert_eq!(admitted_pairs(&admitted), [(1, 1)]);
     let transfer = admitted.admitted[0].id;
+    world.later(500);
+    assert_eq!(gate.deliverable(transfer, &world.observation()), Ok(()));
     world.later(10_000);
     assert_eq!(gate.deliverable(transfer, &world.observation()), Ok(()));
     world.later(1);

@@ -919,12 +919,14 @@ fn a_successor_reads_a_transfer_its_predecessor_never_sent_as_explaining_no_owne
 }
 
 #[test]
-fn a_successor_counts_a_row_s_progress_bound_from_its_rebuild_and_holds_the_wave_until_a_start_renews_it()
+fn a_successor_counts_a_row_s_progress_bound_from_the_length_its_record_holds_and_holds_the_wave_until_a_start_renews_it()
  {
     let mut world = solo();
     let mut earlier = gate();
     let restart = tick(&mut earlier, &mut world, vec![start(A, release(1, NEW))]).admitted[0];
     world.later(2_000);
+    tick(&mut earlier, &mut world, Vec::new());
+    world.later(500);
     let mut gate = successor(&earlier, &world);
     let unrenewed = gate.deliverable(restart.id, &world.observation());
     assert_eq!(unrenewed, Err(Reason::Authorization));
@@ -938,17 +940,22 @@ fn a_successor_counts_a_row_s_progress_bound_from_its_rebuild_and_holds_the_wave
     let renewed = tick(&mut gate, &mut world, vec![renewal(A, release(1, NEW), 1)]);
     assert_eq!(renewed.decisions, [Decision::Accepted]);
     assert_eq!(gate.deliverable(restart.id, &world.observation()), Ok(()));
-    world.later(9_999);
+    world.later(7_999);
     let within = tick(&mut gate, &mut world, Vec::new());
     let replaced = tick(&mut earlier, &mut world, Vec::new());
     assert_eq!(
         (within.state, gate.halt(), replaced.reason),
         (State::Verifying, None, Some(Reason::ProgressUnverified)),
-        "10,000 microseconds behind the rebuild, and 12,000 behind the admission"
+        "8,000 microseconds behind the rebuild and the 2,000 that the first gate counted, 10,500 behind the \
+         first copy: the 500 with no gate are in no length"
     );
     world.later(1);
     tick(&mut gate, &mut world, Vec::new());
-    assert_eq!(gate.halt(), Some(Reason::ProgressUnverified));
+    assert_eq!(
+        gate.halt(),
+        Some(Reason::ProgressUnverified),
+        "a bound counted from the rebuild halts 2,000 microseconds later"
+    );
 }
 
 #[test]
@@ -1336,4 +1343,68 @@ fn a_record_in_flight_is_taken_only_under_bounds_it_fits() {
         Ok(()),
         "a record with no halt, no unreleased action and no color in flight fits tighter bounds"
     );
+}
+
+fn logged_color_a(gate: &mut Gate, world: &mut World) -> Vec<Action> {
+    world.later(20);
+    let first = tick(gate, world, vec![start(A, release(1, NEW))]);
+    let mut log = first.admitted.clone();
+    let mut pending = first.admitted;
+    for _ in 0..12 {
+        world.later(20);
+        for action in pending.drain(..) {
+            world.complete(&action);
+        }
+        let outcome = tick(gate, world, Vec::new());
+        log.extend(&outcome.admitted);
+        pending.extend(outcome.admitted.iter().copied());
+        if read(&outcome) == DONE {
+            return log;
+        }
+    }
+    panic!("color A reads no `Done` in 12 ticks");
+}
+
+#[test]
+fn a_successor_takes_a_logged_restart_whose_shard_a_released_handoff_moved_as_its_record_holds_it()
+{
+    let mut world = solo();
+    let mut earlier = gate();
+    let log = logged_color_a(&mut earlier, &mut world);
+    assert_eq!(super::rules::pairs(&log), [(1, 1), (1, 5)]);
+    world.later(20);
+    let command = handoff(&world, 1, 9);
+    let moved = tick(&mut earlier, &mut world, vec![command]);
+    assert_eq!(admitted_pairs(&moved), [(1, 1)]);
+    run(&mut earlier, &mut world, moved.admitted, 4);
+    let record = world.records.get_mut(&shard(1)).unwrap();
+    record.standby = Some(host(1));
+    assert_eq!(
+        (record.owner, earlier.unreleased().count(), earlier.halt()),
+        (host(3), 0, None),
+        "the handoff is released and leaves the controller's log; both restarts stay in it"
+    );
+    world.later(60);
+    let mut gate = Gate::new(bounds());
+    let rebuilt = gate.rebuild(log, [], earlier.handover(), world.now_us);
+    assert_eq!(
+        (rebuilt, gate.unreleased().count()),
+        (Ok(()), 0),
+        "each logged restart repeats a row that the record holds verified; a rebuild that adds it beside \
+         that row restores it unverified at host 1's tenure"
+    );
+    for at in 1..=3 {
+        world.later(20);
+        let commands = match at {
+            1 => vec![renewal(A, release(1, NEW), 1)],
+            _ => Vec::new(),
+        };
+        let outcome = tick(&mut gate, &mut world, commands);
+        assert_eq!(
+            (read(&outcome), admitted_pairs(&outcome), gate.halt()),
+            (DONE, Vec::new(), None),
+            "tick {at}: host 3 owns shard 1 by the released handoff, so the successor compares the owner its \
+             record holds, latches no takeover from the restart's tenure and restarts neither shard again"
+        );
+    }
 }

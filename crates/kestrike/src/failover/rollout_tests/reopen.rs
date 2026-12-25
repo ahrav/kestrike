@@ -2298,16 +2298,19 @@ fn a_resume_in_the_rebuild_wait_leaves_the_halt_of_an_action_past_its_progress_b
     let command = handoff(&world, 1, 7);
     let moved = (replaced.tick(&world.observation(), vec![command])).admitted;
     assert_eq!(
-        pairs(&moved),
-        [(1, 1)],
-        "tick 1: the handoff of shard 1 from host 1 to host 3 is admitted, and the phase sends no copy"
+        (
+            pairs(&moved),
+            replaced.deliverable(moved[0].id, &world.observation())
+        ),
+        (vec![(1, 1)], Ok(())),
+        "tick 1: the handoff of shard 1 from host 1 to host 3 is admitted, and its view passes a first copy"
     );
     world.later(10_001);
     let late = replaced.tick(&world.observation(), Vec::new());
     assert_eq!(
         read(&late),
         (State::Halted, overdue),
-        "tick 2: the handoff stands unverified past the progress bound"
+        "tick 2: the handoff stands unverified past the progress bound behind that copy"
     );
     let mut gate = Gate::succeeding(bounds(), &replaced);
     world.later(1);

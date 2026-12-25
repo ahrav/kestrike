@@ -660,9 +660,9 @@ impl Zone {
 /// Every copy of the first zone's request reads `Unknown`, so with a 10 s tick and a 20 s resend interval a resend
 /// falls due 20 s after each copy. A host that is neither the shard's owner nor its standby suspects itself for three
 /// ticks after the first copy, which holds the gate and fails no admission check of the transfer: the resend due on
-/// the second of them leaves on the tick the hold clears. The last copy leaves 590 s after the admission, and from the
-/// halt at the 600 s progress bound no copy leaves on four ticks, on each of which a resend is due. The second zone's
-/// first copy reads `Delivered` and no second copy follows it.
+/// the second of them leaves on the tick the hold clears. The last copy leaves 600 s after the first, and from the
+/// halt past the 600 s progress bound behind the first copy no copy leaves on three ticks, on each of which a resend
+/// is due. The second zone's first copy reads `Delivered` and no second copy follows it.
 #[test]
 fn a_halted_or_held_gate_resends_nothing_and_a_delivered_request_is_final() {
     let mut zone = Zone::new();
@@ -690,19 +690,19 @@ fn a_halted_or_held_gate_resends_nothing_and_a_delivered_request_is_final() {
     assert_eq!(ticks(&mut zone, 1), [(2, State::Verifying, None)]);
     // The ticks from 60 s to 570 s after the admission.
     ticks(&mut zone, 52);
-    let halt = (29, State::Halted, Some(Reason::ProgressUnverified));
+    let halt = (30, State::Halted, Some(Reason::ProgressUnverified));
     assert_eq!(
         ticks(&mut zone, 7),
         [
             (28, State::Verifying, None),
             (29, State::Verifying, None),
             (29, State::Verifying, None),
-            halt,
+            (30, State::Verifying, None),
             halt,
             halt,
             halt,
         ],
-        "the copy at 590 s is the last, and the next is due from 610 s, the tick of the halt"
+        "the copy 600 s behind the first is the last, and the next is due 20 s later, behind the tick of the halt"
     );
     assert_eq!(zone.unreleased(), 1);
     let mut zone = Zone::new();
@@ -4442,15 +4442,23 @@ fn an_open_is_refused_unless_a_resend_of_a_copy_sent_one_tick_after_its_admissio
     zone.fixture.world.deliveries.push_back(Delivery::Unknown);
     zone.fixture.zone.command(zone.handoff(7)).unwrap();
     let mut ticks = Vec::new();
-    for _ in 0..5 {
+    for _ in 0..6 {
         zone.step();
         let halted = zone.fixture.zone.deployed().unwrap().state == State::Halted;
         ticks.push((zone.requests().len(), halted));
     }
     assert_eq!(
         ticks,
-        [(0, false), (1, false), (1, false), (2, false), (2, true)],
-        "the resend leaves on the last tick inside the progress bound"
+        [
+            (0, false),
+            (1, false),
+            (1, false),
+            (2, false),
+            (2, false),
+            (2, true)
+        ],
+        "the resend leaves 20 s behind the first copy, and the gate halts on the first tick more than 31 s \
+         behind that copy"
     );
 }
 
@@ -4517,9 +4525,10 @@ fn a_withheld_transfer_s_shard_takes_no_enrollment_unit_from_another_shard_s_rep
     );
 }
 
-/// The copies sent, the gate's state and its reason on each of eight ticks after an admitted handoff whose first
-/// delivery returns `Unknown`, with a 10 s tick, a 20 s resend interval and a progress bound of 60 s. A failed
-/// instance listing holds the gate on the first `held` of those ticks.
+/// The copies sent, the gate's state and its reason on each of the eight ticks after the first `held` ticks behind
+/// an admitted handoff whose every delivery returns `Unknown`, with a 10 s tick, a 20 s resend interval and a
+/// progress bound of 60 s. A failed instance listing holds the gate on each of the first `held` ticks, and
+/// `delayed` asserts that each of them reads that hold with no copy sent.
 fn delayed(held: usize) -> Vec<(usize, State, Option<Reason>)> {
     let mut zone = Zone::new();
     let gate = StandbyGate::qualified();
@@ -4527,53 +4536,46 @@ fn delayed(held: usize) -> Vec<(usize, State, Option<Reason>)> {
     let opened = (zone.fixture.zone).open_served(&gate, bounds, deadline(), 100);
     assert_eq!(opened, Ok(()));
     zone.rebuild(Vec::new());
-    zone.fixture.world.deliveries.push_back(Delivery::Unknown);
+    zone.fixture.world.deliveries.extend([Delivery::Unknown; 8]);
     zone.fixture.zone.command(zone.handoff(7)).unwrap();
     zone.step();
     assert_eq!(zone.unreleased(), 1);
     let mut ticks = Vec::new();
-    for tick in 0..8 {
+    for tick in 0..held + 8 {
         zone.fixture.world.faults.instances = tick < held;
         zone.step();
         let outcome = zone.fixture.zone.deployed().unwrap();
         ticks.push((zone.requests().len(), outcome.state, outcome.reason));
     }
     assert_eq!(zone.unreleased(), 1, "the action keeps its slot");
-    ticks
+    let hold = (0, State::Held, Some(Reason::ControlPlane));
+    assert_eq!(ticks[..held], vec![hold; held], "{held} held ticks");
+    ticks.split_off(held)
 }
 
+/// The progress bound of an action counts from the first view that passes its copy. A bound that counts from the
+/// admission halts each of these handoffs `ProgressUnverified` under its hold, 70 s behind the admission, with no
+/// copy sent.
 #[test]
-fn a_first_copy_a_hold_delays_takes_what_is_left_of_the_progress_bound() {
-    let hold = (0, State::Held, Some(Reason::ControlPlane));
+fn a_first_copy_a_hold_delays_starts_the_progress_bound_of_its_action() {
     let halt = Some(Reason::ProgressUnverified);
-    assert_eq!(
-        delayed(3),
-        [
-            hold,
-            hold,
-            hold,
-            (1, State::Verifying, None),
-            (1, State::Verifying, None),
-            (2, State::Verifying, None),
-            (2, State::Halted, halt),
-            (2, State::Halted, halt),
-        ],
-        "a first copy at 40 s is resent at 60 s, the last tick inside the bound"
-    );
-    assert_eq!(
-        delayed(4),
-        [
-            hold,
-            hold,
-            hold,
-            hold,
-            (1, State::Verifying, None),
-            (1, State::Verifying, None),
-            (1, State::Halted, halt),
-            (1, State::Halted, halt),
-        ],
-        "a first copy at 50 s has no resend tick inside the bound, which runs from the admission"
-    );
+    for held in [0, 3, 20] {
+        assert_eq!(
+            delayed(held),
+            [
+                (1, State::Verifying, None),
+                (1, State::Verifying, None),
+                (2, State::Verifying, None),
+                (2, State::Verifying, None),
+                (3, State::Verifying, None),
+                (3, State::Verifying, None),
+                (4, State::Verifying, None),
+                (4, State::Halted, halt),
+            ],
+            "a hold of {held} ticks: the first copy leaves on the tick behind the hold, a copy follows each 20 s, \
+             and the gate halts on the first tick more than 60 s behind the first copy"
+        );
+    }
 }
 
 /// A zone of four hosts and two shards, each with a named standby, whose open deploy phase holds an unreleased

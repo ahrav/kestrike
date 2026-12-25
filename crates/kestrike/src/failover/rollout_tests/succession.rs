@@ -6,6 +6,7 @@ use crate::failover::report::Restart;
 
 const SEEDS: u64 = 160;
 const STEPS: usize = 28;
+const LONG: u64 = 6_000;
 const FIRST: &str = "the first gate";
 const REOPENED: &str = "the gate of a reopen ahead of its first tick";
 
@@ -226,10 +227,14 @@ fn history(seed: u64) -> (Shape, Vec<Timed>) {
     let shape = Shape { crowded, logged };
     let steps = if crowded { STEPS / 3 } else { STEPS };
     let spans = [1, 20, 20, 120];
+    let span = |draw: &mut Draw| match draw.below(64) {
+        0..=3 => LONG,
+        short => spans[short as usize % 4],
+    };
     let left = |draw: &mut Draw| (draw.below(10) == 0).then(|| draw.below(3) as usize);
     while timed.len() < steps {
         let step = step(&mut draw, crowded);
-        timed.push((step, spans[draw.below(4) as usize], left(&mut draw)));
+        timed.push((step, span(&mut draw), left(&mut draw)));
     }
     (shape, timed)
 }
@@ -242,8 +247,9 @@ type Answer = (
 
 fn answer(gate: &mut Gate, observation: &Observation<'_>, commands: Vec<Command>) -> Answer {
     let outcome = gate.tick(observation, commands);
-    let delivered: Vec<(ExitOperation, Result<(), Reason>)> = (gate.unreleased())
-        .map(|action| (action.id, gate.deliverable(action.id, observation)))
+    let unreleased: Vec<ExitOperation> = gate.unreleased().map(|action| action.id).collect();
+    let delivered: Vec<(ExitOperation, Result<(), Reason>)> = (unreleased.into_iter())
+        .map(|id| (id, gate.deliverable(id, observation)))
         .collect();
     for (id, answer) in &delivered {
         if answer.is_ok() {

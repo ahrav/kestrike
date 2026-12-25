@@ -973,6 +973,9 @@ struct Admitted {
     logged_us: u64,
     progress: Progress,
     resumed_us: Option<u64>,
+    /// `begun_us` holds the `now_us` of the first view on which [`Gate::deliverable`] returned `Ok` for the row.
+    begun_us: Option<u64>,
+    stood_us: u64,
     /// What the ticks have read of a transfer beside its grade; a restart's row holds neither fact.
     latched: Latched,
 }
@@ -1099,6 +1102,13 @@ impl Debt {
 }
 
 impl Admitted {
+    /// [`Gate::action_halt`] compares the total that `stood` returns with `bounds.progress_us` for an unverified row.
+    /// `stood` returns `stood_us` alone while `begun_us` is `None`.
+    fn stood(&self, now_us: u64) -> u64 {
+        let here = (self.begun_us).map_or(0, |begun_us| now_us.saturating_sub(begun_us));
+        here.saturating_add(self.stood_us)
+    }
+
     fn against(&mut self, observation: &Observation<'_>, bounds: &Bounds) {
         if target(&self.action).is_some() {
             let read = graded(&self.action, observation, bounds);
@@ -1148,7 +1158,7 @@ impl Admitted {
         }
         #[cfg(test)]
         if super::tests::planted(super::tests::Plant::TimeoutFreesSlot) {
-            let age = observation.now_us.saturating_sub(row.action.admitted_us);
+            let age = row.stood(observation.now_us);
             if row.progress == Progress::Unverified && age > bounds.progress_us {
                 row.progress = Progress::Abandoned { past: false };
             }
@@ -1308,6 +1318,7 @@ pub struct Gate {
     actions: Vec<Admitted>,
     halt: Option<Reason>,
     held_us: Option<u64>,
+    now_us: u64,
     owners: BTreeMap<Shard, (Host, ShardGeneration, u32)>,
     kept: BTreeSet<Shard>,
     debts: BTreeMap<Shard, Debt>,
@@ -1432,8 +1443,8 @@ pub struct Member {
     pub complete: bool,
 }
 
-/// A release's canary that is verified short of full evidence, or that an `Abandon` ended. Such a row is in no
-/// action log, since the log holds the unverified actions.
+/// A release's canary that is verified short of full evidence, or that an `Abandon` ended.
+/// A rebuild preserves the canary row when the logged action matches it under [`repeats`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Canary {
     pub action: Action,
@@ -1503,6 +1514,7 @@ impl Gate {
             actions: Vec::new(),
             halt: None,
             held_us: None,
+            now_us: 0,
             owners: BTreeMap::new(),
             kept: BTreeSet::new(),
             debts: BTreeMap::new(),
@@ -1626,9 +1638,9 @@ impl Gate {
 
     /// The successor takes its predecessor's record at the first successful rebuild, using
     /// `earlier.parted(now_us)` as the base gate.
-    fn succeed(&self, earlier: Gate, now_us: u64) -> Gate {
+    fn succeed(&self, mut earlier: Gate, now_us: u64) -> Gate {
+        earlier.bounds = self.bounds;
         Gate {
-            bounds: self.bounds,
             refused: self.refused,
             surveyed: self.surveyed,
             held_us: self.held_us,
@@ -1658,7 +1670,18 @@ impl Gate {
             self.dispatched.remove(&row.action.id.bytes());
         }
         self.actions.retain(|row| !left(row));
+        let bound_us = self.bounds.progress_us;
+        let halted = self.halt == Some(Reason::ProgressUnverified);
         for admitted in &mut self.actions {
+            if admitted.progress == Progress::Unverified {
+                let stood_us = admitted.stood(self.now_us);
+                admitted.stood_us = match stood_us > bound_us {
+                    false => stood_us,
+                    true if halted => bound_us,
+                    true => 0,
+                };
+            }
+            admitted.begun_us = admitted.begun_us.map(|_| now_us);
             admitted.action.admitted_us = now_us;
             admitted.resumed_us = admitted.resumed_us.map(|_| now_us);
         }
@@ -1670,6 +1693,7 @@ impl Gate {
             refused: false,
             surveyed: false,
             held_us: None,
+            now_us,
             began: Began::default(),
             named: BTreeSet::new(),
             superseded: BTreeSet::new(),
@@ -1832,6 +1856,8 @@ impl Gate {
                 logged_us,
                 progress: Progress::Unverified,
                 resumed_us: None,
+                begun_us: Some(now_us),
+                stood_us: 0,
                 latched: Latched::default(),
             });
         }
@@ -1996,6 +2022,7 @@ impl Gate {
     /// input that a `Resume` left standing, or one a `Start` made active), then admits at most one wave action or
     /// retry.
     pub fn tick(&mut self, observation: &Observation<'_>, commands: Vec<Command>) -> TickOutcome {
+        self.now_us = observation.now_us;
         self.refused = self.overfull(observation);
         self.name(observation);
         self.read_moves(observation);
@@ -2051,6 +2078,7 @@ impl Gate {
     /// the alarm.
     /// The tick read no ownership, so it clears `current` on each standing move and keeps each `read_us`.
     pub fn unobserved(&mut self, now_us: u64) -> TickOutcome {
+        self.now_us = now_us;
         let (state, reason) = match (self.halt, self.rebuilt) {
             (Some(reason), _) => (State::Halted, Some(reason)),
             (None, false) => (State::Held, Some(Reason::Rebuilding)),
@@ -2762,8 +2790,7 @@ impl Gate {
                 Some(_) if action.retry > 0 => return Some(Reason::ResumedTwice),
                 Some(_) => {}
                 None => {
-                    let age = observation.now_us.saturating_sub(action.admitted_us);
-                    if age > self.bounds.progress_us {
+                    if admitted.stood(observation.now_us) > self.bounds.progress_us {
                         return Some(Reason::ProgressUnverified);
                     }
                 }
@@ -3508,14 +3535,14 @@ impl Gate {
     /// precedence over a standing halt input when both block delivery, and both take precedence over
     /// [`Reason::Moved`] and the refusals behind it.
     pub fn deliverable(
-        &self,
+        &mut self,
         id: ExitOperation,
         observation: &Observation<'_>,
     ) -> Result<(), Reason> {
-        let action = (self.unreleased())
-            .find(|action| action.id == id)
-            .copied()
+        let at = (self.actions.iter())
+            .position(|row| row.progress == Progress::Unverified && row.action.id == id)
             .ok_or(Reason::Unknown)?;
+        let action = self.actions[at].action;
         if !self.rebuilt {
             return Err(Reason::Rebuilding);
         }
@@ -3531,7 +3558,9 @@ impl Gate {
         if let Some(reason) = self.graded(observation).standing_halt(observation) {
             return Err(reason);
         }
-        self.delivers(&action, observation)
+        self.delivers(&action, observation)?;
+        self.actions[at].begun_us.get_or_insert(observation.now_us);
+        Ok(())
     }
 
     fn graded(&self, observation: &Observation<'_>) -> Cow<'_, Self> {
@@ -3830,6 +3859,8 @@ impl Gate {
             logged_us: action.admitted_us,
             progress: Progress::Unverified,
             resumed_us: None,
+            begun_us: None,
+            stood_us: 0,
             latched: Latched::default(),
         });
         out.push(action);
