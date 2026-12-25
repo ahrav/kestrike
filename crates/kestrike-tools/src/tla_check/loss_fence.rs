@@ -29,7 +29,7 @@ pub(super) const LOSS_FENCE_STALLED_ACTIONS: &[&str] = &["Look", "Witness", "Pos
                               "Send", "Reread", "Foreign", "Keep", "Flip", "Land", "BRead", "BWrite", "BBack", "BAdmit",
                               "BLand", "Hold", "HoldBack", "Relist", "Tick", "Leave"];
 #[rustfmt::skip]
-pub(super) const LOSS_FENCE_LATE: &[(&str, &str)] = &[("MaxTime", "4"), ("Binders", "0"), ("Abandons", "0"), ("Aheads", "0"),
+pub(super) const LOSS_FENCE_LATE: &[(&str, &str)] = &[("MaxTime", "5"), ("Binders", "0"), ("Abandons", "0"), ("Aheads", "0"),
                          ("Stalls", "1"), ("Lates", "1"), ("Pends", "1")];
 #[rustfmt::skip]
 pub(super) const LOSS_FENCE_LATE_ACTIONS: &[&str] = &["Look", "Witness", "Post", "Bar", "Listed", "Detach", "Rebar", "Rewrite",
@@ -91,6 +91,9 @@ pub(super) fn cases() -> Vec<Case> {
                         expected: format!("Error: Action property {case} is violated."), ends: owned(&[last]),
                         ..symmetric(case, &none, Some(&[])) });
     }
+    all.push(Case { extra: "PROPERTY LfNoFlipBehindLateWitness\n".to_owned(),
+                    expected: "Error: Action property LfNoFlipBehindLateWitness is violated.".to_owned(), ends: owned(&["Land"]),
+                    ..loss_fence("LfNoFlipBehindLateWitness", &late, Some(&[])) });
     all.push(Case { invariant: Some("TypeOK".to_owned()), extra: "PROPERTY LfNoRestartedAlarm\n".to_owned(),
                     expected: "Error: Action property LfNoRestartedAlarm is violated.".to_owned(), ends: owned(&["Wait"]),
                     ..loss_fence("LfNoRestartedAlarm", &live, Some(&[])) });

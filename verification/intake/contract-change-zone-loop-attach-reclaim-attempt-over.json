@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-attach-reclaim-attempt-over",
+  "kind": "contract-change",
+  "changed": "A loop counts the settle of each ended entry, and of a new attach entry, from a tick behind its own first survey that finds the replacement receipt moved or the awaited spare gone. It had counted from its own requests alone, so another loop's request of the same attempt could stand inside the settle.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-attach-reclaim",
+    "reason": "The invariant states the change in the clause ATTEMPT-OVER. The case a_named_host_s_entry_goes_two_settled_listings_behind_the_start_of_every_request runs a lost request, a late reply and another loop's request, landed and lost; with the count taken from the loop's start alone it fails on another loop's request."
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-loss-flip-settles-behind-every-detach-ninth",
+  "kind": "contract-change",
+  "changed": "The case loss-fence-late runs to tick 5 and reaches a flip whose fence read its witness behind another loop's detach of a later tick than its survey. To tick 4 it reached none, while the invariant credited the case with that settle. The model keeps that order of the witness's read in one more ghost, and the witness LfNoFlipBehindLateWitness shows such a flip.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "loss-flip-settles-behind-every-detach",
+    "reason": "The witness is a violated action property, 27 states long, whose last step is Land; the case holds 9085804 distinct states with FlipBehindDetaches among Safety's invariants. The other cases keep their settings, under which no witness follows its survey by a tick, so the ghost stays false there."
+  }
+}
