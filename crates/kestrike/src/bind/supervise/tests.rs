@@ -14,7 +14,7 @@ use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder};
 use std::io;
-use std::os::fd::{AsRawFd, RawFd};
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -968,94 +968,104 @@ fn a_record_closes_a_part_a_write_left_and_adds_no_line_behind_a_write_that_took
     );
 }
 
-/// The capacity the drain's cases raise a child's pipe to, 1 MiB: the largest a pipe takes without privilege.
-const PIPE_BYTES: libc::c_int = 1 << 20;
-
-/// A stub that waits at its gate, then writes 128 lines of 4,096 bytes with their line feeds, 512 KiB, and
-/// one last line that opens with the open line's tag, and exits.
-const FILLS: &str = r#"
-read -r go < "$1"
-line=$(printf '%04095d' 0)
-i=0
-while [ "$i" -lt 128 ]; do echo "$line"; i=$((i + 1)); done
-echo "open volume=vol-0a the last line"
-"#;
-
-/// A stub that waits at its gate and then writes lines of 4,096 bytes with their line feeds without end.
-const FLOWS: &str = r#"
-read -r go < "$1"
-line=$(printf '%04095d' 0)
-while :; do echo "$line"; done
-"#;
-
-/// Starts `sh` under `script` by the shell's own launch, raises the pipe of its standard output to
-/// [`PIPE_BYTES`] and then lets the script go: its first act is a read of the FIFO `gate`, which the write
-/// here opens only once the script reads.
-fn gated(stage: &Stage, gate: &str, script: &str) -> Child {
-    let gate = stage.dir.join(gate);
-    make_fifo(&gate);
-    let words = ["-c", script, "stub"].map(OsString::from).into_iter();
-    let words: Vec<OsString> = words.chain([gate.clone().into_os_string()]).collect();
+/// A child of the shell's own launch that has ended and been reaped, whose standard output the case reads
+/// from a regular file of `bytes` in place of the child's pipe: the reader the child holds is made over the
+/// file's descriptor. Every byte then stands unread when the case takes the lines, and no pipe's capacity
+/// bounds it.
+fn fed(stage: &Stage, name: &str, bytes: &[u8]) -> Child {
+    let words = ["-c", "exit 0"].map(OsString::from);
     let first = Incarnation::new(1).unwrap();
-    let child = match launch(Path::new("/bin/sh"), &words, first, None) {
+    let mut child = match launch(Path::new("/bin/sh"), &words, first, None) {
         Launch::Started(child) => child,
         other => panic!("the stub's launch: {other:?}"),
     };
-    let out = child.out.as_ref().expect("the stub's standard output");
-    // SAFETY: `F_SETPIPE_SZ` takes the descriptor, which `out` holds open, and the size by value.
-    let raised = unsafe { libc::fcntl(out.as_raw_fd(), libc::F_SETPIPE_SZ, PIPE_BYTES) };
-    let refused = io::Error::last_os_error();
-    assert_eq!(raised, PIPE_BYTES, "the pipe's capacity: {refused}");
-    fs::write(&gate, "go\n").unwrap();
+    let ended = descriptor::wait(&child.descriptor, true).unwrap();
+    assert_eq!(ended.and_then(|status| status.code()), Some(0));
+    let path = stage.dir.join(name);
+    fs::write(&path, bytes).unwrap();
+    let file = fs::File::open(&path).unwrap();
+    child.out = Some(io::PipeReader::from(OwnedFd::from(file)));
     child
 }
 
-/// The bytes the kernel counts in the pipe that `out` reads.
-fn queued(out: RawFd) -> libc::c_int {
-    let mut count: libc::c_int = 0;
-    // SAFETY: `FIONREAD` writes one `c_int` through the pointer, and `count` outlives the call.
-    let asked = unsafe { libc::ioctl(out, libc::FIONREAD, &raw mut count) };
-    assert_eq!(asked, 0, "FIONREAD: {}", io::Error::last_os_error());
-    count
+/// `count` numbered lines of unequal length, 13 to 109 bytes with their line feeds, so that a read of 4,096
+/// bytes ends inside a line.
+fn numbered(count: usize) -> Vec<Vec<u8>> {
+    let line = |at: usize| format!("line {at:06} {}", "x".repeat(at % 97)).into_bytes();
+    (0..count).map(line).collect()
 }
 
-/// The drain behind a child's end, [`DRAIN`] reads, takes a pipe that the child filled whole and tells
-/// where its count ended it with the stream still open; the record's `cut` line states that bound.
+/// `lines` as a stream: each with its line feed.
+fn stream(lines: &[Vec<u8>]) -> Vec<u8> {
+    lines
+        .iter()
+        .flat_map(|line| [line.as_slice(), b"\n"].concat())
+        .collect()
+}
+
+/// The drain behind a child's end, [`DRAIN`] reads, takes what the child left whole and tells where its
+/// count ended it with the stream still open; the record's `cut` line states that bound.
 ///
-/// A first child writes 512 KiB of lines and a last line into a pipe of 1 MiB and exits. The case waits for
-/// that end through the descriptor, so every byte stands queued and none is read, and then takes the lines:
-/// all 129, the last one last, and the take ends at the stream's end. A drain of 64 reads would stop at
-/// 256 KiB, without the last line.
+/// A first stream holds 9,000 numbered lines, about 540 KiB, then a line of 5,000 bytes, a last line that
+/// opens with the open line's tag, and a part with no line feed. The take gives every numbered line as it
+/// was written, though reads end inside lines; the long line cut at 4,096 bytes; the tagged line last; and
+/// no line for the part. It ends at the stream's end. A drain of 64 reads would stop at 256 KiB.
 ///
-/// A second child writes without end. Once the kernel counts the pipe full, 1 MiB, the take reads 256
-/// lines and ends at its count with the stream open, whatever the writer adds meanwhile. A take that told
-/// no such end would leave the shell silent on what stands behind the bound.
+/// A second stream holds 20,000 numbered lines, more than 1 MiB. The take gives the lines that end inside
+/// its first 1,048,576 bytes and ends at its count with the stream open. A take that told no such end would
+/// leave the shell silent on what stands behind the bound.
 #[test]
-fn the_drain_behind_an_end_takes_a_filled_pipe_whole_and_tells_where_its_bound_cut_it() {
+fn the_drain_behind_an_end_takes_what_the_child_left_whole_and_tells_where_its_bound_cut_it() {
     exact_child::run(
-        "bind::supervise::tests::the_drain_behind_an_end_takes_a_filled_pipe_whole_and_tells_where_its_bound_cut_it",
+        "bind::supervise::tests::the_drain_behind_an_end_takes_what_the_child_left_whole_and_tells_where_its_bound_cut_it",
         CHILD_DEADLINE,
         || {
             let stage = Stage::new("supervise-drain");
-            let mut filled = gated(&stage, "gate-1", FILLS);
-            let ended = descriptor::wait(&filled.descriptor, true).unwrap();
-            assert_eq!(ended.and_then(|status| status.code()), Some(0));
+            let mut left = numbered(9_000);
+            let whole = stream(&left);
+            assert!(
+                whole.len() > 272 * 1024 && whole.len() < 1 << 20,
+                "{}",
+                whole.len()
+            );
+            let long = [b'L'; 5_000];
+            let last = b"open volume=vol-0a the last line";
+            let fed_bytes = [&whole[..], &long[..], b"\n", &last[..], b"\na part"].concat();
+            let mut ended = fed(&stage, "left", &fed_bytes);
             let mut lines = Vec::new();
-            let cut = filled.lines(DRAIN, |line| lines.push(line.to_vec()));
-            assert!(!cut, "the take of 512 KiB ended at its count");
-            assert_eq!(lines.len(), 129);
-            assert_eq!(lines[128], b"open volume=vol-0a the last line");
-            assert!(lines[..128].iter().all(|line| line.len() == 4095));
+            let cut = ended.lines(DRAIN, |line| lines.push(line.to_vec()));
+            assert!(!cut, "the take of what the child left ended at its count");
+            left.extend([long[..4096].to_vec(), last.to_vec()]);
+            assert_eq!(lines.len(), left.len());
+            let differs = lines
+                .iter()
+                .zip(&left)
+                .position(|(took, wrote)| took != wrote);
+            assert_eq!(differs, None, "the first line that differs");
 
-            let mut flowing = gated(&stage, "gate-2", FLOWS);
-            let out = flowing.out.as_ref().unwrap().as_raw_fd();
-            until("a full pipe", || (queued(out) == PIPE_BYTES).then_some(()));
-            let mut taken = 0;
-            let cut = flowing.lines(DRAIN, |_| taken += 1);
-            assert!(cut, "the take of a full pipe ended ahead of its count");
-            assert_eq!(taken, 256);
-            descriptor::signal(&flowing.descriptor, libc::SIGKILL).unwrap();
-            descriptor::wait(&flowing.descriptor, true).unwrap();
+            let many = numbered(20_000);
+            let mut flowing = fed(&stage, "flowing", &stream(&many));
+            let mut taken = Vec::new();
+            let cut = flowing.lines(DRAIN, |line| taken.push(line.to_vec()));
+            assert!(
+                cut,
+                "the take of more than its bound ended ahead of its count"
+            );
+            let mut end = 0;
+            let inside = many.iter().take_while(|line| {
+                end += line.len() + 1;
+                end <= 1 << 20
+            });
+            let inside: Vec<&Vec<u8>> = inside.collect();
+            assert!(
+                inside.len() < many.len(),
+                "the stream is longer than the bound"
+            );
+            assert_eq!(taken.len(), inside.len());
+            assert!(
+                taken.iter().eq(inside.iter().copied()),
+                "the lines inside the bound"
+            );
 
             let volume = VolumeId::new("vol-0a").unwrap();
             let mut record = record_of(&stage, volume);
