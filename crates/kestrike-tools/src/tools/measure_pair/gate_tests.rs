@@ -140,7 +140,12 @@ fn a_refused_reservation_of_the_judge_s_reader_is_told_with_a_reason() {
     );
 }
 
-/// When a JSON allocation fails, [`read`] identifies the affected value in the error.
+/// [`read`] tells a reservation that the judge's JSON reader was refused by what no memory
+/// holds, at both of its call sites. Under an allocation limit that the fixture's own file
+/// passes, a header whose `previous` is a text of 3,000 bytes is refused as `no memory holds
+/// the JSON value of the samples header`, and a line whose stratum is such a text as `sample
+/// 2: no memory holds its JSON value`. With the limit lifted each of the two files is refused
+/// by its own content, so the limit alone decides the two refusals.
 #[test]
 fn a_reservation_refused_for_the_header_or_for_a_line_is_told_by_what_no_memory_holds() {
     const LIMIT: usize = 2048;
@@ -181,10 +186,12 @@ fn a_reservation_refused_for_the_header_or_for_a_line_is_told_by_what_no_memory_
     }
 }
 
-/// The case uses the bytes requested to parse the fixture as its baseline.
-/// Above baseline, [`read`] requests enough bytes for at least one row reservation but fewer
-/// than two.
-/// Releasing the file buffer early leaves cumulative requested bytes unchanged.
+/// [`read`] reserves its rows once, behind the count of lines. For the fixture it asks the
+/// allocator for the bytes that the judge's parse asks for the header and the lines, which
+/// the case reads line by line, and above them for at least one reservation of its 3,200
+/// rows and for less than two: a second reservation of the rows passes that bound. The early
+/// release of the file's bytes has no case: the measure counts the bytes asked and no live
+/// bytes, and a release changes none.
 #[test]
 fn the_reader_asks_for_one_reservation_of_its_rows() {
     let lines = gate();
@@ -788,19 +795,20 @@ fn a_first_attempt_behind_two_ends_that_differ_refuses_the_file() {
 /// The controls are taken. Two hold the same four lines: with the error on the second GET,
 /// whose end of 7,600 is the earlier of the two ends, so no pass stands behind it; and with
 /// the first GET's error ended at 2,600, ahead of the fourth GET's first attempt, with one
-/// pass alone, at 5,000, behind it. One holds an error at the instant of a first attempt in
-/// a file under a header of three slots: the first GET ends in an error at 7,600, a
+/// pass alone, at 5,000, behind it. One is a reader's control under a header of three slots,
+/// with an error at the instant of a first attempt: the first GET ends in an error at 7,600, a
 /// further turn of its retirement ends the second GET at 7,700 and another the third, in an
 /// error, at 7,800, the reading of the pass that first tries the fourth. The
-/// other two are files of three slots in which the first two GETs end in errors, the fourth
+/// other two are reader's controls under a header of three slots, in which the first two GETs
+/// end in errors, the fourth
 /// is first tried at 7,500 and admitted at 9,900, the third and the fourth end at 10,100 and
 /// at 10,200, and the fifth, due at 10,000, is first tried at 10,300: one pass alone, the
 /// admission at 9,900, stands behind the errors' ends, at 7,700 and 7,600 in the one file
 /// and at 7,500 both in the other, the instant of the fourth GET's first attempt, a pass at
-/// that end and not behind it. Such stamps stand where a further turn of the pass
+/// that end and not behind it. A loop of three slots gives such stamps where a further turn
+/// of the pass
 /// that retires the second GET decides the first, the turn of the pass at 9,900 ends at
 /// 10,100, and the first GET's retirement in that pass runs the turn that ends at 10,200.
-/// The case writes the reader's controls under the three-slot header.
 #[test]
 fn two_ends_that_differ_behind_the_second_pass_behind_an_error_refuse_the_file() {
     let base = gate();
