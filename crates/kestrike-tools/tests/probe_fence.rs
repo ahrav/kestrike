@@ -455,17 +455,20 @@ fn a_command_that_cannot_start_and_an_identity_that_fails_each_end_with_no_recei
             EXPECT,
         ),
     ];
+    let lines = [(FAILED, r"'unix user stand-in\n'"), (SILENT, r"'  \n'")];
     for (row, identity, command, expect) in rows {
         let tree = tree(identity, command, expect);
         earlier(&tree.0);
-        ended(&probed(&tree.0, FENCE), &tree.0, 2, row);
+        let ran = probed(&tree.0, FENCE);
+        ended(&ran, &tree.0, 2, row);
         assert!(!tree.0.join(STARTED).exists(), "{row}: the probe started");
-    }
-    let lines = [(FAILED, r"'unix user stand-in\n'"), (SILENT, r"'  \n'")];
-    for (identity, printed) in lines {
-        let tree = tree(identity, REFUSED, EXPECT);
-        let cause = text(&probed(&tree.0, FENCE).stderr);
-        assert!(cause.contains(printed), "{identity}: {cause}");
+        let cause = text(&ran.stderr);
+        for (failed, printed) in lines {
+            assert!(
+                identity != failed || cause.contains(printed),
+                "{row}: {cause}"
+            );
+        }
     }
 }
 
