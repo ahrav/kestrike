@@ -735,11 +735,11 @@ fn unbacked(
 /// and when the record is `Merged` or `Earlier` and a directory stands
 /// at `corpus.new`.
 /// Recovery propagates errors from restoring `corpus.old` to `corpus/`.
-fn recovered(held: &HeldDir) -> io::Result<()> {
+fn recovered(root: &HeldDir) -> io::Result<()> {
     let (corpus, old, new) = (entry("corpus"), entry("corpus.old"), entry("corpus.new"));
-    let recorded = pending(held)?;
-    let (current, backup) = (held.directory(&corpus)?, held.directory(&old)?);
-    let stale = held.directory(&new)?;
+    let recorded = pending(root)?;
+    let (current, backup) = (root.directory(&corpus)?, root.directory(&old)?);
+    let stale = root.directory(&new)?;
     let named = |dir: &Option<crate::store::SubDir>| dir.as_ref().map(|dir| dir.identity());
     let inode = |dir: &Option<crate::store::SubDir>| named(dir).map(|(_, inode)| inode);
     let (here, there, spare) = (inode(&current), inode(&backup), inode(&stale));
@@ -754,7 +754,7 @@ fn recovered(held: &HeldDir) -> io::Result<()> {
         };
         let admitted = recorded.is_none_or(|swap| swap.names(here, there));
         if let Some(found) = found.filter(|_| admitted) {
-            pinned(held, recorded, found)?;
+            pinned(root, recorded, found)?;
         }
         let reason = "two corpus names give one directory: every name is kept";
         return Err(io::Error::new(io::ErrorKind::InvalidData, reason));
@@ -765,12 +765,12 @@ fn recovered(held: &HeldDir) -> io::Result<()> {
     }
     let Some(kept) = current.as_ref().or(backup.as_ref()) else {
         if let Some(spare) = spare {
-            pinned(held, recorded, Swap::Original(spare))?;
+            pinned(root, recorded, Swap::Original(spare))?;
             let reason = "the root holds corpus.new and no corpus: corpus.new is kept";
             return Err(io::Error::new(io::ErrorKind::InvalidData, reason));
         }
-        held.create_dir(&corpus)?;
-        return held.clear_staged(&entry(PENDING));
+        root.create_dir(&corpus)?;
+        return root.clear_staged(&entry(PENDING));
     };
     let (keeps, restored) = (kept.identity().1, current.is_none());
     let removal = backup.as_ref().filter(|_| !restored);
@@ -792,36 +792,36 @@ fn recovered(held: &HeldDir) -> io::Result<()> {
         true => Swap::Original(keeps),
         false => cleanup,
     };
-    if let Err(unopened) = held.readable(kept) {
-        pinned(held, recorded, decided)?;
+    if let Err(unopened) = root.readable(kept) {
+        pinned(root, recorded, decided)?;
         return Err(unopened);
     }
     if restored {
-        pinned(held, recorded, decided)?;
-        unmoved(held, &old, Some(kept.identity()))?;
-        held.moved(&old, &corpus)?;
-        unmoved(held, &corpus, Some(kept.identity()))?;
+        pinned(root, recorded, decided)?;
+        unmoved(root, &old, Some(kept.identity()))?;
+        root.moved(&old, &corpus)?;
+        unmoved(root, &corpus, Some(kept.identity()))?;
     }
     if recorded.is_some() || restored || removal.is_some() || stale.is_some() {
         match recorded == Some(cleanup) {
-            true => held.sync()?,
-            false => written(held, cleanup)?,
+            true => root.sync()?,
+            false => written(root, cleanup)?,
         }
-        unmoved(held, &corpus, Some(kept.identity()))?;
-        unmoved(held, &old, removal.map(|removal| removal.identity()))?;
+        unmoved(root, &corpus, Some(kept.identity()))?;
+        unmoved(root, &old, removal.map(|removal| removal.identity()))?;
         if let Some(stale) = &stale {
-            held.remove_dir(&new, stale)?;
+            root.remove_dir(&new, stale)?;
         }
         if let Some(removal) = removal {
-            unmoved(held, &corpus, Some(kept.identity()))?;
-            unbacked(held, keeps, removal, emptied)?;
+            unmoved(root, &corpus, Some(kept.identity()))?;
+            unbacked(root, keeps, removal, emptied)?;
         }
-        settled_behind(held, Some(kept.identity()), None)?;
-    } else if let Err(moved) = unmoved(held, &corpus, Some(kept.identity())) {
-        written(held, Swap::Original(keeps))?;
+        settled_behind(root, Some(kept.identity()), None)?;
+    } else if let Err(moved) = unmoved(root, &corpus, Some(kept.identity())) {
+        written(root, Swap::Original(keeps))?;
         return Err(moved);
     }
-    held.clear_staged(&entry(PENDING))
+    root.clear_staged(&entry(PENDING))
 }
 
 /// Returns the directory at `corpus`, held open, when `corpus.new` gives
