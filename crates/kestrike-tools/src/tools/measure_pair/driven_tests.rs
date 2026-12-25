@@ -327,6 +327,12 @@ fn the_reader_refuses_a_line_outside_the_form_at_its_number() {
     let closing = "{\"closed\":{\"hits\":2,\"compared_bytes\":16480,\"fills\":2,\"read_back\":1}}";
     let unfailed = "line 13: is no failed line of form 2";
     let unheaded = "line 1: is no header of form 2";
+    let load_begin = "{\"phase\":\"load\",\"begin_us\":0}\n";
+    let load_end = "{\"phase\":\"load\",\"end_us\":50}\n";
+    let between = format!("{load_end}{LOAD_ROW}\n");
+    let behind = format!("{saturation_end}\n{SATURATION_ROW}\n");
+    let reopened = load_begin.repeat(2);
+    let outside = "holds a row outside a phase";
     let early = |line: u64, phase: &str| {
         format!(
             "line {line}: is a row of the closed phase {phase} whose intended send is earlier \
@@ -334,6 +340,17 @@ fn the_reader_refuses_a_line_outside_the_form_at_its_number() {
         )
     };
     for (from, to, refusal) in [
+        (load_end, between.as_str(), format!("line 5: {outside}")),
+        (
+            "{\"phase\":\"saturation\",\"end_us\":2100}\n",
+            behind.as_str(),
+            format!("line 13: {outside}"),
+        ),
+        (
+            load_begin,
+            reopened.as_str(),
+            "line 3: is no phase line the file's order admits".to_owned(),
+        ),
         (
             LOAD_ROW,
             "[0,1,40,\"fill\",0,8192,\"acked\",null,1,0,0,1,null]",
