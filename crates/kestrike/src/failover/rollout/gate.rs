@@ -1117,6 +1117,9 @@ impl Admitted {
             true => grade(&row.action, observation, bounds),
             false => (row.latched).read(&row.action, observation, bounds),
         };
+        if restart && graded == Grade::Unhealthy(Reason::Takeover) {
+            row.latched = Latched::Taken;
+        }
         if let Grade::Healthy { full } = graded
             && (restart || row.latched == Latched::Both)
             && backed
@@ -2543,7 +2546,13 @@ impl Gate {
         let mut against = false;
         for ((admitted, backed), owned) in self.actions.iter_mut().zip(backed).zip(owned) {
             let transfer = target(&admitted.action).is_some();
-            let ended = transfer && self.began.ended.contains(&admitted.action.id.bytes());
+            let dropped = self.began.ended.contains(&admitted.action.id.bytes());
+            if dropped && !transfer {
+                let read = grade(&admitted.action, observation, &self.bounds);
+                against |= read == Grade::Unhealthy(Reason::Takeover) && admitted.clean();
+                continue;
+            }
+            let ended = transfer && dropped;
             let unverified = ended || admitted.progress == Progress::Unverified;
             let read = match ended {
                 true => Admitted {

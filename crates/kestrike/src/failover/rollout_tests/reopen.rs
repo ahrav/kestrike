@@ -3604,3 +3604,40 @@ fn an_abandon_and_a_resume_on_the_tick_that_first_grades_a_restart_a_takeover_le
         );
     }
 }
+
+#[test]
+fn a_restart_that_a_rebuild_ended_is_read_once_for_its_host_s_takeover() {
+    let mut world = solo();
+    let mut replaced = gate();
+    let canary = tick(&mut replaced, &mut world, vec![start(A, release(1, NEW))]).admitted;
+    assert_eq!(
+        pairs(&canary),
+        [(1, 1)],
+        "tick 1: the restart of host 1 for shard 1 is admitted"
+    );
+    world.later(1);
+    world.inputs.store_alarm = true;
+    let halted = tick(&mut replaced, &mut world, Vec::new());
+    assert_eq!(read(&halted), ALARMED, "tick 2: the store alarm latches");
+    world.inputs.store_alarm = false;
+    let mut gate = Gate::succeeding(bounds(), &replaced);
+    assert_eq!(gate.rebuild([], [], [], None, world.now_us), Ok(()));
+    taken_by_its_owner(&mut world, 1);
+    world.later(1);
+    let first = tick(&mut gate, &mut world, vec![Command::Resume]);
+    assert_eq!(
+        (read(&first), first.decisions, first.admitted.len()),
+        (TAKEOVER, vec![Decision::Accepted], 0),
+        "tick 3, the first tick behind a rebuild whose log leaves the restart out: the record names \
+         host 1 owner of shard 1 one attempt higher and host 1 reports that tenure's recovery as a \
+         takeover. A resume ends the store halt, and the takeover that this tick reads of the ended \
+         restart latches behind it with nothing admitted"
+    );
+    world.later(1);
+    let again = tick(&mut gate, &mut world, vec![Command::Resume]);
+    assert_eq!(
+        (again.decisions, gate.halt()),
+        (vec![Decision::Accepted], None),
+        "tick 4: one further resume ends that halt, with the report unchanged"
+    );
+}
