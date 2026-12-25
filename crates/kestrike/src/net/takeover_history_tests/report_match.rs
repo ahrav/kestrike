@@ -875,7 +875,9 @@ fn a_wrong_figure_of_a_loads_report_over_a_right_set_fails_by_the_leg_that_names
 ///
 /// A row names the cut that its load activated. In the history of the same shard that names another checkpoint first,
 /// the seeded capture's rows and its cut record stand under the second cut: the row of the load that refused on the
-/// flipped removal block names that cut, and the history passes with the three members excused.
+/// flipped removal block names that cut, and the history passes with the three members excused. With the row's cut
+/// rewritten to the first cut, which the load did not activate, the history fails "a retained entry outside every
+/// damage set was lost on host loss".
 ///
 /// The note holds the blocks the load read below their suffix's certified end. Over an uncertified suffix, whose
 /// block the load read, it holds the earlier suffix's certified block alone. A certified block that the device
@@ -945,6 +947,13 @@ fn a_refused_load_names_a_block_only_where_its_report_its_reads_and_a_recorded_f
     let whole = account(moved.judged());
     let counts = (whole.members, whole.served, whole.excused.len());
     assert_eq!(counts, (3, 0, 3));
+    for event in &mut moved.events {
+        if let Event::LoadRefused { cut, .. } = event {
+            *cut = CUT;
+        }
+    }
+    let lost = "a retained entry outside every damage set was lost on host loss";
+    assert_eq!(violated(moved.judged()), (Obligation::Restart, lost));
 
     let (mut world, _) = suffixed(1, Suffix::Certified, Chain::Short);
     world.corrupt(removal);
