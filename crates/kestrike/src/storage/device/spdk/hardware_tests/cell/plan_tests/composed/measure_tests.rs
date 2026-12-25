@@ -372,7 +372,7 @@ fn the_usage_text_names_the_case_s_path_the_member_s_keys_and_the_budget_s_range
         "attach_budget_bytes (a power of two from 268435456 to\n4294967296)",
         "Each attach takes attach_budget_bytes as its budget",
         "refuses a set KESTRIKE_CELL_STEP",
-        "KESTRIKE_CELL_TOOLS names a build of the tools binary that has both\nmeasure-composed tape and measure-composed judge",
+        "KESTRIKE_CELL_TOOLS\nnames a build that holds measure-composed with its words tape and judge",
     ] {
         assert!(USAGE.contains(stated), "{stated}");
     }

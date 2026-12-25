@@ -39,10 +39,7 @@ pub(super) const USAGE: &str = "\
 composed measure: a workload file that ends with a composition member, against a bound EBS volume in five phases.
 The command runs the phases, the bind, the release and the judge of the cell's measure command over a full
 volume. It reads the variables of the cell's measure command as that command's usage text states them, and it
-refuses a set KESTRIKE_CELL_STEP. KESTRIKE_CELL_TOOLS names a build of the tools binary that has both
-measure-composed tape and measure-composed judge: a build that has measure-tape tape and measure-judge samples
-alone cannot run this command, and a run over it ends at the tape step, behind the bind. Run the ignored case
-as root in the host's PID namespace:
+refuses a set KESTRIKE_CELL_STEP. Run the ignored case as root in the host's PID namespace:
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::cell::plan_tests::composed::measure::measure --nocapture
 The workload file: its last member is composition, an object of exactly retired_units (a whole number of
 4096-byte units from 1 to 4294967295), invalidate_share and replace_share (each a decimal from 0 to below 1 in
@@ -58,30 +55,44 @@ place. Each attach takes attach_budget_bytes as its budget: the input check hold
 clean stop ahead of the restart holds the warm envelope to it. The input check holds sizes.population_objects
 to the largest count whose weighted mean charge fits a tenure's payload less its reserve.
 Each open makes two storages: the one the cell's open plans, which stays unused, and the one with the
-watermarks, which the tenure attaches and which stays mapped to the process's end. The second is made ahead of
-the session draw. A run makes three of them, and four where the restart falls back to a cold open.
-The tape is the output of measure-composed tape for the file and KESTRIKE_CELL_SEED. Its open section may hold
-invalidate rows, at version 1, and replace rows, at version 2 or more, of loaded keys in their class. The owner
-starts a replace as a fill at its version.
-Behind each turn's settle the run makes one maintenance call of the storage between two readings of the run's
-clock, ahead of the next start or the next poll. A fill of load that is refused starts again behind the next
-call until it ends otherwise or a cut ends the loop; a fill of load that ends in error cuts the run.
+watermarks, which the tenure attaches and which stays mapped to the process's end. The second is made at the
+session draw, ahead of the attach reading: warm at a restart of a shape that has a warm guard, cold otherwise.
+Where the owner then opens the other way, as a restart that falls back to a cold open does, the attach makes a
+further one behind that reading. A run makes three of them, and four where its restart does so.
+The tape is the output of measure-composed tape for the file and KESTRIKE_CELL_SEED, so KESTRIKE_CELL_TOOLS
+names a build that holds measure-composed with its words tape and judge; a build with measure-tape and
+measure-judge alone ends the run at its tape, behind the bind. The tape's open section may hold invalidate
+rows, at version 1, and replace rows, at version 2 or more, of loaded keys in their class, each only where the
+member's share of its word is above 0. The owner starts a replace as a fill at its version. The tape's text is
+held whole while it is read under the run's clock, and the rows of its open section are held twice for the
+five phases.
+Behind each turn's settle the run owes one maintenance call of the storage, made between two readings of the
+run's clock ahead of the next start or the next poll; behind a phase's last settle neither follows, and that
+call is not made. A fill of load that is refused starts again behind the next call until it ends otherwise or a
+cut ends the loop, and gives one row that spans every attempt; a fill of load that ends in error cuts the run.
 The run counts each refusal by its cause. For a refusal at a start the storage is asked once more and the
 cause is the call and its error: lookup, or read where the lookup passes; begin, admission or reserve for a
 fill or a replace, or unrepeated where the second call passes. A refused invalidation or publication counts as
 history where the storage's suffix is required and closed, as behind a warm open, and as invalidate or
 publication otherwise. A fill or a replace that ends in error behind an accepted invalidation of its key counts
 as refused with the cause revoked; a failed write of such a fill reads the same.
-cell-samples and cell-record hold what the cell's measure command writes: gets and fills alone. cell-composed
+cell-samples and cell-record hold what the cell's measure command writes. The samples hold gets and fills
+alone; the record's counts of payload writes count every write of a phase's storage, a replace's among them.
+cell-composed
 holds one line for the run (form, run, kind, seed, workload_sha256, retired_units, reserve_units, low_units,
 attach_budget_bytes), each replace and invalidation as a row of the samples' form, and behind a phase's rows
 one line for the phase: open, the index of its open among the record's opens; rows; issued and ended by word;
 refused by cause; history; absent, the acknowledged invalidations of keys the storage held no entry for;
 restarted; evicted, the evictions of the phase's storage; maintained, the calls and their microseconds by
-result; and elapsed_us, null where the phase did not close. The input check refuses an entry at
-cell-samples.tmp or cell-record.tmp in the state directory, which the run's publication of those two files
-would meet, and leaves it as it is. An admitted run removes cell-composed of an earlier run ahead of the bind.
-The judge is measure-composed judge over the workload file, the samples and cell-composed.
+result; and elapsed_us, the phase's span in the samples, null where the phase's loop was cut. A restart's and a
+refill's span begins ahead of their open and the counts beside it begin behind it, and a phase whose open is
+refused has no line. The BUSY line counts the maintenance calls and the second calls behind a refusal in its
+busy_ns, since both run inside a turn. cell-composed holds at most 1073741824 bytes: a
+line that would pass them cuts the run, and the file of such a run can end in rows with no line for their
+phase. The input check refuses an entry at cell-samples.tmp or cell-record.tmp in the state directory, which
+the run's publication of those two files would meet, and leaves it as it is. An admitted run removes
+cell-composed of an earlier run ahead of the bind. The judge is measure-composed judge over the workload file,
+the samples and cell-composed.
 Exit 0, 1 and 2 are the cell's measure command's; a cell-composed that is not published ends the run with exit 1.";
 
 fn usage(why: &str) -> i32 {

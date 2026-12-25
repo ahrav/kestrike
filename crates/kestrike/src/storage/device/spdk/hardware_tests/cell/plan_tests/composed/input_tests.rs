@@ -147,16 +147,20 @@ fn a_composed_file_names_its_own_digest_and_its_tape_s_new_keys_size_the_plan() 
         let tape = Taped::read(&text, None).unwrap();
         composed.sized(&plan, &tape).unwrap_err()
     };
-    let unfilled = "which is neither a filled key in its class nor a get of the next new key";
-    assert!(
-        moved(
-            "[166666,\"invalidate\",5,1,1]",
-            "[166666,\"invalidate\",8,0,1]"
+    let unfilled = |at: usize, key: u64, class: usize| {
+        format!(
+            "the tape: open row {at} reads key {key} in class {class}, which is neither a filled key in its class nor a get of the next new key under a miss share in a class with a weight"
         )
-        .contains(unfilled)
+    };
+    let invalidated = moved(
+        "[166666,\"invalidate\",5,1,1]",
+        "[166666,\"invalidate\",8,0,1]",
     );
-    assert!(moved("[0,\"replace\",0,0,2]", "[0,\"replace\",0,1,2]").contains(unfilled));
-    assert!(moved("[333333,\"get\",8,0,1]", "[333333,\"get\",9,0,1]").contains(unfilled));
+    assert_eq!(invalidated, unfilled(1, 8, 0), "the word's own row");
+    let replaced = moved("[0,\"replace\",0,0,2]", "[0,\"replace\",0,1,2]");
+    assert_eq!(replaced, unfilled(0, 0, 1));
+    let skipped = moved("[333333,\"get\",8,0,1]", "[333333,\"get\",9,0,1]");
+    assert_eq!(skipped, unfilled(2, 9, 0));
     assert!(moved("[null,\"get\",5,1,1]", "[null,\"get\",5,0,1]").contains("saturation row 0"));
 }
 

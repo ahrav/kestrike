@@ -581,3 +581,37 @@ fn lines_head(tape: &Taped) -> String {
         header.kind, header.seed, header.workload_sha256
     )
 }
+
+#[test]
+fn a_run_with_a_member_that_its_limit_cuts_in_steady_ends_its_text_with_an_open_steady_line() {
+    use super::input_tests::{TAPE, WORKLOAD};
+    let composed = Composed::parse(WORKLOAD.as_bytes()).unwrap();
+    let tape = Taped::read(TAPE, Some(composed.workload.tape_rows())).unwrap();
+    let plan = (composed.workload).plan("made-run-1", FULL_BYTES, 6_000_000);
+    let plan = composed.sized(&plan, &tape).unwrap();
+    let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
+    let mut rig = Sim::shaped(&arena, &plan.shape);
+    let mut now = FIRST_US;
+    let given = Given {
+        plan: &plan,
+        tape: &tape,
+        member: Some(composed.member),
+    };
+    let ran = five_phases(&mut rig, Scratch::new().path(), &given, || {
+        now += STEP_US;
+        Some(now)
+    });
+    assert_eq!(
+        ran.cell.cut.as_ref().map(|cut| cut.what.as_str()),
+        Some("limit")
+    );
+    let lines = lines(&ran);
+    let phases: Vec<(&str, bool)> = (lines.iter())
+        .filter_map(|line| Some((line["phase"].as_str()?, line["elapsed_us"].is_null())))
+        .collect();
+    assert_eq!(phases, [("load", false), ("steady", true)]);
+    let steady = lines.last().unwrap();
+    let rows = lines.iter().filter(|line| line.is_array()).count() as u64;
+    assert!(rows > 0 && count(&steady["rows"]) == rows, "{steady}");
+    assert!(count(&steady["issued"]["get"]) > 0, "{steady}");
+}
