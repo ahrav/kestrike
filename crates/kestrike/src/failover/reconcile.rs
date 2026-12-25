@@ -402,7 +402,11 @@ impl AttachEnded {
 /// caller serializes each such detach across all reconcilers and restarts with the gone mark of `seq` and the next
 /// attach of `instance`, and sends the detach only if it establishes that order. The witness keeps the zone it was
 /// given in, whose census [`Reconciler::release_attach`] reads where the volume record names another shard
-/// (`Reconciler::entry_exits`).
+/// (`Reconciler::entry_exits`). Under that exit the witness covers an entry of a volume that the named shard's
+/// steps act on as well, and no store version orders the detach request against that shard's next record and
+/// attach of `instance`: the caller's order is what holds between the two shards. One zone loop keeps it, since
+/// it serves both shards and keeps its detach times by volume and instance. Two reconcilers of one zone with
+/// overlapping lives are outside it, as they are for one shard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Detachable {
     zone: Zone,
