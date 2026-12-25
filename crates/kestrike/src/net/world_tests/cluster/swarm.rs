@@ -93,6 +93,7 @@ pub(super) const ENVELOPE: Shape = Shape {
     keys: (1, MAX_KEYS),
     sizes: ALL_SIZES,
     hot: 4,
+    pauses: 0,
     concurrency: 2,
     phases: PHASES,
     phase_ops: PHASE_OPS,
@@ -198,6 +199,7 @@ pub(super) fn drawn(index: u64) -> Shape {
         keys: (keys, keys),
         sizes: SIZES[below(SIZES.len() as u64) as usize],
         hot: 1 + below(4) as u8,
+        pauses: 0,
         concurrency: 1 + below(2) as u8,
         phases,
         phase_ops: 1 + below(u64::from(PHASE_OPS)) as u32,
@@ -408,8 +410,9 @@ mod tests {
         assert!((MEMBERS / 3..2 * MEMBERS / 3).contains(&sustained));
     }
 
-    /// Every field of `shape` but the two drawn rates that follow the
-    /// generator's earlier draws, `write_torn` and `read_partial`.
+    /// Every field of `shape` but the pause slots, which no member draws,
+    /// and the two drawn rates that follow the generator's earlier draws,
+    /// `write_torn` and `read_partial`.
     fn earlier_fields(shape: &Shape) -> String {
         let Shape {
             name,
@@ -417,6 +420,7 @@ mod tests {
             keys,
             sizes,
             hot,
+            pauses: _,
             concurrency,
             phases,
             phase_ops,

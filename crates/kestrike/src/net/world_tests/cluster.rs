@@ -15,7 +15,16 @@
 //! A fault phase turns on the profile's link faults, device faults and
 //! delayed transmit returns and issues its budget of generated operations,
 //! each selected by the chooser among the operations valid in the current
-//! state; a hot key's operations take more candidate slots. A device fault
+//! state; a hot key's operations take more candidate slots. A shape may
+//! give the generator's pause candidate slots beside those operations. A
+//! selected pause issues nothing and spends none of the budget, and the
+//! phase then offers no operation and no pause until the clock moves, so
+//! the events due later run before the phase's next operation, as a
+//! client's think time lets its earlier requests run on before its next
+//! one. No listed profile gives the pause a slot. The clock moves only
+//! when nothing is runnable, so a phase that keeps an operation valid, as
+//! a profile that cancels does while a GET is undecided, then issues its
+//! whole budget before the clock moves. A device fault
 //! makes a write or read command report an I/O error after it moved no
 //! byte, or, as a torn write or a partial read, after it moved a prefix of
 //! whole sectors, so the upload that wrote it ends unpublished and the GET
@@ -135,6 +144,8 @@ pub(crate) mod causes;
 mod order;
 #[cfg(test)]
 mod order_tests;
+#[cfg(test)]
+mod pause_tests;
 mod swarm;
 #[cfg(test)]
 mod tests;
@@ -301,6 +312,9 @@ pub(crate) struct Shape {
     /// Candidate slots the hot key's operations take; every other key's
     /// take one.
     pub(crate) hot: u8,
+    /// Candidate slots the generator's pause takes beside a fault phase's
+    /// operations; 0 offers no pause.
+    pub(crate) pauses: u8,
     /// Outstanding GETs one logical client holds at one owner.
     pub(crate) concurrency: u8,
     /// Fault phases, each followed by a healthy phase.
@@ -388,6 +402,7 @@ const BROAD: Shape = Shape {
     keys: (3, 6),
     sizes: &SIZES,
     hot: 3,
+    pauses: 0,
     concurrency: 2,
     phases: 3,
     phase_ops: 24,
@@ -424,6 +439,7 @@ const PRESSURE: Shape = Shape {
     keys: (6, 8),
     sizes: &[2 * FRAGMENT_LEN, 3 * FRAGMENT_LEN - 100],
     hot: 2,
+    pauses: 0,
     concurrency: 1,
     phases: 2,
     phase_ops: 40,
@@ -826,14 +842,18 @@ const SUPPLY: u8 = 6;
 const OUTCOME: u8 = 7;
 pub(super) const PROBE: u8 = 8;
 const COVER: u8 = 9;
-/// The first generated operation's code: `Cluster::apply` sends codes at
-/// or above it to the workload, `PROBE` to the healthy phase's probe and
-/// every other lower code to its partition, so every partition event code
-/// stays below it.
+/// The first generated operation's code: `Cluster::apply` sets the world's
+/// pause for `PAUSE`, sends every other code at or above this one to the
+/// workload, `PROBE` to the healthy phase's probe and every other lower
+/// code to its partition, so every partition event code stays below it.
 const GET: u8 = 16;
 const PUT: u8 = 17;
 const INVALIDATE: u8 = 18;
 const CANCEL: u8 = 19;
+/// The generator's pause, a workload code that issues no operation: from
+/// the turn that applies it, the fault phase offers no generated operation
+/// and no further pause until the clock next moves or nothing is due.
+const PAUSE: u8 = 20;
 
 /// Outcome codes of refused and applied operations.
 const REFUSED: u64 = 0;
@@ -2932,6 +2952,8 @@ struct Cluster<'c> {
     rested_us: u64,
     /// Probe steps wait until this turn time.
     resume_at: u64,
+    /// The generator paused and the clock has not moved since.
+    paused: bool,
 }
 
 impl Cluster<'_> {
@@ -3084,10 +3106,22 @@ impl Cluster<'_> {
     }
 
     /// Generated operations valid now, the hot key's taking its weight in
-    /// candidate slots.
-    fn proposed(&self, out: &mut Vec<Candidate>) {
+    /// candidate slots, and beside them the generator's pause in the
+    /// shape's slots while an event falls due after `now`. A paused
+    /// generator offers neither until the clock moves; with nothing due it
+    /// offers its operations again, so a pause never leaves a run with
+    /// nothing runnable and nothing due.
+    fn proposed(&self, now: u64, out: &mut Vec<Candidate>) {
         if self.stalled || !matches!(self.phase, Phase::Faulted(left) if left > 0) {
             return;
+        }
+        if self.shape.pauses > 0 && World::next_due(self, now).is_some() {
+            if self.paused {
+                return;
+            }
+            for slot in 0..self.shape.pauses {
+                out.push(candidate(PAUSE, 0, 0, 0, 0, slot));
+            }
         }
         let concurrency = usize::from(self.shape.concurrency);
         for key in 0..self.topology.keys {
@@ -3474,6 +3508,11 @@ impl Cluster<'_> {
         for size in shape.sizes {
             out.extend(size.to_le_bytes());
         }
+        // The slot count stands behind the sizes of a shape that pauses
+        // alone: a shape with no slot records the fields above and no more.
+        if shape.pauses > 0 {
+            out.push(shape.pauses);
+        }
         out
     }
 }
@@ -3490,6 +3529,7 @@ impl World for Cluster<'_> {
     /// Moves every partition's link clocks and checks every partition's
     /// stopped boundary.
     fn advance(&mut self, now: u64) {
+        self.paused = false;
         self.elapse(now);
         for cell in &mut self.cells {
             cell.advance(now, &self.checker);
@@ -3502,7 +3542,7 @@ impl World for Cluster<'_> {
         for cell in &self.cells {
             cell.runnable(now, &mut out);
         }
-        self.proposed(&mut out);
+        self.proposed(now, &mut out);
         self.probing(now, &mut out);
         out.sort();
         out
@@ -3526,7 +3566,10 @@ impl World for Cluster<'_> {
         let workload = bytes[0] == Domain::Workload as u8;
         let cell = bytes[2];
         let arg = u32::from_be_bytes(bytes[4..8].try_into().expect("four bytes"));
-        let outcome = if workload && bytes[1] >= GET {
+        let outcome = if workload && bytes[1] == PAUSE {
+            self.paused = true;
+            APPLIED
+        } else if workload && bytes[1] >= GET {
             let outcome =
                 self.workload(bytes[1], cell, (usize::from(bytes[3]), arg, bytes[8]), now);
             self.stalled = outcome == REFUSED;
@@ -3937,6 +3980,7 @@ pub(crate) fn run(
                 corrupted: false,
                 rested_us: 0,
                 resume_at: 0,
+                paused: false,
             };
             world.arm();
             world.enter_faulted();

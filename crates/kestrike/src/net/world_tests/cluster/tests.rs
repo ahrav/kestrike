@@ -84,6 +84,7 @@ fn world<'c>(
         corrupted: false,
         rested_us: 0,
         resume_at: 0,
+        paused: false,
     }
 }
 

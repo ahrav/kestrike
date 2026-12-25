@@ -390,6 +390,7 @@ fn drawn_kinds(shapes: &[Shape]) -> BTreeMap<&'static str, Device> {
             keys: _,
             sizes: _,
             hot: _,
+            pauses: _,
             concurrency: _,
             phases: _,
             phase_ops: _,

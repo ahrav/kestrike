@@ -171,12 +171,12 @@ impl Hook for Witness {
     }
 }
 
-const FOREIGN: Failure = Failure::Violation(
+pub(super) const FOREIGN: Failure = Failure::Violation(
     Obligation::Bytes,
     "a GET returned bytes no upload of its key wrote",
 );
 
-const LIMITS: (
+pub(super) const LIMITS: (
     crate::sim::turn::Limits,
     usize,
     crate::net::link::LinkLimits,
@@ -185,7 +185,7 @@ const LIMITS: (
 const PLANTS: [Plant; 3] = [Plant::Depth1, Plant::Depth2, Plant::Depth3];
 
 /// The control of `depth`, which carries that depth's plant.
-fn control(depth: u8) -> &'static Shape {
+pub(super) fn control(depth: u8) -> &'static Shape {
     let shape = shape(&format!("cluster-order-{depth}")).expect("an ordering control");
     assert_eq!(shape.plant, PLANTS[usize::from(depth) - 1]);
     shape
