@@ -675,6 +675,7 @@ thread_local! {
     pub(crate) static LOST_PROBERS_COUNTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// When true, QUORUM-PREMISE reads a retired host read `Lost` as silent while [`HostView::down`] is false.
     pub(crate) static RUNNING_RETIRED_SILENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static ENROLLED_READS_ATTACHED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// A held entry with a device in it. A held restart's diagnostic entry ([`VolumeEntry::held_restart`]) is none: its
@@ -1176,6 +1177,17 @@ impl<'a> Zone<'a> {
     fn listed(&self, records: &ShardRecords, host: Host) -> Option<bool> {
         let instance = self.view.directory.host(host)?.instance;
         self.shows(records, instance)
+    }
+
+    fn attached(&self, records: &ShardRecords, host: Host) -> Option<bool> {
+        #[cfg(test)]
+        if ENROLLED_READS_ATTACHED.get() {
+            return Some(true);
+        }
+        let volume = &records.active;
+        let bound = (volume.live(host)).and_then(|seq| volume.event(seq)?.instance);
+        let listed = || Some(self.view.directory.host(host)?.instance);
+        self.shows(records, bound.or_else(listed)?)
     }
 
     fn records_next(&self, records: &ShardRecords, host: Host) -> bool {
@@ -1778,13 +1790,26 @@ impl<'a> Zone<'a> {
         }
         if let Some(slot) = slot.filter(|slot| slot.target == target && !failed(slot.host)) {
             let host = slot.host;
+            let designate = Step::Designate {
+                shard,
+                host,
+                target,
+            };
+            let attach = Step::Attach {
+                shard,
+                host,
+                target,
+            };
             let (phase, blocker, step) = if volume.enrolled(host).is_some() {
-                let step = Step::Designate {
-                    shard,
-                    host,
-                    target,
-                };
-                (EnrollPhase::Enrolled, None, Some(step))
+                match self.attached(records, host) {
+                    None => (
+                        EnrollPhase::Recorded,
+                        Some(Blocker::ControlPlaneUnavailable),
+                        None,
+                    ),
+                    Some(true) => (EnrollPhase::Enrolled, None, Some(designate)),
+                    Some(false) => (EnrollPhase::Recorded, None, Some(attach)),
+                }
             } else if let Some(bound) =
                 Closed::reserving(volume, record.owner, host, self.bounds.bounds())
             {
@@ -1798,14 +1823,7 @@ impl<'a> Zone<'a> {
                         None,
                     ),
                     Some(true) => (EnrollPhase::Attached, None, None),
-                    Some(false) => {
-                        let step = Step::Attach {
-                            shard,
-                            host,
-                            target,
-                        };
-                        (EnrollPhase::Recorded, None, Some(step))
-                    }
+                    Some(false) => (EnrollPhase::Recorded, None, Some(attach)),
                 }
             } else if self.listed(records, host).is_none() {
                 let blocker = Some(Blocker::ControlPlaneUnavailable);

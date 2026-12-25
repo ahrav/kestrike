@@ -124,6 +124,10 @@ fn begun(
     })
 }
 
+thread_local! {
+    static STARTS: Cell<bool> = const { Cell::new(false) };
+}
+
 /// [`begun`] under a script that answers each call of the period signal itself. The wait is told a window of
 /// one status period, so each call of the signal is bounded by half of one, and the step that persists the
 /// local record answers `local` as the record it made durable.
@@ -160,6 +164,11 @@ fn paced(
     let mut plane = fresh_tests::plane();
     let (mut refusals, mut status) = (Refusals::default(), RecoveryStatus::NO_ATTEMPT);
     let holder = holder_on(volume_id(), host, instance_of(host));
+    if !STARTS.get()
+        && let Some(recorded) = volume_now(records).enrolled(host)
+    {
+        status.confirm(recorded);
+    }
     let inputs =
         Inputs::new(shard(), holder, bounds_of(limits()), limits(), 4).expect("the inputs");
     let announce = Announce {
@@ -648,6 +657,54 @@ fn a_stop_while_a_standby_waits_ends_its_begin_stopped_with_no_device() {
         left.recovery, unmarked,
         "a wait that runs no takeover marks none"
     );
+}
+
+#[test]
+fn a_process_whose_begin_starts_over_its_enrolled_pair_confirms_it_in_its_first_view_period() {
+    use crate::failover::takeover::tests::{b_host, fence_page_zero, stored_b, with_c_and_b};
+    use crate::storage::store::Key;
+    let b_record = || stored_b().0.expect("B's local record");
+    for (role, host, local) in [
+        ("standby", c_host(), c_record()),
+        ("unnamed", b_host(), b_record()),
+    ] {
+        let records = store(shard_record(), with_c_and_b());
+        fence_page_zero(&records);
+        let registry = own_holds();
+        let (link, now) = (Link::default(), Cell::new(0));
+        let key = local.pair().key;
+        STARTS.set(true);
+        let left = begun(
+            (host, local),
+            (&records, &registry),
+            &link,
+            &now,
+            &mut |period, _, stop| stop.store(period == 3, Ordering::Release),
+        );
+        STARTS.set(false);
+        assert_eq!(left.exit, Some(Exit::Stopped), "{role}");
+        let confirming = [
+            (false, Key::Volume(volume_id())),
+            (false, Key::Shard(shard())),
+            (false, Key::Page(shard(), 0)),
+            (true, Key::Shard(shard())),
+            (false, Key::Page(shard(), 0)),
+        ];
+        let calls = [
+            two_reads().as_slice(),
+            &two_reads(),
+            &confirming,
+            &two_reads(),
+        ]
+        .concat();
+        assert_eq!(left.calls, calls, "{role}");
+        assert_eq!(left.persists, [key], "{role}");
+        assert_eq!(
+            (left.device, left.connected_at),
+            (Some("unconnected"), None)
+        );
+        assert!(commands(&registry).is_empty(), "{role}");
+    }
 }
 
 /// A role read of the wait that names the host owner ends the incarnation `Rerun(RoleChanged)`. The standby's

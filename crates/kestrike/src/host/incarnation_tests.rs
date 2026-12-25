@@ -401,6 +401,7 @@ struct Drive<'d> {
     /// The step that persists the local record of a standby role's enrollment ([`Composition::persist`]).
     persist: Box<dyn FnMut(ReservationKey) -> Result<LocalRecord, AdmissionError>>,
     storage: fn() -> Storage<TestPlatform>,
+    starts: bool,
 }
 
 /// A whole line of another tag than the open line's, as another writer of the same stream gives beside an open.
@@ -476,6 +477,7 @@ impl Drive<'_> {
             window_us: 2 * STATUS_US,
             persist: Box::new(|_| panic!("an enrolled standby persists no local record")),
             storage: || storage(1),
+            starts: false,
         }
     }
 }
@@ -738,6 +740,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         window_us,
         mut persist,
         storage: stored,
+        starts,
     } = drive;
     let (disk, control) = world.driver();
     let pair = world.pair();
@@ -750,6 +753,23 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
     let client = Client::open(recorder.clone(), log).unwrap();
     let (mut local, mut plane) = (world.local(), fresh_tests::plane());
     let (mut refusals, mut status) = (Refusals::default(), RecoveryStatus::NO_ATTEMPT);
+    let recorded = (world.store.0.borrow())
+        .current(&Key::Volume(holder.volume))
+        .cloned();
+    let recorded = recorded.and_then(|item| {
+        <VolumeRecord as crate::failover::records::Record>::decode(&item.value)
+            .ok()?
+            .enrolled(holder.host)
+    });
+    let owned = (world.store.0.borrow())
+        .current(&Key::Shard(shard()))
+        .and_then(|item| {
+            <ShardRecord as crate::failover::records::Record>::decode(&item.value).ok()
+        })
+        .is_some_and(|record| record.owner == holder.host);
+    if let Some(pair) = recorded.filter(|_| !starts && !owned) {
+        status.confirm(pair);
+    }
     let volume = stored();
     if closed {
         volume.close();
@@ -5542,7 +5562,9 @@ fn an_unnamed_role_publishes_starting_reads_its_role_and_waits_in_the_caller_s_p
         "begin's role read and the first view period's: {requests:?}"
     );
     assert!(commands(&world.registry).is_empty());
-    assert_eq!(ran.status, RecoveryStatus::NO_ATTEMPT);
+    let mut confirmed = RecoveryStatus::NO_ATTEMPT;
+    confirmed.confirm(world.pair());
+    assert_eq!(ran.status, confirmed);
 }
 
 /// What [`begin`] left of an incarnation that ended ahead of a tenure.

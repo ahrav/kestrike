@@ -320,7 +320,7 @@ where
         tries: HAND_OVER_TRIES,
         taken_us: 1,
     };
-    let gone = super::ended::absent(cell.placement.volume, of.host);
+    let gone = super::ended::absent(cell.placement.volume, of.host) || unattached(cell, of.host);
     let device = host::incarnation::Device {
         connect: move || match gone {
             true => Err(ConnectError::Attach(SpdkAttachError::Connect)),
@@ -594,7 +594,7 @@ where
         if !follows(met, host, own) {
             early_call.set(Some(met));
         }
-        if super::ended::absent(cell.placement.volume, host) {
+        if super::ended::absent(cell.placement.volume, host) || unattached(cell, host) {
             return Err(ConnectError::Attach(SpdkAttachError::Connect));
         }
         let (disk, control) = device(cell, pair);
@@ -617,6 +617,15 @@ where
     // witness from its inbox, as an owner process takes its host agent's nominations.
     let link = host::Link::default();
     let mut recovery = cell.marked(of.host);
+    let recorded = {
+        let store = store.0.borrow();
+        (store.current(&crate::storage::store::Key::Volume(volume)))
+            .and_then(|item| VolumeRecord::decode(&item.value).ok())
+            .and_then(|record| record.enrolled(of.host))
+    };
+    if let Some(recorded) = recorded {
+        recovery.confirm(recorded);
+    }
     let standby = crate::failover::reconcile::StandbyGate::qualified();
     let (stood, kept) = {
         if let Some((witness, _)) = witness {
@@ -1523,6 +1532,52 @@ thread_local! {
     /// over these grounds before each period of the planted wait. Each thread builds its own at its first period and
     /// drops it when the thread ends, so a period's result leaves the borrow as an owned exit.
     static WAITS: Grounds = Grounds::over(crate::storage::warm_sim::storage(1));
+
+    static AHEAD: RefCell<Option<Ahead>> = const { RefCell::new(None) };
+}
+
+/// `Ahead` tracks standby view periods for one cell before the zone double lists the waiting hosts' instances.
+#[derive(Debug, Default)]
+pub(super) struct Ahead {
+    cell: usize,
+    /// At each wait tick, `unattached` records live hosts whose bound instance is missing from the zone double's
+    /// attachment list for the cell's volume.
+    unattached: Vec<Host>,
+    enrolled: Vec<(u64, u64)>,
+}
+
+pub(super) struct AheadRun;
+
+impl Ahead {
+    pub(super) fn run(cell: usize) -> AheadRun {
+        let ahead = Ahead {
+            cell,
+            ..Self::default()
+        };
+        AHEAD.with(|run| *run.borrow_mut() = Some(ahead));
+        AheadRun
+    }
+
+    pub(super) fn enrolled() -> Vec<(u64, u64)> {
+        AHEAD
+            .with(|run| run.borrow().as_ref().map(|ahead| ahead.enrolled.clone()))
+            .unwrap_or_default()
+    }
+}
+
+impl Drop for AheadRun {
+    fn drop(&mut self) {
+        AHEAD.with(|run| *run.borrow_mut() = None);
+    }
+}
+
+fn unattached(cell: &Cell, host: Host) -> bool {
+    let at = cell.placement.shard.get() as usize - 1;
+    AHEAD.with(|run| {
+        let run = run.borrow();
+        run.as_ref()
+            .is_some_and(|ahead| ahead.cell == at && ahead.unattached.contains(&host))
+    })
 }
 
 impl Fleet<'_> {
@@ -1743,6 +1798,28 @@ impl Fleet<'_> {
                 .filter(|&host| volume.enrolled(host).is_none())
                 .filter_map(attached);
             let unenrolled: Vec<_> = unenrolled.collect();
+            let rows = (self.zones.iter())
+                .find(|double| double.zone == placement.zone)
+                .and_then(|double| {
+                    double
+                        .volumes
+                        .iter()
+                        .find(|row| row.volume == placement.volume)
+                })
+                .map(|row| row.attachments.clone());
+            let shown = |host: Host| {
+                let bound = volume
+                    .live(host)
+                    .and_then(|seq| volume.event(seq)?.instance);
+                (bound.zip(rows.as_ref()))
+                    .is_some_and(|(bound, rows)| rows.iter().any(|id| id == bound.as_str()))
+            };
+            let ahead = AHEAD.with(|run| {
+                let mut run = run.borrow_mut();
+                let ahead = run.as_mut().filter(|ahead| ahead.cell == at)?;
+                ahead.unattached = volume.live_hosts().filter(|&host| !shown(host)).collect();
+                Some(ahead.unattached.clone())
+            });
             let roleless = (volume.live_hosts())
                 .filter(|&host| volume.enrolled(host).is_some())
                 .filter(|&host| unnamed(host))
@@ -1769,7 +1846,10 @@ impl Fleet<'_> {
                 ControlPlane::attachments(&mut check, &placement.volume).unwrap_or_default();
             self.plane_enroll(placement.zone, checking, placement.volume);
             for (member, instance) in unenrolled {
-                if listed.iter().any(|attached| attached == instance.as_str()) {
+                let host = self.topology.members[member].host;
+                if listed.iter().any(|attached| attached == instance.as_str())
+                    || ahead.as_ref().is_some_and(|hosts| hosts.contains(&host))
+                {
                     due.push((at, member));
                 }
             }
@@ -1892,6 +1972,16 @@ impl Fleet<'_> {
                 && local.pair() == pair
             {
                 self.cells[at].enrolled(member, pair, Stored(Ok(local)));
+                let round = self.round - self.host_start;
+                AHEAD.with(|run| {
+                    let mut run = run.borrow_mut();
+                    let unlisted = |ahead: &&mut Ahead| {
+                        ahead.cell == at && ahead.unattached.contains(&of.host)
+                    };
+                    if let Some(ahead) = run.as_mut().filter(unlisted) {
+                        ahead.enrolled.push((round, of.host.get()));
+                    }
+                });
             }
         }
         for (at, member) in waited {

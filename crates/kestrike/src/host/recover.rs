@@ -62,13 +62,12 @@ use super::serve::{Surveyed, wait_with};
 use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::{ControlPlane, InstanceId, Peer};
 use crate::failover::detect::host::Revalidated;
+use crate::failover::evidence::Pair;
 use crate::failover::flip::{VolumeMismatch, volume_state};
 use crate::failover::fresh::{self, Refusals};
 use crate::failover::identity::Key as ReservationKey;
 use crate::failover::poll::Holder;
-use crate::failover::reconcile::{
-    StandbyGate, StandbyRefusal, enroll_standby, records_admit_standby,
-};
+use crate::failover::reconcile::{StandbyGate, enroll_standby, records_admit_standby};
 use crate::failover::record::LocalRecord;
 use crate::failover::records::Host;
 use crate::failover::records::{
@@ -884,14 +883,14 @@ pub struct Signals<'w, W, N, T> {
 /// first status. Each view period, after the role read:
 ///
 /// - `Role::Unnamed` or `Role::Standby`,
-///   while the role read's volume record shows this host's live attach with no enrolled pair
+///   while the role read's volume record shows this host's live attach with no enrolled pair or with one no call of this process returned
 ///   and its two records pass `reconcile::records_admit_standby`, the part of the enrollment precondition they
 ///   decide: one [`enroll_standby`] call, which makes the local record durable through `persist` before its one
 ///   enrollment write and hands `persist` the key its live attach enrolls under (KEY-PER-ATTACH). A refusal keeps
 ///   the wait, and the next period's role read decides again: the arm calls
-///   `enroll_standby` while that read's records show the same, and calls nothing once the volume record shows the
-///   pair, as after a write of unknown outcome that committed. A call whose own volume read already finds the pair
-///   still runs `persist` and issues no store write. A host the role read shows enrolled, and a host whose role
+///   `enroll_standby` while that read's records show the same, and calls nothing once a call returned the
+///   pair that record shows (START-CONFIRMS: `Signals::recovery` holds it). A call whose own volume read already finds the pair
+///   still runs `persist`, issues no volume write and writes the shard record back. A host whose process confirmed its enrolled pair, and a host whose role
 ///   read fails that precondition, as the host of a spare that no flip made active does, issue no further read,
 ///   no store write and no `persist` in the period. `enroll_standby` judges the precondition again on its own
 ///   reads, so a record that changes after the role read costs at most one view period.
@@ -1019,10 +1018,10 @@ where
         cell: status,
         last: Cell::new(None),
     };
-    let unsettled = Cell::new(false);
-    let unenrolled = |volume: &VolumeRecord, shard: &ShardRecord| {
+    let unenrolled = |confirmed: Option<Pair>, volume: &VolumeRecord, shard: &ShardRecord| {
+        let recorded = volume.enrolled(holder.host);
         volume.live(holder.host).is_some()
-            && (volume.enrolled(holder.host).is_none() || unsettled.get())
+            && (recorded.is_none() || recorded != confirmed)
             && records_admit_standby(shard, volume, holder.host)
     };
     // A witness that arrives within a view period ends the period, so the role read and the takeover follow while
@@ -1070,12 +1069,12 @@ where
         }
         let read = match read {
             Ok((role @ (Role::Unnamed | Role::Standby { .. }), volume, shard))
-                if unenrolled(&volume, &shard) =>
+                if unenrolled(recovery.confirmed(), &volume, &shard) =>
             {
                 // A refusal keeps the wait. The call may have committed its enrollment or withdrawn the client, so
                 // the next view period's role read determines whether `stand_by` retries `enroll_standby`, keeps
-                // waiting, or exits. While `unsettled` is true, `stand_by` can retry `enroll_standby` even if
-                // `volume` already lists `holder.host` as enrolled.
+                // waiting, or exits. Until `recovery` confirms the recorded pair,
+                // `stand_by` calls `enroll_standby` even if `volume` already lists `holder.host` as enrolled.
                 let enrolled = enroll_standby(
                     standby,
                     inputs.shard(),
@@ -1084,10 +1083,8 @@ where
                     client,
                     &mut persist,
                 );
-                match enrolled {
-                    Ok(_) => unsettled.set(false),
-                    Err(StandbyRefusal::Write(_)) => unsettled.set(true),
-                    Err(_) => {}
+                if let Ok(pair) = enrolled {
+                    recovery.confirm(pair);
                 }
                 volume.enrolled(holder.host)?;
                 Ok((role, volume, shard))

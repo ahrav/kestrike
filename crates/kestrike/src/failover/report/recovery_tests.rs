@@ -516,6 +516,7 @@ fn the_status_counts_attempts_and_keeps_the_last_outcome() {
         fell_back: None,
         dropped: None,
         refusals: 0,
+        confirmed: None,
     };
     full.start(RecoveryKind::Takeover, 0);
     let saturated = full.recovery(0);

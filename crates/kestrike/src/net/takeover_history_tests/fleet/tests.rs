@@ -4972,7 +4972,14 @@ fn a_first_fresh_activation_ends_each_recovery_status_of_the_displaced_volume() 
             ),
             "the activation's own attempt"
         );
-        assert_eq!(fleet.cells[0].marked(waiter), aged, "another cell's volume");
+        let mut stands = aged;
+        let enrolled = fleet.volume_now(0).enrolled(waiter);
+        stands.confirm(enrolled.expect("H1's pair on s0"));
+        assert_eq!(
+            fleet.cells[0].marked(waiter),
+            stands,
+            "another cell's volume"
+        );
         Ok(())
     });
     ran.expect("a run inside the limits");

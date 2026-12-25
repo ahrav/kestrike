@@ -157,6 +157,7 @@ struct Standby<'t> {
     behind: Option<&'t dyn Fn() -> Option<Revalidated>>,
     /// The volume's recovery status as the run finds it; no attempt unless a case sets it.
     found: crate::failover::report::RecoveryStatus,
+    starts: bool,
     /// The attach error the fencer's connect returns in place of the driver.
     refused: Option<crate::storage::SpdkAttachError>,
     /// Each read of the wait's clock advances `now` by `step_us` microseconds.
@@ -221,6 +222,7 @@ fn standby<'t>(
         window_us: 2 * super::duties::STATUS_US,
         behind: None,
         found: crate::failover::report::RecoveryStatus::NO_ATTEMPT,
+        starts: false,
         refused: None,
         step_us: 0,
         refusal: &|_| None,
@@ -283,6 +285,14 @@ fn stood(
     let link = run.link.unwrap_or(&own_link);
     let slice = Cell::new(0);
     let mut attempts = run.found;
+    let recorded = store.0.borrow().current(&Key::Volume(run.volume)).cloned();
+    let recorded = recorded.and_then(|item| {
+        use crate::failover::records::{Record, VolumeRecord};
+        VolumeRecord::decode(&item.value).ok()?.enrolled(run.host)
+    });
+    if let Some(pair) = recorded.filter(|_| !run.starts) {
+        attempts.confirm(pair);
+    }
     let inputs = Inputs::new(shard(), holder, bounds_of(limits()), limits(), 4).unwrap();
     let recovery = stand_by(
         (&HostGate::qualified(), &StandbyGate::qualified()),
@@ -1719,7 +1729,7 @@ fn written_back() -> [(bool, Key); 2] {
     [(true, Key::Shard(shard())), (false, Key::Page(shard(), 0))]
 }
 
-/// An attached, unnamed host whose pair is already enrolled writes nothing and calls no persist: one role read a
+/// An attached, unnamed host whose process confirmed its enrolled pair writes nothing and calls no persist: one role read a
 /// period. A designation moves it to the standby wait in place, where a witness of a stale target starts a takeover
 /// that issues its two step-1 reads and refuses.
 #[test]
@@ -1779,6 +1789,168 @@ fn an_enrolled_unnamed_host_writes_nothing() {
         ],
         "B's entry reads standby while enrolled and named once designated"
     );
+}
+
+#[test]
+fn a_process_that_starts_over_its_enrolled_pair_confirms_it_once_and_then_reads_its_role_alone() {
+    for named in [false, true] {
+        let store = store(shard_record(), with_c_and_b());
+        fence_page_zero(&store);
+        if named {
+            designate(&store, Some(b_host()));
+        }
+        let registry = own_holds();
+        let now = Cell::new(0);
+        let local = || Ok(stored_b().0.unwrap());
+        let first = stood(
+            &store,
+            &Standby {
+                starts: true,
+                ..standby(b_host(), stored_b().0.unwrap(), &registry, &now)
+            },
+            &mut |period, stop| {
+                stop.store(period == 4, Ordering::Release);
+                None
+            },
+            &|_| local(),
+        );
+        assert_eq!(first.exit, Some(Exit::Stopped), "named {named}");
+        let confirming = [two_reads().as_slice(), &precondition(), &written_back()].concat();
+        assert_eq!(first.period(1), confirming, "named {named}");
+        assert_eq!(first.persists, [first.marks[0] + 5], "named {named}");
+        for period in 2..=3 {
+            assert_eq!(first.period(period), two_reads(), "named {named}, {period}");
+        }
+        assert_eq!(writes(&first.calls), [Key::Shard(shard())], "named {named}");
+        assert_eq!(first.status.confirmed(), Some(stored_b().0.unwrap().pair()));
+        let again = stood(
+            &store,
+            &Standby {
+                starts: true,
+                found: first.status,
+                ..standby(b_host(), stored_b().0.unwrap(), &registry, &now)
+            },
+            &mut |period, stop| {
+                stop.store(period == 3, Ordering::Release);
+                None
+            },
+            &no_persist,
+        );
+        assert_eq!(again.calls, two_reads().repeat(2), "named {named}");
+        assert!(first.device == "unconnected" && commands(&registry).is_empty());
+    }
+}
+
+#[test]
+fn a_write_back_owed_at_a_process_end_is_made_by_the_next_start_and_fails_the_write_that_read_ahead_of_it()
+ {
+    use crate::storage::store::{Refusal, StoreError};
+    for confirms in [false, true] {
+        let store = store(shard_record(), with_c());
+        fence_page_zero(&store);
+        record_d(&store);
+        let registry = own_holds();
+        let now = Cell::new(0);
+        // A writer reads the shard record ahead of D's enrollment, as a loss flip does ahead of its commit.
+        let mut flipping = client(&store);
+        let ahead = flipping.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+        let armed = store.clone();
+        let first = stood(
+            &store,
+            &standby(d_host(), d_record(), &registry, &now),
+            &mut |period, stop| {
+                if period == 1 {
+                    for arm in [Arm::Pass; 5] {
+                        armed.schedule(arm);
+                    }
+                    armed.schedule(Arm::Timeout { commit: true });
+                }
+                stop.store(period == 2, Ordering::Release);
+                None
+            },
+            &persist_d,
+        );
+        assert_eq!(first.exit, Some(Exit::Stopped), "{confirms}");
+        let enrolled = Some(d_record().pair());
+        assert_eq!(
+            volume_now(&store).enrolled(d_host()),
+            enrolled,
+            "{confirms}"
+        );
+        assert_eq!(
+            writes(&first.calls),
+            [Key::Volume(volume_id())],
+            "{confirms}"
+        );
+        assert_eq!(first.status.confirmed(), None, "{confirms}");
+        let next = Standby {
+            starts: confirms,
+            ..standby(d_host(), d_record(), &registry, &now)
+        };
+        let second = stood(
+            &store,
+            &next,
+            &mut |period, stop| {
+                stop.store(period == 3, Ordering::Release);
+                None
+            },
+            &persist_d,
+        );
+        assert_eq!(second.exit, Some(Exit::Stopped), "{confirms}");
+        let committed = flipping.replace(&ahead, *ahead.value()).map(drop);
+        match confirms {
+            true => {
+                assert_eq!(writes(&second.calls), [Key::Shard(shard())]);
+                assert_eq!(second.persists.len(), 1);
+                assert_eq!(second.period(2), two_reads());
+                assert_eq!(committed, Err(StoreError::Refused(Refusal::Condition)));
+            }
+            false => {
+                assert!(writes(&second.calls).is_empty() && second.persists.is_empty());
+                assert_eq!(committed, Ok(()));
+            }
+        }
+        assert_eq!(
+            volume_now(&store).enrolled(d_host()),
+            enrolled,
+            "{confirms}"
+        );
+    }
+}
+
+#[test]
+fn a_confirming_call_that_its_persist_refuses_repeats_each_view_period_and_holds_no_takeover_back()
+{
+    let store = store(shard_record(), with_c());
+    fence_page_zero(&store);
+    let registry = own_holds();
+    let witness = witness_of(&store);
+    let now = Cell::new(999);
+    let stood = stood(
+        &store,
+        &Standby {
+            starts: true,
+            ..standby(c_host(), c_record(), &registry, &now)
+        },
+        &mut |period, _| {
+            if period == 3 {
+                fence_owner(&store);
+            }
+            (period == 3).then_some(witness)
+        },
+        &|_| Err(AdmissionError::DurableWrite),
+    );
+    assert_eq!(stood.exit, None);
+    assert_eq!(stood.periods, 3);
+    assert_eq!(shard_now(&store), taken(&shard_record(), c_host()));
+    assert_eq!(stood.tenure, Some(Target::of(&shard_now(&store))));
+    let refused = [two_reads().as_slice(), &precondition()].concat();
+    for period in 1..=2 {
+        assert_eq!(stood.period(period), refused, "period {period}");
+    }
+    assert!(stood.period(3).starts_with(&refused));
+    assert_eq!(stood.persists.len(), 3);
+    assert_eq!(stood.status.confirmed(), None);
 }
 
 /// The named standby D enrolls its pair in period 1 and retains that period's witness until the role read of

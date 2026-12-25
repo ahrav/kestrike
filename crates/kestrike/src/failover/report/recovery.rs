@@ -6,6 +6,7 @@
 use super::{
     Carried, Recovery, RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome, StoreClass,
 };
+use crate::failover::evidence::Pair;
 use crate::failover::retire::Target;
 use crate::failover::{fresh, restart, single_reach, takeover};
 use crate::storage::page_coverage::{FenceRefused, Withdraw};
@@ -33,6 +34,7 @@ pub struct RecoveryStatus {
     fell_back: Option<(FellBack, bool)>,
     dropped: Option<Target>,
     refusals: u32,
+    confirmed: Option<Pair>,
 }
 
 /// The refusal and cause of a warm load whose checkpoint the cold fallback dropped. The cause is one the fallback
@@ -67,7 +69,16 @@ impl RecoveryStatus {
         fell_back: None,
         dropped: None,
         refusals: 0,
+        confirmed: None,
     };
+
+    pub fn confirm(&mut self, pair: Pair) {
+        self.confirmed = Some(pair);
+    }
+
+    pub fn confirmed(&self) -> Option<Pair> {
+        self.confirmed
+    }
 
     pub fn checked(&mut self, refused: bool) -> u32 {
         self.refusals = match refused {
