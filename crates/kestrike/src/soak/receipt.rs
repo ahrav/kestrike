@@ -1,7 +1,8 @@
 //! A receipt file is distinct from every state record before the soak truncates or writes it.
 //!
 //! - RECEIPT-NOT-A-RECORD: the soak refuses a receipt that aliases the mappings, an authority file, a retained
-//!   refusal record, a single-reach hold file, their staging files or a soak-store entry before it truncates or
+//!   refusal record, a single-reach hold file, their staging files, the mark of the boot, an entry that a removal
+//!   of the mark set aside or a soak-store entry before it truncates or
 //!   writes the receipt.
 //!   `open_receipt` preserves the contents of an existing regular file.
 //!   A run refused before its first receipt write therefore keeps the receipt of an earlier run.
@@ -30,9 +31,9 @@ use super::inputs::InForce;
 use super::output::{Descriptor, Threaded};
 use super::store::{Hold, Locked, PRIVATE_STORE, RESTORE, STORE_DIR};
 use crate::bind::{
-    ASSIGNMENT_NAME, AUTHORITY_NAME, HOST_KEY_NAME, HeldDirectory, MAPPINGS_NAME, OPEN_RETRIES,
-    OwnerLock, OwnerLockShare, Place, REFUSAL_PREFIX, STAGING_SUFFIX, UNCONFIRMED_PREFIX,
-    staged_record,
+    ASSIGNMENT_NAME, AUTHORITY_NAME, BOOT_MARK_NAME, HOST_KEY_NAME, HeldDirectory, MAPPINGS_NAME,
+    OPEN_RETRIES, OwnerLock, OwnerLockShare, Place, REFUSAL_PREFIX, STAGING_SUFFIX,
+    UNCONFIRMED_PREFIX, staged_record,
 };
 
 impl Locked<'_> {
@@ -824,7 +825,8 @@ fn listed_store(state: &HeldDirectory, listed: &[OsString]) -> Result<Listed, St
 }
 
 /// `alias` rejects receipts that alias records in the locked state directory `state`: the mappings, an authority
-/// file, a retained refusal record, the atomic writer's staging file for any such record, or an entry of a scanned
+/// file, a retained refusal record, the atomic writer's staging file for any such record, the mark of the boot,
+/// an entry that a removal of the mark set aside, or an entry of a scanned
 /// directory, matched by device and inode through any link. The scanned directories are the store, or, where
 /// [`STORE_DIR`] names no entry, the directories that [`listed_store`] returns for other spellings of
 /// [`STORE_DIR`]. `alias` returns the store directory it scanned, or `None` where [`STORE_DIR`] names no entry.
@@ -853,7 +855,8 @@ fn alias(state: &OwnerLock, own: &Metadata) -> Result<Option<HeldDirectory>, Str
             }
         }
     }
-    // A retained refusal record, a hold file and their staging files carry a digest in their names, so a prefix
+    // A retained refusal record, a hold file and their staging files carry a digest in their names, and the mark
+    // of the boot and an entry that a removal of it set aside open with the mark's name, so a prefix
     // finds them. The scan compares each listed record and staging file, the fixed ones included, by device and
     // inode.
     #[cfg(test)]
@@ -1046,7 +1049,9 @@ const FIXED: [&str; 4] = [
     ASSIGNMENT_NAME,
     AUTHORITY_NAME,
 ];
-const DIGESTED: [&str; 2] = [REFUSAL_PREFIX, UNCONFIRMED_PREFIX];
+/// The names told by how they open: a retained record's two prefixes, and the name of the mark of the boot, which
+/// the entry that a removal of the mark sets aside opens with as well.
+const DIGESTED: [&str; 3] = [REFUSAL_PREFIX, UNCONFIRMED_PREFIX, BOOT_MARK_NAME];
 
 fn digested(name: &[u8]) -> bool {
     DIGESTED.iter().any(|prefix| {
@@ -1071,7 +1076,7 @@ fn reserved(name: &[u8]) -> bool {
 }
 
 /// `listed_record` selects the listed state names that the alias scan compares by device and inode: the fixed
-/// records, their staging files and the digested names. The scan lists the entries inside [`STORE_DIR`] separately.
+/// records, their staging files and the names told by how they open. The scan lists the entries inside [`STORE_DIR`] separately.
 fn listed_record(name: &[u8]) -> bool {
     reserved(name) && !name.eq_ignore_ascii_case(STORE_DIR.as_bytes())
 }

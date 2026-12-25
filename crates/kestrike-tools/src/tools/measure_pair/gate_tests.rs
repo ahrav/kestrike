@@ -10,7 +10,8 @@ use std::collections::BTreeSet;
 use std::fs;
 
 use super::super::fixtures::{
-    self, Desk, SEED, WORKLOAD, flying, gate, gate_of, latencies, member, text, with, workload,
+    self, Desk, SEED, WORKLOAD, flying, gate, gate_of, held, latencies, member, recorded, text,
+    with, workload,
 };
 use super::{LARGE, told};
 use crate::hit_gate::{self, HEADER_KEYS, NOMINAL, Refusal};
@@ -550,7 +551,10 @@ fn a_first_attempt_behind_a_pass_at_which_its_get_was_due_refuses_the_file() {
 /// as the fixture's does. The fixture with its first GET admitted a microsecond behind its
 /// first attempt, ahead of its end, is refused at sample 0, with no line; with `--record` the
 /// ending is the same and no entry stands at the record's path. The control is taken: the
-/// first GET first tried a pass behind its intended send and admitted in that pass.
+/// first GET first tried a pass behind its intended send and admitted in that pass. Its record
+/// holds a `lag_us` of 3, that GET's first attempt less its own intended send, since the
+/// fixture first tries every other GET at most 2 microseconds behind its own: a reader that
+/// counts a lag from the run's first attempt reads 0 for that GET.
 #[test]
 fn a_first_get_admitted_behind_its_first_attempt_refuses_the_file() {
     let base = gate();
@@ -570,9 +574,19 @@ fn a_first_get_admitted_behind_its_first_attempt_refuses_the_file() {
     assert!(refused.err[0].ends_with(IDLE), "{:?}", refused.err);
     desk.unrecorded(&text(&waited), &refused);
 
+    assert_eq!(
+        number(0),
+        tried,
+        "the first GET is first tried as it is sent"
+    );
+    let lag = |line: &String| fixtures::number(line, 1) - fixtures::number(line, 0);
+    assert!(
+        base[2..].iter().all(|line| lag(line) <= 2),
+        "the other lags"
+    );
     let late = first(with(&with(&base[1], 1, tried + 3), 2, tried + 3));
-    let taken = desk.lines(&late, &[]);
-    assert_eq!(taken.code, 0, "{:?}", taken.err);
+    let (_, record) = recorded(&desk, &late, "late.json");
+    assert_eq!(held(&record, &["lag_us"]), "3");
 }
 
 /// The cell's client refuses a GET for pressure alone, and pressure clears where a GET retires,
