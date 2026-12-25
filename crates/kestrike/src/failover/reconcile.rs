@@ -289,12 +289,12 @@
 //!   no witness of a detach, and [`Reconciler::release_attach`] marks no entry gone, each refusing
 //!   [`ReconcileError::ForeignVolume`]: an entry of such a volume may be the attach of a host that the other
 //!   shard's record names owner or standby. One entry has an exit there, the attach of the shard's own candidate,
-//!   which can never enroll on such a volume: the steps that take a zone (`end_attach_bound`, `detachable`,
-//!   `relisted`, and `release_attach` through its witness) act on an entry that binds its instance, of a host that
-//!   holds no pair in the record, the host that the zone's census lists on the shard's slot and not on the named
-//!   shard's, where the named shard's record names that host in no role, neither owner, standby nor holder of its
-//!   spare (`Reconciler::entry_exits`). A fenced
-//!   end takes no such entry.
+//!   which the shard that runs the exit can never enroll on such a volume: the steps that take a zone
+//!   (`end_attach_bound`, `detachable`, `relisted`, and `release_attach` through its witness) act on an entry that
+//!   binds its instance, of a host that holds no pair in the record, the host that the zone's census lists on the
+//!   shard's slot and not on the named shard's, where the named shard's record names that host in no role,
+//!   neither owner, standby nor holder of its spare (`Reconciler::entry_exits`). A fenced end takes no such
+//!   entry.
 //! - FLIP-ONCE-PER-TENURE: `Reconciler::flip` flips the shard from the `(g, owner, E)` its caller names, and
 //!   [`Reconciler::flip_for`] writes each flip over a read its request admits, rereading after a lost version
 //!   condition. A retry after an unknown outcome therefore repeats the same flip, refuses on a record that moved
@@ -1632,9 +1632,11 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     ///
     /// Where the volume's record names another shard than `shard`, the step ends one entry alone: that of the
     /// shard's own candidate, as `Reconciler::entry_exits` proves it over the census of `zone`, the caller's zone.
-    /// A candidate can never enroll on such a volume, so without this exit its entry would hold one of the volume's
-    /// attach places for as long as the name stands. That exit takes an entry that binds its instance alone, so an
-    /// end under another shard's name binds nothing and consults neither `rows` nor `listing`.
+    /// `shard` can never enroll that candidate on such a volume, so without this exit its entry would hold one of
+    /// the volume's attach places for as long as the name stands, unless the named shard's record names the volume
+    /// active as well: that shard can then enroll the host, and its own stuck rule can end the entry. That exit
+    /// takes an entry that binds its instance alone, so an end under another shard's name binds nothing and
+    /// consults neither `rows` nor `listing`.
     ///
     /// # Errors
     ///

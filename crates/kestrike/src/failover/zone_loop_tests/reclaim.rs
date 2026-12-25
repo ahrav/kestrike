@@ -1907,8 +1907,9 @@ fn detach_requests(cell: &Cell, number: u32, host: Host) -> usize {
 }
 
 /// The exit under HOLD-UNDER-NAMED-SHARD: a shard ends, detaches and releases the attach entry of its own
-/// candidate on an active volume whose record names another shard. The candidate can never enroll there, since
-/// every enrollment step refuses the volume, so without the exit its entry holds one of the volume's attach
+/// candidate on an active volume whose record names another shard. That shard can never enroll the candidate
+/// there, since each of its enrollment steps refuses the volume, and the other shard's record names another
+/// volume active, so no step of that shard ends the entry: without the exit it holds one of the volume's attach
 /// places for as long as the name stands. The census slot of the shard names the candidate, the other shard's
 /// record names it in no role and the other shard's slot stands on another host, and the entry holds no
 /// enrolled pair. The loop ends the entry at the first survey that shows the name, requests the detach of its

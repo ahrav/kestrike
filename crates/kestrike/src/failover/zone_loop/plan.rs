@@ -1965,11 +1965,11 @@ impl<'a> Zone<'a> {
     ///
     /// HOLD-UNDER-NAMED-SHARD (`failover::flip`): over an active volume whose record names another shard the plan
     /// ends one attach at most, that of the shard's own candidate (`Zone::exits`), and ends it at the first survey
-    /// that shows the name: the candidate can never enroll there, so its entry waits for nothing. The exit takes
-    /// an entry that binds its instance alone, so that end leaves the entry's instance as it stands and has none
-    /// to bind from the directory; a candidate's entry that binds no instance takes no end here. Every other entry
-    /// there may be the attach of a host that the other shard's record names owner or standby, and
-    /// `Reconciler::end_attach_bound` refuses it `ForeignVolume`.
+    /// that shows the name: this shard can never enroll the candidate there, so its entry waits for no step of
+    /// this shard. The exit takes an entry that binds its instance alone, so that end leaves the entry's instance
+    /// as it stands and has none to bind from the directory; a candidate's entry that binds no instance takes no
+    /// end here. Every other entry there may be the attach of a host that the other shard's record names owner or
+    /// standby, and `Reconciler::end_attach_bound` refuses it `ForeignVolume`.
     fn ends(&mut self, records: &ShardRecords) -> Vec<Host> {
         if foreign(&records.active, records.record.shard) {
             let slot = self.census.slot(records.record.shard);
