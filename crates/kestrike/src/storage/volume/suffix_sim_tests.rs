@@ -14,9 +14,11 @@
 //! its unit. Where it was an INVALIDATE whose coverage page is committed, the load omits the entry by the successor's
 //! fenced coverage, and no read behind the load returns a byte of the invalidated version. In `suffix_failed_tail_tests`,
 //! `a_failed_last_suffix_block_revives_no_invalidated_key_and_restores_an_evicted_or_replaced_entry` holds the key's
-//! miss and that omission over a suffix whose records it builds itself; here one history runs from
-//! `Storage::invalidate` through the delta writer's block and the slot's return to the takeover that fences the
-//! committed page and the read of the key.
+//! miss and that omission over a suffix whose records it builds itself. In `net::takeover_history_tests::failed_tail`,
+//! `no_tenure_behind_a_failed_last_block_serves_a_version_its_acknowledged_invalidate_covers` holds both behind an
+//! INVALIDATE that an owner acknowledged, with the blocks of a fill and a replacement failing beside the REMOVE's. Here
+//! the REMOVE that `Storage::invalidate` records stands alone in the block at the cut, the entry's unit returned ahead
+//! of the damage, and each root draws the damaged sectors and the certified end.
 
 use super::super::super::checkpoint::{
     PossiblyNamed, StagedCheckpoint, SuffixBounds, SuffixDue, SuffixLimits, open_suffix,
@@ -840,9 +842,9 @@ enum Removal {
     /// `Storage::invalidate`, which records the REMOVE, then the commit of the key's interval to its coverage page,
     /// which a helper makes under the tenure's session with no owner driven.
     Invalidated,
-    /// The control: `Storage::invalidate` removes the entry, no coverage write of the key is committed, and no fill
-    /// follows.
-    Uncovered,
+    /// The INVALIDATE's control: `Storage::invalidate` removes the entry, no coverage write of the key is committed,
+    /// and no fill follows.
+    InvalidatedUncovered,
 }
 
 impl Removal {
@@ -853,7 +855,7 @@ impl Removal {
 
     /// Whether the storage call of an INVALIDATE removes the entry.
     fn invalidates(self) -> bool {
-        matches!(self, Self::Invalidated | Self::Uncovered)
+        matches!(self, Self::Invalidated | Self::InvalidatedUncovered)
     }
 }
 
@@ -864,7 +866,7 @@ enum AtRest {
     Damaged,
     /// The medium stays as the first tenure left it: the sibling.
     Intact,
-    /// The control: the removal's block is damaged, and the entry's unit is written again with a record of the
+    /// The planted control: the removal's block is damaged, and the entry's unit is written again with a record of the
     /// entry's own identity that carries the refill's published bytes.
     Planted,
 }
@@ -939,6 +941,13 @@ impl RemovalDraw {
     fn bystanders(&self) -> impl Iterator<Item = u8> + '_ {
         self.before.iter().chain(&self.after).copied()
     }
+
+    /// What the lookups of the bystanders' keys give where every bystander serves its own published bytes.
+    fn bystanders_served(&self) -> Vec<Looked> {
+        self.bystanders()
+            .map(|n| Ok((ReadStatus::Complete, bytes(&key(n), &self.body(n)))))
+            .collect()
+    }
 }
 
 /// What the successor of one damaged-removal history showed.
@@ -982,7 +991,7 @@ struct RemovalSeen {
 ///    with the certified end the harness gave it, which the root draws from 0 to `r`.
 /// 2. The entry is removed as `removal` says. The log's head `r` is read first, so the removal's record lands in
 ///    block `r`. Behind the storage call of an INVALIDATE the key's interval `[0, 0]` is committed to its coverage page
-///    in the store double, and the control leaves that write out.
+///    in the store double, and [`Removal::InvalidatedUncovered`] leaves that write out.
 /// 3. The tenure ticks until the durable prefix passes `r`.
 /// 4. The volume ticks the drawn times, and one service drain runs and then the drawn further ones, which returns
 ///    the entry's unit. A drain is one call of the fill-table service, then eight rounds of one
@@ -1002,7 +1011,9 @@ fn damaged_removal(removal: Removal, at_rest: AtRest, draw: &RemovalDraw) -> Rem
     use super::super::super::evict::Commit;
     use super::super::super::evict_tests::generous;
     use super::super::super::layout::SECTOR;
+    use super::super::super::page_coverage::{Interval, decode_entries, page_of};
     use super::super::super::recovery::delta::{Block, Identity, verifies};
+    use super::super::super::store_tests::page;
     use super::super::super::volume_fixture::{device_byte, extent, identity_bytes};
     // A panic inside the history, of a premise or of a helper, names the run it came from.
     struct Run<'a>(Removal, AtRest, &'a RemovalDraw);
@@ -1019,7 +1030,7 @@ fn damaged_removal(removal: Removal, at_rest: AtRest, draw: &RemovalDraw) -> Rem
     let _run = Run(removal, at_rest, draw);
     assert!(
         at_rest != AtRest::Planted || removal.refilled(),
-        "premise (step 6): the control plants its record behind a refilled removal"
+        "premise (step 6): the planted control writes its record behind a refilled removal"
     );
     let storage = storage(1);
     let buffers = arena_with(4, 9);
@@ -1100,6 +1111,17 @@ fn damaged_removal(removal: Removal, at_rest: AtRest, draw: &RemovalDraw) -> Rem
         "premise (step 2): each object published ahead of the removal took one block of the suffix, so the \
          certified ends a root draws reach r"
     );
+    // The key's coverage page as the store double holds it: its fence, whether it is saturated and its entries.
+    let covered = || {
+        let pages = restart_tests::shard_now(&records).pages;
+        let held = page(&records, page_of(&entry, pages));
+        (held.fence, held.saturated, decode_entries(&held.entries))
+    };
+    let zero = Interval::new(CacheVersion(0), CacheVersion(0)).unwrap();
+    let committed = match removal {
+        Removal::Invalidated => vec![(entry, zero)],
+        _ => Vec::new(),
+    };
     match removal {
         Removal::EvictedRefilled => {
             // Leases keep the bystanders resident, so the hand's victim is the entry.
@@ -1125,7 +1147,7 @@ fn damaged_removal(removal: Removal, at_rest: AtRest, draw: &RemovalDraw) -> Rem
             let replaced = publish(&storage, &mut dev, &entry, &draw.replacement());
             drop(replaced.expect("premise (step 2): the entry's second publication publishes"));
         }
-        Removal::Invalidated | Removal::Uncovered => {
+        Removal::Invalidated | Removal::InvalidatedUncovered => {
             let ended = storage.invalidate(&entry, 4, &mut WorkBudget::new(1 << 20));
             assert_eq!(
                 ended.unwrap().removed.map(|(gone, _)| gone),
@@ -1135,6 +1157,16 @@ fn damaged_removal(removal: Removal, at_rest: AtRest, draw: &RemovalDraw) -> Rem
             if removal == Removal::Invalidated {
                 acknowledged_invalidation(&records, entry);
             }
+            assert_eq!(
+                covered(),
+                (
+                    if committed.is_empty() { 0 } else { session },
+                    false,
+                    Some(committed.clone())
+                ),
+                "premise (step 2): the key's coverage page holds the interval [0, 0] of the key alone under the \
+                 tenure's fence, and where no coverage write is committed it is the empty page of the store's start"
+            );
         }
     }
 
@@ -1144,13 +1176,10 @@ fn damaged_removal(removal: Removal, at_rest: AtRest, draw: &RemovalDraw) -> Rem
     let evicted = removal == Removal::EvictedRefilled;
     let recorded = holds(&media.borrow(), r)
         && match &block_records(&dev.control, r)[..] {
-            [
-                Record::Remove {
-                    identity: gone,
-                    cause,
-                },
-            ] if removal.invalidates() => *gone == identity && *cause == Cause::Invalidate,
-            _ if removal.invalidates() => false,
+            held if removal.invalidates() => {
+                let cause = Cause::Invalidate;
+                held == [Record::Remove { identity, cause }]
+            }
             [Record::Remove { identity: gone, .. }] => evicted && *gone == identity,
             [Record::Replace { old, .. }] => !evicted && *old == identity,
             _ => false,
@@ -1269,6 +1298,14 @@ fn damaged_removal(removal: Removal, at_rest: AtRest, draw: &RemovalDraw) -> Rem
         &media,
         (c_host(), &mut card, &stored_c()),
         |storage, volume, control| {
+            if removal.invalidates() {
+                let (fence, saturated, held) = covered();
+                assert!(
+                    fence > session && !saturated && held.as_ref() == Some(&committed),
+                    "premise (step 6): ahead of the load the successor fenced the key's coverage page and kept what \
+                     step 2 left on it: fence {fence}, saturated {saturated}, {held:?}"
+                );
+            }
             load(volume, control);
             let warm = volume.recovery_report().warm;
             let mut seen = RemovalSeen {
@@ -1305,10 +1342,11 @@ fn damaged_removal(removal: Removal, at_rest: AtRest, draw: &RemovalDraw) -> Rem
 }
 
 /// Judges one damaged-removal history from what its successor showed: the load, then the read of the entry's key,
-/// whose byte assertion stands ahead of the exact reading of each case, then the bystanders and the two counts.
+/// whose byte assertion stands ahead of the exact reading of each case, then the bystanders, the count of omitted
+/// entries behind an INVALIDATE and the count of installed ones.
 fn judge_removal(seen: &RemovalSeen) {
     use AtRest::{Damaged, Intact, Planted};
-    use Removal::{EvictedRefilled, Invalidated, Replaced, ReplacedRefilled, Uncovered};
+    use Removal::{EvictedRefilled, Invalidated, InvalidatedUncovered, Replaced, ReplacedRefilled};
     let draw = &seen.draw;
     let intact = seen.at_rest == Intact;
     // The load read the suffix whole to its first hole and raises the certified end to it, for the tenure's suffix
@@ -1357,38 +1395,37 @@ fn judge_removal(seen: &RemovalSeen) {
         (Damaged | Planted, Replaced) => (complete(own), 1),
         (Damaged | Planted, EvictedRefilled | ReplacedRefilled) => (refused, 1),
         // The intact block's tombstone excludes an invalidated entry too, and behind the damage the successor's fenced
-        // coverage does. The control's damaged run has neither exclusion and fails the INVALIDATE's assertion above.
-        (_, Invalidated | Uncovered) => (Some(Err(LookupError::Missing)), 0),
+        // coverage does. The damaged run of `InvalidatedUncovered` has neither exclusion and fails the INVALIDATE's
+        // assertion above.
+        (_, Invalidated | InvalidatedUncovered) => (Some(Err(LookupError::Missing)), 0),
     };
     assert_eq!(
         seen.removed, removed,
-        "behind the damage the lookup of the removed key finds the restored entry, whose read ends in the \
-         header's key refusal with no byte over the refill and completes with the entry's own bytes where \
-         nothing took its unit; behind the intact block an evicted key misses and a replaced key serves its \
-         second publication; an invalidated key misses behind either: {seen:?}"
+        "behind the damage the lookup of an evicted or a replaced key finds the restored entry, whose read ends \
+         in the header's key refusal with no byte over the refill and completes with the entry's own bytes \
+         where nothing took its unit; behind the intact block an evicted key misses and a replaced key serves \
+         its second publication; an invalidated key misses behind either: {seen:?}"
     );
-    let bystanders: Vec<Looked> = (draw.bystanders())
-        .map(|n| Ok((ReadStatus::Complete, bytes(&key(n), &draw.body(n)))))
-        .collect();
+    let bystanders = draw.bystanders_served();
     assert_eq!(
         seen.bystanders, bystanders,
         "every bystander serves its own published bytes: {seen:?}"
     );
     // The replay's REMOVE takes an entry out ahead of the load's conversion, which then has nothing to omit.
-    assert_eq!(
-        seen.omitted,
-        u64::from(seen.removal.invalidates() && !intact),
-        "the load omits the invalidated entry behind the damage and no entry in any other run: {seen:?}"
+    assert!(
+        !seen.removal.invalidates() || seen.omitted == u64::from(!intact),
+        "behind an INVALIDATE the load omits the one entry where its block is damaged and none where the block is \
+         whole: {seen:?}"
     );
     // The count states what this load keeps. It passes no judgment on whether a recovery should keep a restored
     // entry.
     assert_eq!(
         seen.installed,
         bystanders.len() as u64 + beside,
-        "the load installs every bystander and {beside} further: behind the damage the one entry whose \
-         tombstone the damaged block held, with a replacement's new entry lost in that block, and behind the \
-         intact block a replaced key's second publication and nothing of an evicted key, and nothing of an \
-         invalidated key behind either: {seen:?}"
+        "the load installs every bystander and {beside} further: behind the damage the one evicted or replaced \
+         entry whose tombstone the damaged block held, with a replacement's new entry lost in that block, and \
+         behind the intact block a replaced key's second publication and nothing of an evicted key; nothing of \
+         an invalidated key behind either: {seen:?}"
     );
 }
 
@@ -1486,6 +1523,8 @@ fn the_damaged_remove_block_history_and_its_sibling_hold_under_their_pinned_root
 
 /// Runs the damaged-removal history of [`Removal::Invalidated`] under each of `roots` with the medium changed as
 /// `at_rest` says, and judges every run. The first run that fails ends the test, and its panic prints the run's root.
+/// No fill takes the entry's unit, so the slot's return and the drawn ticks and service drains are premises of the
+/// history and change nothing that the successor reads.
 fn invalidations_hold(at_rest: AtRest, roots: impl IntoIterator<Item = u64>) {
     for root in roots {
         judge_removal(&damaged_removal(
@@ -1550,18 +1589,19 @@ fn negative_control_a_record_of_the_removed_identity_that_carries_the_refills_by
 fn negative_control_an_invalidation_with_no_committed_coverage_write_serves_the_invalidated_version()
  {
     let draw = RemovalDraw::of(REMOVAL_ROOTS[2]);
-    let seen = damaged_removal(Removal::Uncovered, AtRest::Damaged, &draw);
+    let seen = damaged_removal(Removal::InvalidatedUncovered, AtRest::Damaged, &draw);
     let invalidated = bytes(&key(draw.entry), &draw.body(draw.entry));
+    let bystanders = draw.bystanders_served();
     assert_eq!(
-        (seen.outcome, seen.omitted, seen.installed, &seen.removed),
-        (
-            MetadataOutcome::Open,
-            0,
-            draw.bystanders().count() as u64 + 1,
-            &Some(Ok((ReadStatus::Complete, invalidated)))
-        ),
-        "premise: the load ends open, omits no entry and installs the bystanders and one further entry, and the \
-         read of the entry's key completes with the invalidated version's published bytes: {seen:?}"
+        (seen.outcome, seen.omitted, seen.installed),
+        (MetadataOutcome::Open, 0, bystanders.len() as u64 + 1),
+        "premise: the load ends open, omits no entry and installs one entry beyond the bystanders: {seen:?}"
+    );
+    assert_eq!(
+        (&seen.removed, &seen.bystanders),
+        (&Some(Ok((ReadStatus::Complete, invalidated))), &bystanders),
+        "premise: the read of the entry's key completes with the invalidated version's published bytes, and every \
+         bystander serves its own: {seen:?}"
     );
     judge_removal(&seen);
 }
