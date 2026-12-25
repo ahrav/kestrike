@@ -302,7 +302,7 @@ fn swept(
             assert_eq!(sealable, Some(Ok(())), "{status:?}");
         }
         target.turn(now, &labelled, record);
-        if now % TICK_US != 0 {
+        if !now.is_multiple_of(TICK_US) {
             continue;
         }
         world.departed.clear();
