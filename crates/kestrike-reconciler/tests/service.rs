@@ -1,6 +1,7 @@
 //! The `kestrike-reconciler` binary's commands and exit codes, run as child processes over the fixture files.
 //!
-//! The `run` cases re-execute this test binary as the child: under [`CHILD`] its `runs::child` case calls
+//! The `run` cases re-execute this test binary as the child: under [`CHILD`], on the command line a parent
+//! starts it with ([`child_of`]), its `runs::child` case calls
 //! `run::serve`, the binary's own composition, over a fake store table and fake zone listings, then exits with the
 //! run's exit code, so a signal and an exit code reach a real process. The fakes log every call, in order, into
 //! `calls.json` before the child exits, and copy each tick's status files aside so the parent reads every tick's.
@@ -332,33 +333,35 @@ fn start_with(scratch: &Scratch, scenario: &str, stderr: Stdio) -> ServiceChild 
     ServiceChild(child)
 }
 
-/// The scratch directory of the case that started this process as the child case `name`, or `None` where no
-/// case did. [`CHILD`] names the directory, and the command line holds `name` as its first argument and
-/// `--exact` as its second, the places at which each parent puts them. The two words elsewhere on the command
-/// line start no child, also where they select the same one case: in the other order, or behind another
-/// option.
+/// The scratch directory that [`CHILD`] names, where the command line is the one a parent starts the child case
+/// `name` with, or `None` where it is not: `name`, `--exact`, `--nocapture`, `--test-threads` and `1`, and no
+/// further word. Any other command line starts no child, also where it selects the same one case: the two
+/// first words in the other order or behind another option, or a further word behind the five, which can
+/// select another case beside the child.
 fn child_of(name: &str) -> Option<PathBuf> {
-    let words: Vec<String> = std::env::args().collect();
+    let words: Vec<String> = std::env::args().skip(1).collect();
     let scratch = std::env::var_os(CHILD).map(PathBuf::from)?;
-    let started = matches!(&words[..], [_, case, exact, ..] if case == name && exact == "--exact");
+    let started = words == [name, "--exact", "--nocapture", "--test-threads", "1"];
     started.then_some(scratch)
 }
 
-/// A child case runs its scenario only where the command line holds its name as the first argument and `--exact`
-/// as the second ([`child_of`]). Under [`CHILD`], with one of the two words or both elsewhere, libtest still
-/// selects the one case, and each of the three children returns at once: the case passes and the process exits
-/// 0. A child that went on would end on a variable or a file that no parent gave it, with libtest's status.
-/// The four command lines move the two words together, in the other order and behind another option, and
-/// each alone, `--exact` from its place behind the name and the name from its place ahead of `--exact`.
+/// A child case runs its scenario only where the command line is a parent's ([`child_of`]). Under [`CHILD`],
+/// with one of the two first words or both elsewhere, or with a further word behind the parent's five, libtest
+/// still selects the one case, and each of the three children returns at once: the case passes and the process
+/// exits 0. A child that went on would end on a variable or a file that no parent gave it, with libtest's
+/// status. The first four command lines move the two words together, in the other order and behind another
+/// option, and each alone, `--exact` from its place behind the name and the name from its place ahead of
+/// `--exact`; the fifth is a parent's line with the case's name once more behind it.
 #[test]
 fn a_child_whose_name_stands_elsewhere_on_the_command_line_runs_nothing() {
     let scratch = Scratch::new("child-guard");
     for name in ["runs::child", "verdicts::child", "long_ticks::child"] {
-        let lines = [
-            ["--exact", name, "--nocapture", "--test-threads", "1"],
-            ["--nocapture", name, "--exact", "--test-threads", "1"],
-            [name, "--nocapture", "--exact", "--test-threads", "1"],
-            ["--nocapture", "--exact", name, "--test-threads", "1"],
+        let lines: [&[&str]; 5] = [
+            &["--exact", name, "--nocapture", "--test-threads", "1"],
+            &["--nocapture", name, "--exact", "--test-threads", "1"],
+            &[name, "--nocapture", "--exact", "--test-threads", "1"],
+            &["--nocapture", "--exact", name, "--test-threads", "1"],
+            &[name, "--exact", "--nocapture", "--test-threads", "1", name],
         ];
         for words in lines {
             let output = Command::new("/proc/self/exe")
