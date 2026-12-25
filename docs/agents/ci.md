@@ -655,7 +655,8 @@ each file of the model's closure in herd7's library, and the judge holds its
 set's run to them. One judge serves both sets with one set of rules: the
 declared options are `-model`, the declared model, `-speedcheck` and `false`,
 so herd7 runs the model whose closure the declaration pins; the declared
-closure holds that model's digest; the
+closure holds a SHA-256 digest under that model's name, under `stdlib.cat`
+and under each other name; the
 recorded identity equals the declaration, each recorded command is the
 identified herd7 with exactly the declared options on the set's committed
 litmus file, each test has one completed result with the declared header,

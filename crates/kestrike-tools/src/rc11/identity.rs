@@ -45,7 +45,9 @@ static INCLUDE: LazyLock<Regex> = LazyLock::new(|| {
 /// # Errors
 ///
 /// `identity` refuses a nonempty `HERDLIB` in `environ` before any start, and a closure file that
-/// stands in the working directory before any write. It returns [`Error::Os`] for a failed start,
+/// stands in the working directory before any write. Before it reads the closure, `identity` returns
+/// the tool failure of [`model_options`] where the declared options differ from `-model`, the
+/// declared model, `-speedcheck` and `false`. It returns [`Error::Os`] for a failed start,
 /// read or directory creation, [`Error::Value`] for a child's stream outside UTF-8, a tool failure for
 /// a closure name that is no regular file and for a refused write, and the errors of [`read_json`]
 /// and of [`member`] for the declaration.
@@ -336,13 +338,9 @@ pub fn check_identity(
     }
     model_options(expected)?;
     let declared = member(expected, "closure")?;
-    let rooted = match (declared, member(expected, "model")?) {
-        (Value::Object(pinned), Value::String(model)) => pinned.get_text(model).is_some(),
-        _ => false,
-    };
-    if !rooted {
+    if let Some(lack) = closure_lack(declared, member(expected, "model")?) {
         return Err(tool_failure(format!(
-            "the declared closure {} holds no digest of the declared model",
+            "the declared closure {} {lack}",
             str_of(declared)
         )));
     }
@@ -391,6 +389,36 @@ fn text_of<'v>(value: &'v Value, what: &str) -> Result<&'v Text, Error> {
         Value::String(text) => Ok(text),
         _ => Err(Error::Type(format!("{what} is no string"))),
     }
+}
+
+fn closure_lack(declared: &Value, model: &Value) -> Option<String> {
+    let (Value::Object(pinned), Value::String(model)) = (declared, model) else {
+        return Some("holds no digest of the declared model".to_owned());
+    };
+    if pinned.get_text(model).is_none() {
+        return Some("holds no digest of the declared model".to_owned());
+    }
+    if pinned.get("stdlib.cat").is_none() {
+        return Some("holds no digest of stdlib.cat".to_owned());
+    }
+    let digest = |value: &Value| match value {
+        Value::String(text) => {
+            text.len() == 64
+                && text
+                    .code_points()
+                    .all(|code| matches!(code, 0x30..=0x39 | 0x61..=0x66))
+        }
+        _ => false,
+    };
+    pinned
+        .iter()
+        .find(|(_, value)| !digest(value))
+        .map(|(name, _)| {
+            format!(
+                "holds no SHA-256 digest under {}",
+                repr(&Value::String(name.clone()))
+            )
+        })
 }
 
 /// `model_options` holds the declared options to `-model`, the declared model, `-speedcheck` and

@@ -815,6 +815,10 @@ fn options_that_name_another_model_than_the_one_whose_closure_is_pinned_are_refu
                 &["-speedcheck", "false"][..],
                 "['-speedcheck', 'false']".to_owned(),
             ),
+            (
+                &["-model", declared, "-speedcheck", "true"][..],
+                format!("['-model', '{declared}', '-speedcheck', 'true']"),
+            ),
         ] {
             rewritten(&top, set, &|members| {
                 members.insert("options", options(words));
@@ -841,20 +845,54 @@ fn a_declared_closure_without_the_declared_model_s_digest_is_refused_beside_an_e
     for set in [&RC11, &AARCH64] {
         let top = Top::of(set, "rc11-closure");
         let model = format!("{}.cat", set.name);
-        let without = |members: &mut crate::json::Object| {
+        let without = |members: &mut crate::json::Object, name: &str| {
             if let Some(Value::Object(closure)) = members.get_mut("closure") {
-                closure.remove(model.as_str());
+                closure.remove(name);
             }
         };
-        let rows: [(Change<'_>, &str); 3] = [
-            (&|members| members.insert("closure", Value::Null), "None"),
+        let held = |members: &mut crate::json::Object, name: &str, value: Value| {
+            if let Some(Value::Object(closure)) = members.get_mut("closure") {
+                closure.insert(name, value);
+            }
+        };
+        let of_model = " holds no digest of the declared model".to_owned();
+        let under = |name: &str| format!(" holds no SHA-256 digest under '{name}'");
+        let short = Value::String("0".repeat(63).into());
+        let upper = Value::String("A".repeat(64).into());
+        let rows: [(Change<'_>, &str, String); 7] = [
+            (
+                &|members| members.insert("closure", Value::Null),
+                "None",
+                of_model.clone(),
+            ),
             (
                 &|members| members.insert("closure", Value::Object(crate::json::Object::new())),
                 "{}",
+                of_model.clone(),
             ),
-            (&without, "{"),
+            (&|members| without(members, &model), "{", of_model),
+            (
+                &|members| without(members, "stdlib.cat"),
+                "{",
+                " holds no digest of stdlib.cat".to_owned(),
+            ),
+            (
+                &|members| held(members, &model, Value::Null),
+                "{",
+                under(&model),
+            ),
+            (
+                &|members| held(members, "stdlib.cat", short.clone()),
+                "{",
+                under("stdlib.cat"),
+            ),
+            (
+                &|members| held(members, &model, upper.clone()),
+                "{",
+                under(&model),
+            ),
         ];
-        for (change, shown) in rows {
+        for (change, shown, lack) in rows {
             rewritten(&top, set, change);
             if shown == "None" {
                 let identity = top.evidence.join("identity.json");
@@ -866,7 +904,7 @@ fn a_declared_closure_without_the_declared_model_s_digest_is_refused_beside_an_e
             let refused = judged_in(&top, set).expect_err("refused");
             assert!(
                 refused.starts_with(&format!("the declared closure {shown}"))
-                    && refused.ends_with(" holds no digest of the declared model"),
+                    && refused.ends_with(&lack),
                 "{}: {refused}",
                 set.name
             );
