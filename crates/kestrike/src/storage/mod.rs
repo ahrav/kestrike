@@ -1004,6 +1004,10 @@ mod reserve_readiness_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod reserve_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod resident;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod resident_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod retire_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod retirement_era_tests;
