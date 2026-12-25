@@ -56,18 +56,45 @@ impl Deref for Body {
     }
 }
 
+/// `position` returns the byte offset of the first occurrence of `needle` in `text`.
+fn position(text: &[u8], needle: &[u8]) -> Option<usize> {
+    // SAFETY: each pointer is valid for reads of the length passed with it, and `memmem` reads
+    // only those bytes.
+    let found = unsafe {
+        libc::memmem(
+            text.as_ptr().cast(),
+            text.len(),
+            needle.as_ptr().cast(),
+            needle.len(),
+        )
+    };
+    (!found.is_null()).then(|| found.addr() - text.as_ptr().addr())
+}
+
 /// `standing` returns the 1-based line numbers in `text` that contain `words`. Empty `words`
-/// match nothing.
+/// and `words` that hold a line feed match nothing.
 pub(super) fn standing(text: &[u8], words: &str) -> Vec<usize> {
     let needle = words.as_bytes();
-    if needle.is_empty() {
+    if needle.is_empty() || needle.contains(&b'\n') {
         return Vec::new();
     }
-    text.split(|&byte| byte == b'\n')
-        .enumerate()
-        .filter(|(_, line)| line.windows(needle.len()).any(|window| window == needle))
-        .map(|(at, _)| at + 1)
-        .collect()
+    let mut found = Vec::new();
+    // `rest` starts at the first byte of line `line`.
+    let (mut line, mut rest) = (1_usize, text);
+    while let Some(at) = position(rest, needle) {
+        let (mut ahead, behind) = rest.split_at(at);
+        while let Some(feed) = position(ahead, b"\n") {
+            line += 1;
+            ahead = &ahead[feed + 1..];
+        }
+        found.push(line);
+        let Some(feed) = position(behind, b"\n") else {
+            break;
+        };
+        line += 1;
+        rest = &behind[feed + 1..];
+    }
+    found
 }
 
 /// `commit` succeeds when `id` is the full id of a commit in the object store.
