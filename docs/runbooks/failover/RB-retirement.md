@@ -610,10 +610,12 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
     client withdrew, the park's first role read is refused there and ends the incarnation (`Rerun::Records` in
     `host/exit.rs`, `wait_with` in `host/serve.rs`), and the request ends with it, at most one view period after
     it appeared. A `retention` request that
-    wraps `bump` does not stand once its bump has committed: the restart's entry replaces it. Where that entry reads `local` with no flip request
-    (`Local::Absent`), no request is left to serve or to escalate; record the two entries and take the
-    host-local refusal through [RB-blocker](RB-blocker.md#a-record-read-failed-or-a-host-local-refusal). Where
-    it reads `local` with `next` `flip`, or a check of the restart's Report #1, step 2 reads it as its own entry.
+    wraps `bump` does not stand once its bump has committed: the restart that follows decides. Where that
+    restart refuses `Local::Absent`, it asks for nothing and parks, and its park supplies no owner entry
+    ([RB-blocker](RB-blocker.md#a-record-read-failed-or-a-host-local-refusal)): no request is left to serve or
+    to escalate; record the `retention` entry and take the host-local refusal through that section, by the
+    evidence it names. Where the restart refuses `local` with `next` `flip`, or a check of its Report #1, step
+    2 reads that refusal as a request of its own.
 - **Expected invariant:** exactly two exits exist.
 - **Timeout:** none.
 - **Deviation:** neither applies, as for a store cause that no operator act removes and for a registrant cause:
