@@ -11,6 +11,7 @@ use crate::failover::records::{
 use crate::failover::restart::Check;
 use crate::failover::restart::tests::{self as restart_tests, shard_now};
 use crate::failover::retire::Target;
+use crate::failover::standbys::Zone;
 use crate::failover::takeover::tests::{
     GENERATED, b_host, b_pair, c_host, d_host, instance_of, rewrite, shard_record, volume_now,
     with_c, with_c_and_b,
@@ -1453,7 +1454,7 @@ fn a_fenced_end_binds_no_relisted_instance_of_another_host_s_gone_entry() {
         let gate = StandbyGate::qualified();
         let ended = steps.end_deposed(&gate, &read, Some(instance), &rows, &listing);
         let after = volume_now(&store);
-        let detach = steps.detachable(&shard_now(&store), before.volume, host, &rows);
+        let detach = steps.detachable(Zone(1), &shard_now(&store), before.volume, host, &rows);
         if ends {
             let entry = after.event(seq).unwrap();
             assert_eq!(
@@ -1973,7 +1974,7 @@ fn a_removed_gone_entry_s_relisted_instance_takes_no_detach_witness_and_retires_
     let mut steps = steps(&store);
     let active = shard_now(&store).active;
     let relisted = |steps: &mut Steps| {
-        let found = steps.relisted(&shard_now(&store), active, b_host(), &[]);
+        let found = steps.relisted(Zone(1), &shard_now(&store), active, b_host(), &[]);
         found.map(|witness| witness.instance())
     };
     assert_eq!(relisted(&mut steps), Ok(b), "the retained gone entry");

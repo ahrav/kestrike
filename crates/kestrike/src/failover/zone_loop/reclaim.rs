@@ -483,8 +483,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 (peers(tick.view.directory.hosts().iter()), listed)
             }
         };
+        let zone = self.bounds.config().zone;
         let ended =
-            (self.reconciler).end_attach_bound(gate, shard, volume, host, seq, &rows, listed);
+            (self.reconciler).end_attach_bound(gate, zone, shard, volume, host, seq, &rows, listed);
         if ended.is_ok() {
             self.confirmed.insert((volume, seq), shard);
         }
@@ -661,16 +662,23 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             },
             false => None,
         };
+        let zone = self.bounds.config().zone;
         let (ended, relisted) = if fenced {
             (None, None)
         } else if gone {
-            match self.reconciler.relisted(&record, volume, host, &peers) {
+            match self
+                .reconciler
+                .relisted(zone, &record, volume, host, &peers)
+            {
                 Ok(witness) if surveyed(witness.seq(), witness.instance()) => (None, Some(witness)),
                 Ok(_) => return (Verdict::Wait(Reason::Moved), None),
                 Err(error) => return (self.failed(error), None),
             }
         } else {
-            match self.reconciler.detachable(&record, volume, host, &peers) {
+            match self
+                .reconciler
+                .detachable(zone, &record, volume, host, &peers)
+            {
                 Ok(witness) if surveyed(witness.seq(), witness.instance()) => (Some(witness), None),
                 Ok(_) => return (Verdict::Wait(Reason::Moved), None),
                 Err(error) => return (self.failed(error), None),
@@ -895,7 +903,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 (requested, budget),
             );
         }
-        let witness = match self.reconciler.detachable(&record, volume, host, &peers) {
+        let zone = self.bounds.config().zone;
+        let witness = match self
+            .reconciler
+            .detachable(zone, &record, volume, host, &peers)
+        {
             Ok(witness) if witness.seq() == seq && witness.instance() == instance => witness,
             Ok(_) => return (Verdict::Wait(Reason::Moved), None),
             Err(error) => return (self.failed(error), None),

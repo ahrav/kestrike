@@ -247,7 +247,7 @@ fn a_detach_before_the_owners_pair_drop_fails_the_order_check() {
     cell.drop_ended_pairs();
     let mut reader = Reconciler::new(reconciler_client(cell.store()));
     let witness = reader
-        .detachable(&cell.shard(1), volume(1), lost, &[])
+        .detachable(ZONE, &cell.shard(1), volume(1), lost, &[])
         .unwrap();
     plant_volume(&cell, 1, |held| *held = pinned);
     cell.fault_next(Arm::Timeout { commit: false });
@@ -797,7 +797,7 @@ fn a_release_needs_two_settled_clean_listings_and_a_new_loop_starts_the_clock_ag
     }];
     let mut planted = Reconciler::new(reconciler_client(cell.store()));
     let witness = planted
-        .detachable(&cell.shard(1), volume(1), lost, &[])
+        .detachable(ZONE, &cell.shard(1), volume(1), lost, &[])
         .unwrap();
     let timing = crate::failover::reconcile::Settle {
         requested: 0,
@@ -1599,8 +1599,10 @@ fn a_recorded_bound_entry_takes_no_attach_request_behind_another_shard_s_name_on
 /// shard names the host in no role. With no name on the volume record, as a shard's first volume has it, and with
 /// the shard's own, the entry is ended at that bound. Where the survey shows the record naming another shard, the
 /// plan holds no `End`, no `Detach` and no `ReleaseAttach` through the same ticks: the entry stays live, the volume
-/// record takes no write and the provider no detach. Where the name lands behind the survey that planned the
-/// `End`, the step raises `Step(ForeignVolume)` and writes nothing.
+/// record takes no write and the provider no detach. The other shard is one the cell holds no record of, so the
+/// survey reads none and the exit of the shard's own candidate stays shut (`Zone::exits`). Where the name lands
+/// behind the survey that planned the `End`, the step raises `Step(ForeignVolume)` and writes nothing, for the
+/// same absent record.
 #[test]
 fn the_loop_ends_no_attach_of_a_volume_whose_record_names_another_shard() {
     use crate::failover::reconcile::ReconcileError;
@@ -4501,7 +4503,7 @@ fn release_through_others(cell: &mut Cell, host: Host) {
     let gate = StandbyGate::qualified();
     let mut other = Reconciler::new(reconciler_client(cell.store()));
     let witness = other
-        .detachable(&cell.shard(1), volume(1), host, &[])
+        .detachable(ZONE, &cell.shard(1), volume(1), host, &[])
         .unwrap();
     let timing = crate::failover::reconcile::Settle {
         requested: 0,
@@ -5393,7 +5395,7 @@ pub(super) fn release_named(cell: &mut Cell, number: u32, standby: Host) {
     let gate = StandbyGate::qualified();
     let mut other = Reconciler::new(reconciler_client(cell.store()));
     let witness = other
-        .detachable(&cell.shard(number), volume(number), standby, &[])
+        .detachable(ZONE, &cell.shard(number), volume(number), standby, &[])
         .unwrap();
     let timing = crate::failover::reconcile::Settle {
         requested: 0,
@@ -6116,7 +6118,7 @@ fn a_named_standby_without_a_census_entry_is_reserved_after_a_refusal_that_outla
     let gate = StandbyGate::qualified();
     let mut other = Reconciler::new(reconciler_client(cell.store()));
     let witness = other
-        .detachable(&cell.shard(1), volume(1), standby, &[])
+        .detachable(ZONE, &cell.shard(1), volume(1), standby, &[])
         .unwrap();
     let timing = crate::failover::reconcile::Settle {
         requested: 0,
@@ -6659,7 +6661,7 @@ fn a_named_standby_whose_last_attach_request_aged_takes_its_entry_back_after_an_
     let gate = StandbyGate::qualified();
     let mut other = Reconciler::new(reconciler_client(cell.store()));
     let witness = other
-        .detachable(&cell.shard(1), volume(1), standby, &[])
+        .detachable(ZONE, &cell.shard(1), volume(1), standby, &[])
         .unwrap();
     let timing = crate::failover::reconcile::Settle {
         requested: 0,
@@ -6846,7 +6848,9 @@ fn write_run(seed: u64, draws: u64, caps: Caps, seen: &mut Writes) {
             }
             16..=18 => {
                 let mut releaser = Reconciler::new(reconciler_client(cell.store()));
-                if let Ok(witness) = releaser.detachable(&cell.shard(1), volume(1), drawn, &peers) {
+                if let Ok(witness) =
+                    releaser.detachable(ZONE, &cell.shard(1), volume(1), drawn, &peers)
+                {
                     let reply = cell.fixture.world.detached(volume(1), instance(n));
                     assert_eq!(reply, DetachReply::Accepted);
                     let listed = cell.listed(1);

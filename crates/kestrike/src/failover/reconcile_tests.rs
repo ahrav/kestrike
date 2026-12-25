@@ -11446,7 +11446,7 @@ fn a_standby_attach_counts_a_listed_instance_that_a_row_gives_another_unbound_en
             assert_eq!(held, before, "{listing:?}");
             let seq = before.live(host(third)).unwrap();
             let ended = reconciler(&store)
-                .end_attach_bound(&gate, sid(), active, host(third), seq, rows, &listing)
+                .end_attach_bound(&gate, ZONE, sid(), active, host(third), seq, rows, &listing)
                 .map(drop);
             assert_eq!(ended, Err(ReconcileError::RowUnlisted), "{listing:?}");
             assert_eq!(stored_volume(&store, active), before, "{listing:?}");
@@ -11794,7 +11794,7 @@ fn detach_and_release(store: &Shared, h: u64) {
     let gate = StandbyGate::qualified();
     let active = record().active;
     let witness = reconciler(store)
-        .detachable(&shard_held(store), active, host(h), &[])
+        .detachable(ZONE, &shard_held(store), active, host(h), &[])
         .unwrap();
     let (seq, entry) = stored_volume(store, active)
         .latest(host(h))
@@ -12491,6 +12491,7 @@ fn end_attach_bound_binds_a_free_instance_to_an_unbound_entry_and_ends_it() {
         reconciler(&store)
             .end_attach_bound(
                 &gate,
+                ZONE,
                 sid(),
                 active,
                 host(h),
@@ -12537,7 +12538,7 @@ fn end_attach_bound_binds_a_free_instance_to_an_unbound_entry_and_ends_it() {
     assert!(!held.bound_by_lookup(host(third)));
     assert!(held.instances_beside(host(OWNER)).any(|id| *id == own));
     let witness = reconciler(&store)
-        .detachable(&shard_held(&store), active, host(third), &[])
+        .detachable(ZONE, &shard_held(&store), active, host(third), &[])
         .unwrap();
     assert_eq!((witness.seq(), witness.instance()), (entry, own));
     assert_eq!(end(third, Some(third)), Ok(()));
@@ -12579,6 +12580,7 @@ fn end_attach_bound_ends_an_unbound_entry_only_under_a_listing_that_admits_the_r
         let ended = reconciler(&store)
             .end_attach_bound(
                 &gate,
+                ZONE,
                 sid(),
                 active,
                 host(third),
@@ -12671,7 +12673,16 @@ fn end_attach_bound_refuses_a_listing_row_that_is_no_instance_id_for_an_unbound_
         }
         let store = seeded_with(held.clone());
         let ended = reconciler(&store)
-            .end_attach_bound(&gate, sid(), active, host(third), entry, &rows, &listing)
+            .end_attach_bound(
+                &gate,
+                ZONE,
+                sid(),
+                active,
+                host(third),
+                entry,
+                &rows,
+                &listing,
+            )
             .map(drop);
         let stored = stored_volume(&store, active);
         match unbound {
@@ -12708,7 +12719,7 @@ fn end_attach_bound_ends_a_listed_and_an_omitted_unbound_entry_in_either_order()
         for (ended, h) in order.into_iter().enumerate() {
             let seq = latest_seq(&store, h);
             let end = reconciler(&store)
-                .end_attach_bound(&gate, sid(), active, host(h), seq, &rows, &listing)
+                .end_attach_bound(&gate, ZONE, sid(), active, host(h), seq, &rows, &listing)
                 .map(drop);
             assert_eq!(end, Ok(()), "{order:?}");
             assert_eq!(commits(&store, Key::Volume(active)), before + ended + 1);
@@ -12760,7 +12771,16 @@ fn a_row_that_names_the_relisted_instance_of_another_host_s_gone_entry_binds_no_
         let mut listing = beside.to_vec();
         listing.extend(relisted.then(|| id(gone_instance)));
         let ended = reconciler(&store)
-            .end_attach_bound(&gate, sid(), active, host(third), entry, &rows, &listing)
+            .end_attach_bound(
+                &gate,
+                ZONE,
+                sid(),
+                active,
+                host(third),
+                entry,
+                &rows,
+                &listing,
+            )
             .map(drop);
         let stored = stored_volume(&store, active);
         match relisted {
@@ -12894,7 +12914,16 @@ fn true_rows_refuse_no_binding_write_and_one_wrong_row_binds_no_entry_that_the_l
             let store = seeded_with(held.clone());
             let seq = held.live(host(ending)).unwrap();
             let ended = reconciler(&store)
-                .end_attach_bound(&gate, sid(), active, host(ending), seq, &rows, &listing)
+                .end_attach_bound(
+                    &gate,
+                    ZONE,
+                    sid(),
+                    active,
+                    host(ending),
+                    seq,
+                    &rows,
+                    &listing,
+                )
                 .map(drop);
             let stored = stored_volume(&store, active);
             assert_eq!(ended.is_err(), stored == held, "{world:?}, {stray}");
@@ -13001,7 +13030,16 @@ fn end_attach_bound_reads_no_listed_instance_from_two_rows_of_a_host_that_disagr
         assert!(held.bound_by_lookup(host(older)));
         let store = seeded_with(held.clone());
         let ended = reconciler(&store)
-            .end_attach_bound(&gate, sid(), active, host(third), entry, rows, &listing)
+            .end_attach_bound(
+                &gate,
+                ZONE,
+                sid(),
+                active,
+                host(third),
+                entry,
+                rows,
+                &listing,
+            )
             .map(drop);
         assert_eq!(ended, expected, "{rows:?}");
         let stored = stored_volume(&store, active);
@@ -13040,9 +13078,10 @@ fn an_ended_entry_that_names_no_instance_takes_no_witness_no_gone_mark_and_no_in
     let own = instance_of_host(host(third));
     let before = commits(&store, Key::Volume(active));
 
-    let witness = reconciler(&store).detachable(&shard_held(&store), active, host(third), &[]);
+    let witness =
+        reconciler(&store).detachable(ZONE, &shard_held(&store), active, host(third), &[]);
     assert_eq!(witness.map(drop), Err(ReconcileError::Conflict));
-    let forged = Detachable::forged(active, host(third), entry, own);
+    let forged = Detachable::forged(ZONE, active, host(third), entry, own);
     let clean = |at: u64| Listing { at, instances: &[] };
     let timing = Settle {
         requested: 0,
@@ -13056,6 +13095,7 @@ fn an_ended_entry_that_names_no_instance_takes_no_witness_no_gone_mark_and_no_in
         let rows = row(host(third), lookup);
         let ended = reconciler(&store).end_attach_bound(
             &gate,
+            ZONE,
             sid(),
             active,
             host(third),
@@ -13247,6 +13287,7 @@ fn the_binding_end_writes_exactly_where_end_binds_admits() {
         let before = commits(&store, Key::Volume(active));
         let ended = reconciler(&store).end_attach_bound(
             &gate,
+            ZONE,
             sid(),
             active,
             host(of),
@@ -13577,7 +13618,13 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
     let clean = owner_listing();
     let settled = [at(400, &clean), at(700, &clean)];
     let seq = stored_volume(&store, active).live(host(SPARE)).unwrap();
-    let early = Detachable::forged(active, host(SPARE), seq, instance_of_host(host(SPARE)));
+    let early = Detachable::forged(
+        ZONE,
+        active,
+        host(SPARE),
+        seq,
+        instance_of_host(host(SPARE)),
+    );
     let before = commits(&store, Key::Volume(active));
     assert_eq!(
         reconciler(&store).release_attach(
@@ -13602,7 +13649,7 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
         .unwrap();
     assert_eq!(
         reconciler(&store)
-            .detachable(&shard_held(&store), active, host(SPARE), &[])
+            .detachable(ZONE, &shard_held(&store), active, host(SPARE), &[])
             .map(drop),
         Err(ReconcileError::Conflict),
         "the ended entry keeps its pair"
@@ -13624,7 +13671,7 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
     assert_eq!(commits(&store, Key::Volume(active)), pinned);
     drop_ended_pair(&store, SPARE);
     let witness = reconciler(&store)
-        .detachable(&shard_held(&store), active, host(SPARE), &[])
+        .detachable(ZONE, &shard_held(&store), active, host(SPARE), &[])
         .unwrap();
     assert_eq!(witness, early);
     let shown = vec![
@@ -13736,6 +13783,7 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
         .unwrap();
     assert_eq!(commits(&store, Key::Volume(active)), before + 1);
     let other = Detachable::forged(
+        ZONE,
         active,
         host(SPARE),
         witness.seq(),
@@ -13757,7 +13805,7 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
         (
             "the detach witness of a gone entry",
             reconciler(&store)
-                .detachable(&shard_held(&store), active, host(SPARE), &[])
+                .detachable(ZONE, &shard_held(&store), active, host(SPARE), &[])
                 .map(drop),
         ),
         (
@@ -13830,11 +13878,12 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
         Some(EventKind::Ended)
     );
     let fresh = reconciler(&store)
-        .detachable(&shard_held(&store), active, host(SPARE), &[])
+        .detachable(ZONE, &shard_held(&store), active, host(SPARE), &[])
         .unwrap();
     assert_eq!(fresh.instance(), witness.instance());
     assert!(fresh.seq() > witness.seq());
     let mismatched = Detachable::forged(
+        ZONE,
         active,
         host(SPARE),
         fresh.seq(),
@@ -13889,7 +13938,7 @@ fn an_unknown_gone_write_leaves_one_gone_entry() {
             .unwrap();
         drop_ended_pair(&store, SPARE);
         let witness = reconciler(&store)
-            .detachable(&shard_held(&store), active, host(SPARE), &[])
+            .detachable(ZONE, &shard_held(&store), active, host(SPARE), &[])
             .unwrap();
         let clean = owner_listing();
         let listings = [
@@ -13953,7 +14002,7 @@ fn a_shared_instance_yields_no_detach_witness() {
     let store = seeded_with(held);
     assert_eq!(
         reconciler(&store)
-            .detachable(&shard_held(&store), active, host(SPARE + 1), &[])
+            .detachable(ZONE, &shard_held(&store), active, host(SPARE + 1), &[])
             .map(drop),
         Err(ReconcileError::Conflict)
     );
@@ -13969,14 +14018,14 @@ fn a_shared_instance_yields_no_detach_witness() {
     let store = seeded_with(held);
     assert_eq!(
         reconciler(&store)
-            .detachable(&shard_held(&store), active, host(SPARE + 1), &[])
+            .detachable(ZONE, &shard_held(&store), active, host(SPARE + 1), &[])
             .map(drop),
         Err(ReconcileError::Conflict),
         "another host's ended entry that keeps its pair binds the instance"
     );
     drop_ended_pair(&store, SPARE);
     let witness = reconciler(&store)
-        .detachable(&shard_held(&store), active, host(SPARE + 1), &[])
+        .detachable(ZONE, &shard_held(&store), active, host(SPARE + 1), &[])
         .unwrap();
     assert_eq!(
         (witness.seq(), witness.instance()),
@@ -14008,7 +14057,7 @@ fn a_gone_entry_yields_a_relisted_witness_only_while_no_live_or_ended_entry_bind
     let witness = |held: VolumeRecord| {
         let store = seeded_with(held);
         reconciler(&store)
-            .relisted(&shard_held(&store), active, host(SPARE), &[])
+            .relisted(ZONE, &shard_held(&store), active, host(SPARE), &[])
             .map(|w| (w.seq(), w.instance()))
     };
     let gone = with(EventKind::Gone, None);
@@ -14030,7 +14079,7 @@ fn a_gone_entry_yields_a_relisted_witness_only_while_no_live_or_ended_entry_bind
     let store = seeded_with(base.clone());
     assert_eq!(
         reconciler(&store)
-            .relisted(&shard_held(&store), active, host(SPARE + 9), &[])
+            .relisted(ZONE, &shard_held(&store), active, host(SPARE + 9), &[])
             .map(drop),
         Err(ReconcileError::Conflict),
         "no entry"
@@ -14182,7 +14231,7 @@ fn a_failed_attach_ends_and_goes_only_after_clean_listings() {
         .unwrap();
     assert_eq!(
         reconciler(&store)
-            .detachable(&shard_held(&store), active, host(SPARE), &[])
+            .detachable(ZONE, &shard_held(&store), active, host(SPARE), &[])
             .map(drop),
         Err(ReconcileError::Conflict),
         "a live attach has no detach witness"
@@ -14246,7 +14295,7 @@ fn a_failed_attach_ends_and_goes_only_after_clean_listings() {
         ))
     );
     let witness = reconciler(&store)
-        .detachable(&shard_held(&store), active, host(SPARE), &[])
+        .detachable(ZONE, &shard_held(&store), active, host(SPARE), &[])
         .unwrap();
     assert_eq!(witness.instance(), instance_of_host(host(SPARE)));
     let clean = owner_listing();
@@ -14475,7 +14524,7 @@ fn a_failed_attach_that_lands_after_its_detach_request_blocks_the_gone_mark() {
         )
         .unwrap();
     let witness = reconciler(&store)
-        .detachable(&shard_held(&store), active, host(SPARE), &[])
+        .detachable(ZONE, &shard_held(&store), active, host(SPARE), &[])
         .unwrap();
     let spare = instance_of_host(host(SPARE)).as_str().to_owned();
     let landed = vec![OWNER_INSTANCE.to_owned(), spare.clone()];
@@ -14885,7 +14934,8 @@ fn a_replayed_standby_step_refuses_once_the_active_volume_s_record_names_another
 /// record that names no shard, and the name is planted behind it. Where the volume record names another shard,
 /// `end_attach` refuses `ForeignVolume` for the live entry and for the ended one, `detachable` gives no witness,
 /// `release_attach` marks nothing gone over the earlier witness and two settled listings, and `relisted` gives no
-/// witness for the gone entry, each with no write. Where it names no shard or its own, the live entry ends, the
+/// witness for the gone entry, each with no write. The stores hold no census, so no entry there is the exit of
+/// the shard's own candidate, which the case below holds. Where it names no shard or its own, the live entry ends, the
 /// ended one returns its end with no write, the witness is the earlier one, the entry turns gone, and the gone
 /// entry has its witness.
 fn the_steps_on_an_attach_entry_refuse_a_volume_whose_record_names_another_shard(
@@ -14930,12 +14980,12 @@ fn the_steps_on_an_attach_entry_refuse_a_volume_whose_record_names_another_shard
         end(&ended).unwrap();
         drop_ended_pair(&ended, SPARE);
         let witness = reconciler(&ended)
-            .detachable(&shard_held(&ended), active, third, &[])
+            .detachable(ZONE, &shard_held(&ended), active, third, &[])
             .unwrap();
         name_the_active_volume(&ended, named);
         let before = written(&ended);
         let again = end(&ended);
-        let given = reconciler(&ended).detachable(&shard_held(&ended), active, third, &[]);
+        let given = reconciler(&ended).detachable(ZONE, &shard_held(&ended), active, third, &[]);
         let unreleased = written(&ended);
         let released = reconciler(&ended).release_attach(
             gate,
@@ -14972,7 +15022,7 @@ fn the_steps_on_an_attach_entry_refuse_a_volume_whose_record_names_another_shard
         end(&gone).unwrap();
         drop_ended_pair(&gone, SPARE);
         let witness = reconciler(&gone)
-            .detachable(&shard_held(&gone), active, third, &[])
+            .detachable(ZONE, &shard_held(&gone), active, third, &[])
             .unwrap();
         reconciler(&gone)
             .release_attach(gate, &shard_held(&gone), &witness, &settled, SETTLE, &[])
@@ -14980,7 +15030,7 @@ fn the_steps_on_an_attach_entry_refuse_a_volume_whose_record_names_another_shard
         name_the_active_volume(&gone, named);
         let before = written(&gone);
         let relisted =
-            (reconciler(&gone).relisted(&shard_held(&gone), active, third, &[])).map(drop);
+            (reconciler(&gone).relisted(ZONE, &shard_held(&gone), active, third, &[])).map(drop);
         let expected = match passes {
             true => Ok(()),
             false => foreign,
@@ -14989,6 +15039,210 @@ fn the_steps_on_an_attach_entry_refuse_a_volume_whose_record_names_another_shard
             (relisted, written(&gone)),
             (expected, before),
             "naming {named:?}: the gone entry"
+        );
+    }
+}
+
+/// What stands beside the candidate's attach entry in one row of the exit's case.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Beside {
+    /// The census lists the shard's slot on the candidate alone, the other shard's record names the candidate in
+    /// no role, and the entry pins no pair.
+    Exit,
+    /// No census stands.
+    NoCensus,
+    /// The census lists the shard's slot on another host.
+    SlotElsewhere,
+    /// The census lists the other shard's slot on the candidate as well.
+    OtherSlot,
+    /// The other shard's record names the candidate standby.
+    OtherStandby,
+    /// The other shard's record names the candidate owner.
+    OtherOwner,
+    /// No record of the other shard stands.
+    OtherAbsent,
+    /// The candidate's entry pins a pair, as an enrolled attach does.
+    Pinned,
+}
+
+/// Writes what `row` holds beside the candidate's entry: the zone's census and the record of the shard after
+/// shard 7, which the active volume's record is about to name.
+fn stand_beside(store: &Shared, row: Beside) {
+    use crate::failover::standbys::tests::{joined, listing};
+    let (candidate, other) = (host(SPARE), another_shard().unwrap());
+    let own = entry_of(store, SPARE).unwrap();
+    let census = match row {
+        Beside::NoCensus => None,
+        Beside::SlotElsewhere => Some(listing(
+            ZONE,
+            sid(),
+            Entry {
+                host: host(21),
+                ..own
+            },
+        )),
+        Beside::OtherSlot => joined(&listing(ZONE, sid(), own), other, own),
+        _ => Some(listing(ZONE, sid(), own)),
+    };
+    if let Some(census) = census {
+        client(store).create(Key::Standbys(ZONE), census).unwrap();
+    }
+    let named = ShardRecord {
+        shard: other,
+        standby: None,
+        ..shard_held(store)
+    };
+    let named = match row {
+        Beside::OtherAbsent => None,
+        Beside::OtherStandby => Some(ShardRecord {
+            standby: Some(candidate),
+            ..named
+        }),
+        Beside::OtherOwner => Some(ShardRecord {
+            owner: candidate,
+            ..named
+        }),
+        _ => Some(named),
+    };
+    if let Some(named) = named {
+        crate::storage::store_tests::seed_shard(store, named);
+    }
+}
+
+/// The exit under HOLD-UNDER-NAMED-SHARD at the steps on an attach entry. Shard 7's record names the volume
+/// active, a third host's entry of it stands live, ended or gone, each state made over a record that names no
+/// shard, and the volume's record then takes the name of the shard after shard 7. In the row of the exit the
+/// zone's census lists shard 7's slot on that host alone, the other shard's record names the host in no role and
+/// the entry pins no pair: `end_attach_bound` ends the live entry and returns the end of the ended one,
+/// `detachable` gives its witness, `release_attach` marks the entry gone over that witness and two settled
+/// listings, and `relisted` gives the witness of the gone entry. In every other row each step refuses
+/// `ForeignVolume` and writes nothing: with no census, with the shard's slot on another host, with the other
+/// shard's slot on the host as well, with the other shard's record naming the host standby or owner, with no
+/// record of the other shard, and with a pair pinned to the entry. `end_attach`, which takes no zone, refuses the
+/// live entry in the row of the exit too.
+#[test]
+fn under_another_shard_s_name_the_steps_on_an_attach_entry_act_for_the_shard_s_own_candidate_alone()
+{
+    let gate = &StandbyGate::qualified();
+    let active = record().active;
+    let third = host(SPARE);
+    let clean = owner_listing();
+    let settled = [400, 700].map(|at| Listing {
+        at,
+        instances: &clean,
+    });
+    let kind =
+        |store: &Shared| (stored_volume(store, active).latest(third)).map(|(_, event)| event.kind);
+    let written = |store: &Shared| commits(store, Key::Volume(active));
+    let foreign: Result<(), ReconcileError> = Err(ReconcileError::ForeignVolume);
+    // The world of one row with the third host's entry in `state`, the other shard's name on the volume record,
+    // and the commits of that record.
+    let world = |row: Beside, state: EventKind| {
+        let enrolled: &[u64] = match row {
+            Beside::Pinned => &[SPARE],
+            _ => &[],
+        };
+        let store = standby_world(&[SPARE], enrolled);
+        if state != EventKind::Attach {
+            let seq = latest_seq(&store, SPARE);
+            (reconciler(&store).end_attach(gate, sid(), active, third, seq)).unwrap();
+        }
+        if state == EventKind::Gone {
+            detach_and_release(&store, SPARE);
+        }
+        stand_beside(&store, row);
+        name_the_active_volume(&store, another_shard());
+        assert_eq!(kind(&store), Some(state), "{row:?}");
+        let before = written(&store);
+        (store, before)
+    };
+    let rows = [
+        Beside::Exit,
+        Beside::NoCensus,
+        Beside::SlotElsewhere,
+        Beside::OtherSlot,
+        Beside::OtherStandby,
+        Beside::OtherOwner,
+        Beside::OtherAbsent,
+        Beside::Pinned,
+    ];
+    for row in rows {
+        let exits = row == Beside::Exit;
+        let (live, before) = world(row, EventKind::Attach);
+        let seq = latest_seq(&live, SPARE);
+        let plain = (reconciler(&live).end_attach(gate, sid(), active, third, seq)).map(drop);
+        assert_eq!(
+            (plain, kind(&live), written(&live)),
+            (foreign, Some(EventKind::Attach), before),
+            "{row:?}: the end that takes no zone"
+        );
+        let end = |store: &Shared| {
+            let ended =
+                reconciler(store).end_attach_bound(gate, ZONE, sid(), active, third, seq, &[], &[]);
+            ended.map(drop)
+        };
+        let (ended, state, commits_after) = match exits {
+            true => (Ok(()), EventKind::Ended, before + 1),
+            false => (foreign, EventKind::Attach, before),
+        };
+        assert_eq!(
+            (end(&live), kind(&live), written(&live)),
+            (ended, Some(state), commits_after),
+            "{row:?}: the live entry"
+        );
+
+        let (ended, before) = world(row, EventKind::Ended);
+        let again = end(&ended);
+        let given = reconciler(&ended).detachable(ZONE, &shard_held(&ended), active, third, &[]);
+        let unreleased = written(&ended);
+        let instance = crate::failover::sim::instance_of_host(third);
+        let witness = Detachable::forged(ZONE, active, third, seq, instance);
+        let released = reconciler(&ended).release_attach(
+            gate,
+            &shard_held(&ended),
+            &witness,
+            &settled,
+            SETTLE,
+            &[],
+        );
+        let expected = match exits {
+            true => (Ok(()), Ok(witness), Ok(()), EventKind::Gone, before + 1),
+            false => (
+                foreign,
+                Err(ReconcileError::ForeignVolume),
+                foreign,
+                EventKind::Ended,
+                before,
+            ),
+        };
+        assert_eq!(unreleased, before, "{row:?}: the ended entry");
+        assert_eq!(
+            (
+                again,
+                given,
+                released,
+                kind(&ended).unwrap(),
+                written(&ended)
+            ),
+            expected,
+            "{row:?}: the ended entry"
+        );
+
+        if row == Beside::Pinned {
+            // The gone mark follows the drop of the entry's pair, so a gone entry pins none.
+            continue;
+        }
+        let (gone, before) = world(row, EventKind::Gone);
+        let relisted =
+            (reconciler(&gone).relisted(ZONE, &shard_held(&gone), active, third, &[])).map(drop);
+        let expected = match exits {
+            true => Ok(()),
+            false => foreign,
+        };
+        assert_eq!(
+            (relisted, written(&gone)),
+            (expected, before),
+            "{row:?}: the gone entry"
         );
     }
 }

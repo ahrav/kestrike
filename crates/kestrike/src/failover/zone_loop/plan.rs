@@ -1956,17 +1956,53 @@ impl<'a> Zone<'a> {
     /// `Plan::refused`.
     ///
     /// HOLD-UNDER-NAMED-SHARD (`failover::flip`): over an active volume whose record names another shard the plan
-    /// ends no attach, lost, retiring or stuck. An entry there may be the attach of a host that the other shard's
-    /// record names owner or standby, and `Reconciler::end_attach` refuses it `ForeignVolume`.
+    /// ends one attach at most, that of the shard's own candidate (`Zone::exits`), and ends it at the first survey
+    /// that shows the name: the candidate can never enroll there, so its entry waits for nothing. Its end is
+    /// decided as a stuck entry's is (`Zone::ends_stuck`), since it may bind no instance. Every other entry there
+    /// may be the attach of a host that the other shard's record names owner or standby, and
+    /// `Reconciler::end_attach_bound` refuses it `ForeignVolume`.
     fn ends(&mut self, records: &ShardRecords) -> Vec<Host> {
         if foreign(&records.active, records.record.shard) {
-            return Vec::new();
+            let slot = self.census.slot(records.record.shard);
+            let candidate = slot.map(|slot| slot.host).filter(|&host| {
+                records.active.live(host).is_some()
+                    && reclaimable(&records.record, host)
+                    && self.exits(records, host)
+            });
+            let ends = candidate.filter(|&host| self.ends_stuck(records, host));
+            return ends.into_iter().collect();
         }
         (records.active.live_attaches())
             .filter(|&(_, host)| reclaimable(&records.record, host))
             .filter(|&(_, host)| self.ended(records, host))
             .map(|(_, host)| host)
             .collect()
+    }
+
+    /// The exit under HOLD-UNDER-NAMED-SHARD, as the survey shows it: whether the plan holds the end, the detach
+    /// and the gone mark of `host`'s attach entry of `records`' active volume while that volume's record names
+    /// another shard. It holds them for the shard's own candidate alone, by the three tests of
+    /// `Reconciler::entry_exits`, which each of those steps repeats on its own reads: the entry pins no pair; the
+    /// census lists the shard's slot on `host` and the named shard's slot on another host or not at all; and the
+    /// named shard's record, which this survey read, names `host` neither owner nor standby. A named shard that
+    /// the view does not hold, whose read failed or that has no record gives no exit: the plan holds no step that
+    /// the reconciler would refuse on a record the survey could not show.
+    fn exits(&self, records: &ShardRecords, host: Host) -> bool {
+        let (record, volume) = (&records.record, &records.active);
+        let Some(named) = volume.shard.filter(|&named| named != record.shard) else {
+            return false;
+        };
+        let slot = |shard| self.census.slot(shard).map(|slot| slot.host);
+        let unpinned = |(seq, _): (u32, &AttachmentEvent)| volume.pinned(host, seq).is_none();
+        let unnamed = || {
+            let found = self.ordered.binary_search_by_key(&named, |held| held.shard);
+            let other = self.ordered[found.ok()?].records.as_ref().ok()?.as_ref()?;
+            Some(other.record.owner != host && other.record.standby != Some(host))
+        };
+        slot(record.shard) == Some(host)
+            && slot(named) != Some(host)
+            && volume.latest_entry(host).is_some_and(unpinned)
+            && unnamed() == Some(true)
     }
 
     /// The rule of `Zone::ends` for one host `reclaimable` admits: whether the plan ends the host's live attach of
@@ -1981,7 +2017,8 @@ impl<'a> Zone<'a> {
             || (self.stuck(records, host) && self.ends_stuck(records, host))
     }
 
-    /// END-BINDS: decides the end of `host`'s stuck entry, once a plan. Returns whether its end has an instance
+    /// END-BINDS: decides the end of `host`'s stuck entry, once a plan, and of the candidate's entry under another
+    /// shard's name (`Zone::ends`), which is decided the same way. Returns whether its end has an instance
     /// to bind (`Zone::binds`); where it has none, the entry's `End` joins the refused list, so every entry
     /// `Zone::ends` leaves out for that reason is one `Zone::refused` names, and no other. The function stands
     /// outside `Zone::ended` and is marked cold: it runs only for a stuck entry, and its instructions stay out of
@@ -2044,8 +2081,8 @@ impl<'a> Zone<'a> {
     /// host `choose` accepts with a live, enrolled attach.
     ///
     /// `crowded` defers the capacity end while the current entry host reports a device-failure hold on the shard's
-    /// active volume, and plans none over an active volume whose record names another shard, as `Zone::ends` plans
-    /// none.
+    /// active volume, and plans none over an active volume whose record names another shard: the one end the plan
+    /// holds there is the exit of the shard's own candidate (`Zone::ends`).
     fn crowded(
         &self,
         records: &ShardRecords,
@@ -2351,20 +2388,21 @@ impl<'a> Zone<'a> {
 
     /// For each host outside the record's owner and standby roles whose latest entry has ended and whose pair is gone,
     /// `unwinds` returns a `Detach` while the listing shows its instance and a `ReleaseAttach` once it omits it. Over
-    /// an active volume whose record names another shard it returns none: `Reconciler::detachable`,
-    /// `Reconciler::relisted` and `Reconciler::release_attach` refuse such a record `ForeignVolume`
-    /// (HOLD-UNDER-NAMED-SHARD in `failover::flip`).
+    /// an active volume whose record names another shard it returns them for the shard's own candidate alone
+    /// (`Zone::exits`): `Reconciler::detachable`, `Reconciler::relisted` and `Reconciler::release_attach` refuse
+    /// every other entry of such a record `ForeignVolume` (HOLD-UNDER-NAMED-SHARD in `failover::flip`).
     fn unwinds(&self, records: &ShardRecords) -> Vec<Step> {
         let record = &records.record;
         let volume = &records.active;
         let shard = record.shard;
         let peers = &self.peers;
         let mut steps = Vec::new();
-        if foreign(volume, shard) {
-            return steps;
-        }
+        let named = foreign(volume, shard);
         let hosts: BTreeSet<Host> = volume.events.iter().map(|event| event.host).collect();
         for host in hosts.into_iter().filter(|&host| reclaimable(record, host)) {
+            if named && !self.exits(records, host) {
+                continue;
+            }
             if let Some((_, instance)) = relist_ready(volume, host, peers) {
                 if self.shows(records, instance) == Some(true) {
                     steps.push(Step::Detach { shard, host });
