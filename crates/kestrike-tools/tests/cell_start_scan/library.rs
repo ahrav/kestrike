@@ -35,6 +35,8 @@ const OWN_TABLE: &str = "`CLOSE_RANGE_UNSHARE` gives the thread a descriptor tab
     and closes every descriptor above 2 in it in the one call";
 const THREADS: &str = "names a thread's start as a function value in the determinism lint's \
     plants";
+const KEPT: &str = "imports `Kept` and `forget_payload`, which keep a thread's handle and start \
+    no process";
 
 const LEFT: &[Row] = &[
     ("bin/kestrike-bind.rs", ".spawn()", 2, BIND_TOOL),
@@ -56,10 +58,12 @@ const LEFT: &[Row] = &[
     (
         "bind/host.rs",
         ".spawn()",
-        1,
-        "production code: the bind tool starts each tool of the host here. The scan reads no \
-         caller of it; `stand_ins` of `interrupted_listing_tests.rs` starts through it under \
-         the guard",
+        2,
+        "production code: the bind tool starts each tool of the host in `spawn`, and in \
+         `spawn_holding` a tool that keeps the caller's open file. The scan reads no caller of \
+         either; `stand_ins` of `interrupted_listing_tests.rs` starts through the first under \
+         the guard, and the two cases of `route_step_lock_tests.rs` that start through the \
+         second run in a one-case child",
     ),
     ("bind/host.rs", "spawn", 3, OWN_START),
     (
@@ -73,6 +77,15 @@ const LEFT: &[Row] = &[
     ("bind/identity_tests.rs", "fork", 2, BINDING),
     ("bind/joined_threads_tests.rs", "SYS_clone", 1, FILTER),
     ("bind/joined_threads_tests.rs", "SYS_clone3", 1, FILTER),
+    ("bind/lock.rs", "kept_threads", 1, KEPT),
+    (
+        "bind/supervise/child.rs",
+        ".spawn()",
+        1,
+        "production code: the supervising shell starts its one child in `launch`. The scan \
+         reads no caller of it; each case of `supervise/tests.rs` that launches runs in a \
+         one-case child",
+    ),
     (
         "bind/tool.rs",
         "syscall",
@@ -134,12 +147,7 @@ const LEFT: &[Row] = &[
     ("native/env_tests.rs", "flockfile", 1, DECLARED),
     ("native/env_tests.rs", "ftrylockfile", 2, DECLARED),
     ("native/env_tests.rs", "funlockfile", 2, DECLARED),
-    (
-        "native/handoff.rs",
-        "kept_threads",
-        1,
-        "imports `Kept` and `forget_payload`, which keep a thread's handle and start no process",
-    ),
+    ("native/handoff.rs", "kept_threads", 1, KEPT),
     (
         "native/hosted.rs",
         ".status()",
