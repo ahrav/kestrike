@@ -29,8 +29,10 @@ use super::rule::{
 pub const LEFT_PATH: &str = "crates/kestrike-tools/src/tools/no_python/left.rs";
 
 /// `GIT_NO_REPLACE_OBJECTS` makes Git read each object as the repository stores it. The empty
-/// `GIT_GRAFT_FILE` names no file, so Git reads the parents of each commit as the commit stores
-/// them, also in a repository that holds a graft file.
+/// `GIT_GRAFT_FILE` names no file, so no graft file of the repository gives a commit other
+/// parents than it stores. A shallow history still leaves out the parents of the commits at
+/// its cut, and Git may read a commit's parents from its commit-graph file, a cache that the
+/// rule trusts as it trusts the object store.
 /// `GIT_NO_LAZY_FETCH` disables the fetch of an object that a partial clone lacks, and the
 /// empty `GIT_ALLOW_PROTOCOL` denies every transport to a Git that starts that fetch anyway.
 /// The four pathspec variables keep `:/` matching all paths from the repository root, and
@@ -809,8 +811,19 @@ fn worded<T>(
 
 /// `answered` writes `lines`, the ids of a batch, to the standard input of the batch `git`
 /// and gives its standard output to `read`, which reads one reply for each id and sends a
-/// [`Sign::Reply`] behind each. `limit` bounds each wait for a stream result, for a reply and
-/// for the child's exit.
+/// [`Sign::Reply`] behind each. `limit` bounds the wait from one sign to the next, a sign
+/// being a stream's result or a reply read and judged, and the wait for the exit of a child
+/// whose streams have ended. It is no bound on one reply or on the whole read. Behind a
+/// refusal the waits are [`WORDS`] for standard error and [`REAP`] for the killed child.
+///
+/// # Errors
+///
+/// `answered` returns an error where the child holds no pipe, where a thread for one of its
+/// streams does not start or ends with no result, where a read of a stream fails, where a
+/// write of the ids fails other than by a broken pipe, where a wait exceeds `limit`, where the
+/// child's exit cannot be read or is a failure, where standard error holds a line that starts
+/// with `error:` or `fatal:`, and where `read` returns one. A broken pipe is no error by
+/// itself: `read` reports a reply that is missing.
 fn answered<T: Send + 'static>(
     git: &mut Git,
     lines: Vec<u8>,
@@ -878,8 +891,10 @@ pub fn entered(start: Start<'_>, tree: Tree<'_>) -> Result<Vec<Entry>, String> {
 
 /// `read_within` lists the entries of `tree` and reads each regular file from one
 /// `git cat-file --batch` child. It returns the entries' findings and, when [`LEFT_PATH`] is
-/// present, the port-list bytes. `limit` bounds each wait for a stream result, for a batch
-/// reply and for a child's exit.
+/// present, the port-list bytes. `limit` bounds the wait from one sign of a child to the
+/// next, a sign being a stream's result or a batch reply read and judged, and the wait for
+/// the exit of a child whose streams have ended. It is no bound on one reply or on the
+/// whole read.
 ///
 /// # Errors
 ///
@@ -888,8 +903,10 @@ pub fn entered(start: Start<'_>, tree: Tree<'_>) -> Result<Vec<Entry>, String> {
 /// - `tree` is a `Tree::Commit` whose name fails [`is_object_id`].
 /// - A Git child fails to start or exits with a failure.
 /// - Git's standard error holds a line that starts with `error:` or `fatal:`.
-/// - A read or a write of a child's stream fails.
-/// - A wait for a stream result, a batch reply or a child's exit exceeds `limit`.
+/// - A read of a child's stream fails, or a write of the ids fails other than by a broken
+///   pipe, behind which the reader reports the reply that is missing.
+/// - A thread for one of a child's streams does not start or ends with no result.
+/// - A wait from one sign to the next, or for a child's exit, exceeds `limit`.
 /// - A listing record is malformed or repeats a stage-0 path.
 /// - Listed paths, or the stages of an unmerged path, appear out of ascending order.
 /// - A listed path holds an empty, `.` or `..` component.
@@ -960,8 +977,10 @@ fn batched(
 /// # Errors
 ///
 /// `headers` returns an error where the child fails to start or exits with a failure, where
-/// its standard error holds a line that starts with `error:` or `fatal:`, where a read or a
-/// write of its streams fails, where a wait exceeds [`STALL`], where the reply for an id is
+/// its standard error holds a line that starts with `error:` or `fatal:`, where a read of
+/// its streams fails or a write of the ids fails other than by a broken pipe, where a thread
+/// for one of its streams does not start or ends with no result, where a wait exceeds
+/// [`STALL`], where the reply for an id is
 /// not the line `<id> commit <size>`, that many bytes and a line feed, and where a byte
 /// follows the last reply.
 pub fn headers(start: Start<'_>, ids: &[&str]) -> Result<Vec<Vec<u8>>, String> {

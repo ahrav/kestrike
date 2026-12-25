@@ -503,11 +503,11 @@ pub fn valued(
 /// names for names and can miss a rename behind a taken one.
 ///
 /// The count returned is how many times `spread` read a rename behind the sort, to test it
-/// or to take it: one read of each rename that brings a name spelled above 127 and, for
-/// each entry of `names`, the reads of one binary search and one read of each rename it
-/// takes, and behind each such run one read of the rename that ends it, where a rename
-/// stands there. With no name in `names`, `spread` returns 0 and leaves `renamed` in the
-/// order given.
+/// or to take it: one read of each rename that brings a name spelled above 127 and one of
+/// the first rename behind those, where one stands there, and, for each entry of `names`,
+/// the reads of one binary search, one read of each rename it takes and one of the rename
+/// behind them, where one stands there. With no name in `names`, `spread` returns 0 and
+/// leaves `renamed` in the order given.
 pub fn spread<'a>(
     names: &mut Vec<&'a [u8]>,
     renamed: &mut [(&'a [u8], &'a [u8])],
@@ -687,8 +687,9 @@ fn spells(held: &[u8]) -> (bool, bool) {
 ///   path names it: module paths do not tell two constants apart. A constant's value is read
 ///   behind a type that a macro's call spells, a word, `!` and the group, whichever of the
 ///   three kinds of bracket opens it, and a value inside such a group in round brackets
-///   that names the interpreter counts as the constant's; a brace
-///   of another kind in the type, as that of a const argument in `Name<{ N }>`, ends the
+///   that names the interpreter counts as the constant's. A brace of another kind that
+///   stands in the type outside square brackets and outside such a group, as that of a
+///   const argument in `Name<{ N }>`, ends the
 ///   search for the value, and a start by such a constant passes. A name that a `use` renames
 ///   with `as` counts as the name it was brought from, also where the path of the `use` holds
 ///   a repetition of a macro's text, `$(..)` with a separator of one piece that is no
@@ -704,18 +705,26 @@ fn spells(held: &[u8]) -> (bool, bool) {
 ///   through repetitions that stand one behind the other or one inside another. A repetition
 ///   that may stand more than once with no separator puts its first piece directly behind
 ///   its last, so an `as` that opens one renames the words that its pieces leave as well.
+///   Where a repetition that may stand no time stands ahead of that `as` inside the
+///   repetition, as `$(::$m)?` in `$($(::$m)? $(as TOOL, $x)?, P)+`, the reader does not
+///   take the `as` for one that opens the turn, and a start by its name passes.
 ///   The reader expands no macro: it reads which spelled words may stand last.
-///   The reader ends a `use` at a `$(` of any other form, a separator of two other pieces as
-///   `=>` among them, and a rename behind it passes. A repetition's separator is passed
+///   The walk of a `use` ends at a `$(` of any other form, a separator of two other pieces
+///   as `=>` among them, and a rename behind it passes unless a word `use` that is no
+///   keyword stands between the two. A repetition's separator is passed
 ///   unread, so a name that stands as one, as `G` in `$(as TOOL, P::)G+`, is brought under
 ///   no name, and a start by the new name passes. The keyword `use` opens an import, and so
 ///   does a parameter `$use`, which a call can fill with the keyword, unless `as` or one
-///   `:` stands directly behind it. A name `r#use` opens none, so a cast by such a name is no rename;
-///   inside an import, behind its opening and ahead of the `;` that ends it, one outside
-///   every bracket opened since and no separator of a repetition, the pieces behind such a
-///   word are read as a `use` with no repetition is read, up to the first piece that such a
-///   `use` does not hold, and there a parameter ahead of `as` brings its word. Names are
-///   compared by their bytes, and
+///   `:` stands directly behind it. A name `r#use` opens none, so a cast by such a name is
+///   no rename. Inside an import, behind its opening and ahead of the `;` that ends it, one
+///   outside every bracket opened since and no separator of a repetition, a name `r#use`
+///   and a parameter `$use` are read in one of two ways. Where the walk of the import
+///   ended ahead of the word, as at a `$(` of another form, the walk is taken up at the
+///   word as at the keyword and reads the repetitions behind it, so a rename there counts.
+///   Where the walk read the word, the pieces behind it are read a second time as a `use`
+///   with no repetition is read, up to the first piece that such a `use` does not hold,
+///   and there a parameter ahead of `as` brings its word and a name `r#as` is a word. Names
+///   are compared by their bytes, and
 ///   a name spelled with a byte above 127, which the compiler may compose to another spelling,
 ///   counts as any name. The path may open with `::`, with a type in angle brackets, as
 ///   `<Runner as Tool>::PROGRAM`, or in a macro's text with `$crate`, and hold a generic list
@@ -747,9 +756,13 @@ fn spells(held: &[u8]) -> (bool, bool) {
 /// function other than `Command::new`, an `exec` of the bare name, which the `PATH` resolves,
 /// a script's text with no `#!` line, a line of a script's text that the shell itself joins
 /// with the next, a literal in parentheses, and the code of a doctest, which stands in a
-/// comment. One start through another function draws its line, as a case pins: the
+/// comment. Two kinds of start through another function draw their lines, as cases pin: the
 /// constructor of another type with a type argument named `Command`, as in
-/// `Factory::<Command>::new("python3")`. An `exec` in a comment of a script's text is
+/// `Factory::<Command>::new("python3")`, and the `new` of a type in angle brackets that ends
+/// in the word `Command` and is no path to it, as in `<&Command>::new("python3")`. Behind
+/// either receiver a generic list of `new` is read by the count of `<` and `>` alone, so
+/// `<&Command>::new::<fn() -> u8>("python3")` passes. An `exec` in a comment of a script's
+/// text is
 /// refused as one in its code is. A path
 /// to another module's constant of the same name, `Command::new(vcs::PROGRAM)` beside another
 /// module's `PROGRAM = "python3"`, is refused as well though it starts nothing: its writer
@@ -778,8 +791,9 @@ fn spells(held: &[u8]) -> (bool, bool) {
 /// script's text among it. Successive repetitions of one `use` that may stand no time and
 /// open with `as`, as `$( as A )?$( as B )?`, record a number of renames that grows with
 /// the square of their count, since each renames the words that those ahead of it leave:
-/// `n` of them record `n * (n + 1) / 2`. A source that passes the room that way, with 2,048
-/// of them under `SCRATCH` on a 64-bit host, has no verdict.
+/// behind one spelled word, `n` groups of the form `$(as NAME)?` record `n * (n + 1) / 2`. A
+/// source that passes the room that way, with 2,048 such groups under `SCRATCH` on a 64-bit
+/// host, has no verdict.
 pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
     // The first form and its constant spell the bare name behind a literal's quote in a source
     // that names `Command`, and every other form spells the name behind a `/`, in each case
@@ -1074,7 +1088,11 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                     continue;
                 };
                 // A declaration has a `:` behind its name, which the `const` of a raw pointer's
-                // type has not. The value stands behind the first `=` outside a bracketed type,
+                // type has not. The first `:` of a `::` counts as one, so the `const` of a raw
+                // pointer to a qualified type, as `*const std::primitive::str`, is read as a
+                // declaration of its path's first word, and a literal behind the next `=`
+                // that spells the interpreter's path is refused on the safe side.
+                // The value stands behind the first `=` outside a bracketed type,
                 // where no `;` and no `{` comes first. A `{` or a `(` directly behind a word
                 // and a `!` opens the group of a macro's call, which spells a type as any other
                 // does: the search goes on behind the bracket that closes the group. It finds
@@ -1201,7 +1219,10 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
     // ends in that word: words and groups in angle brackets with `::` between them, the `$`
     // of a parameter ahead of a word and a generic list directly behind one among them, and
     // `::` or nothing ahead of the first. `list` holds the piece that opens each group. A
-    // reference, a pointer and a type behind `dyn` or `impl` spell no such path. Where the
+    // reference, a pointer and a type behind `dyn` or `impl` spell no such path. `dyn` or
+    // `impl` ahead of a path that opens with `::`, as in `<dyn ::api::Command>`, reads as a
+    // word of the path, so that receiver counts as a path to `Command` and its `new` is
+    // refused on the safe side. Where the
     // walk meets the mark of a repetition, the pieces count as such a path: the reader
     // expands no macro, and a call can spell a path through the repetition.
     let path = |list: &[usize], open: usize, index: usize| {
@@ -1546,8 +1567,10 @@ pub fn spared<K: Ord>(counts: &mut [(K, usize)], key: &K) -> bool {
 /// lines of a tree that the room does not hold. The count of the rows of `left` is a list of
 /// [`counted`], charged to `spare`, and [`Spent::Listed`] stands for a count that it does not
 /// hold. The text of one fault, with its line cut at `most`, and then its path, cut at `most`
-/// as well, are built ahead of their charge, so `most` bounds what stands uncharged at one
-/// time: the function takes it as its caller gives it, with no ceiling of its own.
+/// as well, are built ahead of their charge, so `most` bounds the part of a line or of a path
+/// that is built uncharged at one time, beside the fault's fixed words and the count of the
+/// bytes left out. It bounds no other memory: the list of the faults grows with their count.
+/// The function takes `most` as its caller gives it, with no ceiling of its own.
 pub fn faults_within(
     found: &[Finding],
     left: &[(&str, &str)],

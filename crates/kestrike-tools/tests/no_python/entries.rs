@@ -1234,10 +1234,11 @@ fn a_range_the_tool_cannot_read_has_no_verdict() {
     );
 }
 
-/// A root commit is told by its stored header, which the tool reads within a bound: of each
-/// line behind the first it reads the first word alone, and it holds no byte of the message.
-/// The root here holds a signature of 5,000 lines in its header and a message of two
-/// megabytes, and its range passes as the range of any root does. A reader that holds the
+/// A root commit is told by its stored header, which the tool holds within a bound: it reads
+/// each line behind the first to its end and keeps at most seven bytes of it, enough to tell
+/// the word `parent `, and it holds no byte of the message. The root here has a tree that
+/// passes the rule, a signature of 5,000 lines in its header and a message of two megabytes,
+/// and its range passes. A reader that holds the
 /// commit within a count of bytes gives the range no verdict, for a reply larger than the
 /// count or for a header that the count cuts.
 #[test]

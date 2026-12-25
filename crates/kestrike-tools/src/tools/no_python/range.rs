@@ -60,7 +60,8 @@ fn rooted(stored: &[u8]) -> Option<bool> {
 /// range. One child gives every such commit of the base's history, each as [`headers`]
 /// keeps it.
 ///
-/// A range that holds a commit is listed twice. The first listing says whether the range
+/// A range that holds a commit is listed twice, and both listings are held to the same
+/// checks of their lines' form and of their chain. The first listing says whether the range
 /// holds a commit, so that a range that holds none asks nothing of the base's side. The
 /// second is taken behind the read of that side, the question of a shallow repository, the
 /// commits at which the base's history ends and their headers. Where the two lists differ,
@@ -72,8 +73,11 @@ fn rooted(stored: &[u8]) -> Option<bool> {
 ///
 /// Two replies have no mark of their end, and one that is cut at a record's end is read as
 /// whole: the list of the commits at which the base's history ends, here, and the listing of
-/// a tree, which [`read`] takes. `chain` refuses a listing of the range that lost lines, and
-/// claims no guard against a Git that answers falsely.
+/// a tree, which [`read`] takes. `chain` refuses a listing of the range that lost some of
+/// its lines and still holds a commit. One that lost every line is returned as an empty
+/// list, which [`ranged`] has Git confirm. `chain` claims no guard against a Git that
+/// answers falsely, and none against its caches: Git may read a commit's parents from its
+/// commit-graph file, which the rule trusts as it trusts the object store.
 ///
 /// # Errors
 ///
@@ -82,13 +86,17 @@ fn rooted(stored: &[u8]) -> Option<bool> {
 /// end at `head` or names a commit whose first parent is not the commit listed ahead of it,
 /// an error for a list whose oldest commit names a first parent that `base` does not reach,
 /// an error for a second list of the range that differs from the first,
-/// an error for a commit that the reply lists with no
-/// parent and whose header names one or is not whole, an error for a reply to the question of
+/// an error for a commit that the listing of the range gives with no parent and whose
+/// header names one or is not whole, an error for a line that is not one commit id in the
+/// list of the commits at which a shallow base's history ends, an error for such a commit
+/// whose header is not whole, an error for a reply to the question of
 /// a shallow repository that is neither word, as the reply of a Git that does not know the
 /// question, an error for a shallow history in which Git names no commit without a parent
 /// for the base, an error for a count of another form than digits, and an error for a base
 /// whose history is cut where a commit of the range
-/// may stand below the cut. It returns the errors of [`headers`] as well.
+/// may stand below the cut. It returns the errors of the batch that reads the stored
+/// headers as well: a child that fails or gives no sign within the tool's wait, and a reply
+/// that is not the commit asked for with its bytes.
 pub fn chain(
     start: Start<'_>,
     head: &str,
