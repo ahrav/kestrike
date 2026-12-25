@@ -4503,6 +4503,31 @@ fn a_successor_that_failed_its_slot_at_the_pair_cap_is_ended_for_a_host_that_can
     assert_eq!(ends(&plan), [12], "{:?}", state_of(&plan, 1));
 }
 
+#[test]
+fn a_full_volume_ends_the_unbound_attach_of_a_successor_that_failed_its_slot() {
+    let mut active = volume_record();
+    live_attach(&mut active, 13, true);
+    active.push(EventKind::Attach, host(12), ERA).unwrap();
+    enrolled(&mut active, host(12));
+    let mut scene = Scene::new(vec![records(1, OWNER, Some(13), active)]);
+    scene.census = census_of(&[(shard_record(1, OWNER, None), 12)]);
+    scene.volumes = vec![listed(volume(1), &[OWNER, 13])];
+    let volume = &scene.shards[0].active;
+    assert_eq!(
+        volume.live_hosts().count(),
+        crate::failover::records::MAX_ATTACHED
+    );
+    assert!(end_ready(volume, host(12)).is_none());
+    let silent = BTreeSet::from([shard(1)]);
+    let plan = plan_silent_under(
+        &scene,
+        &bounds_with(|_| {}),
+        &silent,
+        &[(shard(1), host(12))],
+    );
+    assert_eq!(ends(&plan), [12], "{:?}", state_of(&plan, 1));
+}
+
 /// MOVE-EXCLUDED, for the capacity end. Shard 1's volume is full and its current census entry names host 12, which
 /// holds no attach of it. With host 12 outside a move the plan ends the third host's attach for host 12's new
 /// attach, also while another host stands under a move. With host 12 under a known move, and with the moves

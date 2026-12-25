@@ -2066,8 +2066,10 @@ impl<'a> Zone<'a> {
         };
         let takes =
             |host: Host| reclaimable(record, host) && !waits(host) && (full || timed_out(host));
-        let (seq, host) = (volume.live_attaches())
-            .find(|&(_, host)| takes(host) && end_ready(volume, host).is_some())?;
+        let attaches = || volume.live_attaches().filter(|&(_, host)| takes(host));
+        let bound = attaches().find(|&(_, host)| end_ready(volume, host).is_some());
+        let binds = |host: Host| !self.end_waits(volume, host) && self.binds(volume, host);
+        let (seq, host) = bound.or_else(|| attaches().find(|&(_, host)| binds(host)))?;
         let lost = |host| self.lost(host) || self.silent(records) == Some(host);
         let reported = need_of(records, lost);
         let need = reported.or_else(|| self.displaced(records).map(|_| Need::Standby))?;
