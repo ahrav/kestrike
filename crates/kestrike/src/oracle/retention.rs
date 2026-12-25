@@ -1499,9 +1499,8 @@ impl Member<'_> {
         any_held([published, both].into_iter())
     }
 
-    /// Whether `capture` was recorded in a tenure activated behind the drop
-    /// that held the member before `capture` responded. Real time orders
-    /// each publication against the capture's response.
+    /// `carried` checks whether the tenure that recorded `capture` activated behind the drop and held the member
+    /// before `capture` responded.
     fn carried(&self, capture: &Row) -> Result<bool, Inconclusive> {
         let row = std::ptr::from_ref(capture) as usize;
         if let Some(&known) = self.carried.borrow().get(&row) {
