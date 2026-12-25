@@ -102,8 +102,8 @@ fn tokens(line: &str) -> Vec<Token<'_>> {
     found
 }
 
-/// `path` satisfies [`is_path`] and differs from the record's own path, and `words` is nonempty
-/// and differs from [`CELL`].
+/// `path` satisfies [`is_path`] and differs from the record's own path under ASCII case
+/// folding, and `words` is nonempty and differs from [`CELL`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Place {
     /// The record's line that holds the quotation, counted from 1.
@@ -126,7 +126,8 @@ pub(super) struct Record {
 
 /// A heading line starts with `#` and clears the path. Commit-prefix matching uses plain text
 /// since the last code span or quotation, across line breaks. A quotation whose path equals
-/// `own`, the record's own path, is a fault.
+/// `own`, the record's own path, under ASCII case folding is a fault: a file system that folds
+/// case opens the record under both spellings.
 pub(super) fn read(own: &str, text: &str) -> Record {
     let mut record = Record::default();
     let mut path: Option<&str> = None;
@@ -157,7 +158,7 @@ pub(super) fn read(own: &str, text: &str) -> Record {
                     record.faults.push((number, fault));
                 }
                 Token::Quoted(words) => match path {
-                    Some(path) if path == own => {
+                    Some(path) if path.eq_ignore_ascii_case(own) => {
                         let fault = format!("\"{words}\" follows the record's own path");
                         record.faults.push((number, fault));
                     }

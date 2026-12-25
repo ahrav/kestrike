@@ -224,9 +224,16 @@ fn a_quotation_behind_the_record_s_own_path_is_a_fault() {
     let text = format!("`{OWN}`: \"its own words\" \"not stated\"\n`src/a.rs`: \"kept\"\n");
     let record = read(&text);
     let fault = "\"its own words\" follows the record's own path".to_owned();
-    assert_eq!(record.faults, [(1, fault)]);
+    assert_eq!(record.faults, [(1, fault.clone())]);
     assert_eq!(record.places, [place(2, "src/a.rs", "kept")]);
     assert_eq!(record.cells, 1);
+    for spelled in ["DOCS/RECORD.MD", "docs/Record.md"] {
+        let record = read(&format!("`{spelled}`: \"its own words\"\n"));
+        assert_eq!(record.faults, [(1, fault.clone())], "{spelled}");
+        assert_eq!(record.places, [], "{spelled}");
+    }
+    let other = read("`docs/record.md.txt`: \"kept\"\n");
+    assert_eq!(other.places, [place(1, "docs/record.md.txt", "kept")]);
 }
 
 #[test]
