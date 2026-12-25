@@ -354,6 +354,7 @@ pub struct Agent {
     /// The final statuses of incarnations whose restart held after a bump whose reply is unknown, one per volume,
     /// under HELD-RESTART-LATCH.
     latched: Vec<Status>,
+    carried: Vec<(VolumeId, u64)>,
     /// For each volume, the greatest incarnation of a status the agent took, kept while the agent runs
     /// (INCARNATION-ORDER).
     newest: Vec<(VolumeId, Incarnation)>,
@@ -430,6 +431,7 @@ impl Agent {
             writer,
             build,
             latched: Vec::new(),
+            carried: Vec::new(),
             newest: Vec::new(),
             synced: None,
         })
@@ -453,6 +455,7 @@ impl Agent {
         {
             out.refused.push(refusal);
         }
+        self.expire(now);
         self.receive(inputs.statuses, now);
         self.turned_at = now;
         let kept_for = self.watch.reach().saturating_add(self.h);
@@ -659,8 +662,16 @@ impl Agent {
         let standing = move |held: &&Status| {
             !planted || (agent.fresh(now)).any(|status| status.volume == held.volume)
         };
+        let latched = |status: &&Status| {
+            let of_volume = |held: &&Status| held.volume == status.volume;
+            self.latched
+                .iter()
+                .filter(standing)
+                .any(|held| of_volume(&held))
+        };
         let sealed = || {
             (self.fresh(now).filter(|status| !Self::final_held(status)))
+                .filter(|status| !latched(status))
                 .chain(self.latched.iter().filter(standing))
         };
         let entries: Vec<VolumeEntry> = (sealed().filter(listed))
@@ -768,23 +779,38 @@ impl Agent {
         refusal && Self::final_held(status)
     }
 
-    fn latch(&mut self, status: &Status, prior: Option<Incarnation>) {
+    fn latch(&mut self, status: &Status, now: u64) {
         let at = (self.latched.iter()).position(|held| held.volume == status.volume);
         let stands = |view: &Vec<Listed>| view.iter().any(|listed| Self::stands(status, listed));
         let latches = Self::final_held(status) && self.synced.as_ref().is_none_or(stands);
         let starting = status.phase == Phase::Starting && status.entry.is_none();
-        let succeeds = |held: &Status| {
-            let successor = prior == Some(held.incarnation) || prior == Some(status.incarnation);
-            starting && successor && status.incarnation > held.incarnation
+        let carries = |held: &Status| {
+            starting && status.ended == Some(Ended::Held) && status.incarnation > held.incarnation
         };
         match (latches, at) {
-            (true, Some(at)) => self.latched[at] = *status,
-            (true, None) => self.latched.push(*status),
-            (false, Some(at)) if succeeds(&self.latched[at]) => {}
-            (false, Some(at)) => {
-                self.latched.swap_remove(at);
+            (true, Some(at)) => {
+                self.latched[at] = *status;
+                self.carried.retain(|&(volume, _)| volume != status.volume);
             }
+            (true, None) => self.latched.push(*status),
+            (false, Some(at)) if carries(&self.latched[at]) => {
+                if !(self.carried.iter()).any(|&(volume, _)| volume == status.volume) {
+                    self.carried.push((status.volume, now));
+                }
+            }
+            (false, Some(_)) => self.unlatch(status.volume),
             (false, None) => {}
+        }
+    }
+
+    fn expire(&mut self, now: u64) {
+        let grace = self.grace();
+        let expired: Vec<VolumeId> = (self.carried.iter())
+            .filter(|&&(_, at)| now.saturating_sub(at) > grace)
+            .map(|&(volume, _)| volume)
+            .collect();
+        for volume in expired {
+            self.unlatch(volume);
         }
     }
 
@@ -793,6 +819,7 @@ impl Agent {
         if let Some(at) = (self.latched.iter()).position(|held| held.volume == volume) {
             self.latched.swap_remove(at);
         }
+        self.carried.retain(|&(of, _)| of != volume);
     }
 
     /// Whether a record of the last sync supports the latch of `held`: it lists this host owner of the latch's
@@ -815,7 +842,11 @@ impl Agent {
             let older = newest.is_some_and(|at| status.incarnation < self.newest[at].1);
             #[cfg(test)]
             let older = older && !tests::unordered(older);
-            if older {
+            let latched = (self.latched.iter()).find(|held| held.volume == status.volume);
+            let replayed = status.phase == Phase::Starting
+                && status.entry.is_none()
+                && latched.is_some_and(|held| held.incarnation == status.incarnation);
+            if older || replayed {
                 continue;
             }
             // Every baseline holds a tenure, so the replay checks read the volume's baseline for a status that names
@@ -836,16 +867,16 @@ impl Agent {
             if earlier || fell {
                 continue;
             }
-            let prior = newest.map(|at| self.newest[at].1);
             match newest {
                 Some(at) => self.newest[at].1 = status.incarnation,
                 None => self.newest.push((status.volume, status.incarnation)),
             }
+            let stood = latched.is_some();
             match status.tenure {
                 // A status without a tenure counts no tenure's progress and leaves the baseline and the totals to
                 // the last tenure's status: a replay of that status then reads as the same sample. It alone can
                 // be a final held status.
-                None => self.latch(status, prior),
+                None => self.latch(status, now),
                 // A status that names a tenure clears its volume's latch. A `Standby` one counts no progress
                 // either and leaves the baseline and the totals the same way.
                 Some(tenure) => {
@@ -870,16 +901,25 @@ impl Agent {
                     }
                 }
             }
+            let row = (self.statuses.iter_mut()).find(|kept| kept.status.volume == status.volume);
+            let mut taken = *status;
             if Self::diagnostic(status) {
-                continue;
+                let own = |kept: &&mut Received| kept.status.incarnation == status.incarnation;
+                if row.as_ref().is_some_and(own) {
+                    continue;
+                }
+                taken = Status {
+                    ended: stood.then_some(Ended::Held),
+                    ..Status::idle(status.shard, status.volume, status.run(), Phase::Starting)
+                };
             }
             // The row is built behind the checks, so a status they drop is copied nowhere.
             let received = Received {
-                status: *status,
+                status: taken,
                 at: now,
                 published_after: self.turned_at,
             };
-            match (self.statuses.iter_mut()).find(|kept| kept.status.volume == status.volume) {
+            match row {
                 Some(kept) => *kept = received,
                 None => self.statuses.push(received),
             }
@@ -925,6 +965,8 @@ impl Agent {
         };
         view.extend(sync.records.iter().map(listed));
         (self.latched).retain(|held| view.iter().any(|listed| Self::stands(held, listed)));
+        let latched = &self.latched;
+        (self.carried).retain(|&(volume, _)| latched.iter().any(|held| held.volume == volume));
         self.synced = Some(view);
         let mut owned = self.owned.take().unwrap_or_default();
         owned.clear();
@@ -936,7 +978,7 @@ impl Agent {
         let (roles, latched, grace) = (&self.roles, &self.latched, self.grace());
         self.statuses.retain(|kept| {
             roles.contains(&(kept.status.shard, kept.status.volume))
-                || latched.iter().any(|held| held.volume == kept.status.volume)
+                || latched.contains(&kept.status)
                 || now.saturating_sub(kept.at) <= grace
         });
         // A standby-named role that stays named and unreported keeps its original `since`, so repeated syncs

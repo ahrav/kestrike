@@ -3729,7 +3729,16 @@
             "host::incarnation::tests::held_sequence::a_bring_up_held_on_a_refused_warm_load_fires_load_refused_once_through_the_latch",
             "host::agent_composed_tests::a_sealed_refusal_starts_no_nomination_where_the_successor_serves_twenty_windows_later",
             "failover::zone_loop::tests::held::a_held_restart_s_sealed_refusal_raises_its_blocker_and_plans_the_steps_of_a_run_with_no_owner_entry",
-            "failover::rollout::tests::rules::a_restart_held_at_a_device_check_grades_a_refused_restart_from_its_sealed_entry_and_halts_the_gate"
+            "failover::rollout::tests::rules::a_restart_held_at_a_device_check_grades_a_refused_restart_from_its_sealed_entry_and_halts_the_gate",
+            "host::agent::tests::a_starting_status_whose_label_is_not_held_ends_a_latch_whose_successor_the_cell_lost",
+            "host::agent::tests::a_starting_status_delivered_again_behind_its_own_final_status_changes_no_latch_and_no_row",
+            "host::agent::tests::a_latch_carried_by_a_later_starting_status_ends_at_the_restart_grace_and_moves_no_health",
+            "host::agent::tests::a_latched_refusal_seals_one_entry_of_its_volume_beside_a_fresh_row_with_an_entry",
+            "host::agent::tests::a_final_refusal_whose_starting_status_the_cell_lost_leaves_the_row_that_status_would_have_left",
+            "host::agent::tests::a_refusal_s_latch_keeps_no_row_of_an_unlisted_role_past_the_restart_grace",
+            "host::incarnation::tests::held_sequence::a_refused_run_longer_than_the_restart_grace_fires_its_page_once_more_at_its_end",
+            "failover::zone_loop::tests::survey::a_predecessor_s_sealed_store_refusal_gates_no_standby_reservation",
+            "failover::rollout::tests::landed::a_build_at_link_version_6_is_refused_beside_this_build_in_both_orders"
           ]
         },
         "inspect_cli": {

@@ -385,6 +385,31 @@ fn a_standing_refusal_fires_its_page_once_at_every_run_time_and_report_period() 
 }
 
 #[test]
+fn a_refused_run_longer_than_the_restart_grace_fires_its_page_once_more_at_its_end() {
+    use crate::host::agent::RESTART_GRACE_US;
+    let period_us = SECOND_US;
+    for fault in faults() {
+        for standby in [true, false] {
+            for (run_us, pages) in [
+                (RESTART_GRACE_US - period_us, 1),
+                (RESTART_GRACE_US + period_us, 4),
+            ] {
+                let tag = format!("{} standby={standby} run_us={run_us}", fault.name);
+                let world = warm();
+                named(&world, standby);
+                let mut sequence = Sequence::over(&world, period_us);
+                for _ in 0..4 {
+                    let exit = sequence.run(&world, Some(&fault), run_us);
+                    assert!(matches!(exit, Exit::Held { .. }), "{tag}: {exit:?}");
+                }
+                let fired = fired(&sequence.done().reports);
+                assert_eq!(count(&fired, fault.page), pages, "{tag}: {fired:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn a_recovery_ends_the_alarm_and_a_new_fault_behind_it_fires_again() {
     for fault in faults() {
         for standby in [true, false] {

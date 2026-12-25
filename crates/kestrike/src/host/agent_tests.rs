@@ -4074,7 +4074,11 @@ fn the_held_restart_latch_clears_on_each_of_its_four_events_and_takes_no_late_fi
         );
     }
     let mut agent = synced(&records, &[held]);
-    let starting = Status::idle(held.shard, held.volume, run(8), Phase::Starting);
+    let unlabelled = Status::idle(held.shard, held.volume, run(8), Phase::Starting);
+    let starting = Status {
+        ended: Some(Ended::Held),
+        ..unlabelled
+    };
     assert!(
         latched(&mut agent, REPORT_US, &[starting], None),
         "the successor's Starting status keeps the latch"
@@ -4087,13 +4091,14 @@ fn the_held_restart_latch_clears_on_each_of_its_four_events_and_takes_no_late_fi
         entry: Some(VolumeEntry::unobserved(held.volume, held.shard)),
         ..starting
     };
-    let later = Status::idle(held.shard, held.volume, run(9), Phase::Starting);
+    let later = Status {
+        ended: Some(Ended::Rerun),
+        ..Status::idle(held.shard, held.volume, run(9), Phase::Starting)
+    };
     for (name, ends) in [
         ("the successor's first status with an entry", entered),
-        (
-            "the Starting status of the incarnation behind the successor",
-            later,
-        ),
+        ("a Starting status with no exit label", unlabelled),
+        ("a Starting status behind a run that ended otherwise", later),
     ] {
         let mut agent = synced(&records, &[held]);
         assert!(latched(&mut agent, REPORT_US, &[starting], None), "{name}");
@@ -4342,6 +4347,10 @@ fn a_final_status_latches_after_its_own_starting_status_and_a_late_predecessor_c
     let (shard, volume) = (records[0].shard, records[0].active);
     let held = |pid| held_final(&records[0], run(pid));
     let starting = |pid| Status::idle(shard, volume, run(pid), Phase::Starting);
+    let behind_a_hold = |pid| Status {
+        ended: Some(Ended::Held),
+        ..starting(pid)
+    };
     let latched = |agent: &mut Agent, now, statuses: &[Status]| {
         let entries = sealed_entries(agent, now, statuses, None);
         entries.iter().any(VolumeEntry::held_restart)
@@ -4353,16 +4362,19 @@ fn a_final_status_latches_after_its_own_starting_status_and_a_late_predecessor_c
     );
     assert!(!agent.healthy(REPORT_US), "the held process reads held");
     assert!(
-        latched(&mut agent, 2 * REPORT_US, &[starting(8)]),
+        latched(&mut agent, 2 * REPORT_US, &[behind_a_hold(8)]),
         "the successor's Starting status keeps the latch"
     );
-    assert!(agent.healthy(2 * REPORT_US), "the successor reads starting");
+    assert!(
+        !agent.healthy(2 * REPORT_US),
+        "the successor's exit label reads held"
+    );
     assert!(
         latched(&mut agent, 3 * REPORT_US, &[held(7)]),
         "the late predecessor leaves the latch"
     );
     assert!(
-        agent.healthy(3 * REPORT_US),
+        !agent.healthy(3 * REPORT_US),
         "the late predecessor leaves the health bit"
     );
     let row = (agent.statuses.iter())
@@ -4987,7 +4999,10 @@ fn a_final_status_replaced_untaken_by_a_successor_leaves_the_agent_as_both_in_or
     use super::super::recover::hand_over;
     let records = [record(1, OWN, Some(11))];
     let (shard, volume) = (records[0].shard, records[0].active);
-    let starting = |pid| Status::idle(shard, volume, run(pid), Phase::Starting);
+    let starting = |pid: u32| Status {
+        ended: (pid > 7).then_some(Ended::Held),
+        ..Status::idle(shard, volume, run(pid), Phase::Starting)
+    };
     let held = held_final(&records[0], run(7));
     let cell = StatusCell::default();
     assert!(cell.publish(starting(7)));
@@ -5016,7 +5031,7 @@ fn a_final_status_replaced_untaken_by_a_successor_leaves_the_agent_as_both_in_or
             "{received}"
         );
         assert_eq!(agent.newest, [(volume, incarnation(8))], "{received}");
-        assert!(agent.healthy(REPORT_US), "{received}");
+        assert!(!agent.healthy(REPORT_US), "{received}");
     }
     assert!(agent.latched.is_empty(), "the taken status");
     assert_eq!(both.latched, [held], "both statuses");
@@ -5373,7 +5388,10 @@ fn a_held_load_s_final_status_seals_its_entry_past_the_freshness_bound_with_no_h
         let refusal = Some(crate::storage::LoadRefusal::Unreadable);
         assert_eq!((entry.load_refusal, entry.served), (refusal, Some(0)));
     }
-    let starting = |pid| Status::idle(held.shard, held.volume, run(pid), Phase::Starting);
+    let starting = |pid: u32| Status {
+        ended: Some(if pid == 8 { Ended::Held } else { Ended::Rerun }),
+        ..Status::idle(held.shard, held.volume, run(pid), Phase::Starting)
+    };
     let next = 11 * STALE_US;
     let after = of_shard(sealed_entries(&mut agent, next, &[starting(8)], None));
     assert_eq!(
@@ -6102,4 +6120,224 @@ fn the_agent_tells_an_unheld_park_s_entry_from_an_early_end_s_and_a_waiting_stan
         "a status with no tenure adds no progress"
     );
     assert!(header.healthy);
+}
+
+fn first_report(record: &ShardRecord, pid: u32) -> Status {
+    use crate::failover::restart::{Check, Failed};
+    refused_final(record, run(pid), Check::FirstReport(Failed(None)))
+}
+
+fn starting_behind(record: &ShardRecord, pid: u32, ended: Option<Ended>) -> Status {
+    Status {
+        ended,
+        ..Status::idle(record.shard, record.active, run(pid), Phase::Starting)
+    }
+}
+
+fn held_entries(agent: &mut Agent, now: u64, statuses: &[Status]) -> usize {
+    let entries = sealed_entries(agent, now, statuses, None);
+    let held = entries.iter().filter(|entry| entry.held_shape().is_some());
+    held.count()
+}
+
+#[test]
+fn a_starting_status_whose_label_is_not_held_ends_a_latch_whose_successor_the_cell_lost() {
+    use super::super::link::StatusCell;
+    let records = [record(1, OWN, None)];
+    for (label, kept) in [(Ended::Rerun, 0), (Ended::Held, 1)] {
+        let cell = StatusCell::default();
+        let mut agent = synced(&records, &[first_report(&records[0], 7)]);
+        assert_eq!(held_entries(&mut agent, REPORT_US, &[]), 1, "{label:?}");
+        assert!(cell.publish(starting_behind(&records[0], 8, Some(Ended::Held))));
+        assert!(cell.publish(starting_behind(&records[0], 9, Some(label))));
+        let taken: Vec<Status> = cell.take().into_iter().collect();
+        assert_eq!(taken.len(), 1, "the cell kept run 9's status alone");
+        assert_eq!(
+            held_entries(&mut agent, 2 * REPORT_US, &taken),
+            kept,
+            "run 8 ended {label:?} behind a Starting status the agent never took"
+        );
+    }
+}
+
+#[test]
+fn a_starting_status_delivered_again_behind_its_own_final_status_changes_no_latch_and_no_row() {
+    let records = [record(1, OWN, Some(11))];
+    let volume = records[0].active;
+    let finals = [
+        held_final(&records[0], run(8)),
+        first_report(&records[0], 8),
+    ];
+    for last in finals {
+        let shape = last.entry.unwrap().held_shape();
+        let starting = starting_behind(&records[0], 8, None);
+        let mut agent = synced(&records, &[starting]);
+        assert_eq!(held_entries(&mut agent, REPORT_US, &[last]), 1, "{shape:?}");
+        let row = |agent: &Agent| {
+            let kept = agent
+                .statuses
+                .iter()
+                .find(|kept| kept.status.volume == volume);
+            kept.map(|kept| (kept.status.phase, kept.at))
+        };
+        let (before, healthy) = (row(&agent), agent.healthy(REPORT_US));
+        assert_eq!(
+            held_entries(&mut agent, 2 * REPORT_US, &[starting]),
+            1,
+            "{shape:?}: the replay keeps the latch"
+        );
+        assert_eq!(row(&agent), before, "{shape:?}: the replay moves no row");
+        assert_eq!(agent.healthy(2 * REPORT_US), healthy, "{shape:?}");
+    }
+}
+
+#[test]
+fn a_latch_carried_by_a_later_starting_status_ends_at_the_restart_grace_and_moves_no_health() {
+    let records = [record(1, OWN, Some(11))];
+    for last in [
+        held_final(&records[0], run(7)),
+        first_report(&records[0], 7),
+    ] {
+        let shape = last.entry.unwrap().held_shape();
+        let starting = starting_behind(&records[0], 8, Some(Ended::Held));
+        let mut agent = synced(&records, &[last]);
+        let mut bare = synced(&records, &[]);
+        assert_eq!(
+            held_entries(&mut agent, REPORT_US, &[starting]),
+            1,
+            "{shape:?}"
+        );
+        assert_eq!(
+            held_entries(&mut bare, REPORT_US, &[starting]),
+            0,
+            "{shape:?}"
+        );
+        let carried = REPORT_US;
+        let again = carried + RESTART_GRACE_US / 2;
+        assert_eq!(held_entries(&mut agent, again, &[starting]), 1, "{shape:?}");
+        sealed_entries(&mut bare, again, &[starting], None);
+        for (after, kept) in [(RESTART_GRACE_US, 1), (RESTART_GRACE_US + REPORT_US, 0)] {
+            let now = carried + after;
+            assert_eq!(
+                held_entries(&mut agent, now, &[]),
+                kept,
+                "{shape:?}: {after} us behind the first Starting status"
+            );
+            sealed_entries(&mut bare, now, &[], None);
+            assert_eq!(
+                agent.healthy(now),
+                bare.healthy(now),
+                "{shape:?} at {after}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_latched_refusal_seals_one_entry_of_its_volume_beside_a_fresh_row_with_an_entry() {
+    use crate::failover::restart::{Check, Failed, Lineage};
+    let records = [record(1, OWN, None), record(2, OWN, None)];
+    let checks = [
+        Check::FirstReport(Failed(None)),
+        Check::Lineage(Lineage::Preempt(Failed(None))),
+    ];
+    for check in checks {
+        let last = refused_final(&records[0], run(8), check);
+        let shape = last.entry.unwrap().held_shape();
+        let fresh = [reporting_status(1), reporting_status(2)];
+        let mut agent = synced(&records, &fresh);
+        let inputs = Inputs {
+            statuses: &[last],
+            clock: clock(REPORT_US),
+            ..Inputs::NONE
+        };
+        let out = agent.turn(REPORT_US, inputs);
+        assert_eq!(out.seal_refused, None, "{shape:?}: the report seals");
+        let report = out.report.expect("a report is due");
+        let report = Reader::default().accept(&report, reader_key).unwrap();
+        let mut shapes: Vec<_> = (report.entries.iter())
+            .map(|entry| (entry.shard.get(), entry.held_shape()))
+            .collect();
+        shapes.sort_by_key(|&(shard, _)| shard);
+        assert_eq!(shapes, [(1, shape), (2, None)], "one entry a volume");
+    }
+}
+
+#[test]
+fn a_final_refusal_whose_starting_status_the_cell_lost_leaves_the_row_that_status_would_have_left()
+{
+    let records = [record(1, OWN, Some(11))];
+    let volume = records[0].active;
+    let closing = Status::idle(records[0].shard, volume, run(7), Phase::Closing);
+    for with_row in [true, false] {
+        let before: &[Status] = if with_row { &[closing] } else { &[] };
+        let mut agent = synced(&records, before);
+        let mut bare = synced(&records, before);
+        let last = first_report(&records[0], 8);
+        let starting = starting_behind(&records[0], 8, None);
+        assert_eq!(
+            held_entries(&mut agent, REPORT_US, &[last]),
+            1,
+            "{with_row}"
+        );
+        sealed_entries(&mut bare, REPORT_US, &[starting], None);
+        assert_eq!(
+            row_of(&agent, volume),
+            Some((run(8), Phase::Starting)),
+            "{with_row}"
+        );
+        for now in [2 * REPORT_US, RESTART_GRACE_US, 2 * RESTART_GRACE_US] {
+            sealed_entries(&mut agent, now, &[], None);
+            sealed_entries(&mut bare, now, &[], None);
+            assert_eq!(agent.healthy(now), bare.healthy(now), "{with_row} at {now}");
+        }
+        assert!(
+            !agent.healthy(2 * RESTART_GRACE_US),
+            "{with_row}: silent past the grace"
+        );
+    }
+}
+
+#[test]
+fn a_refusal_s_latch_keeps_no_row_of_an_unlisted_role_past_the_restart_grace() {
+    use crate::failover::restart::{Check, Failed, Lineage};
+    let records = [record(1, OWN, Some(11))];
+    let older = ShardRecord {
+        attempts: records[0].attempts - 1,
+        owner: host(11),
+        standby: None,
+        ..records[0]
+    };
+    let checks = [
+        Check::FirstReport(Failed(None)),
+        Check::Lineage(Lineage::Preempt(Failed(None))),
+    ];
+    for check in checks {
+        let last = refused_final(&records[0], run(8), check);
+        let shape = last.entry.unwrap().held_shape();
+        let closing = Status::idle(records[0].shard, records[0].active, run(8), Phase::Closing);
+        let mut agent = synced(&records, &[closing]);
+        let mut bare = synced(&records, &[closing]);
+        sealed_entries(&mut agent, REPORT_US, &[last], None);
+        sealed_entries(&mut bare, REPORT_US, &[], None);
+        let lagging = RESTART_GRACE_US + 2 * REPORT_US;
+        let entries = sealed_entries(&mut agent, lagging, &[], Some(&[older]));
+        assert_eq!(
+            entries.len(),
+            1,
+            "{shape:?}: the older record keeps the latch"
+        );
+        sealed_entries(&mut bare, lagging, &[], Some(&[older]));
+        for after in [REPORT_US, RESTART_GRACE_US, 2 * RESTART_GRACE_US] {
+            let now = lagging + after;
+            sealed_entries(&mut agent, now, &[], Some(&records));
+            sealed_entries(&mut bare, now, &[], Some(&records));
+            assert_eq!(
+                agent.healthy(now),
+                bare.healthy(now),
+                "{shape:?} at {after}"
+            );
+        }
+        assert!(!bare.healthy(lagging + 2 * RESTART_GRACE_US), "{shape:?}");
+    }
 }
