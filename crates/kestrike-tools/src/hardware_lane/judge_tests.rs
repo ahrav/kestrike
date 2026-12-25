@@ -2283,7 +2283,8 @@ fn a_run_file_that_is_gone_or_says_otherwise_leaves_its_receipt_uncredited() {
     let mut opens = false;
     let (judged, run, _) = paired(|run, _| {
         let transcript = run.join(OWNER_STDOUT);
-        fs::set_permissions(&transcript, fs::Permissions::from_mode(0)).expect("the mode is set");
+        fs::set_permissions(&transcript, fs::Permissions::from_mode(0o000))
+            .expect("the mode is set");
         let kept = fs::metadata(&transcript).expect("the entry's status reads");
         assert!(kept.is_file(), "the transcript stays a regular file");
         opens = fs::File::open(&transcript).is_ok();
@@ -2306,7 +2307,7 @@ fn of_episode(value: &Value, episode: &str) -> Value {
         Value::Object(members) => {
             let mut retold = Object::new();
             for (key, member) in members.iter() {
-                let member = match *key == Text::from("episode") {
+                let member = match key.as_bytes() == b"episode" {
                     true => Value::String(Text::from(episode)),
                     false => of_episode(member, episode),
                 };
