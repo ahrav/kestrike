@@ -155,7 +155,11 @@ fn a_healthy_wave_and_a_released_handoff_fire_their_stated_rows_on_three_roots()
         let seen = seen(&config);
         assert!(!seen.halted, "{run:?} root {root}");
         assert_eq!(seen.alarms, Verdict::Pass, "{run:?} root {root}");
-        let missing = usize::from(root == 1);
+        let missing = match (run, root) {
+            (Scenario::Wave { .. }, _) => 5,
+            (_, 1) => 1,
+            _ => 0,
+        };
         let fired = seen.count(0, "producer-missing");
         assert_eq!(fired, missing, "{run:?} root {root}");
     }

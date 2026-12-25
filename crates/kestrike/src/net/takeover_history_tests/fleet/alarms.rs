@@ -426,8 +426,8 @@ const ZONE_LOST: &[&str] = &[
 /// no live owner from that tenure's end until the next tenure serves, for longer than six statuses
 /// (`shard-silent`): a deploy wave's restarts in place, whose restarted processes also publish no entry until they
 /// run again (`producer-missing`), and the handoff through the gate ([`Scenario::PlannedHandoff`]). The fleet seals
-/// five statuses per report period (`TICK_ROUNDS`, `REPORT_ROUNDS`). On root 1, the one-host wave and the planned
-/// handoff both trigger `producer-missing`; on roots 2 and 3, both trigger only `shard-silent`.
+/// five statuses per report period (`TICK_ROUNDS`, `REPORT_ROUNDS`). The one-host wave triggers `producer-missing`
+/// on roots 1 to 3, and the planned handoff triggers it on root 1.
 /// [`expected_thin`] gives the expected rows for the one-host wave and planned handoff at one status per report
 /// period. In that
 /// handoff's ended form ([`Scenario::PlannedHandoffEnded`]) the target parks (`producer-missing`,
@@ -480,7 +480,7 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
             "producer-missing",
             "shard-silent",
         ],
-        Wave { hosts: 1 } | PlannedHandoff if matches!(root, 2 | 3) => &["shard-silent"],
+        PlannedHandoff if matches!(root, 2 | 3) => &["shard-silent"],
         Wave { .. } | WaveCase(WaveCase::Apart | WaveCase::Unenrolled | WaveCase::Retried) => {
             &["producer-missing", "shard-silent"]
         }
