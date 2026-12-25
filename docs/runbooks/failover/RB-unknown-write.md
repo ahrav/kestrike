@@ -524,17 +524,17 @@ values at equal versions as bytes by the `Item.val.B` strings of the two saved r
   otherwise follow the record as it reads now. A third host or later generation in the former-standby
   branch takes step 3's Deviation. For a changed target still in either watch, check its owner's report at
   the same deadline. If no entry passes for the target then confirmed, including on a withhold or refusal,
-  open [RB-blocker](RB-blocker.md) at step 1 for the shard. The fresh
-  acquisition of the `E = 0` branch that refuses and reruns hands over an entry: route it through
-  [RB-blocker step 3](RB-blocker.md#step-3-open-the-section-of-the-check), whose single-reach row carries a
-  record of single reach. One that parks publishes no entry, on its request to retire, on a coverage refusal
-  that recurs and, through `incarnate`, on a record of single reach: take
-  [RB-blocker step 2](RB-blocker.md#step-2-read-the-owners-recovery-fields)'s Deviation for an owner with no
-  entry. The restart
+  open [RB-blocker](RB-blocker.md) at step 1 for the shard. Through `incarnate` the fresh
+  acquisition of the `E = 0` branch that refuses and reruns over a record of shared reach hands over an entry: route it through
+  [RB-blocker step 3](RB-blocker.md#step-3-open-the-section-of-the-check). That step's single-reach row carries
+  an entry that a caller of `recover` publishes for a record of single reach. One that parks publishes no entry.
+  Where it parks on its request to retire, open [RB-retirement](RB-retirement.md), whose step 1 opens on a
+  captured `Exit::Retire` or parked status labelled `retire`. For every other park, open
+  [RB-blocker's section on a fresh acquisition that refused](RB-blocker.md#a-fresh-acquisition-that-refused-with-no-retirement-request)
+  or, for a record of single reach, [its single-reach section](RB-blocker.md#a-single-reach-sequence-that-refused):
+  each says what shows the refusal. The restart
   refuses: route its entry through [RB-blocker step 3](RB-blocker.md#step-3-open-the-section-of-the-check) by its
-  check and `next`, where a report carries one. A restart that refuses publishes an entry for a hold behind a
-  bump whose reply is unknown or that was not sent, and for a park on `unheld`; one that parks on any other
-  refusal publishes none, and neither does one that holds on any other check. That table sends a refusal that holds to its check's section, one with `next` `flip`
+  check and `next`, where a report carries one. A restart that parks offers a status with an entry on `unheld` alone; its park on any other refusal publishes none. That table sends a refusal that holds to its check's section, one with `next` `flip`
   (`exhausted` at `ATTEMPTS_MAX`, a volume-record trigger or a retained refusal), which parks with a retirement
   request and no entry, to [RB-retirement](RB-retirement.md), whose step 1 opens on a captured `Exit::Retire` or
   parked status labelled `retire`, and `records`, `fresh` or `local` with `next` `stop` to its
