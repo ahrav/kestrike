@@ -2841,7 +2841,7 @@ fn decoded(text: &str) -> String {
         match (character, rest.peek()) {
             ('\\', Some('t')) => held.push('\t'),
             ('\\', Some('n')) => held.push('\n'),
-            ('\\', Some('\n')) => {
+            ('\\', Some('\n' | '\r')) => {
                 while rest.next_if(char::is_ascii_whitespace).is_some() {}
                 continue;
             }
@@ -2857,8 +2857,9 @@ fn decoded(text: &str) -> String {
 
 /// Whether a literal that the source spells as `text` holds a form, by the words of the two
 /// forms and with no search ahead of them: `python3` is the one name the pieces below spell.
-fn holds(text: &str) -> bool {
-    let spelled = decoded(text);
+/// A literal with escapes spells the bytes of [`decoded`], and a raw one its text as it stands.
+fn holds(text: &str, raw: bool) -> bool {
+    let spelled = if raw { text.to_owned() } else { decoded(text) };
     let first = spelled.split('\n').next().unwrap_or_default();
     let word = first
         .strip_prefix("#!")
@@ -2884,15 +2885,18 @@ fn holds(text: &str) -> bool {
 
 /// The rule cuts a source into its pieces, and reads a literal's bytes, only where a search
 /// finds the letters in a place a form holds them. Over every text of up to four of these
-/// pieces, the literal's line is taken exactly where the bytes it spells hold a form by the
-/// forms' own words, read with no search: a search that misses the name behind the escape of a
-/// tab, behind a line that a backslash carries on, with or without an empty line behind the
-/// backslash, or ahead of an escape passes a text that
-/// holds a form. No piece cuts the letters in two, which the search does not follow.
+/// pieces, spelled as a literal with escapes and as a raw one, the literal is taken exactly
+/// where the bytes it spells hold a form by the forms' own words, read with no search: a
+/// search that misses the name behind the escape of a tab, behind a line that a backslash
+/// carries on, with or without white space, an empty line or a carriage return behind the
+/// backslash, or ahead of an escape passes a text that holds a form, and so does a search that
+/// reads a raw literal's first line as one with escapes. No piece cuts the letters in two,
+/// which the search does not follow.
 #[test]
 fn the_search_ahead_of_the_cutting_changes_no_literal_s_verdict() {
-    const PIECES: [&str; 11] = [
-        "exec ", "env\\t", "python3", "/", "#!", "PYTHON", "\\n", "\\\n  ", "\\\n\n ", ";", " ",
+    const PIECES: [&str; 13] = [
+        "exec ", "env\\t", "python3", "/", "#!", "PYTHON", "\\n", "\\\n  ", "\\\n\n ", "\\\n",
+        "\\\r\n  ", ";", " ",
     ];
     let mut texts = vec![String::new()];
     let mut from = 0;
@@ -2905,15 +2909,20 @@ fn the_search_ahead_of_the_cutting_changes_no_literal_s_verdict() {
         }
         from = depth;
     }
-    let (mut taken, mut passed) = (0, 0);
-    for text in &texts {
-        let source = format!("    plant(\"{text}\");");
-        let found = !opened(source.as_bytes()).is_empty();
-        assert_eq!(found, holds(text), "{text:?}");
-        taken += usize::from(found);
-        passed += usize::from(!found);
+    for raw in [false, true] {
+        let (mut taken, mut passed) = (0, 0);
+        for text in &texts {
+            let source = match raw {
+                true => format!("    plant(r#\"{text}\"#);"),
+                false => format!("    plant(\"{text}\");"),
+            };
+            let found = !opened(source.as_bytes()).is_empty();
+            assert_eq!(found, holds(text, raw), "{source:?}");
+            taken += usize::from(found);
+            passed += usize::from(!found);
+        }
+        assert!(taken > 0 && passed > 0, "{taken} taken, {passed} passed");
     }
-    assert!(taken > 0 && passed > 0, "{taken} taken, {passed} passed");
 }
 
 /// The reading of a literal's text holds the pieces of a source and its two lists to the limit
