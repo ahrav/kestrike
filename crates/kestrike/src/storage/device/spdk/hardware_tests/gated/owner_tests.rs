@@ -4423,8 +4423,12 @@ fn wide() -> Shape {
     wide_under(crate::storage::AttachShape::EBS)
 }
 
-/// [`wide`] under the shape record of `members`.
+/// [`wide`] under the shape record of `members`. The record holds six members and no write join, so `members` joins no writes.
 fn wide_under(members: crate::storage::AttachShape) -> Shape {
+    assert_eq!(
+        members.write_join, 0,
+        "the shape record carries no write join"
+    );
     let json = serde_json::json!({
         "read_ops": members.read_ops,
         "read_commands": members.read_commands,
@@ -4554,9 +4558,10 @@ fn the_endpoint_at_a_concurrency_of_thirty_two_under_the_product_s_shape_holds_e
         (44, 22, 54),
         "the cell's 44 response buffers back 22 slots"
     );
-    assert!(
-        pools.pool(PoolKind::ReceiveWrite).count == 88 && needed <= 88,
-        "the cell's 88 receive-write buffers hold the 33 the fills need"
+    within(
+        "the fill records and one within the cell's receive-write buffers",
+        (needed, wider(pools.pool(PoolKind::ReceiveWrite).count)),
+        (33, 88),
     );
 }
 
@@ -4613,7 +4618,7 @@ fn a_tenure_at_a_concurrency_of_thirty_two_opens_fresh_over_the_cell_s_own_pools
     );
 }
 
-/// Over the cell's own pools for a record of 8 read operations, the members the product's shape held before its 40, a tenure at a concurrency of 32 is refused `bounds` with both figures: the 24 receive-write buffers those pools hold, and the 33 that 32 fill records and one need.
+/// Over the cell's own pools for a record of 8 read operations, a tenure at a concurrency of 32 is refused `bounds` with both figures: the 24 receive-write buffers those pools hold, and the 33 that 32 fill records and one need.
 #[test]
 fn a_tenure_at_a_concurrency_of_thirty_two_over_the_cell_s_pools_for_eight_read_operations_is_refused_bounds_with_both_figures()
  {

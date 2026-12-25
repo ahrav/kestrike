@@ -495,6 +495,30 @@ fn a_soak_arena_refused_its_hugepages_names_twelve_pages_of_2_mib_on_node_0_and_
     );
 }
 
+/// A shape whose read operations pass the response pool's count is refused ahead of any mapping and any charge. A product formed with no check wraps in a build without overflow checks and lays a pool of two buffers.
+#[test]
+fn a_shape_whose_read_operations_pass_the_response_pool_s_count_is_refused_ahead_of_any_mapping() {
+    let (platform, arena_log) = logged_platform(None);
+    let passing = AttachShape {
+        read_ops: 2_147_483_649,
+        ..EBS
+    };
+    let mut budget = EngineBudget::new(usize::MAX);
+    let error = arena_with(platform, &mut budget, Some(reservation_limits()), &passing)
+        .expect_err("the arena refuses the count");
+    assert_eq!(
+        error,
+        "arena config: the shape's read operations pass the response pool's count"
+    );
+    assert!(
+        arena_log
+            .calls(Op::MapHuge(crate::storage::HugepageSize::TwoMiB))
+            .is_empty(),
+        "no mapping ahead of the refusal"
+    );
+    assert_eq!(budget.used(), 0);
+}
+
 /// If `Op::Populate` fails and the platform refuses the rollback unmap, the
 /// arena error identifies the retained mapping. `early_exit` reports that
 /// error before the storage finalization error.
@@ -986,7 +1010,7 @@ fn a_pressure_burst_on_one_key_reaches_the_volume_s_refusal_with_a_read_on_every
     assert_eq!(drain(&mut storage), Ok(()));
 }
 
-/// The tick delivers eight terminals a call, so a poll retires eight of the reads the device completed, and four polls retire a read on each of the shape's 32 read commands.
+/// The tick delivers at most eight terminals a call and validates at most 1,048,576 bytes, so a poll retires at most eight of the reads the device completed. Over this case's small bodies, which fit eight to a tick's validation, each poll retires eight, and four polls retire a read on each of the shape's 32 read commands.
 #[test]
 fn four_polls_retire_a_read_on_every_read_command_of_the_shape_eight_a_poll() {
     let mut storage = soak_storage(&SMALL_BODIES, TestPlatform::heap(4096));
@@ -1057,7 +1081,29 @@ fn the_soak_s_attach_inputs_equal_the_ebs_shape_member_by_member() {
             (4096, 25_165_824),
             "with two reservation buffers of 4 KiB the soak's arena maps twelve 2 MiB hugepages"
         );
+        assert_eq!(
+            pools.pool(PoolKind::ReadResponse).count,
+            80,
+            "two response buffers for each of the shape's 40 read operations"
+        );
     }
+    let smaller = arena_with(
+        TestPlatform::heap(4096),
+        &mut EngineBudget::new(usize::MAX),
+        Some(reservation_limits()),
+        &selected(131_072),
+    )
+    .expect("the soak's arena under the shape a 131,072 grant selects");
+    let pools = smaller.config();
+    assert_eq!(
+        (
+            pools.pool(PoolKind::ReadResponse).count,
+            pools.pool(PoolKind::ReadResponse).buffer_len,
+            pools.backing_len()
+        ),
+        (16, 131_072, 4_194_304),
+        "under the shape a 131,072 grant selects, 16 response buffers in two 2 MiB hugepages"
+    );
 
     let (storage, arena) = (smoke_storage(), sim_arena());
     let (disk, _control) = sim_device();
