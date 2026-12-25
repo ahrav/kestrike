@@ -10,6 +10,8 @@ use super::super::cell::ops::{Class, Op, Ops, Outcome, Request, content, key_byt
 use super::super::cell::owner::{Opened, Shape};
 use super::super::cell::pattern::{Fate, Pattern as Acts};
 use super::super::cell::sim::{CYCLE, RUN, Sim};
+use super::endings::{self, Line};
+use super::endings_tests::{Kept, journaled};
 use super::ops::{self, Link, PLANT, Plant, Seen};
 use super::owner::{Drain, Tenured, boot_ticks};
 use super::owner_tests::{
@@ -2446,4 +2448,254 @@ fn an_upload_reads_acked_only_when_published_and_a_get_hits_only_when_complete_i
     );
     assert_eq!(judged(Outcome::Miss, true), (Outcome::Miss, None));
     assert_eq!(judged(Outcome::Error, false), (Outcome::Error, None));
+}
+
+/// What a line of an endings record states of its end: the operation, the key, the version, the arrival, the
+/// ending, the status and the stage.
+type End<'l> = (
+    &'l str,
+    u64,
+    u64,
+    u64,
+    &'l str,
+    Option<u16>,
+    Option<&'l str>,
+);
+
+fn ends(lines: &[Line]) -> Vec<End<'_>> {
+    fn end(line: &Line) -> End<'_> {
+        let (status, phase) = (line.status, line.phase.as_deref());
+        let (op, ending) = (line.op.as_str(), line.ending.as_str());
+        (
+            op,
+            line.key,
+            line.version,
+            line.arrival,
+            ending,
+            status,
+            phase,
+        )
+    }
+    lines.iter().map(end).collect()
+}
+
+/// The whole lines of the endings record that the start `ordinal` left in `setup`'s state directory.
+fn recorded(setup: &Setup, ordinal: u64) -> Vec<Line> {
+    let read = endings::read(&setup.state, ordinal).unwrap();
+    let read = read.expect("the armed tenure's record");
+    assert!(!read.cut, "the record ends in a whole line");
+    read.lines
+}
+
+/// The armed twin of the script around one key. The record holds one line for each fill and each invalidation,
+/// in the order of their ends, and no line for a get. Each of the two fills the owner refused reads `failed`
+/// with the owner's status 3 at `begin`, where its reply reads `refused`; the invalidation the client refused
+/// reads `unsent`, where its reply reads `error`; the second fill of version 2 is that request's second arrival.
+#[test]
+fn an_armed_tenure_leaves_one_line_for_each_fill_and_invalidation_of_the_script_in_the_order_of_their_ends()
+ {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let requests = [
+        fill(1, 1, 0),
+        get(1, 0),
+        invalidate(1, 1),
+        get(1, 0),
+        fill(1, 0, 0),
+        fill(1, 2, 0),
+        get(1, 0),
+        invalidate(1, 0),
+        invalidate(1, 2),
+        get(1, 0),
+        fill(1, 2, 0),
+        fill(1, 3, 0),
+        get(1, 0),
+    ];
+    let armed = Run {
+        endings: Some(&endings::filed),
+        ..Run::of(1)
+    };
+    let rigged = (&mut rig, &mut Doubled::new(), &setup);
+    let (tenured, replies) = served(rigged, armed, Plant::default(), &requests);
+    assert_eq!(
+        (tenured.open, &tenured.stopped, &tenured.ended),
+        (Opened::Cold, &Stopped::Clean, &None),
+        "{tenured:?}"
+    );
+    let seen = replied(&replies);
+    assert_eq!(
+        [&seen[4], &seen[7], &seen[10]],
+        [&Replied::Refused, &Replied::Error, &Replied::Refused],
+        "the fold of the three refused acts"
+    );
+    let lines = recorded(&setup, 1);
+    assert_eq!(
+        ends(&lines),
+        [
+            ("fill", 1, 1, 1, "published", None, Some("data")),
+            ("invalidate", 1, 1, 1, "acked", None, None),
+            ("fill", 1, 0, 1, "failed", Some(3), Some("begin")),
+            ("fill", 1, 2, 1, "published", None, Some("data")),
+            ("invalidate", 1, 0, 1, "unsent", None, None),
+            ("invalidate", 1, 2, 1, "acked", None, None),
+            ("fill", 1, 2, 2, "failed", Some(3), Some("begin")),
+            ("fill", 1, 3, 1, "published", None, Some("data")),
+        ]
+    );
+    let session = record(&setup, "cell-open.1")["session"].as_u64().unwrap();
+    let mut turn_us = 0;
+    for (seq, line) in lines.iter().enumerate() {
+        let tenure = (line.form, line.run.as_str(), line.cycle, line.start);
+        assert_eq!(tenure, (1, RUN, CYCLE, 1), "{line:?}");
+        assert_eq!((line.session, line.seq), (session, seq as u64), "{line:?}");
+        let read = line.turn_us.expect("the turn read the cell's clock");
+        assert!(read >= turn_us, "the turns' readings do not fall: {line:?}");
+        turn_us = read;
+    }
+}
+
+/// The armed twin of the stop request with a fill in flight. The request is raised while the fill is in flight
+/// and not ended, so the fill ends in a turn whose drain stands ahead of the channel: that turn writes the
+/// fill's line and runs no channel, and the client reads no reply.
+#[test]
+fn an_armed_stop_request_with_a_fill_in_flight_leaves_the_fill_s_line_and_its_client_reads_no_reply()
+ {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let requested = Arc::new(AtomicBool::new(false));
+    let at = |asked: Request, ended: Option<Outcome>| asked.op == Op::Fill && ended.is_none();
+    let plant = Plant {
+        link: Some(raising(vec![Arc::clone(&requested)], at)),
+        ..Plant::default()
+    };
+    let armed = Run {
+        requested: Some(&requested),
+        endings: Some(&endings::filed),
+        ..Run::of(1)
+    };
+    let class = largest_class();
+    let rigged = (&mut rig, &mut Doubled::new(), &setup);
+    let (tenured, replies) = served(rigged, armed, plant, &[fill(3, 1, class)]);
+    assert_eq!(
+        (tenured.open, &tenured.stopped, &tenured.ended),
+        (Opened::Cold, &Stopped::Clean, &None)
+    );
+    assert!(
+        replies[0].is_err(),
+        "the drain closed the channel: {replies:?}"
+    );
+    let lines = recorded(&setup, 1);
+    let published = ("fill", 3, 1, 1, "published", None, Some("data"));
+    assert_eq!(ends(&lines), [published]);
+}
+
+/// A tenure whose start's words arm no record ends a fill and an invalidation and leaves no entry of the
+/// record's name in its state directory.
+#[test]
+fn a_tenure_whose_start_arms_no_record_leaves_no_endings_entry() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let requests = [fill(2, 1, 0), invalidate(2, 1)];
+    let rigged = (&mut rig, &mut Doubled::new(), &setup);
+    let (_, replies) = served(rigged, Run::of(1), Plant::default(), &requests);
+    assert_eq!(replied(&replies), [Replied::Acked, Replied::Acked]);
+    let names: Vec<String> = (std::fs::read_dir(&setup.state).unwrap())
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert!(names.iter().any(|name| name == "cell-open.1"), "{names:?}");
+    let unarmed = !names.iter().any(|name| name.starts_with("cell-endings"));
+    assert!(unarmed, "{names:?}");
+}
+
+/// A record whose line does not sync changes no reply: the client reads the reply of the fill whose line
+/// failed and of each later request as an unarmed tenure's client does, the tenure stops clean, and the record
+/// holds the one line that did not sync and none behind it.
+#[test]
+fn a_record_whose_line_does_not_sync_changes_no_reply_and_takes_no_later_line() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let kept = Rc::new(Kept::default());
+    kept.unsynced.set(true);
+    let create = journaled(&kept);
+    let armed = Run {
+        endings: Some(&create),
+        ..Run::of(1)
+    };
+    let requests = [fill(5, 1, 0), invalidate(5, 1), fill(5, 2, 0), get(5, 0)];
+    let rigged = (&mut rig, &mut Doubled::new(), &setup);
+    let (tenured, replies) = served(rigged, armed, Plant::default(), &requests);
+    assert_eq!(
+        (tenured.open, &tenured.stopped, &tenured.ended),
+        (Opened::Cold, &Stopped::Clean, &None),
+        "{tenured:?}"
+    );
+    let seen = replied(&replies);
+    let acked = [Replied::Acked, Replied::Acked, Replied::Acked];
+    assert_eq!(seen[..3], acked, "{seen:?}");
+    assert_eq!(hit(&seen[3]), Some(&bytes(5, 2, 0)[..]), "{seen:?}");
+    let unsynced = ("fill", 5, 1, 1, "published", None, Some("data"));
+    assert_eq!(ends(&kept.lines()), [unsynced]);
+}
+
+/// The twin of the pattern's case with the record armed: every act is acknowledged as there, and the record
+/// holds one line for each act in the pattern's order, a fill's `published` at `data` and an invalidation's
+/// `acked`. The warm tenure, armed too, serves gets alone: it ends no fill and no invalidation and creates no
+/// record.
+#[test]
+fn the_pattern_under_an_armed_record_is_acknowledged_and_leaves_one_line_for_each_act_in_its_order()
+{
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let acts = Acts::new(SEED, shape().keys, shape().classes.clone(), &[3, 1]).unwrap();
+    let counted = |op| acts.steps().filter(|act| act.op == op).count() as u64;
+    let pattern = Pattern {
+        fills: counted(Op::Fill),
+        invalidations: counted(Op::Invalidate),
+    };
+    let requests: Vec<_> = (acts.steps())
+        .map(|act| asked(act.op, act.key, act.version, acts.class(act.key)))
+        .collect();
+    let armed = |ordinal| Run {
+        pattern,
+        endings: Some(&endings::filed),
+        ..Run::of(ordinal)
+    };
+    let rigged = (&mut rig, &mut doubled, &setup);
+    let (tenured, replies) = served(rigged, armed(1), Plant::default(), &requests);
+    assert_eq!(
+        (tenured.open, &tenured.stopped),
+        (Opened::Cold, &Stopped::Clean)
+    );
+    let seen = replied(&replies);
+    assert!(
+        seen.iter().all(|replied| *replied == Replied::Acked),
+        "{seen:?}"
+    );
+    let lines = recorded(&setup, 1);
+    let expected: Vec<End<'_>> = (requests.iter())
+        .map(|request| {
+            let (op, ending, phase) = match request.op {
+                Op::Fill => ("fill", "published", Some("data")),
+                _ => ("invalidate", "acked", None),
+            };
+            (op, request.key, request.version, 1, ending, None, phase)
+        })
+        .collect();
+    assert_eq!(ends(&lines), expected);
+    let gets: Vec<_> = (0..acts.keys)
+        .map(|key| get(key, acts.class(key)))
+        .collect();
+    let rigged = (&mut rig, &mut doubled, &setup);
+    let (tenured, _) = served(rigged, armed(2), Plant::default(), &gets);
+    assert_eq!(
+        (tenured.open, &tenured.stopped),
+        (Opened::Warm, &Stopped::Clean)
+    );
+    assert_eq!(endings::read(&setup.state, 2), Ok(None));
 }

@@ -55,6 +55,9 @@ use crate::storage::{AllocationId, Storage, VolumeReport};
 pub(crate) const INSTANT: &str = "INSTANT";
 pub(crate) const ROUNDS: &str = "STREAM_ROUNDS";
 pub(crate) const PACE: &str = "STREAM_PACE_MS";
+/// The short name of the variable that arms the record of the owner's endings, and the one word it admits.
+pub(crate) const ENDINGS: &str = "ENDINGS";
+pub(crate) const RECORD: &str = "record";
 /// A stream sends 20 rounds, with 5 ms between two refills, where its variables are unset.
 pub(crate) const DEFAULT_ROUNDS: u64 = 20;
 pub(crate) const DEFAULT_PACE_MS: u64 = 5;
@@ -118,12 +121,14 @@ impl From<Instant> for String {
     }
 }
 
-/// What a gated command is given of its cycle's crash: the instant, and the stream's rounds and pace.
+/// What a gated command is given of its cycle's crash: the instant, and the stream's rounds and pace. Beside them
+/// it holds whether the start's words arm the record of the owner's endings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Given {
     pub(crate) instant: Option<Instant>,
     pub(crate) rounds: u64,
     pub(crate) pace_ms: u64,
+    pub(crate) endings: bool,
 }
 
 impl Default for Given {
@@ -132,6 +137,7 @@ impl Default for Given {
             instant: None,
             rounds: DEFAULT_ROUNDS,
             pace_ms: DEFAULT_PACE_MS,
+            endings: false,
         }
     }
 }
@@ -168,6 +174,8 @@ impl Given {
     /// `read` returns the variable's name with the values it admits: for an instant of another word than the
     /// three, and beside `streaming` for text that is no whole number, for 0 rounds and for a pace above
     /// `MAX_PACE_MS`. A value that is not UTF-8 returns the name alone.
+    ///
+    /// `read` reads no word of the endings record and returns it off: [`Given::recording`] reads that word.
     pub(crate) fn read(var: Var<'_>) -> Result<Self, String> {
         let reader = Reader(var);
         let set = |short: &str| Ok::<_, String>(reader.set(short)?.filter(|text| !text.is_empty()));
@@ -198,24 +206,46 @@ impl Given {
             instant,
             rounds,
             pace_ms,
+            ..Self::default()
         })
     }
 
-    /// `passed` is what `start` hands its owner's unit: the instant's word, and beside `streaming` the stream's
-    /// rounds, which size the tenure, and its pace.
-    pub(crate) fn passed(&self) -> Vec<(String, String)> {
-        let Some(instant) = self.instant else {
-            return Vec::new();
+    /// `recording` is `self` with the record of the owner's endings as `var` words it: `record` arms it, and an
+    /// unset or empty variable leaves it off. A gated start and a gated owner read the word here, apart from the
+    /// crash's three variables.
+    ///
+    /// # Errors
+    ///
+    /// `recording` returns the variable's name with the word it admits, for another word, and the name alone
+    /// for a value that is not UTF-8.
+    pub(crate) fn recording(self, var: Var<'_>) -> Result<Self, String> {
+        let endings = match Reader(var).set(ENDINGS)?.as_deref() {
+            None | Some("") => false,
+            Some(RECORD) => true,
+            Some(_) => return Err(admits(ENDINGS, RECORD)),
         };
-        let mut passed = vec![(Reader::name(INSTANT), instant.word().to_owned())];
-        if instant == Instant::Streaming {
-            passed.push((Reader::name(ROUNDS), self.rounds.to_string()));
-            passed.push((Reader::name(PACE), self.pace_ms.to_string()));
+        Ok(Self { endings, ..self })
+    }
+
+    /// `passed` is what `start` hands its owner's unit: the instant's word, and beside `streaming` the stream's
+    /// rounds, which size the tenure, and its pace; and the endings record's word where the start's words arm
+    /// that record.
+    pub(crate) fn passed(&self) -> Vec<(String, String)> {
+        let mut passed = Vec::new();
+        if let Some(instant) = self.instant {
+            passed.push((Reader::name(INSTANT), instant.word().to_owned()));
+            if instant == Instant::Streaming {
+                passed.push((Reader::name(ROUNDS), self.rounds.to_string()));
+                passed.push((Reader::name(PACE), self.pace_ms.to_string()));
+            }
+        }
+        if self.endings {
+            passed.push((Reader::name(ENDINGS), RECORD.to_owned()));
         }
         passed
     }
 
-    /// The full names of the three variables, which a unit unsets where `start` passes none.
+    /// The full names of the crash's three variables, which a unit unsets where `start` passes none.
     pub(crate) fn names() -> Vec<String> {
         [INSTANT, ROUNDS, PACE].map(Reader::name).to_vec()
     }
