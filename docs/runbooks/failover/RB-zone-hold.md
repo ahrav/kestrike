@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 7 |
+| Revision | 8 |
 | Status | DRAFT |
 | Outcome | The zone's reconciler starts no new attach and runs no replacement step past the correlated hold's write while the hold is set, and resumes them when it is cleared. |
 | Applies to / excludes | The directory's `zone_hold` flag of one zone. Excludes the zone host hold, which the loop computes from host verdicts. |
@@ -28,7 +28,8 @@ release) with one exception, the census release and the retirement of a displace
 attaches, `MAX_ATTACHED`) for a candidate's new attach: the plan withholds it under the operator hold and under
 the zone host hold (`Zone::crowded` in `failover/zone_loop/plan.rs`), since it serves an attach the hold
 withholds. The end of an attach whose host, outside the owner and standby roles, reads lost, is draining or
-retired, or holds a stuck entry (`Zone::ends`), and the detach and release of an ended entry (`Zone::unwinds`),
+retired, or holds a stuck entry (`Zone::ends`; an attach whose enrolled pair the record holds once the record's owner
+serves, `end_deferred`), and the detach and release of an ended entry (`Zone::unwinds`),
 run under the hold.
 
 A shard with a fresh need waits where the candidate the plan chooses needs a new attach, and where a reserved host
