@@ -403,6 +403,12 @@ pub struct OwnerReport {
     pub poll_gaps: [u64; POLL_GAP_BUCKETS],
     /// What the owner held at the report.
     pub retained: RetainedCensus,
+    /// `invalidations_full` counts calls to [`Owner::hold_invalidation`] that return `Contended` at
+    /// [`INVALIDATIONS`] held pairs.
+    pub invalidations_full: u64,
+    /// `invalidations_unrecorded` counts calls to [`Owner::hold_invalidation`] that return `History` because
+    /// `mutations_refused` is set or `invalidate` returns `History`.
+    pub invalidations_unrecorded: u64,
 }
 
 /// Entries of [`OwnerReport::poll_gaps`]. The last entry starts at `2^23` microseconds, about 8.4 s, so every
@@ -4584,6 +4590,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             return Err(InvalidateError::Contended);
         }
         if self.mutations_refused {
+            self.report.invalidations_unrecorded += 1;
             return Err(InvalidateError::History);
         }
         let session = |asker: Option<Asker>| asker.map(|asker| (asker.peer, asker.epoch));
@@ -4599,12 +4606,17 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             return Ok(None);
         }
         if self.invalidations.len() == INVALIDATIONS {
+            self.report.invalidations_full += 1;
             return Err(InvalidateError::Contended);
         }
         let removal = if self.invalidations.iter().any(|held| held.0 == entry) {
             None
         } else {
-            Some(self.invalidate(&entry.0, tries, budget)?)
+            let removed = self.invalidate(&entry.0, tries, budget);
+            if removed == Err(InvalidateError::History) {
+                self.report.invalidations_unrecorded += 1;
+            }
+            Some(removed?)
         };
         (self.coverage.as_mut())
             .expect("the first guard returns Withdrawn while no fencing is installed")

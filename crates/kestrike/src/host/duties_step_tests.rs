@@ -450,6 +450,7 @@ fn a_due_publication_starts_a_pass_and_the_handoff_sets_roll_due_while_hits_are_
         let mut turn = 0;
         let mut bound = None;
         let mut at_bound = None;
+        let mut counted = None;
         let (served, _) = stage.serve_until(
             |rounds, _, stop| {
                 gets.step(rounds, ended.get());
@@ -500,6 +501,15 @@ fn a_due_publication_starts_a_pass_and_the_handoff_sets_roll_due_while_hits_are_
                     let mut budget = WorkBudget::new(1 << 20);
                     let removal = owner.invalidate(&object_key(1), 4, &mut budget);
                     at_bound = Some((storage.probe_append(nanos(now)), removal.err()));
+                    let before = owner.report().invalidations_unrecorded;
+                    let interval = Interval::new(CacheVersion(3), CacheVersion(5)).unwrap();
+                    let held = owner.invalidate_interval(&object_key(1), interval, 4, &mut budget);
+                    let report = owner.report();
+                    counted = Some((
+                        held.err(),
+                        report.invalidations_unrecorded - before,
+                        report.invalidations_full,
+                    ));
                 }
                 ended.set(at_bound.is_some());
                 exit
@@ -524,6 +534,11 @@ fn a_due_publication_starts_a_pass_and_the_handoff_sets_roll_due_while_hits_are_
             removal,
             Some(InvalidateError::History),
             "an INVALIDATE refuses at the bound"
+        );
+        assert_eq!(
+            counted,
+            Some((Some(InvalidateError::History), 1, 0)),
+            "the owner counts the held INVALIDATE that the suffix refused, apart from a full held list"
         );
         let (head, start) = bound.unwrap();
         assert!(
