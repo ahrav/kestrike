@@ -195,7 +195,7 @@
   },
   {
    "path": "verification/measurement/targets/value-rules-ebs-full.md",
-   "sha256": "3467872e6bc8c88df2b26bd9b7cf27e7febcf9dcf1f4dbc4228e4152bab17e58"
+   "sha256": "efaf4e967fff2495a679cba80e7a1f0486af6253e12375807d63d41994562176"
   },
   {
    "path": "crates/kestrike/src/bin/kestrike-measure.rs",

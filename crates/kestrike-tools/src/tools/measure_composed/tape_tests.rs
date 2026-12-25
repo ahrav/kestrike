@@ -137,3 +137,48 @@ fn a_file_without_the_member_and_a_seed_outside_the_file_s_seeds_write_nothing()
     assert!(matches!(refused, Refusal::Seed), "{refused:?}");
     assert!(tape.is_empty());
 }
+
+#[test]
+fn a_get_of_a_key_outside_the_population_stays_a_get_and_shares_that_sum_to_one_draw_every_other_get()
+ {
+    let changed = |text: String, from: &str, to: &str| {
+        assert_eq!(text.matches(from).count(), 1, "{from}");
+        text.replace(from, to)
+    };
+    let workload = String::from_utf8(read(&format!("{FIXTURES}/workload.json"))).unwrap();
+    let workload = changed(workload, "\"miss_share\": 0.125", "\"miss_share\": 0.5");
+    let workload = changed(
+        workload,
+        "\"requests_per_second\": 6",
+        "\"requests_per_second\": 200",
+    );
+    let workload = changed(
+        workload,
+        "\"invalidate_share\": 0.25",
+        "\"invalidate_share\": 0.5",
+    );
+    let workload = changed(workload, "\"replace_share\": 0.3", "\"replace_share\": 0.5");
+    let tape = written(workload.as_bytes(), 34);
+    let open = (tape.lines()).skip_while(|line| !line.starts_with("{\"section\":\"open\""));
+    let rows = open.skip(1).take_while(|line| line.starts_with('['));
+    let (mut loaded, mut missed) = (0, 0);
+    for row in rows {
+        let row = fields(row);
+        match row[2].parse::<u64>().unwrap() < 8 {
+            true => {
+                assert_ne!(row[1], "\"get\"", "{row:?}");
+                loaded += 1;
+            }
+            false => {
+                assert_eq!((row[1], row[4]), ("\"get\"", "1"), "{row:?}");
+                missed += 1;
+            }
+        }
+    }
+    assert_eq!(
+        loaded + missed,
+        600,
+        "200 rows a second over the 3 s of the restart span"
+    );
+    assert!(loaded > 100 && missed > 100, "{loaded} {missed}");
+}
