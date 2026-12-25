@@ -1671,8 +1671,7 @@ const PIPE_CASE: &str = "run::tests::a_run_whose_standard_output_is_an_unread_pi
 /// The case whose child's standard output is a regular file at its soft size limit.
 const LIMIT_CASE: &str = "run::tests::a_run_whose_standard_output_is_a_file_at_its_size_limit_ends_with_the_unwritten_status";
 /// The case whose child raises its own stop request inside the run's end.
-const TERM_CASE: &str =
-    "run::tests::a_stop_request_inside_the_run_s_end_sets_its_flag_and_the_run_returns_its_status";
+const TERM_CASE: &str = "run::tests::a_stop_request_inside_the_run_s_end_ends_no_process_and_the_run_returns_its_status";
 /// The case whose child keeps a panic as the process's own run does.
 const KEPT_CASE: &str =
     "run::tests::a_kept_process_s_line_and_a_run_s_end_each_name_the_panic_the_process_kept";
@@ -2089,11 +2088,13 @@ fn termed() {
     removed([files, state]);
 }
 
-/// DRAINED, the stop guard: a stop request that lands while the run's end drains its last line sets the
-/// guard's flag, and the run returns its status behind the line ([`termed`]). A run that drops its guard
+/// DRAINED, the stop guard: a stop request that lands while the run's end drains its last line ends no
+/// process there, and the run returns its status behind the line ([`termed`]). A run that drops its guard
 /// ahead of its end is ended by the signal there: its child is credited with nothing and fails the case.
+/// The case does not read the guard's flag, which the run holds: a run that ignored the signal in its end
+/// passes it as one that holds its guard does.
 #[test]
-fn a_stop_request_inside_the_run_s_end_sets_its_flag_and_the_run_returns_its_status() {
+fn a_stop_request_inside_the_run_s_end_ends_no_process_and_the_run_returns_its_status() {
     let deadline = Duration::from_secs(60);
     child::run_through(alone, TERM_CASE, deadline, termed);
 }
