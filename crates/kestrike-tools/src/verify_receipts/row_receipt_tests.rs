@@ -510,6 +510,48 @@ fn a_closed_directory_that_the_empty_path_names_is_told_by_the_directory_it_reso
     assert_eq!(kept, "a file of the checkout");
 }
 
+/// `published` reads identities as a host does on which the closed tree is mounted a second
+/// time at the directory named `mount` from the moment a receipt stands at `below/r.json`
+/// under it: until then that directory has its own identity, and from then its sibling
+/// `tree`'s. Every other entry has its own.
+fn published(path: &Path) -> std::io::Result<(u64, u64)> {
+    let second =
+        path.file_name().is_some_and(|name| name == "mount") && path.join("below/r.json").exists();
+    match second {
+        true => identity(&path.with_file_name("tree")),
+        false => identity(path),
+    }
+}
+
+/// The run reads the closed directories once more behind the receipt's move to its name, and
+/// a receipt that stands inside a closed tree by then is taken away again: the write is
+/// refused, and the receipt's directory holds neither the receipt nor the staging directory.
+/// The place is open at the placement and at the write's first reading, and the second mount
+/// comes with the move itself. A write that read the closed directories ahead of its staging
+/// alone would leave the receipt inside the tree and report it written.
+#[test]
+fn a_receipt_that_a_closed_directory_holds_behind_its_move_is_taken_away_again() {
+    let scratch = Scratch::new("row-receipt-published");
+    let [tree, mount] = ["tree", "mount"].map(|name| scratch.0.join(name));
+    fs::create_dir(&tree).expect("the closed tree is made");
+    fs::create_dir_all(mount.join("below")).expect("the second name is made");
+    let (shut, place) = ([tree.clone()], mount.join("below/r.json"));
+    let taken = placed_by(&place, &shut, &|_| Ok(Vec::new()), published);
+    let taken = taken.expect("a place outside the tree is taken");
+    let refused = written(&taken, &RECEIPT).expect_err("a receipt inside the tree");
+    let reason = refused.reason().to_string();
+    assert!(
+        reason.contains("lies inside") && reason.contains("at the run's end"),
+        "{reason}"
+    );
+    let left = fs::read_dir(mount.join("below")).expect("the receipt's directory lists");
+    assert_eq!(
+        left.count(),
+        0,
+        "neither the receipt nor its staging stands"
+    );
+}
+
 /// `unread` reads no identity of an entry named `closed`, as a host does on which that
 /// directory cannot be read, and every other entry's own.
 fn unread(path: &Path) -> std::io::Result<(u64, u64)> {
