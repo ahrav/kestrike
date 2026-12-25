@@ -14,7 +14,8 @@ const INSIDE: &str = " lies inside the evidence directory, where the judge admit
                       its layout; keep it outside";
 const THROUGH: &str = " is named by a path that leads through an entry of the evidence directory, \
                        where the judge admits no entry outside its layout; name it by a path \
-                       that stays outside";
+                       that stays outside, and remove that entry where the judge's layout does \
+                       not hold it";
 
 pub(crate) fn refused_with_no_call(case: &mut Case, starts: &str, ends: &str) {
     case.write_operator();

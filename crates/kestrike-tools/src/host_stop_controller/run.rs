@@ -452,9 +452,11 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         let request_at = self.monotonic();
         self.request_at = Some(request_at);
         let effect = seconds(self.operator.effect_timeout_seconds());
+        let requested = self.ready()?;
+        self.requested = Some(requested);
         let mut request = Object::new();
         request.insert("instance", Value::String(run.instance().clone()));
-        request.insert("time", Value::Float(self.ready()?));
+        request.insert("time", Value::Float(requested));
         request.insert("identity", Value::String(self.operator.identity().clone()));
         let request = Value::Object(request);
         self.mark("stop", &request)?;
@@ -673,7 +675,7 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         }
         let steps = self.gd2.steps();
         let tail = steps_tail(steps);
-        let time = self.wall();
+        let time = self.abort_time();
         let kept = DETAIL_MAX.saturating_sub(tail.chars().count());
         // Each code point is written as one character or more, so the first `kept` characters of
         // the escaped text come from its first `kept` code points.
@@ -757,6 +759,19 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
 }
 
 impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
+    /// The abort mark uses wall time unless `sent` is true and both `requested` and `request_at`
+    /// are present. It then uses the later of the wall time and `requested` plus the monotonic
+    /// seconds since `request_at`.
+    fn abort_time(&self) -> f64 {
+        let wall = self.wall();
+        match (self.sent, self.requested, self.request_at) {
+            (true, Some(requested), Some(request_at)) => {
+                wall.max(requested + (self.monotonic() - request_at))
+            }
+            _ => wall,
+        }
+    }
+
     /// Writes the mark `name` in the abort path, and returns the line for standard error that says it
     /// stands with its durability unknown, may stand or is unwritten when the write fails or
     /// panics. For a mark absent from `self.written`, the line says `may stand` if this write or

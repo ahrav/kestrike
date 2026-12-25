@@ -3439,9 +3439,14 @@ and made absolute by its text, which a link inside `DIR` that leads out of it
 has, or once the path is resolved with its links. Of these a `--package`
 path passes where it is written as `DIR/package.json`, or is written outside
 `DIR` and leads to that file. It also refuses one of those paths that, as
-written, leads through an entry below `DIR` and out of it again by `..`:
+written, leads through an entry below `DIR`, whatever that entry is and
+whether the path then leaves `DIR` by `..` or returns to its `package.json`:
 each prefix of the path that ends ahead of a slash is made absolute by its
-text and compared, and the entry it names is one the judge refuses. The judge admits no file
+text and compared with `DIR` in both forms, and a path through `DIR` itself,
+as `DIR/../operator.json`, passes. The rule exists for a link or another
+entry that the judge refuses there, which the operator removes; a path
+through `records/` or `injection/` is refused as well and is named again
+without them. The judge admits no file
 outside its layout there. It
 aborts on the judge's pre-stop reach conditions (`roles_reach`) and on an
 alarm that is not
@@ -3508,9 +3513,12 @@ is given, the refusal ends with that reason and no form. A `restore` of a
 run that left neither `stopped.json` nor `abort.json`, as a killed run does,
 refuses and ends its line with GD-2's restoration steps as the catalog holds
 them at that restore. Each command refuses a catalog whose GD-2 restoration
-steps hold a control character other than a line break, which a terminal
+steps hold a control character other than a line break (U+0000 to U+001F but
+U+000A, and U+007F to U+009F), which a terminal
 does not print as written: the abort path and `restore` print the steps for
-the operator to follow and to copy. `restore` serves runs of this
+the operator to follow and to copy. The operator takes the character out of
+the catalog and runs the command again, and a review of the steps the
+aborted run printed is admitted as before. `restore` serves runs of this
 controller: it refuses an abort mark whose `detail` ends otherwise, which
 includes one another writer made, such as the simulation export's.
 `restore` writes the mark once a status read shows the target running with
@@ -3544,7 +3552,11 @@ and a `detail` that opens with none of the three alike: as a request that can
 still take effect. `stop.json` holds the time of the check ahead of the
 request, which leaves up to half of `effect_timeout_seconds` later, so a
 launch dated after that time can lie before the request. The abort path
-reads the abort mark's time after the stop call returned, so that time lies
+dates the abort mark after the stop call returned, at the later of its wall
+reading and the time `stop.json` holds plus the monotonic seconds since that
+time's check, so a wall clock set back behind the stop call dates the mark
+no earlier than the call's start on the clock of `stop.json`'s time. That
+time so lies
 behind the request, and within the clock error a launch dated up to
 `SKEW_SECONDS` after it can lie before it,
 so there only a launch dated more than `SKEW_SECONDS` after the abort's time
@@ -3552,15 +3564,18 @@ dates a return, and at its bound `restore` ends the line
 of exit 1, behind what its last read showed, by saying that the stop's
 outcome is open until a read shows a launch more than `SKEW_SECONDS` after
 the abort, and what
-the operator does: where the instance was started that long after the
-abort, run `restore` again; otherwise see the instance stop and start it,
+the operator does: where AWS dates the instance's last launch
+(`LaunchTime`) that long after the abort, run `restore` again; otherwise see
+the instance stop and start it,
 or stop and start it
-by hand, then run `restore` again. A stop call that ends with an error, a
+by hand, starting it more than `2 * SKEW_SECONDS + 1` seconds after the
+abort on this host's clock, then run `restore` again. A stop call that ends with an error, a
 refusal by the service for a missing permission among them, reads as a
 request that may have left: the controller keeps a failed call's exit code
 and the end of its standard error, reads no error code of the service from
 them, and so takes no failed stop call as proof that the request had no
-effect. An operator who reads in the abort mark's `detail` that the service
+effect. The run goes on to its polls, which can still show a stop. An
+operator who reads in an abort mark's `detail` that the service
 refused the request still stops and starts the instance by hand before
 `restore` records a return, as after a lost reply. A read that shows the instance running,
 and a wait, show nothing about a request that left, so `restore` records a

@@ -539,6 +539,35 @@ fn too_few_roles_or_an_unhealthy_or_unread_standby_aborts_on_reach_with_no_stop(
     }
 }
 
+#[test]
+fn restoration_steps_admit_a_line_break_and_no_other_control_character() {
+    let read = |character: char| {
+        let mut catalog = met();
+        let gd2 = crate::host_stop_support::gd2_mut(&mut catalog);
+        let mut restoration = gd2.remove("restoration").expect("restoration");
+        let steps = format!("start{character}the instance");
+        set(
+            &mut restoration,
+            &["steps"],
+            Value::String(Text::from(steps)),
+        );
+        gd2.insert("restoration", restoration);
+        gd2_of(&catalog)
+            .map(drop)
+            .map_err(|refusal| refusal.message().to_string())
+    };
+    let sentence = "GD-2's restoration steps hold a control character other than a line break, \
+                    which a terminal does not print as written";
+    for refused in [
+        '\0', '\t', '\r', '\u{1b}', '\u{1f}', '\u{7f}', '\u{80}', '\u{9b}', '\u{9f}',
+    ] {
+        assert_eq!(read(refused), Err(sentence.to_owned()), "{refused:?}");
+    }
+    for admitted in ['\n', ' ', '~', '\u{a0}', '\u{e9}'] {
+        assert_eq!(read(admitted), Ok(()), "{admitted:?}");
+    }
+}
+
 /// Refusals of the readers that the first step's table holds no row for, each through the readers
 /// with the controller's sentence: a package target instance that is a host name and no instance ID,
 /// with the approval naming the package's new digest; GD-2's restoration steps that are blank or no

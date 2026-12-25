@@ -348,6 +348,32 @@ const REFUSED: &[Refused] = &[
         Place::Outside,
         "injection/abort.json is dated before the stop it would close",
     ),
+    (
+        "an abort dated before the stop and a review dated after restore's start",
+        |a| set(a, &["time"], value("104.5")),
+        |r| set(r, &["time"], value("200.5")),
+        Place::Outside,
+        "injection/abort.json is dated before the stop it would close",
+    ),
+    (
+        "the form's reviewer and an extra key",
+        same,
+        |r| {
+            set(r, &["reviewer"], value(r#""<the reviewer's name>""#));
+            set(r, &["note"], value(r#""x""#));
+        },
+        Place::Outside,
+        "the reviewed record holds the keys ['abort_sha256', 'note', 'reviewer', 'steps', 'time'], not \
+      ['abort_sha256', 'reviewer', 'steps', 'time']",
+    ),
+    (
+        "the form's reviewer between white space, under an abort off the layout",
+        |a| set(a, &["note"], value(r#""x""#)),
+        |r| set(r, &["reviewer"], value(r#"" <the reviewer's name>\t""#)),
+        Place::Outside,
+        "the reviewed record's reviewer is the form's placeholder <the reviewer's name>: fill in the \
+      reviewer's name",
+    ),
 ];
 
 const NEEDS: &str = "an abort stands: restore needs --reviewed, the operator's record that GD-2's restoration steps were done";
@@ -930,6 +956,11 @@ fn an_evidence_directory_named_through_a_link_is_compared_in_both_of_its_spellin
     symlink(&away, resolved.join("out.json")).expect("the link is made");
     let inside = " lies inside the evidence directory, where the judge admits no file outside its \
                   layout; keep it outside";
+    let through = " is named by a path that leads through an entry of the evidence directory, \
+                   where the judge admits no entry outside its layout; name it by a path that \
+                   stays outside, and remove that entry where the judge's layout does not hold it";
+    std::fs::create_dir(resolved.join("kept")).expect("the entry is made");
+    symlink(&resolved, scratch.0.join("alias")).expect("the link is made");
     for top in [&resolved, &named] {
         let refusal = kept_outside(&named, &[(&top.join("out.json"), "the record")])
             .expect_err("a link inside the directory that leads out of it");
@@ -938,8 +969,23 @@ fn an_evidence_directory_named_through_a_link_is_compared_in_both_of_its_spellin
             .expect_err("a link inside the directory that leads to its copy");
         assert_eq!(*refusal.message(), format!("the package{inside}").as_str());
         package_placed(&named, &top.join("package.json")).expect("the directory's copy");
+        let out = top.join("kept/../../away.json");
+        let refusal = kept_outside(&named, &[(&out, "the record")])
+            .expect_err("a path through an entry of the directory and out of it");
+        assert_eq!(*refusal.message(), format!("the record{through}").as_str());
+        for back in ["kept/../package.json", "kept/../../alias/package.json"] {
+            let refusal = package_placed(&named, &top.join(back))
+                .expect_err("a path through an entry of the directory to its copy");
+            assert_eq!(
+                *refusal.message(),
+                format!("the package{inside}").as_str(),
+                "{back}"
+            );
+        }
     }
     kept_outside(&named, &[(&away, "the record")]).expect("a file outside");
+    package_placed(&named, &scratch.0.join("alias/package.json"))
+        .expect("a link outside the directory that leads to its copy");
 }
 
 /// The end of an abort's detail is the SHA-256 of the steps' UTF-8 bytes, outer white space and a

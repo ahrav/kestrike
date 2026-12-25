@@ -116,7 +116,7 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         } else {
             None
         };
-        let (reviewed_sha256, aborted_at, left) = if aborted {
+        let (reviewed_sha256, aborted_at, open) = if aborted {
             let path = beside(&injection, "abort.json");
             let (digest, at, departure) = check_reviewed(
                 reviewed,
@@ -132,7 +132,7 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
             (
                 Value::String(Text::from(digest)),
                 Some(at),
-                departure.left(),
+                departure.left().then_some(at),
             )
         } else {
             if reviewed.is_some() {
@@ -140,7 +140,7 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
                     "--reviewed names a review of an abort, and no abort stands",
                 ));
             }
-            (Value::Null, None, true)
+            (Value::Null, None, None)
         };
         // For ties at the latest time, `floor` keeps the first value in this order: the stop's
         // time, the stopped report's, the abort's.
@@ -154,7 +154,7 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
             start,
             floor,
             stopped_at,
-            open_stop: aborted_at.filter(|_| left && stopped_at.is_none()),
+            open_stop: open.filter(|_| stopped_at.is_none()),
         };
         self.injection = Some(injection);
         let mut seen = Text::from("no status read was made");
@@ -190,9 +190,11 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
                      injection/abort.json's detail and no stopped.json stands, so until a read \
                      shows a launch more than {SKEW_SECONDS} s after the abort at {aborted}, \
                      which the run dated behind that request, the stop's outcome is open: if \
-                     the instance was started more than {SKEW_SECONDS} s after that abort, run \
-                     restore again; otherwise see the instance stop and start it, or stop and \
-                     start it by hand, then run restore again"
+                     AWS dates the instance's last launch (LaunchTime) more than {SKEW_SECONDS} \
+                     s after that abort, run restore again; otherwise see the instance stop and \
+                     start it, or stop and start it by hand, starting it more than {} s after \
+                     that abort on this host's clock, then run restore again",
+                    2 * SKEW_SECONDS + 1
                 ));
             }
             self.cx.say(Stream::Out, &line);

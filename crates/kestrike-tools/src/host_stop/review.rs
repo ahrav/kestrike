@@ -107,7 +107,7 @@ pub fn check_reviewed(
         &Names::new(),
     )?;
     need(
-        *text_at(object(&record), "reviewer") != REVIEWER_OPEN,
+        text_at(object(&record), "reviewer").strip() != REVIEWER_OPEN,
         || {
             sentence!(
                 "the reviewed record's reviewer is the form's placeholder ",
@@ -307,7 +307,7 @@ pub fn kept_outside(evidence: &Path, files: &[(&Path, &str)]) -> Result<(), Refu
                 *what,
                 " is named by a path that leads through an entry of the evidence directory, \
                  where the judge admits no entry outside its layout; name it by a path that \
-                 stays outside"
+                 stays outside, and remove that entry where the judge's layout does not hold it"
             )
         })?;
     }

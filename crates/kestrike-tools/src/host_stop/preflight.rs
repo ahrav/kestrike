@@ -51,8 +51,8 @@ impl<'a> Gd2<'a> {
 /// written for`; `GD-2's restoration is not of class persistent-manual with its steps` for another
 /// class, or when `steps` has a JSON type other than string, is blank, or contains a lone surrogate;
 /// `GD-2's restoration steps hold a control character other than a line break, which a terminal
-/// does not print as written` when `steps` contains U+007F or a character below U+0020 other than
-/// U+000A.
+/// does not print as written` when `steps` contains a character of U+0000 to U+001F other than
+/// U+000A, or of U+007F to U+009F.
 pub fn gd2_of(catalog: &Value) -> Result<Gd2<'_>, Refusal> {
     let gd2 = gd2_entry(catalog)?;
     let action = matches!(gd2.get("injection"), Some(Value::Object(injection))
@@ -75,7 +75,7 @@ pub fn gd2_of(catalog: &Value) -> Result<Gd2<'_>, Refusal> {
     let printable = gd2
         .steps()
         .chars()
-        .all(|character| character == '\n' || !character.is_ascii_control());
+        .all(|character| character == '\n' || !character.is_control());
     need(printable, || {
         sentence!(
             "GD-2's restoration steps hold a control character other than a line break, which a \

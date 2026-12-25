@@ -45,7 +45,7 @@ fn check(
     let faulted = fault.time.unwrap_or(fault.start) + step;
     let read = log.last().expect("the abort's status read").start + step;
     assert!(
-        faulted <= abort && abort <= read,
+        faulted <= abort && abort <= read + 1e-6,
         "{faulted} {abort} {read}"
     );
     if let Some(stopped) = found.get("stopped") {
@@ -631,9 +631,15 @@ fn a_step_of_the_wall_clock_moves_no_bound() {
     let names: Vec<&String> = marks.keys().collect();
     assert_eq!(names, ["abort", "roles", "stop"]);
     assert_eq!(text_of(&marks["abort"], "cause"), "stop-not-shown");
+    let effect = operator_seconds(&case, "effect_timeout_seconds");
     assert!(
-        time(&marks["abort"]) < time(&marks["stop"]),
-        "the abort mark takes the stepped wall reading"
+        case.plane.borrow().wall() < time(&marks["stop"]),
+        "premise: the wall reads before the stop mark's time at the abort"
+    );
+    assert!(
+        time(&marks["abort"]) >= time(&marks["stop"]) + effect,
+        "the abort mark is dated the effect timeout behind the stop mark's time: {:?}",
+        marks["abort"]
     );
     let sent = case.stops()[0].start;
     let log = case.log();
@@ -641,7 +647,6 @@ fn a_step_of_the_wall_clock_moves_no_bound() {
         .iter()
         .filter_map(|l| l.time)
         .fold(f64::MIN, f64::max);
-    let effect = operator_seconds(&case, "effect_timeout_seconds");
     assert!(last <= sent + effect + 1.0, "{last} {sent}");
 }
 

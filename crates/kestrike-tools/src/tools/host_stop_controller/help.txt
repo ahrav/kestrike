@@ -60,10 +60,12 @@ The snapshot directory, written by the store's reader:
      the run's deadline; a run whose start lies before the package's baseline window ends or its run window starts, or
      whose deadline passes the run window's end; a target outside `instances`; `alarms` keyed other than by GD-2's
      guardrail texts; GD-2 texts other than those the judge and this controller were written from, or restoration
-     steps that are empty, have no UTF-8 form or hold a control character other than a line break (below U+0020 but
-     U+000A, or U+007F), which a terminal does not print as written, while the abort path and `restore` print the
-     steps for the operator to follow and to copy; `restore` and `seal` read the catalog as `run` does and refuse
-     the same texts; a GD-2 prerequisite that holds the catalog's mark of one not met
+     steps that are empty, have no UTF-8 form or hold a control character other than a line break (U+0000 to U+001F
+     but U+000A, and U+007F to U+009F), which a terminal does not print as written, while the abort path and
+     `restore` print the steps for the operator to follow and to copy; `restore` and `seal` read the catalog as `run`
+     does and refuse the same texts, the operator then takes the character out of the catalog and runs the command
+     again, and a review of the steps the aborted run printed is admitted as before; a GD-2 prerequisite that holds
+     the catalog's mark of one not met
      (`TBD` of `crates/kestrike-tools/src/gameday/constants.rs`); an evidence directory that is unnamed, missing, a
      link, holds an entry `injection` or fails the lookup of that name, which leaves unknown whether a run's marks
      stand there, takes no unnamed file it can link, stands on tmpfs or ramfs, which keep their
@@ -74,9 +76,12 @@ The snapshot directory, written by the store's reader:
      forms, as its path is written and made absolute by its text, which a link inside the directory that leads out of
      it has, or once the path is resolved with its links; of these a `--package` path passes where it is written as
      `package.json` directly under the directory, or is written outside the directory and leads to that file; one of
-     those paths that, as written, leads through an entry below the directory and out of it again by `..`, since that
-     entry is one the judge refuses there: each prefix of the path that ends ahead of a slash is made absolute by its
-     text and compared; one of those paths that cannot be resolved; a snapshot path or alarm name with a
+     those paths that, as written, leads through an entry below the directory, whatever that entry is and whether
+     the path then leaves the directory by `..` or returns to its `package.json`: each prefix of the path that ends
+     ahead of a slash is made absolute by its text and compared with the directory in both forms, and a path through
+     the directory itself, as `DIR/../operator.json`, passes. The rule exists for a link or another entry that the
+     judge refuses there, which the operator removes; a path through `records/` or `injection/` is refused as well
+     and is named again without them; one of those paths that cannot be resolved; a snapshot path or alarm name with a
      control character or no UTF-8 form.
   2. Refuse unless `sts get-caller-identity` names `identity`. From here each call is cut at the run's deadline, and a
      deadline that a check ahead of the `mkdir` of `injection/` finds passed is a refusal.
@@ -128,7 +133,11 @@ the deadline (`deadline_seconds` after the run's start), an exception and a sign
 ignored at start): it attempts `abort.json` {cause, guardrail, time, detail}, the detail saying whether no stop request
 was sent, one was sent and answered, or one may have left with its outcome unknown and the call's failure, and ending
 with `; restoration steps sha256 ` and the SHA-256 of the restoration steps text this run prints, and then
-`stopped.json` when the stop was shown, `abort.json` counts as written and no `stopped.json` of this run counts yet. A
+`stopped.json` when the stop was shown, `abort.json` counts as written and no `stopped.json` of this run counts yet. The
+abort mark's `time` is the wall reading at the abort; once a stop request counts as sent it is the later of that
+reading and the time `stop.json` holds plus the monotonic seconds since that time's check, so a wall clock set back
+behind the stop call dates the mark no earlier than the call's start on the clock of `stop.json`'s time. While the
+wall clock reads before the mark's time, `restore` refuses a review as dated before the abort or after its own start. A
 write of either mark that fails is named on standard error, as unwritten, as standing with its durability unknown or as
 a mark that may stand, and the run still exits 1, so exit 1 alone does not say which
 of the two stands. A `stop.json` or a final `stopped.json` that may stand takes the run onto the abort path, which
@@ -217,19 +226,25 @@ there. Where the detail opens with `no stop request was sent` and `; `, an earli
 the abort's. Every other detail reads as a request that left or may have left: one that opens with the text of a
 request sent and answered or of one that may have left, and one that opens with none of the three. That request can
 still take effect. `stop.json` holds the time of the check ahead of the request, which leaves up to half of
-`effect_timeout_seconds` later, so a launch dated after that time can lie before the request. The abort path reads
-the abort mark's time after the stop call returned, so that time lies behind the request, and within the clock error
+`effect_timeout_seconds` later, so a launch dated after that time can lie before the request. The abort path dates
+the abort mark after the stop call returned, at the later of its wall reading and the time `stop.json` holds plus the
+monotonic seconds since, so that time lies behind the request, and within the clock error
 a launch dated up to SKEW_SECONDS after it can lie before it. So there only a launch dated more than SKEW_SECONDS
 after the abort's time dates a return; every other launch dates none, and the poll goes on. At its bound that
 `restore` ends the line of exit 1, behind what its last read showed, by saying that the stop's outcome is open until
-a read shows a launch more than SKEW_SECONDS after the abort, and what the operator does: where the instance was
-started that long after the abort, run `restore` again; otherwise see the instance stop and start it, or stop and
-start it by hand, then run `restore` again. A stop call that ends with an error, a refusal by the service for a
+a read shows a launch more than SKEW_SECONDS after the abort, and what the operator does: where AWS dates the
+instance's last launch (`LaunchTime`) that long after the abort, run `restore` again; otherwise see the instance
+stop and start it, or stop and start it by hand, starting it more than 2 * SKEW_SECONDS + 1 seconds after the abort
+on this host's clock, which covers the difference of the two clocks, the SKEW_SECONDS that `restore` takes off and
+the second `LaunchTime` leaves out, then run `restore` again. A stop call that ends with an error, a refusal by the
+service for a
 missing permission among them, reads as a request that may have left: the controller keeps a failed call's exit code
 and the end of its standard error, reads no error code of the service from them, and so takes no failed stop call as
-proof that the request had no effect. That run prints `the stop request's outcome is unknown: ec2 stop-instances
-exited <code>: <the end of standard error>; the polls decide`, polls to the effect timeout and aborts with cause
-`stop-not-shown`, and its abort mark's detail opens with the third text and that failure. An operator who reads
+proof that the request had no effect. Where the call's child exited above 0, that run prints `the stop request's
+outcome is unknown: ec2 stop-instances exited <code>: <the end of standard error>; the polls decide` and goes on to
+its polls. Where they show no stop within the effect timeout, and no guardrail, signal or deadline ends the run
+first, the run aborts with cause `stop-not-shown`, and an abort mark written after such a call opens its detail
+with the third text and that failure. An operator who reads
 there that the service refused the request still stops and starts the instance by hand before `restore` records a
 return, as after a lost reply. A read
 that shows the instance running, and a wait, show nothing about a request that left. So `restore` records a
