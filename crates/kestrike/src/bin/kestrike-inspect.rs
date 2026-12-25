@@ -930,7 +930,7 @@ mod bind_words {
 }
 
 const SCAN_USAGE: &str = "give --image <path> [--range <start>:<end>]
-  a first argument of clock-probe, bind-record or bind-starts runs that command in place of the scan
+  a first argument of clock-probe, clock-writer, bind-record or bind-starts runs that command in place of the scan
   the scan reads 4096-byte unit boundaries from the window's start rounded up to one; a candidate is a boundary that starts with the record magic
   a window that starts at 0 and holds the first 32768 bytes has its two root slots read
   exit 0: a record found, every record valid and, where the root slots are read, one whole
