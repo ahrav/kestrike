@@ -6452,7 +6452,7 @@ fn a_seeded_gate_behind_a_refused_rebuild_hands_on_the_abandon_it_accepts() {
     zone.step();
     let decided = zone.fixture.zone.deployed().unwrap().decisions.clone();
     assert_eq!(decided, [Decision::Accepted]);
-    assert_eq!(zone.fixture.zone.gate().unwrap().abandoned(), [action]);
+    assert_eq!(zone.fixture.zone.handover().unwrap().abandoned(), [action]);
     assert_eq!(
         read(&zone),
         (Some(false), true),
@@ -6460,7 +6460,7 @@ fn a_seeded_gate_behind_a_refused_rebuild_hands_on_the_abandon_it_accepts() {
     );
     zone.rebuild(Vec::new());
     assert_eq!(read(&zone), (Some(true), true));
-    assert_eq!(zone.fixture.zone.gate().unwrap().abandoned(), [action]);
+    assert_eq!(zone.fixture.zone.handover().unwrap().abandoned(), [action]);
 }
 
 #[test]

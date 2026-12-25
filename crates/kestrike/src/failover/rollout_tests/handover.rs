@@ -411,7 +411,7 @@ fn a_successor_admits_no_abandoned_handoff_again_where_the_log_still_holds_it() 
     let abandon = Command::Abandon { id: action.id };
     let ended = tick(&mut earlier, &mut world, vec![abandon.clone()]);
     assert_eq!(ended.decisions, [Decision::Accepted]);
-    assert_eq!(earlier.abandoned(), [action]);
+    assert_eq!(earlier.handover().abandoned(), [action]);
     let mut gate = Gate::new(bounds());
     let handed = earlier.handover();
     let rebuilt = gate.rebuild([action], [], handed, world.now_us);
@@ -427,7 +427,7 @@ fn a_successor_admits_no_abandoned_handoff_again_where_the_log_still_holds_it() 
     assert_eq!(copies.details[1], Some(Detail::Receipt));
     assert_eq!(copies.admitted, []);
     assert_eq!(gate.unreleased().count(), 0);
-    assert_eq!(gate.abandoned(), [action]);
+    assert_eq!(gate.handover().abandoned(), [action]);
 }
 
 #[test]
@@ -471,7 +471,7 @@ fn a_successor_admits_no_restart_again_whose_retry_was_abandoned() {
     let abandon = Command::Abandon { id: restart.id };
     let ended = tick(&mut earlier, &mut world, vec![abandon.clone()]);
     assert_eq!(ended.decisions, [Decision::Accepted]);
-    let lists = |gate: &Gate| (gate.abandoned(), gate.replaced());
+    let lists = |gate: &Gate| (gate.handover().abandoned(), gate.handover().replaced());
     assert_eq!(lists(&earlier), (vec![retry], vec![restart]));
     world.entry(5).exit = None;
     for log in [vec![], vec![restart, retry]] {
@@ -506,13 +506,13 @@ fn a_successor_that_opens_between_a_retry_and_its_abandon_keeps_the_replaced_act
     world.later(100);
     let retry = tick(&mut earlier, &mut world, Vec::new()).admitted[0];
     assert_eq!((retry.retry, retry.shard), (1, parent.shard));
-    assert_eq!(earlier.replaced(), [parent]);
+    assert_eq!(earlier.handover().replaced(), [parent]);
     let mut gate = successor(&earlier, &world);
     let rebuilt_us = world.now_us;
     let unreleased: Vec<ExitOperation> = gate.unreleased().map(|held| held.id).collect();
     assert_eq!(unreleased, [retry.id]);
     assert_eq!(
-        gate.replaced(),
+        gate.handover().replaced(),
         [parent],
         "the successor hands the replaced handoff on while its retry stands unreleased"
     );
@@ -587,7 +587,7 @@ fn a_restored_replaced_restart_spaces_no_copy_of_its_own_retry() {
     fixture.later(20_000);
     let retry = tick(&mut earlier, &mut fixture, Vec::new()).admitted[0];
     assert_eq!((retry.retry, retry.shard), (1, parent.shard));
-    assert_eq!(earlier.replaced(), [parent]);
+    assert_eq!(earlier.handover().replaced(), [parent]);
     let handed = (earlier.logged(), earlier.handover());
     let logged = (vec![parent, retry], Handover::default());
     for (name, (log, record)) in [("a handover", handed), ("a log of both rows", logged)] {
@@ -629,17 +629,17 @@ fn a_gate_hands_on_an_abandoned_action_whose_tenure_moved_and_the_log_restores_n
         &mut world,
         vec![Command::Abandon { id: action.id }],
     );
-    assert_eq!(gate.abandoned(), [action]);
+    assert_eq!(gate.handover().abandoned(), [action]);
     world.later(1);
     world.omitted.push(shard(1));
     tick(&mut gate, &mut world, Vec::new());
-    assert_eq!(gate.abandoned(), [action], "a kept baseline");
+    assert_eq!(gate.handover().abandoned(), [action], "a kept baseline");
     world.omitted.clear();
     take_over(&mut world, 1, 3);
     world.later(1);
     let moved = tick(&mut gate, &mut world, Vec::new());
     assert_eq!(read(&moved), TAKEOVER);
-    assert_eq!(gate.abandoned(), [action], "a moved tenure");
+    assert_eq!(gate.handover().abandoned(), [action], "a moved tenure");
     let mut taken = Gate::new(bounds());
     let rebuilt = taken.rebuild([action], [], gate.handover(), world.now_us);
     assert_eq!(rebuilt, Ok(()));
@@ -695,7 +695,7 @@ fn a_gate_holds_its_abandoned_rows_to_the_bound_of_the_record_it_hands_on() {
     let receipts = Decision::Refused(Reason::Receipts);
     assert_eq!(ended.decisions, [Decision::Accepted, receipts]);
     assert_eq!(gate.unreleased().count(), 0);
-    assert_eq!(gate.abandoned().len(), MAX_HOSTS);
+    assert_eq!(gate.handover().abandoned().len(), MAX_HOSTS);
     let mut heir = Gate::new(bounds());
     let rebuilt = heir.rebuild([], [], gate.handover(), world.now_us);
     assert_eq!(rebuilt, Ok(()));
@@ -757,7 +757,7 @@ fn a_halted_reopen_keeps_its_abandoned_restart_of_an_earlier_release_beside_the_
     let halted = tick(&mut earlier, &mut world, Vec::new());
     assert_eq!(halted.state, State::Halted);
     world.inputs.store_alarm = false;
-    assert_eq!(earlier.abandoned(), [abandoned]);
+    assert_eq!(earlier.handover().abandoned(), [abandoned]);
     let mut reopened = Gate::succeeding(bounds(), &earlier);
     let log = earlier.unreleased().copied();
     let rebuilt = reopened.rebuild(log, [], earlier.handover(), world.now_us);
@@ -768,8 +768,8 @@ fn a_halted_reopen_keeps_its_abandoned_restart_of_an_earlier_release_beside_the_
     );
     assert_eq!(reopened.halt(), Some(Reason::StoreRegression));
     assert_eq!(
-        (reopened.abandoned(), reopened.installed()),
-        (earlier.abandoned(), earlier.installed()),
+        (reopened.handover().abandoned(), reopened.installed()),
+        (earlier.handover().abandoned(), earlier.installed()),
         "the gate of the reopen hands on what the gate it replaces held, under the same wave"
     );
     world.later(1);
@@ -790,7 +790,7 @@ fn a_halted_reopen_keeps_its_abandoned_restart_of_an_earlier_release_beside_the_
         "a logged restart of the earlier release is restored beside the wave's rows"
     );
     assert_eq!(
-        reopened.abandoned(),
+        reopened.handover().abandoned(),
         [abandoned],
         "and the abandoned restart stays abandoned"
     );
@@ -866,7 +866,7 @@ fn the_first_rebuild_behind_a_reopen_reads_its_whole_log_ahead_and_ends_only_the
             reopened.unreleased().count(),
             held(&reopened, last.id),
             held(&reopened, omitted.id),
-            reopened.abandoned()
+            reopened.handover().abandoned()
         ),
         (MAX_HOSTS - 1, true, false, vec![omitted]),
         "the row at the log's end stays in flight, and the one row the log leaves out ends abandoned"
@@ -874,7 +874,7 @@ fn the_first_rebuild_behind_a_reopen_reads_its_whole_log_ahead_and_ends_only_the
     let mut heir = Gate::new(bounds());
     let taken = heir.rebuild(log, [], reopened.handover(), world.now_us);
     assert_eq!(
-        (taken, held(&heir, omitted.id), heir.abandoned()),
+        (taken, held(&heir, omitted.id), heir.handover().abandoned()),
         (Ok(()), false, vec![omitted]),
         "a successor whose log still holds the ended row restores it abandoned"
     );
@@ -1017,10 +1017,10 @@ fn a_successor_answers_a_handoff_under_a_replaced_restart_s_id_from_the_row_it_t
         0,
         "the retry holds basic evidence"
     );
-    assert_eq!(earlier.replaced(), [parent]);
+    assert_eq!(earlier.handover().replaced(), [parent]);
     let mut gate = successor(&earlier, &world);
     assert_eq!(
-        gate.replaced(),
+        gate.handover().replaced(),
         [parent],
         "the retry's parent travels with it"
     );

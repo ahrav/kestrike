@@ -1393,6 +1393,20 @@ impl From<Option<Handover>> for Handover {
 
 #[cfg(test)]
 impl Handover {
+    pub(crate) fn abandoned(&self) -> Vec<Action> {
+        let Self(gate) = self;
+        (gate.iter())
+            .flat_map(|gate| gate.ended(|progress| matches!(progress, Progress::Abandoned { .. })))
+            .collect()
+    }
+
+    pub(crate) fn replaced(&self) -> Vec<Action> {
+        let Self(gate) = self;
+        (gate.iter())
+            .flat_map(|gate| gate.ended(|progress| progress == Progress::Replaced))
+            .collect()
+    }
+
     pub(crate) fn owning(kept: impl IntoIterator<Item = Kept>) -> Self {
         let bounds = Bounds::new(1, 1, 1, 2, 1, 1, 0).expect("the bounds are valid");
         let mut gate = Gate::new(bounds);
@@ -2288,16 +2302,6 @@ impl Gate {
                 ..admitted.action
             })
             .collect()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn abandoned(&self) -> Vec<Action> {
-        self.ended(|progress| matches!(progress, Progress::Abandoned { .. }))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn replaced(&self) -> Vec<Action> {
-        self.ended(|progress| progress == Progress::Replaced)
     }
 
     #[cfg(test)]
