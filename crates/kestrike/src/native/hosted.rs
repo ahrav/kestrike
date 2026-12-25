@@ -285,10 +285,11 @@ use super::watchdog::Supervisor;
 use crate::bind::{
     HeldDirectory, Host, LOCK_NAME, MAPPINGS_NAME, Mappings, MappingsError, OwnerLock, Trusted,
 };
-use crate::host::keys::PrincipalKeys;
+use crate::host::config::{FILE_BYTES, FileError};
+use crate::host::keys::{KeysError, PrincipalKeys};
 use crate::net::driver::INVALIDATED_INBOX;
 use crate::net::serving::Serving;
-use crate::net::{CONFIRM_REPEATS, Caps, ClientConfig, FetchConfig, UploadConfig};
+use crate::net::{CONFIRM_REPEATS, Caps, ClientConfig, FetchConfig, KeyError, UploadConfig};
 use crate::storage::device::connect::{file_size_signal_blocked, hold};
 use crate::storage::{
     BufferConfig, HugepageSize, LinuxPlatform, NodeMask, Platform, PoolKind, PoolSpec,
@@ -680,15 +681,17 @@ pub(crate) struct Credential {
 /// # Errors
 ///
 /// Why the words give no credential, as a line for the error stream. The
-/// loader's refusal names a principal, a line or the rule of the file
-/// that refused it, and holds no key text.
+/// loader's refusal names the key file and, by [`key_fault`], a principal,
+/// a line or the rule of the file that refused it, and holds no key text.
 pub(crate) fn credential(words: &Start) -> Result<Credential, String> {
     let refused = |refused: &dyn Display| format!("--key-file: {refused}");
     let directory = words.key_file.parent();
     let directory = directory.ok_or_else(|| refused(&"the path names no directory"))?;
     private(&Host::system(), directory, trust()?).map_err(|error| refused(&error))?;
-    let keys = PrincipalKeys::load(&words.key_file, &[words.principal], &[])
-        .map_err(|error| refused(&format_args!("{error:?}")))?;
+    let keys = PrincipalKeys::load(&words.key_file, &[words.principal], &[]).map_err(|error| {
+        let fault = key_fault(&error, words.principal);
+        refused(&format_args!("{:?}: {fault}", words.key_file))
+    })?;
     keys.with_view(|view| {
         let key = view.entries.first();
         let key = key.and_then(|entry| <[u8; 32]>::try_from(entry.key).ok());
@@ -1750,6 +1753,64 @@ fn file_fault(error: &MappingsError) -> String {
         MappingsError::Instance => "the file was written on another instance".to_owned(),
         MappingsError::Boot => "the file was written during another boot".to_owned(),
     }
+}
+
+/// Why the loader refused the key file of a start whose words name
+/// `principal`, as the tail of the start's line: the rule the refusal
+/// names, with its principal or its line number. The loader's refusal
+/// holds no key text, so the sentence holds none. The loader keeps no
+/// system error of an open, so the sentence of `Open` lists what that
+/// refusal covers. A refusal no client's key file reaches, one of the PUT
+/// grant or of a ring of several peers, keeps the loader's own name.
+fn key_fault(error: &KeysError, principal: u32) -> String {
+    let rule = match error {
+        KeysError::File(FileError::Relative) => "the path is not absolute",
+        KeysError::File(FileError::Above(above)) => {
+            return format!(
+                "{above:?}, a directory above the file or an entry its path reads, is one another user than root and this one can change"
+            );
+        }
+        KeysError::File(FileError::Link) => {
+            "the path's last entry is a symbolic link, which the loader does not follow"
+        }
+        KeysError::File(FileError::Open) => {
+            "the file cannot be opened: it is absent, closed to this user or held under a lease"
+        }
+        KeysError::File(FileError::Kind) => "the path names no regular file",
+        KeysError::File(FileError::Owner) => {
+            "the file is neither root's nor this user's, or this user could not be read"
+        }
+        KeysError::File(FileError::Mode) => {
+            "the file's mode grants access to its group or to others, and a key file is closed to both, as mode 0600 is"
+        }
+        KeysError::File(FileError::Size) => {
+            return format!("the file holds more than {FILE_BYTES} bytes");
+        }
+        KeysError::File(FileError::Read) => "the file's read failed or came back short",
+        KeysError::Line(line) => {
+            return format!("line {line} is no line <principal>=<64 hexadecimal digits>");
+        }
+        KeysError::Malformed { principal } => {
+            return format!("the value of principal {principal} is not 64 hexadecimal digits");
+        }
+        KeysError::Ring(KeyError::Missing { .. }) => {
+            return format!(
+                "the file holds no line of principal {principal}, which --principal names"
+            );
+        }
+        KeysError::Ring(KeyError::Unknown { principal: other }) => {
+            return format!(
+                "the file holds a line of principal {other}, and a client's key file holds the one line of principal {principal}, which --principal names"
+            );
+        }
+        KeysError::Ring(KeyError::Duplicate { principal }) => {
+            return format!("the file holds two lines of principal {principal}");
+        }
+        KeysError::Ring(other) | KeysError::Put(other) => {
+            return format!("the loader refused its keys: {other:?}");
+        }
+    };
+    rule.to_owned()
 }
 
 fn stale(words: &Start, refused: &StartError) -> Option<String> {

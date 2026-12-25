@@ -3350,27 +3350,54 @@ fn key_file(directory: &Path, text: &str) -> PathBuf {
     path
 }
 
-/// The words' credential comes from the key file's one line through the owner's loader, with the words' principal as the loader's one peer: a 0600 file of that principal's line gives its key at epoch 1, the epoch stated here apart from the loader's constant. A file that holds a second principal's line is refused by that principal's number, and one that holds another principal's line alone by that number too; neither refusal shows a digit of a key. A file its group can read and a relative path are refused by the loader's file rules.
+/// The words' credential comes from the key file's one line through the owner's loader, with the words' principal as the loader's one peer: a 0600 file of that principal's line gives its key at epoch 1, the epoch stated here apart from the loader's constant. A file that holds a second principal's line is refused by that principal's number, and one that holds another principal's line alone by that number too; neither refusal shows a digit of a key. A file its group can read and a relative path are refused by the loader's file rules. Each refusal is one sentence behind the file's path: it states the rule in words an operator can act on and holds no name of the loader's error type, which a line that printed the refusal's `Debug` form would.
 #[test]
 fn a_key_file_of_the_words_principal_alone_gives_the_credential_and_any_other_is_refused() {
     let client = Client::new("serve", true);
     let digits = |byte: &str| byte.repeat(32);
     let loaded = credential_of(&client.start).expect("the one line loads");
     assert_eq!((loaded.key.bytes(), loaded.epoch), (&[0x6B; 32], 1));
+    let path = client.root.join("principal.key");
+    let line = |fault: &str| format!("--key-file: {path:?}: {fault}");
+    let refusal = || credential_of(&client.start).map(drop).unwrap_err();
     let two = format!("3089={}\n3090={}\n", digits("6b"), digits("6c"));
     let other = format!("3090={}\n", digits("6c"));
-    for text in [two, other] {
+    let another = "the file holds a line of principal 3090, and a client's key file holds the one line of principal 3089, which --principal names";
+    let rows = [
+        (two, another),
+        (other, another),
+        (
+            String::new(),
+            "the file holds no line of principal 3089, which --principal names",
+        ),
+        (
+            format!("3089={0}\n3089={0}\n", digits("6b")),
+            "the file holds two lines of principal 3089",
+        ),
+        (
+            format!("3089:{}\n", digits("6b")),
+            "line 1 is no line <principal>=<64 hexadecimal digits>",
+        ),
+        (
+            format!("3089={}\n", "6b".repeat(31)),
+            "the value of principal 3089 is not 64 hexadecimal digits",
+        ),
+    ];
+    for (text, fault) in rows {
         key_file(&client.root, &text);
-        let refused = credential_of(&client.start).map(drop).unwrap_err();
-        let named = refused.contains("Unknown { principal: 3090 }");
-        assert!(refused.starts_with("--key-file: ") && named, "{refused}");
+        let refused = refusal();
+        assert_eq!(refused, line(fault), "{text:?}");
         let shown = refused.contains(&digits("6b")) || refused.contains(&digits("6c"));
         assert!(!shown, "{refused}");
     }
     let open = key_file(&client.root, &format!("3089={}\n", digits("6b")));
     std::fs::set_permissions(&open, Permissions::from_mode(0o640)).unwrap();
-    let refused = credential_of(&client.start).map(drop).unwrap_err();
-    assert!(refused.contains("Mode"), "{refused}");
+    let mode = "the file's mode grants access to its group or to others, and a key file is closed to both, as mode 0600 is";
+    assert_eq!(refusal(), line(mode));
+    std::fs::remove_file(&open).unwrap();
+    let absent =
+        "the file cannot be opened: it is absent, closed to this user or held under a lease";
+    assert_eq!(refusal(), line(absent));
     let relative = Start {
         key_file: PathBuf::from("principal.key"),
         ..client.start.clone()
@@ -3386,8 +3413,9 @@ fn a_start_whose_key_file_lacks_its_principal_is_refused_ahead_of_its_locks_and_
     let (status, heard, out) = client.admit(Duration::ZERO);
     assert_eq!(status, 1, "{heard:?}");
     assert_eq!(heard.len(), 1, "{heard:?}");
+    let another = "the file holds a line of principal 3090, and a client's key file holds the one line of principal 3089, which --principal names";
     assert!(
-        heard[0].starts_with("--key-file: Ring(Unknown"),
+        heard[0].starts_with("--key-file: ") && heard[0].ends_with(another),
         "{heard:?}"
     );
     assert!(out.is_empty());
