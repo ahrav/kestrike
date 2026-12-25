@@ -1156,6 +1156,7 @@ pub enum RebuildError {
     /// The controller's moves name the host under two identities, or under another identity than the move of the
     /// host that stands in the gate.
     Move(Host),
+    Unfit(Reason),
 }
 
 /// A staged rebuild: the accounting, and the shard of each row restored unverified with its admitted owner and
@@ -1475,6 +1476,10 @@ impl Gate {
         if self.halt.is_none() {
             return Ok(());
         }
+        self.within(bounds)
+    }
+
+    fn within(&self, bounds: &Bounds) -> Result<(), Reason> {
         if bounds.hosts < self.bounds.hosts {
             return Err(Reason::HostCap);
         }
@@ -1495,8 +1500,14 @@ impl Gate {
         now_us: u64,
     ) -> Result<(), RebuildError> {
         let Handover(earlier) = handed.into();
-        let taken =
-            (earlier.filter(|_| !self.seeded)).map(|earlier| self.succeed(*earlier, now_us));
+        let earlier = earlier.filter(|_| !self.seeded);
+        let unfit = (earlier.as_deref().filter(|gate| !gate.settled()))
+            .and_then(|gate| gate.within(&self.bounds).err());
+        if let Some(reason) = unfit {
+            self.rebuilt = false;
+            return Err(RebuildError::Unfit(reason));
+        }
+        let taken = earlier.map(|earlier| self.succeed(*earlier, now_us));
         let staged = (taken.as_ref().unwrap_or(&*self)).stage(log, moves, now_us);
         let staged = staged.and_then(|staged| match &taken {
             Some(next) if self.outgrows(next, &staged.2) => Err(RebuildError::Length),
@@ -1598,6 +1609,13 @@ impl Gate {
             ended: BTreeMap::new(),
             ..self
         }
+    }
+
+    fn settled(&self) -> bool {
+        let done = |started: &Started| started.done.contains(&started.authorization.wave.color);
+        self.halt.is_none()
+            && self.unreleased().next().is_none()
+            && self.wave.as_ref().is_none_or(done)
     }
 
     fn outgrows(&self, next: &Gate, kept: &BTreeMap<Shard, (Host, ShardGeneration, u32)>) -> bool {

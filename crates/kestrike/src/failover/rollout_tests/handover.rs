@@ -356,7 +356,7 @@ fn an_admission_holds_the_unreleased_rows_to_the_bound_a_successor_s_rebuild_tak
     let full = tick(&mut gate, &mut world, vec![command]);
     assert_eq!(full.decisions, [Decision::Refused(Reason::HostCap)]);
     assert_eq!(gate.unreleased().count(), MAX_HOSTS);
-    let mut taken = Gate::new(bounds());
+    let mut taken = Gate::new(Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0).unwrap());
     let log = gate.unreleased().copied();
     let rebuilt = taken.rebuild(log, [], gate.handover(), world.now_us);
     assert_eq!(rebuilt, Ok(()), "the successor takes the log it is owed");
@@ -1307,5 +1307,33 @@ fn a_successor_takes_no_receipt_of_a_verified_handoff() {
         copy.decisions,
         [Decision::Refused(Reason::Moved)],
         "the receipt stays with the gate that verified the handoff, and the record names a later tenure"
+    );
+}
+
+#[test]
+fn a_record_in_flight_is_taken_only_under_bounds_it_fits() {
+    let mut world = World::new();
+    let mut earlier = gate_with(2, 2);
+    let restart = tick(&mut earlier, &mut world, vec![start(A, release(1, NEW))]).admitted[0];
+    let log = || earlier.unreleased().copied();
+    let mut gate = Gate::new(bounds());
+    let refused = gate.rebuild(log(), [], earlier.handover(), world.now_us);
+    assert_eq!(
+        (refused, gate.seeded()),
+        (Err(RebuildError::Unfit(Reason::HostCap)), false),
+        "a restart in flight under a host cap of two, taken under a cap of one"
+    );
+    let wide = Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0).unwrap();
+    let mut fitting = Gate::new(wide);
+    let taken = fitting.rebuild(log(), [], earlier.handover(), world.now_us);
+    let held = fitting.unreleased().map(|action| action.id);
+    assert_eq!((taken, held.collect()), (Ok(()), vec![restart.id]));
+    let idle = gate_with(2, 2);
+    let mut tighter = Gate::new(bounds());
+    let settled = tighter.rebuild([], [], idle.handover(), world.now_us);
+    assert_eq!(
+        settled,
+        Ok(()),
+        "a record with no halt, no unreleased action and no color in flight fits tighter bounds"
     );
 }
