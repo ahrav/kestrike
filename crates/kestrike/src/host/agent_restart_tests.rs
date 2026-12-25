@@ -7,7 +7,7 @@ use crate::failover::arbiter::{ArbiterBounds, Clock, Partition};
 use crate::failover::detect::DetectBounds;
 use crate::failover::detect::host::{Revalidated, WatchBounds};
 use crate::failover::records::{Host, ShardRecord, VolumeId};
-use crate::failover::report::{Ended, Phase};
+use crate::failover::report::{Ended, Phase, held_tenure};
 use crate::failover::retire::Target;
 use crate::failover::sim::host;
 
@@ -54,7 +54,11 @@ enum Process {
     Silent,
     SilentUntil(u64),
     Held,
-    Restarts { every: u64, ended: Option<Ended> },
+    Restarts {
+        every: u64,
+        ended: Option<Ended>,
+        serves: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,6 +135,7 @@ impl Zone {
             }
             let (shard, volume) = (record.shard, record.active);
             let idle = |pid: u32, phase: Phase| Status::idle(shard, volume, run(pid), phase);
+            let tenure = held_tenure(Target::of(record));
             let each_second = now.is_multiple_of(SECOND);
             let status = match process {
                 Process::Serves => each_second.then(|| idle(1, Phase::Serving)),
@@ -139,16 +144,21 @@ impl Zone {
                     (each_second && now >= until).then(|| idle(1, Phase::Serving))
                 }
                 Process::Held => each_second.then(|| idle(1, Phase::Held)),
-                Process::Restarts { every, ended } => {
+                Process::Restarts {
+                    every,
+                    ended,
+                    serves,
+                } => {
                     let (start, since) = ((now / every) as u32, now % every);
-                    let phase = match since {
-                        0 => Phase::Starting,
-                        _ => Phase::Recovering,
+                    let status = match since {
+                        0 => idle(start + 1, Phase::Starting),
+                        _ if serves => Status {
+                            tenure,
+                            ..idle(start + 1, Phase::Serving)
+                        },
+                        _ => idle(start + 1, Phase::Recovering),
                     };
-                    let labelled = Status {
-                        ended,
-                        ..idle(start + 1, phase)
-                    };
+                    let labelled = Status { ended, ..status };
                     since.is_multiple_of(SECOND).then_some(labelled)
                 }
             };
@@ -241,6 +251,7 @@ fn restarts(h: u64) -> Process {
     Process::Restarts {
         every: 5 * h / 2,
         ended: None,
+        serves: false,
     }
 }
 
@@ -310,6 +321,7 @@ fn a_shard_whose_owner_holds_behind_every_restart_moves_to_its_standby() {
             let held = Process::Restarts {
                 every: 5 * h / 2,
                 ended: Some(Ended::Held),
+                serves: false,
             };
             let zone = Zone::new(b, &[(LOOPING, STANDBY, held)]).run();
             assert_eq!(zone.fell, Some(0), "window {h}, holder grace {grace}");
@@ -329,7 +341,12 @@ fn a_host_that_reads_healthy_again_keeps_its_shards_beside_a_restarting_process(
     for h in [SECOND, 2 * SECOND, 3 * SECOND] {
         let fell = RESTART_GRACE_US + TURN;
         let speaks = Process::SilentUntil(fell + 3 * h / 2);
-        let shards = [(DEAD, STANDBY, speaks), (LOOPING, STANDBY, restarts(h))];
+        let served = Process::Restarts {
+            every: 5 * h / 2,
+            ended: None,
+            serves: true,
+        };
+        let shards = [(DEAD, STANDBY, speaks), (LOOPING, STANDBY, served)];
         let zone = Zone::new(bounds(h, h / 2), &shards).run();
         assert_eq!(zone.fell, Some(fell), "{h}");
         assert!(zone.moved.is_empty(), "{h}: {:?}", zone.moved);

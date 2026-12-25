@@ -30,11 +30,7 @@
 //!   landed behind its role read, the park judges one of its own role reads, which stand behind the caller's
 //!   stop (STOP-BEFORE-WAIT): its first, whether that read returns the two records or fails on a usable client.
 //!   Once a park publishes for such a pair, its first successful role read whose volume record names its own shard or none clears the parked status and ends the park with [`Rerun::RoleChanged`].
-//!   Where the judged read returns such a pair the
-//!   park publishes from it on, and the status stays its status for the park's life. Where the name then
-//!   leaves the volume's record, the park's next role read that returns the two records ends the park
-//!   with [`Rerun::RoleChanged`], whatever role that read returns: the process's restart is its
-//!   supervisor's or an operator's act. Where that read returns any other pair, or fails, the park publishes
+//!   Where the judged read returns any other pair, or fails, the park publishes
 //!   nothing for its life: a name that lands behind the judged read leaves the host silent to the agent past the
 //!   restart grace, so its standby can be declared. A first read that fails on a usable client closes the
 //!   judgment as one that returns does: the park reads its role again a period later, and no later read is
@@ -124,7 +120,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::cause::Cause;
-use super::duties::{Duties, Linked, Periods, Records, STATUS_US};
+use super::duties::{CaptureRefusal, Duties, Linked, Periods, Records, STATUS_US};
 use super::exit::{Exit, Refusal, Rerun};
 use super::fallback::{Fallback, fall_back};
 use super::fencer::{Connect, Fencer, Release};
@@ -142,6 +138,7 @@ use super::serve::{
 };
 use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::{ControlPlane, InstanceId};
+use crate::failover::bounds::Bounds;
 use crate::failover::flip::{VolumeMismatch, volume_state};
 use crate::failover::fresh::Refusals;
 use crate::failover::identity::Key as ReservationKey;
@@ -1021,6 +1018,29 @@ type Building<'b, 'l, S, L, P> = (
     &'b mut Option<Duties<'l, S, L, P>>,
 );
 
+fn unserved(
+    serving: &Serving,
+    bounds: &Bounds,
+    mut engine: EngineBudget,
+    arena: bool,
+) -> Option<Exit> {
+    if serving.periods.within(bounds).is_err() {
+        return Some(Exit::Fault(UNWINDOWED.to_owned()));
+    }
+    if let Err(refused) = serving.bounds.admitted() {
+        return Some(Exit::Fault(format!("suffix {refused:?}")));
+    }
+    let (config, headroom) = serving.capture?;
+    match CapturePolicy::new(config, 0, &mut engine) {
+        Ok(policy) => CaptureRefusal::of(&policy, headroom, arena).map(uncaptured),
+        Err(refused) => Some(uncaptured(refused)),
+    }
+}
+
+fn uncaptured(refused: impl fmt::Debug) -> Exit {
+    Exit::Fault(format!("capture {refused:?}"))
+}
+
 /// Builds the duties of one serving tenure over the lane `started` holds into `built`, through [`Duties::over`]
 /// and each builder `serving` holds inputs for (FOUR-BUILDERS). The link builder takes the incarnation's link, run
 /// and recovery status. `budget` is the engine budget the capture policy's side list is charged to, and `now_us`
@@ -1030,10 +1050,6 @@ type Building<'b, 'l, S, L, P> = (
 /// unwinds, like one that refuses, leaves the lane started in one of the two places: in `started` until the
 /// duties took it, and from then on inside the duties in `built`, as far as they stand. The caller ends that lane
 /// behind its stop, so the lane's client returns.
-///
-/// # Errors
-///
-/// [`Exit::Fault`] for a capture configuration the policy refuses and for a policy the duties refuse.
 fn dutied<'l, S, L, P>(
     gates: (&HostGate, StandbyGate),
     (started, built): Building<'_, 'l, S, L, P>,
@@ -1060,11 +1076,12 @@ where
         gates, started, records, plane, bounds, periods,
     ));
     if let Some((config, headroom)) = capture {
-        let policy = CapturePolicy::new(config, now_us.saturating_mul(1_000), budget)
-            .map_err(|error| Exit::Fault(format!("capture {error:?}")))?;
-        duties
-            .set_capturing(policy, headroom)
-            .map_err(|cause| Exit::Fault(format!("capture {cause:?}")))?;
+        // The engine budget retains its original value if policy creation or installation fails.
+        let mut charged = *budget;
+        let policy = CapturePolicy::new(config, now_us.saturating_mul(1_000), &mut charged)
+            .map_err(uncaptured)?;
+        duties.set_capturing(policy, headroom).map_err(uncaptured)?;
+        *budget = charged;
     }
     if let Some(deadline) = roll {
         duties.set_rolling(deadline);
@@ -1483,6 +1500,10 @@ pub enum Incarnated<S, L, Z, T> {
 /// hand over as [`begin`] states, a bring-up that ended short hands over as [`settle`] states, and a
 /// serving tenure hands over the status its last turn left unpublished; each that fails on every try comes back
 /// in [`Ending::unpublished`].
+///
+/// If the capture side list holds fewer than `min(n_max, slot_bound)` entries
+/// ([`CaptureConfig::covers_snapshot`]), `incarnate` refuses the open before [`begin`] with fault
+/// `capture SideList` and returns the client and transport as it does for refused periods.
 pub fn incarnate<'s, 'a, 'm, 'l, P, D, C, T, S, L, R, K, Z>(
     (gate, standby): (&HostGate, StandbyGate),
     incarnation: Composition<'_, 's, 'a, 'm, 'l, P, C, T, S, L, R, K>,
@@ -1561,8 +1582,8 @@ where
         // bounds of its inputs, so periods that pass that window start no incarnation: no status is published,
         // no store request is issued and nothing connects; the refused open's line is offered and its caller
         // told at the common end, and the client and the transport return.
-        if serving.periods.within(&inputs.bounds()).is_err() {
-            let fault = Exit::Fault(UNWINDOWED.to_owned());
+        let arena = attachment.storage.has_sequence_arena();
+        if let Some(fault) = unserved(&serving, &inputs.bounds(), *budget, arena) {
             // No phase takes the serving clock of periods that were refused, and none builds a fencer over the
             // device's connect: the clock and then the connect, never called, drop here through `discarded`,
             // each inside an unwind boundary of its own, beside the uncalled step, and an unwind of any of the
@@ -2072,15 +2093,15 @@ impl<'s, 'a, 'm, 'l, P: Platform, D: Disk, T, S, L> Unstopped<'s, 'a, 'm, 'l, P,
 /// [`wait_seen`] in `role`, the role the incarnation's outcome implies. A view period of the wait is waited out in
 /// calls of `park` bounded by one status period, as [`incarnate`] states for its `park`, and a `stop` that is
 /// set between two calls ends the period. The park's first role read comes ahead of its first
-/// period and is judged as every later one: a read of `role` or of a retired role keeps the park, and every
+/// period. From the first read onward, a read of `role` or a retired role keeps the park unless
+/// the park holds `named` as its status and the read's volume record names this shard or none, and every
 /// other role ends it [`Rerun::RoleChanged`], so a role that changed before the park began ends it with no
 /// period passed. A `stop` that is set as the park begins ends it ahead of its first role read. The park issues
 /// role reads alone. A role read that fails on a withdrawn client ends it [`Rerun::Records`], one that fails on
 /// a usable client is read again a period later, and a role read that unwinds, the first or a later one, ends
 /// it [`Rerun::Unwound`].
-/// A park that stored `named` as its status ends with [`Rerun::RoleChanged`] at its first later read that returns
-/// `volume` and `record` for which `volume_state(record, volume) != Err(VolumeMismatch::ForeignShard)`, regardless of the returned role.
-/// If a park begins with both `status` and `named`, the first successful role read with `volume_state(record, volume) != Err(VolumeMismatch::ForeignShard)` clears the parked status and ends the park with [`Rerun::RoleChanged`].
+/// If the park stored `named` on its first read or started with both `status` and `named`, it clears the parked status and ends with [`Rerun::RoleChanged`] on the first subsequent successful role read for which
+/// `volume_state(record, volume) != Err(VolumeMismatch::ForeignShard)`, regardless of the returned role.
 ///
 /// A park that begins with no parked status judges one of its role reads for another shard's name on the volume
 /// this host still owns as active ([`named_elsewhere`]), where its caller gave it `named`: its first, whether
@@ -2098,8 +2119,10 @@ impl<'s, 'a, 'm, 'l, P: Platform, D: Disk, T, S, L> Unstopped<'s, 'a, 'm, 'l, P,
 /// behind the caller's stop (STOP-BEFORE-WAIT) and run inside an unwind boundary. A park that reads no role,
 /// one that begins with the `stop` set among them, takes none.
 ///
-/// Returns how the park ended and the parked status it published, where it published one, with whether the
-/// cell took that status.
+/// The result identifies how the park ended, its final parked status, and whether the cell took that status at
+/// any publication. If the cell refused every publication of the final status, the park returns
+/// `Some((status, false))` for the supervisor's hand-over. The park returns `None` for the status where it never
+/// had one, or where it cleared `named` on the role read that ended the park.
 fn parked<S: Store, L: WatermarkLog>(
     gate: &HostGate,
     (inputs, cell, status, mut named): (&Inputs, &StatusCell, Option<Status>, Option<Status>),

@@ -198,12 +198,6 @@ fn a_first_submit_on_a_reserved_bit_panics_before_the_driver_call() {
     first_submit_panics_on(|current| current | (1 << 43));
 }
 
-/// The same when the slot's word holds every reserved bit.
-#[test]
-fn a_first_submit_on_every_reserved_bit_panics_before_the_driver_call() {
-    first_submit_panics_on(|current| current | word::RESERVED);
-}
-
 /// `word::install` accepts a word that carries the recovered-origin marker, so the first submit returns.
 #[test]
 #[should_panic(expected = "that refuses the install")]

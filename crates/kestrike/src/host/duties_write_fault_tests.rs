@@ -1351,7 +1351,15 @@ fn a_block_that_fails_past_its_budget_under_a_capture_names_no_partial_checkpoin
     };
     let mut passes = BTreeMap::<&str, u64>::new();
     let (mut covered, mut given_up) = (0_usize, 0_usize);
-    for from in 1..=31_u64 {
+    const LAST: u64 = 29;
+    let behind = capturing.failing(Class::Journal, LAST + 1, Span::Block { results: 3 });
+    let behind = World::seeded(1).run(Identity::owner(), behind);
+    assert_eq!(
+        (behind.failed, behind.exit),
+        (0, Exit::Rerun(Rerun::Planned)),
+        "premise: the tenure submits its last journal write at turn {LAST}"
+    );
+    for from in 1..=LAST {
         let mut world = World::seeded(1);
         let warm = world.held.clone();
         let plan = capturing.failing(Class::Journal, from, Span::Block { results: 3 });
@@ -1536,8 +1544,11 @@ fn the_supervisor_starts_the_next_incarnation_one_first_backoff_behind_each_reru
         assert_eq!(ran.exit, Exit::Rerun(Rerun::Metadata), "{restart}");
         for status in &ran.statuses {
             assert_eq!(status.ended, label, "{restart}");
-            let phase = status.phase;
-            let _ = core.step(Supervised::Status { incarnation, phase });
+            let served = status.served();
+            let _ = core.step(Supervised::Status {
+                incarnation,
+                served,
+            });
         }
         now += S / 2;
         label = Some(Ended::from(&ran.exit));
@@ -1557,8 +1568,10 @@ fn the_supervisor_starts_the_next_incarnation_one_first_backoff_behind_each_reru
         let Some(Output::Start { incarnation, .. }) = started else {
             panic!("the tick at the backoff's end answered {started:?}");
         };
-        let phase = Phase::Starting;
-        let _ = core.step(Supervised::Status { incarnation, phase });
+        let _ = core.step(Supervised::Status {
+            incarnation,
+            served: false,
+        });
         now += S / 2;
         let wake = Some(Output::Wake {
             at_us: now + backoff,

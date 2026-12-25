@@ -152,6 +152,7 @@ struct Standby {
     reading: Reading,
     /// The failure kinds C's detector read of A after each turn, in order.
     read: RefCell<Vec<Failure>>,
+    fence: Option<Shared>,
     /// Whether C's standby wait runs. Before it does, C's agent turns over a fixed standby status in its place; while
     /// it runs, over the statuses the wait publishes to C's link.
     waiting: Cell<bool>,
@@ -168,6 +169,7 @@ impl Standby {
             reading: SILENT,
             read: RefCell::new(Vec::new()),
             waiting: Cell::new(false),
+            fence: None,
         }
     }
 
@@ -192,6 +194,11 @@ impl Standby {
         );
         self.nominations
             .set(self.nominations.get() + deliver(&out, self.link));
+        if self.nominations.get() > 0
+            && let Some(store) = self.fence.take()
+        {
+            fence_owner(&store);
+        }
         if let Some(Liveness::Dead(s)) = self.agent.watch().liveness(a_host()) {
             self.read.borrow_mut().push(s.failure);
         }
@@ -423,7 +430,7 @@ fn a_lost_owners_standby_takes_over_and_serves_the_retained_set() {
     let (registry, media, exit, _, mut standby) = serve_beside(volume, &store);
     assert_eq!(exit, Exit::Stopped);
     assert_eq!(standby.nominations.get(), 0, "A's heartbeats kept it alive");
-    fence_owner(&store);
+    standby.fence = Some(store.clone());
     let census = super::first_end_tests::counting(super::first_end_tests::Faulting::Nothing);
     let succeeded = succeed(&store, &media, &registry, &mut standby);
     super::first_end_tests::counted();
@@ -481,7 +488,7 @@ fn a_held_owners_standby_takes_it_over_on_one_class_and_serves_the_retained_set(
     let (registry, media, exit, mut owner, mut standby) = serve_beside(volume, &store);
     assert_eq!(exit, Exit::Stopped);
     assert_eq!(standby.nominations.get(), 0, "A's heartbeats kept it alive");
-    fence_owner(&store);
+    standby.fence = Some(store.clone());
     standby.reading = DECLARED;
     let unhealthy = Cell::new(true);
     let succeeded = succeed_beside(&store, &media, &registry, &mut standby, &mut |now, c| {
@@ -543,7 +550,13 @@ fn the_control_that_reads_a_declared_hold_as_a_stall_nominates_no_held_owner() {
     assert_eq!(nominations, 0, "the control nominates no held owner");
 }
 
-const SCALED_GRACE: u64 = 50 * H;
+/// The unheld-park test uses a restart grace of 3,500 detector windows. A parked row stands aside from the silence
+/// rule while its receipt is at most [`STALE_US`] old, so this grace exceeds that bound.
+const SCALED_GRACE: u64 = 3_500 * H;
+const _: () = assert!(
+    SCALED_GRACE > STALE_US,
+    "a parked row stands aside while its receipt is at most STALE_US old, so the case scales its grace above it"
+);
 
 fn unheld_park_turns(standing: bool) -> (usize, Vec<bool>) {
     let store = warm_volume_certified(0).0.clone();
@@ -565,7 +578,7 @@ fn unheld_park_turns(standing: bool) -> (usize, Vec<bool>) {
         ..parked
     };
     let mut bits = Vec::new();
-    for n in 1..=100 {
+    for n in 1..=3_600 {
         let now = n * H;
         let published = [parked];
         let statuses: &[Status] = if standing || n == 1 { &published } else { &[] };
@@ -893,7 +906,7 @@ fn a_restart_held_after_an_unanswered_bump_is_taken_over_by_its_named_standby() 
         let (registry, media, exit, mut owner, mut standby) = serve_beside(volume, &store);
         assert_eq!(exit, Exit::Stopped);
         let held = held_restart(&store, &registry, commit, &owner);
-        fence_owner(&store);
+        standby.fence = Some(store.clone());
         let now = standby.now.get() + H;
         resync(&mut owner.agent, &store, now);
         resync(&mut standby.agent, &store, now);
@@ -947,7 +960,7 @@ fn a_restart_held_on_a_bump_that_was_not_sent_is_reported_and_taken_over_by_its_
     );
     let held = built.unwrap();
     assert!(super::recover::hand_over(&owner.link.status, held, 8).is_ok());
-    fence_owner(&store);
+    standby.fence = Some(store.clone());
     let now = standby.now.get() + H;
     resync(&mut owner.agent, &store, now);
     resync(&mut standby.agent, &store, now);
@@ -1230,7 +1243,7 @@ fn denied_takeover() -> DeniedTakeover {
     let (registry, media, exit, mut owner, mut standby) = serve_beside(volume, &store);
     assert_eq!(exit, Exit::Stopped);
     let denied = denied_restart(&store, &registry, &mut owner, &mut standby);
-    fence_owner(&store);
+    standby.fence = Some(store.clone());
     owner.agent.set_restart_grace(SHORT_GRACE_US);
     standby.reading = DECLARED;
     let mut health = Vec::new();

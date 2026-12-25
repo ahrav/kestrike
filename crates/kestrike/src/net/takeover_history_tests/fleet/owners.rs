@@ -1639,20 +1639,14 @@ impl Fleet<'_> {
         {
             return None;
         }
-        let status = self.cells[at].marked(host);
-        let (part, target) = status.takeover(self.round * ROUND_US)?;
-        let refused = part.outcome == Some(crate::failover::report::RecoveryOutcome::Refused);
-        if !refused || target != Target::of(&record) {
-            return None;
-        }
         let store = self.store.0.borrow();
         let volume = store.current(&crate::storage::store::Key::Volume(record.active));
         let volume = volume.and_then(|item| VolumeRecord::decode(&item.value).ok())?;
         volume.enrolled(host)?;
-        volume.deposed(target.owner)?;
+        volume.deposed(record.owner)?;
         Some(crate::failover::detect::host::Revalidated {
             shard: record.shard,
-            target,
+            target: Target::of(&record),
             until_us: 0,
         })
     }

@@ -213,7 +213,7 @@ impl Runtime {
     ///
     /// # Panics
     ///
-    /// With the polling thread's own panic, where it unwound.
+    /// With the polling thread's own panic, where it unwound. For a start over the native stages the panic shows this of the network function: the port was started, and the port's stop has cleared the function's bus mastering and read the clear back; a port that is still started as the thread's frames go runs that stop in its drop. Where the clear fails or does not read back, or the driver's stop fails, the port asks the supervisor to contain, the parking supervisor holds the thread, and this call does not return.
     pub fn stop(mut self) -> StopReport {
         match self.end() {
             Some(Ok(report)) => report,
@@ -468,11 +468,11 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 ///
 /// A start that fails may be corrected and tried again in this process only where it ended ahead of the point at which the environment's initialization spends the process's one reservation: every `Config` refusal, a refused thread, and a refusal of the arena's stage or of the environment's own configuration whose release ran to its end. Behind that point, and behind a release that kept a mapping, a later start in the process reads [`StartError::Started`], so a retry needs a fresh process; the stage's name alone does not tell the two apart, since the environment's stage refuses on both sides of it.
 ///
-/// The process that calls this owns the runtime: from this call until the process exits it is not to be forked, and every other process a service needs is created before it. Where a refused start's release is held, the process keeps the memory of the held stage and of every stage behind it, and where a port's stop stays unproven the supervisor holds the polling thread, so this call does not return. A hold with the port's stop unproven leaves memory the device may still reach, and the process is to stay alive until the host or the device is confirmed contained from outside; a release held behind the port's proven stop, which its stages show by the registration's undo among them, leaves the device stopped and binds the process to nothing but that memory.
+/// The process that calls this owns the runtime: from this call until the process exits it is not to be forked, and every other process a service needs is created before it. Where a refused start's release is held, the process keeps the memory of the held stage and of every stage behind it, and where a port's stop stays unproven the supervisor holds the polling thread, so this call does not return. A hold with the port's stop unproven leaves memory the device may still reach, and the process is to stay alive until the host or the device is confirmed contained from outside. A refused start's release shows the port's stop proven only where its stages hold the port's stop, and in a held release the registration's undo behind it as well; such a release leaves the device stopped and binds the process to nothing but the memory it kept. A start refused from the environment's stage to the port's attach stopped no port, so neither a release that ran to its end nor the registration's undo among a held release's stages is that proof: this call returns the refusal, and the process is to stay alive behind it in the same way, as the first program below does. For a stop's report, where a port was always started, the registration's undo among the stages still shows the proof.
 ///
 /// # A first program
 ///
-/// A service's use of the runtime from its start to its stop, written from the crate's public paths as a service writes the body of its `main`: one configuration with every field written out, the start, one get with its wait, and the stop. The configuration passes every check of `config` and names a mappings' directory that cannot stand, below `/dev/null`, so the start is refused as `Config`, naming `mappings`, ahead of any native step: the answer a start gives where `kestrike-bind` has written no `mappings` file, as on a host whose network device it has not bound. The program prints that refusal and returns, so it runs as an ordinary user on a host with no bound device, and the lines behind the refusal are compiled and not run. The program takes every refusal that names `mappings` alike. A start is refused at `Thread` instead, behind the configuration's checks and ahead of the read of the mappings, where the operating system refuses its polling thread or that thread cannot be held to a CPU below the native environment's limit on a core's number; the program prints the second of those refusals and returns as well. On a refused stage whose release is held in the device's reach, the program keeps its process alive: one function reads that from the refusal's stage, its stages' times and its release. The program panics on every other refusal, the operating system's refusal of the thread among them. Behind a start it keeps the get's answer, stops, and reads the stop's report before it prints anything: where the report's `release` is held and its `outcome` is absent, it keeps its process alive as well. The values are an example held to the configuration's checks alone; `docs/agents/hosted-client.md` states each field and the bounds a start judges behind its reservation.
+/// A service's use of the runtime from its start to its stop, written from the crate's public paths as a service writes the body of its `main`: one configuration with every field written out, the start, one get with its wait, and the stop. The configuration passes every check of `config` and names a mappings' directory that cannot stand, below `/dev/null`, so the start is refused as `Config`, naming `mappings`, ahead of any native step: the answer a start gives where `kestrike-bind` has written no `mappings` file, as on a host whose network device it has not bound. The program prints that refusal and returns, so it runs as an ordinary user on a host with no bound device, and the lines behind the refusal are compiled and not run. The program takes every refusal that names `mappings` alike. A start is refused at `Thread` instead, behind the configuration's checks and ahead of the read of the mappings, where the operating system refuses its polling thread or that thread cannot be held to a CPU below the native environment's limit on a core's number; the program prints the second of those refusals and returns as well. On a stage that refused from the environment's on, with a release that shows no proven stop of the port, the program keeps its process alive: one function reads that from the refusal's stage and its release. It reads no cause, so it also holds for a refusal of the environment's stage that ran no probe; where that refusal is of the environment's own configuration and its release ran to its end, a corrected start may follow in the same process, and a service that wants that retry reads `cause` first. The hold keeps what the process still holds and stops no device: behind a release that ran to its end the arena is already unmapped and the lock of the mappings' directory already given back. The program holds for the refusals that function names and does not catch a panic of `start`, so a panic of that call ends its process. The program panics on every other refusal, the operating system's refusal of the thread among them. Behind a start it keeps the get's answer, stops, and reads the stop's report before it prints anything: where the report's `release` is held and its `outcome` is absent, it keeps its process alive as well. The values are an example held to the configuration's checks alone; `docs/agents/hosted-client.md` states each field and the bounds a start judges behind its reservation.
 ///
 /// ```
 /// use std::net::Ipv4Addr;
@@ -487,55 +487,98 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 /// use kestrike::net::{Caps, ClientConfig, FetchConfig, UploadConfig};
 /// use kestrike::storage::{HugepageSize, NodeMask, PoolKind, PoolSpec};
 ///
-/// // Whether a refused stage left its release held in the device's reach: the port's attach was
-/// // attempted, as the stage that refused or among the completed stages' `times`, the release is
-/// // held, and `Undo` is not among the stages that ran.
+/// // Whether a refused start may have left its network function able to reach the process's
+/// // memory: the stage that refused is the environment's or a later one, and the release shows
+/// // no proven stop of the port. A stop is proven only where the stages that ran hold `PortStop`,
+/// // and in a held release `Undo` as well. The thread's stage and the arena's refuse ahead of
+/// // the environment's. The rule goes by the stage and reads no cause, so it also holds for a
+/// // refusal of the environment's stage that ran no probe; a service that wants to try a
+/// // corrected start again in the process reads `cause` first. It asks more than the runtime's
+/// // own rule for a failed start, which the client program and the C interface ask and which
+/// // holds only behind an attempted attach, for a held release whose stages hold no `Undo`.
 /// fn in_reach(refusal: &StageRefusal) -> bool {
-///     let attach = native::Stage::PortAttach;
-///     let attempted = refusal.stage == Stage::Dataplane(attach)
-///         || refusal.times.iter().any(|(stage, _)| *stage == attach);
-///     let unproven =
-///         matches!(&refusal.release, Err(held) if !held.ran.contains(&ReleaseStage::Undo));
-///     attempted && unproven
+///     let ahead =
+///         matches!(refusal.stage, Stage::Thread | Stage::Dataplane(native::Stage::Arena));
+///     let proven = match &refusal.release {
+///         Ok(ran) => ran.stages.contains(&ReleaseStage::PortStop),
+///         Err(held) => {
+///             held.ran.contains(&ReleaseStage::PortStop) && held.ran.contains(&ReleaseStage::Undo)
+///         }
+///     };
+///     !ahead && !proven
 /// }
 ///
-/// // Never returns, so the process stays alive behind a release held in the device's reach, until
-/// // the host or the device is confirmed contained from outside. Parking shows nothing of the
-/// // device. The hold lasts only while nothing ends the process: as `docs/agents/hosted-client.md`
-/// // says, a service takes its manager's signal in a handler or a waiting thread of its own and
-/// // calls `stop`, and a service unit's stop timeout ends a hold before the host is contained,
-/// // where ending the process is safe only after that.
+/// // Never returns, so the process stays alive until the host or the device is confirmed
+/// // contained from outside. Parking keeps what the process still holds and stops no device:
+/// // behind a release that ran to its end the arena is already unmapped and the lock of the
+/// // mappings' directory already given back. The hold lasts only while nothing ends the process:
+/// // as `docs/agents/hosted-client.md` says, a service takes its manager's signal in a handler
+/// // or a waiting thread of its own and calls `stop`, and a service unit's stop timeout ends a
+/// // hold before the host is contained, where ending the process is safe only after that.
 /// fn hold() -> ! {
 ///     loop {
 ///         std::thread::park();
 ///     }
 /// }
 ///
-/// # // `in_reach`, held to five refusals built from the crate's public paths. It reads the refused
-/// # // stage, the stages' times and the release, and no part of the cause.
-/// # let refusal = |stage: Stage, times: &[native::Stage], release| StageRefusal {
+/// # // `in_reach`, held to twelve refusals built from the crate's public paths, each with the
+/// # // answer it is to give. It reads the refused stage and the release alone. Each release lists
+/// # // its stages in the order a start with no device of its caller's runs them, the arena's last
+/// # // where an arena was mapped.
+/// # let refusal = |stage: Stage, release| StageRefusal {
 /// #     stage,
 /// #     cause: Failure::Spawn(std::io::ErrorKind::Other),
 /// #     release,
-/// #     times: times.iter().map(|stage| (*stage, 1)).collect(),
+/// #     times: Vec::new(),
 /// # };
 /// # let held = |stage: ReleaseStage, ran: &[ReleaseStage]| {
 /// #     Err(native::Held { stage, cause: native::Cause::Expired, ran: ran.to_vec() })
 /// # };
-/// # let attach = native::Stage::PortAttach;
-/// # let (stop, undo) = (ReleaseStage::PortStop, ReleaseStage::Undo);
-/// # // Held with no `Undo`, behind an attach that completed and behind one that refused. The
-/// # // port's stop among the stages that ran is no proof.
-/// # assert!(in_reach(&refusal(Stage::Driver, &[attach], held(undo, &[stop]))));
-/// # assert!(in_reach(&refusal(Stage::Dataplane(attach), &[], held(undo, &[]))));
-/// # // Held behind a completed `Undo`; held where a stage ahead of the attach refused; a release
-/// # // that ran to its end.
-/// # let undone = held(ReleaseStage::PortClose, &[stop, undo]);
-/// # assert!(!in_reach(&refusal(Stage::Driver, &[attach], undone)));
+/// # let whole = |stages: &[ReleaseStage]| Ok(native::ReleaseReport { stages: stages.to_vec() });
+/// # let environment = Stage::Dataplane(native::Stage::Environment);
 /// # let registration = Stage::Dataplane(native::Stage::Registration);
-/// # assert!(!in_reach(&refusal(registration, &[], held(ReleaseStage::EnvironmentFinish, &[]))));
-/// # let ran = native::ReleaseReport { stages: vec![stop, undo] };
-/// # assert!(!in_reach(&refusal(Stage::Driver, &[attach], Ok(ran))));
+/// # let attach = Stage::Dataplane(native::Stage::PortAttach);
+/// # let arena = Stage::Dataplane(native::Stage::Arena);
+/// # let (caller, stop, undo) =
+/// #     (ReleaseStage::CallerStop, ReleaseStage::PortStop, ReleaseStage::Undo);
+/// # let (receive, header, payload) =
+/// #     (ReleaseStage::ReceivePool, ReleaseStage::HeaderPool, ReleaseStage::PayloadPool);
+/// # let (close, detach) = (ReleaseStage::PortClose, ReleaseStage::CallerDetach);
+/// # let (finish, view) = (ReleaseStage::EnvironmentFinish, ReleaseStage::ViewDrop);
+/// # let unmap = ReleaseStage::ArenaRelease;
+/// # // The release behind a started port: to its pools, to the registration's undo, and whole.
+/// # let stopped = [caller, stop, receive, header, payload];
+/// # let undone = [caller, stop, receive, header, payload, undo];
+/// # let ended =
+/// #     [caller, stop, receive, header, payload, undo, close, detach, finish, view, unmap];
+/// # let cases = [
+/// #     // Held at `Undo`, behind a started port and behind an attach that refused. The port's
+/// #     // stop among the stages that ran is no proof without `Undo`.
+/// #     (true, refusal(Stage::Driver, held(undo, &stopped))),
+/// #     (true, refusal(attach, held(undo, &[caller]))),
+/// #     // The environment's stage, where the rule begins: its release ran to its end.
+/// #     (true, refusal(environment, whole(&[unmap]))),
+/// #     // A registration that refused, behind the environment: held at the environment's finish,
+/// #     // and with a release that ran to its end and stopped no port.
+/// #     (true, refusal(registration, held(finish, &[]))),
+/// #     (true, refusal(registration, whole(&[finish, unmap]))),
+/// #     // An attach that refused, so no port was stopped: with a release that ran to its end, and
+/// #     // held behind a completed `Undo`.
+/// #     (true, refusal(attach, whole(&[caller, undo, detach, finish, unmap]))),
+/// #     (true, refusal(attach, held(finish, &[caller, undo, detach]))),
+/// #     // The arena's stage, with its rollback complete and with its mapping kept, and the
+/// #     // thread's: ahead of the environment's, whatever the release reads.
+/// #     (false, refusal(arena, whole(&[]))),
+/// #     (false, refusal(arena, held(unmap, &[]))),
+/// #     (false, refusal(Stage::Thread, whole(&[]))),
+/// #     // A proven stop of the port: held behind `PortStop` and `Undo`, and a release that ran to
+/// #     // its end with `PortStop` among its stages.
+/// #     (false, refusal(Stage::Driver, held(close, &undone))),
+/// #     (false, refusal(Stage::Driver, whole(&ended))),
+/// # ];
+/// # let wrong: Vec<_> =
+/// #     cases.iter().filter(|(expected, refused)| in_reach(refused) != *expected).collect();
+/// # assert!(wrong.is_empty(), "`in_reach` gives another answer than the one beside: {wrong:#?}");
 /// #
 /// // One client for the one peer, under the runtime's principal.
 /// let client = ClientConfig {
@@ -618,6 +661,8 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 /// #     Ok(_) => panic!("a budget of no byte held the entries' debit"),
 /// # }
 /// #
+/// // This program catches no panic of `start`: the section "Panics" says what such a panic
+/// // shows, and that the process is then to stay alive.
 /// let runtime: Runtime = match start(config) {
 ///     Ok(runtime) => runtime,
 ///     Err(StartError::Config(ConfigError::Mappings(cause))) => {
@@ -630,8 +675,8 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 ///         println!("the start refused its polling thread: {:?}", refusal.cause);
 ///         return;
 ///     }
-///     // A stage refused behind the thread's carries the start's `release`. Where it is held in
-///     // the device's reach, the process stays alive.
+///     // A stage refused behind the thread's carries the start's `release`. Where `in_reach`
+///     // answers for it, the process stays alive.
 ///     Err(StartError::Stage(refusal)) if in_reach(&refusal) => hold(),
 ///     Err(refused) => panic!("{refused:?}"),
 /// };
@@ -673,6 +718,10 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 /// # Errors
 ///
 /// `Config` ahead of any native step; `Started` for a second start in the process, also behind a stop; `Stage` for a stage that refused, behind the thread's join and the release.
+///
+/// # Panics
+///
+/// With the polling thread's own panic, where it unwound ahead of telling this call its answer. For a start over the native stages: where that thread unwound behind the environment's probe and before the port held its receive pool, the panic shows nothing of the network function, since the probe enabled the function's bus mastering and the drop of a port that holds no receive pool leaves it on; behind that, the port's drop runs its stop, as for [`Runtime::stop`]. The panic names no stage, so the process is to stay alive behind a panic of this call until the host or the device is confirmed contained from outside.
 pub fn start(config: Config) -> Result<Runtime, StartError> {
     start_launched(start_reserved(config)?)
 }
@@ -688,6 +737,10 @@ pub(super) fn start_launched(held: HeldStart) -> Result<Runtime, StartError> {
 }
 
 /// [`start`] over the rig `rig` builds on the polling thread, under the reservation of the process's one environment that `reserve` gives: the start's two halves, [`reserved`] and then [`launched`] over what it holds.
+///
+/// # Panics
+///
+/// As [`start`].
 pub(crate) fn start_over<S, P>(
     config: Config,
     reserve: impl FnOnce() -> Option<Reservation<'static>>,
