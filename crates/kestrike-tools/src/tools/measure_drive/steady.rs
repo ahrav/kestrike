@@ -65,6 +65,10 @@ impl<C: Client, W: Write> Run<'_, C, W> {
                     waiting.insert(2 * due, (None, None));
                     due += 1;
                 }
+                // A scan with no row to offer makes no pass over the waiting calls.
+                if waiting.last_key_value().is_none_or(|(at, _)| *at < fresh) {
+                    continue;
+                }
                 waiting.retain(|&at, (attempted_us, kept)| {
                     if at < fresh {
                         return true;

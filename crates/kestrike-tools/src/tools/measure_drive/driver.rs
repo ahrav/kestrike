@@ -51,7 +51,8 @@
 //! takes a size's count past that share stops the run: the failed line names the load, that
 //! fill's key and how it ended, and the run takes no steady phase. Behind each
 //! [`LOAD_PROGRESS_FILLS`] fills of the load that have ended the driver writes one line to
-//! standard error: that count, the fills the tape plans and those that ended refused or failed.
+//! standard error: the count of the fills that have ended, the fills the tape plans and those
+//! that ended refused or failed.
 //! A write of it that fails is left at that, and a standard error that takes no byte holds the
 //! load at that line.
 //!
@@ -229,7 +230,8 @@ impl Load {
 
     /// The line of the load's progress, where the count of the fills that have ended calls for
     /// one: that count, the fills the tape plans and the fills that ended refused or failed,
-    /// each over every size.
+    /// each over every size. The run asks once behind each fill it has counted with
+    /// [`Load::ended`], so each count that calls for a line gives one.
     pub(super) fn progress(&self) -> Option<String> {
         self.ended.is_multiple_of(LOAD_PROGRESS_FILLS).then(|| {
             let sum = |count: fn(&Size) -> u64| self.sizes.values().map(count).sum::<u64>();
@@ -415,7 +417,7 @@ impl<C: Client, W: Write> Run<'_, C, W> {
         if phase == Phase::Load {
             let passed = self.load.ended(request.body(), unserved);
             if let Some(line) = self.load.progress() {
-                // The run goes on where standard error takes no line.
+                // The run goes on where the write fails.
                 let _ = io::stderr().write_all(line.as_bytes());
             }
             // A fill that ends refused or failed is a row while its size's allowance holds,
@@ -583,7 +585,7 @@ impl<C: Client, W: Write> Run<'_, C, W> {
 /// that client and gives a later run another.
 ///
 /// The driver writes the lines of the load's progress to standard error, one behind each
-/// [`LOAD_PROGRESS_FILLS`] fills of the load that have ended, and nothing else there.
+/// 65,536 fills of the load that have ended, and nothing else there.
 ///
 /// # Errors
 ///

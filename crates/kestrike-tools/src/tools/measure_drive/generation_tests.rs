@@ -508,12 +508,34 @@ fn a_request_that_comes_due_in_a_pass_is_offered_behind_every_call_that_waited_a
     // the miss, which stand 66,667 microseconds behind the miss's at the most and 100,000,
     // and the generation of the fill's content carries the clock past the third's.
     let ends_us = miss.intended_us + 66_667 + 5_000;
-    let (client, _) = slowly(Timed {
+    let (client, file) = slowly(Timed {
         long_us: miss.start_us + 1..ends_us,
         ..Timed::default()
     });
-    let pass = client.offered(Call::Put, miss.key)[0].0;
-    let calls = client.offers.iter().filter(|(of, ..)| *of == pass);
+    // Of the three GETs behind the miss's fill, two were due as the generation of the fill's
+    // content began and the third came due inside it, and the third reads another key than
+    // the first, so the order of the client's GETs tells a third offered first.
+    let rows = &file.span("steady").rows;
+    let at = rows.iter().position(|row| row.op == "fill");
+    let at = at.expect("the steady phase holds a fill");
+    let (fill, behind) = (&rows[at], &rows[at + 1..]);
+    let behind = behind.iter().filter(|row| row.op == "get").take(3);
+    let behind: Vec<&Sample> = behind.collect();
+    let began_us = fill.attempted_us - SLOW_US;
+    let due_us = behind.iter().map(|get| get.intended_us);
+    let waited: Vec<bool> = due_us.map(|due_us| due_us <= began_us).collect();
+    assert_eq!(waited, [true, true, false], "{began_us}");
+    assert!(
+        behind[2].intended_us <= fill.attempted_us,
+        "{}",
+        behind[2].line
+    );
+    assert_ne!(behind[2].key, behind[0].key, "{}", behind[2].line);
+    let (pass, _) = client.offered(Call::Put, miss.key)[0];
+    let calls = client
+        .offers
+        .iter()
+        .filter(|(offered, ..)| *offered == pass);
     let calls: Vec<Call> = calls.map(|(_, call, _)| *call).collect();
     assert_eq!(calls, [Call::Put, Call::Get, Call::Get, Call::Get]);
     let tape = span_tests::tape();
