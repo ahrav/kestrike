@@ -17,7 +17,9 @@ use crate::failover::fresh::Refusals;
 use crate::failover::fresh::tests as fresh_tests;
 use crate::failover::fresh::tests::volume_record;
 use crate::failover::reconcile::StandbyGate;
-use crate::failover::records::{Host, MAX_ROOT_UNIT, ShardRecord, VolumeRecord, delta_blocks};
+use crate::failover::records::{
+    Host, MAX_ROOT_UNIT, NamedCheckpoint, ShardRecord, Suffix, VolumeRecord, delta_blocks,
+};
 use crate::failover::report::RecoveryStatus;
 use crate::host::config::{Client as Peer, Config, RESERVATION_COMMANDS};
 use crate::host::duties::{Duties, Periods, Records};
@@ -37,7 +39,7 @@ use crate::net::owner_tests::{Mux, OWNER, PRINCIPALS, entries, sourced_client};
 use crate::net::{
     Client, Keys, Outcome as Fetched, PrepareRefused, Releases, RequestId, Status, UploadOutcome,
 };
-use crate::storage::checkpoint::replay_bound;
+use crate::storage::checkpoint::SlotReader;
 use crate::storage::device::sim::{
     Media, Mode, SCRIPT, SimConfig, SimControl, StatusForm, media, sim_attached,
 };
@@ -51,8 +53,8 @@ use crate::storage::test_platform::TestPlatform;
 use crate::storage::volume_fixture::{MEDIA, arena_with, attached, facts_for};
 use crate::storage::warm_sim::object_key;
 use crate::storage::{
-    BufferArena, CacheVersion, CapturePolicy, CpuSet, Disk, EngineBudget, IO_UNIT, PoolKind,
-    ReservationLimits, Storage, VolumeWatermarks,
+    BufferArena, CacheVersion, CapturePolicy, CpuSet, Disk, EngineBudget, IO_UNIT, LoadLimits,
+    PoolKind, ReservationLimits, Storage, VolumeWatermarks,
 };
 
 /// The lab configuration of the plan's cases, built by the constructors the owner binary's loader calls: the
@@ -1299,21 +1301,32 @@ fn a_tenure_at_its_journals_bound_refuses_puts_and_restarts_warm_on_its_objects(
 }
 
 /// The delta region's ceiling holds a full journal's replay inside the start's budget beside the warm attach's
-/// other bounds and the capture policy's largest side list. Each term stands at its own bound over the sizings
-/// that plan, so no sizing reaches the sum.
+/// other bounds that follow from the plan and the capture policy's largest side list. Each term stands at a bound
+/// of its own over the sizings that plan, so no sizing reaches the sum.
 ///
-/// - The replay: the storage's bound for each delta block, over the region's blocks at the ceiling.
-/// - The entries: objects of 256 MiB on 2 GiB lay out the most entries the engine budget admits. An object with
-///   its metadata spans 1,058 extents of 253,952 bytes and its key holds one entry more; 2,164 keys lay out
-///   2,291,676 entries, and one key more is refused at the engine budget. The warm attach's estimate holds 136
-///   bytes an entry and the slot decode's 115, as a reading of the storage's estimates gives them; the storage
-///   states neither figure to a caller.
-/// - The guards: three of the plan's limit of 64 MiB.
+/// - The slot decode and the replay: the storage's own estimate, which the warm attach charges, for a slot whose
+///   every unit is written, read in the plan's windows of 16 KiB into one destination, and a suffix of the
+///   region's every block behind the record's cut. Its limits hold the sizing's slots and, for the guard it
+///   counts, the most payload units the plan's guard limit admits beside them: 2^23 words less the 35,808 of
+///   the slots, at 64 units a word.
+/// - The entries: 2,164 keys of objects of 256 MiB on 2 GiB, the most keys of that object size. An object with
+///   its metadata spans 1,058 extents of 253,952 bytes and its key holds one entry more, 2,291,676 entries, and
+///   one key more is refused at the engine budget. Another object size lays a few entries more: 1,979 keys of
+///   objects that span 1,157 extents lay 2,291,682, which the case holds as well, and each entry more adds its
+///   bytes of the terms that follow the entries.
+/// - The warm attach's estimate beside the decode: 136 bytes an entry, a reading of an estimate the storage
+///   states to no caller, so the case would not see it grow; that estimate's terms that do not follow the
+///   entries stand outside the sum.
+/// - The guards: two more of the plan's limit of 64 MiB, the recovery's input and the warm attach's bitmap of
+///   held units.
 /// - The side list: the policy's own charge at a key for every two of those entries, the most keys an entry
 ///   cap admits.
 ///
-/// The sum leaves the start's budget under 64 MiB, which is the room of the one term no value of the plan
-/// bounds, the copy of the shard's coverage.
+/// The sum is checked ahead of the region's block count, 1,027 by hand, so a higher ceiling fails at the sum.
+/// It leaves under 64 MiB of the start's budget. That remainder is an upper bound of the room for the one term
+/// no value of the plan bounds, the copy of the shard's coverage, and not that room: the same budget also
+/// carries the arena's backing, the attach's arrays and command table and the endpoint's table, which stand
+/// outside the sum.
 #[test]
 fn a_full_journal_at_the_ceiling_fits_the_starts_budget_beside_the_warm_attachs_bounds() {
     let sized = |keys_max| Config {
@@ -1326,16 +1339,53 @@ fn a_full_journal_at_the_ceiling_fits_the_starts_budget_beside_the_warm_attachs_
     let over = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: ";
     let (_, words) = refusal(&sized(2_165));
     assert!(words.starts_with(over), "{words}");
-    let (entries, blocks) = (plan.layout().entries, delta_blocks(&plan.layout()));
+    let layout = plan.layout();
+    let (entries, blocks) = (layout.entries, delta_blocks(&layout));
     assert_eq!(entries, 2_291_676);
-    assert!((1024..1028).contains(&blocks), "{blocks}");
-    let replay = replay_bound(blocks).expect("a replay bound inside its type");
-    let warm = 2_291_676 * (136 + 115) + 3 * (1 << 26);
+    // Another object size lays more entries: 1,979 keys of objects that span 1,157 extents with their metadata
+    // take 1,158 entries each.
+    let spanning = Config {
+        keys_max: 1_979,
+        object_bytes: 1_157 * 253_952 - 64,
+        ..sized(0)
+    };
+    let more = planned(&spanning)
+        .expect("the sizing plans")
+        .layout()
+        .entries;
+    assert_eq!(more, 2_291_682);
+    // The storage's estimate of the slot decode and the replay, as the warm attach asks it: the sizing's slots
+    // with the most payload units the guard's limit admits beside them, a slot whose every unit is written, and
+    // one suffix of the region's every block behind a cut at its start.
+    let limits = LoadLimits {
+        payload_start: 0,
+        payload_end: ((1 << 23) - 35_808) * 64,
+        reserve_units: 1,
+        slot_count: 2_291_676,
+        n_max: 2_291_676,
+        record_chunk_len: 8192,
+    };
+    let named = NamedCheckpoint {
+        units: layout.slot_units,
+        ..NamedCheckpoint::default()
+    };
+    let full = Suffix {
+        session: 1,
+        start: 0,
+        certified: blocks,
+        end: blocks,
+    };
+    let manifest = (named, 0, &[full][..]);
+    let read = SlotReader::estimate(&layout, manifest, (&limits, 1), 16_384);
+    let read = read.expect("an estimate inside its type");
+    // The warm attach's own estimate at 136 bytes an entry, and two guards more of the plan's limit.
+    let warm = 2_291_676 * 136 + 2 * (1 << 26);
     let mut side = EngineBudget::new(BUDGET);
     let widest = super::capture(2_291_676 / 2, 2_291_676);
     CapturePolicy::new(widest, 0, &mut side).expect("the largest side list alone");
-    let sum = replay + warm + side.used();
-    assert!(sum <= BUDGET, "{replay} + {warm} + {}", side.used());
+    let sum = read + warm + side.used();
+    assert!(sum <= BUDGET, "{read} + {warm} + {}", side.used());
+    assert_eq!(blocks, 1_027);
     assert!(BUDGET - sum < 64 << 20, "{sum}");
 }
 

@@ -49,16 +49,18 @@
 //! the boot's mark, which `docs/agents/hosted-client.md` states ahead of its code, into the owner's start path.
 //! [`Plan::of`] judges the storage's initialization charge against the engine budget and the capture policy's
 //! side list against a budget of the start's size, and not the warm attach's charge. The terms of that charge
-//! that follow
-//! from the plan's sizing, its entry cap, its payload units and its delta region, are bounded with them by the
-//! engine budget, the guard's limit and the delta region's ceiling. A case of this module holds the sum of those
-//! bounds and of the largest side list inside the start's budget: the replay's bound for a delta block is the
-//! storage's own, and the two bounds an entry are that case's figures, since the storage states neither to a
-//! caller. The term the plan does not bound is the copy of the shard's coverage, which follows from the shard's
-//! pages: the plan holds no page count, so nothing holds that copy to the room the other bounds leave. Where
-//! that copy takes the charge past the start's budget, the attach refuses ahead of its claim of the volume, so
-//! no load runs that could drop the checkpoint, and such an owner ends as a fault at each start for as long as
-//! the shard's record names a checkpoint.
+//! that follow from the plan's sizing, its entry cap, its payload units and its delta region, are bounded with
+//! them by the engine budget, the guard's limit and the delta region's ceiling. A case of this module holds the
+//! sum of those bounds and of the largest side list inside the start's budget: the slot decode's bound and the
+//! replay's are the storage's own estimate, and the warm attach's bound an entry beside them is that case's
+//! figure, a reading of an estimate the storage states to no caller. The sum is no bound of a start's whole
+//! charge: the start's budget also carries the arena's backing, the attach's arrays and command table, the
+//! endpoint's table and the warm attach's terms that do not follow the entries. The term the plan does not bound
+//! is the copy of the shard's coverage, which follows from the shard's pages: the plan holds no page count, so
+//! nothing holds that copy to the room the other charges leave. Where that copy takes the charge past the
+//! start's budget, the attach refuses ahead of its claim of the volume, so no load runs that could drop the
+//! checkpoint, and such an owner ends as a fault at each start for as long as the shard's record names a
+//! checkpoint.
 //!
 //! The plan builds no sequence arena, so the storage holds objects of one extent: the duties refuse a capture
 //! policy over a storage that carries one, and a tenure that captures is what a warm restart needs. The
@@ -216,7 +218,8 @@ const CHANGES_A_KEY: u64 = 4;
 /// ([`BUDGET`]) the storage's replay bound for each block between the record's cut and the end of its last
 /// suffix, and a tenure that fills its region behind its last publication leaves all of them, so the region
 /// stays where that bound, the warm attach's other bounds and the capture policy's side list fit the budget
-/// together; a case of this module holds the sum with the storage's own bound for a block.
+/// together; a case of this module holds the sum with the storage's own estimate of the slot decode and the
+/// replay.
 const JOURNAL_MAX: u64 = 1024;
 /// The widest guard a warm load's input holds, in bytes.
 const GUARD_LIMIT: usize = 1 << 26;
