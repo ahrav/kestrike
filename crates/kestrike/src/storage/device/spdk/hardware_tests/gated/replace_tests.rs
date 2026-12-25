@@ -1502,7 +1502,8 @@ fn the_change_requires_a_blank_root_area_on_the_spare_and_a_node_of_the_volume_a
 /// The change judges and writes the directory its owner lock holds, whatever path the base's state names. The
 /// base's state names a directory beside it that holds a custody mark of this boot and a mappings record, each
 /// of which refuses a change that reads it. The change runs whole, its records stand in the lock's directory,
-/// and the named directory holds its two entries alone.
+/// and the named directory holds its two entries alone. Under the lock of a directory with no start, a base
+/// that names a directory with a clean stop is refused, and both directories stand as they stood.
 #[test]
 fn the_change_reads_and_writes_the_directory_of_its_owner_lock_whatever_the_base_names() {
     let mut cell = Cell::new();
@@ -1537,6 +1538,24 @@ fn the_change_reads_and_writes_the_directory_of_its_owner_lock_whatever_the_base
     left.sort();
     assert_eq!(left, [mark, "mappings"]);
     std::fs::remove_dir_all(&aside).unwrap();
+
+    let stopped = Cell::new();
+    let (mut ahead, _) = rig(&arena);
+    filled_and_stopped(&stopped, (&mut ahead, &mut Doubled::new()));
+    let mut unstarted = Cell::new();
+    let (device, local) = (spare_device(&stopped), stopped.local(SPARE));
+    let given = Given {
+        base: &stopped.base,
+        host: (&stopped.host.0, &stopped.host.1),
+        device: &device,
+        local: &local,
+        node: &|_| Ok(NODES.0.to_owned()),
+        root: &|| Ok(vec![0; ROOT_BYTES]),
+    };
+    let before = (held(&stopped), held(&unstarted));
+    let refused = acted(&mut unstarted.setup.lock, &given, faithful).unwrap_err();
+    assert_eq!(refused, "no start of the cycle stands");
+    assert_eq!((held(&stopped), held(&unstarted)), before);
 }
 
 /// The provider's stand-in lists the one volume it answers creates with, under the layout of the create, and no

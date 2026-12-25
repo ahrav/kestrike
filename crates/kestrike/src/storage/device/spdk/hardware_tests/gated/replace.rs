@@ -647,7 +647,13 @@ where
         .map_err(|error| format!("{name}: {:?}; {CUT}", error.kind()))?;
     let line = identity(base, &given.device.serial, &given.device.namespace);
     state::publish(dir, IDENTITY, line.as_bytes())
-        .map_err(|error| format!("{IDENTITY}: {:?}; {name} stands; {CUT}", error.kind()))?;
+        .map_err(|error| {
+            format!(
+                "{IDENTITY}: {:?}; {name} stands, and the identity record names the spare where the failure \
+                 came behind its rename; {CUT}",
+                error.kind()
+            )
+        })?;
     Ok(value)
 }
 
