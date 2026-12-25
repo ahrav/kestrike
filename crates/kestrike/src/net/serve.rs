@@ -1235,6 +1235,7 @@ impl ServeCore {
     }
 
     /// Offers INVALIDATED answering request `request` of key `key` under session `epoch`, for the interval `interval`, to `asker`'s reply ring and returns whether the ring took it. A full ring takes nothing and counts no drop: the caller decides whether it keeps the answer and offers it again. `asker` names a peer of the core, as every admitted session does.
+    #[must_use = "a full ring took nothing, and the caller decides whether it keeps the answer"]
     pub(super) fn queue_invalidated(
         &mut self,
         asker: Asker,
