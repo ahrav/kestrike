@@ -175,7 +175,8 @@ fn decode_sectored(
     fields(block, opened)
 }
 
-fn fields(
+/// The caller passes the format ID, generation and sequence that `block`'s header check returned. `fields` returns `Invalid` for each payload error [`decode`] documents.
+pub(super) fn fields(
     block: &[u8],
     (format, generation, sequence): (FormatId, u64, u64),
 ) -> Result<(FormatId, Root), Undecodable> {

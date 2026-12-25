@@ -7,10 +7,10 @@
 #![cfg(target_os = "linux")]
 
 use std::ffi::OsString;
-use std::fs::{self, OpenOptions, Permissions};
+use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::symlink;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
@@ -156,7 +156,6 @@ fn filled(top: &Path, identity: &str, command: &str, expect: &str) {
             "echo 'unix user stand-in'\nexit 4\n".to_owned(),
         ),
         ("silent.sh", "echo '  '\n".to_owned()),
-        ("unformatted", "echo 'unix user stand-in'\n".to_owned()),
         (
             "killed.sh",
             format!(": > {ENDED}\necho 'stand-in: the caller {EXPECT}'\nkill -KILL $$\n"),
@@ -175,8 +174,7 @@ fn filled(top: &Path, identity: &str, command: &str, expect: &str) {
     for (name, text) in files {
         fs::write(top.join(name), text).expect("a file of the tree is written");
     }
-    fs::set_permissions(top.join("unformatted"), Permissions::from_mode(0o755))
-        .expect("the file is made executable");
+    crate::stand_in::executable(&top.join("unformatted"), "echo 'unix user stand-in'\n");
 }
 
 /// `tree` makes a top level that is [`filled`] with the three probe texts.
