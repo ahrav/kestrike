@@ -107,8 +107,9 @@ state.json, under the same rule, and the stored copy of the assignment
 that state.json names; they exit 2, with one line on
 standard error and no disposition written, when one of these fails, when
 state.json names no copy, when the copy names build ID, so the host
-has not moved to another build, or when retire had seen a stop request
-at its last look ahead of the start of dispose. Without --root, retire prints those
+has not moved to another build, or, with --root, when confirm/state of
+that root is no private directory or retire had seen a stop request at
+its last look ahead of the start of dispose. Without --root, retire prints those
 roots, each with its confirmation, its pending flag and the listing
 its build's `campaign findings` printed, and writes nothing; it exits
 0, 1 when the listing of a root failed, which names that root with

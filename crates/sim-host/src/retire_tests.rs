@@ -182,12 +182,7 @@ fn the_dispose_call_writes_under_the_confirm_state_of_the_root_that_was_checked(
     let checked = moved(&fixture.state, &fixture.build, INSTANCE).expect("the checks pass");
     for digit in ['1', '2'] {
         let campaign = key(digit, INSTANCE);
-        let confirm = fixture
-            .state
-            .join("roots")
-            .join(&campaign)
-            .join("confirm")
-            .join("state");
+        let confirm = fixture.confirm_state(&campaign);
         let expected: Vec<OsString> =
             include_str!("../../campaign-supervisor/testdata/retire-dispose.args")
                 .lines()
@@ -982,6 +977,75 @@ fn a_directory_without_state_json_is_refused_by_the_files_path() {
 }
 
 #[test]
+fn a_state_json_that_another_user_can_write_is_refused_in_both_forms() {
+    let fixture = Fixture::new("retire-state-shared", NO_FINDINGS);
+    let campaign = key('1', INSTANCE);
+    fixture.record(
+        Some(&fixture.copy),
+        None,
+        &[root('1', INSTANCE, &fixture.build)],
+    );
+    fixture.confirm_state(&campaign);
+    let path = fixture.state.join("state.json");
+    for mode in [0o620, 0o602] {
+        shared(&path, mode);
+        refused(
+            &fixture,
+            &campaign,
+            &format!("{} is writable by its group or other users", path.display()),
+            "a state.json that another user can write names the copy in force and the roots",
+        );
+    }
+    assert_eq!(fixture.started(), Vec::<String>::new());
+    shared(&path, 0o600);
+    let (ended, out, _) = fixture.run(None);
+    assert_eq!(ended, Ok(0));
+    assert_eq!(listed_campaigns(&out), [campaign]);
+    fixture.remove();
+}
+
+#[test]
+fn the_second_form_refuses_a_confirm_state_behind_a_link_or_open_to_other_writers() {
+    let fixture = Fixture::new("retire-dispose-private", NO_FINDINGS);
+    let campaign = key('1', INSTANCE);
+    let other = key('2', INSTANCE);
+    fixture.record(
+        Some(&fixture.copy),
+        None,
+        &[root('1', INSTANCE, &fixture.build)],
+    );
+    let own = fixture.state.join("roots").join(&campaign);
+    crate::file::private_dir(&own).expect("the root");
+    let state = fixture.confirm_state(&other);
+    let confirm = own.join("confirm");
+    std::os::unix::fs::symlink(state.parent().expect("a confirm directory"), &confirm)
+        .expect("a link");
+    let refused_by = |cause: &str, wrong: &str| {
+        let (ended, out, err) = fixture.run(Some((&campaign, "f1")));
+        let refusal = ended.expect_err(wrong);
+        assert!(
+            refusal.starts_with(&format!("{}: ", confirm.join("state").display()))
+                && refusal.ends_with(cause),
+            "{wrong}: {refusal}"
+        );
+        assert_eq!((out.as_str(), err.as_str()), ("", ""), "{wrong}");
+    };
+    refused_by(
+        "is not a directory",
+        "a disposition is written under another root's confirm state",
+    );
+    std::fs::remove_file(&confirm).expect("the link leaves");
+    shared(&fixture.confirm_state(&campaign), 0o770);
+    refused_by(
+        "is writable by its group or other users",
+        "a disposition is written under a state that its group can write",
+    );
+    assert_eq!(fixture.started(), Vec::<String>::new());
+    shared(&confirm.join("state"), 0o700);
+    fixture.remove();
+}
+
+#[test]
 fn a_binary_that_fails_its_digest_is_named_ahead_of_a_missing_state_json() {
     let fixture = Fixture::new("retire-order-digest", NO_FINDINGS);
     let program = build::campaign(&fixture.state, &fixture.build);
@@ -1062,6 +1126,10 @@ fn a_removed_directory_stays_absent_behind_both_forms() {
         }
         for disposal in [None, Some((campaign.as_str(), "f1"))] {
             let (ended, _, _) = fixture.run(disposal);
+            let outcome = match (outcome, disposal) {
+                (Ok(_), Some(_)) => Err("confirm/state"),
+                (outcome, _) => outcome,
+            };
             match (&ended, outcome) {
                 (Ok(code), Ok(expected)) => assert_eq!(*code, expected, "{name}, {disposal:?}"),
                 (Err(refusal), Err(cause)) => {

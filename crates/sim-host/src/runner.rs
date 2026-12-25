@@ -896,7 +896,7 @@ impl Runner {
             self.set_fetch_wait(Some((commit.build, note)));
             return;
         }
-        self.fetch_waits = None;
+        self.set_fetch_wait(None);
         let bucket = self.bucket.clone();
         let state = self.options.state.clone();
         let reserve = self.options.disk_reserve;
@@ -934,6 +934,9 @@ impl Runner {
         }
         match fetched {
             Ok(()) => {
+                if self.current().is_some_and(|root| root.build == *build) {
+                    self.observed = None;
+                }
                 self.fetched = Some(fetching.commit);
                 self.fetch_error = None;
                 self.adopted = true;
@@ -3100,6 +3103,38 @@ mod tests {
             assert_eq!(runner.copy_error, refusal, "record readable {readable}");
             std::fs::remove_dir_all(&dir).expect("cleanup");
         }
+    }
+
+    #[test]
+    fn a_returned_fetch_of_the_current_roots_build_drops_its_queued_observation() {
+        let dir = crate::file::scratch("observed-behind-fetch");
+        let mut runner = runner(&dir);
+        let campaign = unconfirmed_root(&mut runner, "00");
+        runner.state.current = Some(campaign.clone());
+        let build = runner.state.roots[&campaign].build.clone();
+        let returned = |runner: &mut Runner, build: String| {
+            runner.observed = Some(Err("an observation by the binary before".to_owned()));
+            runner.fetch = Some(super::Fetching {
+                commit: Commit {
+                    format: 1,
+                    commit: "a".repeat(40),
+                    build,
+                    campaign: crate::file::sha256(b"c"),
+                },
+                handle: finished(Ok(())),
+            });
+            runner.poll_fetch().expect("the fetch is joined");
+            runner.observed.is_some()
+        };
+        assert!(
+            returned(&mut runner, crate::file::sha256(b"another build")),
+            "a fetch of another build drops the current root's observation"
+        );
+        assert!(
+            !returned(&mut runner, build),
+            "an observation by the replaced binary is stored beside the new commit"
+        );
+        std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 
     #[test]

@@ -633,8 +633,8 @@ range, a control that declares no failure, or, under a listing below
 version 4, a history that expects no pass: such a listing declares no
 failure for it. A listing of version 4 or later holds a `fails` line
 for each history that expects no pass. One that lacks the line does not
-parse: the launcher exits 3 with
-`the capability listing is refused`, and the probe gives no verdict.
+parse: the launcher names `the capability listing is refused` and exits
+with a code other than 0 and 2, and the probe gives no verdict.
 
 | Probe | What follows |
 | --- | --- |
@@ -764,8 +764,15 @@ only while nothing the runner started runs from that tree: the sweep of
 the copy in force, a `confirm` of a root of that build, the build's
 profile probe, and a store pass while a root of this instance names the
 build. While one of them runs, the fetch waits, and from then on the
-runner starts no further `confirm`, probe or store pass on that build,
-so the ones that run only end; the sweeps of the copy in force go on.
+runner starts no further `confirm` or probe on that build and, while a
+root of this instance names the build, no store pass at all, so the
+ones that run only end; the sweeps of the copy in force go on, and the
+snapshots of every root of this instance wait with the pass. The wait
+counts the readers that this runner process started. The unit's
+`KillMode=mixed` ends every process of the unit before the runner
+starts again, so none outlives it there; behind a runner that was
+killed outside the unit, wait for its children to end before you start
+the next one.
 While it waits, `fetch_error` of the health record reads
 `the fetch of builds/<build> waits for ` and the readers that run, of
 `the sweep`, `a confirm`, `the profile probe` and `the store pass`,
@@ -839,8 +846,8 @@ Each stint the runner:
    60 seconds. Every `blocked` wait, with or without a copy in force,
    ends early when a fetch returns a build or a probe returns a verdict
    during it, and the next stint builds its copy with them. A fetch
-   that fails ends no wait: the wait runs its length, and the stint
-   after it names the failure under `fetch_error`.
+   that fails ends no wait: `fetch_error` names the failure when the
+   fetch returns, and the wait runs its length.
 2. Checks that `builds/<build>/` holds the assigned build and binary; when
    it does not, it records phase `blocked` and tries again after one
    stint length. The current root stays current. A runner that restarts
@@ -1117,8 +1124,10 @@ lock of the state directory. `STATE` is the runner's `--state` and
 binary digest or behind a failed check. Where that build is `BUILD`, a
 replacement between a check of `retire` and the command it starts makes
 that root's listing fail, exit 1, or leaves `dispose` unstarted, exit
-10, or starts the binary now in place. A second run starts the binary
-now in place.
+10, or starts the binary now in place. A call that checks the build
+while its tree is being replaced exits 2 with
+`build <BUILD> is not on disk`. A second run starts the binary now in
+place.
 
 1. List the roots the step may clear, with their findings. The command
    writes nothing:
@@ -1203,8 +1212,12 @@ now in place.
    takes no expected count of the finding's entries to compare under
    its lock.
 
-   The command makes the checks of step 1 again and refuses a root that
-   step 1 does not list. It then starts the build's own
+   The command makes the checks of step 1 again, refuses a root that
+   step 1 does not list, and refuses a root whose `confirm/state` is no
+   private directory reached through no link, a missing one included.
+   It reads no count of confirmed lines and runs no `campaign findings`
+   itself: the listing right before the call does. It then starts the
+   build's own
    `campaign dispose` once, on that root's `confirm/state`, whose path
    it builds from the root's name in `state.json`, with the disposition
    `resolved` and the evidence `the assignment moved to build` followed

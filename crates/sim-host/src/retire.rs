@@ -145,6 +145,8 @@ impl Moved {
     fn dispose_args(&self, campaign: &str, finding: &str) -> Result<Vec<OsString>, String> {
         let (key, _) = self.retirable(campaign)?;
         let confirm = state::roots(&self.dir).join(key).join("confirm/state");
+        file::existing_private_dir(&confirm)
+            .map_err(|error| format!("{}: {error}", confirm.display()))?;
         Ok(vec![
             "dispose".into(),
             "--state".into(),
