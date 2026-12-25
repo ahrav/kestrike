@@ -5713,18 +5713,27 @@ fn a_watermark_of_an_unread_version_is_no_guard_of_a_reset_s_plan() {
     }
 }
 
-#[test]
-fn a_reset_s_look_behind_a_watermark_of_an_unread_version_refuses_a_plan_over_a_stage_that_holds_bytes()
- {
-    const EXACT: &str = "watermark.tmp";
-    let unmarked = Watermark::default().encode().unwrap();
-    let first = state("reset-unread-marked");
+fn marked_watermark(name: &str) -> Vec<u8> {
+    let first = state(name);
     let mut session = lock(&first);
     volume_session(&mut session, "vol-0a").unwrap();
     let marked = fs::read(first.join("soak-store/watermark")).unwrap();
     drop(session);
     remove(&first);
-    assert_ne!(marked, unmarked, "the session's watermark holds a mark");
+    assert_ne!(
+        marked,
+        Watermark::default().encode().unwrap(),
+        "the session's watermark holds a mark"
+    );
+    marked
+}
+
+#[test]
+fn a_reset_s_look_behind_a_watermark_of_an_unread_version_refuses_a_plan_over_a_stage_that_holds_bytes()
+ {
+    const EXACT: &str = "watermark.tmp";
+    let unmarked = Watermark::default().encode().unwrap();
+    let marked = marked_watermark("reset-unread-marked");
     let own = under_version(&unmarked, 4);
     let writer = |name: &str| {
         format!(
@@ -5913,15 +5922,8 @@ fn a_reset_s_look_behind_a_watermark_of_an_unread_version_leaves_an_entry_at_the
 fn the_reset_s_look_judges_a_staging_entry_of_the_watermark_as_the_sweep_of_an_open_does() {
     use crate::storage::store::OWNER_ERRNO;
 
-    // A watermark with a mark, as the store of a first session holds it.
-    let first = state("look-marked");
-    let mut session = lock(&first);
-    volume_session(&mut session, "vol-0a").unwrap();
-    let marked = fs::read(first.join("soak-store/watermark")).unwrap();
-    drop(session);
-    remove(&first);
+    let marked = marked_watermark("look-marked");
     let unmarked = Watermark::default().encode().unwrap();
-    assert_ne!(marked, unmarked, "the session's watermark holds a mark");
     let cut = &b"a cut watermark"[..];
     // Each image: the staged bytes, the log's bytes where a log stands, whether the staged file has a second
     // name, the fault the image holds (a failed lookup of the log's user, or a failed sync of the log's file

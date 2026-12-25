@@ -1154,7 +1154,8 @@ impl WatermarkLog for FileLog {
     /// `MAX_SLOTS` slots and so at most `LOAD_LIMIT` bytes. An opened file of another kind, owner, mode or size,
     /// one whose read returns fewer bytes than the length looked at ahead of it,
     /// or one that does not decode, refuses with `InvalidData`, and the error names which of them the load met
-    /// (`Shared` for the owner and mode, [`Unloaded`] for the others). The open's and the read's errors pass as
+    /// (`Shared` for the owner and mode, [`UnreadFormat`] for a header that states a format version outside
+    /// [`READS`], [`Unloaded`] for the others). The open's and the read's errors pass as
     /// they are:
     /// `NotFound` for an absent file, and the open's own error, of no stable kind, for a link at the path. A load
     /// writes nothing.
@@ -1623,8 +1624,8 @@ fn undecoded(bytes: &[u8]) -> io::Error {
     }
 }
 
-/// The condition on which a load or a reload refused the log's file with `InvalidData`, beside the owner and
-/// mode, which `Shared` names, as the error's cause. It displays as that kind does, so the error's text is the
+/// A load or reload reports `Unloaded` as the cause of `InvalidData` for file kind, length, or decoding failures.
+/// `Unloaded` displays the same text as `InvalidData`, so the error's text is the
 /// kind's own with or without the cause, and a caller that names the condition reads it through
 /// [`Unloaded::of`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
