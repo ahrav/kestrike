@@ -186,8 +186,12 @@ pub(crate) fn covered_as<C: Call>(
     let report = match judged {
         Ok(None) => Some(report),
         Ok(Some(rule)) => failed(printed, &report, rule),
-        Err((2, why)) => return usage(&why),
-        Err((_, why)) => return ended(why),
+        Err((exit, why)) => {
+            return match exit {
+                2 => usage(&why),
+                _ => ended(why),
+            };
+        }
     };
     let published = match report {
         Some(report) => state::publish(&dir, &name, &report),
