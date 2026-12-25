@@ -438,7 +438,7 @@ return to the owner.
 
 Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `{wave_handoffs}` (the caps),
 `{wave_window_us}` (the observation window), `{wave_progress_us}` (the progress bound), `{wave_hold_alarm_us}`,
-`{wave_retry_us}` and `{wave_spacing_us}` (`rollout::Bounds::new`). Report freshness is the loop's
+`{wave_retry_us}`, `{wave_spacing_us}` and `{wave_authorization_us}` (the longest life of an authorization: the most its `until_us` may lie above the gate's clock at the tick that takes its command) (`rollout::Bounds::new`). Report freshness is the loop's
 `fresh_periods` times `report_period_us`. A rehearsal that needs an unset value reads `TBD - BLOCKS EXECUTION`.
 
 ### Step 1: Check the zone before the wave
@@ -654,9 +654,9 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   step 4's stop where no action stands abandoned and a re-listed shard's owner is a host of a color the stopped
   release recorded done: a `Start` of the stopped release proposes no restart in such a color. Where the controller's record holds no successful rebuild of the open deploy phase, a phase with no rebuild entry in the record included, or holds behind its last successful rebuild one that the gate refused or whose result the record does not hold, stop and go to the rebuild rule of step 3: the controller sends no command and moves no host outside the gate until its record holds a successful rebuild, and it then enters the step it left again and checks that step's preconditions anew.
 - **Target proof:** the authorization names `{zone_name}` and the wave's color, its target is the release's target
-  digest, its `until_us` lies above the gate's clock, on which the controller mints it, and the release's color
+  digest, its `until_us` lies above the gate's clock and no more than `{wave_authorization_us}` above it, and the release's color
   order holds that color and names each color once. These are the checks of `Gate::start` in
-  `failover/rollout/gate.rs`, which refuses the start `authorization` when one fails. A release names no zone
+  `failover/rollout/gate.rs`, which refuses the start `authorization` when one fails. The gate's clock is the loop's, on which the controller mints the end: `observed_us` of `status.json` prints it at the tick's start (`fn document` in `crates/kestrike-reconciler/src/status.rs`), and the document and the end come from one run of the loop, as [RB-emergency-stop](RB-emergency-stop.md) step 2 states. `observed_at_us`, which the document prints beside it, is the wall clock and no input of the gate: an end minted on it lies decades above the loop's clock, further than `{wave_authorization_us}`, and reads `Refused` with `authorization`. A release names no zone
   and a color order, not one color.
 - **Action:** before any send, apply step 1's format comparison record check to the release this send carries
   and, where the rollout relies on a planned rollback, to that rollback's release against its own record, with step 1's comparison of the rollback's target with each build the `Start` leaves in service, made again with the last deployment check below on the deployment as then read.
