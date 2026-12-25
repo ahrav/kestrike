@@ -224,9 +224,11 @@ first start is the default of every such start, a zone whose running schema is u
 service and a zone's first reconciler start among them, and it is waived only where both schemas are read and
 equal, the executable's read from that executable. A waived check covers the reader alone: it reads no alarm
 catalog at an equal schema. The check gates the install of an executable and holds no start: a start behind a
-stop, a failure or a boot is no first start unless the same change placed another file at the unit's path, and
-where the evaluator holds no reader of the schema a run seals, `status-absent` fires and the service keeps
-running.
+stop, a failure or a boot is no first start unless the same change placed another file at the unit's path.
+Where the evaluator holds no reader of the schema a run seals, the service keeps running, and `status-absent`
+fires only for a writer and zone of which the evaluator accepted a status ahead of the silence. At a zone's
+first start with no reader the row stays quiet: its silence shows no reader, and the check ahead of the install
+is the one guard.
 [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)
 makes that check its own and leaves the status row of an artifact built while the status was a family out of
 its comparison of a listed set with that artifact, so the format comparison record holds that row as left out
