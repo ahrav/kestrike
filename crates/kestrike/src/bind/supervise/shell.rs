@@ -337,10 +337,15 @@ impl Shell<'_> {
                 output = match carried {
                     Output::Start { incarnation, ended } => self.start(incarnation, ended)?,
                     // HAND-OVER-BY-THE-KEEPER: the keeper says which status the publish carries, and a
-                    // publish it names none for is a refused try.
+                    // publish it names none for is a refused try. A cell refuses a publication only while
+                    // its other side holds it for a take, so the thread yields behind a refused try, ahead
+                    // of the next one the core asks for.
                     Output::Publish { incarnation } => {
                         let kept = self.keeper.status(incarnation);
                         let accepted = kept.is_some_and(|status| self.cell.publish(*status));
+                        if !accepted {
+                            std::thread::yield_now();
+                        }
                         self.core.step(Event::Published {
                             incarnation,
                             accepted,
