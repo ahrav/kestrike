@@ -457,7 +457,7 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
 - **Action:** first read the format comparison record and the release descriptor: `TBD - BLOCKS EXECUTION`.
   If either read is incomplete or unavailable, if the record does not match the release id, target digest and
   whole format list entry by entry, or if the record does not show that every listed set matched its artifact
-  in every format family, stop with the current artifact in place and send no `Start`.
+  in every format family, stop with the current artifact in place and send no `Start`. The descriptor's configuration digest and policy number are read by no check of the gate and by no other code of this tree (`Release::configuration` and `Release::policy` in `failover/rollout/gate.rs`): for a release today they are a part of its identity and nothing more. The installed release's id names its whole descriptor, so a `Start` or a `Rollback` of that id that carries another configuration digest or policy number reads `Refused` with `authorization`, a renewal of its authorization included (`Gate::start_head`), and a release that changes either one takes a new release id.
   A rollout relies on a planned rollback where its rollout plan names a rollback release. Record the plan's answer either way, and where the plan gives none or cannot be read, stop the same way. The record that holds the rollout plan and the rollback release id it names: `TBD - BLOCKS EXECUTION`. Where it names one, make the same
   check of that rollback's release against its own format comparison record, which RB-activation step 11
   prepares before the rollout starts. That record must hold a verified set for this release's target digest,
