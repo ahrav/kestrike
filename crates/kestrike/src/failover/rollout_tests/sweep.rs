@@ -456,6 +456,12 @@ fn histories() -> Vec<History> {
             transfer,
             lost,
         ),
+        plain(
+            "a handoff whose target kept a takeover of unknown outcome",
+            Answer::Commit,
+            transfer,
+            taken,
+        ),
         plain("a refused transfer", Answer::Moved, stays, None),
         plain(
             "an unknown transfer that did not commit",
@@ -566,7 +572,7 @@ fn expected(history: &History) -> (Releases, bool, bool) {
     let overtaken = exit(Answer::TakenOver);
     let refused = exit(Answer::Moved) || exit(Answer::Unknown { commit: false });
     let labelled = history.label == Some(Ended::Takeover) && history.schema == 7;
-    let halts = history.moved == Moved::Takeover && (overtaken || labelled);
+    let halts = labelled || (history.moved == Moved::Takeover && overtaken);
     let tickets = refused && history.twist == Twist::Plain;
     let good = history.moved == Moved::Transfer && history.label == Some(Ended::RoleChanged);
     let releases = match history.twist {
@@ -637,5 +643,5 @@ fn the_gate_releases_a_handoff_over_sealed_reports_only_where_the_transfer_moved
             all[0], all[1], all[2], all[3], all[4], all[5]
         );
     }
-    assert_eq!(runs, 22 * 308);
+    assert_eq!(runs, 23 * 308);
 }
