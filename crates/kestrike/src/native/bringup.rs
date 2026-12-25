@@ -708,9 +708,9 @@ pub(crate) trait Stages<P: Platform> {
     /// function on a UIO driver makes the stop unproven, with nothing
     /// opened. The
     /// release calls it for no start
-    /// whose stages hold a claim ([`claims`](Self::claims)): a claiming
-    /// start is allowed its network function alone, and that function's
-    /// stop is its claim's.
+    /// whose stages hold a claim ([`claims`](Self::claims)): the claimed
+    /// function's stop is its claim's, and a controller that such a start
+    /// records beside it is left to its caller's stage.
     fn stop_allowed(
         &mut self,
         env: &Environment,
@@ -752,7 +752,7 @@ pub(crate) trait Stages<P: Platform> {
         reason = "a refused release hands the arena back by value, as the arena's own release does"
     )]
     fn release_arena(&mut self, arena: BufferArena<P>) -> Result<Released, ReleaseBlocked<P>>;
-    /// Claims the network function `mappings` record for a start whose caller claims it, as a hosted start does, ahead of the start's bring-up and so of its environment's native initialization: the inventory is this host's, from this boot, the function stands on `vfio-pci` and shows an ENA's PCI id, and its command register opens by the judged open of its `config`. The stages keep what they claimed for [`stop_function`](Self::stop_function). A claiming start is allowed its network function alone: the claim refuses an inventory that records a storage controller beside it. The bring-up calls this nowhere, so a start whose caller made no claim claims nothing.
+    /// Claims the network function `mappings` record for a start whose caller claims it, as a hosted start does, ahead of the start's bring-up and so of its environment's native initialization: the inventory is this host's, from this boot, the function stands on `vfio-pci` and shows an ENA's PCI id, and its command register opens by the judged open of its `config`. The stages keep what they claimed for [`stop_function`](Self::stop_function). The claim is of the network function alone: it refuses an inventory that records a storage controller beside it. A caller that claims over the network function's record alone and starts over an inventory that records a controller leaves that controller to its caller's stage: under the claim the release makes no stop of it. The bring-up calls this nowhere, so a start whose caller made no claim claims nothing.
     ///
     /// # Errors
     ///

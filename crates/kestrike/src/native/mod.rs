@@ -148,7 +148,10 @@
 //!   ([`CallerStage::claim`]) is none, and a start that holds one is given
 //!   the stop, which then reads its controller as well as its ENI and
 //!   writes the controller only where the stage says that it holds that
-//!   claim ([`CallerStage::holds`]).
+//!   claim ([`CallerStage::holds`]). A caller that claims over the network
+//!   function's record alone and starts over an inventory that records a
+//!   controller leaves that controller to its caller's stage: under the
+//!   claim the release makes no stop of it.
 
 #[cfg(test)]
 mod arena_pool_charge_tests;
