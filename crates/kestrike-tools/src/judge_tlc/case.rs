@@ -399,6 +399,11 @@ fn log_rules(
             listed(&case.ends)
         )));
     }
+    if tla_check::needs_lasso(case) && !tla_check::ends_in_lasso(tlc) {
+        return Err(mismatch(format!(
+            "{name}'s tlc.log records a temporal counterexample with no back-to-state line"
+        )));
+    }
     Ok(distinct)
 }
 

@@ -256,6 +256,11 @@ pub enum OwnerError {
     GetReserve,
     /// Joins are on and a follower cap or the wake allowance is zero.
     Followers,
+    /// Joins are on and `serve.replies` lies below `follow.peer_followers`: a peer's reply ring has fewer entries than the GETs that cap lets one peer hold parked, so the PARKED answers of that many GETs alone can fill it, and an answer that finds it full drops. The check compares the two values alone. It reads the cap as configured, also where `follow.followers` or the peer's request share holds a peer's parked GETs below it, and it leaves unchecked the room for the other replies the ring holds, the entries that emptied answers keep until the ring's head passes them, and the ring's drain.
+    ParkedAnswers {
+        replies: u32,
+        peer_followers: u32,
+    },
     Keys(KeyError),
     /// The PUT grant names a principal outside the peers, or one principal twice.
     Permits(KeyError),
@@ -420,8 +425,10 @@ pub struct RetainedCensus {
     /// among them.
     pub buffers: u32,
     /// Device commands the volume's table still owns: accepted, reserved by a submit whose driver call never
-    /// returned, or cancelled and awaiting their terminal.
+    /// returned, or cancelled and awaiting their terminal, a Report timed out at its deadline among the last.
     pub commands: u32,
+    /// The reservation commands among `commands`, less each Report timed out at its deadline.
+    pub reservations: u32,
     /// Receive-pool buffers that are not free: leased to the owner, posted to the device, or retired.
     pub packets: u32,
 }
@@ -566,6 +573,8 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     armed: bool,
     /// A turn unwound: while the owner is open or its volume lost, later GETs and PUT BEGINs are refused `OwnerUnavailable`; every read keeps its custody, and the flag stays set after a close.
     poisoned: bool,
+    /// The owner's own receive returned its transport closed ([`DatagramError::Closed`]). That arm of the receive is the flag's one write, and the flag stays set for the rest of the attach; a receive that reports a failure sets none.
+    transport_closed: bool,
     /// The tenure's coverage fencing governs FILL admission and INVALIDATE writes. Invalidation returns `InvalidateError::Withdrawn` when `coverage` is `None`.
     coverage: Option<Fencing>,
     warm_read: Option<crate::storage::store::Read<crate::failover::records::ShardRecord>>,
@@ -1355,7 +1364,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// # Errors
     ///
     /// `start` refuses at the first failing check, in this order: `Foreign`, `Caps`, `Requests`, `Puts`, `RunWaiters`,
-    /// `FillCapacity`, `WatermarkFloor`, `GetReserve`, `Followers`, `Geometry`, `Capacity`, `Borrowed`, `Maintenance`, `Batch`, `Entropy`, `Keys`, `Permits`, then `Budget`.
+    /// `FillCapacity`, `WatermarkFloor`, `GetReserve`, `Followers`, `ParkedAnswers`, `Geometry`, `Capacity`, `Borrowed`, `Maintenance`, `Batch`, `Entropy`, `Keys`, `Permits`, then `Budget`.
     /// Each refusal returns `bundle` and `transport` with `budget` unchanged.
     /// `Keys` and `Permits` can also wrap budget failures during their own loads.
     pub fn start(
@@ -1463,6 +1472,17 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         if !config.follow.fits() {
             return refuse(OwnerError::Followers, bundle, transport);
         }
+        let (replies, peer_followers) = (config.serve.replies, config.follow.peer_followers);
+        if config.follow.followers > 0 && replies < peer_followers {
+            return refuse(
+                OwnerError::ParkedAnswers {
+                    replies,
+                    peer_followers,
+                },
+                bundle,
+                transport,
+            );
+        }
         if let Err(error) = FragmentGeometry::new(inputs(&shape)) {
             return refuse(OwnerError::Geometry(error), bundle, transport);
         }
@@ -1477,7 +1497,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             };
             return refuse(error, bundle, transport);
         }
-        // A read the volume was handed over with holds a read operation record after its buffers returned, so the count of live reads is checked beside the buffers: `read_backed` counts only records this owner's GETs get.
+        // A read the volume was handed over with holds a read operation record after its buffers returned, so the count of live reads is checked beside the buffers, and no read admitted ahead of the start holds a read operation record that `read_backed` counts.
         if shape.response_free != shape.response_buffers || shape.read_live != 0 {
             return refuse(OwnerError::Borrowed, bundle, transport);
         }
@@ -1621,6 +1641,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             regrant: true,
             armed: false,
             poisoned: false,
+            transport_closed: false,
             coverage: None,
             warm_read: None,
             published_locally: false,
@@ -1706,6 +1727,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             retained: RetainedCensus {
                 buffers: self.volume.held_buffers(),
                 commands: table.pending + table.abandoned,
+                reservations: table.reservations,
                 packets: self.receive.not_free(),
             },
             ..self.report
@@ -2055,6 +2077,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     #[cfg(test)]
     pub(super) fn live_gets(&self) -> u32 {
         self.serve.live_gets()
+    }
+
+    /// The volume's read operation records a read holds now.
+    #[cfg(test)]
+    pub(super) fn read_live(&self) -> u32 {
+        self.volume.read_shape().read_live
     }
 
     /// See [`ServeCore::lift_get_bound`].
@@ -2558,6 +2586,16 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.is_lost()
     }
 
+    /// Whether the owner's own receive returned its transport closed ([`DatagramError::Closed`]), as the burst
+    /// logic returns it for a link that is down or lost. The receive's arm of a closed transport is the flag's
+    /// one write, and the flag stays set for the rest of the attach: a receive that reports a failure sets none.
+    /// An owner whose admission is closed makes no receive, so a transport that closes behind [`Owner::close`]
+    /// sets none either. The flag changes no admission; the tenure's exit alone reads it
+    /// (`host::serve::ended`).
+    pub fn transport_closed(&self) -> bool {
+        self.transport_closed
+    }
+
     pub(crate) fn observe_loss(&mut self) -> bool {
         self.volume.observe_loss_between_ticks()
     }
@@ -2722,10 +2760,18 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     fn receive_batch(&mut self, now_us: u64) {
-        let got = self
+        let received = self
             .transport
-            .receive(self.receive, &mut self.scratch, &mut self.meta)
-            .unwrap_or(0);
+            .receive(self.receive, &mut self.scratch, &mut self.meta);
+        let got = match received {
+            Ok(got) => got,
+            // A transport that returns `Closed` from a receive carries no datagram again (`DatagramError::Closed`): the burst logic leaves a down or lost link as it is. The tenure's exit reads the flag. A reported failure took nothing on this call and says nothing of the next one.
+            Err(DatagramError::Closed) => {
+                self.transport_closed = true;
+                0
+            }
+            Err(DatagramError::Failed { .. }) => 0,
+        };
         self.report.received += got as u64;
         let end = got.min(self.scratch.len());
         self.drop_as(DropReason::Vacant, (got - end) as u64);

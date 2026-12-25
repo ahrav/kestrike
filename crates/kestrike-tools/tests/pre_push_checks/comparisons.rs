@@ -50,11 +50,13 @@ fn each_destination_compares_complete_findings_with_its_own_base() {
             run.stderr
         );
         assert_eq!(run.stderr.matches(old).count(), 1, "{}", run.stderr);
-        assert!(
-            !pass || run.stderr.find("findings: tip 1, base 1\n") < run.stderr.find(&marked),
-            "{}",
-            run.stderr
-        );
+        if pass {
+            let counts = run
+                .stderr
+                .find("findings: tip 1, base 1\n")
+                .expect("the push prints the line of the two counts");
+            assert!(Some(counts) < run.stderr.find(&marked), "{}", run.stderr);
+        }
         assert_eq!(run.stdout, "");
         let shown = masked(&run.stderr);
         let tip_end = format!("pre-push: {}: {}: N s\n", &head[..12], contract_command());

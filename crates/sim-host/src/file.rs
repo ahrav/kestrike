@@ -198,6 +198,14 @@ fn make_dir_at(parent: &File, name: &OsStr) -> io::Result<()> {
 /// only when sticky, so a component another user plants during the call is
 /// refused by its handle's owner or type.
 pub fn private_dir(path: &Path) -> io::Result<()> {
+    private(path, true)
+}
+
+pub fn existing_private_dir(path: &Path) -> io::Result<()> {
+    private(path, false)
+}
+
+fn private(path: &Path, create: bool) -> io::Result<()> {
     let absolute = if path.is_absolute() {
         path.to_owned()
     } else {
@@ -234,7 +242,7 @@ pub fn private_dir(path: &Path) -> io::Result<()> {
         }
         walked.push(name);
         let opened = match open_dir_at(&dir, name) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            Err(error) if create && error.kind() == io::ErrorKind::NotFound => {
                 match make_dir_at(&dir, name) {
                     Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
                         return Err(error);
@@ -535,6 +543,28 @@ pub(crate) fn scratch(name: &str) -> std::path::PathBuf {
     let _ = fs::remove_dir_all(&dir);
     private_dir(&dir).expect("the directory is created");
     dir
+}
+
+/// A shell opens `path` for writing, so only its process tree holds the
+/// writable descriptor. If a child forked by another thread of this
+/// process inherited that descriptor, an exec of `path` while the child
+/// held it would fail with `ETXTBSY`.
+#[cfg(test)]
+pub(crate) fn script(path: &Path, text: &str) {
+    use std::io::Write as _;
+    let mut shell = std::process::Command::new("sh")
+        .args(["-c", "cat > \"$0\" && chmod 755 \"$0\""])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .expect("a shell starts");
+    let written = shell
+        .stdin
+        .take()
+        .expect("the shell's input")
+        .write_all(text.as_bytes());
+    let ended = shell.wait().expect("the shell ends");
+    assert!(written.is_ok() && ended.success(), "{}", path.display());
 }
 
 #[cfg(test)]
