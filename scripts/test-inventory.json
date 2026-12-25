@@ -6552,7 +6552,7 @@
             "storage::store::sim_tests::an_unknown_reply_window_times_out_its_actor_s_writes_inside_it_and_leaves_reads",
             "storage::store::sim_tests::each_actor_s_requests_count_by_key_and_the_store_counts_the_passed_sum",
             "storage::store::sim_tests::the_store_double_records_the_commit_each_acknowledged_reply_belongs_to",
-            "storage::store::tally_tests::a_batch_that_unwinds_after_a_regression_keeps_the_first_cause",
+            "storage::store::tally_tests::a_batch_that_unwinds_issues_no_request_and_keeps_an_earlier_cause",
             "storage::store::tally_tests::a_create_shard_rerun_counts_its_refused_page_create_and_its_page_reread",
             "storage::store::tally_tests::a_failed_batch_log_write_counts_each_result_it_turned_into_log",
             "storage::store::tally_tests::a_failed_log_write_reads_log_and_is_tallied",

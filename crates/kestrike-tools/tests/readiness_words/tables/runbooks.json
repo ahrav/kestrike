@@ -3478,7 +3478,7 @@
           "declined(self.take_invalidate(session, &header))",
           "let session = |asker: Option<Asker>| asker.map(|asker| (asker.peer, asker.epoch));",
           "&& (asker.is_none() || held.1.is_none() || session(held.1) == session(asker))",
-          "if !self.cover_open() || !in_flight {\n            return Ok(Cover::Done);",
+          "if !self.cover_open() {\n            return Ok(Cover::Done);\n        }\n        let Some(flight) = self.flight_of(page) else {\n            return Ok(Cover::Done);",
           "_ => self.invalidations.clear(),"]},
   {"case": "a_committed_store_runbook_names_the_owner_s_hold_limit_both_acknowledgment_queues_and_the_caller_s_bounded_resend",
    "document": "crates/kestrike/src/net/client.rs",
