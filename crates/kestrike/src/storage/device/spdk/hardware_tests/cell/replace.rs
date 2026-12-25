@@ -228,12 +228,30 @@ pub(crate) fn recorded(
     ordinal: u64,
     open: &Opening,
 ) -> Result<Option<bool>, String> {
-    if exercise.event != Event::Replace || open.open == Opened::Refused {
+    if exercise.event != Event::Replace {
         return Ok(None);
     }
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
-    let change = changed(dir, ordinal, base)?;
-    let former = match ordinal.checked_sub(1) {
+    if exercise.arm == Arm::Event {
+        let name = record_name("check", ordinal);
+        match std::fs::symlink_metadata(dir.join(&name)) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("{name}: {:?}", error.kind())),
+            Ok(_) => return Err(format!("{name} stands: a replace is checked once")),
+        }
+    }
+    if open.open == Opened::Refused {
+        return Ok(None);
+    }
+    let mut made = ordinal;
+    while let Some(before) = made.checked_sub(1).filter(|&before| before > 0) {
+        if opening(dir, before, base)?.is_some() || super::exercise::entered(dir, before, base)? {
+            break;
+        }
+        made = before;
+    }
+    let change = changed(dir, made, base)?;
+    let former = match made.checked_sub(1) {
         Some(before) if before > 0 => opening(dir, before, base)?,
         _ => None,
     };
@@ -249,7 +267,7 @@ pub(crate) fn recorded(
                 code,
                 ..
             } => {
-                Some(*first) == ordinal.checked_sub(1)
+                Some(*first) == made.checked_sub(1)
                     && former.open == Opened::Refused
                     && code == LOST
                     && former.reason_code == LOST
@@ -275,6 +293,31 @@ pub(crate) fn ruled(mut result: Value, recorded: Option<bool>) -> Value {
         result["reason_code"] = "check:4".into();
     }
     result
+}
+
+pub(crate) fn witnessed(
+    exercise: &Exercise,
+    pattern: &super::pattern::Pattern,
+    ledger: &Ledger,
+) -> Result<(), String> {
+    if exercise.event != Event::Replace || exercise.arm != Arm::Event {
+        return Ok(());
+    }
+    if super::rules::unwritten(pattern, ledger).is_some() {
+        return Err("the ledger does not hold the pattern's whole fill".to_owned());
+    }
+    let mut last = vec![None; usize::try_from(pattern.keys).unwrap_or(0)];
+    for line in &ledger.lines {
+        if let Some(slot) = last.get_mut(line.key as usize) {
+            *slot = Some(line.op);
+        }
+    }
+    for (op, left) in [(Op::Invalidate, "invalidated"), (Op::Fill, "live")] {
+        if !last.contains(&Some(op)) {
+            return Err(format!("the ledger leaves no key {left}"));
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn invalidated(event: Event, ledger: &Ledger, keys: u64) -> Vec<u64> {
@@ -736,16 +779,54 @@ fn between(var: super::commands::Var<'_>, intent: &Intent) -> Result<(), Unsuper
 pub(crate) type Pass<'p> = &'p dyn Fn(super::commands::Var<'_>) -> i32;
 
 #[cfg(test)]
+pub(crate) fn finished_of(base: &Base) -> Option<String> {
+    let dir = base.state.as_path();
+    let serial = standing(dir, base)?;
+    unfinished(base).ok()?;
+    let intents = ordinals(dir, INTENT).ok()?;
+    (intents.into_iter())
+        .filter_map(|ordinal| intended(dir, ordinal, base).ok().flatten())
+        .find(|intent| intent.successor == serial)
+        .map(|intent| intent.volume)
+}
+
+#[cfg(test)]
+fn finished(var: super::commands::Var<'_>) -> Option<String> {
+    let exercise = Exercise::read(var).ok()?;
+    let held = super::commands::state_held(&exercise.base.state, 0).ok()?;
+    finished_of(&Base {
+        state: super::commands::pinned(&held),
+        ..exercise.base
+    })
+}
+
+#[cfg(test)]
+pub(crate) type Between<'b> = (
+    &'b dyn Fn() -> Option<String>,
+    &'b dyn Fn(&Intent) -> Result<(), Unsuperseded>,
+);
+
+#[cfg(test)]
 pub(crate) fn started_by(
     var: super::commands::Var<'_>,
     pass: Pass<'_>,
     (named, successor): (&str, Result<Option<String>, String>),
-    between: &dyn Fn(&Intent) -> Result<(), Unsuperseded>,
+    (finished, between): Between<'_>,
 ) -> i32 {
     let successor = match successor {
         Ok(successor) => successor,
         Err(reason) => return super::commands::exited(2, &reason),
     };
+    let under = |volume: &str| {
+        let volume = std::ffi::OsString::from(volume);
+        pass(&|name| match name == named {
+            true => Some(volume.clone()),
+            false => var(name),
+        })
+    };
+    if let Some(volume) = successor.as_ref().and_then(|_| finished()) {
+        return under(&volume);
+    }
     ADMITTED.set(None);
     REPORTED.set(false);
     SUCCESSOR.set(successor);
@@ -758,11 +839,7 @@ pub(crate) fn started_by(
     if let Some((exit, why)) = told(between(&intent)) {
         return super::commands::exited(exit, &why);
     }
-    let volume = std::ffi::OsString::from(&intent.volume);
-    pass(&|name| match name == named {
-        true => Some(volume.clone()),
-        false => var(name),
-    })
+    under(&intent.volume)
 }
 
 #[cfg(test)]
@@ -771,5 +848,10 @@ pub(crate) fn started(
     pass: Pass<'_>,
     volume: (&str, Result<Option<String>, String>),
 ) -> i32 {
-    started_by(var, pass, volume, &|intent| between(var, intent))
+    started_by(
+        var,
+        pass,
+        volume,
+        (&|| finished(var), &|intent| between(var, intent)),
+    )
 }
