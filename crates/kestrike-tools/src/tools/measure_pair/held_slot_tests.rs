@@ -32,7 +32,9 @@ const FIRST_SATURATION_GET: u64 = 8 + 30;
 
 /// The driver's stand-in with one call kept back: the GET or the PUT of the token `kept` is
 /// admitted, held for `hold_us` microseconds of the stand-in's clock and then handed over as
-/// failed, by no owner. Every other call is the stand-in's.
+/// failed, by no owner. Every other call of a request, of a turn and of a clock is the
+/// stand-in's; it keeps the interface's provided body of a phase's bound, so its phase lines
+/// state no count of the poll's turns.
 struct Holding {
     stand_in: StandIn,
     kept: u64,
@@ -73,6 +75,7 @@ impl Client for Holding {
                 token,
                 decision: Decision::Failed,
                 owner: None,
+                engine_us: None,
             });
         }
     }
@@ -92,7 +95,8 @@ impl Client for Holding {
 
 /// The lines of the file the driver writes for `workload` on a stand-in that holds the call of
 /// the token `kept.0` for `kept.1` microseconds, and on the stand-in alone where `kept` is
-/// `None`.
+/// `None`. The driver is stated as a build without debug assertions that linked no native
+/// install, so each line the command prints of the file carries the mark `no_install`.
 fn driven(workload: &str, kept: Option<(u64, u64)>) -> Vec<String> {
     let workload = Workload::read(workload.as_bytes()).expect("the workload reads");
     let mut taped = Vec::new();
@@ -118,7 +122,7 @@ fn driven(workload: &str, kept: Option<(u64, u64)>) -> Vec<String> {
         due: None,
     };
     let mut samples = Vec::new();
-    let closed = drive(&mut client, &tape, false, &mut samples);
+    let closed = drive(&mut client, &tape, false, None, &mut samples);
     assert!(closed.is_ok(), "the run closes: {closed:?}");
     let samples = String::from_utf8(samples).expect("the samples file is UTF-8");
     samples.lines().map(str::to_owned).collect()
@@ -155,7 +159,7 @@ fn a_throughput_row_gives_a_note_where_other_outcomes_held_its_phase_s_slots() {
     let line = |value: u64, low: u64, high: u64| {
         format!(
             "MEASURE {{\"target\": \"io2-served.hit-throughput\", \"value\": {value}, \"low\": {low}, \
-             \"high\": {high}}}"
+             \"high\": {high}, \"members\": {{\"no_install\": 1}}}}"
         )
     };
     let note = |held_us: u64| {
@@ -217,7 +221,7 @@ fn the_fills_throughput_row_gives_a_note_where_a_failed_put_held_the_load_s_slot
     let under = driven(&workload, Some((0, 52_000)));
     let (ended, record) = recorded(&desk, &under, "under.json");
     let line = "MEASURE {\"target\": \"io2-served.fill-throughput\", \"value\": 121551, \"low\": 63269, \
-                \"high\": 128973}";
+                \"high\": 128973, \"members\": {\"no_install\": 1}}";
     assert!(
         ended.out.lines().any(|found| found == line),
         "{}",

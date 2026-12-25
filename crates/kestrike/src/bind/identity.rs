@@ -35,6 +35,7 @@ use super::changes::{Changes, Pass};
 use super::held_directory::Place;
 use super::host::{Host, MOUNT_TABLE_BYTES, device_number, is_cache_volume, serial_of};
 use super::kind::{DeviceKind, DeviceRequest, is_serial};
+use super::mappings::canonical_bdf;
 use super::tool::{Word, raw};
 use super::walk::{Directory, Node, RECORDS, Unanswered, traces_every_process};
 use crate::failover::records::Reach;
@@ -139,6 +140,15 @@ const _: () = {
         i += 1;
     }
 };
+
+/// `identities` yields the rows of the identity table, each as the device
+/// kind, the model text the controller reports and its PCI (vendor ID,
+/// device ID) pair.
+pub fn identities() -> impl Iterator<Item = (DeviceKind, &'static str, (u16, u16))> {
+    IDENTITIES
+        .iter()
+        .map(|row| (row.kind, row.identity.model, row.identity.pci))
+}
 
 /// For a (`kind`, `pci`) pair outside [`IDENTITIES`], [`Reach::Shared`] treats the device as reachable from several
 /// hosts.
@@ -2388,6 +2398,65 @@ impl Host {
     /// table read now; `None` when a mount covers it or it cannot be read.
     pub(super) fn kernel_text(&self, entry: &Path) -> Option<String> {
         Self::read(self.kernel(entry).ok()?)
+    }
+
+    /// The `config` and `reset` attributes of the PCI function at `bdf`, in
+    /// that order, each the kernel's own as [`shown`](Self::shown) judges
+    /// it under one read of the calling thread's mount table. The native
+    /// port opens the function through the two paths: it proves its stop
+    /// by a clear of bus mastering that it writes to `config` and reads
+    /// back from it, and it counts one write to `reset` as the function's
+    /// reset, so a mount over either takes the write in the function's
+    /// place.
+    ///
+    /// The judgment covers the two paths under the table as read here. A
+    /// caller that opens them reads the file type and the file system of
+    /// each descriptor itself.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput`, ahead of the table's read, where `bdf` is no
+    /// canonical PCI address: both paths are built from it, and a string of
+    /// another form names another directory than one function's. Otherwise
+    /// an error of a kind other than `NotFound`: that of
+    /// [`mount_table`](Self::mount_table) for a table that cannot be read,
+    /// that of [`Mounts::of`] for a table it rejects, and that of
+    /// [`shown`](Self::shown) where a mount covers either attribute.
+    pub(crate) fn function_attributes(&self, bdf: &str) -> io::Result<(PathBuf, PathBuf)> {
+        let [config, reset] = self.function_entries(bdf, ["config", "reset"])?;
+        Ok((config, reset))
+    }
+
+    /// The `config` attribute of the PCI function at `bdf` alone, the kernel's own as [`shown`](Self::shown) judges it under one read of the calling thread's mount table. A caller that clears the function's bus mastering and reads the clear back needs `config` and nothing else of the function, so this judges no other entry: a mount over the function's `reset` refuses [`function_attributes`](Self::function_attributes) and not this.
+    ///
+    /// # Errors
+    ///
+    /// As [`function_attributes`](Self::function_attributes), for `config` alone.
+    pub(crate) fn function_config(&self, bdf: &str) -> io::Result<PathBuf> {
+        let [config] = self.function_entries(bdf, ["config"])?;
+        Ok(config)
+    }
+
+    /// The entries `names` of the PCI function at `bdf`, in their order, each judged by [`shown`](Self::shown) under one read of the calling thread's mount table, which follows the check of the address.
+    fn function_entries<const N: usize>(
+        &self,
+        bdf: &str,
+        names: [&str; N],
+    ) -> io::Result<[PathBuf; N]> {
+        if !canonical_bdf(bdf) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("function address {bdf:?} is not a canonical PCI address"),
+            ));
+        }
+        let table = self.mount_table()?;
+        let mounts = Mounts::of(&table, self)?;
+        let function = self.pci(bdf);
+        let entries = names.map(|name| function.join(name));
+        for entry in &entries {
+            self.shown(&mounts, entry)?;
+        }
+        Ok(entries)
     }
 
     /// Candidates are mounts that path lookup reaches and whose mount points

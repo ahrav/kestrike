@@ -20,13 +20,17 @@ fn without(id: &str) -> serde_json::Value {
     catalog
 }
 
-/// A clean settle fires no row; a full census fires its census rows and the lost hosts' silence; the attach-closed
+/// A clean settle states no row; a full census fires its census rows and the lost hosts' silence; the attach-closed
 /// layout fires `attach-closed` with the self-suspicion three lost hosts bring. Each run's alarm verdict passes, and
 /// every status the oracle reads is one of the reconciler actors' ticks: the statuses sealed equal the loops' ticks,
 /// and no writer refused a tick. With `census-refused-full` or `attach-closed` removed from the evaluated catalog
 /// the oracle fails its scenario by `ALARM_SET` ("the fired alarm rows differ from the scenario's expected set"),
 /// naming the row missing; judged against the empty set under the shipped catalog the same run fails with every
 /// row of its set extra; and the clean run passes under a catalog without `host-silent`, a row it never fires.
+/// Every judged run also fires `owner-stalled`, which the oracle joins to each stated set ([`alarms::IDLE`]): the
+/// clean run fails under a catalog without that row, which reads it missing, and under the shipped catalog it
+/// fails the same way over its own records cut ahead of the row's first firing, so the pass rests on a firing the
+/// run's records give and not on the join.
 #[test]
 fn each_scenario_fires_its_named_rows_and_a_removed_row_fails_by_the_rule_text() {
     let cases = [
@@ -61,6 +65,30 @@ fn each_scenario_fires_its_named_rows_and_a_removed_row_fails_by_the_rule_text()
                 judged,
                 Verdict::Pass,
                 "{scenario:?} without a row it never fires"
+            );
+            let idle = alarms::judged(log, &without("owner-stalled"), expected, true);
+            let text = "the fired alarm rows differ from the scenario's expected set";
+            let missing = "missing [\"owner-stalled\"] extra []".to_owned();
+            assert_eq!(
+                idle,
+                Verdict::Fail(text, missing.clone()),
+                "{scenario:?} without the row every judged run fires"
+            );
+            let shipped = catalog();
+            let (inputs, _) = alarms::inputs(log);
+            let first = (alarms::fired(&shipped, &inputs).iter())
+                .filter(|fired| fired.row == "owner-stalled")
+                .map(|fired| fired.at_us)
+                .min()
+                .expect("the settle fires owner-stalled");
+            let mut short = log.clone();
+            short.sealed.retain(|sealed| sealed.at_us < first);
+            let held = |source| short.sealed.iter().any(|sealed| sealed.source == source);
+            assert!(held(Source::Report) && held(Source::Status), "{scenario:?}");
+            assert_eq!(
+                alarms::judged(&short, &shipped, expected, true),
+                Verdict::Fail(text, missing),
+                "{scenario:?} cut ahead of the row's first firing"
             );
             continue;
         };
@@ -379,6 +407,18 @@ fn member(report: &Report) -> Verdict {
     }
 }
 
+/// The takeover fence orders the loop's read of the restart tenure between the two reads that
+/// `target-takeover-unread-by-the-loop` compares.
+fn stated(config: &Config) -> Verdict {
+    use super::handoff_faults::HandoffFault;
+    match config.scenario {
+        Scenario::HandoffFault(HandoffFault::UnreadTakeover) => {
+            Verdict::Unrun(hosts::TAKEOVER_UNREAD)
+        }
+        _ => Verdict::Pass,
+    }
+}
+
 /// Whether `report`'s credit ([`Report::credit`]) is the one its scenario states on root 1. The credit reads what
 /// [`member`] leaves out: a serving-duty exit the scenario does not script, every named verdict, and each verdict
 /// the scenario judges that is still open. A scenario's credit passes, but for seven: the foreign registrant and
@@ -397,6 +437,9 @@ fn credited(report: &Report) -> bool {
         | Scenario::RecordNamespace
         | Scenario::ReconcilerNamespace
         | Scenario::ReconcilerRegressed => credit == Verdict::Unrun(super::HOSTILE),
+        Scenario::HandoffFault(super::handoff_faults::HandoffFault::UnreadTakeover) => {
+            credit == stated(&report.config)
+        }
         _ => credit == Verdict::Pass,
     }
 }
@@ -509,7 +552,8 @@ fn the_standby_target_witness_reads_the_exception_row_of_s5() {
     assert_eq!(fleet.recon.past_target, 1, "s5's Past row");
 }
 
-/// Every scenario of the fleet on root 1, each run once: a scenario that states its set fires exactly it, holds its
+/// Every scenario of the fleet on root 1, each run once: a scenario that states its set fires exactly it joined with
+/// the rows of [`alarms::IDLE`], holds its
 /// required outcome and witnesses, and for the standby-target scenario F5, on the same report ([`member`]), earns
 /// the credit it states there ([`credited`]), and prints one line; the restart scenario, whose hosts run no agent and seal no report, reads not run; the
 /// dependency-fault scenarios and the owner-path cells, which state no set, read not judged. The fleet verdict over all of them reads
@@ -547,7 +591,7 @@ fn every_scenario_fires_its_expected_alarm_set_on_its_scheduled_root() {
                 // The member counts only when the scenario's own outcome and witnesses hold on the same report, and
                 // when no verdict or unscripted exit moved its credit off the one the scenario states.
                 let reached = member(&report);
-                assert_eq!(reached, Verdict::Pass, "{name}: {}", report.summary());
+                assert_eq!(reached, stated(&config), "{name}: {}", report.summary());
                 assert!(credited(&report), "{name}: {}", report.summary());
                 if loses_a_volume(config.scenario) {
                     holds_shard_silent_to_its_ground(&name, &config, &report);
@@ -579,7 +623,13 @@ fn every_scenario_fires_its_expected_alarm_set_on_its_scheduled_root() {
     let text = "the fired alarm rows differ from the scenario's expected set";
     let shipped = catalog();
     let lost = run_shared(&Config::double_loss(1)).expect("a run that ends");
-    let wider = Expected::Rows(&["host-silent", "need-fresh", "shard-silent", "volume-lost"]);
+    let wider = Expected::Rows(&[
+        "host-silent",
+        "need-fresh",
+        "owner-attach-ended",
+        "shard-silent",
+        "volume-lost",
+    ]);
     let missing = alarms::judged(&lost.alarm_log, &shipped, wider, true);
     let at = "missing [\"volume-lost\"] extra []".to_owned();
     assert_eq!(missing, Verdict::Fail(text, at));
@@ -789,7 +839,8 @@ fn the_unknown_bump_scenario_fires_unknown_recovery_write_and_its_control_fails_
 /// lands in the hosts' report period, and the run reaches the row's window of six statuses (`shard-silent`). Under
 /// `HeldNoRecovery` (code 100) at s3 the held entry carries no recovery attempt and `hold-device` reads missing;
 /// under `LostListedHealthy` (code 101) at s3 the zone double lists the lost volume healthy, so `volume-lost` reads
-/// missing.
+/// missing and `owner-attach-ended` fires beyond the set. The loss flip ends the displaced owner's entry after the
+/// fence's detach and two settled listings.
 #[test]
 fn the_lone_volume_loss_fires_hold_device_and_volume_lost_and_their_controls_fail_them() {
     let rule = "the fired alarm rows differ from the scenario's expected set";
@@ -800,7 +851,22 @@ fn the_lone_volume_loss_fires_hold_device_and_volume_lost_and_their_controls_fai
     let unrecorded = planted_set(config, Plant::HeldNoRecovery, hosts::FAULTED);
     assert_eq!(unrecorded, "missing [\"hold-device\"] extra []");
     let listed = planted_set(config, Plant::LostListedHealthy, hosts::FAULTED);
-    assert_eq!(listed, "missing [\"volume-lost\"] extra []");
+    assert_eq!(
+        listed, "missing [\"volume-lost\"] extra [\"owner-attach-ended\"]",
+        "the zone lists the lost volume healthy, so the loop replaces nothing: behind the takeover fence's End, \
+         Detach and mark of H3, H0's takeover holds on the lost device for the rest of the run, and s3 has no live \
+         owner past six statuses"
+    );
+    let report = run_shared(&config).expect("a run that ends");
+    let narrower = Expected::Rows(&["hold-device", "volume-lost"]);
+    let judged = alarms::judged(
+        &report.alarm_log,
+        &catalog(),
+        narrower,
+        config.scenario.repairs(),
+    );
+    let extra = "missing [] extra [\"shard-silent\"]";
+    assert_eq!(judged, Verdict::Fail(rule, extra.to_owned()));
 }
 
 /// The correlated loss fires its stated set: s3's volume is lost while s4's reads impaired, so the zone loop holds
@@ -878,7 +944,7 @@ fn each_replace_cell_fires_shard_silent_exactly_where_s0_reads_silent_for_the_ro
     let rule = "the fired alarm rows differ from the scenario's expected set";
     assert_eq!(alarms::ALARM_SET, rule);
     let window = window_of("shard-silent");
-    let (mut short, mut filled, mut wrong) = (0, 0, Vec::new());
+    let (mut unsilent, mut filled, mut wrong) = (0, 0, Vec::new());
     for cell in super::volumes::ReplaceCell::all() {
         let name = cell.name();
         let config = Config::replace(1, cell);
@@ -887,7 +953,7 @@ fn each_replace_cell_fires_shard_silent_exactly_where_s0_reads_silent_for_the_ro
         let read = cell_reading(&report, &inputs, refused);
         match read.silent {
             Some(silent) if silent >= window => filled += 1,
-            Some(silent) if silent > 0 => short += 1,
+            Some(0) => unsilent += 1,
             _ => {}
         }
         if !read.defects.is_empty() {
@@ -900,8 +966,8 @@ fn each_replace_cell_fires_shard_silent_exactly_where_s0_reads_silent_for_the_ro
         wrong.len()
     );
     assert!(
-        short > 0 && filled > 0,
-        "{short} cells read s0 silent short of the window and {filled} for it"
+        unsilent > 0 && filled > 0,
+        "{unsilent} cells read s0 silent on no status and {filled} for the window"
     );
 }
 
@@ -1070,20 +1136,34 @@ fn a_replace_cell_whose_statuses_two_writers_seal_fails_its_reading_ahead_of_its
 }
 
 #[test]
-fn a_short_replace_cell_fails_its_reading_with_its_silent_statuses_removed_or_uncounted() {
+fn a_replace_cell_fails_its_reading_with_its_silent_statuses_removed_uncounted_or_one_short() {
     let (report, inputs) = legal_replace_cell("replace-replacement-acknowledged");
     let (silent, _) = silent_inputs(&report, &inputs);
-    assert!(!silent.is_empty() && silent.len() < window_of("shard-silent"));
+    let window = window_of("shard-silent");
+    assert!(silent.len() >= window);
     let removed = inputs_without(&inputs, &silent);
     assert_eq!(removed.len(), inputs.len() - silent.len());
     let read = cell_reading(&report, &removed, 0);
-    assert_eq!((read.silent, read.kinds()), (Some(0), vec![Defect::Run]));
+    let wanted = (Some(0), vec![Defect::Run, Defect::Stated]);
+    assert_eq!((read.silent, read.kinds()), wanted);
+    let shipped = catalog();
+    for (kept, fires) in [(window - 1, 0), (window, 1)] {
+        let cut = inputs_without(&inputs, &silent[kept..]);
+        assert_eq!(
+            firings(&shipped, &cut, "shard-silent").len(),
+            fires,
+            "{kept}"
+        );
+        let read = cell_reading(&report, &cut, 0);
+        assert_eq!(read.silent, Some(kept));
+        assert_eq!(read.kinds().contains(&Defect::Stated), fires == 0, "{kept}");
+    }
     let mut uncounted = inputs.clone();
     for &input in &silent {
         status_view(&mut uncounted, input)["zones"][0]["classes"]["silent"] = 0.into();
     }
     let read = cell_reading(&report, &uncounted, 0);
-    let wanted = (Some(silent.len()), vec![Defect::Count]);
+    let wanted = (Some(silent.len()), vec![Defect::Count, Defect::Firing]);
     assert_eq!((read.silent, read.kinds()), wanted);
 }
 
@@ -1914,9 +1994,10 @@ fn a_due_report_a_hosts_writer_refuses_in_a_run_fails_the_alarm_verdict() {
     assert_eq!(alarms::verdict(&sealed, &config), Verdict::Pass);
 }
 
-/// The catalog rows, in catalog order, that no judged scenario's expected set holds: the fleet's alarm oracle
-/// judges each of them by its absence alone, as an extra row of a run that fires it.
-const UNJUDGED: [&str; 36] = [
+/// The catalog rows, in catalog order, that no judged scenario's expected set holds and that [`alarms::IDLE`] does
+/// not hold: the fleet's alarm oracle judges each of them by its absence alone, as an extra row of a run that fires
+/// it.
+const UNJUDGED: [&str; 46] = [
     "hold-recorded-holder",
     "hold-no-holder",
     "hold-store",
@@ -1936,13 +2017,17 @@ const UNJUDGED: [&str; 36] = [
     "mutation-backlog-full",
     "suffix-backlog-full",
     "publication-stuck",
+    "capture-side-list",
     "enumeration-unlisted",
     "replacement-exhausted",
     "report-schema",
     "stale-serving",
+    "shard-recovering",
     "sources-unread",
     "attach-failed",
+    "fence-foreign",
     "status-absent",
+    "status-late",
     "budget-attempts",
     "budget-generation",
     "budget-lsn",
@@ -1951,15 +2036,23 @@ const UNJUDGED: [&str; 36] = [
     "withdrawn-unverified",
     "fresh-held-operator",
     "instances-unread",
+    "volumes-unread",
     "warm-up-unended",
     "enrolling-past-stuck-bound",
+    "standby-silent",
+    "retirement-parked-fresh",
+    "fresh-refused",
+    "owner-ended-fault",
+    "metadata-unsupported",
 ];
 
-/// The shipped catalog's rows, in catalog order, that no expected set of `listed` holds.
+/// The shipped catalog's rows, in catalog order, that the set of no scenario of `listed` holds, each stated set
+/// joined with the rows of [`alarms::IDLE`] as the oracle joins it. A list in which no scenario states a set judges
+/// no row, the rows of [`alarms::IDLE`] included.
 fn unjudged(listed: &[(String, Config)]) -> Vec<String> {
     let stated: BTreeSet<&str> = (listed.iter())
         .filter_map(|(_, config)| match alarms::expected(config) {
-            Expected::Rows(rows) => Some(rows.iter().copied()),
+            Expected::Rows(rows) => Some(rows.iter().chain(alarms::IDLE).copied()),
             Expected::NotJudged => None,
         })
         .flatten()
@@ -1977,11 +2070,16 @@ fn unjudged(listed: &[(String, Config)]) -> Vec<String> {
 /// scenario's root-1 configuration, are the written list `UNJUDGED`, so a catalog row that enters or leaves the union
 /// of the stated sets, a new row no set states included, changes the list by name. The control drops the
 /// standby-target scenario, the one scenario whose set holds `no-standby-past-target`, and the computed list gains
-/// exactly that row.
+/// exactly that row. Over no scenario at all the list is the whole catalog, `owner-stalled` included: the rows of
+/// [`alarms::IDLE`] are judged only where a scenario states a set.
 #[test]
 fn the_catalog_rows_no_judged_scenario_expects_are_the_written_list() {
     let listed = scenarios();
     assert_eq!(unjudged(&listed), UNJUDGED);
+    let every = unjudged(&[]);
+    let shipped = catalog();
+    assert_eq!(every.len(), shipped["rows"].as_array().unwrap().len());
+    assert!(every.iter().any(|row| row == "owner-stalled"));
     let without: Vec<(String, Config)> = (listed.into_iter())
         .filter(|(_, config)| config.scenario != Scenario::PastTarget)
         .collect();

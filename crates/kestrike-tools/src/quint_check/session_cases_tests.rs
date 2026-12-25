@@ -1,7 +1,6 @@
 //! The family's reach cases against the least traces recorded from one-worker runs of the pinned checker,
 //! and the refusals of a model whose witness declarations and the table's names differ.
 
-use std::fs;
 use std::path::Path;
 
 use super::cases;
@@ -13,8 +12,8 @@ use crate::quint_check::{Case, DISPATCH, Refused, SessionModel, judge};
 use crate::red_green::tree::blob_id;
 
 fn model() -> String {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../quint/session.qnt");
-    fs::read_to_string(path).unwrap()
+    let quint = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../quint");
+    crate::quint_check::sweep_tests::source_text(&quint, "session.qnt")
 }
 
 /// `model` with `line` as the last line of its module, ahead of the closing brace.

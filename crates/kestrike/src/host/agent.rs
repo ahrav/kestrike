@@ -57,24 +57,6 @@
 //!   reads any reply. After an accepted sync moves or removes a prober, its bindings pass only an ALIVE reply, so
 //!   a DEAD or UNKNOWN reading counts only in the partition where the probe was requested. [`Watch::probe`] takes
 //!   that ALIVE veto while the last sync places the prober outside the suspect's partition and refuses it otherwise.
-//! - REPORT-PER-PERIOD: the agent seals a schema-3 report through its [`Writer`] at the first turn and at each turn
-//!   once the writer's period has passed, with one entry per fresh status that carries a report entry naming its
-//!   own volume, shard and tenure, and one entry per latched final held status (HELD-RESTART-LATCH), so a host whose
-//!   processes send no such entry seals an empty report. The
-//!   entries of the last sync's roles come first and a report holds [`MAX_ENTRIES`], so the entry of a role the
-//!   sync no longer lists takes a place only when every listed role's entry has one. A heartbeat holds one entry per
-//!   fresh status with an activated tenure, up to [`beat::MAX_ENTRIES`], under the same order: the entry of a role
-//!   the sync no longer lists takes a place only when every listed role's entry has one.
-//!   Parking ends the tenure. The agent seals a parked status's entry when the entry names the status's volume and
-//!   shard. A waiting process's `Standby` status carries no tenure, and the agent seals its entry when the status
-//!   and the entry hold no tenure and the entry names the status's volume and shard with no serving state and the
-//!   role `Standby` or `Unrecorded`; such an entry counts toward no owned role in the producer-missing gauge, and a
-//!   `Standby` status gives no heartbeat entry, no progress credit and no baseline, whatever tenure it names. The
-//!   producer-missing gauge counts the owned roles of the last
-//!   accepted sync with no sealed entry of a phase other than `Standby`, and reads unavailable before the first
-//!   accepted sync. A seal the writer refuses reports its [`SealError`] in
-//!   [`Outputs::seal_refused`], and the next turn tries again. [`Outputs::deliver`] hands the sealed bytes to a [`ReportSink`]
-//!   unchanged.
 //! - HELD-RESTART-LATCH: the final status of a restart held after a bump whose reply is unknown
 //!   ([`held_status`](super::recover::held_status)) latches for its volume, outside the freshness rule, and each
 //!   report seals its diagnostic entry while the latch stands; the entry seals from the latch alone and credits no
@@ -119,7 +101,8 @@ use crate::failover::detect::probe::{self, Keyed, Message, ProbeError, ProbeKey}
 use crate::failover::records::{self, Host, ShardRecord, VolumeId};
 use crate::failover::report::{
     BuildIdentity, Detector, Ended, Gauge, Headroom, Health, HostState, MAX_ENTRIES, Members,
-    Phase, RecordedRole, SealError, VolumeEntry, Writer, held_tenure, producer_missing,
+    Phase, RecordedRole, RecoveryCheck, RecoveryOutcome, SealError, VolumeEntry, Writer,
+    held_tenure, producer_missing,
 };
 use crate::failover::retire::Target;
 use crate::failover::zone_loop::directory::{HostProjection, Projection};
@@ -129,6 +112,10 @@ use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, VolumeState}
 pub const RESTART_GRACE_US: u64 = 60_000_000;
 /// The status staleness bound, three status periods.
 pub const STALE_US: u64 = 3 * STATUS_US;
+// The zone loop reads a named standby silent only past the time a restarted wait takes to seal its entry again
+// (SILENT-STANDBY in `failover::zone_loop::silent`), which it holds as one constant beside its own timers.
+const _: () =
+    assert!(crate::failover::zone_loop::config::STANDBY_WAIT_US == RESTART_GRACE_US + STALE_US);
 /// The detector's self-suspicion threshold, 3.
 pub const SELF_SUSPECT: usize = 3;
 /// The observer class of every indirect prober's vote. The directory names no class per host, so every host
@@ -679,17 +666,36 @@ impl Agent {
         let entries: Vec<VolumeEntry> = (sealed().filter(listed))
             .chain(sealed().filter(|status| !listed(status)))
             .filter_map(|status| {
-                let entry = Self::own_entry(status)?;
-                Some(VolumeEntry {
+                let mut own = Self::own_entry(status)?;
+                if own.waiting_takeover() {
+                    let waited = status.sampled_us.and_then(|at| now.checked_sub(at));
+                    let age = own.recovery.age_us.zip(waited);
+                    own.recovery.age_us = age.and_then(|(age, waited)| age.checked_add(waited));
+                }
+                let entry = VolumeEntry {
                     phase: Some(status.phase),
                     ended: status.ended,
-                    ..entry
-                })
+                    ..own
+                };
+                entry.encode().is_ok().then_some(entry)
             })
             .take(MAX_ENTRIES)
             .collect();
         // A waiting process's entry and a final held entry, a held restart's or a held load's, whose process has ended,
-        // produce no owned role's entry.
+        // produce no owned role's entry. Neither does the final entry of an incarnation that ended ahead of serving
+        // (EARLY-END in `recover`), whose process has ended too: an entry with no tenure whose phase is none of
+        // `Standby`, `Parked` and `Held`.
+        #[cfg(test)]
+        let credited = tests::early_credit();
+        #[cfg(not(test))]
+        let credited = false;
+        let ended_early = |entry: &VolumeEntry| {
+            let stands = matches!(
+                entry.phase,
+                Some(Phase::Standby | Phase::Parked | Phase::Held)
+            );
+            entry.tenure.is_none() && !stands && !credited
+        };
         let produced = (self.owned.as_ref()).map(|owned| {
             producer_missing(owned.iter().map(|&(shard, volume)| {
                 (entries.iter()).any(|entry| {
@@ -698,6 +704,7 @@ impl Agent {
                         && !entry.held_restart()
                         && !entry.held_unsent()
                         && !entry.held_load()
+                        && !ended_early(entry)
                 })
             }))
         });
@@ -730,11 +737,14 @@ impl Agent {
                         .is_some_and(|target| entry.tenure == held_tenure(target))
                     && (entry.held_restart() || entry.held_unsent() || entry.held_load())
             }
+            None if status.phase == Phase::Standby && entry.tenure.is_some() => {
+                entry.waiting_takeover()
+            }
             None => status.phase == Phase::Parked || entry.tenure.is_none(),
         };
         let waiting = status.phase != Phase::Standby
             || (status.tenure.is_none()
-                && entry.tenure.is_none()
+                && (entry.tenure.is_none() || entry.waiting_takeover())
                 && entry.serving.is_none()
                 && matches!(
                     entry.role,
@@ -1012,8 +1022,9 @@ impl Agent {
             let status = &kept.status;
             let held = status.phase == Phase::Held
                 || (status.ended == Some(Ended::Held) && status.phase != Phase::Serving);
-            let silent = now.saturating_sub(kept.at) > grace
-                && !matches!(status.phase, Phase::Parked | Phase::Closing);
+            let exempt = matches!(status.phase, Phase::Parked | Phase::Closing)
+                && !Self::unheld_park(status);
+            let silent = now.saturating_sub(kept.at) > grace && !exempt;
             held || silent
         };
         let named = |kept: &Received| {
@@ -1027,6 +1038,18 @@ impl Agent {
 
     fn grace(&self) -> u64 {
         self.grace_us
+    }
+
+    fn unheld_park(status: &Status) -> bool {
+        let unheld = |entry: VolumeEntry| {
+            entry.tenure.is_none()
+                && entry.recovery.outcome == Some(RecoveryOutcome::Refused)
+                && entry.recovery.check == Some(RecoveryCheck::Unheld)
+                && entry.role == Some(RecordedRole::Owner)
+        };
+        status.phase == Phase::Parked
+            && status.ended == Some(Ended::Refused)
+            && Self::own_entry(status).is_some_and(unheld)
     }
 
     /// Sets the restart grace. Three reads compare it with timestamps the agent already holds. `sync` keeps a status

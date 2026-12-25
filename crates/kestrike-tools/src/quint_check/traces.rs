@@ -247,7 +247,7 @@ pub fn verify_fixtures(
     let mut digests = BTreeMap::new();
     for trace in declared {
         if !digests.contains_key(trace.model.as_str()) {
-            let bytes = read(&source.join(&trace.model))?;
+            let bytes = read(&super::forms::pure_joined(source, &trace.model))?;
             digests.insert(trace.model.as_str(), python::hexdigest(&bytes));
         }
     }
@@ -417,7 +417,7 @@ pub(super) fn open_for_read(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
-fn whole(file: &File, path: &Path) -> Result<Vec<u8>, Refusal> {
+pub(super) fn whole(file: &File, path: &Path) -> Result<Vec<u8>, Refusal> {
     let size = bounded(file, path)?;
     sized(file, size, path)
 }
@@ -459,6 +459,12 @@ fn sized(reader: impl Read, size: u64, path: &Path) -> Result<Vec<u8>, Refusal> 
     if u64::try_from(bytes.len()).is_ok_and(|read| read > size) {
         return Err(Refusal(format!(
             "{} grew while it was read",
+            path.display()
+        )));
+    }
+    if u64::try_from(bytes.len()).is_ok_and(|read| read < size) {
+        return Err(Refusal(format!(
+            "{} shrank while it was read",
             path.display()
         )));
     }

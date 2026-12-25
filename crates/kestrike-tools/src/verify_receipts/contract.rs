@@ -320,16 +320,9 @@ pub(super) fn bound_blob(
     printed.ok_or_else(|| Crash::new(unreadable()))
 }
 
-/// `held_json` reads `held`, the bytes of a file of a commit's tree or of the working tree, as
-/// UTF-8 through [`strict_json`](super::register::strict_json) with the [`READ_LIMIT`] bound, by
-/// [`try_held_json`]. Its error is the reason the file is unreadable, a reservation the
-/// allocator refuses among them.
-pub(super) fn held_json(held: &[u8]) -> Result<Value, String> {
-    try_held_json(held).unwrap_or_else(|unfit| Err(unfit.to_string()))
-}
-
-/// `try_held_json` reads what [`held_json`] reads, in one parse, through [`try_strict_json`].
-/// The inner result is [`held_json`]'s for every file whose read finds room.
+/// `try_held_json` reads `held`, the bytes of a file of a commit's tree or of the working tree,
+/// as UTF-8 through [`try_strict_json`] with the [`READ_LIMIT`] bound, in one parse. The inner
+/// error is the reason the file is no such document.
 ///
 /// # Errors
 ///
@@ -386,7 +379,8 @@ fn base_invariants(catalog: &Value, fuzz: &[Text]) -> Result<HashMap<Text, Value
 /// `base_contract` returns a `Crash` [`Fault`] when a Git child cannot run, when `base` names no
 /// commit, when the commit shares no history with `HEAD`, when the tree, the catalog or the
 /// inventory cannot be read, when either file exceeds [`READ_LIMIT`] bytes, contains invalid
-/// UTF-8 or fails `strict_json`, and when the catalog fails [`records_of`] or holds an item
+/// UTF-8 or is no strict JSON, when the parse of either finds no room, which the crash says
+/// with the reservation, and when the catalog fails [`records_of`] or holds an item
 /// the shape rule fails: that crash ends in `record`, the item's name and the sentence of the
 /// failed rule. It returns a `UnicodeDecodeError` [`Fault`] when Git prints a commit id
 /// containing invalid UTF-8.
@@ -440,7 +434,10 @@ pub fn base_contract(top: &Path, base: &OsStr, environ: &Environ) -> Result<Base
             return Err(refused(LISTED_TWICE.to_owned()));
         }
         let bytes = bound_blob(top, environ, commit, name, entry)?;
-        held_json(&bytes).map(Some).map_err(refused)
+        match try_held_json(&bytes) {
+            Ok(read) => read.map(Some).map_err(refused),
+            Err(unfit) => Err(refused(unfit.to_string())),
+        }
     };
     let mut invariants = HashMap::new();
     if let Some(catalog) = held(CATALOG)? {
@@ -480,8 +477,8 @@ pub struct Compared {
 ///
 /// # Errors
 ///
-/// `contract_command` propagates a [`Fault`] from [`base_contract`] and from
-/// [`contract_judgment`].
+/// `contract_command` propagates a [`Fault`] from [`base_contract`], from [`register_rows`]
+/// and from [`contract_judgment`].
 pub fn contract_command(
     top: &Path,
     catalog: &Value,
@@ -500,7 +497,7 @@ pub fn contract_command(
         });
     };
     let base = base_contract(top, base, environ)?;
-    let (rows, _) = register_rows(&top.join(REGISTER), &mut |_, _| {});
+    let (rows, _) = register_rows(&top.join(REGISTER), &mut |_, _| {})?;
     let (refusals, changes) =
         contract_judgment(catalog, &rows, &base.invariants, &base.rows, fuzz)?;
     let changes = changes
