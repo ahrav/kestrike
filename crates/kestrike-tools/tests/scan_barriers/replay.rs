@@ -111,15 +111,14 @@ pub(super) fn plant(directory_path: &Path, files: &Object) {
             directory(&path);
         } else if entry.get("link").is_some() {
             symlink(string(entry.get("link")), &path).expect("the link is made");
+        } else if let Some(Value::Integer(mode)) = entry.get("mode") {
+            let mode = mode.to_string().parse().expect("a mode fits a u32");
+            crate::stand_in::executable_mode(&path, entry_bytes(Some(value)), mode);
         } else {
-            let mode = match entry.get("mode") {
-                Some(Value::Integer(mode)) => mode.to_string().parse().expect("a mode fits a u32"),
-                _ => 0o600,
-            };
             let mut file = OpenOptions::new()
                 .write(true)
                 .create_new(true)
-                .mode(mode)
+                .mode(0o600)
                 .open(&path)
                 .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
             file.write_all(&entry_bytes(Some(value)))

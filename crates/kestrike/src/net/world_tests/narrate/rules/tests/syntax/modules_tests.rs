@@ -172,3 +172,37 @@ fn a_known_false_declaration_leaves_a_crate_root_in_the_scan() {
         "{report:?}"
     );
 }
+
+/// A module's path keeps each `..` it cannot apply, so a path from a file
+/// outside the source root to a file of another tree keeps both of its
+/// leading `..`; an include's join refuses a path out of the root. A join
+/// that pops a `..` off a key that ends in one gives `other/src/x.rs` for
+/// the first row, a key under the root.
+#[test]
+fn a_module_s_path_keeps_each_parent_it_cannot_apply_and_an_include_s_join_refuses_one() {
+    use std::path::Path;
+    for (dir, path, key) in [
+        (
+            "../benches/tool",
+            "../../../other/src/x.rs",
+            Some("../../other/src/x.rs"),
+        ),
+        (
+            "bin",
+            "../../benches/tool/mod.rs",
+            Some("../benches/tool/mod.rs"),
+        ),
+        ("", "../..", Some("../..")),
+        ("a/b", "./../c.rs", Some("a/c.rs")),
+        ("a", "/c.rs", None),
+    ] {
+        let reached = super::reached(Path::new(dir), path);
+        assert_eq!(reached.as_deref(), key.map(Path::new), "{dir} {path}");
+    }
+    let joined = |dir: &str, path: &str| super::joined(Path::new(dir), path);
+    assert_eq!(joined("bin", "../../benches/tool/mod.rs"), None);
+    assert_eq!(
+        joined("a/b", "../c.rs").as_deref(),
+        Some(Path::new("a/c.rs"))
+    );
+}

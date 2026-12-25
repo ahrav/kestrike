@@ -43,6 +43,7 @@ use super::{FIRST_KEY_EPOCH, Fleet, Live, Slots, Stopped, Stored};
 
 /// The rounds the operator's release follows the latched hold by.
 pub(crate) const RELEASE_ROUNDS: u64 = 20;
+const SWEEP_RESENDS: u32 = 3;
 
 thread_local! {
     /// `SEEDED` selects the initial contents of replacement media on the calling thread: `Some(seed)` selects `seeded_media(seed)`; `None` selects zeroed media.
@@ -334,7 +335,7 @@ pub(crate) struct VolumeLog {
 
 /// The local-record effects of one fresh activation: the record the host bound to the replacement volume, and
 /// whether a refusal is retained.
-struct FreshLocal(LocalRecord, bool);
+struct FreshLocal(LocalRecord);
 
 impl crate::failover::restart::LocalSource for FreshLocal {
     fn local(&self) -> Result<LocalRecord, crate::failover::restart::Local> {
@@ -350,11 +351,10 @@ impl LocalRecords for FreshLocal {
         key: crate::failover::identity::Key,
     ) -> Result<LocalRecord, crate::failover::admission::AdmissionError> {
         use crate::failover::admission::AdmissionError;
-        match (self.1, attempt) {
-            (true, _) => Err(AdmissionError::Retained),
-            (false, 0) if self.0.pair().key != key => Err(AdmissionError::Key),
-            (false, 0) => Ok(self.0.clone()),
-            (false, _) => Err(AdmissionError::AttemptConsumed),
+        match attempt {
+            0 if self.0.pair().key != key => Err(AdmissionError::Key),
+            0 => Ok(self.0.clone()),
+            _ => Err(AdmissionError::AttemptConsumed),
         }
     }
 
@@ -362,15 +362,6 @@ impl LocalRecords for FreshLocal {
         &mut self,
         _: &LocalRecord,
     ) -> Result<(), crate::failover::admission::AdmissionError> {
-        self.1 = true;
-        Ok(())
-    }
-
-    fn release_refusal(
-        &mut self,
-        _: &LocalRecord,
-    ) -> Result<(), crate::failover::admission::AdmissionError> {
-        self.1 = false;
         Ok(())
     }
 }
@@ -460,18 +451,10 @@ impl Fleet<'_> {
         device: Device,
     ) -> Result<(), Stopped> {
         self.drain(live)?;
-        if device == Device::Lost && live[at].is_some() {
+        if device == Device::Lost {
             // The history's grouped judgement needs a tenure that read before a damage row to have read every object,
             // those published during the sweep's own turns included.
-            let mut read = std::collections::BTreeSet::new();
-            while let Some(n) = (self.cells[at].world.objects.iter())
-                .map(|o| o.n)
-                .find(|n| !read.contains(n))
-            {
-                read.insert(n);
-                self.send(live, at, n, super::Purpose::Sweep);
-                self.drain(live)?;
-            }
+            self.sweep_before_loss(live, at)?;
         }
         if let Some(serving) = live[at].take() {
             let counted = !self.rising_at(at);
@@ -552,6 +535,37 @@ impl Fleet<'_> {
             }
         }
         self.open_loss(live, vec![at], super::hosts::Ends::Hosts)
+    }
+
+    fn sweep_before_loss(&mut self, live: &mut Live<'_>, at: usize) -> Result<(), Stopped> {
+        let mut asked = std::collections::BTreeSet::new();
+        let mut resends = SWEEP_RESENDS;
+        let tenure = live[at].as_ref().map(|serving| serving.tenure);
+        while let Some(tenure) = tenure
+            && live[at].as_ref().map(|serving| serving.tenure) == Some(tenure)
+        {
+            let world = &self.cells[at].world;
+            let answered = (world.events.iter()).filter_map(Event::answered);
+            let read: Vec<u8> = (answered.filter(|&(by, _)| by == tenure))
+                .map(|(_, n)| n)
+                .collect();
+            let mut listed = world.objects.iter().map(|object| object.n);
+            let unasked = listed.clone().find(|n| !asked.contains(n));
+            let unread = listed.find(|n| !read.is_empty() && !read.contains(n));
+            let Some(n) = unasked.or(unread) else {
+                break;
+            };
+            if !asked.insert(n) {
+                if resends == 0 {
+                    let waited = "an answered GET ahead of the volume's loss";
+                    return Err(self.stalled(Some(at), waited));
+                }
+                resends -= 1;
+            }
+            self.send(live, at, n, super::Purpose::Sweep);
+            self.drain(live)?;
+        }
+        Ok(())
     }
 
     /// Closes the open stall window of `shard` at the versions its shard record holds now.
@@ -1490,7 +1504,7 @@ impl Fleet<'_> {
                 local
             }
         };
-        let mut records = FreshLocal(local.clone(), false);
+        let mut records = FreshLocal(local.clone());
         let mut refusals = Refusals::default();
         let mut client = self.client(member);
         let zone = self.cells[at].placement.zone;
@@ -1568,7 +1582,7 @@ impl Fleet<'_> {
             Boundary::CreateCreated => Aim::Write(receipt, 2),
             Boundary::RecordAttach => Aim::Spare(1),
             Boundary::AddSpare => Aim::Write(record, 0),
-            Boundary::Flip => Aim::Write(record, 1),
+            Boundary::Flip => Aim::Flip(shard),
         })
     }
 

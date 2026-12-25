@@ -127,9 +127,6 @@ impl State {
         (done.status.code(), text(&done.stdout), text(&done.stderr))
     }
 
-    /// `marked` replaces the state's path with `<state>` and maps the values of `started` and
-    /// `seconds` to `<clock>` and those of `cpu` and `uname` to `<host>`, matching the recorder's
-    /// markers.
     fn marked(&self, text: &str) -> String {
         let text = text.replace(&*self.0.to_string_lossy(), "<state>");
         let mut lines = Vec::new();
@@ -138,8 +135,10 @@ impl State {
             let key = [
                 ("\"started\": ", "<clock>"),
                 ("\"seconds\": ", "<clock>"),
+                ("\"architecture\": ", "<host>"),
                 ("\"cpu\": ", "<host>"),
-                ("\"uname\": ", "<host>"),
+                ("\"kernel\": ", "<host>"),
+                ("\"processors\": ", "<host>"),
             ]
             .into_iter()
             .find(|(key, _)| line.trim_start().starts_with(key));
@@ -237,6 +236,11 @@ fn replayed_start(state: &State, row: &Object) {
                         text = text.replace(&string(Some(from)), &string(Some(to)));
                     }
                 }
+                text = super::fixture::published(&text).replace(
+                    "    \"cpu\": \"<host>\",\n    \"uname\": \"<host>\"\n",
+                    "    \"architecture\": \"<host>\",\n    \"cpu\": \"<host>\",\n    \
+                     \"kernel\": \"<host>\",\n    \"processors\": \"<host>\"\n",
+                );
             }
             (file.to_string(), text)
         })

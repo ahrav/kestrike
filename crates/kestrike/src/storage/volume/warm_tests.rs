@@ -4646,7 +4646,7 @@ fn each_refusal_the_stage_chooses_records_its_cause_and_the_reason_prints_it() {
         ),
         (
             "an insert past only the limits",
-            |load| (load.suffix.damage, load.suffix.limited) = (holes(&[3]), 1),
+            |load| (load.suffix.damage, load.suffix.limited) = (holes(&[3]), vec![3]),
             false,
             LoadRefusal::StaleWrite,
             Some(Limit),
@@ -4654,7 +4654,7 @@ fn each_refusal_the_stage_chooses_records_its_cause_and_the_reason_prints_it() {
         ),
         (
             "two damage holes, one of them an insert past only the limits",
-            |load| (load.suffix.damage, load.suffix.limited) = (holes(&[3, 9]), 1),
+            |load| (load.suffix.damage, load.suffix.limited) = (holes(&[3, 9]), vec![3]),
             false,
             LoadRefusal::StaleWrite,
             Some(Saved),
