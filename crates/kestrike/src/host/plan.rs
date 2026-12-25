@@ -112,8 +112,9 @@
 //! view period behind that pass's end, since the ceiling is longer. Where it lands behind a unit write the slot
 //! is spent, and the retry waits for the ceiling, as it does behind every pass at the open that wrote a unit and
 //! did not publish: a failed unit, a refused Publish and a Publish the store did not answer spend the tenure's
-//! slots one ceiling apart. Either retry holds the closed log required until it publishes. From the refused
-//! start the tenure's roll is due. A roll starts where the duties'
+//! slots one ceiling apart, but for a start that a planned exit asks, which that wait does not hold. Either
+//! retry holds the closed log required while it runs, and from its proof on until a Publish commits and the
+//! open runs again. From the refused start the tenure's roll is due. A roll starts where the duties'
 //! conditions of its start hold, among them a standby that the shard record names and, in that record, a suffix
 //! of the tenure, but for two states the roll's start names: a Publish at the bound dropped it, or the log
 //! stayed closed since the open. A roll that starts is the planned restart that ends the tenure, and the roll

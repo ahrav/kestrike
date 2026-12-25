@@ -1358,13 +1358,14 @@ object's absence is accounted to it.
   whether or not it published, and the retry waits for the time ceiling alone, under either ceiling: a stage
   whose unit writes fail, a pass that a change released behind a unit write, a Publish that is refused and a
   Publish that the store does not answer each spend a slot, and the publication that the open made due spends
-  the tenure's K captures no faster than the ceiling does, one ceiling apart
+  the tenure's K captures no faster than the ceiling does, one ceiling apart. That wait holds the due
+  publication's own retries and no other start: a start that a planned exit asks for is not held by it and can
+  spend the next slot ahead of the ceiling
   (`crates/kestrike/src/host/duties_capture.rs`, the module's documentation:
   "the slot; a Publish whose outcome is unknown leaves its slot possibly named until a later success settles it.";
   `Duties::finish`, the sentence of its documentation on a pass that staged a unit write).
-  A refused start between them waits one view period more, and a start
-  that a planned exit asks for inside that
-  time waits behind the same bound
+  A refused start between them waits one view period more. A start that a planned exit asks for waits behind
+  a held view period and behind a refused start's, and does not wait for the ceiling
   (`crates/kestrike/src/host/duties_capture.rs`, `Duties::finish`:
   "A pass that started while a publication was due and ended with it still due, its Publish refused or never"
   "submitted, holds the next start one view period, as a refused start does; a publication that came due while"
@@ -1398,7 +1399,7 @@ object's absence is accounted to it.
   floor for the retry's start and no upper bound. With `e` the turn time at which the released pass ends,
   `s` the turn time at which the retry starts, `v` the view period and `c` the turn time at which the policy's
   time ceiling next comes due, `s >= min(e + v, c)`, and `s >= c` where the released pass staged a unit
-  write; each refused start between them sets the floor one view
+  write and no planned exit asks the start; each refused start between them sets the floor one view
   period behind its own turn (`crates/kestrike/src/host/duties_capture.rs`, `Duties::finish`, in its body:
   "capture.start_at = capture.start_at.max(now.saturating_add(view_us));"; `Duties::start`, in its body:
   "capture.start_at = now.saturating_add(view_us);"). A view period is at most half the withholding window,

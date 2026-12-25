@@ -946,7 +946,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// the duties hold no read until the next view, and the base of the unsettled Publish names what the read
     /// named. A pass that writes a unit of its stage spends its slot, whether or not it publishes: where the pass
     /// that served a cold open's publication staged a unit write, no view period is held and the retry waits for
-    /// the time ceiling, so the due publication spends the tenure's slots no faster than the ceiling does.
+    /// the time ceiling, so the due publication spends the tenure's slots no faster than the ceiling does. A start
+    /// that a planned exit asks for is not held by that wait.
     fn finish<'a, D: Disk, T: Datagrams<'a>>(
         &mut self,
         owner: &Owner<'_, 'a, '_, P, D, T>,
