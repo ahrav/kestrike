@@ -2894,13 +2894,11 @@ fn a_mappings_file_changed_inside_the_receipt_s_callback_leaves_the_store_on_the
         .unwrap();
         assert_eq!(setup.lock.mappings().unwrap().nvme, Some(changed.clone()));
         assert_eq!(nvme, ahead, "{name}: the entry read ahead of the receipt");
-        let opened = opened.activate().unwrap();
-        assert_eq!(opened.read.read().value().attempts, 1, "{name}: the bump");
         let record = super::store::tests::shard_record(&setup.state);
         assert_eq!(
-            record.active,
-            VolumeId::new(&ahead.volume).unwrap(),
-            "{name}: the store's record names the volume read ahead of the receipt"
+            (record.active, record.attempts),
+            (VolumeId::new(&ahead.volume).unwrap(), 0),
+            "{name}: the store's record names the volume read ahead of the receipt, with no attempt spent"
         );
         drop(opened);
         let (env, arena) = (Environment::detached(), registration_tests::new_arena());
@@ -3806,6 +3804,9 @@ struct Steps {
     renamed: Option<&'static str>,
     renumbered: Option<u32>,
     refused: Option<usize>,
+    fatal: Option<usize>,
+    watched: bool,
+    seen: Seen,
     lease_first: bool,
     leases: Vec<crate::native::DeviceLease>,
     requests: Vec<u32>,
@@ -3841,6 +3842,9 @@ impl Steps {
             renamed: None,
             renumbered: None,
             refused: None,
+            fatal: None,
+            watched: false,
+            seen: Seen::default(),
             lease_first: false,
             leases: Vec::new(),
             requests: Vec::new(),
@@ -3884,7 +3888,11 @@ impl Attaching<'static, TestPlatform, crate::storage::device::Scripted> for Step
         let (entries, max_transfer) = self.grants.remove(0);
         let grant = (config.queue_depth, entries, max_transfer);
         let mut disk = scripted_silent_over(self.address, registration, 1 << 22, grant);
-        scripted_registers(false);
+        scripted_registers(self.fatal == Some(self.requests.len()));
+        if self.watched {
+            let log = self.builds.last().map_or(&self.first, |(_, log)| log);
+            self.seen = watch(&mut disk, self.address, log);
+        }
         disk.set_reservation_limits(reservation_limits());
         let mut facts = facts_for(1 << 30, max_transfer);
         if !self.requests.is_empty() {
@@ -3938,7 +3946,21 @@ fn attached_over(
 
 fn attached_from(
     steps: &mut Steps,
+    first: (Storage<TestPlatform>, BufferArena<TestPlatform>),
+) -> Result<Result<Option<SoakFailure>, String>, String> {
+    attached_with(steps, first, || {
+        Ok(super::bound::Activated {
+            session: crate::storage::next_session(),
+            records: None,
+            line: super::bound::DRIVEN.to_owned(),
+        })
+    })
+}
+
+fn attached_with<'c>(
+    steps: &mut Steps,
     (storage, arena): (Storage<TestPlatform>, BufferArena<TestPlatform>),
+    begin: impl FnOnce() -> Result<super::bound::Activated<'c>, String>,
 ) -> Result<Result<Option<SoakFailure>, String>, String> {
     let env = Environment::detached();
     attach_and_drive(
@@ -3946,13 +3968,7 @@ fn attached_from(
         (storage, arena),
         steps,
         PATIENT,
-        (serving(), || {
-            Ok(super::bound::Activated {
-                session: crate::storage::next_session(),
-                records: None,
-                line: super::bound::DRIVEN.to_owned(),
-            })
-        }),
+        (serving(), begin),
         &QUICK_BOUND,
         Vec::new(),
     )
@@ -4460,7 +4476,8 @@ fn a_run_refused_at_an_attach_or_its_identity_comparison_spends_no_attempt_and_o
             let grant = (QUEUE_ENTRIES, 131_072);
             let serial = facts_for(1 << 30, 131_072).identity.serial;
             type Differ = fn(&mut Steps);
-            let rows: [(&str, Differ, _, u32); 4] = [
+            let shape = selected(131_072);
+            let rows: [(&str, Differ, _, u32); 6] = [
                 (
                     "the first attach refuses",
                     |steps| steps.refused = Some(0),
@@ -4484,10 +4501,27 @@ fn a_run_refused_at_an_attach_or_its_identity_comparison_spends_no_attempt_and_o
                     1,
                 ),
                 (
+                    "the last attach's controller reads a fatal status",
+                    |steps| steps.fatal = Some(1),
+                    Ok(Err(
+                        "controller: not ready, or it reports a fatal status".to_owned()
+                    )),
+                    1,
+                ),
+                (
                     "both attaches stand",
                     |_| {},
                     Ok(Ok(Some(SoakFailure::NeverServing))),
                     2,
+                ),
+                (
+                    "the second attach's queue refuses the shape",
+                    |steps| steps.grants[1] = (16, 131_072),
+                    Ok(Err(format!(
+                        "attach shape: the driver's effective queue takes 12 commands, fewer than the shape's 24; \
+                         Table(DepthExceedsDevice {{ depth: 24, queue_depth: 12 }}) of {shape:?}; {ACT}"
+                    ))),
+                    3,
                 ),
             ];
             for (name, differ, expected, attempts) in rows {
@@ -4498,23 +4532,10 @@ fn a_run_refused_at_an_attach_or_its_identity_comparison_spends_no_attempt_and_o
                 let (storage, mut steps) = first_steps(ADDRESS, &[grant, grant]);
                 differ(&mut steps);
                 let mut client = None;
-                let env = Environment::detached();
-                let outcome = attach_and_drive(
-                    &env,
-                    (storage, serving_arena()),
-                    &mut steps,
-                    PATIENT,
-                    (serving(), || {
-                        super::bound::activated(prepared, &mut client, reach, |session| {
-                            format!("{{\"tenure_session\": {session}}}")
-                        })
-                    }),
-                    &QUICK_BOUND,
-                    Vec::new(),
-                )
-                .map(|(outcome, _watchdog, arena)| {
-                    assert_eq!(release(arena), Ok(()));
-                    outcome
+                let outcome = attached_with(&mut steps, (storage, serving_arena()), || {
+                    super::bound::activated(prepared, &mut client, reach, |session| {
+                        format!("{{\"tenure_session\": {session}}}")
+                    })
                 });
                 assert_eq!(outcome, expected, "{name}");
                 assert!(!scripted_attached(ADDRESS), "{name}: the driver detached");
@@ -4534,24 +4555,19 @@ fn a_bump_that_fails_behind_the_attach_ends_the_run_behind_the_proven_stop_with_
     const ADDRESS: &str = "scripted:soak-failed-bump";
     const FAILED: &str = "soak store: the scripted bump fails";
     let (storage, mut steps) = first_steps(ADDRESS, &[(QUEUE_ENTRIES, 262_144)]);
-    let env = Environment::detached();
-    let outcome = attach_and_drive(
-        &env,
-        (storage, serving_arena()),
-        &mut steps,
-        PATIENT,
-        (serving(), || Err(FAILED.to_owned())),
-        &QUICK_BOUND,
-        Vec::new(),
-    )
-    .map(|(outcome, _watchdog, arena)| {
-        assert_eq!(release(arena), Ok(()));
-        outcome
+    steps.watched = true;
+    let outcome = attached_with(&mut steps, (storage, serving_arena()), || {
+        Err(FAILED.to_owned())
     });
     assert_eq!(
         outcome,
         Ok(Err(FAILED.to_owned())),
         "the controller stopped, so the run hands the bump's error back as its outcome"
+    );
+    assert_eq!(
+        steps.seen.get(),
+        Some((0, true)),
+        "no storage mapping is unmapped before the attached controller proved its stop"
     );
     assert_eq!(
         steps.requests,
