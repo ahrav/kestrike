@@ -62,7 +62,7 @@ fn signed() -> Vec<u8> {
         .collect()
 }
 
-fn verified() -> AuthenticatedAssignment {
+pub(crate) fn verified() -> AuthenticatedAssignment {
     assignment::verify(&signed(), &KEY).expect("the stored assignment verifies under its key")
 }
 

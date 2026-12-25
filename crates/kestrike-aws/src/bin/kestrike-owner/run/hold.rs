@@ -25,6 +25,8 @@ use std::io::Write;
 
 use kestrike::native::{Ended, EnvError, ReleaseStage, Stage, StartError, Supervisor};
 
+use super::lines::kept_panic;
+
 /// Whether a start that ended `ended` left a device that may still write memory: its bring-up reached the
 /// environment's stage, whose probe turns a function's bus mastering on, and its release shows no proven
 /// stop behind it. A start that was refused ahead of the environment's stage reached no device, and neither
@@ -47,13 +49,16 @@ pub(crate) fn in_reach<R, E>(ended: &Ended<R, E>) -> bool {
     !ahead && !proven
 }
 
-/// Writes `why` once on standard error and parks the calling thread for good. A line standard error
-/// refuses is dropped: the write signals are ignored for the process ahead of its first word, so the write
-/// fails as a write.
+/// Writes `why` once on standard error and parks the calling thread for good. Where the process's hook kept
+/// a panic (`lines::kept_panic`), the line holds its text behind `why`: a kept process never reaches the
+/// run's end, which would name it. A line standard error refuses is dropped: the write signals are ignored
+/// for the process ahead of its first word, so the write fails as a write.
 pub(crate) fn hold(why: &str) -> ! {
+    let panicked = kept_panic().map(|panicked| format!("; {panicked}"));
+    let panicked = panicked.unwrap_or_default();
     let _ = writeln!(
         std::io::stderr().lock(),
-        "kestrike-owner: run: {why}; the process keeps its custody until the host is contained"
+        "kestrike-owner: run: {why}{panicked}; the process keeps its custody until the host is contained"
     );
     loop {
         std::thread::park();
