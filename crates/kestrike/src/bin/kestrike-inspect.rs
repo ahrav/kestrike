@@ -18,6 +18,13 @@
 //! the checkpoint units and delta blocks of its metadata area under one I/O
 //! unit.
 //!
+//! A record's line prints its session, and the `roots:` line the generation
+//! of each whole root, which is the session of the tenure that wrote the
+//! root. Each prints as the number with the generation `g` and the epoch `a`
+//! it packs behind it: `12884901896 (g 3, a 8)` is `3 * 2^32 + 8`.
+//! `kestrike-record` prints a shard record's sessions and a fence in the same
+//! form, and its `generation:` line holds `g` alone.
+//!
 //! Arguments are read as OS strings: `--image` takes any path the OS can
 //! name, its bytes passed through unchanged. Option names must be UTF-8,
 //! and `--range` is two decimal `u64` offsets with `start <= end <=` the

@@ -637,8 +637,8 @@ fn the_golden_roots_read_whole_at_slot_a_and_at_the_unit_slot_a_records() {
     assert!(read.whole());
     assert_eq!(
         read.to_string(),
-        "slot A at 0 whole block format 1112131415161718191a1b1c1d1e1f20 generation 7 sequence 3; \
-         slot B at 4096 whole block format 1112131415161718191a1b1c1d1e1f20 generation 7 sequence 3"
+        "slot A at 0 whole block format 1112131415161718191a1b1c1d1e1f20 generation 7 (g 0, a 7) sequence 3; \
+         slot B at 4096 whole block format 1112131415161718191a1b1c1d1e1f20 generation 7 (g 0, a 7) sequence 3"
     );
 }
 
@@ -757,8 +757,8 @@ fn a_16_kib_unit_slot_a_puts_slot_b_at_16384() {
     );
     assert_eq!(
         read.to_string(),
-        "slot A at 0 whole block format 1112131415161718191a1b1c1d1e1f20 generation 7 sequence 3; \
-         slot B at 16384 whole block format 1112131415161718191a1b1c1d1e1f20 generation 7 sequence 3"
+        "slot A at 0 whole block format 1112131415161718191a1b1c1d1e1f20 generation 7 (g 0, a 7) sequence 3; \
+         slot B at 16384 whole block format 1112131415161718191a1b1c1d1e1f20 generation 7 (g 0, a 7) sequence 3"
     );
 
     let b_alone = slots(&root_area(&[(16384, KIB16)]));

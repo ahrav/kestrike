@@ -16,6 +16,7 @@ use super::super::record::{Crc32c, RunningCrc};
 use super::sector::{WriteId, stamp, stamped};
 use super::{ROOT_AREA, UNIT_BYTES};
 use crate::failover::records::MAX_ROOT_UNIT;
+use crate::net::ownership::session_text;
 
 pub(crate) const MAGIC: [u8; 8] = *b"IMGCMETA";
 /// The largest recorded unit, in bytes, that [`Fold::begin`] admits.
@@ -569,6 +570,7 @@ impl std::fmt::Display for Roots {
                     for byte in format.0 {
                         write!(f, "{byte:02x}")?;
                     }
+                    let generation = session_text(generation);
                     write!(f, " generation {generation} sequence {sequence}")
                 }
                 Err(Undecodable::Invalid) => f.write_str("not whole (invalid)"),

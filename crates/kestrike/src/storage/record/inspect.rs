@@ -37,6 +37,7 @@ use super::header::CHUNK_LEN;
 use super::header::{HEADER_MAGIC, HeaderMismatch, RecordIdentity, claim_header, claimed_lengths};
 use super::layout::{CHUNK_TABLE, RecordConfig, ValidRecordConfig};
 use crate::bind::RELEASE_SCOPE;
+use crate::net::ownership::session_text;
 
 const UNIT: u64 = IO_UNIT as u64;
 
@@ -447,7 +448,7 @@ impl std::fmt::Display for Finding {
                 " slot {} incarnation {} session {} version {}",
                 identity.allocation >> 32,
                 identity.allocation & u64::from(u32::MAX),
-                identity.session,
+                session_text(identity.session),
                 identity.version
             )?;
         }

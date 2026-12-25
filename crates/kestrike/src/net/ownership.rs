@@ -155,6 +155,23 @@ pub(crate) fn session_of(generation: u32, epoch: u32) -> u64 {
     (u64::from(generation) << 32) | u64::from(epoch)
 }
 
+/// The text the operator programs print for a number that packs a session: the number, then the generation `g`
+/// and the epoch `a` it packs, as `12884901894 (g 3, a 6)` for `3·2^32 + 6`. Zero prints as `0`: no tenure's
+/// session is zero, and a fence of zero is no fence yet.
+///
+/// `kestrike-record` prints a checkpoint's and a suffix's session and a fence this way, and `kestrike-inspect` a
+/// record's session and a root's generation, which is its writer's session. A reader holds the halves against a
+/// shard record's `generation` and against a tenure `(g, a)`, whose `a` is twice the record's `attempts`, with no
+/// division. The split is arithmetic and judges nothing: a number that is no activated session prints its two
+/// halves all the same.
+pub fn session_text(session: u64) -> String {
+    if session == 0 {
+        return "0".to_owned();
+    }
+    let (generation, epoch) = (session >> 32, session & u64::from(u32::MAX));
+    format!("{session} (g {generation}, a {epoch})")
+}
+
 /// Decodes the shard and the optional tenure at `b[at..at + 32]`.
 fn identity(b: &[u8], at: usize) -> Result<(Shard, Option<Tenure>), OwnershipError> {
     let shard = Shard::new(be32(b, at)).ok_or(OwnershipError::Shard)?;

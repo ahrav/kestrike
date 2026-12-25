@@ -163,7 +163,7 @@ fn the_scan_reports_each_golden_record_with_its_pinned_facts_and_preserves_the_i
         scan.findings[0].to_string(),
         "record at 0 metadata 0 body 0 chunk-len 4096 len 112 kind object key \
          090000000000000000000000000000000000000000000000000000000000003f slot 4 incarnation 1 \
-         session 4294991446 version 7 header-crc 8b968813 chunk-crcs [] valid"
+         session 4294991446 (g 1, a 24150) version 7 header-crc 8b968813 chunk-crcs [] valid"
     );
     let mixed = VECTORS.iter().position(|v| v.name == "mixed").unwrap();
     let crcs: Vec<String> = VECTORS[mixed]

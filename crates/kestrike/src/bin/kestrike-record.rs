@@ -23,7 +23,7 @@ use kestrike::failover::records::{
 use kestrike::failover::retire::Target;
 use kestrike::failover::rollout::Family;
 use kestrike::failover::standbys::{Census, Entry, Zone};
-use kestrike::net::ownership::Shard;
+use kestrike::net::ownership::{Shard, session_text};
 use kestrike::storage::store::dynamo::text;
 use kestrike::storage::store::{ITEM_LIMIT, Key};
 use kestrike::version::{self, Access, Format};
@@ -272,6 +272,7 @@ fn shard_lines(out: &mut String, record: &ShardRecord) {
             capture,
             units,
         } = named;
+        let session = session_text(session);
         format!("slot {slot} session {session} capture {capture} units {units}")
     });
     line(out, "checkpoint", checkpoint);
@@ -288,6 +289,7 @@ fn shard_lines(out: &mut String, record: &ShardRecord) {
         end,
     } in suffixes
     {
+        let session = session_text(session);
         let shown = format!("session {session} start {start} certified {certified} end {end}");
         line(out, "suffix", shown);
     }
@@ -398,7 +400,7 @@ fn volume_lines(out: &mut String, record: &VolumeRecord) {
     line(out, "layout", layout(*shape));
     line(out, "next", next);
     line(out, "forced", forced);
-    line(out, "fence", fence);
+    line(out, "fence", session_text(*fence));
     line(
         out,
         "shard",
@@ -420,7 +422,7 @@ fn page_lines(out: &mut String, page: &CoveragePage) {
         saturated,
         entries,
     } = page;
-    line(out, "fence", fence);
+    line(out, "fence", session_text(*fence));
     line(out, "saturated", saturated);
     line(out, "entries", format!("{} bytes", entries.len()));
     for chunk in entries.chunks(BYTES_PER_LINE) {
@@ -728,9 +730,8 @@ mod tests {
         assert_eq!(input(&mut exact).map(|value| value.len()), Ok(ITEM_LIMIT));
     }
 
-    #[test]
-    fn each_volume_state_source_lineage_and_modification_prints_its_word() {
-        let base = VolumeRecord {
+    fn volume() -> VolumeRecord {
+        VolumeRecord {
             volume: VolumeId::new("vol-0a").unwrap(),
             state: VolumeState::Active,
             source: CreationSource::Provisioned,
@@ -748,7 +749,12 @@ mod tests {
             pairs: Vec::new(),
             events: Vec::new(),
             shard: None,
-        };
+        }
+    }
+
+    #[test]
+    fn each_volume_state_source_lineage_and_modification_prints_its_word() {
+        let base = volume();
         let with = |change: fn(&mut VolumeRecord)| {
             let mut record = base.clone();
             change(&mut record);
@@ -788,6 +794,25 @@ mod tests {
             (with(|r| r.shard = Shard::new(7)), "shard: 7"),
         ];
         for (record, wanted) in cases {
+            assert_line(&printed(|out| volume_lines(out, &record)), wanted);
+        }
+    }
+
+    /// A print that swaps the halves, cuts one short or splits a fence of zero fails here.
+    #[test]
+    fn a_fence_prints_its_number_with_the_generation_and_epoch_it_packs_and_zero_alone() {
+        let fences: [(u64, &str); 5] = [
+            (0, "fence: 0"),
+            ((3 << 32) | 8, "fence: 12884901896 (g 3, a 8)"),
+            (1 << 32, "fence: 4294967296 (g 1, a 0)"),
+            (0xffff_ffff, "fence: 4294967295 (g 0, a 4294967295)"),
+            (
+                u64::MAX,
+                "fence: 18446744073709551615 (g 4294967295, a 4294967295)",
+            ),
+        ];
+        for (fence, wanted) in fences {
+            let record = VolumeRecord { fence, ..volume() };
             assert_line(&printed(|out| volume_lines(out, &record)), wanted);
         }
     }
@@ -883,7 +908,7 @@ mod tests {
         );
         assert_eq!(bytes[2], "404142434445");
         assert!(
-            lines.starts_with("fence: 5\nsaturated: true\nentries: 70 bytes\n"),
+            lines.starts_with("fence: 5 (g 0, a 5)\nsaturated: true\nentries: 70 bytes\n"),
             "{lines}"
         );
     }

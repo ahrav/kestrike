@@ -527,8 +527,8 @@ mod volume {
     }
 
     const MIXED_AT: usize = ROOTS + 6 * UNIT;
-    const WHOLE_ROOTS: &str = "roots: slot A at 0 whole block format 1112131415161718191a1b1c1d1e1f20 generation 7 sequence 3; \
-         slot B at 4096 whole block format 1112131415161718191a1b1c1d1e1f20 generation 7 sequence 3";
+    const WHOLE_ROOTS: &str = "roots: slot A at 0 whole block format 1112131415161718191a1b1c1d1e1f20 generation 7 (g 0, a 7) sequence 3; \
+         slot B at 4096 whole block format 1112131415161718191a1b1c1d1e1f20 generation 7 (g 0, a 7) sequence 3";
     const NO_ROOTS: &str = "roots: slot A at 0 not whole (invalid); \
          no slot B: no block from 4096 to 16384 records its offset as its unit";
     const UNREAD_ROOTS: &str = "roots: not read: the window leaves out bytes of [0, 32768)";
