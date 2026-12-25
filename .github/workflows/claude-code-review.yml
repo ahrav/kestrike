@@ -29,8 +29,12 @@ jobs:
       github.event.pull_request.base.ref == github.event.repository.default_branch
     runs-on: ubuntu-24.04
     # The model token is a secret of this environment, which admits jobs whose
-    # ref is the default branch. With the trigger above, that is this file as
-    # the default branch holds it, reviewing a pull request into that branch.
+    # ref is the branch `main`: its rule holds that name and does not follow
+    # the repository's default-branch setting. With the trigger above, the ref
+    # of a run is the default branch, which is `main`, whatever branch the
+    # pull request names as its base, so the rule admits this file as the
+    # default branch holds it. The job's first step bounds the base branch: it
+    # compares that branch's name with the default branch's, byte for byte.
     environment: claude-review
     timeout-minutes: 30
     permissions:
@@ -41,6 +45,21 @@ jobs:
     env:
       STABLE: "1.99.0"
     steps:
+      # An expression's `==` ignores case, so the condition above passes a base
+      # branch whose name differs from the default branch's in case alone. This
+      # step compares the two names as bytes and ends the job where they
+      # differ, ahead of the checkout and of every other step. Both names reach
+      # the shell through `env`, as data.
+      - name: Exact name of the base branch
+        env:
+          BASE_BRANCH: ${{ github.event.pull_request.base.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if ! [ "$BASE_BRANCH" = "$DEFAULT_BRANCH" ]; then
+            echo "the base branch's name is not the default branch's name, compared byte for byte" >&2
+            exit 1
+          fi
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.event.pull_request.head.sha }}

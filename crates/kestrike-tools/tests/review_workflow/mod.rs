@@ -1250,6 +1250,116 @@ fn a_base_ref_whose_name_the_endpoint_could_read_as_more_than_a_name_gets_no_req
     );
 }
 
+/// The name of the job's first step, which compares the base branch's name with the default
+/// branch's.
+const EXACT_BASE: &str = "Exact name of the base branch";
+
+/// What a run of the first step's body leaves: the status `code` and `stderr`, with no request,
+/// no `git` call and nothing on standard output.
+#[cfg(target_os = "linux")]
+fn compared(code: i32, stderr: &str) -> End {
+    End {
+        code: Some(code),
+        requests: Vec::new(),
+        git: Vec::new(),
+        stdout: String::new(),
+        stderr: stderr.to_owned(),
+    }
+}
+
+/// An expression's `==` compares two texts without regard to case, so the job's condition passes a
+/// base branch under each spelling of the default branch's name in upper and lower case. The first
+/// step's body compares the two names as the shell's `=` does, byte for byte: under each of the
+/// fifteen spellings of `main` that hold a capital, against a default branch named `main`, it ends
+/// at exit 1 with its rule on standard error, ahead of any request and any `git` call. A body whose
+/// compare folds case exits 0 under `Main`, one that takes `MAIN` as a second name exits 0 under
+/// that spelling, and one that leaves a byte of the names out of its compare exits 0 under the
+/// spelling whose one capital stands at that byte. The last pair turns the two names: a body that
+/// takes a fixed `main` beside the default branch's name exits 0 under it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_base_branch_whose_name_differs_from_the_default_branchs_in_case_ends_the_first_step() {
+    let body = shell_text(&Workflow::read().step_named(EXACT_BASE));
+    let rule = "the base branch's name is not the default branch's name, compared byte for byte\n";
+    let mut pairs: Vec<(String, &str)> = (1..16_u32)
+        .map(|capitals| {
+            let cased = |(at, letter): (usize, char)| match (capitals >> at) & 1 {
+                1 => letter.to_ascii_uppercase(),
+                _ => letter,
+            };
+            ("main".chars().enumerate().map(cased).collect(), "main")
+        })
+        .collect();
+    pairs.push(("main".to_owned(), "Main"));
+    for (base, default) in pairs {
+        let names = format!("BASE_BRANCH={base} DEFAULT_BRANCH={default}");
+        assert_eq!(ended(&names, &body), compared(1, rule), "under `{names}`");
+    }
+}
+
+/// Under two equal names the first step's body ends at exit 0 with nothing on either stream, so
+/// the step ends no job of a pull request into the default branch. The second pair is equal and is
+/// not `main`: a body that compares the base branch's name with a fixed `main`, or with the
+/// `BASE_REF` that the harness sets, exits 1 under it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_base_branch_named_as_the_default_branch_passes_the_first_step() {
+    let body = shell_text(&Workflow::read().step_named(EXACT_BASE));
+    for names in [
+        "BASE_BRANCH=main DEFAULT_BRANCH=main",
+        "BASE_BRANCH=Main DEFAULT_BRANCH=Main",
+    ] {
+        assert_eq!(ended(names, &body), compared(0, ""), "under `{names}`");
+    }
+}
+
+/// The compare of the base branch's name is the job's first step, so it ends the job ahead of the
+/// checkout and of every step that reads the pull request's commit or asks the code host. The
+/// step's keys are `name`, `env` and `run` alone: the job skips a step whose `if` reads false, and
+/// it goes on behind a failed step whose `continue-on-error` reads true.
+#[test]
+fn the_compare_of_the_base_branchs_name_is_the_jobs_first_step() {
+    let workflow = Workflow::read();
+    let job = workflow.job();
+    let steps = &job[workflow::only(job, "    steps:") + 1..];
+    let first = steps.iter().find(|line| line.starts_with("      - "));
+    assert_eq!(
+        first.map(|line| workflow::rstrip(line)),
+        Some(format!("      - name: {EXACT_BASE}").as_str()),
+        "the first step under `    steps:` is the compare of the base branch's name"
+    );
+    let step = workflow::lines(&workflow.step_named(EXACT_BASE));
+    let keys: Vec<&str> = step
+        .iter()
+        .map(|line| workflow::rstrip(line))
+        .filter(|line| workflow::indent(line) == 8 && !workflow::lstrip(line).starts_with('#'))
+        .collect();
+    assert_eq!(
+        keys,
+        ["        env:", "        run: |"],
+        "the keys of the first step beside its `name`"
+    );
+}
+
+/// GitHub writes an expression's value into a body's text ahead of the shell, so a branch's name
+/// in the body would be program text. The step's `env` hands the shell the base branch's name and
+/// the default branch's name of the event, each as one whole line of the step: a comment line
+/// that holds an entry's text is no such line. [`commands`] refuses a body that holds an
+/// expression.
+#[test]
+fn the_first_step_reads_both_names_from_its_environment_and_its_body_holds_no_expression() {
+    let step = Workflow::read().step_named(EXACT_BASE);
+    let lines = workflow::lines(&step);
+    let default = "${{ github.event.repository.default_branch }}";
+    for entry in [
+        format!("          BASE_BRANCH: {BASE_REF_EXPR}"),
+        format!("          DEFAULT_BRANCH: {default}"),
+    ] {
+        workflow::only(&lines, &entry);
+    }
+    commands(&step);
+}
+
 /// The stand-in's record holds each argument and each `GIT_CONFIG_` value as its bytes, a carriage
 /// return, a line feed, an empty word and a byte outside UTF-8 among them. The third call runs the
 /// stand-in under a `bash` with `noclobber`, as a command of its own whose status ends the body,
