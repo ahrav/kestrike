@@ -358,8 +358,29 @@ row to [Rules held twice](#rules-held-twice).
    its `mod h;` would read `tests/h.rs`, itself a case; an inline `mod h { ... }` is fine. A helper
    that several cases share is a case of its own, which the others reach as `crate::<helper>`.
    A case takes the directory for its scratch files from `scratch_root` of
-   `crates/kestrike-tools/tests/scratch_support.rs` and makes a directory of its own there; a case of
-   that file fails where another file names `CARGO_TARGET_TMPDIR` in a string. The first call of
+   `crates/kestrike-tools/tests/scratch_support.rs` and makes a directory of its own there through
+   the checked helper, `crate::paths::tests::Scratch::within(scratch_root(), label)`, where the
+   helper takes the parent; a case that
+   needs the temporary directory takes `Scratch::new(label)`. The helper's text is
+   `crates/kestrike-tools/tests/paths/scratch.rs`: the library's unit tests include it from
+   `src/paths_tests.rs` and the case directory `tests/paths/` declares it, so both test builds name
+   it `crate::paths::tests::Scratch`. It refuses a parent whose lineage holds a directory owned by
+   an account other than the three it trusts (this user's real id, 0 and the id that its `root_id`
+   returns), or one that group or others can write without the sticky bit. It also refuses a
+   parent whose resolved path holds `:` or is no UTF-8 text, and a label that holds `/`; for a root
+   whose resolved path is no UTF-8 text, `Tree::under` of `crates/kestrike-tools/tests/review_workflow/mod.rs` checks
+   the root and takes `fresh`, the exception that the entry of 2026-12-19 under "Tests" in
+   `docs/DECISIONS.md` states. It reads the owner and the mode
+   bits of each directory as the process sees them.
+   The helper's value tries to remove its directory when it drops, so a case keeps the value for
+   as long as the directory is used; a type that removes the directory itself takes the path
+   through `released()` at the making, and a copy of the value's `.0` hands nothing over.
+   The helper's removal, on the value's drop and through `removed`, does not stop at a mount point
+   that the process sees below the directory: a case that mounts there unmounts ahead of the
+   removal, on an unwinding too, and gives the path up with `disowned` where the unmount fails.
+   A case of
+   `crates/kestrike-tools/tests/scratch_support.rs` fails where another file names
+   `CARGO_TARGET_TMPDIR` in a string. The first call of
    `scratch_root` in a process judges the root's lineage, and every call panics where the judgment
    refused it, so each case under that root stands under a judged lineage. A new fixture that
    starts a child under a root of its own, or that makes its first directory under the resolved
@@ -393,6 +414,13 @@ A fork copies the page tables of the process's resident memory, so a start behin
 costs time in proportion to what the process holds resident. The case
 `a_freed_block_leaves_the_mmap_threshold_and_a_fork_returns_freed_chunks` checks both settings in a
 process of its own, since its readings count the whole process's allocator and resident memory.
+On Linux the stand-in writer of `crates/kestrike-tools/tests/stand_in/` carries no hook: its
+working directory is the staging directory's descriptor under `/proc/self/fd`, which needs procfs
+at `/proc`. The standard library then starts the writer through `posix_spawn` where the C library
+gives that call a working directory, as a dynamically linked glibc from 2.29 does, and forks
+elsewhere; on both paths the writer enters the directory the stage holds open. On every other
+target the writer starts through a `pre_exec` hook that calls `fchdir` on the directory's descriptor,
+and the standard library forks for it.
 
 A unit test file runs in the library's test executable, a second executable beside `tools`. On Linux
 outside Miri, each process of that executable, a role that a case starts again included, arranges
@@ -426,9 +454,27 @@ of the executable, whether or not the case uses `Start`:
   exit of its forking thread is then the only cleanup, and a child whose request the kernel
   cleared is not ended.
 
+Ahead of a start through `Start::of` (`crates/kestrike-tools/src/restart/mod.rs`), the process the
+handlers were registered in also asks the allocator to return free memory to the system
+(`malloc_trim`), once it has entered `fork` through the C library, at most one claim in two seconds
+and on glibc alone (`trim_ahead_of_a_start` of `crates/kestrike-tools/src/restart/watcher.rs`): a
+`fork` costs what the process holds resident, and under the whole line most of that is memory the
+cases have freed. The trim runs in normal context. The executable `tools` trims in its fork handler,
+ahead of one in 64 of its forks; the library's executable trims in `Start::of`, since its fork
+handlers call async-signal-safe functions alone and `malloc_trim` takes the allocator's locks. The
+fork handler that runs in the parent stores the process's id and does nothing else, and the case
+`the_prepare_handler_stores_the_forker_alone_and_a_trim_is_claimed_once_when_due` of
+`crates/kestrike-tools/src/restart/watcher_tests.rs` holds it to that. A case that reads its own
+process's resident size, its mapped size or the allocator's free bytes reads it in a process it starts
+again, which trims nothing until two seconds have passed since its first `Start::of` behind a `fork`
+of its own through the C library.
+
 A child that the standard library starts through `posix_spawn`, a
 process that left its starter's group and a child of a process that forked and ran on without `exec`
-are outside the arrangement. So is a start inside `crate::restart::exempt`: use it for a child that
+are outside the arrangement. The stand-in writer of `crates/kestrike-tools/tests/stand_in/`, which
+this executable builds too, is such a child on Linux where the standard library starts it through
+`posix_spawn`; the writer's own limit of 10 seconds, behind which its starter stops and reaps it,
+is then its one bound. So is a start inside `crate::restart::exempt`: use it for a child that
 must outlive the process that starts it, and for a child whose own parent-death setting the case
 observes. The cases of `restart::watcher::tests` that end a role and require its stand-ins' end need
 Linux 6.9. Three cases of the failure line need Linux 6.4, where a pipe takes a write with
@@ -456,10 +502,26 @@ The guest binder cases use the tracked `crates/kestrike-tools/tests/guest_binder
 case makes; some cases also ask `git` about the checkout itself and write no tracked file there, as
 `crates/kestrike-tools/src/hook_tests.rs`, `crates/kestrike-tools/src/rust_tokens_tests.rs` and
 `crates/kestrike-tools/tests/mutants_diff/functions.rs` list its tracked files.
-No tool of the crate sends Python text to an interpreter, and none starts one. The tool
-`measurement-frame` and the three tools that run its check read Rust sources alone: each refuses an
-anchor whose path ends in `.py` with
+In the `tools` executable, a fixture's own Git that commits, merges or fetches in a scratch tree
+starts through `unmaintained` of `crates/kestrike-tools/tests/git_support.rs`, which turns Git's
+automatic maintenance off for that command. With maintenance on, such a command can start a
+detached maintenance process; a test executable that a fixture has made a child subreaper adopts
+it, and no case waits for it. These starts stay as they are: the fixtures of `pre_push_checks`,
+which turn maintenance off in the repository's own configuration and read that setting back; a
+commit that runs the hook under test, as in `agent_hooks.rs`; the Git that a tool, a workflow step
+or a stand-in script under test starts itself; and a file that the library's test executable
+also builds, which cannot name the helper and spells the option itself, as
+`crates/kestrike-tools/tests/verify_receipts_replay/runner.rs` does.
+No tool of the crate sends Python text to an interpreter, and none starts one: the tool
+`measurement-frame` and the three tools that run its check take declarations from Rust sources
+alone. The anchor
+resolution of `measurement-frame` refuses an anchor whose symbol is a declaration or an enum
+variant and whose path ends in `.py` with
 `source <path> is a Python file, and this check reads Rust sources alone`, whatever the file holds.
+That sentence is the resolution's alone. A check that stands ahead of the resolver refuses such a
+path in its own words: a structural input of the sizing worksheet named `missing.py` gets the
+refusal of a path that does not resolve, and a runbook's action on a `.py` file above the input
+bound gets the size's refusal. No interpreter starts in either.
 One case of `crates/kestrike-tools/src/measurement_frame/sources_tests.rs` puts a stand-in named
 `python3` ahead of the `PATH` it gives the tool and holds by the stand-in's log that the tool does not
 start it. Of the cases of the test files that follow, none
@@ -468,8 +530,8 @@ interpreter is added to no file.
 The three process cases of `crates/kestrike-tools/tests/fis_controller/judged.rs`, which are
 ignored by default, run the registry check of the controller's judgment in the controller's process
 over the checkout's own registry files. They put a stand-in named `python3`, which logs its start and
-ends with status 1, ahead of the episode's `PATH`, and hold by its log that the episode starts an
-interpreter for no step.
+ends with status 1, ahead of the episode's `PATH`, and hold by its log that no step of the episode
+called that stand-in through the given `PATH`.
 The tool `suite-with-selection` judges its run with the selector library in its own process, and the
 cases of `crates/kestrike-tools/tests/suite_with_selection/` read the declared inventory from the tools
 binary's `select-tests inventory`; they start no interpreter. The cases' stand-in
@@ -2152,7 +2214,8 @@ it and, for a relative path, the working directory.
 bash scripts/tool.sh no-python (--staged | --pushed | --commit COMMIT [--since BASE])
 ```
 
-No tree that an entry below reads holds Python. One function, `judged` of
+No tree that an entry below judges holds Python; under `--since`, a first parent that the range does
+not hold is read for the comparison alone and gets no verdict. One function, `judged` of
 `crates/kestrike-tools/src/tools/no_python/tree.rs`, reads one tree and returns its faults. The
 hooks, the build script and a bare `--commit` call it. With `--since`, the tool reads each commit's
 tree by the same rule and compares the commit's port list and shell files with its first parent's.
@@ -2177,7 +2240,13 @@ one list it reads is the rule's own source file in the tree it judges. A tree fa
   named alone or by a path, which may open with `::`, with a type in angle brackets, as
   `<Runner as Tool>::PROGRAM`, or in a macro's text with `$crate`, and hold a generic list behind
   any word; `<Command>::new` is read as the plain form, and so is a generic list behind `new` in
-  which each `<` opens a list and each `>` closes one.
+  which each `<` opens a list and each `>` closes one. A generic list behind `new` runs to the
+  `>` that closes it: a `>` of an arrow or inside parentheses, brackets or braces closes nothing.
+  A macro's repetition whose separator holds an angle bracket, as `>`, `<` and `=>` do, can be the
+  exception: where the separator stands in the list itself, inside no parentheses, brackets or
+  braces, the reader may not find the end of the list, behind `new` or in an
+  argument's path, and such a start then passes; where a bracketed group of the list holds the
+  repetition, as a macro's call does, the reading passes over it and the start is read.
   The second is the value of a constant or
   static: a string literal that spells an absolute path whose last part is the name. The third is a
   string literal that spells a script's text, its first line opening with `#!` and a word, in which
@@ -2213,26 +2282,53 @@ The rule reads text, and these pass it. Each stays the reviewer's, as
   `exec` of the bare name in a script's text, which the `PATH` resolves, a script's text with no
   `#!` line, a line of a script's text that the shell itself joins with the next, the code of a
   doctest, which stands in a comment, a start by `Command::new` with its literal in parentheses, and
-  a start through an alias of `Command`. Two texts are refused though they may start nothing: an
-  `exec` of such a path in a comment of a script's text, and a start by a constant where another
-  constant of the source under the same name holds the interpreter's name. A start by a
+  a start through an alias of `Command`. Among the texts that are refused though they may start
+  nothing are: an `exec` of such a path in a comment of a script's text; a word behind an `exec`
+  that is such a path by one of its two readings alone, as `exec '/usr/bin/python3'x`; a start by
+  a constant where another constant of the source under the same name holds the interpreter's
+  name; a call behind the `>` at which the count of `<` and `>` alone ends a generic list behind
+  `new`, as `Command::new::<{ a > ("python3") }>(x);` holds one inside the list's braces; and a
+  start whose argument's path ends, where each `>` is taken for the end of a list, at a name that
+  holds the interpreter's, as `Command::new(Wrap::<{ a > ::PROGRAM) }>::OTHER)`. A start by a
   constant, named alone or by a path, is refused where any constant or static of the source
   under that name holds the interpreter's name, whatever path names it: module paths do not tell
   two constants apart. A name that a `use` renames with `as` counts as the name it was brought
   from, so a start by the new name is refused where a constant of the source under the old name
-  holds the interpreter's name. A name spelled with a byte above 127 counts as any name, since
+  holds the interpreter's name. A `use` in a macro's text is read through a repetition in its
+  path, `$(..)` with a separator of one piece that is no bracket, of `::` or none, and its mark,
+  and a rename behind it or inside it counts as any other where the source spells the name it
+  brings. Behind a repetition's mark and as its first piece, `as` renames each spelled word that
+  may end the path there, the words ahead of a repetition that may stand no time among them. A
+  `$(` of another form, a separator of two other pieces as `=>` among them, ends the `use`. No
+  macro is expanded. A name spelled with a byte above 127 counts as any name, since
   the compiler compares names in their composed form and the reader holds no table of it. So a
   path to another module's constant of the same name,
   `Command::new(vcs::PROGRAM)` beside another module's `PROGRAM = "python3"`, is refused though
   it starts nothing, as a bare name, `Self`, `crate` and a type's word are. The remedy is to
-  rename one of the two constants and its uses or, where a trait fixes the name, to move one
+  give the two constants distinct names in ASCII, with their uses, or, where a trait fixes the name, to move the
+  constant that holds the interpreter's name, or the other one with each start that names it,
   into another source. A harmless constant that stores the interpreter's bare name as data is
   no fault of a source: the remedy is for the collision of two names alone. A start inside a
   macro's call is read as the pieces the source holds, and the reader expands no macro.
+  A start with an empty generic list directly behind `Command` passes, in any spelling, as
+  `Command::<>::new`, `<Command<>>::new` and `<Command::<>>::new`. So can a start behind a
+  generic list, of `new` or of an argument's path, that holds a macro's repetition whose separator
+  holds an angle bracket and stands inside no parentheses, brackets or braces of the list, as
+  `Command::new::<$($t)>+>` does, and a start that holds a repetition
+  itself, in its receiver, around the list behind `new` or in its argument's path; a repetition
+  that ends ahead of the word `Command`, or that stands inside a group in angle brackets of the
+  argument's path, hides nothing. A separator that holds `>` or `<` can hide a list's end, as `>`,
+  `<` and `=>` do. A repetition separated by the arrow
+  `->` is read, since the arrow's `>` closes nothing, and its start is refused. The three forms
+  of a repetition in the start itself are: in the argument's path,
+  `Command::new($($module::PROGRAM)::+)`; in the receiver,
+  `$($module::Command)::+::new("python3")`; and around the list behind `new`,
+  `Command::new$(::<$t>)?("python3")`.
   The tree holds no such start: the tool `measurement-frame` refuses an anchor whose
-  path ends in `.py` with
+  symbol is a declaration or an enum variant and whose path ends in `.py` with
   `source <path> is a Python file, and this check reads Rust sources alone`, and starts nothing
-  to read one;
+  to read one: judging an anchor can start the build of the source lister, the lister itself and
+  Git's listing of the tracked files, and no interpreter;
 - a start of Python in a file outside the classes above, as a source in another language than Rust;
 - a new helper written in shell that starts no Python, at the hooks and in the build: the rule on a
   tree fails no file for being a shell file, and
@@ -2278,7 +2374,9 @@ readings of the checkout's list to the same rows.
 
 The hosted step runs on a pull request of this repository, on a push to `main`, on the workflow's
 schedule and on a manual start, and reads the head each time. With `--since` it reads a range as
-well: each commit on the head's first-parent chain that the base does not reach. On a pull request
+well: each commit on the head's first-parent chain that the base does not reach. Where the base
+reaches the head, the range holds no commit, and the tool judges the head's own tree alone, with no
+comparison. On a pull request
 that is the test merge, read against the base branch's tip, and on a push to `main` it is each commit
 the push adds to `main`'s first-parent chain, after the push. Each commit of the range is held to the
 rule by its own tree, so a Python file that one commit of a push adds and a later one deletes fails
@@ -2290,7 +2388,10 @@ fault `the commit adds a shell file`. A shell file is an entry whose path ends i
 file whose first line opens with `#!` and a word that does not open with `[` and holds a piece that
 ends in `sh`, the line behind `#!` cut at white space, `/`, `=` and quote marks. A commit whose first
 parent holds no port list, as the commit that brought the rule, is held to no list but its own, and a
-commit with no parent is read by its tree alone. A first parent that the range does not hold is
+commit whose stored header names no parent is read by its tree alone. A first parent outside the judged range that holds
+a directory at the port list's path counts as a parent with no port list for the comparison of rows.
+A link or a submodule's entry there gives no verdict, and every judged tree still needs a regular
+file of its own at that path. A first parent that the range does not hold is
 read for that comparison alone: its port list, and at each path that is a shell file in the commit
 whether the parent holds a shell file. Git is asked for the port list and for the files at those
 paths alone, and a path that ends in `.sh` tells a shell file with no byte of it read. No Rust
@@ -2343,13 +2444,28 @@ each with its path and its line, and a tree whose findings take more has no verd
 lines of one run, of every tree it reads, are charged against 134,217,728 bytes too, each with its
 bytes as written and a fixed charge for its record, and in the tool's run with the words that name
 its tree, and a run whose charges take more has no verdict.
+The lists read from a port list are charged against 134,217,728 bytes for each tree that is judged:
+the rows of its list, the view and the count that its verdict makes of them and, under `--since`,
+the rows of its first parent's list and the count made of them. A tree whose lists take more, or
+for which the memory is refused, has no verdict in one line.
 The pieces that the rule cuts one Rust source into and the lists that its reader makes of them are
 held to 134,217,728 bytes together. The bytes counted are the room the reader asks for them ahead
 of each growth, not the bytes they fill, so a source whose pieces and lists would fit in less can
 pass the limit; a source whose request passes it, and one for which the memory is refused, has no
-verdict in one line that names it. A fault shows its path and its line within 4,096 bytes each,
+verdict in one line that names it.
+The lists that the reader makes of a source's pieces are charged to the same room, among them one
+name for each rename it follows, the words that may end the path of a `use` with a repetition and,
+for a source with a start, or a `$(` of a `use`, that asks where a group ends, two indexes for each
+piece, and one more where a `>` stands directly behind a start's `Command` ahead of a list that the
+two readings end apart.
+A fault shows its path and its line within 4,096 bytes each,
 counted as the fault writes them, and a gained row of the range check shows its path and its line
-the same way. The bound counts neither the sentence nor the count behind a cut, which gives the
+the same way.
+Three refusals that name a path of the tree show it within 4,096 bytes the same way, counted ahead
+of the tool's escape of the whole line: of a record that repeats a path or breaks Git's order, of a
+file or a first line larger than the bound on one file, and of a Rust source whose pieces and lists
+pass their room.
+The bound counts neither the sentence nor the count behind a cut, which gives the
 bytes of the path or of the line that the fault leaves out.
 
 Every entry starts Git with `-c core.useReplaceRefs=false` ahead of the subcommand and with
@@ -2382,9 +2498,9 @@ index is outside every entry until `git add` stages it.
 
 | Exit | Meaning | Output |
 | --- | --- | --- |
-| 0 | Every tree read passes | One line on standard output for each tree: `no-python: TREE: the tree holds no Python`, where `TREE` is `the index` or the commit's full id |
+| 0 | Every tree judged passes; a first parent that is read for the comparison alone is no such tree | One line on standard output for each tree judged: `no-python: TREE: the tree holds no Python`, where `TREE` is `the index` or the full id the entry judged by, a commit's but for a pushed annotated tag, whose own id it is |
 | 1 | A tree holds a fault | One line on standard error for each fault, by path: `no-python: TREE: PATH: FAULT`. A control character of a path or a line is written as its escape |
-| 2 | A tree has no verdict: Git does not start, fails, gives no sign for 120 seconds or reports an error line with a successful exit, a record of a listing or a reply of `git cat-file --batch` has another form than Git writes, a listing repeats a path, breaks Git's order or holds ids of another length than the commit's id, the tree's port list has another form than the rule reads, the rule would hold more than 134,217,728 bytes of one file, of the tree's findings, of the pieces and lists of one Rust source or of the run's fault lines, or the file does not fit in memory, `COMMIT` or `BASE` names no single commit, a ref line does not end in a local id, a remote ref name and a remote id of the local id's length, or, on Linux, SIGCHLD is ignored | One line on standard error |
+| 2 | A tree has no verdict: Git does not start, fails, gives no sign for 120 seconds or reports an error line with a successful exit, a record of a listing or a reply of `git cat-file --batch` has another form than Git writes, a listing repeats a path, breaks Git's order or holds ids of another length than the commit's id, the tree's port list has another form than the rule reads, the rule would hold more than 134,217,728 bytes of one file, of the tree's findings, of the pieces and lists of one Rust source, of the lists read from port lists for one tree or of the run's fault lines, or the file does not fit in memory, `COMMIT` or `BASE` names no single commit, a ref line does not end in a local id, a remote ref name and a remote id of the local id's length, or, on Linux, SIGCHLD is ignored. A commit of the range to which Git gives no parent is held to its stored header: where the header names a parent, as at the boundary of a shallow history, or is not whole, the range has no verdict in one line that names the commit. Where the base's history is cut and the range's oldest commit does not descend from each commit at the cut, the range has no verdict in one line that asks for the base's history. Fetch the history below the commit or the base and run again. A shallow history that is cut below the range and its base keeps its verdict. Where Git's reply to the question of a shallow repository is neither `true` nor `false`, the range has no verdict either | One line on standard error |
 | 2 | The command line is refused | The usage line and the refusal on standard error |
 | 120 | A write to standard output or standard error fails | What reached the stream |
 
@@ -2397,13 +2513,21 @@ Python file that a later one deletes, on a commit that adds a starting line toge
 row, and on a commit that adds a shell file with no Python. The cases `no_python::readers` hold
 the build script to the index of each build, the listings to Git's order, the ref lines to Git's
 fields and the repository's id length, the reads to the bound on one file, and each Git child to
-its limit and to no fetch. The cases `no_python::rule` hold the class on Rust sources to nine forms
+its limit and to no fetch. Two more of them hold the range check and the reader's limit through
+the tool:
+`a_file_of_a_first_parent_that_the_comparison_does_not_read_keeps_no_commit_from_its_verdict`
+holds that a file of a first parent which the comparison does not read keeps no commit of the
+range from its verdict, and
+`a_dense_rust_source_whose_lists_pass_the_limit_has_no_verdict_in_one_line` holds the tool to no
+verdict, in one line that names the source, for a Rust source whose lists pass the limit. The cases
+`no_python::rule` hold the class on Rust sources to nine forms
 that stood in the tools crate before the class, each as it was written, to the two forms of a name
 looked up at run time, which it passes, to a stand-in planted on a scratch path and to words that
 start nothing, and hold its reader to sources worked by hand. They hold the lookup of a constant to
 a name of the source, whatever path names it, with the remedy of a rename, to a name that a `use`
 renames, to a whole qualified path and to a name spelled above byte 127, and hold the reader's
-lists, the fault lines of a run, a fault's path and a gained row's path to their bounds. The cases
+lists, the fault lines of a run, a fault's path and a gained row's path to their bounds. A case of
+`no_python::readers` holds the fault lines of a range to one room across its commits. The cases
 `no_python::entries` hold a gained row's line to its bound and the range check to a first parent
 whose Rust source passes a limit of the reader.
 
@@ -2706,7 +2830,7 @@ The tool `fis-controller` and its cases name Python in these places:
   controller.
 - The three process cases of `crates/kestrike-tools/tests/fis_controller/judged.rs` put a stand-in
   named `python3`, which logs its start and ends with status 1, ahead of the controller's `PATH` and
-  hold that no step starts it. Two also
+  hold by its log that no step of the episode called that stand-in through the given `PATH`. Two also
   grade an episode through `readiness::fis_episode` and `readiness::fis_grade` with the same
   `registry_rows`.
 - The supervisor's vectors for the lane: `argv` in `crates/campaign-supervisor/src/hardware/controller.rs`

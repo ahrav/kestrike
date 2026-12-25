@@ -123,7 +123,8 @@
 //!   approved modules on aarch64, whose mmap sets the guest mapping's
 //!   memory type.
 //! - Each owner is one state directory, named by `--state-dir`, holding its
-//!   [`OwnerLock`] and its mappings file; one owner per volume and N owners
+//!   [`OwnerLock`], its mappings file and, while one stands, the mark of the
+//!   boot ([`BOOT_MARK_NAME`]); one owner per volume and N owners
 //!   per host use N directories. Binding, release and the owner's run
 //!   serialize on their directory's lock, which the owner holds for its whole
 //!   run, so a second owner binds and releases its own devices while the
@@ -252,6 +253,13 @@
 //!   disposition. Another waiter in the same process can also reap the
 //!   tool between the wait and the signal. The PID can then name another
 //!   process at the signal (`tool`).
+//! - The supervisor of an owner process (`supervise`), which tests and the
+//!   lab build alone compile, starts each incarnation as its child and reads
+//!   that child's end through the process descriptor
+//!   `kept_threads::descriptor::of_child` opened for it, behind that
+//!   function's wait and parent check. It signals through that descriptor
+//!   alone, by no process ID, and the one signal it sends is `SIGTERM`
+//!   (`supervise`, `descriptor`).
 
 mod authority;
 #[cfg(test)]
@@ -264,6 +272,9 @@ mod behind_open_tests;
 mod binder;
 #[cfg(test)]
 mod binder_tests;
+mod boot_mark;
+#[cfg(test)]
+mod boot_mark_tests;
 #[cfg(test)]
 mod capture_closing_tests;
 #[cfg(test)]
@@ -368,6 +379,8 @@ mod reading_order_tests;
 // The record writer's create-only form has its callers in tests and in the lab build's provision.
 #[cfg(any(test, kestrike_lab))]
 mod record_create;
+#[cfg(test)]
+mod record_exchange_tests;
 mod record_reads;
 #[cfg(test)]
 mod record_reads_tests;
@@ -412,6 +425,9 @@ mod staging_sweep_tests;
 mod starts;
 #[cfg(test)]
 mod starts_tests;
+// The supervisor's shell compiles for tests and under the lab cfg alone, and its callers are its cases.
+#[cfg(any(test, kestrike_lab))]
+pub mod supervise;
 mod tool;
 #[cfg(test)]
 pub(crate) mod tool_tests;
@@ -460,14 +476,15 @@ pub use binder::{
     private_state_dir, shell_word,
 };
 pub(crate) use binder::{Trusted, VFIO, private_canonical_outside_proc};
+pub use boot_mark::{BOOT_MARK_NAME, BootMark, BootMarkRefusal, MarkedBoot};
 pub(crate) use eni::ENA_PCI;
 pub use eni::{Eni, EniClass, EniClasses, EniError, NetState, is_eni_id};
 pub use held_directory::reaches_held;
 #[cfg(any(test, kestrike_lab))]
 pub(crate) use held_directory::reopened_regular;
-pub(crate) use held_directory::{HeldDirectory, Misplaced, OPEN_RETRIES, Place, past_pin};
 #[cfg(test)]
-pub(crate) use held_directory::{INTERRUPTED, UNEXAMINED, UNREAD, UNREPORTED};
+pub(crate) use held_directory::{EXCHANGE_ERRNO, INTERRUPTED, UNEXAMINED, UNREAD, UNREPORTED};
+pub(crate) use held_directory::{HeldDirectory, Misplaced, OPEN_RETRIES, Place, past_pin};
 #[cfg(test)]
 pub(crate) use host::INSTANCE_MARK;
 pub(crate) use host::STATUS_BYTES;
@@ -484,6 +501,8 @@ pub(crate) use kind::SERIAL_MAX;
 pub use kind::{DeviceKind, DeviceRequest, is_serial};
 pub(crate) use lock::{DEVICE_LOCKS, LOCK_NAME, OwnerLockShare, open_directory, overflow_uid};
 pub use lock::{DeviceLock, LockOwnerRefusal, OverflowUserRefusal, OwnerLock};
+#[cfg(any(test, kestrike_lab))]
+pub(crate) use mappings::DISPLACED_SUFFIX;
 pub(crate) use mappings::FORMAT_VERSION as MAPPINGS_VERSION;
 #[cfg(test)]
 pub(crate) use mappings::{

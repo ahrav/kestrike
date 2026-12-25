@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 67 |
+| Revision | 68 |
 | Status | DRAFT |
 | Outcome | Every condition of activation that no code enforces is confirmed and recorded before the change that opens the production gate or a production gate of a sealed kind (step 9), that ships or enables an owner process or its supervisor under a gate an earlier change opened, that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened, that ships or enables a production build that seals a host report under a gate an earlier change opened, or that gives an ungated pairing write a caller outside the zone loop's actuation (step 8), ships; or the gate stays closed and no such owner process, supervisor, service, transport, report-sealing build or caller ships, or is wired or enabled. Behind step 13's signature, a change of an input that step 12's retake rule names ships once step 12 is taken again and step 13 is signed again, or no owner process starts, restarts or takes over a shard warm on a host it bears on. On an open gate, whether or not such a change is proposed, step 11's per-release entry passes for a release and its send, its `Resume` or its move of a host outside the gate goes on at the step of RB-wave or RB-rollback that asked for the entry; or the entry records why it failed and RB-wave or RB-rollback withholds the send, the `Resume` or the move at that step. Ahead of the install of a reconciler executable at the path its unit starts, where no record of step 11's status reader entry covers that file for the zone, the entry shows the evaluator's reader for the schema that executable seals, or records the check as waived, and the install goes on; or the entry records why it failed and that executable is kept from that path. The entry holds no start. |
 | Applies to / excludes | A change that gives one of `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process or its supervisor, or lets the reconciler service actuate, alone or with the others; a change that ships or enables an owner process or its supervisor under a gate an earlier change opened; a change that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened; a change that ships or enables a production build that seals a host report under a gate an earlier change opened; a change that opens a production gate of a sealed kind (step 9); and a change that gives an ungated pairing write a caller outside the zone loop's actuation, an operator's retire command among them. Behind step 13's signature it applies also to a change of an input that step 12's retake rule names, on a host that runs an owner process or on which a supervisor can start one; such a change enters at step 12 where no clause ahead of this sentence admits it, and a change that one of them admits runs from step 1. The ungated pairing writes are the four that take no gate and take a volume and a shard from their caller as separate inputs: `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` and `Reconciler::create_shard` (step 8). On an open gate it applies also to a release sent through [RB-wave](RB-wave.md) step 2 or [RB-rollback](RB-rollback.md) step 2, to an installed release ahead of its `Resume` (RB-wave step 6, RB-rollback step 3) and to one ahead of a move of a host outside the gate (RB-wave step 3, RB-rollback step 3), whether or not such a change is proposed: that release takes step 11's per-release entry alone. On a closed gate as on an open one it applies also to the install of a reconciler executable at the path its unit starts, where no record of step 11's status reader entry covers that file for the zone, an install, an upgrade or a rollback of the reconciler service alone and one that a change which enters at step 12 brings among them: that install takes step 11's status reader entry alone, and a start of the file that stands at that path takes none. Excludes the readiness gates of `verification/readiness/failover.json`, which `bash scripts/tool.sh readiness judge --inputs F` judges through `judge` of `crates/kestrike-tools/src/readiness/receipt.rs`. Excludes also a constructor of `HostGate` or `StandbyGate` that compiles only under the lab cfg `kestrike_lab`, which is no production constructor, and a binary whose default build holds its refusal alone, which is no shipped owner process or supervisor. The exclusion of a build made with the lab cfg holds under three conditions. A setter of the cfg built it: on this tree that is the lab step of the `workspace` lane alone, and a lab run of the hardware sweep becomes a setter when a role's lab build names the owner binary's package with a target directory of its own. Every artifact of the build stays on the test host that built it and runs there alone. None is shipped, released or enabled as a production artifact. A build made with the lab cfg that does not meet all three, or is not known to meet them, is moved, released and run nowhere. Step 13 decides the change that would open a default build, and it waives none of the three for a lab build. The change that makes such a constructor, or such a binary's serving path, compile in a default build gives a gate a production constructor or ships an owner process: this procedure applies to it, and step 13 decides it. |
@@ -37,8 +37,8 @@ reconciler unit or edit its configuration or the directory file run on this tree
 and approvals. A lab build is no production path: `HostGate::lab` and `StandbyGate::lab` compile only under the
 lab cfg `kestrike_lab`, which no manifest, Cargo configuration, workflow or unit file sets, so a constructor
 compiled only under that cfg is no production constructor. The binary `kestrike-owner` holds its refusal alone
-in a default build, so it is no shipped owner process or supervisor. Under the lab cfg it answers two words,
-`init` and `reset`, which construct no gate and reach no owner process, device or reconciler write: `init`
+in a default build, so it is no shipped owner process or supervisor. Under the lab cfg it answers three words,
+`init`, `reset` and `run`, which construct no gate and reach no owner process, device or reconciler write. `run` judges its command line, the configuration that line names and that configuration's key file, and ends there: it builds no start value, takes no lock and starts no owner. `init`
 writes a lab host's principal key file, its host key and an assignment the host signs itself, through a signer
 that compiles for tests and under the lab cfg alone, and `reset` empties a volume's
 store records, their watermark and its local records and seeds nothing. `reset` runs at the start of a lab
@@ -72,7 +72,7 @@ That rename replaces no entry: where a file took the name between `init`'s look 
 publication, `init` ends with status 1, says that a file took the name during the run and is kept, leaves it
 byte for byte as it stood, unlinks its own staging file where the staging name still links it, and writes nothing behind it. It refuses a configuration whose own path or whose `keys` line names, in the owner's
 state directory, a name the owner uses there (the lock's file, the host key, the assignment, the authority
-record, the mappings, the store directory or a retained record; of the other names in that directory, one
+record, the mappings, the store directory, a retained record, or the mark of the boot, `cell-unstopped`, and each name that opens with its name in any ASCII case, which a `reset` keeps; of the other names in that directory, one
 of plain ASCII with no period or space at its end is admitted, and another spelling is refused, since a
 directory that folds names could read it as one of the owner's),
 names a staging name anywhere, stands at or below the store directory, whose files `reset`
@@ -780,26 +780,26 @@ the deployment runs on AArch64.
     at a check of the metadata step in a drained tick, a tick whose pick ran with room, returned no completion and
     whose driver stated its queue empty (`Disk::drained`), on a valid sample of the platform's monotonic clock
     strictly more than `BOOTSTRAP_COMMAND_BOUND_US` (30,000,000 microseconds of awake time, so a suspend of the host
-    adds nothing; `storage/volume/metadata.rs`) past the stamp of a command still outstanding. An accepted submit leaves its command without a stamp, and the
-    command takes as its stamp, once, the first valid sample at or above the highest sample the bootstrap has observed that a check of the metadata step takes
-    in a drained tick behind that submit. The count starts at that check, behind the driver's poll of that tick, which on the SPDK driver rings the doorbell
-    of each queue entry written before it: it omits the awake time between the acceptance and the stamp, a stall of the owner ahead of that poll included, can
-    run short of the command's awake age and never over it, and is no admission age. A failed sample, and a sample below that highest one, starts no count and
-    shows no expiry, and nothing is rebased; while samples keep failing no count starts, no check reads an expiry and no finite time to a held exit holds,
-    while the count of a stamped command is the next valid sample less its stamp, so the time across failed samples counts in full at that check. The bound
+    adds nothing; `storage/volume/metadata.rs`) past the stamp of a command still outstanding, and only where one more pick, made behind that sample, also ran with room, returned
+    no completion and read the driver's queue empty. An accepted submit leaves its command without a stamp, and the command takes as its stamp, once, the first valid sample at or
+    above the highest sample the bootstrap has observed that a check of the metadata step takes in a drained tick behind that submit. The count starts at that check, behind the
+    driver's poll of that tick, which on the SPDK driver rings the doorbell of each queue entry written before it: it omits the awake time between the acceptance and the stamp, a
+    stall of the owner ahead of that poll included, can run short of the command's awake age and never over it, and is no admission age. A failed sample, and a sample below that
+    highest one, starts no count and shows no expiry, and nothing is rebased; while samples keep failing no count starts, no check reads an expiry and no finite time to a held
+    exit holds, while the count of a stamped command is the next valid sample less its stamp, so the time across failed samples counts in full at that check. The bound
     assumes faithful monotonic readings: a single false forward reading raises the highest sample, so every lower
     reading after it starts no count and shows no expiry until the clock reaches that reading, and a check in a
     drained tick that takes that reading compares every older stamp with it, while a check in any other tick
-    compares none. A terminal delivered in that tick is applied ahead of the deadline's check, so the deadline does
-    not act in that tick, while a loss the same pick observed still ends the bootstrap lost. No finite time to a
-    held exit holds without drained ticks and progress of the
-    clock: not while every tick skips its pick, its pick returns a completion, a stale one among them, or its driver
-    does not state the queue empty. A driver that states nothing reads no expiry. The measurement cell's capped
-    driver forwards its inner driver's statement, latched loss and loss word, and no run of the measurement cell
-    measures the deadline. With a standing authority, a stamp and valid advancing
-    samples, the open ends held at the first drained tick strictly past the bound with the command still
-    outstanding. The device command itself stays in the command table's custody. The bound of 30,000,000
-    microseconds is assumed and unmeasured; the condition below the list adopts it against a measured figure.
+    compares none. A terminal delivered in that tick is applied ahead of the deadline's check, so the deadline does not act in that tick,
+    while a loss the same pick observed still ends the bootstrap lost. A completion that the pick behind an overdue sample returns defers
+    the hold, and a later tick applies it ahead of its check; a loss that pick observes ends the bootstrap
+    lost. No finite time to a held exit holds without drained ticks and progress of
+    the clock: not while every tick skips its pick, its pick returns a completion, a stale one among them, or its driver does not state
+    the queue empty. A driver that states nothing reads no expiry. The measurement cell's capped driver forwards its inner driver's
+    statement, latched loss and loss word, and no run of the measurement cell measures the deadline. With a standing authority, a stamp
+    and valid advancing samples, the open ends held at the first drained tick strictly past the bound whose pick behind the sample is
+    empty and drained as well, with the command still outstanding. The device command itself stays in the command table's custody. The
+    bound of 30,000,000 microseconds is assumed and unmeasured; the condition below the list adopts it against a measured figure.
   - The caller hands the fallback the checkpoint its load refused as a value of its own. On this tree `fall_back`
     and `settle` take that checkpoint as a parameter and read none from the read the drop conditions on, and
     `incarnate` (module `host::incarnation`) hands `settle` the checkpoint the tenure's warm source names, read
@@ -1317,10 +1317,10 @@ the deployment runs on AArch64.
   read the check reads and what the Evidence names for that check. Each check's failure is a case of the
   Deviation, and a check that reads blocked holds the gate closed as a failure does. A warm restart loads saved
   state only under a trusted reading of the bounded-clock daemon's segment. The warm stage takes one reading and,
-  where no earlier refusal stands, refuses the load where the reading is untrusted, no monotonic sample precedes
-  it, or it is wider than the configured clock contract's maximum uncertainty (`Recovery::verdict`). A load that
-  an earlier check refuses ends with that refusal, so where the slot's verdict refuses nothing, a load with an
-  unread unit and a clock error reads `unreadable`. A tenure whose record names no checkpoint and no suffix starts
+  where no earlier refusal stands and a saved pair may be present, refuses the load where the reading is
+  untrusted, no monotonic sample precedes it, or it is wider than the configured clock contract's maximum
+  uncertainty (`Recovery::verdict`). An earlier refusal stands: where the slot's verdict refuses nothing, a load with
+  an unread unit and a clock error reads `unreadable`. A tenure whose record names no checkpoint and no suffix starts
   cold, and no warm stage runs for it; a record that names suffixes and no checkpoint is refused at the restart's
   first step ([RB-blocker](RB-blocker.md#a-suffix-only-record)). What a refused load leaves, and the clock step of
   its route: [the recovery route's section](RB-route-recovery.md#a-warm-load-refused-unrestorable). While an
@@ -1561,9 +1561,9 @@ the deployment runs on AArch64.
     The text of the reader's AArch64 case in `storage/portable/segment_v2_tests.rs` says that on AArch64 the
     daemon's release store of its odd generation orders only the accesses before it, so its body stores can
     reach the reader first, and the module doc of `storage/portable/segment_v2.rs` says that the reader
-    therefore marks every reading that passes its other checks untrusted there. A restart of a tenure whose
-    record names a checkpoint can end unloadable, with admission closed and the host held short of live, with
-    the media and the record kept; this is no unattended cold fallback.
+    therefore marks every reading that passes its other checks untrusted there. A restart there opens with an
+    empty cache and no operator, since no entry written under this reader survives it; one present pair, from
+    another host or provider, still ends it unloadable and held.
     - Pass: no host that runs an owner process of a deployment enabled for warm recovery runs on AArch64.
     - Blocked: a warm deployment on AArch64, whatever executable of the daemon runs: `TBD - BLOCKS EXECUTION`.
   - 12.13 x86-64, the daemon's writer: the trusted reading rests on a premise that the repository does not
