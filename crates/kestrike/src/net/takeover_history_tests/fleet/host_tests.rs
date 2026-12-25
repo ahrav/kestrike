@@ -78,7 +78,7 @@ fn played(config: &Config, script: Vec<Episode>, rerun_first: bool) -> Result<Re
 /// The rounds the cases of the fleet's rerun arm state ([`Fleet::held_rerun_rounds`]): eight to the ten of a report
 /// period ([`hosts::REPORT_ROUNDS`]), as the cap of the production backoff, 8 s, stands to a report period of
 /// 10 s. The figure states rounds of the harness and no seconds.
-pub(super) const HELD_RERUN_ROUNDS: u64 = 8;
+const HELD_RERUN_ROUNDS: u64 = 8;
 
 /// [`played`] with the fleet's rerun arm set to `rounds`: `Some` queues the next incarnation of each process that
 /// ends `Exit::Held` that many rounds behind its end, and `None` is the switch off, as a seeded fleet holds it.
@@ -96,18 +96,6 @@ fn played_over(
     script: Vec<Episode>,
     arm: impl FnOnce(&mut Fleet<'_>),
 ) -> Result<Report, Stopped> {
-    played_with(config, script, arm, |fleet, live, slots| {
-        fleet.run_hosts(live, slots)
-    })
-}
-
-/// [`played_over`] with `run` in place of the host loop (`Fleet::play_script_with`).
-pub(super) fn played_with<'c>(
-    config: &'c Config,
-    script: Vec<Episode>,
-    arm: impl FnOnce(&mut Fleet<'c>),
-    run: impl for<'w> FnOnce(&mut Fleet<'c>, &mut Live<'w>, &mut Slots<'w>) -> Result<(), Stopped>,
-) -> Result<Report, Stopped> {
     let mut draws = Draws::record(config.root);
     let seeded = Fleet::seeded(config, &mut draws, WAIT_ROUNDS);
     let mut fleet = seeded.expect("a recorded topology");
@@ -115,7 +103,7 @@ pub(super) fn played_with<'c>(
     fleet.alarms.scripted = true;
     arm(&mut fleet);
     let _guards = super::guards(config);
-    fleet.play_script_with(draws, run)
+    fleet.play_script(draws)
 }
 
 /// [`scripted`] with the duties of every tenure of cell `at` built with no capture policy and no roll cap
@@ -6056,7 +6044,7 @@ fn a_fresh_activation_that_succeeds_with_a_kept_command_holds_and_its_rerun_serv
 /// and a fresh activation end in the round they start in, so the earlier round is the round the held run ended.
 /// A takeover's period that held ran under its standby's child, so the start ahead of it is that child's start,
 /// in the period's round or an earlier one.
-pub(super) fn starts_behind_a_hold(shard: &ShardReport) -> Vec<(u64, u64, u64)> {
+fn starts_behind_a_hold(shard: &ShardReport) -> Vec<(u64, u64, u64)> {
     use super::supervised::Supervised;
     use crate::failover::report::Ended;
     let mut started = std::collections::BTreeMap::new();
