@@ -12,6 +12,8 @@ use crate::storage::PoolKind;
 use crate::storage::checkpoint::{READ_DEPTH, READ_LEN, WINDOWS};
 use crate::storage::test_platform::TestPlatform;
 
+mod composed;
+
 fn recorded(table_depth: u16, metadata_commands: u32) -> Shape {
     let text = format!(
         r#"{{"read_ops":2,"read_commands":1,"read_ahead":0,"buffer_bytes":16384,"table_depth":{table_depth},"metadata_commands":{metadata_commands}}}"#

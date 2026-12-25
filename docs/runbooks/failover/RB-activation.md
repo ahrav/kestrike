@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 68 |
+| Revision | 71 |
 | Status | DRAFT |
 | Outcome | Every condition of activation that no code enforces is confirmed and recorded before the change that opens the production gate or a production gate of a sealed kind (step 9), that ships or enables an owner process or its supervisor under a gate an earlier change opened, that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened, that ships or enables a production build that seals a host report under a gate an earlier change opened, or that gives an ungated pairing write a caller outside the zone loop's actuation (step 8), ships; or the gate stays closed and no such owner process, supervisor, service, transport, report-sealing build or caller ships, or is wired or enabled. Behind step 13's signature, a change of an input that step 12's retake rule names ships once step 12 is taken again and step 13 is signed again, or no owner process starts, restarts or takes over a shard warm on a host it bears on. On an open gate, whether or not such a change is proposed, step 11's per-release entry passes for a release and its send, its `Resume` or its move of a host outside the gate goes on at the step of RB-wave or RB-rollback that asked for the entry; or the entry records why it failed and RB-wave or RB-rollback withholds the send, the `Resume` or the move at that step. Ahead of the install of a reconciler executable at the path its unit starts, where no record of step 11's status reader entry covers that file for the zone, the entry shows the evaluator's reader for the schema that executable seals, or records the check as waived, and the install goes on; or the entry records why it failed and that executable is kept from that path. The entry holds no start. |
 | Applies to / excludes | A change that gives one of `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process or its supervisor, or lets the reconciler service actuate, alone or with the others; a change that ships or enables an owner process or its supervisor under a gate an earlier change opened; a change that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened; a change that ships or enables a production build that seals a host report under a gate an earlier change opened; a change that opens a production gate of a sealed kind (step 9); and a change that gives an ungated pairing write a caller outside the zone loop's actuation, an operator's retire command among them. Behind step 13's signature it applies also to a change of an input that step 12's retake rule names, on a host that runs an owner process or on which a supervisor can start one; such a change enters at step 12 where no clause ahead of this sentence admits it, and a change that one of them admits runs from step 1. The ungated pairing writes are the four that take no gate and take a volume and a shard from their caller as separate inputs: `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` and `Reconciler::create_shard` (step 8). On an open gate it applies also to a release sent through [RB-wave](RB-wave.md) step 2 or [RB-rollback](RB-rollback.md) step 2, to an installed release ahead of its `Resume` (RB-wave step 6, RB-rollback step 3) and to one ahead of a move of a host outside the gate (RB-wave step 3, RB-rollback step 3), whether or not such a change is proposed: that release takes step 11's per-release entry alone. On a closed gate as on an open one it applies also to the install of a reconciler executable at the path its unit starts, where no record of step 11's status reader entry covers that file for the zone, an install, an upgrade or a rollback of the reconciler service alone and one that a change which enters at step 12 brings among them: that install takes step 11's status reader entry alone, and a start of the file that stands at that path takes none. Excludes the readiness gates of `verification/readiness/failover.json`, which `bash scripts/tool.sh readiness judge --inputs F` judges through `judge` of `crates/kestrike-tools/src/readiness/receipt.rs`. Excludes also a constructor of `HostGate` or `StandbyGate` that compiles only under the lab cfg `kestrike_lab`, which is no production constructor, and a binary whose default build holds its refusal alone, which is no shipped owner process or supervisor. The exclusion of a build made with the lab cfg holds under three conditions. A setter of the cfg built it: on this tree that is the lab step of the `workspace` lane alone, and a lab run of the hardware sweep becomes a setter when a role's lab build names the owner binary's package with a target directory of its own. Every artifact of the build stays on the test host that built it and runs there alone. None is shipped, released or enabled as a production artifact. A build made with the lab cfg that does not meet all three, or is not known to meet them, is moved, released and run nowhere. Step 13 decides the change that would open a default build, and it waives none of the three for a lab build. The change that makes such a constructor, or such a binary's serving path, compile in a default build gives a gate a production constructor or ships an owner process: this procedure applies to it, and step 13 decides it. |
@@ -37,8 +37,8 @@ reconciler unit or edit its configuration or the directory file run on this tree
 and approvals. A lab build is no production path: `HostGate::lab` and `StandbyGate::lab` compile only under the
 lab cfg `kestrike_lab`, which no manifest, Cargo configuration, workflow or unit file sets, so a constructor
 compiled only under that cfg is no production constructor. The binary `kestrike-owner` holds its refusal alone
-in a default build, so it is no shipped owner process or supervisor. Under the lab cfg it answers two words,
-`init` and `reset`, which construct no gate and reach no owner process, device or reconciler write: `init`
+in a default build, so it is no shipped owner process or supervisor. Under the lab cfg it answers three words,
+`init`, `reset` and `run`, which construct no gate and reach no owner process, device or reconciler write. `run` judges its command line, the configuration that line names and that configuration's key file, and ends there: it builds no start value, takes no lock and starts no owner. `init`
 writes a lab host's principal key file, its host key and an assignment the host signs itself, through a signer
 that compiles for tests and under the lab cfg alone, and `reset` empties a volume's
 store records, their watermark and its local records and seeds nothing. `reset` runs at the start of a lab
@@ -218,22 +218,22 @@ the deployment runs on AArch64.
 | Step 11's executables | Step 11 | 1023 | the read of the evaluator's readers for the status schema an executable seals |
 | Step 11's descriptor reads | Step 11 | 1201 | the reads of the descriptor, the comparison record and the deployment evidence |
 | Step 12's digest revisions | Step 12 | 1314 | the read that binds an executable's digest to its source revision (checks 12.1 and 12.14) |
-| Step 12's time source | Step 12 | 1485 | the read of a host's time source and its leap-second policy (check 12.6) |
+| Step 12's time source | Step 12 | 1514 | the read of a host's time source and its leap-second policy (check 12.6) |
 | Step 12's clock contract | Required access | 12 | the access to step 12's reads on each host (its architecture and daemon, the writer's reading, each executable's revision and repair, the segment's evidence, the bounds' sources and the preflight's reads) and to their reread at step 13's signature; checks 12.1 to 12.3 and 12.7 to 12.14 wait on it as well |
 | Step 12's clock contract | Required access | 12 | the access to each owner reader's reading, the read of the objects the paths resolve to, each host's time source, the contract records across the lineage and the maintainers' decision (checks 12.2 to 12.9) |
-| Step 12's clock contract | Step 12 | 1478 | the read of the contract's record across the lineage (check 12.5) |
-| Step 12's clock contract | Step 12 | 1479 | the read of that record for the writers' time namespaces (check 12.5) |
-| Step 12's clock contract | Step 12 | 1500 | the read of the maintainers' decision on the rate-error bound (check 12.7) |
-| Step 12's clock contract | Step 12 | 1513 | the read of a source for a daemon's declared values (check 12.8) |
-| Step 12's clock contract | Step 12 | 1527 | the read of a source for a host's suspends (check 12.9) |
-| Step 12's preflight reads | Step 12 | 1430 | the read of the objects the probe's paths and an owner's paths resolve to (check 12.2) |
-| Step 12's preflight reads | Step 12 | 1443 | the read of an owner reader's own reading (check 12.3) |
+| Step 12's clock contract | Step 12 | 1507 | the read of the contract's record across the lineage (check 12.5) |
+| Step 12's clock contract | Step 12 | 1508 | the read of that record for the writers' time namespaces (check 12.5) |
+| Step 12's clock contract | Step 12 | 1529 | the read of the maintainers' decision on the rate-error bound (check 12.7) |
+| Step 12's clock contract | Step 12 | 1542 | the read of a source for a daemon's declared values (check 12.8) |
+| Step 12's clock contract | Step 12 | 1556 | the read of a source for a host's suspends (check 12.9) |
+| Step 12's preflight reads | Step 12 | 1457 | the read of the objects the probe's paths and an owner's paths resolve to (check 12.2) |
+| Step 12's preflight reads | Step 12 | 1470 | the read of an owner reader's own reading (check 12.3) |
 | Step 12's owner hosts | Required access | 12 | the access to the read of the hosts that run or can start an owner process |
-| Step 12's owner hosts | Step 12 | 1539 | the read of the hosts that run or can start an owner process (check 12.10) |
-| Step 12's segment evidence | Step 12 | 1554 | the evidence that binds the segment's path and the marker device (check 12.11) |
-| Step 12's architecture condition | Step 12 | 1568 | a reader that trusts a reading on AArch64 (check 12.12) |
-| Step 12's architecture condition | Step 12 | 1590 | a reading of the daemon's writer in machine order on x86-64 (check 12.13) |
-| Step 12's architecture condition | Step 12 | 1600 | the commit of a reader that refuses a read spanning a daemon restart (check 12.14) |
+| Step 12's owner hosts | Step 12 | 1568 | the read of the hosts that run or can start an owner process (check 12.10) |
+| Step 12's segment evidence | Step 12 | 1585 | the evidence that binds the segment's path and the marker device (check 12.11) |
+| Step 12's architecture condition | Step 12 | 1621 | an entry of the table of audited daemon executables, on AArch64 (check 12.12) |
+| Step 12's architecture condition | Step 12 | 1643 | a reading of the daemon's writer in machine order on x86-64 (check 12.13) |
+| Step 12's architecture condition | Step 12 | 1653 | the commit of a reader that refuses a read spanning a daemon restart (check 12.14) |
 
 ### Step 1: The supervisor backs off and keeps retrying
 
@@ -1334,14 +1334,37 @@ the deployment runs on AArch64.
     (`SegmentV2::open`). The daemon is ClockBound's daemon, `clockbound`. The reader takes its protocol v2
     segment, the layout that the daemon's 2.x releases write, at `/var/run/clockbound/shm0`, and compares the
     segment's marker with the one the hypervisor clock device `/dev/vmclock0` gives; the two paths are the
-    reader's `DEFAULT_SEGMENT` and `DEFAULT_MARKER`. The reader opens each for reading alone, so the user the
+    reader's `DEFAULT_SEGMENT` and `DEFAULT_MARKER` on x86-64. On AArch64 `DEFAULT_SEGMENT` is
+    `/run/kestrike-clock/shm0`, the path the daemon's audited build writes (check 12.12), and the daemon there
+    is that build. The reader opens each for reading alone, so the user the
     cache's process runs under needs read access to the segment's file and to the device, search access to
     the directories above them, and write access to neither. A segment (by default `DEFAULT_SEGMENT`) or a marker device (by default
-    `DEFAULT_MARKER`) that the reader cannot open at its construction stays absent for the reader's life, and a
-    path created behind the start of the cache's process but ahead of the reader's construction is read. The
+    `DEFAULT_MARKER`) that the reader cannot open at its construction stays absent for the reader's life on
+    x86-64, and a
+    path created behind the start of the cache's process but ahead of the reader's construction is read. On
+    AArch64 a reader that opened its two paths itself (`SegmentV2::open`) opens the segment's path again ahead
+    of each admission of a writer, at most once in 100 ms and only while no process is admitted: it takes the
+    file the path names where that is another file than the one it holds or it holds none, judged by the new
+    descriptor's own status against the record read in the same admission, and it opens the marker device then
+    where it holds none; a reader given opened files (`SegmentV2::from_files`) keeps them for its life. A
+    start through `SegmentV2::open_waiting`, which the soak's start takes with `START_WAIT` (30 s), waits for a
+    trusted reading no wider than the clock contract's maximum uncertainty, up to that bound and only while
+    the daemon shows that it lives: the wait ends once a second has passed in which the segment's generation
+    did not move or in which, on AArch64, no admitted process stood;
+    it ends at once where no wait changes the reading (on either target where the segment did not open, at a segment of another layout version or with disruption support off; on x86-64 where the marker device did not open; and on AArch64 where the table of audited executables holds no entry or the recorded process lives with a digest outside it;
+    check 12.12), the soak's wait ends at a SIGTERM, and at each end the start goes on with the reader it has. A daemon that is stopped and
+    whose segment file stands therefore costs a start about one second. On AArch64 an owner's unit names
+    `After=kestrike-clock-record.service` and `Wants=kestrike-clock-record.service` (check 12.12): it starts
+    behind the record, or 30 s later without it, and the record's unit goes on asking; where no record could
+    be made, the reader's wait behind those 30 s ends inside a second. A start that holds for the clock ends
+    its process, and the supervisor's rule of step 1 starts the owner again behind its backoff, so a clock
+    that synchronizes late is met with nobody's act: each start waits at most 30 s, holds and ends, and the
+    start that reads a trusted clock opens warm. A unit that starts an owner therefore restarts it on that
+    end. The
     reader trusts only a snapshot whose `as_of` instant lies at or after its first clock bracket that succeeds,
     the one its construction takes where the clocks answer, and, once the reader detects a suspend, at or after
-    the bracket that detected the last suspend. A host runs one owner process for each volume it serves, each
+    the bracket that detected the last suspend; on AArch64 also at or after the bracket behind the sample that
+    admitted the writer's process (check 12.12). A host runs one owner process for each volume it serves, each
     with its own reader, whose files, user and floor are its own: the record lists each owner process of a listed
     host, and what this step says of the cache's process and of the owner's reader holds for each of them. Each
     observation of this step is bound to the owner executable that runs: the record names each owner process by
@@ -1398,7 +1421,11 @@ the deployment runs on AArch64.
     executable's digest, and each owner reader's own observation stays owed for each executable. A path of the
     probe matches the owner's only where both resolve it to one object, the segment's path to one file and the
     marker device's path to one device by device number and inode number, each in its own process's mount view;
-    two owner processes whose paths resolve to other objects are two sets. The three reads are necessary and not
+    two owner processes whose paths resolve to other objects are two sets. On AArch64 the reader also reads
+    the writer's record at `/run/kestrike-clock-writer` and the recorded process's `stat` file under `/proc`
+    (check 12.12): the probe matches the owner there only where both resolve the record's path to one file,
+    each in its own mount view, and both run in the PID namespace in which the recorded process id names the
+    daemon; a probe that reads another record or another process table reads each of its three reads blocked. The three reads are necessary and not
     sufficient: the cache's own reader also checks the
     marker's length and magic, that the reading is not in the future, its floor behind its own construction and
     a suspend, the generations that bracket the snapshot and the writer's order, and a probe that passes ahead of
@@ -1464,7 +1491,8 @@ the deployment runs on AArch64.
     that wrote that state followed that contract's scale: a pair formed on another scale keeps its deadline when
     the host's time source is corrected later. Confirm, from the same record, that across that lineage each host
     that wrote that state was an x86-64 host whose daemon executable and whose owner executables met the two
-    conditions of checks 12.13 and 12.14: a pair formed behind a writer that no reading in machine order covers,
+    conditions of checks 12.13 and 12.14, or an AArch64 host that met the three conditions of check 12.12's
+    Pass: a pair formed behind a writer that no reading in machine order covers,
     or through a reader without the repair, keeps its deadline when the executables are replaced later. Confirm,
     from the same record, that across that lineage each owner process that formed a retained expiry pair ran in
     the time namespace of its host's clock daemon: the comparison of links that check 12.2 makes names the run
@@ -1473,7 +1501,8 @@ the deployment runs on AArch64.
     that evidence is missing or two contracts differ, the gate stays closed.
     - Pass: the record shows the contract unchanged across each shard's retained lineage for as long as a
       carried pair can survive, each writing host's time source and leap-second policy following its scale,
-      each writing host an x86-64 host that met the conditions of checks 12.13 and 12.14 across it, and each
+      each writing host an AArch64 host that met the conditions of check 12.12 or an x86-64 host that met the
+      conditions of checks 12.13 and 12.14 across it, and each
       owner process that formed a retained expiry pair in the time namespace of its host's clock daemon.
     - Blocked: the read of that record: `TBD - BLOCKS EXECUTION`; the read of that record for the writers'
       time namespaces: `TBD - BLOCKS EXECUTION`.
@@ -1539,7 +1568,7 @@ the deployment runs on AArch64.
       `TBD - BLOCKS EXECUTION`.
   - 12.11 The segment and the marker device: no read shows that the file at the segment's path is the one the
     daemon executable of this step writes, or that the marker device is the host's hypervisor clock device.
-    The segment's file also has to outlive each stop of the daemon. The reader opens the path once and reads
+    The segment's file also has to outlive each stop of the daemon. On x86-64 the reader opens the path once and reads
     through that descriptor for its life, so the daemon's rewrite in place (check 12.13) reaches the reader
     only while the file stands across the stop. Under systemd a unit that names the segment's directory in
     `RuntimeDirectory=` removes that directory when the unit stops, unless it sets
@@ -1547,7 +1576,9 @@ the deployment runs on AArch64.
     the stop, the daemon's next start makes another file at the path, and the reader's descriptor stays on
     the removed file, which the daemon no longer writes: its readings rest on that file's last snapshot,
     read `Stale` once the monotonic clock passes that snapshot's `void_after`, and show no update of the new
-    daemon for the life of the cache's process.
+    daemon for the life of the cache's process. On AArch64 a reader that opened its paths itself takes the
+    file made anew at its next admission (check 12.1), and the daemon's unit of check 12.12 keeps the
+    directory with `RuntimeDirectoryPreserve=yes`.
     - Pass: the deployment's evidence binds each owner reader's paths to the daemon's segment and the
       hypervisor's device, and shows that the segment's file outlives each stop of the daemon: the daemon
       unit's `RuntimeDirectory=` beside `RuntimeDirectoryPreserve=yes`, or what else keeps the file.
@@ -1556,16 +1587,38 @@ the deployment runs on AArch64.
   Checks 12.12 to 12.14 cover every host a reader exists on, since the reader's constructor refuses every
   architecture but x86-64 and AArch64:
 
-  - 12.12 AArch64: at this revision the shipped reader reads untrusted there with the daemon or without it,
-    since the reader accepts the writer's order of stores on x86-64 alone (`LinuxHost::writer_stores_ordered`).
-    The text of the reader's AArch64 case in `storage/portable/segment_v2_tests.rs` says that on AArch64 the
+  - 12.12 AArch64: the shipped reader trusts a reading there only behind a recorded writer: a root-owned
+    record at `/run/kestrike-clock-writer` names the daemon's living process, and the SHA-256 of that
+    process's executable is an entry of the table `AUDITED_WRITERS` in `storage/portable/clock_writer.rs`
+    (`LinuxHost::writer_stores_ordered`). The vendor's executable is no entry. The text of the reader's AArch64
+    case in `storage/portable/segment_v2_tests.rs` says that on AArch64 the
     daemon's release store of its odd generation orders only the accesses before it, so its body stores can
-    reach the reader first, and the module doc of `storage/portable/segment_v2.rs` says that the reader
-    therefore marks every reading that passes its other checks untrusted there. A restart there opens with an
-    empty cache and no operator, since no entry written under this reader survives it; one present pair, from
-    another host or provider, still ends it unloadable and held.
-    - Pass: no host that runs an owner process of a deployment enabled for warm recovery runs on AArch64.
-    - Blocked: a warm deployment on AArch64, whatever executable of the daemon runs: `TBD - BLOCKS EXECUTION`.
+    reach the reader first, and the module doc of `storage/portable/segment_v2.rs` says that a reading over
+    such a snapshot reports `UnorderedWriter` when every other check passes. The executable that the recipe of
+    `crates/kestrike/clock-daemon/README.md` builds executes a barrier behind the odd store, holds an exclusive
+    lock on the segment's file from ahead of its first read or write of it until the process ends, so a second
+    instance of that build ends at its start, and writes the segment at `/run/kestrike-clock/shm0`; it is
+    linked static, so its digest covers all code of the process.
+    `crates/kestrike/clock-daemon/README.md` states what an audit of an executable reads, the audit of that
+    build, how an operator lays it on a host, and its two units: `kestrike-clock.service`, which runs the
+    daemon and withdraws the record ahead of each start, and `kestrike-clock-record.service`, which asks the
+    inspector until the record stands and whose failure leaves the daemon running. The inspector prints a
+    record only for a process that maps the segment file shared and writable and holds the exclusive lock on
+    that same file. At this revision the table holds no entry, so no
+    executable passes: the reader reads untrusted on AArch64 with the daemon or without it, and the probe's
+    read 3 ends in the member `writer`, which names what its reader found (`unaudited` behind a record whose
+    process lives; the readme lists each word, and each act it names beside a word changes the host and is no part of this step). A daemon that is replaced in service by a build outside the
+    table turns each owner's readings untrusted while the owner still serves, at the first reading that falls 100 ms or more behind the look that opened the sample the owner's reader holds: put the audited
+    build back ahead of the owner's next start. The lock keeps a second process of the audited build out. What is left is a program that is no daemon of that build and that root or the user `chrony` lets write into the segment's directory, a link from the vendor's path `/var/run/clockbound/shm0` to the segment among them: no such writer and no such link stands on a host with an owner, since two writers of one segment can leave a mixed body that no reader sees. Two premises stand there that no check of the repository holds: no program that is no daemon of that build writes to the segment's file, and the daemon is started by its unit alone, since it opens the segment's path a second time behind its lock. The vendor's daemon does not run beside this one on a host: the two share chronyd, and each start of either resets chronyd's sources. Where the probe prints `writer=record-refused:segment` beside a running owner, the record names another file than the one at the reader's path; an owner takes a segment file made anew at its next admission and needs no restart. Where the record cannot be made, or an owner's build whose table holds no entry is rolled back to, each AArch64 volume whose entries carry a deadline is held at its next start, with the clock named as its cause and its state kept: the way back is the record's unit (`systemctl restart kestrike-clock-record.service`) or the build whose table holds the entry, and the volume keeps every record and every byte it holds. Until the audited build stands again, a warm load that needs the clock is
+    refused with the clock named as its cause, and the volume and its records stay. A restart there that no earlier
+    refusal ends opens empty with no operator, since no entry written under this reader survives; a present
+    pair or a failed data unit ends it unloadable and held.
+    - Pass: no host that runs an owner process of a deployment enabled for warm recovery runs on AArch64; or
+      each such AArch64 host runs a daemon executable whose digest is an entry of the table in the build of
+      each owner process, of each build its supervisor would start there and of the probe, carries the
+      two units, and gave a probe run whose read 3 is trusted and ends in `writer=admitted`.
+    - Blocked: a warm deployment on an AArch64 host that lacks one of the three; while the table holds no
+      entry, whatever executable of the daemon runs: `TBD - BLOCKS EXECUTION`.
   - 12.13 x86-64, the daemon's writer: the trusted reading rests on a premise that the repository does not
     check: x86-64's total store order, together with a read of the daemon executable's machine order in which
     the odd generation's store stands ahead of every store of the body, the whole body ahead of the even
@@ -1601,6 +1654,7 @@ the deployment runs on AArch64.
 
   The retake rule, with the reread at step 13's signature, stands in this step's Retry or reconcile item.
 - **Expected invariant:** every host that runs an owner process of a deployment enabled for warm recovery is an
+  AArch64 host that meets the three conditions of check 12.12's Pass, or an
   x86-64 host whose daemon executable has the digest of an executable whose writer a reading in machine order
   showed in the order check 12.13 states, the owner's executable is built from a revision that holds the
   commit, named in the record, at which a reader that refuses a read spanning a restart of the daemon landed,
@@ -1622,6 +1676,7 @@ the deployment runs on AArch64.
   its host's time source and leap-second policy follow, which did not change across the lineage of the shard's
   retained state for as long as a carried pair can survive, and whose scale the time source and the leap-second
   policy of each host that wrote that state followed across the same lineage, each such host having been an
+  AArch64 host that met check 12.12's three conditions across it or an
   x86-64 host whose daemon executable and owner executables met the two conditions of checks 12.13 and 12.14 across it,
   each owner process that formed a retained expiry pair having run in the time namespace of its host's clock
   daemon,
@@ -1636,20 +1691,24 @@ the deployment runs on AArch64.
 - **Timeout:** read 3 waits for a trusted verdict of the probe reader whose reading is no wider than the
   contract's maximum uncertainty, up to a bound the change names, which the probe takes as `--wait-ms` and counts
   from its start across every attempt; a change that names no bound leaves read 3 blocked on a host where the wait
-  applies, an x86-64 host on which the probe's reader opened both inputs, and the probe is then given
+  applies, an x86-64 or AArch64 host on which the probe's reader opened both inputs, and the probe is then given
   `--no-wait-bound` in the place of `--wait-ms`, takes one reading, prints reads 1 and 2 as that reading observed
   them and prints read 3 as `blocked` there, with exit status 1, whatever the reading shows: the members behind
   the word `blocked` are what the one sample showed and pass nothing; a
   trusted reading that is wider does not end the wait, and a wait that reaches the bound with no such verdict
   fails the read. The owner reader's own observation stands outside this wait and is held to the same width. On
-  an AArch64 host the probe takes one reading and waits for none, whatever bound it is given and with none: at this
-  revision no verdict of the reader reads trusted there, so read 3 fails at that reading. Where the probe's
+  an AArch64 host the wait ends at once, and a run with no bound prints read 3 as failed with its cause, where the table of audited executables holds no entry or the probe's reader finds a record whose process lives and whose
+  digest is no entry of it (`writer=unaudited`), which no wait changes, as a segment of another layout version and disruption support off end it on either target: at this
+  revision the table holds no entry and no verdict of the reader reads trusted there, so read 3 fails. Where the probe's
   reader cannot open the segment or the marker device at its construction, it takes one reading and waits for
   none as well: that input stays absent for the reader's life, so read 3 fails at that reading.
-- **Deviation:** a host of a deployment enabled for warm recovery runs on AArch64; a host's daemon executable has
+- **Deviation:** a host of a deployment enabled for warm recovery runs on AArch64 and lacks one of the three
+  conditions of check 12.12's Pass: a daemon executable whose digest is an entry of the table of audited
+  executables, the two units that run the daemon and record the writer, or a probe run whose read 3 is trusted and ends in
+  `writer=admitted`; a daemon is replaced in service by a build outside that table; on x86-64, a host's daemon executable has
   no reading of its writer in machine order, a reading shows a body store ahead of the odd generation's store, a
   body store behind the even generation's store or a non-temporal store, its digest cannot be read, or its digest
-  is read and differs from the digest of the executable whose writer was read; the owner's executable is built
+  is read and differs from the digest of the executable whose writer was read; on x86-64, the owner's executable is built
   from a revision that does not hold the commit at which a reader that refuses a read spanning a restart of the
   daemon landed, no such reader has landed, or the record names no such commit; an owner process runs an
   executable whose digest, source revision or repair commit the record does not hold, or whose digest differs
@@ -1671,8 +1730,8 @@ the deployment runs on AArch64.
   pair was first formed under cannot be shown or differs from the recovering owner process's, the contract
   changed across the lineage of the retained state while a carried pair could survive, or its continuity across
   that lineage cannot be shown, the time source or the leap-second policy of a host that wrote that state did not
-  follow the contract's scale across that lineage, or that cannot be shown, the daemon executable or an owner
-  executable of a host that wrote that state did not meet the two conditions of checks 12.13 and 12.14 across that lineage,
+  follow the contract's scale across that lineage, or that cannot be shown, a host that wrote that state was neither an AArch64 host that met the three conditions of check 12.12's Pass nor an x86-64 host whose daemon executable and owner
+  executables met the two conditions of checks 12.13 and 12.14 across that lineage,
   or that cannot be shown, an owner process that formed a retained expiry pair did not run in the time
   namespace of its host's clock daemon, or that cannot be shown, or a host's time source or its leap-second policy does not follow the scale of a
   contract its owner processes configure or cannot be read; no source shows that a contract's rate-error bound,
@@ -1684,7 +1743,9 @@ the deployment runs on AArch64.
 - **Retry or reconcile:** The retake rule, which no check of the list reads: a change, before step 13 is signed, of any input this step
   records takes this step again: a host's architecture; its daemon's running executable, with which the daemon's
   package, version and build, its build inputs and the reading of its writer in machine order stand; its daemon's
-  arguments or configuration files; an owner process's executable, by its digest, the revision it is built from or
+  arguments or configuration files; on AArch64, one of the two units that run the daemon and record its
+  writer, as `systemctl cat` prints it, or the table of audited executables of an owner build or of the
+  probe's build; an owner process's executable, by its digest, the revision it is built from or
   the commit of the reader's repair that the revision holds; a build an owner process's supervisor would start, by
   its digest; the order of starts; the paths, the settings, the user or the access an owner's reader takes, or
   the object one of those paths resolves to in the owner's mount view, by its device number and inode number; the
@@ -1721,8 +1782,8 @@ the deployment runs on AArch64.
   owner processes each runs, each by its served volume and its executable's digest from current launch evidence,
   which is the digest of a build the record holds for that process, and each build its supervisor would start
   there, by the same evidence, each of which the record holds for that process, with the revision that executable
-  is built from and the commit of the reader's repair that it holds; each listed host's architecture, its daemon's
-  running executable digest, its daemon's arguments and configuration files, its order of starts and its time
+  is built from and, on x86-64, the commit of the reader's repair that it holds; each listed host's architecture, its daemon's
+  running executable digest, on AArch64 the two units as `systemctl cat` prints them and the entry of that digest in the table of each owner build and of the probe's build, its daemon's arguments and configuration files, its order of starts and its time
   source with its leap-second policy; the compared links of each listed host's time namespace, each
   by `readlink` under its process directory: the clock daemon's `ns/time`, each running owner process's
   `ns/time` and the `ns/time_for_children` of each process that starts an owner, and, beside the `ns/time` link of the host's first process, the `ns/time` link of each role of step 1 that runs there, the supervisor's core, the host agent, each owner process and each standby; the launch configuration of each role of step 1 whose changed start a retake of this step recorded, against that retake's record of it, and, where that record holds the `ns/time_for_children` link of the process that starts the role, that link, read again beside the link of the host's first process until the role's first process under the changed configuration has run and its own `ns/time` link is recorded; each owner process's configured clock contract and the paths, the settings,
@@ -1734,8 +1795,8 @@ the deployment runs on AArch64.
   compared link that reads another text than the record holds, a role of step 1 whose link, or whose starter's link that this reread reads again, reads another text than that of the host's first process and a launch configuration of a role of step 1 that reads otherwise than its retake recorded it among them, or an owner
   process on a listed host that the record does not list, takes this step again, and a value this step owes that
   cannot be read, a compared link, the link of a role of step 1 or of its starter, or a launch configuration that a retake recorded among them, blocks the signature. At the signature the probe takes the three reads of check 12.2 again, for each distinct set, and each running owner reader's current reading is read there:
-  a read that fails or reads blocked, or a current reading that is untrusted, wider than the contract's maximum uncertainty or unread, blocks the signature. Those reads narrow the time in which a daemon can stop updating its segment, change its status or let a snapshot's void-after instant pass unseen; the warm stage's own reading at each load still decides. The reading
-  of the daemon's writer in machine order of check 12.13 stands from the record at the signature: it rests on the daemon executable whose digest the
+  a read that fails or reads blocked, a read 3 on an AArch64 host that does not end in `writer=admitted`, or a current reading that is untrusted, wider than the contract's maximum uncertainty or unread, blocks the signature. Those reads narrow the time in which a daemon can stop updating its segment, change its status or let a snapshot's void-after instant pass unseen; the warm stage's own reading at each load still decides. The reading
+  of the daemon's writer in machine order of check 12.13 stands from the record at the signature for an x86-64 host: it rests on the daemon executable whose digest the
   record names, and a change of that digest takes it again with the step.
   Step 11's recheck at the same signature, whose first half is made for every change but one that enters at step 12 and whose second half for every change, confirms
   from current launch evidence that each process runs the build its record binds and that no process of the kind
@@ -1808,7 +1869,11 @@ the deployment runs on AArch64.
   - 12.11: the deployment's evidence, or a reference to it, that binds each owner reader's paths to the daemon's
     segment and the hypervisor's device, with the daemon unit's `RuntimeDirectory=` and
     `RuntimeDirectoryPreserve=` settings or what else keeps the segment's file across a stop of the daemon.
-  - 12.12: for each host its architecture.
+  - 12.12: for each host its architecture; for each AArch64 host of a warm deployment, the digest of the
+    daemon's running executable, the entry of that digest in the table of each owner build the record holds
+    and of the probe's build, each by the build's source revision, the two units as `systemctl cat` prints
+    them on the host, the record's line, and the probe run whose read 3 is trusted and ends in
+    `writer=admitted`.
   - 12.13: the daemon's package, version and build, or the words that no package is deployed; for an executable
     built from source its source revision, lock, profile and toolchain; the running executable's digest; the
     daemon's arguments and configuration files; and on x86-64 the reading of the executable in machine order whose

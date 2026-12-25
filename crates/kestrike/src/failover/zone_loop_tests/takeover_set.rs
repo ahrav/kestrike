@@ -451,31 +451,39 @@ fn a_stray_attachment_keeps_a_second_displaced_host_live_under_its_end_s_foreign
 
 #[test]
 fn a_listed_instance_no_entry_binds_holds_a_second_displaced_host_s_mark_under_foreign() {
-    let (mut cell, _, standby) = marked_owner();
-    let third = free_host(&cell, &[]);
-    attach(&mut cell, third);
-    let volume = cell.shard(1).active;
-    let detached = |cell: &Cell| detach_calls(cell, third) > 0 && !lists(cell, volume, third);
-    run(&mut cell, Some(standby), TICKS, detached);
-    assert!(detached(&cell), "no detach within {TICKS} ticks");
-    let stray = instance(9).as_str().to_owned();
-    attachments(&mut cell).push(stray.clone());
-    let config = cell.bounds.config();
-    let until = cell.now_us + 2 * config.detach_settle_us + 3 * config.tick_us;
-    let seen = run(&mut cell, Some(standby), TICKS, |cell| cell.now_us > until);
-    let foreign = |outcome: &Outcome| {
-        matches!(outcome.step, Step::ReleaseAttach { host, .. } if host == third)
-            && outcome.verdict == Verdict::Alarm(Reason::Foreign)
-    };
-    assert!(first_at(&seen, foreign).is_some(), "{seen:?}");
-    assert!(!cell.volume(1).fenced(third), "a mark beside the stray");
-    attachments(&mut cell).retain(|id| *id != stray);
-    run(&mut cell, Some(standby), TICKS, |cell| {
-        cell.volume(1).fenced(third)
-    });
-    assert!(cell.volume(1).fenced(third), "no mark within {TICKS} ticks");
-    assert_eq!(detach_calls(&cell, third), 1);
-    cell.clean();
+    for paired in [true, false] {
+        let (mut cell, _, standby) = marked_owner();
+        let third = free_host(&cell, &[]);
+        attach(&mut cell, third);
+        if !paired {
+            cell.unenrolled.push(third.get());
+            plant_volume(&cell, 1, |held| {
+                held.pairs.retain(|pair| pair.host != third)
+            });
+        }
+        let volume = cell.shard(1).active;
+        let detached = |cell: &Cell| detach_calls(cell, third) > 0 && !lists(cell, volume, third);
+        run(&mut cell, Some(standby), TICKS, detached);
+        assert!(detached(&cell), "no detach within {TICKS} ticks");
+        let stray = instance(9).as_str().to_owned();
+        attachments(&mut cell).push(stray.clone());
+        let config = cell.bounds.config();
+        let until = cell.now_us + 2 * config.detach_settle_us + 3 * config.tick_us;
+        let seen = run(&mut cell, Some(standby), TICKS, |cell| cell.now_us > until);
+        let foreign = |outcome: &Outcome| {
+            matches!(outcome.step, Step::ReleaseAttach { host, .. } if host == third)
+                && outcome.verdict == Verdict::Alarm(Reason::Foreign)
+        };
+        assert!(first_at(&seen, foreign).is_some(), "{seen:?}");
+        assert!(!cell.volume(1).fenced(third), "a mark beside the stray");
+        attachments(&mut cell).retain(|id| *id != stray);
+        run(&mut cell, Some(standby), TICKS, |cell| {
+            cell.volume(1).fenced(third)
+        });
+        assert!(cell.volume(1).fenced(third), "no mark within {TICKS} ticks");
+        assert_eq!(detach_calls(&cell, third), 1);
+        cell.clean();
+    }
 }
 
 #[test]
@@ -1387,4 +1395,106 @@ fn a_former_owner_that_a_transfer_left_ended_and_unmarked_holds_the_next_takeove
         "A's medium command lands with no reservation held"
     );
     cell.clean();
+}
+
+#[test]
+fn an_end_parked_between_its_reads_keeps_the_entry_of_a_host_that_takes_over_meanwhile() {
+    use super::actuate::{owner as host_client, plant_stored};
+    use crate::failover::records::ShardRecord;
+    use crate::storage::store::Key;
+    for shard_read in [false, true] {
+        let (mut cell, owner) = fenced_cell();
+        let former = cell.shard(1).standby.unwrap();
+        let next = free_host(&cell, &[]);
+        cell.unenrolled.push(next.get());
+        let seq = planted(&cell, next, EventKind::Attach, Some(next));
+        attachments(&mut cell).push(instance(next.get()).as_str().to_owned());
+        cell.drain(next);
+        let survey = cell.survey();
+        assert!(ends(&survey).contains(&end_of(next, false)), "{survey:?}");
+        let volume = cell.shard(1).active;
+        let (tenure, active) = (Key::Shard(shard(1)), Key::Volume(volume));
+        let pair = Pair {
+            key: cell.volume(1).attach_key(next).unwrap(),
+            ..crate::failover::evidence_tests::pair(next.get() as u8, 7, 7)
+        };
+        let bounds = *cell.bounds.bounds();
+        let (store, mut client) = (cell.store().clone(), host_client(cell.store()));
+        let takes_over = move || {
+            plant_stored(&store, volume, |held| {
+                for host in [owner, former] {
+                    let entry = held.events.iter_mut().rfind(|entry| entry.host == host);
+                    let entry = entry.unwrap();
+                    (entry.kind, entry.instance) = (EventKind::Ended, Some(instance(host.get())));
+                    held.push(EventKind::Detach, host, ERA).unwrap();
+                }
+                *held = held.enroll(next, pair, &bounds).unwrap().unwrap();
+                assert_eq!(held.fenced_beside(next), Ok(()));
+            });
+            let read = client.read::<ShardRecord>(tenure).unwrap();
+            let target = Target::of(read.value());
+            let named = client.designate(&read, target, next).unwrap();
+            client.take_over(&named, target, next).unwrap();
+        };
+        let key = if shard_read { tenure } else { active };
+        cell.faults.borrow_mut().before = Some((key, Box::new(takes_over)));
+        let outcomes = cell.actuate(&survey);
+        assert!(
+            cell.faults.borrow().before.is_none(),
+            "shard read {shard_read}"
+        );
+        assert_eq!(cell.shard(1).owner, next, "shard read {shard_read}");
+        let held = cell.volume(1);
+        assert_eq!(
+            held.live(next),
+            Some(seq),
+            "shard read {shard_read}: {outcomes:?}"
+        );
+        assert!(held.enrolled(next).is_some());
+    }
+}
+
+#[test]
+fn an_end_judged_over_an_unpaired_attach_keeps_an_entry_that_enrolls_ahead_of_its_reads() {
+    use super::actuate::owner as host_client;
+    use crate::failover::records::{ShardRecord, VolumeRecord};
+    use crate::storage::store::Key;
+    for (serves, bumped) in [(false, false), (true, false), (true, true)] {
+        let row = format!("the owner serves {serves}, its tenure moves {bumped}");
+        let (mut cell, owner) = fenced_cell();
+        let third = free_host(&cell, &[]);
+        cell.unenrolled.push(third.get());
+        let seq = planted(&cell, third, EventKind::Attach, Some(third));
+        attachments(&mut cell).push(instance(third.get()).as_str().to_owned());
+        cell.drain(third);
+        cell.fixture.owners_serve = serves;
+        let survey = cell.survey();
+        assert!(ends(&survey).contains(&end_of(third, false)), "{row}");
+        let active = Key::Volume(cell.shard(1).active);
+        let pair = Pair {
+            key: cell.volume(1).attach_key(third).unwrap(),
+            ..crate::failover::evidence_tests::pair(third.get() as u8, 7, 7)
+        };
+        let bounds = *cell.bounds.bounds();
+        let mut client = host_client(cell.store());
+        let enrolls = move || {
+            let read = client.read::<VolumeRecord>(active).unwrap();
+            let enrolled = read.value().enroll(third, pair, &bounds).unwrap().unwrap();
+            client.replace(&read, enrolled).unwrap();
+            let read = client.read::<ShardRecord>(Key::Shard(shard(1))).unwrap();
+            if bumped {
+                client.bump(&read).unwrap();
+            } else {
+                client.replace(&read, *read.value()).unwrap();
+            }
+        };
+        cell.faults.borrow_mut().before = Some((active, Box::new(enrolls)));
+        let outcomes = cell.actuate(&survey);
+        assert!(cell.faults.borrow().before.is_none(), "{row}");
+        let held = cell.volume(1);
+        let kept = !serves || bumped;
+        assert_eq!(held.live(third), kept.then_some(seq), "{row}: {outcomes:?}");
+        assert!(held.pinned(third, seq).is_some(), "{row}");
+        assert_eq!(cell.shard(1).owner, owner, "{row}");
+    }
 }
