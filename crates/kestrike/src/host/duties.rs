@@ -6,8 +6,9 @@
 //! ([`Job::Confirm`]), and opens the tenure's suffix ([`Job::Open`]) over the predecessor ends the warm load
 //! certified. A warm tenure publishes a FILL only after its log opens. The open stops before the set is built when
 //! the view's volume record holds a layout the volume does not admit: another layout than the one its attach
-//! bound, or one over another metadata prefix. A later view whose layout differs from the one the set was built
-//! under also stops it.
+//! bound, or one over another metadata prefix. It also stops there when the tenure's attach loaded no checkpoint and
+//! the view's shard record names one (LOAD-BEFORE-CHAIN). A later view whose layout differs from the one the set was
+//! built under also stops it.
 //!
 //! After a Publish whose outcome is unknown, the duties adopt a view's shard record as the next base only when it
 //! names the checkpoint that Publish's base named or the one it submitted; any other checkpoint stops the open, so
@@ -160,6 +161,12 @@
 //!   store call returns within the store deadline, and the lane thread and the owner thread run.
 //! - ACK-ON-COMMIT: [`Duties::acknowledged`] and every INVALIDATED the duty queues name only entries carried by a
 //!   page write whose acknowledged commit the turn adopted.
+//! - LOAD-BEFORE-CHAIN: a suffix enters a chain behind another tenure's suffix only by an opening that first wrote
+//!   that suffix's certified end from a committed warm load. The duties build their set, and so submit an Open,
+//!   for a tenure with no warm layout only over a record that names no checkpoint; the same View stops on a record
+//!   that names none and holds a suffix, so that tenure's suffix follows no other tenure's. A tenure with a warm
+//!   layout reached `Live` behind its committed load: an attach that began a warm read ends every other way with
+//!   its readiness withheld, closed or stopped. The set's build takes that load's ends for the Open.
 //! - A `Deposed` verdict ends the incarnation with [`Exit::Deposed`] when [`Owner::has_successor`] returns `true`.
 //!   When it returns `false`, `Deposed` ends the incarnation with the exit from [`super::serve::ended`], or with
 //!   [`Rerun::Withdrawn`] if `ended` returns `None`. A `Retire` verdict parks it with [`Exit::Retire`]. The `Deposed`
@@ -212,7 +219,8 @@ pub enum Open {
     /// The open ends here because the lane runs over another storage than the owner's, the suffix bounds or the
     /// view's layout admit no log, the first View's layout differs from the layout the owner's attach bound, which
     /// is the warm read's layout after a warm attach and the layout of the authority's volume record after a cold
-    /// one, that attach bound no layout over the storage's metadata units, a later View's layout
+    /// one, that attach bound no layout over the storage's metadata units, the first View of a tenure with no warm
+    /// layout shows a record that names a checkpoint, a later View's layout
     /// differs from the set's layout or its checkpoint from the tenure's, the view shows another tenure or another
     /// active volume or a volume record that names another shard than the shard record's, a view record is missing
     /// or undecodable, the client withdrew, the chain admits no suffix of the tenure, the opening returned
@@ -1155,6 +1163,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// storage's metadata units admits none, so its first View ends the open. Each later View must show the set's
     /// layout. A layout mismatch can direct a suffix write to a unit holding the loaded checkpoint, a checkpoint the
     /// cold tenure wrote or a predecessor suffix block.
+    ///
+    /// LOAD-BEFORE-CHAIN: the first View of a tenure with no warm layout must show a record that names no
+    /// checkpoint. That tenure's attach loaded none and offers no certified end, so an Open over a record that names
+    /// one could reserve the tenure's suffix behind another tenure's suffix whose certified end no load of this
+    /// tenure wrote.
     fn begin<'a, D: Disk, T: Datagrams<'a>>(
         &mut self,
         owner: &mut Owner<'_, 'a, '_, P, D, T>,
@@ -1172,7 +1185,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let manifest = record.checkpoint.is_some() || record.ancestry.as_slice().is_empty();
         let bound = match &self.possible {
             Set::Here(possible) => *possible.layout() == layout,
-            Set::Unbuilt => (owner.warm_layout()).is_none_or(|loaded| loaded == layout),
+            Set::Unbuilt => match owner.warm_layout() {
+                Some(loaded) => loaded == layout,
+                // LOAD-BEFORE-CHAIN: an attach that loaded no checkpoint certified no predecessor end.
+                None => record.checkpoint.is_none(),
+            },
             Set::Away => true,
         };
         let unbuilt = matches!(self.possible, Set::Unbuilt);
