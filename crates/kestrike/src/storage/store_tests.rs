@@ -2839,6 +2839,64 @@ fn shard_writes_refuse_a_store_of_another_namespace() {
     }
 }
 
+/// A volume record names no namespace, so no check of the value tells its store instance. Two stores of two
+/// namespaces hold one volume key at one version. A client of the second store refuses the first store's read
+/// with no request sent and withdraws, whether the first store's client holds the read from its own acknowledged
+/// create or from a read of the store, and the second store commits nothing. The first store's own client then
+/// commits the same read.
+#[test]
+fn a_read_that_names_no_namespace_is_refused_through_a_client_of_another_store_instance() {
+    let volume = volume_with(Vec::new());
+    let key = Key::Volume(volume.volume);
+    let next = VolumeRecord {
+        shard: Some(shard()),
+        ..volume.clone()
+    };
+    let origins = [
+        ("its own acknowledged create", false),
+        ("its read of the store", true),
+    ];
+    for (origin, reread) in origins {
+        let (first, second) = (Shared::new(), Shared::new());
+        second.0.borrow_mut().namespace = other_namespace();
+        let (mut own, mut other) = (client(&first), client(&second));
+        let created = own.create(key, volume.clone()).unwrap();
+        let read = if reread {
+            own.read::<VolumeRecord>(key).unwrap()
+        } else {
+            created
+        };
+        let held = other.create(key, volume.clone()).unwrap();
+        assert_eq!(
+            read.version(),
+            held.version(),
+            "premise: both stores hold the key at one version"
+        );
+        let asked = second.0.borrow().asked();
+        let refused = other.replace(&read, next.clone()).map(drop);
+        let sent = second.0.borrow().asked() - asked;
+        assert_eq!(
+            (
+                refused,
+                other.alarm(),
+                sent,
+                second.0.borrow().commit_count(&key)
+            ),
+            (
+                Err(StoreError::Namespace),
+                super::store::Alarm::Namespace,
+                0,
+                1
+            ),
+            "{origin}: the second store's client on the first store's read, its alarm behind it, the requests \
+             it sent and the commits of the key in the second store"
+        );
+        withdrawn(&mut other);
+        own.replace(&read, next.clone()).unwrap();
+        assert_eq!(first.0.borrow().commit_count(&key), 2, "{origin}");
+    }
+}
+
 /// Under each unknown-outcome arm, a bump, a consolidating publish and a certified raise leave the stored value
 /// exactly the prior or the next value, leave the watermark unchanged, and the next bump keeps every manifest
 /// field.

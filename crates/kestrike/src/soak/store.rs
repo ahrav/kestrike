@@ -2522,3 +2522,7 @@ pub(super) mod tests;
 #[cfg(test)]
 #[path = "store_placement_tests.rs"]
 mod placement_tests;
+
+#[cfg(test)]
+#[path = "store_instance_tests.rs"]
+mod instance_tests;
