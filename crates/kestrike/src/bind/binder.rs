@@ -878,12 +878,21 @@ impl<K: Kernel> Binder<K> {
         device: &DeviceRequest<'_>,
         posture: VfioPosture,
         closing: bool,
+        asked: &Cell<u32>,
     ) -> Result<(Controller, DeviceState, File, Box<Path>), BindError> {
         let controller = self.host.resolve(device).map_err(BindError::Identity)?;
+        let retried = asked.get();
         let (claim, node) = self
             .host
-            .check_unused_through(&controller.namespace, closing)
+            .check_unused_through(&controller.namespace, closing, asked)
             .map_err(BindError::Identity)?;
+        // A retry follows a device event, so the request must still resolve
+        // to the same controller while the claim is held.
+        if asked.get() != retried
+            && self.host.resolve(device).map_err(BindError::Identity)? != controller
+        {
+            return Err(BindError::Changed);
+        }
         self.vfio_ready(&controller.bdf, posture)?;
         let original = self
             .original_state(&controller.bdf)
@@ -1072,7 +1081,7 @@ impl<K: Kernel> Binder<K> {
         &self,
         request: &BindRequest<'_>,
     ) -> (Result<Mappings, BindError>, Vec<super::KeptStaging>) {
-        let (bound, kept, _) = self.bind_captured(request);
+        let (bound, kept, ..) = self.bind_captured(request);
         (bound, kept)
     }
 
@@ -1083,9 +1092,10 @@ impl<K: Kernel> Binder<K> {
         Result<Mappings, BindError>,
         Vec<super::KeptStaging>,
         EniClasses,
+        u32,
     ) {
-        let (bound, kept, read) = self.bind_captured(request);
-        (bound, kept, read.classes())
+        let (bound, kept, read, asked) = self.bind_captured(request);
+        (bound, kept, read.classes(), asked)
     }
 
     fn bind_captured(
@@ -1095,14 +1105,16 @@ impl<K: Kernel> Binder<K> {
         Result<Mappings, BindError>,
         Vec<super::KeptStaging>,
         Listings,
+        u32,
     ) {
-        let read = Cell::default();
+        let (read, asked) = (Cell::default(), Cell::new(0));
         match checkpoint::step("owner", "", || OwnerLock::acquire(&self.state_dir)) {
             Ok(mut lock) => {
                 let kept = lock.take_kept();
-                (self.bound(request, lock, &read), kept, read.take())
+                let bound = self.bound(request, lock, &read, &asked);
+                (bound, kept, read.take(), asked.get())
             }
-            Err(error) => (Err(BindError::Lock(error)), Vec::new(), read.take()),
+            Err(error) => (Err(BindError::Lock(error)), Vec::new(), read.take(), 0),
         }
     }
 
@@ -1111,6 +1123,7 @@ impl<K: Kernel> Binder<K> {
         request: &BindRequest<'_>,
         lock: OwnerLock,
         read: &Cell<Listings>,
+        asked: &Cell<u32>,
     ) -> Result<Mappings, BindError> {
         let record = OsStr::new(MAPPINGS_NAME);
         let (controller, mut eni) = checkpoint::step("bindPreflight", "", || {
@@ -1139,7 +1152,7 @@ impl<K: Kernel> Binder<K> {
                 let controller = request
                     .device
                     .map(|device| {
-                        self.preflight(&device, request.posture, false).map(
+                        self.preflight(&device, request.posture, false, asked).map(
                             |(controller, original, claim, _)| {
                                 (device, controller, original, claim)
                             },
@@ -1242,7 +1255,7 @@ impl<K: Kernel> Binder<K> {
             state: self.state(mappings.first_bdf()),
         })?;
         let mut moved = Vec::new();
-        if let Err(error) = self.move_recorded(request, controller, eni, &mut moved, read) {
+        if let Err(error) = self.move_recorded(request, controller, eni, &mut moved, read, asked) {
             let error = match self.restore_moved(&mappings, &moved) {
                 Ok(()) => match checkpoint::step("unlink", "", || {
                     Mappings::discard_in(lock.directory(), record)
@@ -1286,12 +1299,13 @@ impl<K: Kernel> Binder<K> {
         eni: Option<(EniRequest<'_>, EniChecked)>,
         moved: &mut Vec<String>,
         read: &Cell<Listings>,
+        asked: &Cell<u32>,
     ) -> Result<(), BindError> {
         if let Some((device, controller, original, first_claim)) = controller {
             drop(first_claim);
             let (again, state, claim, node) =
                 checkpoint::step("secondCapture", &controller.bdf, || {
-                    self.preflight(&device, request.posture, true)
+                    self.preflight(&device, request.posture, true, asked)
                 })?;
             if again != controller || state != original {
                 return Err(BindError::Changed);
