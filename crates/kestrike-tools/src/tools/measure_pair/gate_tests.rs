@@ -707,7 +707,7 @@ fn a_first_attempt_behind_two_ends_that_differ_refuses_the_file() {
 /// whose end of 7,600 is the earlier of the two ends, so no pass stands behind it; and with
 /// the first GET's error ended at 2,600, ahead of the fourth GET's first attempt, with one
 /// pass alone, at 5,000, behind it. One holds an error at the instant of a first attempt in
-/// a file the cell writes, under three slots: the first GET ends in an error at 7,600, a
+/// a file under a header of three slots: the first GET ends in an error at 7,600, a
 /// further turn of its retirement ends the second GET at 7,700 and another the third, in an
 /// error, at 7,800, the reading of the pass that first tries the fourth. The
 /// other two are files of three slots in which the first two GETs end in errors, the fourth
@@ -715,9 +715,10 @@ fn a_first_attempt_behind_two_ends_that_differ_refuses_the_file() {
 /// at 10,200, and the fifth, due at 10,000, is first tried at 10,300: one pass alone, the
 /// admission at 9,900, stands behind the errors' ends, at 7,700 and 7,600 in the one file
 /// and at 7,500 both in the other, the instant of the fourth GET's first attempt, a pass at
-/// that end and not behind it. A run writes such a file where a further turn of the pass
+/// that end and not behind it. Such stamps stand where a further turn of the pass
 /// that retires the second GET decides the first, the turn of the pass at 9,900 ends at
 /// 10,100, and the first GET's retirement in that pass runs the turn that ends at 10,200.
+/// The case writes the reader's controls under the three-slot header.
 #[test]
 fn two_ends_that_differ_behind_the_second_pass_behind_an_error_refuse_the_file() {
     let base = gate();
