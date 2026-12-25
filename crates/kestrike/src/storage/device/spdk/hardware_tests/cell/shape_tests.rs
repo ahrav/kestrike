@@ -5,7 +5,7 @@ use serde_json::json;
 use super::device::{io_shape, requested};
 use super::inputs::{USAGE, Workload};
 use super::inputs_tests::{admitted as variables_of, refusal};
-use super::measure::checked;
+use super::measure::cell_checked;
 use super::measure_tests::{
     GOLDEN_WORKLOAD, WARM_WORKLOAD, inputs, on_low_cpus, provenance, released,
 };
@@ -15,7 +15,7 @@ use super::phases::{Plan, five_phases};
 use super::phases_tests::{TAPE, WARM_TAPE, plan};
 use super::record::{Provenance, Unjudged, ended};
 use super::shape::{
-    DRY_BACKING, Dry, IO_QUEUE, REFUSED, Record, TABLE_DEPTH, VARIABLE, Values, charged,
+    Arena, DRY_BACKING, Dry, IO_QUEUE, REFUSED, Record, TABLE_DEPTH, VARIABLE, Values, charged,
     dry_checked, held,
 };
 use super::sim::Sim;
@@ -124,7 +124,10 @@ fn an_absent_record_builds_the_plan_and_the_pools_of_a_file_of_the_default_s_val
     let mut rig = Sim::new(&arena, absent.bytes);
     assert_eq!((rig.depth, driven(&mut rig)), (8, (8, 16384)));
     assert_eq!(
-        (dry_checked(&absent), dry_checked(&filed)),
+        (
+            dry_checked(&absent, Arena::Cell),
+            dry_checked(&filed, Arena::Cell),
+        ),
         (Ok(()), Ok(()))
     );
     let shape = filed.record.as_ref().map(Record::json);
@@ -181,7 +184,7 @@ fn a_record_that_differs_in_every_member_holds_in_the_plan_the_pools_and_io() {
     assert_eq!(io, expected);
     let mut rig = Sim::shaped(&arena, &wide);
     assert_eq!(driven(&mut rig), (12, 32768));
-    assert_eq!(dry_checked(&wide), Ok(()));
+    assert_eq!(dry_checked(&wide, Arena::Cell), Ok(()));
 }
 
 #[test]
@@ -215,7 +218,7 @@ fn five_phases_over_the_simulated_rig_at_a_read_ahead_of_2_and_6_read_commands_e
         plan.shape.record = Some(recorded(record));
         let sized = workload.sized(&plan, &tape).unwrap();
         assert_eq!(sized.shape.record, plan.shape.record);
-        assert_eq!(dry_checked(&sized.shape), Ok(()));
+        assert_eq!(dry_checked(&sized.shape, Arena::Cell), Ok(()));
         let ran = run(&sized, &tape);
         assert_eq!(ran.cut, None, "{record}");
         assert!(ran.samples.whole());
@@ -338,7 +341,7 @@ fn checked_as(scratch: &Scratch, text: &str) -> Shape {
     let (mut whole, file) = shaped(scratch);
     std::fs::write(&file, text).unwrap();
     whole.insert(VARIABLE.to_owned(), file.to_str().unwrap().to_owned());
-    let read = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into)));
+    let read = on_low_cpus(|| cell_checked(&|name| whole.get(name).cloned().map(Into::into)));
     let read = read.unwrap_or_else(|refused| panic!("{refused}"));
     Shape {
         cpus: None,
@@ -350,19 +353,20 @@ fn checked_as(scratch: &Scratch, text: &str) -> Shape {
 fn the_input_check_reads_the_record_onto_the_plan_s_shape() {
     let scratch = Scratch::new();
     let (mut whole, file) = shaped(&scratch);
-    let read = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into)));
+    let read = on_low_cpus(|| cell_checked(&|name| whole.get(name).cloned().map(Into::into)));
     let read = read.unwrap_or_else(|refused| panic!("{refused}"));
     assert_eq!((&read.plan.shape.record, &read.shape), (&None, &None));
     std::fs::write(&file, WIDE).unwrap();
     whole.insert(VARIABLE.to_owned(), file.to_str().unwrap().to_owned());
-    let read = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into)));
+    let read = on_low_cpus(|| cell_checked(&|name| whole.get(name).cloned().map(Into::into)));
     let read = read.unwrap_or_else(|refused| panic!("{refused}"));
     assert_eq!(read.plan.shape.record, Some(recorded(WIDE)));
     assert_eq!(read.shape, Some(recorded(WIDE).json()));
     assert_eq!(read.plan.shape.values().table_depth, 12);
     let padded = format!(" {WIDE}\n");
     std::fs::write(&file, &padded).unwrap();
-    let read = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into))).unwrap();
+    let read =
+        on_low_cpus(|| cell_checked(&|name| whole.get(name).cloned().map(Into::into))).unwrap();
     let shape = read.shape.unwrap();
     assert_eq!(shape["sha256"], sha256_of(padded.as_bytes()));
     assert_ne!(shape["sha256"], sha256_of(WIDE.as_bytes()));
@@ -370,11 +374,12 @@ fn the_input_check_reads_the_record_onto_the_plan_s_shape() {
     std::fs::write(&file, WIDE).unwrap();
     let eight = super::measure_tests::WORKLOAD.replace("\"concurrency\":2", "\"concurrency\":8");
     std::fs::write(scratch.path().join("workload.json"), eight).unwrap();
-    let short = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into))).err();
+    let short =
+        on_low_cpus(|| cell_checked(&|name| whole.get(name).cloned().map(Into::into))).err();
     let below = format!("{REFUSED}: read_ops 5 is below rates.concurrency 8");
     assert_eq!(short, Some(below));
     std::fs::write(&file, member(WIDE, "read_ops", "8")).unwrap();
-    let read = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into)));
+    let read = on_low_cpus(|| cell_checked(&|name| whole.get(name).cloned().map(Into::into)));
     let read = read.unwrap_or_else(|refused| panic!("{refused}"));
     assert_eq!(planned(&read.plan.shape, false), [8, 6, 2, 2]);
     assert!(!scratch.path().join("state").exists());
@@ -409,12 +414,12 @@ fn a_record_the_attach_refuses_ends_the_input_check_with_the_product_s_variant()
         ("read_commands", "ReadCommandsOutOfRange"),
         ("buffer_bytes", "arena config: ZeroBufferLen(ReadResponse)"),
         ("table_depth", "Table"),
-        ("metadata_commands", "arena config: ZeroCount(Maintenance)"),
+        ("metadata_commands", "ZeroMetadataField"),
     ] {
         assert_eq!(refused(&member(DEFAULT, name, "0")), named(why), "{name}");
     }
     let record = |ops: u64| member(DEFAULT, "read_ops", &ops.to_string());
-    let charge = |ops: u64| charged(&with(&built, &record(ops))).unwrap() as u64;
+    let charge = |ops: u64| charged(&with(&built, &record(ops)), Arena::Cell).unwrap() as u64;
     let each = (charge(2000) - charge(1000)) / 1000;
     // The arrays that `read_ops` alone sizes are a part of every charge, and of the growth between two counts.
     let arrays = |ops: u32| crate::storage::warm_cycle::read_arrays(ops) as u64;
@@ -426,13 +431,13 @@ fn a_record_the_attach_refuses_ends_the_input_check_with_the_product_s_variant()
     assert_eq!(refused(&record(under)), None);
     assert_eq!(refused(&record(over)), named("Envelope"));
     let default = &built;
-    let exact = charged(default).unwrap();
-    assert_eq!(held(default, exact), Ok(()));
+    let exact = charged(default, Arena::Cell).unwrap();
+    assert_eq!(held(default, exact, Arena::Cell), Ok(()));
     assert_eq!(
-        held(default, exact - 1),
+        held(default, exact - 1, Arena::Cell),
         Err(format!("{REFUSED}: Envelope"))
     );
-    assert!(include_str!("shape.rs").contains("    held(shape, ENGINE_BUDGET)\n"));
+    assert!(include_str!("shape.rs").contains("    held(shape, ENGINE_BUDGET, arena)\n"));
     let (whole, _) = shaped(&scratch);
     let unfiled = |population: u64| {
         let from = "\"volume_gib\":1,\"population_objects\":8,";
@@ -447,13 +452,13 @@ fn a_record_the_attach_refuses_ends_the_input_check_with_the_product_s_variant()
     assert_eq!(unfiled(8), None);
     assert_eq!(unfiled(600_000), named("Envelope"));
     let large = member(&record(6000), "buffer_bytes", "2097152");
-    let [backing, records] = with(&built, &large).pools().unwrap().charges();
+    let [backing, records] = with(&built, &large).cell_pools().unwrap().charges();
     assert!(records < 1 << 28 && backing > DRY_BACKING);
     let bound =
         format!("the buffer pools take {backing} bytes, above the input check's {DRY_BACKING}");
     assert_eq!(refused(&large), named(&bound));
     let many = member(&record(4_500_000), "buffer_bytes", "4096");
-    let [backing, records] = with(&built, &many).pools().unwrap().charges();
+    let [backing, records] = with(&built, &many).cell_pools().unwrap().charges();
     assert!(records > edge as usize && backing > DRY_BACKING);
     let bound = format!("the buffer pools' records take {records} bytes, above {edge}");
     assert_eq!(refused(&many), named(&bound));
@@ -461,15 +466,15 @@ fn a_record_the_attach_refuses_ends_the_input_check_with_the_product_s_variant()
     let order = [
         "    if bookkeeping > ENGINE_BUDGET {\n        return Err(",
         "    if backing > DRY_BACKING {\n        return Err(",
-        "    budgeted(&shape.pools()?)?;\n",
+        "    let pools = arena.pools(shape)?;\n    budgeted(&pools)?;\n",
         "    let storage = shape.storage(warm)?;\n",
-        "    let arena = shape.try_arena(TestPlatform::heap(PAGE))?;\n",
+        "    let arena = unbudgeted_arena(&pools, TestPlatform::heap(PAGE))?;\n",
     ];
     let at = order.map(|line| (source.matches(line).count(), source.find(line)));
     assert!(at.iter().all(|at| at.0 == 1) && at.is_sorted(), "{at:?}");
     let half = member(DEFAULT, "buffer_bytes", "524288");
     let quarter = member(DEFAULT, "buffer_bytes", "262144");
-    let bytes_for = |text: &str| charged(&with(&built, text));
+    let bytes_for = |text: &str| charged(&with(&built, text), Arena::Cell);
     let (half_bytes, quarter_bytes) = (bytes_for(&half), bytes_for(&quarter));
     assert!(half_bytes.is_ok());
     assert_eq!(half_bytes, quarter_bytes);
@@ -493,7 +498,7 @@ fn a_read_ahead_of_4_is_admitted_exactly_where_the_build_s_cap_is_4_or_more() {
     let expected = (MAX_READ_AHEAD < 4).then(|| format!("{REFUSED}: ReadAheadOutOfRange"));
     assert_eq!(refused, expected);
     let held = with(&plan().shape, &four);
-    assert_eq!(dry_checked(&held).is_ok(), MAX_READ_AHEAD >= 4);
+    assert_eq!(dry_checked(&held, Arena::Cell).is_ok(), MAX_READ_AHEAD >= 4);
 }
 
 #[test]
@@ -546,7 +551,7 @@ fn a_record_s_optional_write_join_reaches_the_plan_and_the_attach_check_and_an_a
         let json = |shape: &Shape| shape.record.as_ref().map(Record::json).unwrap();
         assert_eq!(json(&plain).get("write_join"), None);
         assert_eq!(json(&joined)["write_join"], 16384);
-        assert_eq!(dry_checked(&joined), Ok(()));
+        assert_eq!(dry_checked(&joined, Arena::Cell), Ok(()));
         let named = Some(format!("{REFUSED}: WriteJoin"));
         for join in ["6144", "20480"] {
             let off = member(DEFAULT, "write_join", join);
@@ -708,13 +713,16 @@ fn a_malformed_record_is_refused_by_the_variable_s_name_and_its_member() {
         true => Some(odd.clone()),
         false => whole.get(asked).cloned().map(Into::into),
     };
-    assert_eq!(on_low_cpus(|| checked(&raw).err()), named);
+    assert_eq!(on_low_cpus(|| cell_checked(&raw).err()), named);
     for name in whole.keys() {
         let empty = |asked: &str| match asked == name {
             true => Some(std::ffi::OsString::new()),
             false => whole.get(asked).cloned().map(Into::into),
         };
-        assert_eq!(on_low_cpus(|| checked(&empty).err()).as_ref(), Some(name));
+        assert_eq!(
+            on_low_cpus(|| cell_checked(&empty).err()).as_ref(),
+            Some(name)
+        );
     }
 }
 
@@ -963,9 +971,12 @@ fn the_dry_charge_of_a_shape_with_a_warm_guard_holds_the_warm_plan_s_recovery_li
         charge_of(&big, Some(1)),
     );
     assert!(cold < bare && bare < warm, "{cold} {bare} {warm}");
-    assert_eq!(charged(&big), Ok(warm));
-    assert_eq!(held(&big, warm), Ok(()));
-    assert_eq!(held(&big, warm - 1), Err(format!("{REFUSED}: Envelope")));
+    assert_eq!(charged(&big, Arena::Cell), Ok(warm));
+    assert_eq!(held(&big, warm, Arena::Cell), Ok(()));
+    assert_eq!(
+        held(&big, warm - 1, Arena::Cell),
+        Err(format!("{REFUSED}: Envelope"))
+    );
     let vast = Shape {
         bytes: 1 << 42,
         ..with(&plan().shape, DEFAULT)
@@ -981,18 +992,25 @@ fn the_dry_charge_of_a_shape_with_a_warm_guard_holds_the_warm_plan_s_recovery_li
         values.table_depth,
         super::super::TICK,
     );
-    assert_eq!(charged(&vast).ok(), cold.ok());
-    assert!(charged(&vast).is_ok());
+    assert_eq!(charged(&vast, Arena::Cell).ok(), cold.ok());
+    assert!(charged(&vast, Arena::Cell).is_ok());
 }
 
 fn charges_of(shape: &Shape, units: &[Option<u32>]) -> Vec<usize> {
+    charges_over(shape, &shape.cell_arena(TestPlatform::heap(4096)), units)
+}
+
+fn charges_over(
+    shape: &Shape,
+    arena: &crate::storage::BufferArena<TestPlatform>,
+    units: &[Option<u32>],
+) -> Vec<usize> {
     use crate::failover::records::{Ancestry, NamedCheckpoint, ShardRecord};
     use crate::storage::portable::scripted::ScriptedClock;
     use crate::storage::volume_fixture::fenced;
     use crate::storage::warm_cycle::warmed;
     use crate::storage::{ServingAuthority, Volume, WarmSource};
     let (values, limits) = (shape.values(), super::device::limits().unwrap());
-    let arena = shape.arena(TestPlatform::heap(4096));
     let storage = shape.storage(true).unwrap();
     let disk = Dry::new(shape.bytes, &values, limits).unwrap();
     let charge = |units: &Option<u32>| {
@@ -1015,7 +1033,7 @@ fn charges_of(shape: &Shape, units: &[Option<u32>]) -> Vec<usize> {
         }
         let charge = Volume::attach_charge(
             &storage,
-            &arena,
+            arena,
             &disk,
             &*ScriptedClock::trusted(),
             &authority,
@@ -1029,6 +1047,28 @@ fn charges_of(shape: &Shape, units: &[Option<u32>]) -> Vec<usize> {
 
 fn charge_of(shape: &Shape, units: Option<u32>) -> usize {
     charges_of(shape, &[units])[0]
+}
+
+#[test]
+fn the_dry_charge_is_the_attach_charge_over_the_arena_its_run_builds() {
+    let big = Shape {
+        bytes: 1 << 30,
+        ..with(&plan().shape, DEFAULT)
+    };
+    assert!(big.guard().unwrap().is_some());
+    let cell = charge_of(&big, Some(1));
+    let stand = big.arena(TestPlatform::heap(4096));
+    let stand = charges_over(&big, &stand, &[Some(1)])[0];
+    let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
+    assert!(stand <= cell, "{stand} and {cell}");
+    assert_eq!(stand < cell, head_form, "premise: {stand} and {cell}");
+    assert_eq!(charged(&big, Arena::Cell), Ok(cell));
+    assert_eq!(charged(&big, Arena::Stand), Ok(stand));
+    assert_eq!(held(&big, stand, Arena::Stand), Ok(()));
+    let over = Err(format!("{REFUSED}: Envelope"));
+    assert_eq!(held(&big, stand - 1, Arena::Stand), over);
+    assert_eq!(held(&big, cell - 1, Arena::Cell), over);
+    assert_eq!(held(&big, stand, Arena::Cell).is_err(), head_form);
 }
 
 /// For a shape with a warm guard, the dry charge equals the one-unit warm attach charge, the minimum over `1..=slot_units`. The input check refuses the record with `Envelope` if the bare charge fits `ENGINE_BUDGET` but the one-unit charge exceeds it.
@@ -1063,7 +1103,83 @@ fn the_dry_charge_of_a_shape_with_a_warm_guard_holds_a_warm_source_of_one_unit()
         let units: Vec<Option<u32>> = (1..=slot).map(Some).collect();
         let charges = charges_of(shape, &units);
         assert!(slot > 1 && charges.is_sorted(), "{charges:?}");
-        assert_eq!(charged(shape), Ok(charges[0]));
+        assert_eq!(charged(shape, Arena::Cell), Ok(charges[0]));
         assert!(charge_of(shape, None) < charges[0]);
+    }
+}
+
+#[test]
+fn the_ebs_workload_s_warm_charge_at_its_population_holds_within_the_engine_budget() {
+    // Matching `binding.rs` and `binding_start.rs` contents identify the start configuration; the `ebs` budget check
+    // applies only to the head configuration.
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../verification/measurement/targets/workload-ebs.json"
+    );
+    let workload = Workload::parse(&std::fs::read(path).unwrap()).unwrap();
+    let shape = workload.plan("ebs", workload.volume_bytes(), 1).shape;
+    let layout = shape.admitted().unwrap();
+    let population = shape.keys;
+    let units = crate::failover::records::slot_units(population);
+    let units = u32::try_from(units).unwrap();
+    assert!(units < layout.slot_units, "{layout:?}");
+    let charge = charge_of(&shape, Some(units));
+    assert!(
+        charge <= ENGINE_BUDGET,
+        "{charge} bytes charged for {population} objects"
+    );
+    // Charges from `main` at `ebe317850439` set the regression ceiling for each tested population on the default shape.
+    let shape = with(&shape, DEFAULT);
+    let base = [
+        (1, 179_571_278),
+        (256_000, 209_352_108),
+        (420_000, 228_433_108),
+        (600_000, 249_378_796),
+        (763_789, 268_431_495),
+    ];
+    let units = base.map(|(objects, _)| {
+        Some(u32::try_from(crate::failover::records::slot_units(objects)).unwrap())
+    });
+    for ((objects, base), charge) in base.into_iter().zip(charges_of(&shape, &units)) {
+        assert!(
+            charge <= base && charge <= ENGINE_BUDGET,
+            "{charge} bytes charged for {objects} objects beside {base} on main at ebe317850439"
+        );
+    }
+}
+
+#[test]
+fn a_slot_of_3_to_10_named_units_on_the_ebs_layout_is_charged_within_main_s_figure() {
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../verification/measurement/targets/workload-ebs.json"
+    );
+    let workload = Workload::parse(&std::fs::read(path).unwrap()).unwrap();
+    let shape = with(
+        &workload.plan("ebs", workload.volume_bytes(), 1).shape,
+        DEFAULT,
+    );
+    let main = [
+        179_575_888,
+        179_580_498,
+        179_585_748,
+        179_590_359,
+        179_594_969,
+        179_599_579,
+        179_604_829,
+        179_609_440,
+    ];
+    let named: Vec<Option<u32>> = (3..=10).map(Some).collect();
+    for ((units, main), charge) in (3..).zip(main).zip(charges_of(&shape, &named)) {
+        assert!(
+            charge <= main,
+            "{charge} bytes charged for {units} named units beside {main} on main at ebe317850439"
+        );
     }
 }

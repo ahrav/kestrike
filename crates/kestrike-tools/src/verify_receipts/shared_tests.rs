@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 use super::shared::{
     READ_DEPTH, READ_LIMIT, Unread, bounded_read, dict_of, nonblank, positive, read_json, same_json,
 };
-use super::test_support::{args, ascii_or_utf8, case, field, items, object, recorded_rows};
+use super::test_support::{
+    args, ascii_or_utf8, case, field, fifo_at, items, object, recorded_rows, unwaited,
+};
 use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
 use crate::text::Text;
@@ -158,6 +160,19 @@ fn a_file_that_cannot_be_read_is_a_crash_that_names_it() {
             "an object of arrays nested 257 levels"
         ]
     );
+}
+
+#[test]
+fn a_fifo_with_no_writer_and_a_device_are_no_regular_file_and_get_no_wait() {
+    let scratch = Scratch::new("read-fifo");
+    let fifo = scratch.0.join("fifo.json");
+    fifo_at(&fifo);
+    let read = fifo.clone();
+    let from_fifo = unwaited(&fifo, move || sentence(read_json(&read)));
+    let refused = |path: &Path| format!("unreadable {}: it is no regular file", path.display());
+    assert_eq!(from_fifo, refused(&fifo));
+    let null = Path::new("/dev/null");
+    assert_eq!(sentence(read_json(null)), refused(null));
 }
 
 #[test]
@@ -325,7 +340,7 @@ fn the_readers_stop_one_byte_past_the_limit() {
 }
 
 #[test]
-fn a_buffer_that_finds_no_room_is_a_crash_and_a_system_refusal() {
+fn a_buffer_that_finds_no_room_is_a_crash_and_a_refusal_of_its_own_kind() {
     let scratch = Scratch::new("read-room");
     let path = scratch.0.join("wide.json");
     fs::write(&path, format!("\"{}\"", "a".repeat(1 << 20))).unwrap();
@@ -339,8 +354,8 @@ fn a_buffer_that_finds_no_room_is_a_crash_and_a_system_refusal() {
     );
     let file = File::open(&path).unwrap();
     let bounded = crate::heap::limited(1 << 18, || bounded_read(file, 1 << 21));
-    let Err(Unread::System(text)) = bounded else {
-        panic!("a system refusal: {bounded:?}")
+    let Err(Unread::NoRoom(text)) = bounded else {
+        panic!("a refusal of the buffer's own kind: {bounded:?}")
     };
     assert!(text.ends_with("more bytes do not fit in memory"), "{text}");
 }
@@ -384,6 +399,14 @@ fn a_failed_close_outranks_every_outcome_but_a_directorys() {
     assert!(matches!(settled(Ok(7), Ok(())), Ok(7)));
     let eio = format!("[Errno {}] Input/output error", libc::EIO);
     let refused = Err::<(), _>(Unread::Refused("it is no regular file".into()));
+    let no_room = Err::<(), _>(Unread::NoRoom(
+        "8192 more bytes do not fit in memory".into(),
+    ));
+    assert_eq!(
+        closed_over(no_room.clone(), Err(os(libc::EIO))),
+        Err(Unread::System(eio.clone()))
+    );
+    assert_eq!(closed_over(no_room.clone(), Ok(())), no_room);
     assert_eq!(
         closed_over(refused.clone(), Err(os(libc::EIO))),
         Err(Unread::System(eio.clone()))
@@ -412,18 +435,18 @@ fn the_longest_number_is_counted_outside_strings() {
 
 #[test]
 fn a_file_with_a_number_over_the_bound_is_a_crash() {
-    use super::shared::{NUMBER_BYTES, read_json_within};
+    use super::shared::{Link, NUMBER_BYTES, read_json_within};
     let scratch = Scratch::new("read-number");
     let path = scratch.0.join("number.json");
     fs::write(&path, "[0.12345, \"0.123456789\"]").unwrap();
     let prefix = format!("unreadable {}: ", path.display());
-    let within = read_json_within(&path, READ_LIMIT, 7).unwrap();
+    let within = read_json_within(&path, Link::Followed, READ_LIMIT, 7).unwrap();
     assert_eq!(json::line(&within), "[0.12345, \"0.123456789\"]");
-    let over = sentence(read_json_within(&path, READ_LIMIT, 6));
+    let over = sentence(read_json_within(&path, Link::Followed, READ_LIMIT, 6));
     assert_eq!(
         over,
         format!("{prefix}it holds a number of more than 6 bytes")
     );
-    let long = sentence(read_json_within(&path, 5, NUMBER_BYTES));
+    let long = sentence(read_json_within(&path, Link::Followed, 5, NUMBER_BYTES));
     assert_eq!(long, format!("{prefix}it holds more than 5 bytes"));
 }

@@ -38,8 +38,8 @@ use super::owner::{OpenRecord, Opened, Refused};
 use super::owner_tests::Scratch;
 use super::pattern::Pattern;
 use super::record::{Binding, Released};
-use super::rules::{Event, Opening, superseded};
-use super::rules_tests::{KEYS, SEED, pattern};
+use super::rules::{Event, Opening};
+use super::rules_tests::{KEYS, SEED, STALE, pattern};
 use super::state;
 use super::units::{
     Live, Stopped, Units, Unlaunched, own_unit, pending_ready_record, ready_digest, ready_record,
@@ -2075,6 +2075,40 @@ fn a_failed_attach_hands_the_device_back_only_where_its_state_path_names_the_loc
 }
 
 #[test]
+fn an_attach_refused_for_the_lock_or_under_a_custody_mark_hands_nothing_back() {
+    use super::measure::Untenured;
+    let _quiet = super::binding::spawn_quiet();
+    let locked = Untenured::refused("lock".to_owned());
+    let marked = Untenured::marked("a driver's stop was unproven in this boot".to_owned());
+    for (untenured, code) in [(locked, "lock"), (marked, "custody")] {
+        let bound = Bound::on("nvme");
+        let (base, binding) = admitted_on(&bound);
+        let binder = bound.binder();
+        let now = std::cell::Cell::new(0);
+        let hand = Hand {
+            base: &base,
+            ordinal: 1,
+            serial: SERIAL,
+            binder: &binder,
+            early: false,
+            clock: &|| stepped(&now),
+            read: &super::measure::kernel_node,
+            wait: &crate::storage::device::spdk::hardware_tests::cell::measure::read_inline,
+            stop_asked: &|| false,
+            pause: &|delay, _| std::thread::sleep(delay),
+        };
+        let failed = Err::<(OwnerLock, ()), _>(untenured);
+        assert!(hand.attached(failed, &binding).is_none());
+        let published = super::exercise::opening(&bound.state, 1, &base).unwrap();
+        let published = published.map(|(opening, _)| (opening.open, opening.reason_code));
+        assert_eq!(published, Some((Opened::Refused, code.to_owned())));
+        let handed_back = bound.overrides().0 == RESTORED;
+        let kept = (handed_back, bound.record().is_some());
+        assert_eq!(kept, (false, true), "{code}: nothing is handed back");
+    }
+}
+
+#[test]
 fn an_owner_that_loses_its_start_publishes_nothing_over_the_winner_s_records() {
     let _quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();
@@ -3426,13 +3460,6 @@ fn the_owner_s_input_check_on_low_cpus() {
         identity.as_bytes(),
     )
     .unwrap();
-    let start = start_record(&base, 1, BOOT, (1_000_000, None, None), true);
-    state::publish(
-        &scratch.held_at(&state),
-        &record_name("start", 1),
-        start.as_bytes(),
-    )
-    .unwrap();
     launch_data(&mut vars, include_bytes!("fixtures/workload.json"));
     let workload = include_str!("fixtures/workload.json");
     let owner = |vars: &HashMap<String, String>| {
@@ -3450,6 +3477,19 @@ fn the_owner_s_input_check_on_low_cpus() {
         );
         (exit, served)
     };
+    let started = |of: &super::inputs::Base| {
+        let start = start_record(of, 1, BOOT, (1_000_000, None, None), true);
+        let held = scratch.held_at(&state);
+        state::publish(&held, &record_name("start", 1), start.as_bytes()).unwrap();
+    };
+    assert_eq!(owner(&vars), (2, 0), "no start record of the ordinal");
+    let cycle = base.cycle + 1;
+    started(&super::inputs::Base {
+        cycle,
+        ..base.clone()
+    });
+    assert_eq!(owner(&vars), (2, 0), "a start record of another cycle");
+    started(&base);
     let mut short = vars.clone();
     short.insert("KESTRIKE_CELL_LIMIT_S".to_owned(), "159".to_owned());
     let refused = owner(&short);
@@ -6233,6 +6273,35 @@ fn one_start_of_a_state_directory_holds_its_start_lock() {
 }
 
 #[test]
+fn the_start_lock_follows_no_link_and_takes_no_entry_that_is_no_regular_file() {
+    use std::os::unix::fs::OpenOptionsExt;
+    let _quiet = super::binding::spawn_quiet();
+    let (scratch, other) = (Scratch::new(), Scratch::new());
+    let (dir, target) = (scratch.path(), other.path().join(LIFECYCLE));
+    let refusal = || {
+        lifecycle(dir)
+            .map(drop)
+            .map_err(|error| error.raw_os_error())
+    };
+    std::os::unix::fs::symlink(&target, dir.join(LIFECYCLE)).unwrap();
+    assert_eq!(refusal(), Err(Some(libc::ELOOP)), "a link to no file");
+    assert!(!target.exists(), "the link's target is not made");
+    let held = lifecycle(other.path()).unwrap();
+    let linked = "a link to another directory's lock";
+    assert_eq!(refusal(), Err(Some(libc::ELOOP)), "{linked}");
+    drop(held);
+    std::fs::remove_file(dir.join(LIFECYCLE)).unwrap();
+    super::inputs_tests::fifo(&dir.join(LIFECYCLE));
+    let mut reader = std::fs::OpenOptions::new();
+    reader.read(true).custom_flags(libc::O_NONBLOCK);
+    let reader = reader.open(dir.join(LIFECYCLE)).unwrap();
+    let taken = lifecycle(dir).map(drop).map_err(|error| error.kind());
+    let denied = std::io::ErrorKind::PermissionDenied;
+    assert_eq!(taken, Err(denied), "a FIFO that a reader holds open");
+    drop(reader);
+}
+
+#[test]
 fn a_refused_release_still_waits_for_the_node_and_reads_it() {
     let mut clock = counting();
     let refused = || Err("release: the mappings file: mappings".to_owned());
@@ -7792,11 +7861,14 @@ fn a_node_read_that_returns_at_or_past_the_limit_is_dropped() {
     assert_eq!((label.as_str(), kept), ("ok", Ok(())));
 }
 
+const UNVERSIONED: &str = "the mappings file: Version";
+
 #[test]
 fn stop_behind_an_unreadable_mappings_file_still_reads_the_node_and_exits_1() {
     let place = |dir: &std::path::Path| std::fs::write(dir.join("mappings"), b"{").unwrap();
     let (step, exit, out) = stopped_behind(place, "ok");
-    assert!(matches!(step, Settle::Refuse(_)), "{step:?}");
+    let unversioned = Settle::Refuse(UNVERSIONED.to_owned());
+    assert_eq!(step, unversioned, "the mappings read's own refusal");
     assert_eq!(exit, Ok(1));
     assert!(out.contains(r#""kernel_read":"ok""#), "{out}");
 }
@@ -7830,7 +7902,7 @@ fn stop_behind_an_unreadable_mappings_file_stops_the_cycle_s_units_and_exits_1()
     let mut asked = None;
     let release = |serial: &str, _| {
         let step = settle_of(&base.state, serial, pair);
-        asked = Some((serial.to_owned(), matches!(step, Settle::Refuse(_))));
+        asked = Some((serial.to_owned(), step));
         (false, None)
     };
     let exit = stop_run(
@@ -7843,8 +7915,10 @@ fn stop_behind_an_unreadable_mappings_file_stops_the_cycle_s_units_and_exits_1()
     );
     assert_eq!(exit, 1);
     assert_eq!(units.stopped, ["made-run-1-4-1"]);
-    let refused = Some(("vol-held".to_owned(), true));
-    assert_eq!(asked, refused, "(the serial, a refused mappings read)");
+    let (serial, step) = asked.expect("stop asks its release");
+    assert_eq!(serial, "vol-held", "the serial of the release");
+    let unversioned = Settle::Refuse(UNVERSIONED.to_owned());
+    assert_eq!(step, unversioned, "the mappings read's own refusal");
 }
 
 #[test]
@@ -8482,8 +8556,8 @@ fn stalled_by<L>(
     command.env(name, root).stdin(marker).stderr(out);
     command.envs(extra_env);
     command.env_remove(super::extend::NOTIFY_SOCKET);
-    let quiet = super::binding::spawn_quiet();
-    let spawned = command.stdout(printed).spawn();
+    let mut quiet = super::binding::spawn_quiet();
+    let spawned = super::binding::spawned(&mut quiet, command.stdout(printed));
     drop(quiet);
     drop(command);
     let mut child = Ended(spawned.unwrap(), case);
@@ -8846,7 +8920,8 @@ fn a_refused_input_exits_2_where_the_error_stream_is_a_full_device() {
             launch,
             executable.to_str().unwrap(),
             (case, super::subcommands::Started::Case),
-        );
+        )
+        .unwrap();
         let named = executable.display().to_string();
         let lane = &words[words.iter().position(|word| *word == named).unwrap() + 1..];
         assert!(lane.iter().any(|word| word == "--nocapture"), "{lane:?}");
@@ -9256,7 +9331,7 @@ fn opened(open: Opened) -> OpenRecord {
         reason_code: if accepted {
             "Open".to_owned()
         } else {
-            superseded()
+            STALE.to_owned()
         },
         reason: None,
         generation: accepted.then_some(OWN >> 32),
@@ -9274,7 +9349,7 @@ fn opened(open: Opened) -> OpenRecord {
 struct Cell {
     _scratch: Scratch,
     exercise: Exercise,
-    _quiet: Option<std::sync::MutexGuard<'static, u32>>,
+    _quiet: Option<super::binding::Quiet>,
     connects: std::cell::Cell<u32>,
 }
 
@@ -10528,7 +10603,7 @@ fn check_behind_a_refused_open_exits_1_over_an_end_record_it_cannot_read() {
     assert_eq!(exit, 0, "{out}");
     let result = tagged(&out, "RESULT").unwrap();
     assert_eq!(result["open"], "refused");
-    assert_eq!(result["reason_code"], superseded().as_str());
+    assert_eq!(result["reason_code"], STALE);
     let clean = end_record(&cell.exercise.base, 1, Ended::Clean);
     std::fs::write(cell.dir().join(&end), clean).unwrap();
     let mut out = Vec::new();
@@ -11358,7 +11433,7 @@ fn an_announcement_refused_over_an_unread_ready_record_stops_the_driver() {
     let tenure = &source[source.find("\nfn tenure(").unwrap()..];
     let tenure = &tenure[..tenure.find("\n}\n").unwrap()];
     let order = [
-        "let noted = announced(base, ordinal, &record, workload_sha256);",
+        "let noted = announced_row(base, ordinal, row, workload_sha256);",
         "let parting = hand.looked();",
         "let served = tended(&mut rig, tenure, noted.is_ok(), ",
         "|| hand.asked(&parting),",
@@ -11851,9 +11926,9 @@ pub(crate) fn with_private_descriptor_table<T: Send + 'static>(
     let witness = std::fs::File::open(other).unwrap();
     let number = witness.as_raw_fd();
     let unshared = move || {
-        let _quiet = super::binding::spawn_quiet();
+        let mut quiet = super::binding::spawn_quiet();
         // SAFETY: A successful `unshare(CLONE_FILES)` gives the calling thread a private file descriptor table.
-        if unsafe { libc::unshare(libc::CLONE_FILES) } != 0 {
+        if unsafe { super::binding::unshared(&mut quiet, libc::CLONE_FILES) } != 0 {
             eprintln!("not run: this host refuses `unshare(CLONE_FILES)`");
             return None;
         }
@@ -12204,7 +12279,7 @@ fn a_refused_announcement_stops_the_driver_and_hands_back_ahead_of_a_stalled_dia
     let tenure = &source[source.find("\nfn tenure(").unwrap()..];
     let tenure = &tenure[..tenure.find("\n}\n").unwrap()];
     let order = [
-        "announced(base, ordinal, &record, workload_sha256)",
+        "announced_row(base, ordinal, row, workload_sha256)",
         "tended(&mut rig, tenure, noted.is_ok(), ",
         "hand.parted(boot, &binding, stopped, (lock, until))",
         "deferred.tell()",
@@ -12878,7 +12953,7 @@ fn the_owner_s_tenure_records_the_digest_its_input_check_hashed() {
     };
     let tenure = body("\nfn tenure(");
     assert!(
-        tenure.contains("announced(base, ordinal, &record, workload_sha256)"),
+        tenure.contains("announced_row(base, ordinal, row, workload_sha256)"),
         "{tenure}"
     );
     let written = tenure.matches("readied(").count() + tenure.matches("ready_name(").count();
@@ -13629,7 +13704,8 @@ fn home_base(home: Option<std::path::PathBuf>) -> Result<std::path::PathBuf, Str
 pub(super) fn state_scratch() -> Scratch {
     let scratch = Scratch::new();
     let text = scratch.path().to_str().is_some();
-    match text && state_socket_room(scratch.path()).is_ok() {
+    let room = text && state_socket_room(scratch.path()).is_ok();
+    match room && chained(scratch.path()).is_ok() {
         true => scratch,
         false => private_scratch(),
     }
@@ -13803,7 +13879,7 @@ fn a_probe_root_with_room_stands_for_every_width_only_where_the_widest_root_has_
 /// `SOCKET_CASES` lists cases whose socket path or abstract socket name derives from a scratch root: a case binds or
 /// dials a socket below the root, reads a state path below it through `Exercise::read`, or derives an abstract
 /// socket name from it.
-const SOCKET_CASES: [&str; 75] = [
+const SOCKET_CASES: [&str; 76] = [
     "channel_tests::a_client_of_another_session_starts_no_operation",
     "channel_tests::a_client_thread_fills_reads_and_invalidates_over_the_socket",
     "channel_tests::a_connect_dials_a_missing_or_stale_socket_again_until_its_limit",
@@ -13874,6 +13950,7 @@ const SOCKET_CASES: [&str; 75] = [
     "extend_tests::a_begin_with_no_socket_address_or_a_timeout_under_a_microsecond_starts_no_asks",
     "extend_tests::a_case_that_fails_over_its_owner_tells_what_the_owner_wrote_to_its_error_stream",
     "extend_tests::a_first_ask_that_fails_is_counted_and_the_asks_go_on",
+    "extend_tests::a_reader_that_panics_inside_the_launch_leaves_the_owner_killed_and_reaped",
     "extend_tests::a_refused_reader_of_the_owner_s_error_stream_kills_and_reaps_the_owner",
     "extend_tests::an_ask_reaches_an_abstract_socket_named_behind_an_at_sign",
     "extend_tests::an_owner_held_behind_an_unwritten_mark_outlives_a_failed_start_s_unwind_and_keeps_its_device",
@@ -14452,7 +14529,7 @@ fn the_tenure_hands_back_through_its_hand_with_the_admitted_record() {
         &hunk[..hunk.find(to).unwrap()]
     };
     let untaken = hunk("ifletErr(refused)=taken(", "letauthorities=");
-    let unplaced = hunk("letarena=matcharena(", "letguard=");
+    let unplaced = hunk("letarena=matchcell_arena(", "letguard=");
     let relinquished = concat!(
         "matchrelinquished(dir,(ordinal,&boot,hand.early),&refused,unbound(env))",
         "{true=>hand.back(lock,Some(&binding),false),false=>drop(lock),}returnfalse;}",
@@ -15080,7 +15157,9 @@ fn a_failed_start_releases_through_unwound_alone_with_ceasing_s_result() {
     let tokens = |text: &str| crate::oracle::guard_tests::tokens(text).concat();
     let submitted = &source[source.find("\npub(crate) fn submitted(").unwrap()..];
     let submitted = tokens(&submitted[..submitted.find("\n}\n").unwrap()]);
-    let behind = &submitted[submitted.find("letran=units.run(&words);").unwrap()..];
+    let launched =
+        "letran=words.map_err(Unlaunched::Unstarted).and_then(|words|units.run(&words));";
+    let behind = &submitted[submitted.find(launched).unwrap()..];
     let ends = "letErr(unopened)=write_open(opened)else{returnOk(());};";
     let unwinding = concat!(
         "letceasing=ceasing(ran.as_ref().err(),||{letlaunch=base.launch.as_ref();units.shows(&unit,&Reader(var).path(\"\")?,ordinal,launch)});",
@@ -16411,6 +16490,9 @@ fn each_full_out_case_passes_under_a_long_temporary_directory_and_leaves_no_root
         let width = scratch.path().as_os_str().len() + 1;
         match 59_usize.checked_sub(width).filter(|pad| *pad > 0) {
             None => eprintln!("skipped: the row under a shared TMPDIR: {width} bytes"),
+            Some(_) if home.is_err() => {
+                eprintln!("skipped: the row under a shared TMPDIR: no base under HOME")
+            }
             Some(pad) => {
                 let shared = scratch.path().join("s".repeat(pad));
                 let held = scratch.held_at(&shared);
@@ -16432,7 +16514,7 @@ fn each_full_out_case_passes_under_a_long_temporary_directory_and_leaves_no_root
                     linked.as_path(),
                     shared.as_path(),
                 );
-                passed(run(row, Home::Set(&away), HAND_BACK));
+                passed(run(row, Home::Inherited, HAND_BACK));
             }
         }
         let row = (
@@ -17797,6 +17879,55 @@ fn a_launch_over_a_reusable_binding_submits_its_unit_under_the_lifecycle_lock() 
     }
 }
 
+#[test]
+fn a_start_whose_custody_mark_stands_behind_its_bind_s_read_submits_no_unit() {
+    let _quiet = super::binding::spawn_quiet();
+    let bound = Bound::under(state_scratch(), "vfio-pci");
+    let state = bound.state.as_path();
+    std::fs::set_permissions(state, Permissions::from_mode(0o700)).unwrap();
+    let mut vars = vars(state);
+    vars.insert("KESTRIKE_CELL_DEVICE".to_owned(), "/dev/nvme7n1".to_owned());
+    vars.insert("KESTRIKE_CELL_LIMIT_S".to_owned(), "1".to_owned());
+    let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
+    let exercise = Exercise::read(&var).unwrap();
+    let identity = super::record::identity(&exercise.base, SERIAL, "nvme7n1");
+    state::publish(state, super::record::IDENTITY, identity.as_bytes()).unwrap();
+    let manifest = bound.mappings.manifest();
+    let host = bound.binder().host().clone();
+    let boot = host.instance_and_boot().unwrap().1;
+    let marks = std::cell::Cell::new(0);
+    let hook = || {
+        marks.set(marks.get() + 1);
+        if marks.get() == 2 {
+            super::measure::mark(state, &boot).unwrap();
+        }
+    };
+    let seams = Seams {
+        hook: Some(&hook),
+        ..Seams::default()
+    };
+    let binder = Told(bound.binder(), Ok(None), Steps::default(), seams);
+    let mut units = Spanned {
+        state,
+        opens: true,
+        held: Vec::new(),
+        ran: Vec::new(),
+        stopped: Vec::new(),
+    };
+    let digest = loaded_digest();
+    let inputs = (&exercise, &manifest, digest.as_str());
+    let clocks = ((Some(1), None, None), true);
+    let held = state_held(state, euid()).unwrap();
+    let launched = super::commands::launched;
+    let caller = (euid(), &host);
+    let ended = launched(&var, &held, &binder, inputs, &mut units, clocks, caller);
+    assert!(marks.get() >= 2, "the bind read the mappings record again");
+    assert_eq!(ended, 1, "the custody check: {:?}", units.held);
+    assert!(units.ran.is_empty(), "no unit: {:?}", units.ran);
+    assert!(state.join(record_name("start", 1)).is_file());
+    assert!(lifecycle(state).is_ok(), "the lock is free");
+}
+
 fn locked_refusal_child(root: &Path) {
     use super::binding::{Binder, INSTANCE, Manifest, Unbound};
     let host = super::measure_steps_tests::made_host(&root.join("host"), INSTANCE, BOOT);
@@ -18629,6 +18760,9 @@ type Plant = Box<dyn Fn(&Path)>;
 
 type Edit = Box<dyn Fn(&str) -> String>;
 
+/// The lines a plant replaces in a record's text, each a key with its `=` and the value it takes.
+type Lines = &'static [(&'static str, &'static str)];
+
 fn identified_as(base: &super::inputs::Base, serial: &'static str) -> Plant {
     let base = base.clone();
     Box::new(move |state| {
@@ -18657,11 +18791,11 @@ fn set(key: &'static str, value: Option<&'static str>) -> Edit {
     Box::new(move |text| lined(text, key, value))
 }
 
-fn formatted_as(base: &super::inputs::Base, four: bool, record: Record, edit: Edit) -> Plant {
+/// The plant of `record`'s mappings alone, in format 4 where `four` holds and in format 3 else, with `edit`
+/// applied to the text. It plants no identity record.
+fn mapped_as(four: bool, record: Record, edit: Edit) -> Plant {
     let head = include_str!("binding.rs") != include_str!("binding_start.rs");
-    let another = identified_as(base, "vol0123456789abcdef9");
     Box::new(move |state| {
-        another(state);
         match four == head {
             true => record.write(state),
             false => record.write_in_the_other_format(state),
@@ -18671,6 +18805,15 @@ fn formatted_as(base: &super::inputs::Base, four: bool, record: Record, edit: Ed
         let version = if four { "format=4\n" } else { "format=3\n" };
         assert!(text.starts_with(version), "{text}");
         std::fs::write(&path, edit(&text)).unwrap();
+    })
+}
+
+fn formatted_as(base: &super::inputs::Base, four: bool, record: Record, edit: Edit) -> Plant {
+    let another = identified_as(base, "vol0123456789abcdef9");
+    let mapped = mapped_as(four, record, edit);
+    Box::new(move |state| {
+        another(state);
+        mapped(state);
     })
 }
 
@@ -18762,6 +18905,227 @@ fn ebs_stop_rows(base: &super::inputs::Base) -> Vec<(&'static str, Plant, bool)>
         let driven = other.restored_to("vfio-pci");
         rows.push(("another kind of another driver", wrote(driven), true));
         rows.push(("a record of another kind", wrote(other), true));
+    }
+    // An ENI record whose next hop names no single station reads whole in the stop's read, which takes a next
+    // hop by its structure alone, so the stop refuses it for its ENI as the start form's reader does. Each
+    // plant edits the text of a record the writer admits: the writer refuses such a next hop. Two plants hold
+    // what still does not read whole: a next hop that is no address and MAC, and a record that lacks its MTU.
+    // No plant writes an identity record, so the stop's one ground for a refusal is its read of the mappings
+    // file, and each plant holds that read itself: the ENI's refusal, or no record.
+    let hopped = |three: bool, hops: &'static str, whole: bool, refused: bool| -> Plant {
+        Box::new(move |state| {
+            let head = include_str!("binding.rs") != include_str!("binding_start.rs");
+            let record = Record::sample().with_eni();
+            match three && head {
+                true => record.write_in_the_other_format(state),
+                false => record.write(state),
+            }
+            let path = super::binding::mappings_path(state);
+            let text = std::fs::read_to_string(&path).unwrap();
+            let text = lined(&text, "eni.next_hops=", Some(hops));
+            let text = match whole {
+                true => text,
+                false => lined(&text, "eni.mtu=", None),
+            };
+            std::fs::write(&path, text).unwrap();
+            let read = super::binding::stop_serial(state);
+            let expected = match refused {
+                true => Err("the mappings file records an ENI".to_owned()),
+                false => Ok(None),
+            };
+            assert_eq!(read, expected, "the stop's read with {hops}");
+        })
+    };
+    let zero = "10.0.1.9@00:00:00:00:00:00";
+    let group = "10.0.1.9@0b:00:00:00:01:00";
+    let two = "10.0.1.9@0a:00:00:00:01:00;10.0.1.9@0a:00:00:00:01:02";
+    let routed = "10.0.2.7@0a:00:00:00:01:00;10.0.3.8@0a:00:00:00:01:01";
+    let row = |what: &'static str, three: bool, hops: &'static str, whole: bool, refused: bool| {
+        (what, hopped(three, hops, whole, refused), refused)
+    };
+    rows.extend([
+        row(
+            "an ENI record with a next hop under the all-zero MAC",
+            false,
+            zero,
+            true,
+            true,
+        ),
+        row(
+            "an ENI record with a next hop under a group MAC",
+            false,
+            group,
+            true,
+            true,
+        ),
+        row(
+            "an ENI record with a peer address under two MACs",
+            false,
+            two,
+            true,
+            true,
+        ),
+        row(
+            "an ENI record with two peers behind the router under two MACs",
+            false,
+            routed,
+            true,
+            true,
+        ),
+        row(
+            "an ENI record with a next hop under a group MAC and no MTU",
+            false,
+            group,
+            false,
+            false,
+        ),
+        row(
+            "an ENI record with a next hop that holds no MAC",
+            false,
+            "10.0.1.9@zz",
+            true,
+            false,
+        ),
+        row(
+            "a format 3 record with an ENI and a next hop under the all-zero MAC",
+            true,
+            zero,
+            true,
+            true,
+        ),
+        row(
+            "a format 3 record with an ENI and a next hop under a group MAC",
+            true,
+            group,
+            true,
+            true,
+        ),
+        row(
+            "a format 3 record with an ENI and a peer address under two MACs",
+            true,
+            two,
+            true,
+            true,
+        ),
+    ]);
+    // An ENI record whose own address is unspecified, multicast, a loopback address, the limited broadcast
+    // address, outside its recorded subnet or none of the addresses it saves, or whose own
+    // MAC names no single station, reads whole in the stop's read, which takes both fields by their structure
+    // alone. So the stop refuses such a record for its ENI in either format, as it refuses the record of an
+    // address inside its subnet and of a MAC that names one station beside them. Each plant replaces the lines
+    // it names in a record the writer admits and holds the stop's own read to the ENI's refusal, which is
+    // neither a refusal for the field nor the answer of a record that does not read. An address or a MAC that
+    // does not parse leaves a record that does not read: the stop's read is no record, and the stop goes on.
+    // No plant writes an identity record, so the stop's one ground for a refusal is its read of the mappings
+    // file.
+    let recorded = |four: bool, lines: Lines, refused: bool| -> Plant {
+        let edit: Edit = Box::new(move |text| {
+            let relined =
+                |text: String, (key, value): &(&str, &str)| lined(&text, key, Some(value));
+            lines.iter().fold(text.to_owned(), relined)
+        });
+        let plant = mapped_as(four, Record::sample().with_eni(), edit);
+        Box::new(move |state| {
+            plant(state);
+            let read = super::binding::stop_serial(state);
+            let expected = match refused {
+                true => Err("the mappings file records an ENI".to_owned()),
+                false => Ok(None),
+            };
+            let format = if four { 4 } else { 3 };
+            assert_eq!(
+                read, expected,
+                "the stop's read of format {format} with {lines:?}"
+            );
+        })
+    };
+    let fields: [(&str, &str, Lines); 12] = [
+        (
+            "an ENI record at 0.0.0.0 in 0.0.0.0/24",
+            "a format 3 record with an ENI at 0.0.0.0 in 0.0.0.0/24",
+            &[("eni.ipv4=", "0.0.0.0"), ("eni.cidr=", "0.0.0.0/24")],
+        ),
+        (
+            "an ENI record at 233.252.0.1 in 233.252.0.0/24",
+            "a format 3 record with an ENI at 233.252.0.1 in 233.252.0.0/24",
+            &[
+                ("eni.ipv4=", "233.252.0.1"),
+                ("eni.cidr=", "233.252.0.0/24"),
+            ],
+        ),
+        (
+            "an ENI record at 198.51.100.5 beside 192.0.2.0/24",
+            "a format 3 record with an ENI at 198.51.100.5 beside 192.0.2.0/24",
+            &[("eni.ipv4=", "198.51.100.5"), ("eni.cidr=", "192.0.2.0/24")],
+        ),
+        (
+            "an ENI record at 192.0.2.5 in 192.0.2.0/24",
+            "a format 3 record with an ENI at 192.0.2.5 in 192.0.2.0/24",
+            &[("eni.ipv4=", "192.0.2.5"), ("eni.cidr=", "192.0.2.0/24")],
+        ),
+        (
+            "an ENI record under the all-zero MAC",
+            "a format 3 record with an ENI under the all-zero MAC",
+            &[("eni.mac=", "00:00:00:00:00:00")],
+        ),
+        (
+            "an ENI record under the group MAC 01:00:5e:90:10:01",
+            "a format 3 record with an ENI under the group MAC 01:00:5e:90:10:01",
+            &[("eni.mac=", "01:00:5e:90:10:01")],
+        ),
+        (
+            "an ENI record under the broadcast MAC",
+            "a format 3 record with an ENI under the broadcast MAC",
+            &[("eni.mac=", "ff:ff:ff:ff:ff:ff")],
+        ),
+        (
+            "an ENI record under the MAC 00:00:5e:00:53:01",
+            "a format 3 record with an ENI under the MAC 00:00:5e:00:53:01",
+            &[("eni.mac=", "00:00:5e:00:53:01")],
+        ),
+        (
+            "an ENI record at 127.0.0.1 in 127.0.0.0/8",
+            "a format 3 record with an ENI at 127.0.0.1 in 127.0.0.0/8",
+            &[("eni.ipv4=", "127.0.0.1"), ("eni.cidr=", "127.0.0.0/8")],
+        ),
+        (
+            "an ENI record at 255.255.255.255 in 255.255.255.0/24",
+            "a format 3 record with an ENI at 255.255.255.255 in 255.255.255.0/24",
+            &[
+                ("eni.ipv4=", "255.255.255.255"),
+                ("eni.cidr=", "255.255.255.0/24"),
+            ],
+        ),
+        (
+            "an ENI record at 10.0.1.6 beside its one saved address",
+            "a format 3 record with an ENI at 10.0.1.6 beside its one saved address",
+            &[("eni.ipv4=", "10.0.1.6")],
+        ),
+        (
+            "an ENI record that saves no address",
+            "a format 3 record with an ENI that saves no address",
+            &[("eni.addresses=", "")],
+        ),
+    ];
+    for (four, three, lines) in fields {
+        rows.push((four, recorded(true, lines, true), true));
+        rows.push((three, recorded(false, lines, true), true));
+    }
+    let unread: [(&str, &str, Lines); 2] = [
+        (
+            "an ENI record with an address of three octets",
+            "a format 3 record with an ENI and an address of three octets",
+            &[("eni.ipv4=", "10.0.1")],
+        ),
+        (
+            "an ENI record with a MAC of two octets",
+            "a format 3 record with an ENI and a MAC of two octets",
+            &[("eni.mac=", "0a:11")],
+        ),
+    ];
+    for (four, three, lines) in unread {
+        rows.push((four, recorded(true, lines, false), false));
+        rows.push((three, recorded(false, lines, false), false));
     }
     rows
 }
@@ -19546,7 +19910,7 @@ fn an_owner_reaches_its_hand_back_and_its_end_record_ahead_of_a_stalled_diagnost
     let order = [
         "open(&mut rig, dir, shape, &storages",
         "reported(&mut rig.started);",
-        "announced(base, ordinal, &record, workload_sha256)",
+        "announced_row(base, ordinal, row, workload_sha256)",
         "tended(&mut rig, tenure, noted.is_ok(), ",
         "hand.parted(boot, &binding, stopped, (lock, until))",
         "deferred.tell()",
@@ -21201,6 +21565,7 @@ fn a_stop_ends_the_units_of_its_own_state_directory_and_leaves_each_other_unit_r
     let at = |name: &str| scratch.path().join(name);
     let (held, other, aside) = (at("held"), at("other"), at("aside"));
     let base = base(&held);
+    let stride = base.limit_s * 1_000_000 / 16;
     let unit = |ordinal: u64| super::units::unit_name(&base, ordinal);
     let (own, foreign, unstated) = (unit(1), unit(2), unit(3));
     let record = Record::sample();
@@ -21222,7 +21587,7 @@ fn a_stop_ends_the_units_of_its_own_state_directory_and_leaves_each_other_unit_r
             &base,
             &directory_held(&held),
             units,
-            &mut counting(),
+            &mut stepping(stride),
             || Ok(release),
             (Some(BOOT), false),
         );
@@ -21272,6 +21637,8 @@ fn a_stop_ends_the_units_of_its_own_state_directory_and_leaves_each_other_unit_r
             assert_eq!(read, listed, "{row}: one read of each listed unit");
             let held_id = held_id(&held);
             assert!(units.placed.read.iter().all(|(_, state)| *state == held_id));
+            let listings = if listed.is_empty() { 1 } else { 2 };
+            assert_eq!(units.placed.listings, listings, "{row}: the listings");
         }
     }
 
@@ -21287,17 +21654,24 @@ fn a_stop_ends_the_units_of_its_own_state_directory_and_leaves_each_other_unit_r
     };
     assert_eq!(run(&mut units, false), 1, "a directory that took the path");
     assert_eq!(units.placed.stopped.len(), 0, "the former directory's unit");
+    assert_eq!(
+        units.placed.listings, 2,
+        "the former directory's unit: the listings"
+    );
     assert_eq!(std::fs::read(mappings_path(&aside)).ok(), stood);
 
     let live = [&foreign, &unstated].map(|unit| (unit.clone(), Ok(UNSTATED.to_owned())));
     let mut units = Placed::of(live.to_vec());
     let state = held_id(&held);
-    let refused = stopped(&base, state, &mut units, &mut counting(), |_| (true, None));
+    let refused = stopped(&base, state, &mut units, &mut stepping(stride), |_| {
+        (true, None)
+    });
     let refusal = refused.unwrap_err();
     for unit in [&foreign, &unstated] {
         let named = format!("stop left the unit {unit} running: it states no ");
         assert_eq!(refusal.matches(&named).count(), 1, "{refusal}");
     }
+    assert_eq!(units.listings, 2, "the refused units' listings");
 }
 
 struct Swapped {

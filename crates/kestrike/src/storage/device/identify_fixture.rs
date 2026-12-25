@@ -171,6 +171,56 @@ fn put(page: &mut [u8; IDENTIFY_LEN], at: usize, bytes: &[u8]) {
     page[at..at + bytes.len()].copy_from_slice(bytes);
 }
 
+/// These Identify fields describe namespace sharing and reservation
+/// capabilities.
+#[cfg(test)]
+#[derive(Clone, Copy)]
+pub(crate) struct Sharing {
+    pub(crate) nmic: u8,
+    pub(crate) rescap: u8,
+    pub(crate) cmic: u8,
+    pub(crate) ctratt: u32,
+    pub(crate) oncs: u16,
+}
+
+#[cfg(test)]
+pub(crate) const MULTI_ATTACH_IO2: Sharing = Sharing {
+    nmic: 0x1,
+    rescap: 0x7f,
+    cmic: 0,
+    ctratt: 0x1,
+    oncs: 0x20,
+};
+
+#[cfg(test)]
+pub(crate) fn shared(read: Sharing) -> AttachFacts {
+    let fields = Fields {
+        ctratt: read.ctratt,
+        oncs: read.oncs,
+        ..EBS
+    };
+    edited(facts(fields), |controller, namespace| {
+        controller[76] = read.cmic;
+        (namespace[30], namespace[31]) = (read.nmic, read.rescap);
+    })
+}
+
+/// `edit` receives the Identify Controller page, then the Identify Namespace
+/// page.
+#[cfg(test)]
+pub(crate) fn edited(
+    mut facts: AttachFacts,
+    edit: impl FnOnce(&mut [u8; IDENTIFY_LEN], &mut [u8; IDENTIFY_LEN]),
+) -> AttachFacts {
+    let raw = facts.identify.raw();
+    let mut controller = Box::new(*raw.controller());
+    let mut namespace = Box::new(*raw.namespace());
+    edit(&mut controller, &mut namespace);
+    let raw = IdentifyRaw::from_parts(raw.record().nsid, controller, namespace);
+    facts.identify = IdentifySnapshot::new(raw, facts.identify.transfer());
+    facts
+}
+
 fn padded(text: &str, width: usize) -> Vec<u8> {
     assert!(text.len() <= width, "{text:?} exceeds {width} bytes");
     let mut field = text.as_bytes().to_vec();

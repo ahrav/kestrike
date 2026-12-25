@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-attach-reclaim-mark-with-no-write-back",
+  "kind": "contract-change",
+  "changed": "The invariant of zone-loop-attach-reclaim states the road of an ended entry whose instance the listing omits: ZoneLoop::detach advances with no request there, ahead of Reconciler::confirm_ends, so the entry takes no detach and no shard write-back and goes on to its gone write or to the takeover fence's mark. Where the end's own write-back got no reply and never committed, a bump of the fenced owner's restart parked at the earlier version commits behind the mark. The record stated the write-back ahead of the first detach and left this road out.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-attach-reclaim",
+    "reason": "The invariant states the road in \"that write-back stands ahead of the first detach alone\". net::takeover_history_tests::fleet::host_tests::a_bump_released_behind_a_mark_with_no_write_back_is_taken_over_at_the_mark_s_next_role_read runs it on the fleet with the real loop, restart, host agents and takeover: the end reads Unknown, no step of the owner's entry is a Detach, the mark and then the parked bump commit, and the standby takes over one attempt behind the bump at its first role read of it, with no act of an operator. failover::takeover::tests::a_bump_committed_behind_a_mark_with_no_write_back_opens_no_session_and_refuses_the_earlier_target holds the restart whose bump commits there: it refuses Local(Ended) at its volume reread behind Report #2, and opens a session where that reread keeps the record of the restart's first read."
+  }
+}

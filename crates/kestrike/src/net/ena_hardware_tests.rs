@@ -25,10 +25,12 @@
 //! refuses ends with its typed error and a complete release, which stops
 //! the port and closes it ahead of the case's pass line. A start whose
 //! port's attach refuses ends with its typed error and a complete release
-//! that holds no port's stop and no port's close, so the driver closes the
-//! function the environment probed at the process's exit. A start whose
-//! caller's check unwinds runs no release and leaves the port unclosed,
-//! which the driver closes at the exit as well. Neither of those two
+//! that holds no port's stop and no port's close, so nothing stops the
+//! function the environment probed: the driver's close, which runs at an
+//! exit through the C library's exit alone, frees the function's queues and
+//! neither resets the function nor clears its bus mastering. A start whose
+//! caller's check unwinds runs no release and leaves the port unclosed, and
+//! its function ends the same way. Neither of those two
 //! processes stops a port ahead of its exit, and the view case's release
 //! stops one only where the port attached: where the port's attach
 //! refuses there, against that case's design, the release holds no port
@@ -801,13 +803,15 @@ fn started<C: CallerStage<TestPlatform>>(
 /// never set up, which the pinned driver's two queue-release functions read
 /// without a null test: on a native install without the patch that guards
 /// them, this case faults inside the close. The release's report names the
-/// port's close as a stage that ran. The port's close hands on no status of
-/// the driver's own close, so the case shows that this close neither
-/// faulted nor held the release, and not what the driver returned.
+/// port's close as a stage that ran. The port's close returns the failure
+/// of the driver's own close, which holds the release at the port's close,
+/// so a report that names that stage as ran shows that the driver's close
+/// returned zero.
 /// The release stops the port only where the port attached. Where the
 /// port's attach refuses, against this case's design, the release holds
-/// no port to stop: the function stays as the environment's probe left it
-/// until the driver closes it at the exit, and in no-IOMMU mode a
+/// no port to stop: the function stays as the environment's probe left it,
+/// bus mastering on, to the process's end, since the driver's close at an
+/// exit through the C library's exit stops nothing, and in no-IOMMU mode a
 /// process's exit is no proof that a function's DMA stopped. The case
 /// therefore starts through [`view_start`], and so only on a host with an
 /// IOMMU. On a host whose kernel lists none, or whose class cannot be
@@ -905,9 +909,11 @@ impl CallerStage<TestPlatform> for Probed<'_> {
 /// the driver's null guards and without them.
 /// The release stops no port, since none attached, and the port's stop is
 /// the one step of a release that clears the function's bus mastering: the
-/// function stays as the environment's probe left it until the driver
-/// closes it at the exit, and in no-IOMMU mode a process's exit is no
-/// proof that a function's DMA stopped. The case therefore starts through
+/// function stays as the environment's probe left it, bus mastering on, to
+/// the process's end, since the driver's close at an exit through the C
+/// library's exit frees its queues and stops nothing, and in no-IOMMU mode
+/// a process's exit is no proof that a function's DMA stopped. The case
+/// therefore starts through
 /// [`port_attach_start`], and so only on a host with an IOMMU. On a host
 /// whose kernel lists none, or whose class cannot be read, it fails ahead
 /// of its record's read and of the environment's start, with nothing

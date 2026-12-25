@@ -452,8 +452,8 @@ fn listed(id: &Text, name: &str, items: Vec<Value>) -> Value {
 ///
 /// # Errors
 ///
-/// `intake_judgment` propagates a [`Fault`] from [`records_of`] for `catalog`, from
-/// [`regression_target`] and from `lookups`.
+/// `intake_judgment` propagates a [`Fault`] from [`register_rows`], from [`records_of`] for
+/// `catalog`, from [`regression_target`] and from `lookups`.
 pub fn intake_judgment(
     top: &Path,
     catalog: &Value,
@@ -469,7 +469,7 @@ pub fn intake_judgment(
             reason,
         });
     };
-    let (rows, exclusions) = register_rows(directory, &mut refuse);
+    let (rows, exclusions) = register_rows(directory, &mut refuse)?;
     let catalog_records = records_of(catalog)?;
     let records = catalog_records
         .iter()

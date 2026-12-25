@@ -57,11 +57,8 @@ use crate::failover::report::{ENTRY_LEN, Ended, Phase, ReportError, VolumeEntry}
 use crate::failover::retire::Target;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 
-/// The link layout version. Version 2 carries each status's [`Incarnation`] and a schema-3 report entry of
-/// `ENTRY_LEN` bytes, so a change to the report schema or the entry width changes this version. A reader of another
-/// version refuses every message of this one with [`LinkError::Version`] before it reads a field.
-pub const VERSION: u16 = 2;
-const _: () = assert!(crate::failover::report::SCHEMA == 3 && ENTRY_LEN == 509 && VERSION == 2);
+pub const VERSION: u16 = 6;
+const _: () = assert!(crate::failover::report::SCHEMA == 6 && ENTRY_LEN == 509 && VERSION == 6);
 pub const REQUEST_MAX: usize = 128;
 pub const INBOX: usize = 8;
 
@@ -71,10 +68,11 @@ const TARGET: u8 = 1 << 1;
 const REPORT_AGE: u8 = 1 << 2;
 const READ_AGE: u8 = 1 << 3;
 const ENTRY: u8 = 1 << 4;
-const PRESENT: u8 = TENURE | TARGET | REPORT_AGE | READ_AGE | ENTRY;
+const SAMPLED: u8 = 1 << 5;
+const PRESENT: u8 = TENURE | TARGET | REPORT_AGE | READ_AGE | ENTRY | SAMPLED;
 
 const TARGET_LEN: usize = 8 + 8 + 4;
-pub const STATUS_LEN: usize = HEADER + 3 + 4 + 4 + 8 + VOLUME + 12 + TARGET_LEN + 5 * 8 + ENTRY_LEN;
+pub const STATUS_LEN: usize = HEADER + 3 + 4 + 4 + 8 + VOLUME + 12 + TARGET_LEN + 6 * 8 + ENTRY_LEN;
 pub const NOMINATE_LEN: usize = HEADER + 4 + TARGET_LEN + 8;
 pub const PEER_LEN: usize = HEADER + 1 + 8;
 
@@ -227,6 +225,7 @@ pub struct Status {
     /// requests, which a heartbeat header carries as its pending count.
     pub pending: u64,
     pub entry: Option<VolumeEntry>,
+    pub sampled_us: Option<u64>,
     /// `ended` labels the exit that ended the process's last incarnation.
     pub ended: Option<Ended>,
 }
@@ -254,6 +253,7 @@ impl Status {
             completions: 0,
             pending: 0,
             entry: None,
+            sampled_us: None,
             ended: None,
         }
     }
@@ -418,6 +418,7 @@ pub fn encode_status(status: &Status, out: &mut [u8]) -> Result<usize, LinkError
         (status.report_age_us.is_some(), REPORT_AGE),
         (status.read_age_us.is_some(), READ_AGE),
         (entry.is_some(), ENTRY),
+        (status.sampled_us.is_some(), SAMPLED),
     ];
     let presence = (present.iter()).fold(0, |bits, &(set, bit)| bits | if set { bit } else { 0 });
     out.put(&[phase_code(status.phase), presence, ended_code(status.ended)]);
@@ -435,6 +436,7 @@ pub fn encode_status(status: &Status, out: &mut [u8]) -> Result<usize, LinkError
         status.io,
         status.completions,
         status.pending,
+        status.sampled_us.unwrap_or(0),
     ] {
         out.put(&value.to_be_bytes());
     }
@@ -579,6 +581,7 @@ fn status(body: &mut In<'_>) -> Result<Status, LinkError> {
     let report_age_us = body.optional(presence & REPORT_AGE != 0)?;
     let read_age_us = body.optional(presence & READ_AGE != 0)?;
     let (io, completions, pending) = (body.u64(), body.u64(), body.u64());
+    let sampled_us = body.optional(presence & SAMPLED != 0)?;
     let entry: [u8; ENTRY_LEN] = body.take();
     let entry = match presence & ENTRY != 0 {
         true => Some(VolumeEntry::decode(&entry).map_err(LinkError::Entry)?),
@@ -599,6 +602,7 @@ fn status(body: &mut In<'_>) -> Result<Status, LinkError> {
         completions,
         pending,
         entry,
+        sampled_us,
         ended,
     })
 }

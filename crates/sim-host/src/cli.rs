@@ -10,6 +10,8 @@ usage: sim-host run --state DIR --bucket NAME [HOST OPTIONS] [--disk-reserve BYT
            [--system-memory BYTES]
        sim-host check --bucket NAME [HOST OPTIONS] [--system-memory BYTES]
        sim-host status --state DIR
+       sim-host retire --state DIR --build ID
+       sim-host retire --state DIR --build ID --root CAMPAIGN --finding FINDING
        sim-host publish --checkout DIR --state DIR --bucket NAME [--interval SECONDS]
        sim-host report --bucket NAME [--build ID]
        sim-host watch --bucket NAME --state DIR [--interval SECONDS]
@@ -41,19 +43,27 @@ its children stop. Until a stop is requested it starts an upload of its
 health record to hosts/<instance-id>/health.json at least every half
 stint length and every 300 seconds while its poll runs, and at a stop it
 stores a record in phase stopped last; the host's role needs write
-access to its own hosts/<instance-id>/. It exits
-2 when it cannot start: another runner holds the state directory, the
+access to its own hosts/<instance-id>/. Its --state is an absolute path.
+It exits
+2 when it cannot start: another runner holds the state directory or
+serves the instance, or the
 instance id, the state, the cgroup layout or the signal handlers fail. It
 exits 1 when a stint ends with an error, such as a failed write of its
 state; a new root that cannot be recorded pauses the runner in phase
 blocked instead. check reads assignment.json from the bucket, prints the
 partition and exits 0, or 2 when it refuses it. status prints the health
 record and exits 0, 1 for a warning, or 2 for a critical condition.
-publish stores each new head of main once, until SIGTERM or SIGINT.
+publish stores each new head of main once, until SIGTERM or SIGINT, and
+keeps its record at publisher.json: running with the pass's step while a
+pass runs, and how the last pass ended otherwise.
 report prints the host set's totals, one row per host under hosts and one
 count per host state under host_counts, and exits 0, 1 for a flag, 2 for
-a silent or unhealthy host or a root flagged alarm, no_pass, unreached or
-no_window, or 3 when the bucket cannot be read. A host is missing (1) when its record cannot be
+a silent or unhealthy host, a root flagged alarm, no_pass, unreached,
+no_window or blocker or a publisher or watch flag, or 3 when the bucket
+cannot be read. A publisher flag is raised for a publisher.json whose
+outcome is refused, skipped or failed or that is older than twice its
+interval plus 120 seconds, and a watch flag for a reports/latest.json
+older than twice its interval plus its cycle's seconds. A host is missing (1) when its record cannot be
 read or parsed or contradicts its key, or when it uploads snapshots with
 no record; silent (2) when its record has a stint length of 1 to
 4294967295 seconds and is older than two of them; stopped, with no flag,
@@ -63,13 +73,14 @@ by its status verdict. A planned restart raises no flag while the stored
 record stays within two stint lengths of its written. Deleting a host's
 record retires the host once its newest snapshot is older than two stint
 lengths. --build ID, a build's SHA-256 in lowercase hex, limits the
-totals and the per-root flags to that build's roots; host flags and
+totals and the per-root flags to that build's roots; host flags, the
+publisher and watch flags and
 unreadable envelopes of every build still set the exit code. watch runs
 one cycle, waits --interval seconds and repeats, until SIGTERM or SIGINT,
 then exits 0. Each cycle that reaches its report step replaces
-reports/latest.json once with the report document, the cycle's seconds
-up to that put, the whole seconds of the cycle before it and the second
-written. The watch creates one events/failure-<id>.json per new failure
+reports/latest.json once with the report document, the watch's interval,
+the cycle's seconds up to that put, the whole seconds of the cycle before
+it and the second written. The watch creates one events/failure-<id>.json per new failure
 identity, holding its profile, key, build, count, roots and rerun line;
 one events/hosts-<unix seconds>.json per cycle in which a host turned
 unhealthy, silent or missing, listing each opened alert with its host
@@ -84,6 +95,36 @@ identity again once the watch restarts and a report still lists it. One
 state directory, with its cache and its open alerts, serves one bucket.
 The watch runs on its own host with its own role, shared with no runner or
 publisher. A usage error exits 64.
+
+retire lists or resolves the findings of the roots of build ID that
+this instance created, other than the current root and a root marked
+deleting, while the runner keeps running. Both forms take no lock of
+the state directory. They check that the state directory, and each of its
+builds, builds/ID, assignments and roots that stands, is private to
+this user, read the instance id, check the build's record, archive and
+binary, and read state.json and the stored copy of the assignment that
+state.json names; they exit 2, with one line on
+standard error and no disposition written, when one of these fails, when
+state.json names no copy, or when the copy names build ID, so the host
+has not moved to another build. Without --root, retire prints those
+roots, each with its confirmation, its pending flag and the listing
+its build's `campaign findings` printed, and writes nothing; it exits
+0, 1 when the listing of a root failed, which names that root with
+the error, or 2 when the document could not be written to standard
+output. With --root CAMPAIGN --finding FINDING, retire exits 2
+unless CAMPAIGN is one of those roots; it then runs the build's
+`campaign dispose` once on that root's confirm/state, with the
+disposition resolved and the evidence `the assignment moved to build`
+followed by the build the copy names, and passes on both output
+streams of a dispose that exited by itself. It exits 0 when dispose
+exited 0, 12 when dispose refused the
+call (its exit 2), 13 when another process holds the lock of
+confirm/state (3), 14 when dispose holds (4), ahead of its write or
+behind it, and 10, with a line that
+names the cause, when dispose ended in any other way, so the outcome
+of the write is unknown; where retire ended dispose at its wait or a
+stop, or gave up on its output, it prints that line alone. A usage
+error of retire exits 64.
 
 SIM_HOST_METADATA=HOST:PORT names the instance metadata service; unset, it
 is 169.254.169.254:80. A simulation host leaves it unset.
@@ -143,6 +184,21 @@ pub struct Watch {
     pub cache_reserve: u64,
 }
 
+/// `retire` resolves `finding` under `root` with one `campaign dispose`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Disposal {
+    pub root: String,
+    pub finding: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Retire {
+    pub state: PathBuf,
+    pub build: String,
+    /// `retire` lists the selected roots when `disposal` is `None`.
+    pub disposal: Option<Disposal>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
     Run(Run),
@@ -150,6 +206,7 @@ pub enum Command {
     Status {
         state: PathBuf,
     },
+    Retire(Retire),
     Publish(Publish),
     Report {
         bucket: String,
@@ -163,6 +220,7 @@ enum Kind {
     Run,
     Check,
     Status,
+    Retire,
     Publish,
     Report,
     Watch,
@@ -194,6 +252,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             ],
         ),
         "status" => (Kind::Status, &["--state"]),
+        "retire" => (Kind::Retire, &["--state", "--build", "--root", "--finding"]),
         "publish" => (
             Kind::Publish,
             &["--checkout", "--state", "--bucket", "--interval"],
@@ -273,12 +332,21 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         }
     };
     match kind {
-        Kind::Run => Ok(Command::Run(Run {
-            state: path("--state")?,
-            disk_reserve: number("--disk-reserve", DEFAULT_DISK_RESERVE)?,
-            system_memory: number("--system-memory", DEFAULT_SYSTEM_MEMORY)?,
-            host: host()?,
-        })),
+        Kind::Run => {
+            let state = path("--state")?;
+            if !state.is_absolute() {
+                return Err(format!(
+                    "--state {} must be an absolute path",
+                    state.display()
+                ));
+            }
+            Ok(Command::Run(Run {
+                state,
+                disk_reserve: number("--disk-reserve", DEFAULT_DISK_RESERVE)?,
+                system_memory: number("--system-memory", DEFAULT_SYSTEM_MEMORY)?,
+                host: host()?,
+            }))
+        }
         Kind::Check => Ok(Command::Check(Check {
             host: host()?,
             system_memory: number("--system-memory", DEFAULT_SYSTEM_MEMORY)?,
@@ -286,6 +354,25 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         Kind::Status => Ok(Command::Status {
             state: path("--state")?,
         }),
+        Kind::Retire => {
+            let build = text("--build")?;
+            if !crate::file::is_sha256(&build) {
+                return Err("--build takes a build's SHA-256".into());
+            }
+            let disposal = match (values.get("--root"), values.get("--finding")) {
+                (Some(root), Some(finding)) => Some(Disposal {
+                    root: (*root).to_owned(),
+                    finding: (*finding).to_owned(),
+                }),
+                (None, None) => None,
+                _ => return Err("retire takes --root and --finding together".into()),
+            };
+            Ok(Command::Retire(Retire {
+                state: path("--state")?,
+                build,
+                disposal,
+            }))
+        }
         Kind::Publish => Ok(Command::Publish(Publish {
             checkout: path("--checkout")?,
             state: path("--state")?,
@@ -376,6 +463,30 @@ mod tests {
         assert_eq!(check.host.confirm_slots, DEFAULT_CONFIRM_SLOTS);
         assert!(parse(&args("publish --checkout /c --state /s --bucket sims")).is_ok());
         assert!(parse(&args("report --bucket sims")).is_ok());
+        let retired = "b".repeat(64);
+        assert_eq!(
+            parse(&args(&format!("retire --state /s --build {retired}"))),
+            Ok(Command::Retire(Retire {
+                state: "/s".into(),
+                build: retired.clone(),
+                disposal: None,
+            })),
+            "retire without --root lists and names no finding"
+        );
+        assert_eq!(
+            parse(&args(&format!(
+                "retire --finding f1 --root sim.i-0123abcd.00 --build {retired} --state s"
+            ))),
+            Ok(Command::Retire(Retire {
+                state: "s".into(),
+                build: retired.clone(),
+                disposal: Some(Disposal {
+                    root: "sim.i-0123abcd.00".into(),
+                    finding: "f1".into(),
+                }),
+            })),
+            "retire with --root and --finding names both, in either order"
+        );
         assert_eq!(
             parse(&args("watch --bucket sims --state /w")),
             Ok(Command::Watch(Watch {
@@ -429,6 +540,8 @@ mod tests {
             "status --bucket sims",
             "status",
             "run --state /s",
+            "run --state s --bucket sims",
+            "run --state ./s --bucket sims",
             "run --state /s --bucket Sims",
             "run --state /s --bucket sims --confirm-slots 0",
             "check --bucket sims --confirm-slots 0",
@@ -446,6 +559,15 @@ mod tests {
             "report --bucket sims --cache-reserve 0",
             "watch --bucket sims",
             "watch --state /w",
+            "retire --state /s",
+            "retire --build bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "retire --state /s --build latest",
+            "retire --state /s --build BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+            "retire --state /s --build bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb --root r",
+            "retire --state /s --build bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb --finding f1",
+            "retire --state /s --build bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb --root r --finding",
+            "retire --state /s --build bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb --bucket sims",
+            "retire --state /s --build bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb --root r --root q --finding f1",
         ] {
             assert!(parse(&args(refused)).is_err(), "{refused:?} is refused");
         }

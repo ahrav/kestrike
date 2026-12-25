@@ -62,6 +62,8 @@ const FIXTURES: [(&str, &str); 10] = [
 enum Driver {
     /// Every model action runs its production call.
     Faithful,
+    /// If `Rearmable::due` reports expiry, `Rearmable::disarm` must also report expiry.
+    DueFirst,
     /// The model's disarm runs nothing, so the deadline keeps running.
     DisarmDropped,
     /// The model's silent advance leaves the clock where it was, so the next
@@ -221,11 +223,12 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
             }
             "disarm" if driver == Driver::DisarmDropped => res,
             "disarm" => {
-                if watchdog.disarm() {
-                    "Expired"
-                } else {
-                    "Running"
+                let due = driver == Driver::DueFirst && watchdog.due();
+                let expired = watchdog.disarm();
+                if due && !expired {
+                    return Err(format!("disarm at {i}: a latched expiry was cleared"));
                 }
+                if expired { "Expired" } else { "Running" }
             }
             "pass" => {
                 if driver != Driver::PassDropped {
@@ -283,6 +286,9 @@ fn committed_watchdog_traces_replay_and_reach_every_step_choice() {
     for (name, json) in FIXTURES {
         let steps =
             replay(json, Driver::Faithful).unwrap_or_else(|error| panic!("{name}: {error}"));
+        let checked =
+            replay(json, Driver::DueFirst).unwrap_or_else(|error| panic!("{name}: {error}"));
+        assert_eq!(checked, steps, "{name}: a due check ahead of each disarm");
         reached.extend(steps);
     }
     // `init` and every choice of the model's `step`.

@@ -1,4 +1,4 @@
-//! Each bootstrap metadata command's deadline starts at the platform's monotonic sample for its accepted submission.
+//! `metadata_step` uses samples at or above `sample_floor` for deadline checks and command stamps.
 //! Timeout cases script the platform's clock samples and hold the selected command's completion in the simulated device.
 
 use std::cell::Cell;
@@ -103,6 +103,15 @@ fn ticks<D: Disk>(volume: &mut Tested<'_, '_, D>, control: &SimControl, count: u
     }
 }
 
+/// The fixture requires the first tick after submission to produce an empty, drained pick while the command remains outstanding.
+fn first_check<D: Disk>(volume: &mut Tested<'_, '_, D>, control: &SimControl) {
+    tick(volume, control);
+    assert!(
+        volume.pick_drained.get(),
+        "premise: the first tick behind the submit made an empty, drained pick"
+    );
+}
+
 fn hold_first<D: Disk>(
     volume: &mut Tested<'_, '_, D>,
     control: &SimControl,
@@ -156,6 +165,7 @@ fn held_past<D: Disk>(
         outstanding(volume) > 0,
         "premise: the held command is outstanding"
     );
+    first_check(volume, control);
     at(storage, Some(T0 + BOUND));
     ticks(volume, control, 4);
     let at_bound = ended(storage, volume);
@@ -357,6 +367,7 @@ fn fallback_drops(
         identity: identity(record, volume.format_id()),
         covered: true,
         cold_root: warm.cold_root,
+        spent: false,
     };
     decide(&account) == Verdict::Drop
 }
@@ -555,6 +566,9 @@ fn stepped<D: Disk>(
             }
         }
         seen = all.len();
+        if !held.is_empty() {
+            tick(volume, control);
+        }
     }
     panic!("premise: the open never ended\n{}", control.describe());
 }
@@ -620,6 +634,7 @@ fn probe_held<R>(
 ) -> R {
     cold(&media(MEDIA), |storage, volume, control| {
         let token = hold_first(volume, control, |_, _, submitted| submitted.reads);
+        first_check(volume, control);
         body(storage, volume, control, token)
     })
 }
@@ -689,6 +704,7 @@ fn a_terminal_first_delivered_a_step_after_the_expiry_meets_a_held_open_and_the_
     let store = media(MEDIA);
     let (expired, late) = cold(&store, |storage, volume, control| {
         let token = hold_first(volume, control, |_, _, submitted| submitted.reads);
+        first_check(volume, control);
         at(storage, Some(T0 + BOUND + 1));
         tick(volume, control);
         let expired = ended(storage, volume);
@@ -740,7 +756,7 @@ fn checks<D: Disk>(volume: &mut Tested<'_, '_, D>, control: &SimControl, count: 
 }
 
 #[test]
-fn failed_submit_and_check_samples_count_from_the_first_valid_sample_of_a_later_check() {
+fn failed_check_samples_start_no_count_and_the_first_valid_sample_of_a_later_check_starts_it() {
     const T1: u64 = T0 + 5 * BOUND;
     let seen = cold(&media(MEDIA), |storage, volume, control| {
         at(storage, None);
@@ -827,6 +843,7 @@ fn a_successful_reset_write_delivered_at_the_boundary_opens() {
             let token = hold_first(volume, control, |_, before, submitted| {
                 later_write(before, submitted)
             });
+            first_check(volume, control);
             at(storage, Some(T0 + BOUND + 1));
             control.release(token);
             settled(storage, volume, control)
@@ -857,52 +874,67 @@ fn waits_a_bound_from(
 }
 
 #[test]
-fn a_resubmitted_reset_write_waits_a_whole_bound_from_its_own_sample() {
+fn a_reset_write_staged_again_counts_from_the_first_drained_check_behind_its_own_submit() {
     const RESUBMIT: u64 = T0 + BOUND - 10;
+    const CHECK: u64 = T0 + BOUND + 1;
     for area in AREAS {
         let _held = facts(area);
-        let seen = cold(&media(MEDIA), |storage, volume, control| {
-            unformatted(volume, control);
-            let first = hold_first(volume, control, |_, _, submitted| !submitted.reads);
-            at(storage, Some(RESUBMIT));
-            control.fault(first, Fault::Status(DeviceStatus::Kernel(-5)));
-            control.release(first);
-            let _again = hold_first(volume, control, |_, before, submitted| {
-                later_write(before, submitted)
+        for resubmit in [Some(RESUBMIT), None] {
+            let seen = cold(&media(MEDIA), |storage, volume, control| {
+                unformatted(volume, control);
+                let first = hold_first(volume, control, |_, _, submitted| !submitted.reads);
+                first_check(volume, control);
+                at(storage, resubmit);
+                control.fault(first, Fault::Status(DeviceStatus::Kernel(-5)));
+                control.release(first);
+                let _again = hold_first(volume, control, |_, before, submitted| {
+                    later_write(before, submitted)
+                });
+                assert_eq!(
+                    volume.report().metadata_failed,
+                    1,
+                    "premise: the first write failed and the retry is the resubmission"
+                );
+                waits_a_bound_from(storage, volume, control, CHECK)
             });
             assert_eq!(
-                volume.report().metadata_failed,
-                1,
-                "premise: the first write failed and the retry is the resubmission"
+                seen,
+                [LOADING, LOADING, HELD],
+                "{area:?}, the clock reads {resubmit:?} at the resubmit: the retry counts from {CHECK}, the sample of the first drained check behind its own submit, and from no sample of the first attempt"
             );
-            waits_a_bound_from(storage, volume, control, RESUBMIT)
-        });
-        assert_eq!(seen, [LOADING, LOADING, HELD], "{area:?}");
+        }
     }
 }
 
 #[test]
-fn a_second_wider_piece_waits_a_whole_bound_from_its_own_sample() {
+fn a_second_wider_piece_counts_from_the_first_drained_check_behind_its_own_submit() {
     const SECOND: u64 = T0 + BOUND - 10;
+    const CHECK: u64 = T0 + BOUND + 1;
     let _held = facts(BlockWrite::Sealed);
     let seen = cold(
         &torn_wide_beside_valid(12_288),
         |storage, volume, control| {
             let first = hold_first(volume, control, wider_piece);
+            first_check(volume, control);
             let pieces = submissions(control).len();
             at(storage, Some(SECOND));
             control.release(first);
             let _second = hold_first(volume, control, |volume, before, submitted| {
                 before.len() >= pieces && wider_piece(volume, before, submitted)
             });
-            waits_a_bound_from(storage, volume, control, SECOND)
+            waits_a_bound_from(storage, volume, control, CHECK)
         },
     );
-    assert_eq!(seen, [LOADING, LOADING, HELD]);
+    assert_eq!(
+        seen,
+        [LOADING, LOADING, HELD],
+        "the second piece counts from {CHECK}, the sample of the first drained check behind its own submit"
+    );
 }
 
 #[test]
-fn a_command_staged_past_the_bound_counts_from_its_accepted_submit() {
+fn a_command_staged_past_the_bound_counts_from_the_first_drained_check_behind_its_accepted_submit()
+{
     use super::super::device::{RefusalReason, SubmitRefusal};
     const ACCEPTED: u64 = T0 + 3 * BOUND;
     let seen = cold(&media(MEDIA), |storage, volume, control| {
@@ -925,6 +957,7 @@ fn a_command_staged_past_the_bound_counts_from_its_accepted_submit() {
         );
         at(storage, Some(ACCEPTED));
         let _token = hold_first(volume, control, |_, _, submitted| submitted.reads);
+        first_check(volume, control);
         waits_a_bound_from(storage, volume, control, ACCEPTED)
     });
     assert_eq!(seen, [LOADING, LOADING, HELD]);
@@ -986,6 +1019,7 @@ fn a_loss_a_close_and_a_withdrawal_behind_a_command_held_past_the_bound_each_lea
     );
     let warm_withdrawn = warm(BlockWrite::Atomic, false, |storage, volume, control| {
         let _token = hold_first(volume, control, |_, _, submitted| slot_read(submitted));
+        first_check(volume, control);
         at(storage, Some(T0 + BOUND + 1));
         let _ = storage.withdraw();
         checks(volume, control, 4);
@@ -1094,55 +1128,28 @@ fn a_valid_sample_the_readiness_check_took_stands_when_the_steps_own_sample_fail
 #[test]
 fn a_sample_below_an_earlier_valid_sample_starts_no_count() {
     const HIGHER: u64 = T0 + BOUND / 2;
-    for failed_submit in [false, true] {
-        let seen = cold(&media(MEDIA), |storage, volume, control| {
-            let first = hold_first(volume, control, |_, _, submitted| submitted.reads);
-            at(storage, Some(HIGHER));
-            tick(volume, control);
-            at(storage, (!failed_submit).then_some(T0));
-            control.release(first);
-            let _second = hold_first(volume, control, |_, _, submitted| {
-                submitted.reads && submitted.token != first
-            });
-            assert_eq!(
-                outstanding(volume),
-                1,
-                "premise: the second probe is outstanding"
-            );
-            at(storage, Some(T0));
-            ticks(volume, control, 4);
-            waits_a_bound_from(storage, volume, control, T0 + BOUND + 1)
+    let seen = cold(&media(MEDIA), |storage, volume, control| {
+        let first = hold_first(volume, control, |_, _, submitted| submitted.reads);
+        at(storage, Some(HIGHER));
+        first_check(volume, control);
+        at(storage, Some(T0));
+        control.release(first);
+        let _second = hold_first(volume, control, |_, _, submitted| {
+            submitted.reads && submitted.token != first
         });
         assert_eq!(
-            seen,
-            [LOADING, LOADING, HELD],
-            "failed submit sample {failed_submit}: the count starts at the first sample at or above {HIGHER}"
+            outstanding(volume),
+            1,
+            "premise: the second probe is outstanding"
         );
-    }
-}
-
-#[test]
-fn a_resubmitted_reset_write_whose_sample_fails_counts_from_the_first_valid_later_check() {
-    for area in AREAS {
-        let _held = facts(area);
-        let seen = cold(&media(MEDIA), |storage, volume, control| {
-            unformatted(volume, control);
-            let first = hold_first(volume, control, |_, _, submitted| !submitted.reads);
-            at(storage, None);
-            control.fault(first, Fault::Status(DeviceStatus::Kernel(-5)));
-            control.release(first);
-            let _again = hold_first(volume, control, |_, before, submitted| {
-                later_write(before, submitted)
-            });
-            assert_eq!(
-                volume.report().metadata_failed,
-                1,
-                "premise: the first write failed and the retry is the resubmission"
-            );
-            waits_a_bound_from(storage, volume, control, T0 + BOUND + 1)
-        });
-        assert_eq!(seen, [LOADING, LOADING, HELD], "{area:?}");
-    }
+        ticks(volume, control, 4);
+        waits_a_bound_from(storage, volume, control, T0 + BOUND + 1)
+    });
+    assert_eq!(
+        seen,
+        [LOADING, LOADING, HELD],
+        "the count starts at the first sample at or above {HIGHER}"
+    );
 }
 
 #[test]
@@ -1158,6 +1165,7 @@ fn a_command_held_while_a_report_timeout_closes_the_staging_window_still_expires
     let _token = hold_first(&mut volume, &control, |_, _, submitted| {
         submitted.reads && submitted.start == 0
     });
+    first_check(&mut volume, &control);
     let period = volume.authority.bounds.report_period();
     let deadline = volume.authority.bounds.report_deadline();
     registry.borrow_mut().budget = Some(0);
@@ -1188,6 +1196,157 @@ fn a_command_held_while_a_report_timeout_closes_the_staging_window_still_expires
     assert_eq!([at_bound, end(ended(&storage, &volume))], [LOADING, HELD]);
 }
 
+/// `Stalled` records a bootstrap whose owner stalls for longer than `BOUND` between a root probe's accepted submit and the pick that rings its doorbell.
+#[derive(Debug)]
+struct Stalled {
+    ring_tick_applied: u64,
+    ring_tick_drained: bool,
+    unrung_after_the_ring: bool,
+    end_after_the_ring: (MetadataOutcome, State, bool),
+    refusal_after_the_ring: Option<AuthorityRefusal>,
+    staging_admitted_after_the_ring: bool,
+    probe_mapped_after_the_ring: bool,
+    end_at_the_bound_and_past_it: [(MetadataOutcome, State, bool); 2],
+    end_after_a_format: Ended,
+}
+
+fn stalled_ahead_of_the_ring(room_before_the_stall: bool, completes: bool) -> Stalled {
+    const START: u64 = 10;
+    const RING: u64 = T0 + BOUND + 1;
+    let arena = gate_arena();
+    let storage = plain(2);
+    let (mut volume, control, registry) =
+        attach_reserving(&storage, &arena, ServingAuthority::fixture());
+    registry.borrow_mut().unrung = Some((control.clone(), Vec::new()));
+    let time = Rc::new(Cell::new(START));
+    volume.set_serving_clock(Box::new(Clock(Rc::clone(&time))));
+    at(&storage, Some(T0));
+    let probe = (0..ROUNDS)
+        .find_map(|_| {
+            let probe = (submissions(&control).into_iter())
+                .find(|submitted| submitted.reads && submitted.start == 0);
+            if probe.is_none() {
+                tick(&mut volume, &control);
+            }
+            probe
+        })
+        .expect("premise: the root probe is accepted")
+        .token;
+    let unrung =
+        || (registry.borrow().unrung.as_ref()).is_some_and(|(_, unrung)| unrung.contains(&probe));
+    assert!(
+        unrung() && outstanding(&volume) == 1,
+        "premise: the probe is outstanding and no pick ran behind its submit"
+    );
+    if !room_before_the_stall {
+        let mut no_room = Vec::with_capacity(1);
+        let _ = volume.poll_storage(0, &mut no_room);
+        assert!(
+            unrung() && !volume.pick_drained.get(),
+            "premise: the tick with no room made no pick, so the probe stays unrung"
+        );
+    }
+    at(&storage, Some(RING));
+    time.set(START + BOUND / 1_000 + 1);
+    let done = volume.report().metadata_done;
+    tick(&mut volume, &control);
+    let ring_tick_applied = volume.report().metadata_done - done;
+    let ring_tick_drained = volume.pick_drained.get();
+    let unrung_after_the_ring = unrung();
+    let end_after_the_ring = end(ended(&storage, &volume));
+    let refusal_after_the_ring = volume.authority.refusal;
+    let staging_admitted_after_the_ring = volume.metadata_staging_admitted();
+    let probe_mapped_after_the_ring = mapped(&volume, probe);
+    if !completes {
+        control.hold(probe);
+    }
+    at(&storage, Some(RING + BOUND));
+    ticks(&mut volume, &control, 4);
+    let at_bound = end(ended(&storage, &volume));
+    at(&storage, Some(RING + BOUND + 1));
+    tick(&mut volume, &control);
+    let end_at_the_bound_and_past_it = [at_bound, end(ended(&storage, &volume))];
+    if settled(&storage, &mut volume, &control).outcome == MetadataOutcome::Unformatted {
+        volume
+            .format_from(fixture_format)
+            .expect("premise: the format is accepted");
+    }
+    let end_after_a_format = settled(&storage, &mut volume, &control);
+    Stalled {
+        ring_tick_applied,
+        ring_tick_drained,
+        unrung_after_the_ring,
+        end_after_the_ring,
+        refusal_after_the_ring,
+        staging_admitted_after_the_ring,
+        probe_mapped_after_the_ring,
+        end_at_the_bound_and_past_it,
+        end_after_a_format,
+    }
+}
+
+fn rang_behind_the_stall(case: &str, seen: &Stalled) {
+    assert_eq!(
+        (
+            seen.ring_tick_applied,
+            seen.ring_tick_drained,
+            seen.unrung_after_the_ring
+        ),
+        (0, true, false),
+        "{case}: premise: the stall's first tick made an empty, drained pick, which rang the probe's doorbell: {seen:?}"
+    );
+    assert_eq!(
+        (
+            seen.end_after_the_ring,
+            seen.refusal_after_the_ring,
+            seen.staging_admitted_after_the_ring,
+            seen.probe_mapped_after_the_ring
+        ),
+        (LOADING, None, true, true),
+        "{case}: behind the ring the bootstrap loads under an authority that outlived the stall: {seen:?}"
+    );
+}
+
+#[test]
+fn an_owner_stall_past_the_bound_ahead_of_the_doorbells_ring_spends_none_of_the_bound_and_the_bootstrap_opens()
+ {
+    let seen = stalled_ahead_of_the_ring(true, true);
+    rang_behind_the_stall("stall", &seen);
+    assert_eq!(
+        (
+            seen.end_after_a_format.outcome,
+            seen.end_after_a_format.closed
+        ),
+        (MetadataOutcome::Open, false),
+        "the probe the ring sent completes and the bootstrap goes on to open: {seen:?}"
+    );
+}
+
+#[test]
+fn a_tick_with_no_room_for_its_poll_between_the_submit_and_the_stall_starts_no_count() {
+    let seen = stalled_ahead_of_the_ring(false, true);
+    rang_behind_the_stall("no room, then the stall", &seen);
+    assert_eq!(
+        (
+            seen.end_after_a_format.outcome,
+            seen.end_after_a_format.closed
+        ),
+        (MetadataOutcome::Open, false),
+        "the tick that made no pick filled no stamp, so the bootstrap goes on to open: {seen:?}"
+    );
+}
+
+#[test]
+fn a_probe_the_device_never_completes_behind_a_stall_ends_held_one_bound_past_the_rings_check() {
+    let seen = stalled_ahead_of_the_ring(true, false);
+    rang_behind_the_stall("stall, no completion", &seen);
+    assert_eq!(
+        seen.end_at_the_bound_and_past_it,
+        [LOADING, HELD],
+        "the count runs from the ring's check: equal to the bound it loads, one nanosecond past it the open ends held"
+    );
+}
+
 #[test]
 fn an_older_command_in_a_later_cell_expires_at_its_own_stamp_beside_a_younger_one() {
     const YOUNGER: u64 = T0 + BOUND / 2;
@@ -1198,6 +1357,7 @@ fn an_older_command_in_a_later_cell_expires_at_its_own_stamp_beside_a_younger_on
         let older = hold_first(volume, control, |_, _, submitted| {
             submitted.token != first && (slot_read(submitted) || suffix_read(submitted))
         });
+        first_check(volume, control);
         let cell_of = |volume: &Successor<'_, '_>, token: CommandToken| {
             (volume.tokens.iter().flatten())
                 .find(|mapped| mapped.token == token)
@@ -1303,6 +1463,7 @@ fn an_open_volumes_metadata_command_takes_no_sample_and_never_expires() {
 fn a_completion_with_the_driver_waits_out_a_tick_with_no_room_for_its_poll() {
     let (seen, kept) = warm_on(BlockWrite::Atomic, false, 1, |storage, volume, control| {
         let token = hold_first(volume, control, |_, _, submitted| slot_read(submitted));
+        first_check(volume, control);
         at(storage, Some(T0 + BOUND - 1));
         control.release(token);
         control.tick(64);
@@ -1405,6 +1566,7 @@ fn a_full_pick_of_another_terminal_leaves_the_wanted_one_with_the_driver_and_the
 fn a_left_out_completion_behind_a_skipped_or_full_pick_ends_held_at_the_next_eligible_check() {
     let (no_room, kept) = warm_on(BlockWrite::Atomic, false, 1, |storage, volume, control| {
         let _token = hold_first(volume, control, |_, _, submitted| slot_read(submitted));
+        first_check(volume, control);
         at(storage, Some(T0 + BOUND + 1));
         let mut no_room = Vec::with_capacity(1);
         let _ = volume.poll_storage(0, &mut no_room);
@@ -1438,6 +1600,7 @@ fn a_left_out_completion_behind_a_skipped_or_full_pick_ends_held_at_the_next_eli
             2,
             "premise: two slot reads are outstanding"
         );
+        first_check(volume, control);
         control.release(other);
         control.tick(64);
         assert_eq!(
@@ -1499,7 +1662,7 @@ fn a_late_stamp_waits_for_a_sample_at_or_above_the_highest_one_the_bootstrap_obs
 }
 
 #[test]
-fn a_healthy_sealed_warm_load_with_a_failed_admission_sample_goes_on_warm() {
+fn a_healthy_sealed_warm_load_whose_checks_read_failed_samples_goes_on_warm() {
     for trusted in [false, true] {
         let seen = warm(BlockWrite::Sealed, false, |storage, volume, control| {
             at(storage, None);
@@ -1527,15 +1690,21 @@ fn a_healthy_sealed_warm_load_with_a_failed_admission_sample_goes_on_warm() {
     }
 }
 
-#[test]
-fn a_deferred_expiry_still_stamps_an_unstamped_sibling_with_its_valid_sample() {
-    const T1: u64 = T0 + BOUND + 5;
-    let (seen, kept) = warm_on(BlockWrite::Atomic, false, 2, |storage, volume, control| {
+const UNDRAINED: u64 = T0 + BOUND + 5;
+const DRAINED: u64 = UNDRAINED + BOUND / 2 + 7;
+
+type Ends = [(MetadataOutcome, State, bool); 4];
+
+fn sibling_behind_an_undrained_tick<R>(
+    undrained: impl FnOnce(&mut Successor<'_, '_>, &SimControl) -> R,
+) -> ((R, Ends), bool) {
+    warm_on(BlockWrite::Atomic, false, 2, |storage, volume, control| {
         let warm_read = |submitted: Submitted| slot_read(submitted) || suffix_read(submitted);
         let first = hold_first(volume, control, |_, _, submitted| warm_read(submitted));
         let older = hold_first(volume, control, |_, _, submitted| {
             submitted.token != first && warm_read(submitted)
         });
+        first_check(volume, control);
         at(storage, None);
         control.release(first);
         let younger = hold_first(volume, control, |_, _, submitted| {
@@ -1546,28 +1715,54 @@ fn a_deferred_expiry_still_stamps_an_unstamped_sibling_with_its_valid_sample() {
             2,
             "premise: both reads are outstanding"
         );
-        at(storage, Some(T1));
-        let mut no_room = Vec::with_capacity(1);
-        let _ = volume.poll_storage(0, &mut no_room);
+        at(storage, Some(UNDRAINED));
+        let ticked = undrained(volume, control);
         let deferred = end(ended(storage, volume));
-        at(storage, Some(T1 + BOUND / 2));
+        at(storage, Some(UNDRAINED + BOUND / 2));
         control.release(older);
         tick(volume, control);
         assert!(
-            mapped(volume, younger) && !mapped(volume, older),
-            "premise: the older read applied and the younger is still held"
+            mapped(volume, younger) && !mapped(volume, older) && !volume.pick_drained.get(),
+            "premise: the pick that delivered the older read applied it and the younger is still held"
         );
-        at(storage, Some(T1 + BOUND));
+        at(storage, Some(DRAINED));
+        let drained = (0..ROUNDS).any(|_| {
+            tick(volume, control);
+            volume.pick_drained.get()
+        });
+        assert!(
+            drained && mapped(volume, younger),
+            "premise: a tick behind the younger read's submit made an empty, drained pick"
+        );
+        at(storage, Some(UNDRAINED + BOUND + 1));
+        tick(volume, control);
+        let past_the_undrained = end(ended(storage, volume));
+        at(storage, Some(DRAINED + BOUND));
         ticks(volume, control, 4);
         let at_bound = end(ended(storage, volume));
-        at(storage, Some(T1 + BOUND + 1));
+        at(storage, Some(DRAINED + BOUND + 1));
         tick(volume, control);
-        [deferred, at_bound, end(ended(storage, volume))]
+        let ends = [
+            deferred,
+            past_the_undrained,
+            at_bound,
+            end(ended(storage, volume)),
+        ];
+        (ticked, ends)
+    })
+}
+
+#[test]
+fn a_tick_with_no_room_for_its_poll_fills_no_stamp_and_the_sibling_counts_from_the_next_drained_check()
+ {
+    let (((), seen), kept) = sibling_behind_an_undrained_tick(|volume, _| {
+        let mut no_room = Vec::with_capacity(1);
+        let _ = volume.poll_storage(0, &mut no_room);
     });
     assert_eq!(
         seen,
-        [LOADING, LOADING, HELD],
-        "the younger read counts from the deferred check's sample"
+        [LOADING, LOADING, LOADING, HELD],
+        "the younger read counts from {DRAINED}, the sample of the first drained check behind its submit, and from no sample of the tick that made no pick"
     );
     assert!(kept, "the record keeps its checkpoint named");
 }
@@ -1582,6 +1777,7 @@ fn two_held_reads(volume: &mut Successor<'_, '_>, control: &SimControl) -> [Comm
         2,
         "premise: two slot reads are outstanding"
     );
+    first_check(volume, control);
     [other, wanted]
 }
 
@@ -1763,6 +1959,7 @@ fn verified_warm(case: &str, seen: Ended, roots: &[u64], kept: bool) {
 fn an_overdue_read_whose_success_waits_behind_a_pick_that_proved_nothing_opens_warm() {
     let (seen, kept) = warm_on(BlockWrite::Sealed, false, 1, |storage, volume, control| {
         let token = hold_first(volume, control, |_, _, submitted| slot_read(submitted));
+        first_check(volume, control);
         control.release(token);
         control.tick(64);
         assert_eq!(
@@ -1820,6 +2017,7 @@ fn an_overdue_read_whose_success_waits_behind_a_pick_that_proved_nothing_opens_w
     verified_warm("witness", seen.4, &seen.5, kept);
     let (twin, _) = warm_on(BlockWrite::Sealed, false, 1, |storage, volume, control| {
         let _token = hold_first(volume, control, |_, _, submitted| slot_read(submitted));
+        first_check(volume, control);
         at(storage, Some(T0 + BOUND + 1));
         spend_picks(1);
         let spent = decisive(volume, 16);
@@ -1913,6 +2111,7 @@ fn a_short_pick_that_is_not_empty_leaves_the_wanted_terminal_queued_and_the_boun
 fn a_pick_of_stale_work_alone_leaves_the_wanted_terminal_queued_and_the_bound_waits() {
     let (seen, kept) = warm_on(BlockWrite::Atomic, false, 1, |storage, volume, control| {
         let wanted = hold_first(volume, control, |_, _, submitted| slot_read(submitted));
+        first_check(volume, control);
         volume.scratch = Vec::with_capacity(1);
         control.inject(
             crate::storage::device::Completion {
@@ -1970,6 +2169,7 @@ fn a_pick_of_stale_work_alone_leaves_the_wanted_terminal_queued_and_the_bound_wa
 fn a_pick_of_stale_work_alone_with_room_and_a_true_word_defers_the_expiry() {
     let (seen, kept) = warm_on(BlockWrite::Atomic, false, 1, |storage, volume, control| {
         let wanted = hold_first(volume, control, |_, _, submitted| slot_read(submitted));
+        first_check(volume, control);
         control.inject(
             crate::storage::device::Completion {
                 token: CommandToken::from_raw(u64::MAX - 1),
@@ -2023,6 +2223,7 @@ fn an_omitted_terminal_waits_at_equality_and_behind_an_unproved_pick_and_ends_he
  {
     let (seen, kept) = warm_on(BlockWrite::Atomic, false, 1, |storage, volume, control| {
         let token = hold_first(volume, control, |_, _, submitted| slot_read(submitted));
+        first_check(volume, control);
         at(storage, Some(T0 + BOUND));
         let equal = decisive(volume, 16);
         let at_bound = end(ended(storage, volume));
@@ -2143,6 +2344,7 @@ fn cold_root_read_behind_a_recovery_reading(
                 && root_reads(before) == 2
                 && volume.metadata.cold_reads
         });
+        first_check(volume, control);
         let past_the_submit = submit + BOUND + 1;
         at(storage, Some(past_the_submit));
         ticks(volume, control, 4);
@@ -2167,7 +2369,8 @@ fn cold_root_read_behind_a_recovery_reading(
 }
 
 #[test]
-fn a_recovery_reading_above_the_floor_keeps_a_lower_cold_root_submit_sample_from_stamping() {
+fn a_recovery_reading_above_the_floor_keeps_a_lower_check_sample_from_stamping_the_cold_root_read()
+{
     const HIGH: u64 = T0 + 3 * BOUND;
     const LOW: u64 = T0 + BOUND;
     let rows = [
@@ -2184,29 +2387,13 @@ fn a_recovery_reading_above_the_floor_keeps_a_lower_cold_root_submit_sample_from
     let counted = rows.map(|row| (row, ([LOADING, LOADING, HELD], true)));
     assert_eq!(
         seen, counted,
-        "in each row of a bracket, the floor behind it and a submit sample below that floor, the cold-root read counts from the first check sample at or above the floor, which reads above it, and stays in the table's custody"
+        "in each row of a bracket, the floor behind it and a clock that reads below that floor from the submit on, the cold-root read counts from the first check sample at or above the floor, which reads above it, and stays in the table's custody"
     );
 }
 
 #[test]
-fn a_deferred_expiry_behind_a_full_pick_still_stamps_an_unstamped_sibling_with_its_valid_sample() {
-    const T1: u64 = T0 + BOUND + 5;
-    let (seen, kept) = warm_on(BlockWrite::Atomic, false, 2, |storage, volume, control| {
-        let warm_read = |submitted: Submitted| slot_read(submitted) || suffix_read(submitted);
-        let first = hold_first(volume, control, |_, _, submitted| warm_read(submitted));
-        let older = hold_first(volume, control, |_, _, submitted| {
-            submitted.token != first && warm_read(submitted)
-        });
-        at(storage, None);
-        control.release(first);
-        let younger = hold_first(volume, control, |_, _, submitted| {
-            submitted.token != first && submitted.token != older && warm_read(submitted)
-        });
-        assert_eq!(
-            outstanding(volume),
-            2,
-            "premise: both reads are outstanding"
-        );
+fn a_full_pick_of_stale_work_fills_no_stamp_and_the_sibling_counts_from_the_next_drained_check() {
+    let ((full, seen), kept) = sibling_behind_an_undrained_tick(|volume, control| {
         volume.scratch = Vec::with_capacity(1);
         control.inject(
             crate::storage::device::Completion {
@@ -2215,26 +2402,12 @@ fn a_deferred_expiry_behind_a_full_pick_still_stamps_an_unstamped_sibling_with_i
             },
             super::super::device::sim::Injection::Foreign,
         );
-        at(storage, Some(T1));
         let full = decisive(volume, 16);
-        let deferred = end(ended(storage, volume));
         volume.scratch = Vec::with_capacity(16);
-        at(storage, Some(T1 + BOUND / 2));
-        control.release(older);
-        tick(volume, control);
-        assert!(
-            mapped(volume, younger) && !mapped(volume, older),
-            "premise: the older read applied and the younger is still held"
-        );
-        at(storage, Some(T1 + BOUND));
-        ticks(volume, control, 4);
-        let at_bound = end(ended(storage, volume));
-        at(storage, Some(T1 + BOUND + 1));
-        tick(volume, control);
-        (full, [deferred, at_bound, end(ended(storage, volume))])
+        full
     });
     assert_eq!(
-        seen.0,
+        full,
         Pick {
             picks: 1,
             limit: 1,
@@ -2246,9 +2419,9 @@ fn a_deferred_expiry_behind_a_full_pick_still_stamps_an_unstamped_sibling_with_i
         "premise: a stale completion filled the deferring tick's one-slot pick"
     );
     assert_eq!(
-        seen.1,
-        [LOADING, LOADING, HELD],
-        "the younger read counts from the full tick's sample"
+        seen,
+        [LOADING, LOADING, LOADING, HELD],
+        "the younger read counts from {DRAINED}, the sample of the first drained check behind its submit, and from no sample of the tick whose pick took stale work"
     );
     assert!(kept, "the record keeps its checkpoint named");
 }
@@ -2324,6 +2497,7 @@ fn an_expiry_behind_a_refused_load_leaves_the_cold_fallbacks_decision_a_hold() {
                 && root_reads(before) == 2
                 && volume.metadata.cold_reads
         });
+        first_check(volume, control);
         let account = |volume: &Successor<'_, '_>| {
             (
                 volume.recovery_report().warm,

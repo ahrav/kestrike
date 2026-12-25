@@ -28,7 +28,7 @@ use crate::failover::records::{Host, LayoutRefusal, ShardRecord, VolumeId};
 use crate::net::ownership::ShardGeneration;
 
 /// The `(g, owner, E)` of a shard record.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Target {
     pub generation: ShardGeneration,
     pub owner: Host,

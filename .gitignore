@@ -1,4 +1,5 @@
 /target
+target/
 **/*.rs.bk
 /crates/kestrike/fuzz/Cargo.lock
 
@@ -31,8 +32,6 @@ __pycache__/
 # case in its own copy, which holds that case's build state.
 /verification/genmc/packages/genmc-std
 /verification/genmc/packages/run-*
-/verification/genmc/packages/kernels/target/
-/verification/genmc/packages/kernels/ops/target/
 
-# The reach tool builds in its own workspace and tracks its own lockfile.
-/verification/reach/tool/target/
+# The formal binary writes each run's journal, briefs, checks and findings here.
+/formal/runs/

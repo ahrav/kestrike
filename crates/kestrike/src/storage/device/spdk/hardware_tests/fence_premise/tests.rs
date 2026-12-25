@@ -39,10 +39,13 @@ const MS: u64 = 1_000_000;
 const PLAN: (u64, u64) = (40 * MS, 5 * MS);
 
 mod bringup;
+mod custody;
 mod handoff;
 mod issuing;
+mod own_key;
 mod refusals;
 mod rounds;
+mod stall;
 mod stops;
 mod tapping;
 mod waiting;
@@ -240,7 +243,8 @@ fn kept<'a>(
     let mut writer = side.writer(number, in_flight);
     writer.start(table, arena, &rig.pace);
     let ready = |writer: &Writer| writer.ready.is_some();
-    write_until(side, &mut writer, (&mut *table, arena), ready, STEP).unwrap();
+    let bound = rig.pace.now() + STEP;
+    write_until(side, &mut writer, (&mut *table, arena), ready, bound).unwrap();
     let device = &rig.pace.devices[0];
     let tokens = device.ready(Stage::Execute);
     tokens.iter().for_each(|token| device.hold(*token));
@@ -262,7 +266,8 @@ fn drained<'a>(
     writer: &mut Writer,
 ) {
     let collected = |writer: &Writer| writer.tokens().is_empty();
-    write_until(side, writer, (table, &rig.arenas[0]), collected, STEP).unwrap();
+    let bound = rig.pace.now() + STEP;
+    write_until(side, writer, (table, &rig.arenas[0]), collected, bound).unwrap();
 }
 
 /// Every cell of a stamped block names the writer's run, the trial, the write and the block: the cell's bytes are
@@ -466,7 +471,8 @@ fn the_holders_trial_ends_at_its_first_refused_completion_with_every_terminal_co
     assert_eq!(steps, [&json!("first"), &json!("held")]);
     // The fence's meeting as the record holds it: both writes in flight, each ended by the preempt's abort, and
     // no write set up behind it.
-    let endings = json!({"aborted": 2, "conflict": 0, "none": 0, "other": 0, "success": 0});
+    let endings =
+        json!({"aborted": 2, "conflict": 0, "event": 0, "none": 0, "other": 0, "success": 0});
     let met = json!({"at": met.at, "in_flight": 2, "endings": endings, "ready_ahead": true, "behind": writer.writes.len()});
     assert_eq!(
         (&line["writes"]["fence_met"], &line["writes"]["depth"]),

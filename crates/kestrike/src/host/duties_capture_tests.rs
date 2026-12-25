@@ -2,7 +2,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
-use super::capture::{ADMIT_ARENA, Pass, STALE_EPOCH, Unit};
+use super::capture::{ADMIT_ARENA, ADMIT_SIDE_LIST, Pass, STALE_EPOCH, Unit};
 use super::tests::{Filling, fill_bytes_until, fill_step, log_open, periods, records};
 use super::view_tests::{Events, Listing};
 use super::{CaptureRefusal, Duties, Open, Uncaptured};
@@ -73,8 +73,17 @@ pub(super) fn policy_every(time_ceiling_ns: u64) -> CapturePolicy {
 
 /// [`policy_every`] whose starts admit at most `slot_bound` storage slots.
 pub(crate) fn policy_bounded(time_ceiling_ns: u64, slot_bound: usize) -> CapturePolicy {
+    policy_sized(time_ceiling_ns, (1 << 12, slot_bound), 1 << 12)
+}
+
+/// [`policy_bounded`] whose passes checkpoint at most `n_max` members and whose side list holds `q_cap` entries.
+pub(super) fn policy_sized(
+    time_ceiling_ns: u64,
+    (n_max, slot_bound): (usize, usize),
+    q_cap: usize,
+) -> CapturePolicy {
     let config = CaptureConfig {
-        n_max: 1 << 12,
+        n_max,
         slot_bound,
         byte_trigger: u64::MAX,
         time_ceiling_ns,
@@ -82,7 +91,7 @@ pub(crate) fn policy_bounded(time_ceiling_ns: u64, slot_bound: usize) -> Capture
         fast_unit_ns: 100_000,
         decision_ns: 1,
         max_removals_per_second: 1,
-        q_cap: 1 << 12,
+        q_cap,
         extent_words: 1 << 12,
     };
     CapturePolicy::new(config, 0, &mut EngineBudget::unlimited()).unwrap()
@@ -163,7 +172,7 @@ fn served_after_restart(volume: (Shared, Media), keys: &[u8]) -> Vec<(u8, Fetche
 }
 
 /// [`served_after_restart`] over the reservation table `registry` and the storage `make` builds.
-fn served_after_restart_on(
+pub(crate) fn served_after_restart_on(
     volume: (Shared, Media),
     registry: Control,
     make: fn() -> Storage<TestPlatform>,
@@ -2647,6 +2656,38 @@ fn a_budget_below_the_copys_first_reservation_is_refused_before_the_tenure_serve
     });
 }
 
+#[test]
+fn a_side_list_below_the_snapshot_is_refused_before_the_tenure_serves() {
+    staged_over(warm_volume_certified(0), |stage| {
+        let sized = |bounds: (usize, usize), q_cap: usize| {
+            capturing_over(&stage, policy_sized(1_000_000, bounds, q_cap))
+        };
+        for (bounds, least) in [((4096, 4096), 4096), ((4096, 64), 64), ((64, 4096), 64)] {
+            let Err(refused) = sized(bounds, least - 1) else {
+                panic!(
+                    "{bounds:?}: the duties admitted a side list of {} entries",
+                    least - 1
+                );
+            };
+            assert_eq!(refused.cause, CaptureRefusal::SideList, "{bounds:?}");
+            assert!(
+                refused.duties.capture.is_none(),
+                "{bounds:?}: the duties keep no policy"
+            );
+            let admitted = sized(bounds, least);
+            assert!(
+                admitted.is_ok_and(|duties| duties.capture.is_some()),
+                "{bounds:?}: a side list of {least} entries holds the snapshot"
+            );
+        }
+        ADMIT_SIDE_LIST.with(|admit| admit.set(true));
+        let planted = sized((4096, 4096), 2);
+        ADMIT_SIDE_LIST.with(|admit| admit.set(false));
+        assert!(planted.is_ok(), "the plant admits a side list of two");
+        assert!(stage.owner.is_some(), "no serve took the owner");
+    });
+}
+
 /// A proved pass waits while the lane holds a listing: a listing submitted on the turn the pass would publish stays
 /// the lane's one outstanding job until its completion is adopted, and the Publish goes out on a later turn to an
 /// idle lane. So a view that falls due waits behind one lane job, the listing or the Publish, which is the delay
@@ -3066,7 +3107,7 @@ fn a_walk_counts_the_kept_units_against_the_capture_budget() {
                 match walk_turn(storage, held, counter, cut) {
                     Walked::More(more) => cut = more,
                     Walked::Done(done, input) => break Ok((done.len(), input)),
-                    Walked::Abandoned(_) => break Err(()),
+                    Walked::Abandoned { .. } => break Err(()),
                 }
             };
             storage.finish_capture(&mut policy, counter).unwrap();
@@ -3908,7 +3949,7 @@ fn a_settled_layout_or_manifest_refusal_stops_the_open_and_a_store_error_views_a
         for (refused, settled) in rows {
             let mut duties = capture_duties(&stage);
             (duties.open, duties.writing) = (Open::Opening, true);
-            duties.settle(Err(refused), Open::Opened, 0);
+            duties.settle((Err(refused), false), Open::Opened, 0);
             assert_eq!(duties.open, settled, "{refused:?}");
             assert!(!duties.writing, "{refused:?}: the write ended");
         }
@@ -4050,3 +4091,6 @@ fn the_duty_submits_each_of_its_four_opens_unrefused_under_the_attached_pair() {
         );
     });
 }
+
+#[path = "duties_capture_side_list_tests.rs"]
+mod side_list_tests;
