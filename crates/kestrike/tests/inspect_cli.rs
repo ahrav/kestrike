@@ -433,10 +433,12 @@ const FIXED: usize = 108;
 
 /// A read that fails ends the scan with a line that names that read, its length and its offset, ahead of the
 /// image and the error. The image is a file of the kernel's device tree, which states a length of a unit or
-/// more and gives fewer bytes than a header's fixed fields, so the scan's first read fails at offset 0.
+/// more and gives fewer bytes than a header's fixed fields, so the scan's first read fails at offset 0. The
+/// file's text is the highest processor number the kernel was built for, one number on every host, so its
+/// length follows no host's processors.
 #[test]
 fn a_read_that_fails_ends_the_scan_with_a_line_that_names_its_length_and_offset() {
-    let image = Path::new("/sys/devices/system/cpu/online");
+    let image = Path::new("/sys/devices/system/cpu/kernel_max");
     let stated = fs::metadata(image).map(|meta| meta.len()).ok();
     let given = fs::read(image).map(|bytes| bytes.len()).ok();
     assert!(
