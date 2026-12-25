@@ -50,6 +50,30 @@ fn require_a_mode_showing_umask() {
     );
 }
 
+fn require_a_umask_that_keeps_the_owner_s_bits() {
+    let umask = umask();
+    assert_eq!(
+        umask & 0o700,
+        0,
+        "the umask {umask:03o} clears an owner bit of each directory this test makes"
+    );
+}
+
+/// A path under `base` of `PATH_MAX - 2` or `PATH_MAX - 1` bytes: it fits `PATH_MAX`, and the path of an entry
+/// joined to it exceeds `PATH_MAX`. The caller makes the path's directories.
+fn directory_at_the_limit_under(base: &Path) -> PathBuf {
+    // `PATH_MAX` includes the terminating NUL, leaving `fits` bytes for the pathname; each generated component is no
+    // longer than the scratch directory's own name, which this file system accepted.
+    let fits = usize::try_from(libc::PATH_MAX).unwrap() - 1;
+    let component = base.file_name().unwrap().len();
+    let mut dir = base.to_path_buf();
+    while dir.as_os_str().len() + 2 <= fits {
+        let room = fits - dir.as_os_str().len() - 1;
+        dir.push("d".repeat(room.min(component)));
+    }
+    dir
+}
+
 fn overflow_uid() -> u32 {
     fs::read_to_string("/proc/sys/kernel/overflowuid")
         .unwrap()
@@ -80,18 +104,48 @@ fn listed(dir: &Path) -> Result<Vec<String>, io::ErrorKind> {
     Ok(names)
 }
 
-/// `dir` must be canonical because procfs reports the resolved path for directory descriptors.
+/// Counts this thread's open descriptors whose link equals `dir`. `dir` must be canonical because procfs reports
+/// the resolved path for directory descriptors. A descriptor on an unlinked directory is outside the count: its
+/// link reads as the path with ` (deleted)` behind it, a text the count does not compare.
+///
+/// The listing holds the descriptors of the table this thread shares, those of the other test threads of that
+/// table among them. The count passes over two failures of a link's read and returns every other failure as its
+/// error:
+///
+/// - `NotFound`: the descriptor closed behind the listing.
+/// - `ENAMETOOLONG`: the kernels this project runs on write a link's text into `PATH_MAX` bytes and fail the
+///   read of a path that exceeds them with its terminator and, for an unlinked file, its ` (deleted)`; a kernel
+///   whose buffer is one page of another size reads otherwise. A lock entry whose joined path exceeds `PATH_MAX`
+///   reads so for as long as its lock is held. The count passes over this failure where `dir` fits `PATH_MAX`
+///   with its terminator: a text that fails so is longer than `dir`, the one text the count compares, and the
+///   link of each descriptor on `dir` reads whole. Where `dir` does not fit, the failure is the count's error.
 fn descriptors_of(dir: &Path) -> Result<usize, io::ErrorKind> {
+    let limit = usize::try_from(libc::PATH_MAX).unwrap();
+    let dir_reads_whole = dir.as_os_str().len() < limit;
     let mut count = 0;
     for entry in fs::read_dir("/proc/thread-self/fd").map_err(|error| error.kind())? {
         match fs::read_link(entry.map_err(|error| error.kind())?.path()) {
             Ok(target) if target == dir => count += 1,
             Ok(_) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) if dir_reads_whole && error.raw_os_error() == Some(libc::ENAMETOOLONG) => {}
             Err(error) => return Err(error.kind()),
         }
     }
     Ok(count)
+}
+
+/// A descriptor of `dir` at a number above `floor`: a copy by `F_DUPFD_CLOEXEC` whose least number is
+/// `floor + 1`, with the descriptor it copies closed at return. The kernel lists a descriptor table in the order
+/// of its numbers, so a count meets the descriptor `floor` ahead of the returned one.
+fn descriptor_above(floor: std::os::fd::RawFd, dir: &Path) -> std::os::fd::OwnedFd {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    let opened = fs::File::open(dir).unwrap();
+    // SAFETY: `fcntl` takes the descriptor, the command and the least number by value.
+    let copy = unsafe { libc::fcntl(opened.as_raw_fd(), libc::F_DUPFD_CLOEXEC, floor + 1) };
+    assert!(copy >= 0, "{}", io::Error::last_os_error());
+    // SAFETY: `F_DUPFD_CLOEXEC` gave this caller sole ownership of `copy`.
+    unsafe { std::os::fd::OwnedFd::from_raw_fd(copy) }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -263,25 +317,12 @@ fn each_refused_state_of_the_lock_directory_path_keeps_its_code() {
 /// The lock directory's path fits `PATH_MAX`, but the joined entry path exceeds it.
 #[test]
 fn the_lock_entry_opens_in_the_checked_directory_where_its_joined_path_exceeds_path_max() {
-    let umask = umask();
-    assert_eq!(
-        umask & 0o700,
-        0,
-        "the umask {umask:03o} clears an owner bit of each directory this test makes"
-    );
+    require_a_umask_that_keeps_the_owner_s_bits();
     let _live = Live::enter();
     let base = scratch("lock-directory-long");
     let entry = format!("{BDF}.lock");
     let limit = usize::try_from(libc::PATH_MAX).unwrap();
-    // `PATH_MAX` includes the terminating NUL, leaving `fits` bytes for the pathname; each generated component is no
-    // longer than the scratch directory's own name, which this file system accepted.
-    let fits = limit - 1;
-    let component = base.file_name().unwrap().len();
-    let mut dir = base.clone();
-    while dir.as_os_str().len() + 2 <= fits {
-        let room = fits - dir.as_os_str().len() - 1;
-        dir.push("d".repeat(room.min(component)));
-    }
+    let dir = directory_at_the_limit_under(&base);
     let length = dir.as_os_str().len();
     let straddles = length < limit && length + 1 + entry.len() >= limit;
     fs::create_dir_all(&dir).unwrap();
@@ -962,7 +1003,57 @@ fn the_lock_directory_s_descriptor_is_closed_when_an_acquisition_returns() {
             (Err(io::ErrorKind::WouldBlock), Ok(0)),
             (Err(io::ErrorKind::PermissionDenied), Ok(0)),
             (Err(io::ErrorKind::PermissionDenied), Ok(0))
-        )
+        ),
+        "(the count with a descriptor of the directory held, the count behind its close; then four pairs of an \
+         acquisition's answer and the count behind it: the first acquisition, a second while the first holds \
+         the lock, one that expects another user as the owner, one of the directory at mode 710)"
+    );
+}
+
+/// A file whose path exceeds `PATH_MAX` stays open in this thread's table, as the lock entry of a directory at
+/// the limit does while its lock is held, and the read of its link fails with `ENAMETOOLONG`. That failure is the
+/// case's premise and the first member of its assertion: a kernel whose buffer for a link's text is one page of
+/// another size than `PATH_MAX` bytes reads that link whole, and the case fails there. The count of a directory
+/// whose path fits `PATH_MAX` passes over that descriptor: it reads zero, one beside a descriptor of the
+/// directory, and zero again behind that descriptor's close, for the scratch base and for the directory at the
+/// limit beneath it alike. Each counted descriptor stands at a number above the file's, so the listing meets the
+/// failing link first and a count of one shows that the count goes on behind it. The count of the file's own
+/// path, which exceeds `PATH_MAX`, returns the failure as its error.
+#[test]
+fn the_descriptor_count_passes_over_a_link_past_path_max_but_no_link_of_its_directory() {
+    use std::os::fd::AsRawFd;
+    require_a_umask_that_keeps_the_owner_s_bits();
+    let base = fs::canonicalize(scratch("lock-directory-count")).unwrap();
+    let at_the_limit = directory_at_the_limit_under(&base);
+    fs::create_dir_all(&at_the_limit).unwrap();
+    let through = fs::File::open(&at_the_limit).unwrap();
+    let past =
+        fs::File::create(format!("/proc/thread-self/fd/{}/past", through.as_raw_fd())).unwrap();
+    drop(through);
+    let link = fs::read_link(format!("/proc/thread-self/fd/{}", past.as_raw_fd()))
+        .map_err(|error| error.raw_os_error());
+    let counts = [&base, &at_the_limit].map(|counted| {
+        let beside = descriptors_of(counted);
+        let held = descriptor_above(past.as_raw_fd(), counted);
+        let above = held.as_raw_fd() > past.as_raw_fd();
+        let with_one = descriptors_of(counted);
+        drop(held);
+        (beside, above, with_one, descriptors_of(counted))
+    });
+    let of_the_file = descriptors_of(&at_the_limit.join("past"));
+    drop(past);
+    fs::remove_dir_all(&base).unwrap();
+    let each = (Ok(0), true, Ok(1), Ok(0));
+    assert_eq!(
+        (link, counts, of_the_file),
+        (
+            Err(Some(libc::ENAMETOOLONG)),
+            [each, each],
+            Err(io::ErrorKind::InvalidFilename)
+        ),
+        "(the link of the file past PATH_MAX; for the scratch base and for the directory at the limit, the \
+         count beside that file, whether the counted descriptor's number is above the file's, the count with \
+         that descriptor held, and the count behind its close; the count of the file's own path)"
     );
 }
 

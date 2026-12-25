@@ -1030,6 +1030,50 @@ fn a_fence_whose_unbound_owner_and_another_unbound_attach_share_one_row_instance
     }
 }
 
+#[test]
+fn an_end_whose_lookup_another_host_s_row_names_ends_nothing_where_no_row_names_the_owner() {
+    let owner = shard_record().owner;
+    let (own, other) = (instance_of(owner), instance_of(d_host()));
+    let rows = [
+        ("no row", Vec::new(), true),
+        ("the owner's row", vec![row(owner, own)], true),
+        ("D's row alone", vec![row(d_host(), own)], false),
+        (
+            "the owner's row of another instance",
+            vec![row(owner, other)],
+            false,
+        ),
+        (
+            "two rows of the owner that disagree",
+            vec![row(owner, own), row(owner, other)],
+            false,
+        ),
+    ];
+    for (name, rows, ends) in rows {
+        let (store, mut steps, read) = first_witness();
+        rewrite_volume(&store, |volume| {
+            volume.push(EventKind::Attach, d_host(), ERA).unwrap();
+        });
+        let before = volume_now(&store);
+        assert!(before.live(d_host()).is_some() && before.bound_by_lookup(d_host()));
+        let gate = StandbyGate::qualified();
+        let ended = steps.end_deposed(&gate, &read, Some(own), &rows, &shown());
+        let after = volume_now(&store);
+        if ends {
+            assert_eq!(ended, Ok(()), "{name}");
+            let (_, entry) = after.latest(owner).unwrap();
+            assert_eq!(
+                (entry.kind, entry.instance),
+                (EventKind::Ended, Some(own)),
+                "{name}"
+            );
+        } else {
+            assert_eq!(ended, Err(ReconcileError::Conflict), "{name}");
+            assert_eq!(after, before, "{name}: no write");
+        }
+    }
+}
+
 /// The end is of the witness's entry alone: the owner holds a later live entry than the one the witness read,
 /// and the end under that witness ends neither.
 #[test]
@@ -1881,5 +1925,211 @@ fn a_gone_entry_behind_an_older_entry_of_its_host_is_no_shed_candidate() {
             assert_eq!(after.event(left as u32), None, "{row}: {after:?}");
             assert_eq!(after.events.len(), before.events.len(), "{row}");
         }
+    }
+}
+
+fn loss_attempt(store: &Shared, change: impl FnOnce(&mut crate::failover::loss::Receipt)) {
+    use crate::failover::loss::{Phase, Receipt, Request};
+    let record = shard_now(store);
+    let (spare, _) = record.spare.expect("the record names a spare");
+    let generation = record.generation.get() + 1;
+    let mut receipt = Receipt {
+        request: Request {
+            namespace: record.namespace,
+            shard: record.shard,
+            generation: crate::net::ownership::ShardGeneration::new(generation).unwrap(),
+        },
+        layout: crate::failover::sim::layout(),
+        attempt: 1,
+        phase: Phase::Created(spare),
+        held: false,
+        released: false,
+        fence: None,
+    };
+    change(&mut receipt);
+    let key = Key::Replacement(record.shard);
+    let written = Store::write(&mut store.clone(), &key, &Write::Create(receipt.encode()));
+    assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
+}
+
+#[test]
+fn the_owner_s_end_and_mark_stand_down_while_the_receipt_s_created_spare_is_named() {
+    use crate::failover::loss::{FenceMark, Phase, Receipt, Request};
+    type Row = (&'static str, fn(&mut Receipt), Option<u32>, bool);
+    let marks = |receipt: &mut Receipt| {
+        receipt.fence = Some(FenceMark {
+            volume: shard_record().active,
+            streak: 1,
+            origin_us: 1,
+        });
+    };
+    let held = |receipt: &mut Receipt| receipt.held = true;
+    let next = |receipt: &mut Receipt| {
+        let generation = receipt.request.generation.get() + 1;
+        receipt.request.generation =
+            crate::net::ownership::ShardGeneration::new(generation).unwrap();
+    };
+    let rows: [Row; 10] = [
+        ("created and unheld", |_| (), None, false),
+        ("created and held", held, None, false),
+        ("marked", marks, None, false),
+        ("open", |receipt| receipt.phase = Phase::Open, None, true),
+        (
+            "another created volume",
+            |receipt| receipt.phase = Phase::Created(other_volume()),
+            None,
+            true,
+        ),
+        ("two generations ahead", next, None, true),
+        ("the lapsed attempt", |_| (), Some(1), true),
+        ("the lapsed attempt, held", held, Some(1), true),
+        ("the lapsed attempt, marked", marks, Some(1), false),
+        (
+            "an earlier lapsed attempt",
+            |r| r.attempt = 2,
+            Some(1),
+            false,
+        ),
+    ];
+    let lapse = |attempt: Option<u32>| {
+        attempt.map(|attempt| {
+            let record = shard_record();
+            let generation = record.generation.get() + 1;
+            let request = Request {
+                namespace: record.namespace,
+                shard: record.shard,
+                generation: crate::net::ownership::ShardGeneration::new(generation).unwrap(),
+            };
+            (request, attempt)
+        })
+    };
+    let gate = StandbyGate::qualified();
+    for (row, change, lapsed, passes) in rows {
+        let expected = match passes {
+            true => Ok(()),
+            false => Err(ReconcileError::Conflict),
+        };
+        let (store, mut steps, read) = first_witness();
+        loss_attempt(&store, change);
+        let before = (volume_now(&store), commits(&store));
+        let own = Some(instance_of(read.owner()));
+        let read = read.behind_lapse(lapse(lapsed));
+        let result = steps.end_deposed(&gate, &read, own, &[], &shown());
+        assert_eq!(result, expected, "End: {row}");
+        assert_eq!(volume_now(&store).live(read.owner()).is_none(), passes);
+        if !passes {
+            assert_eq!((volume_now(&store), commits(&store)), before, "End: {row}");
+        }
+        let (store, mut steps, read) = ended();
+        loss_attempt(&store, change);
+        let before = (volume_now(&store), commits(&store));
+        let read = read.behind_lapse(lapse(lapsed));
+        assert_eq!(clean_mark(&mut steps, &read), expected, "mark: {row}");
+        assert_eq!(marked(&store), passes, "mark: {row}");
+        if !passes {
+            assert_eq!((volume_now(&store), commits(&store)), before, "mark: {row}");
+        }
+    }
+}
+
+#[test]
+fn a_standby_row_that_names_another_host_s_instance_holds_the_end_until_the_listing_omits_the_owner()
+ {
+    let owner = shard_record().owner;
+    let (own, standby, third) = (
+        instance_of(owner),
+        instance_of(c_host()),
+        instance_of(d_host()),
+    );
+    let gate = StandbyGate::qualified();
+    let bind = |kind: Option<EventKind>, unbound: bool| {
+        move |volume: &mut VolumeRecord| {
+            if unbound {
+                let seq = volume.live(c_host()).unwrap();
+                let entry = volume.events.iter_mut().find(|entry| entry.seq == seq);
+                entry.unwrap().instance = None;
+            }
+            if let Some(kind) = kind {
+                let seq = volume.push(kind, d_host(), ERA).unwrap();
+                let entry = volume.events.iter_mut().find(|entry| entry.seq == seq);
+                entry.unwrap().instance = Some(third);
+            }
+        }
+    };
+    let (owner_row, wrong, right) = (
+        row(owner, own),
+        row(c_host(), third),
+        row(c_host(), standby),
+    );
+    let of_third = row(d_host(), third);
+    let (attach, ended) = (Some(EventKind::Attach), Some(EventKind::Ended));
+    let pair = [own, third];
+    let cases: [(&str, _, Vec<Peer>, Vec<InstanceId>, bool); 7] = [
+        (
+            "an attach entry binds it",
+            bind(attach, true),
+            vec![owner_row, wrong],
+            pair.to_vec(),
+            false,
+        ),
+        (
+            "an ended entry binds it",
+            bind(ended, true),
+            vec![owner_row, wrong],
+            pair.to_vec(),
+            false,
+        ),
+        (
+            "another host's row names it",
+            bind(ended, true),
+            vec![owner_row, wrong, of_third],
+            pair.to_vec(),
+            false,
+        ),
+        (
+            "both hosts unlisted",
+            bind(ended, true),
+            vec![owner_row, wrong],
+            vec![third],
+            true,
+        ),
+        (
+            "the standby's own row",
+            bind(ended, true),
+            vec![owner_row, right],
+            vec![own, standby],
+            true,
+        ),
+        (
+            "a bound standby under a wrong row",
+            bind(ended, false),
+            vec![owner_row, wrong],
+            vec![own, standby],
+            true,
+        ),
+        (
+            "a bound standby, unlisted",
+            bind(ended, false),
+            vec![owner_row, wrong],
+            pair.to_vec(),
+            false,
+        ),
+    ];
+    for (case, plant, rows, listed, ends) in cases {
+        let (store, mut steps, read) = first_witness();
+        rewrite_volume(&store, plant);
+        let (before, written) = (volume_now(&store), commits(&store));
+        let result = steps.end_deposed(&gate, &read, Some(own), &rows, &rows_of(&listed));
+        if ends {
+            assert_eq!(result, Ok(()), "{case}");
+            assert!(volume_now(&store).live(owner).is_none(), "{case}");
+            continue;
+        }
+        assert_eq!(result, Err(ReconcileError::Stale), "{case}");
+        assert_eq!(
+            (volume_now(&store), commits(&store)),
+            (before, written),
+            "{case}"
+        );
     }
 }

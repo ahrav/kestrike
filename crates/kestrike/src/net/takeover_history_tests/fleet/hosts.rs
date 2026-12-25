@@ -216,8 +216,7 @@ pub(crate) enum Scenario {
     PlannedHandoff,
     /// The planned handoff of [`Scenario::PlannedHandoff`] with its target's attach ended inside the transfer: the
     /// duty store ends H5's live attach of the shard's volume just before the transfer write commits, and every host
-    /// agent's restart grace is [`HANDOFF_GRACE_ROUNDS`] rounds, so the parked target's silence drops its health bit
-    /// inside the run.
+    /// agent's restart grace is [`HANDOFF_GRACE_ROUNDS`] rounds.
     PlannedHandoffEnded,
     /// The planned handoff of [`Scenario::PlannedHandoff`] under one fault cell of
     /// [`super::handoff_faults::HandoffFault`].
@@ -2179,7 +2178,7 @@ pub(crate) const CYCLE_BOUNDARIES: &str = "witness every-boundary-sampled missin
 pub(crate) const CYCLE_UNREAD: &str = "witness boundary-tables-read missing";
 pub(crate) const CYCLE_UNTOUCHED: &str = "witness untouched-shard-requests missing";
 pub(crate) const LEFTOVER_ENDS: &str = "witness leftover-entries-ended missing";
-pub(crate) const HELD_ENDS: &str = "witness ends-under-zone-hold missing";
+pub(crate) const SERVED_ENDS: &str = "witness ends-behind-the-return missing";
 pub(crate) const LEFTOVER_DROPS: &str = "witness leftover-pairs-dropped missing";
 pub(crate) const LEFTOVER_DETACHES: &str = "witness leftover-instances-detached missing";
 pub(crate) const FENCED_ENDS: &str = "witness paused-owner-attaches-fenced missing";
@@ -3351,7 +3350,7 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             witnesses
         }
         Scenario::ZonePaused => {
-            let ends: BTreeSet<(u32, u64)> = zones.down_ends.iter().copied().collect();
+            let ends: BTreeSet<(u32, u64)> = zones.ended.iter().copied().collect();
             let leftover: BTreeSet<(u32, u64)> = zones.leftover.iter().copied().collect();
             // The run's shape fixes the expected shard and host pairs, whichever owner the report's rows name.
             let shape = &report.config.shape;
@@ -3414,20 +3413,21 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
                     .map(|&(shard, host, ..)| (shard, host))
                     .collect();
                 planned.sort_unstable();
-                let mut committed = zones.down_ends.clone();
+                let mut committed = zones.ended.clone();
                 committed.sort_unstable();
-                let held = !planned.is_empty()
+                let served = !planned.is_empty()
                     && planned == committed
                     && zones.end_ticks.iter().all(|tick| tick.3);
                 let exact = !ends.is_empty()
                     && ends == leftover
-                    && zones.down_ends.len() == ends.len()
+                    && zones.down_ends.is_empty()
+                    && zones.ended.len() == ends.len()
                     && leftover == lost
                     && zones.leftover.len() == leftover.len();
                 let every = |count: usize| count > 0 && count == zones.leftover.len();
                 witnesses.extend([
                     (exact, LEFTOVER_ENDS),
-                    (held, HELD_ENDS),
+                    (served, SERVED_ENDS),
                     (every(zones.dropped), LEFTOVER_DROPS),
                     (every(zones.detached), LEFTOVER_DETACHES),
                 ]);
@@ -3896,8 +3896,18 @@ pub(super) fn handed_off(report: &super::Report) -> Vec<(bool, &'static str)> {
         (true, HANDED_OFF),
         (parked, TARGET_PARKED),
         (!designated.is_empty(), FRESH_DESIGNATED),
-        (log.nominations > 0 && recovered, DESIGNATED_RECOVERED),
+        (
+            marked(report, shard, handed.to) && recovered,
+            DESIGNATED_RECOVERED,
+        ),
     ]
+}
+
+/// Whether the reconciler's log holds the mark of `host`'s ended attach on `shard`, the write behind which the
+/// shard's named standby takes over with no nomination.
+pub(super) fn marked(report: &super::Report, shard: u32, host: u64) -> bool {
+    use super::reconcile::Reclaim;
+    (report.recon.reclaims).contains(&(shard, Reclaim::Release, host))
 }
 
 /// What ends the cause of a loss. A loss whose cause ended closes once its GETs drained and a tenure whose host
@@ -5759,7 +5769,10 @@ impl<'c> Fleet<'c> {
                 host.up == Up::Down && self.round - host.stopped <= super::reconcile::LOSS_ROUNDS
             })
         };
-        self.leftover(|_, _, _, host, event| event.kind == EventKind::Attach && down(host))
+        let retired = |host: Host| self.recon.retired.contains(&host.get());
+        self.leftover(|_, _, _, host, event| {
+            event.kind == EventKind::Attach && (down(host) || retired(host))
+        })
     }
 
     /// Whether the record of some shard's active volume holds, at `E > 0`, a host outside the shard record's owner

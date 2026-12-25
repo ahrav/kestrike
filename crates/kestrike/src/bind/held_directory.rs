@@ -597,7 +597,7 @@ pub(crate) fn reopened_regular(name: &OsStr, pinned: &File, write: bool) -> io::
 }
 
 /// `pinned` must be an `O_PATH` descriptor; its `/proc/thread-self/fd` path names the pinned file while `pinned`
-/// lives.
+/// lives. The open asks to read, and to write as well under `write`.
 ///
 /// # Errors
 ///
@@ -611,6 +611,23 @@ pub(crate) fn reopened(name: &OsStr, pinned: &File, write: bool) -> io::Result<F
         true => libc::O_RDWR,
         false => libc::O_RDONLY,
     };
+    reopened_for(name, pinned, access)
+}
+
+/// [`reopened`] for writing alone: the open asks the file for write permission alone, so it takes a file whose
+/// mode withholds reading from the caller.
+///
+/// # Errors
+///
+/// The errors of [`reopened`].
+pub(crate) fn reopened_write_only(name: &OsStr, pinned: &File) -> io::Result<File> {
+    reopened_for(name, pinned, libc::O_WRONLY)
+}
+
+/// Opens the file `pinned` pins through its `/proc/thread-self/fd` path for `access`, one of `O_RDONLY`,
+/// `O_WRONLY` and `O_RDWR`, with `O_NONBLOCK | O_NOCTTY`. `name` names the entry in the error of an opened
+/// file whose [`Place`] is not the pin's.
+fn reopened_for(name: &OsStr, pinned: &File, access: libc::c_int) -> io::Result<File> {
     let named = CString::new(format!("/proc/thread-self/fd/{}", pinned.as_raw_fd()))
         .expect("a decimal descriptor path holds no NUL byte");
     let flags = access | libc::O_NONBLOCK | libc::O_NOCTTY;
@@ -679,6 +696,20 @@ pub(crate) fn path_descriptor(path: &Path, flags: libc::c_int) -> io::Result<Fil
     let named = CString::new(path.as_os_str().as_bytes())
         .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
     retried(|| opened(None, &named, libc::O_PATH | flags, 0))
+}
+
+/// Opens `path` with `flags` by the file's bounded open, so each flag reaches the kernel as given: the standard
+/// library's open clears from its custom flags what the C library's access mask holds, and `O_PATH` is in the
+/// mask of some.
+///
+/// # Errors
+///
+/// `InvalidInput` for a path that holds a NUL byte; the open's error; and `Interrupted` when `EINTR` ends the
+/// first open attempt and each of its [`OPEN_RETRIES`] retries.
+pub(crate) fn opened_path(path: &Path, flags: libc::c_int, mode: libc::mode_t) -> io::Result<File> {
+    let named = CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    opened_at(None, &named, flags, mode)
 }
 
 fn opened_at(

@@ -1,8 +1,16 @@
 //! Tests of `Storage::capture_visit`: batch bounds, agreement with single-slot visits, a panicking sink, and extent words across members.
 
-use super::CaptureError;
 use super::gate::GateError;
 use super::publish_tests::{TRIES, budget, completed, index_config, key, storage};
+use super::{CaptureError, SideMark, Unvisited};
+
+/// These tests expect pass 1 refusals to carry `SideMark::Clear`.
+fn refused(error: CaptureError) -> Result<usize, Unvisited> {
+    Err(Unvisited {
+        error,
+        side_list: SideMark::Clear,
+    })
+}
 
 fn finish(s: &super::owner::Storage<super::test_platform::TestPlatform>) {
     drop(s.pool().capture_lock().unwrap().finish());
@@ -98,8 +106,8 @@ fn a_zero_batch_is_refused_and_leaves_the_cursor_in_place() {
     completed(&s, key(1)).publish(TRIES, &mut budget()).unwrap();
     s.start_capture(4, true, 4).unwrap();
     assert_eq!(
-        s.capture_visit(1, 0, |_| {}),
-        Err(CaptureError::InvalidConfig)
+        s.capture_visit_marked(1, 0, |_| {}),
+        refused(CaptureError::InvalidConfig)
     );
     let mut seen = 0;
     assert_eq!(s.capture_visit(1, 4, |_| seen += 1), Ok(4));
@@ -117,7 +125,10 @@ fn a_panicking_sink_abandons_the_pass_and_keeps_membership_usable() {
         s.capture_visit(1, 4, |_| panic!("sink"))
     }));
     assert!(caught.is_err());
-    assert_eq!(s.capture_visit(1, 4, |_| {}), Err(CaptureError::Abandoned));
+    assert_eq!(
+        s.capture_visit_marked(1, 4, |_| {}),
+        refused(CaptureError::Abandoned)
+    );
     assert!(s.pool().capture_lock().is_ok());
     s.remove(&key(1), a, TRIES, &mut budget()).unwrap();
     completed(&s, key(2)).publish(TRIES, &mut budget()).unwrap();
@@ -172,7 +183,10 @@ fn a_corrupt_member_walked_during_unwinding_poisons_the_gate_and_capture_seriali
     assert_eq!(s.pool().try_lock_quiet().err(), Some(GateError::Poisoned));
     assert_eq!(s.pool().capture_lock().err(), Some(GateError::Poisoned));
     let poisoned = Err(CaptureError::Poisoned);
-    assert_eq!(s.capture_visit(1, 4, |_| {}), poisoned);
+    assert_eq!(
+        s.capture_visit_marked(1, 4, |_| {}),
+        refused(CaptureError::Poisoned)
+    );
     assert_eq!(s.capture_next(1).map(|_| 0), poisoned);
     assert_eq!(s.capture_side_len(1), poisoned);
     assert_eq!(s.capture_saved(1).map(|_| 0), poisoned);
@@ -275,7 +289,10 @@ fn a_removal_walk_panic_during_unwinding_poisons_the_gate_and_capture_serializat
     assert!(outcome.is_err());
     assert_eq!(s.pool().try_lock_quiet().err(), Some(GateError::Poisoned));
     assert_eq!(s.pool().capture_lock().err(), Some(GateError::Poisoned));
-    assert_eq!(s.capture_visit(1, 4, |_| {}), Err(CaptureError::Poisoned));
+    assert_eq!(
+        s.capture_visit_marked(1, 4, |_| {}),
+        refused(CaptureError::Poisoned)
+    );
     assert!(s.pool().capture_membership_guard().is_ok());
 }
 

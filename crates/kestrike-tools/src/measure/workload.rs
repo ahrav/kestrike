@@ -16,9 +16,6 @@ pub const SEED_LIMIT: u64 = 1 << 24;
 pub const SHARE_DIGITS_MAX: usize = 9;
 pub const KIND_MAX_BYTES: usize = 32;
 pub const WEIGHT_SUM_MAX: u64 = 1 << 32;
-pub const RETIRED_UNITS_MAX: u64 = u32::MAX as u64;
-pub const ATTACH_BUDGET_MIN: u64 = 1 << 28;
-pub const ATTACH_BUDGET_MAX: u64 = 1 << 32;
 
 /// `Shape::read` requires each of these members once and binds them in this order.
 pub const SHAPE_MEMBERS: [&str; 6] = [
@@ -45,8 +42,6 @@ pub enum Problem {
     NotAClass,
     Distribution(String),
     Share,
-    Shares,
-    Budget,
     Kind,
 }
 
@@ -84,11 +79,6 @@ impl fmt::Display for Refusal {
             Problem::NotAClass => write!(f, "is none of sizes.object_bytes"),
             Problem::Distribution(name) => write!(f, "names {name:?}; the generator holds uniform"),
             Problem::Share => write!(f, "is not a decimal from 0 to below 1 in 0 to 9 digits"),
-            Problem::Shares => write!(f, "sums with invalidate_share to more than 1"),
-            Problem::Budget => write!(
-                f,
-                "is not a power of two from {ATTACH_BUDGET_MIN} to {ATTACH_BUDGET_MAX}"
-            ),
             Problem::Kind => write!(
                 f,
                 "is not 1 to {KIND_MAX_BYTES} bytes of lower-case ASCII letters, digits and hyphens"
@@ -107,60 +97,6 @@ pub struct Share {
 
 impl Share {
     accessors!(copied { numerator: u64, denominator: u64 } borrowed {});
-}
-
-/// `Composition` holds the workload file's optional `composition` member. `retired_units` is from 1 to
-/// [`RETIRED_UNITS_MAX`], the two shares sum to at most 1, and `attach_budget_bytes` is a power of two from
-/// [`ATTACH_BUDGET_MIN`] to [`ATTACH_BUDGET_MAX`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Composition {
-    retired_units: u64,
-    invalidate_share: Share,
-    replace_share: Share,
-    attach_budget_bytes: u64,
-}
-
-impl Composition {
-    accessors! {
-        copied {
-            retired_units: u64, invalidate_share: Share, replace_share: Share,
-            attach_budget_bytes: u64,
-        }
-        borrowed {}
-    }
-
-    fn read(field: &Field<'_>) -> Result<Composition, Refusal> {
-        let [retired, invalidate, replace, budget] = field.members([
-            "retired_units",
-            "invalidate_share",
-            "replace_share",
-            "attach_budget_bytes",
-        ])?;
-        let retired_units = retired.integer(1, RETIRED_UNITS_MAX)?;
-        let (invalidate_share, replace_share) = (invalidate.share()?, replace.share()?);
-        let scaled = |share: Share, other: Share| {
-            u128::from(share.numerator) * u128::from(other.denominator)
-        };
-        let whole =
-            u128::from(invalidate_share.denominator) * u128::from(replace_share.denominator);
-        let sum = scaled(invalidate_share, replace_share) + scaled(replace_share, invalidate_share);
-        if sum > whole {
-            return Err(replace.refuse(Problem::Shares));
-        }
-        let admitted = |bytes: &u64| {
-            (ATTACH_BUDGET_MIN..=ATTACH_BUDGET_MAX).contains(bytes) && bytes.is_power_of_two()
-        };
-        let attach_budget_bytes = match budget.value {
-            Value::Integer(bytes) if admitted(bytes) => *bytes,
-            _ => return Err(budget.refuse(Problem::Budget)),
-        };
-        Ok(Composition {
-            retired_units,
-            invalidate_share,
-            replace_share,
-            attach_budget_bytes,
-        })
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -193,7 +129,6 @@ pub struct Workload {
     restart_span_s: u64,
     refill_cap_s: u64,
     seeds: Vec<u64>,
-    composition: Option<Composition>,
 }
 
 impl Workload {
@@ -202,7 +137,6 @@ impl Workload {
             large_object_bytes: u64, volume_gib: u64, population_objects: u64, concurrency: u64,
             requests_per_second: u64, miss_share: Share, raw_flush: bool, steady_s: u64,
             saturation_s: u64, restart_span_s: u64, refill_cap_s: u64,
-            composition: Option<Composition>,
         }
         borrowed {
             sha256: str, kind: str, inputs: [Input], object_bytes: [u64], metadata_bytes: [u64],
@@ -219,11 +153,8 @@ impl Workload {
             value: &root,
             path: String::new(),
         };
-        let ([kind, inputs, sizes, rates, durations, seeds], [composition]) = root.members_with(
-            ["kind", "inputs", "sizes", "rates", "durations", "seeds"],
-            ["composition"],
-        )?;
-        let composition = composition.as_ref().map(Composition::read).transpose()?;
+        let [kind, inputs, sizes, rates, durations, seeds] =
+            root.members(["kind", "inputs", "sizes", "rates", "durations", "seeds"])?;
         let kind_text = kind.text()?;
         let named = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-';
         if kind_text.is_empty() || kind_text.len() > KIND_MAX_BYTES || !kind_text.bytes().all(named)
@@ -327,7 +258,6 @@ impl Workload {
             restart_span_s,
             refill_cap_s,
             seeds: read_seeds,
-            composition,
         })
     }
 }
@@ -389,16 +319,6 @@ impl<'v> Field<'v> {
     }
 
     fn members<const N: usize>(&self, keys: [&str; N]) -> Result<[Field<'v>; N], Refusal> {
-        self.members_with(keys, []).map(|(members, [])| members)
-    }
-
-    /// `members_with` returns the members of `keys` in order and one `Option` for each key of `optional`. It
-    /// refuses a key outside both lists ahead of a missing key of `keys`.
-    fn members_with<const N: usize, const M: usize>(
-        &self,
-        keys: [&str; N],
-        optional: [&str; M],
-    ) -> Result<([Field<'v>; N], [Option<Field<'v>>; M]), Refusal> {
         let Value::Object(members) = self.value else {
             return Err(self.refuse(Problem::Type("an object")));
         };
@@ -411,7 +331,7 @@ impl<'v> Field<'v> {
         };
         if let Some((key, _)) = members
             .iter()
-            .find(|(key, _)| !keys.contains(&key.as_str()) && !optional.contains(&key.as_str()))
+            .find(|(key, _)| !keys.contains(&key.as_str()))
         {
             return Err(Refusal {
                 path: child(&if plain(key) {
@@ -433,17 +353,9 @@ impl<'v> Field<'v> {
             };
             fields.push(Field { value, path });
         }
-        let found = |key: &str| {
-            let member = members.iter().find(|(name, _)| name == key);
-            member.map(|(_, value)| Field {
-                value,
-                path: child(key),
-            })
-        };
-        let fields = fields
+        Ok(fields
             .try_into()
-            .unwrap_or_else(|_| unreachable!("one field per key"));
-        Ok((fields, optional.map(found)))
+            .unwrap_or_else(|_| unreachable!("one field per key")))
     }
 
     fn items(&self) -> Result<impl Iterator<Item = Field<'v>> + '_, Refusal> {

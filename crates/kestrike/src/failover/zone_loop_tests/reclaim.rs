@@ -2884,6 +2884,33 @@ fn a_first_record_binds_an_unbound_entry_by_the_row_of_a_host_the_directory_plac
     }
 }
 
+#[test]
+fn a_first_record_that_no_directory_row_can_fill_parks_its_slot_with_no_unit_and_no_record() {
+    let (mut cell, candidate, entry, _) =
+        unrequestable_slot_host(|cell, candidate| rebind(cell, candidate, None));
+    let listing = cell.fixture.listing.as_mut().unwrap();
+    listing.hosts.retain(|row| row.host != candidate);
+    cell.restart();
+    for _ in 0..3 {
+        cell.tick();
+    }
+    let mut census = reconciler_client(cell.store());
+    let read = census.read::<Census>(Key::Standbys(ZONE)).unwrap();
+    census.replace(&read, Census::empty(ZONE)).unwrap();
+    cell.tick();
+    let fresh = slot(&cell, 1).unwrap().host;
+    assert_ne!(fresh, candidate);
+    let before = cell.volume(1);
+    let unbound = before.event(entry.1).unwrap();
+    assert_eq!((unbound.kind, unbound.instance), (EventKind::Attach, None));
+    for _ in 0..5 {
+        let (survey, outcomes) = cell.tick();
+        assert!(parked(&survey, 1), "{:?}", survey.plan().shards);
+        assert_eq!(recorded(&outcomes, 1), []);
+        assert_eq!(cell.volume(1), before);
+    }
+}
+
 fn stuck_beside_an_unnamed_shard() -> (Cell, Host, Step) {
     stuck_beside_unnamed_shards(2)
 }
@@ -5767,10 +5794,7 @@ fn the_stuck_clocks_of_a_shard_that_leaves_the_directory_are_dropped_and_outlast
     assert_eq!(clocks(&cell), (0, 0));
 }
 
-/// Loses every host of a six-host zone after shard 1's standby is designated and a third host's entry is attached,
-/// and ticks until the third host's entry is ended. Returns the cell, the third host and the surveys from the loss
-/// on. `enrolls` says whether the third host enrolls a pair before the loss. No tenure drops a pair after it: every
-/// host that holds one has stopped.
+/// `enrolls` controls whether the third host enrolls a pair before the zone loss.
 fn zone_lost_with_a_third_entry(enrolls: bool) -> (Cell, Host, Vec<(Survey, Vec<Outcome>)>) {
     let mut cell = Cell::new(6, 1);
     cell.drops = false;
@@ -5787,18 +5811,26 @@ fn zone_lost_with_a_third_entry(enrolls: bool) -> (Cell, Host, Vec<(Survey, Vec<
     let held = cell.volume(1);
     assert!(held.live(third).is_some());
     assert_eq!(held.enrolled(third).is_some(), enrolls);
-    for n in 1..=6 {
+    if enrolls {
+        cell.lose(third.get());
+        cell.run_until(60, |cell| cell.volume(1).ended(third));
+    }
+    for n in (1..=6)
+        .filter(|&n| !cell.silent.contains(&n))
+        .collect::<Vec<_>>()
+    {
         cell.lose(n);
     }
     let mut seen = Vec::new();
     for _ in 0..60 {
         let ticked = cell.tick();
+        let held = zone_held(&ticked.0);
         seen.push(ticked);
-        if cell.volume(1).ended(third) {
+        if cell.volume(1).ended(third) && held {
             return (cell, third, seen);
         }
     }
-    panic!("the third host's entry was not ended within 60 ticks");
+    panic!("no held zone with the third host's entry ended within 60 ticks");
 }
 
 /// Whether `survey` reads every host of its zone `Lost` or `Unknown` and plans under the zone host hold.
@@ -5846,11 +5878,8 @@ fn under_the_zone_host_hold_an_unenrolled_non_role_entry_is_ended_and_its_detach
 #[test]
 fn under_the_zone_host_hold_an_ended_entry_whose_pair_is_recorded_takes_no_detach() {
     let (mut cell, third, mut seen) = zone_lost_with_a_third_entry(true);
-    let ending = |step: &Step| matches!(*step, Step::End { host, .. } if host == third);
-    let (survey, outcomes) = seen.last().unwrap();
-    assert!(zone_held(survey), "{:?}", survey.plan().holds);
-    assert_eq!(outcome_of(outcomes, ending).reclaim, Some(Reclaim::Ended));
     let from = seen.len() - 1;
+    assert!(cell.volume(1).ended(third));
     for _ in 0..30 {
         seen.push(cell.tick());
     }

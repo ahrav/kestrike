@@ -1642,13 +1642,17 @@ fn a_fence_made_in_a_step_that_outlasts_its_tick_behind_a_peer_s_detach_holds_th
 }
 
 fn takeover_marks(cell: &Cell, lost: &Lost) {
+    mark_owner(cell.store(), lost.active, lost.owner);
+}
+
+fn mark_owner(store: &Shared, active: VolumeId, owner: Host) {
     use crate::failover::records::ERA;
-    super::super::actuate::plant_record(cell, lost.active, |held| {
-        let seq = held.live(lost.owner).expect("the owner's live entry");
+    super::super::actuate::plant_stored(store, active, |held| {
+        let seq = held.live(owner).expect("the owner's live entry");
         let entry = held.events.iter_mut().find(|entry| entry.seq == seq);
         entry.unwrap().kind = EventKind::Ended;
-        held.push(EventKind::Detach, lost.owner, ERA).unwrap();
-        assert!(held.deposed(lost.owner).is_some());
+        held.push(EventKind::Detach, owner, ERA).unwrap();
+        assert!(held.deposed(owner).is_some());
     });
 }
 
@@ -3255,3 +3259,6 @@ fn a_second_loop_behind_its_own_detach_reads_a_mark_of_another_clock_as_kept_evi
     assert!(!behind.contains(&(false, fence)), "{behind:?}");
     assert!(flip_at >= detached + TICK_US + 2 * SETTLE_US);
 }
+
+#[path = "replace_order.rs"]
+mod order;

@@ -339,14 +339,13 @@ fn the_38_runs_are_the_recorded_rows_in_order() {
 }
 
 #[test]
-fn each_reclaim_rooted_run_is_a_run_and_each_run_on_the_reused_key_recipe_is_listed() {
-    for name in RECLAIM_ROOTED_RUNS {
-        assert!(RUNS.iter().any(|run| run.0 == name), "{name} names no run");
-    }
-    let on_reused_key: Vec<&str> = RUNS
+fn each_run_is_reclaim_rooted_exactly_where_its_first_action_needs_a_serving_owner() {
+    let from_init = ["start(", "requestFlip", "foreignAttach("];
+    let opens = |first: &str| from_init.iter().any(|action| first.starts_with(action));
+    let rooted: Vec<&str> = RUNS
         .iter()
-        .filter(|(_, recipe, _)| recipe.starts_with(&REUSED_KEY))
+        .filter(|(_, recipe, _)| !opens(&recipe[0]))
         .map(|(name, _, _)| *name)
         .collect();
-    assert_eq!(on_reused_key, RECLAIM_ROOTED_RUNS);
+    assert_eq!(rooted, RECLAIM_ROOTED_RUNS);
 }
