@@ -503,4 +503,6 @@ fn the_history_of_a_count_of_keys_is_a_power_of_two_of_groups_of_eight_slots_and
     for (keys, groups) in by_hand {
         assert_eq!(history(keys), Some(groups * 392 + paged), "{keys}");
     }
+    assert_eq!(history(1 << 58), None, "392 << 56 passes 64 bits");
+    assert_eq!(history(u64::MAX), None);
 }
