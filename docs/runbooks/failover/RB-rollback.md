@@ -247,8 +247,9 @@ recorded end; a published checkpoint whose cut passes the suffix ends that state
 A rollback below a build that holds a warm load's unit total to the entries it restores is unsupported while a
 shard record holds a history that only such a build opens. A build with that rule counts no unit for an entry
 its conversion omits, one with the absent expiry pair, one expired at the load's reading or one that the
-coverage covers, so its tenure fills the units the omission freed and its next load restores those fills and
-omits the entry again ([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load)).
+coverage covers, so its tenure fills the units the omission freed, and a later load that omits the entry again
+restores those fills with no unit counted for it
+([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load)).
 A build without this rule counts the units of every entry of the final set ahead of its conversion, the entries
 its conversion then omits among them. Over a history that a build with the rule opens, one whose checkpoint rows
 and suffix inserts together hold more units than the pool's capacity while the entries the load restores fit it,
