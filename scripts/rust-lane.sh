@@ -487,6 +487,7 @@ on_error() {
 }
 
 RC11_SETS=(rc11 aarch64)
+LINKED_SET=
 
 # Clear prior results before installing the trap so an interrupted run cannot inherit credit from an earlier run.
 EARLIER=()
@@ -496,10 +497,10 @@ case ${1:-} in
     EARLIER=("$RECORD" receipt.json credit.json failure.txt)
     for set in "${RC11_SETS[@]:1}"; do
       if [ -L "$EVIDENCE/$set" ]; then
-        printf 'rc11: the evidence directory of the set %s is a symbolic link: %q\n' "$set" "$EVIDENCE/$set" >&2
-        exit 2
+        LINKED_SET=$set
+      else
+        EARLIER+=("$set/$RECORD" "$set/receipt.json")
       fi
-      EARLIER+=("$set/$RECORD" "$set/receipt.json")
     done
     ;;
   verus) EARLIER=("$RECORD" receipt.json credit.json failure.txt) ;;
@@ -511,6 +512,10 @@ if [ "${#EARLIER[@]}" -gt 0 ]; then
   for earlier in "${!EARLIER[@]}"; do EARLIER[earlier]=$EVIDENCE/${EARLIER[earlier]}; done
   unlinked=$(set +h; command -p rm -f -- "${EARLIER[@]}" 2>&1) \
     || fail "the lane could not unlink an earlier run's records in the evidence, which its summary reads, and starts no run: ${unlinked//$'\n'/; }"
+fi
+if [ -n "$LINKED_SET" ]; then
+  printf 'rc11: the evidence directory of the set %s is a symbolic link: %q\n' "$LINKED_SET" "$EVIDENCE/$LINKED_SET" >&2
+  exit 2
 fi
 trap on_signal TERM INT
 

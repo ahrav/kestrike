@@ -145,6 +145,17 @@ fn each_recorded_rc11_command_is_the_command_herd7_received() {
     }
     ran.sort();
     assert_eq!(stems(&received, ".argv"), ran);
+    let identified = parsed(&lane.path("evidence/aarch64/identity.json"));
+    let Value::Object(closure) = member(&identified, "closure") else {
+        panic!("the identity's closure is an object");
+    };
+    let models: Vec<String> = closure.iter().map(|(name, _)| name.to_string()).collect();
+    assert_eq!(models, ["aarch64.cat", "stdlib.cat"]);
+    let k0 = checkout("verification/aarch64/litmus/K0-clock-writer-fenced.litmus");
+    assert_eq!(
+        member(member(&identified, "tests"), "K0-clock-writer-fenced"),
+        &Value::String(super::digest(&k0).into())
+    );
 }
 
 /// `checker_lane` runs the rc11 lane in a fixture tree with a stand-in `herd7` that runs `resolve`
@@ -306,17 +317,20 @@ fn a_checker_run_stopped_in_its_first_lock_digest_is_summarized_red_behind_a_cre
 #[test]
 fn an_rc11_run_ends_at_a_linked_set_directory_with_the_records_behind_the_link_kept() {
     let lane = Lane::new();
-    let (root, archive) = (lane.path("root"), lane.path("archive"));
-    made(&root);
-    written(&root.join("Cargo.lock"), "# tracked\n");
+    let (root, archive) = (planted(&lane), lane.path("archive"));
     made(&archive);
     let records = ["report.json", "receipt.json"];
     for record in records {
         written(&archive.join(record), EARLIER);
     }
-    made(&lane.path("evidence"));
     let linked = lane.path("evidence/aarch64");
     symlink(&archive, &linked).expect("the link is made");
+    let summary = ["summary", "rc11"];
+    let earlier = summarized(&lane, &summary);
+    assert!(
+        earlier.contains("### RC11 litmus oracle: credited"),
+        "the earlier run: {earlier}"
+    );
     let step = lane.run_within(
         lane.lane(&root, &checkout(SCRIPT), &["rc11"]),
         Duration::from_secs(120),
@@ -335,6 +349,17 @@ fn an_rc11_run_ends_at_a_linked_set_directory_with_the_records_behind_the_link_k
             "rc11: the evidence directory of the set aarch64 is a symbolic link: {}\n",
             lane.quoted(&linked)
         )
+    );
+    for name in JUDGED.into_iter().chain(["failure.txt"]) {
+        assert!(
+            !exists(&lane.path("evidence").join(name)),
+            "{name} of the earlier run stands behind the refusal"
+        );
+    }
+    let refused = summarized(&lane, &summary);
+    assert!(
+        refused.contains("### RC11 litmus oracle: red") && !refused.contains(": credited"),
+        "the refused run: {refused}"
     );
 }
 
@@ -395,6 +420,8 @@ fn an_rc11_run_unlinks_its_record_names_ahead_of_its_runs_and_writes_through_no_
         evidence.join("herd-Z9-retired.txt"),
         set.join("herd-K9-retired.txt"),
         set.join("herd-K9-retired.exit"),
+        set.join("report.json"),
+        set.join("receipt.json"),
     ];
     for stale in &retired {
         written(stale, "an earlier run\n");
