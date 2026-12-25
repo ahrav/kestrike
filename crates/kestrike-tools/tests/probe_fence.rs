@@ -749,9 +749,12 @@ fn a_command_that_stops_under_the_tool_s_trace_ends_the_tool_with_no_receipt() {
 }
 
 /// A SIGTERM, SIGINT or SIGHUP that reaches the tool while its probe waits ends the tool with
-/// status 128 plus the signal's number and one line of cause, inside the bound of the run, with
+/// status 128 plus the signal's number and one line of cause, inside the bound of a wait, ten
+/// seconds, which stands below the tool's own 120 seconds on a command, with
 /// no entry in the fences' receipt directory, where a receipt of an earlier attempt stood ahead
-/// of the run. The command the tool started no longer runs. The stand-in probe writes its own
+/// of the run. The line names the signal and does not read `ahead of its removal`, the words by
+/// which the chaos guide tells an ending that left the earlier receipt. The command the tool
+/// started no longer runs. The stand-in probe writes its own
 /// `/proc` record to a marker and waits for a line of the case's gate, which the case never
 /// writes; a case that fails ahead of the stand-in's guard drops the gate, which ends the
 /// read of a stand-in that waits on it: the sleeper of ten minutes that such a case left is
@@ -761,7 +764,8 @@ fn a_command_that_stops_under_the_tool_s_trace_ends_the_tool_with_no_receipt() {
 /// tool as its parent. A process descriptor names one process for good, so the answer the case
 /// reads through it behind the tool's end, that the process is reaped, is that stand-in's, and no
 /// process that takes its id later can give or withhold it. A tool with no handler ends by the
-/// signal with no status and leaves the stand-in waiting.
+/// signal with no status and leaves the stand-in waiting, and a tool that ends its probe only
+/// at its own limit ends behind the wait.
 #[test]
 fn a_signal_to_the_tool_ends_the_command_it_started_and_leaves_no_receipt() {
     adopting();
@@ -792,7 +796,12 @@ fn a_signal_to_the_tool_ends_the_command_it_started_and_leaves_no_receipt() {
             waiting.child_of(tool.id()),
             "signal {signal}: the record at the marker is that of a child of the tool"
         );
+        let ending = tool.pinned();
         send(tool.id(), signal);
+        assert!(
+            waited(|| ending.ended()),
+            "signal {signal}: the tool ends inside the bound"
+        );
         let run = finished(tool);
         let cause = run.stderr.as_str();
         assert_eq!(
@@ -801,6 +810,11 @@ fn a_signal_to_the_tool_ends_the_command_it_started_and_leaves_no_receipt() {
             "signal {signal}: {cause}"
         );
         assert!(one_line(cause), "signal {signal}: {cause}");
+        let named = format!("signal {signal} ");
+        assert!(
+            cause.contains(&named) && !cause.contains("ahead of its removal"),
+            "signal {signal}: {cause}"
+        );
         assert_eq!(receipts(&tree.0), NONE, "signal {signal}");
         assert!(waiting.reaped(), "signal {signal}: the stand-in is reaped");
     }
