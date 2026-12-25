@@ -20,7 +20,8 @@
 //! line's `session` is the session the volume opened under, zero for a
 //! bootstrap that never opened, and its `tenure_session` is the session the
 //! run's serving authority holds, taken from the soak store before attach. [`Soak::close`]
-//! cuts the window in progress, releases every held lease, polls terminals and overdue reads,
+//! releases every held lease, performs read-back, cuts the window if a step ran or an entry settled since the
+//! last cut, polls terminals and overdue reads,
 //! requests cancellation of every live read, then closes the
 //! volume until it quiesces within its patience; a stop the volume does not
 //! prove leaves the receipt counting the commands the table still owns.
@@ -39,14 +40,16 @@ mod open;
 mod output;
 #[cfg(test)]
 mod output_tests;
-mod policy;
 mod partial;
+mod policy;
 
 use monitor::{Publication, Read};
 #[cfg(test)]
 mod bound_tests;
 #[cfg(test)]
 mod full_ledger_tests;
+#[cfg(test)]
+mod held_lease_tests;
 #[cfg(test)]
 mod monitor_tests;
 #[cfg(test)]
@@ -1677,7 +1680,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         }
     }
 
-    /// `close` cuts the window when a step ran or an entry settled since the last cut, and releases every held lease.
+    /// `close` releases every held lease, reads back, and cuts the window when a step ran or an entry settled since the last cut.
     /// `close` polls once before requesting read cancellation. Live reads and the open fill share one `patience` window to drain. The volume gets a separate `patience` window to quiesce.
     ///
     /// At entry, `close` records [`SoakFailure::Unrenewed`] only when
@@ -1706,11 +1709,12 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         self.pause();
         #[cfg(test)]
         AT_ENTRY.set(false);
+        // Releasing the workload's leases makes their lease rights available to read-back lookups.
+        let _ = self.release(self.leases.len());
         let read_back = self.read_back();
         if self.stepped > 0 || self.settled > 0 {
             self.checkpoint();
         }
-        let _ = self.release(self.leases.len());
         self.poll();
         for at in 0..self.reads.len() {
             self.cancel(at);
