@@ -22273,6 +22273,24 @@
       "reference": "controlled monotonic microsecond samples, per-read admitted_at and deadline, before-control overdue observer and held device tokens"
     },
     {
+      "id": "soak-line-writer-bounds-its-kind-probe-and-its-write-by-one-deadline",
+      "property": "O5.137",
+      "transition": "one line for the soak's bounded line writer (soak::output) over a pipe whose probe of the output's kind, the read of the descriptor's file type, waits at the writer's test hook ahead of that read until the case releases it, with a line bound of 100 ms: the line given to the writer's own entry (said), which builds a sink for it, and the line given to the entry the hardware cases use (soak::complain_within), which calls that one",
+      "invariant": "the bounded line writer bounds the probe of its descriptor's kind and the write of a line by one deadline: the sink is built with the kind unread and its build waits for no probe, so the caller's wait from ahead of the sink's build to the line's end is no shorter than the line's bound and stays below five seconds, the time the stand-in holds a probe that is not released; the line ends timed out; the output thread alone probes the kind, once, ahead of its first write attempt; once the probe is released the output thread writes no byte of the late line and closes its descriptor; and the entry the hardware cases use returns the same timed-out refusal inside the same bounds on the wait",
+      "job": "workspace",
+      "tests": [
+        "soak::output_tests::a_probe_of_the_output_s_kind_that_stalls_ends_the_line_at_its_bound_and_no_byte_follows_it",
+        "soak::output_tests::the_hardware_cases_entry_refuses_a_line_at_its_bound_while_the_probe_of_the_output_s_kind_stalls"
+      ],
+      "controls": [
+        {
+          "test": "soak::output_tests::negative_control_a_probe_of_the_kind_on_the_calling_thread_holds_the_caller_past_the_line_s_bound",
+          "violation": "the caller waited"
+        }
+      ],
+      "reference": "the clock of the calling thread from ahead of the sink's build to the line's end; the hook's report of the name of each thread that probed the kind; and the pipe's reading end, read to its hang-up. The control gives the same stand-in and the same line to a sink whose descriptor's first attempt, which probes the kind and writes nothing, runs on the calling thread ahead of the output thread and of the line's deadline, so the stand-in holds the caller for five seconds and the case's upper bound on the caller's wait fails. The cases run on a pipe: no file of a network file system or of a file system in user space, and no device, is part of this record"
+    },
+    {
       "id": "soak-missing-has-removal-evidence",
       "property": "soak-missing-has-removal-evidence",
       "transition": "publication, maintenance attribution, invalidation and Missing",
