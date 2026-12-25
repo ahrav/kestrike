@@ -17,7 +17,7 @@ pub(crate) use sigchld::waitable;
 use stage::Stage;
 
 const COPY: &str = "set -C; umask 077; exec /bin/cat > executable";
-pub(crate) const LIMIT: Duration = Duration::from_secs(60);
+pub(crate) const LIMIT: Duration = Duration::from_secs(10);
 const REAP_LIMIT: Duration = Duration::from_secs(10);
 const POLL_INTERVAL: Duration = Duration::from_millis(2);
 const DIAGNOSTIC_LIMIT: u64 = 16 * 1024;
