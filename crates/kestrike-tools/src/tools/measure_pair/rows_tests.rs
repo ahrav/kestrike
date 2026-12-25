@@ -230,6 +230,33 @@ fn a_tally_past_the_sample_limit_is_refused_where_the_bound_would_leave_its_rows
     );
 }
 
+/// For a 95 percent interval, each side qualifies for an order rank when its binomial tail is
+/// at most 1/40. Over 5 samples each tail of the median is 1/32, so its note names both
+/// sides. The lower tail of the 90th percentile is 1/100,000 and its upper tail
+/// 59,049/100,000, so its note names the upper side.
+#[test]
+fn five_samples_give_the_median_no_rank_and_the_90th_percentile_no_upper_rank() {
+    let tally = Tally {
+        expected: 5,
+        others: 0,
+        latencies: vec![30, 10, 50, 20, 40],
+    };
+    let rows = [("hit-latency-p50", P50), ("hit-latency-p90", P90)];
+    let mut figures = Figures {
+        lines: Vec::new(),
+        notes: Vec::new(),
+    };
+    assert_eq!(figures.row_within(&rows, tally, 5), Ok(()));
+    assert!(figures.lines.is_empty(), "neither row holds both ranks");
+    assert_eq!(
+        figures.notes,
+        [
+            "hit-latency-p50: 5 samples give no lower or upper order rank at 95 percent",
+            "hit-latency-p90: 5 samples give no upper order rank at 95 percent",
+        ]
+    );
+}
+
 /// A rehearsal is held to the limit of a latency row's samples as any file is, though it gives
 /// no figure. A driver's run of six steady hits whose header states `debug_assertions` as
 /// `true` is refused under a limit of five samples, by its first row's name, and at a limit of
