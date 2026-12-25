@@ -19,7 +19,9 @@ use super::cell::measure::{
 };
 use super::cell::owner::{Cpus, Cut, cpus, startable};
 use super::cell::phases::{self, Plan, Stretch};
-use super::cell::record::{Binding, LOAD_SOURCE, Provenance, busy_relayed, cell_ended};
+use super::cell::record::{
+    Binding, LOAD_SOURCE, Provenance, RECORD, SAMPLES, busy_relayed, cell_ended,
+};
 use super::cell::said::{entered, said};
 use super::cell::shape::{Arena, Record, VARIABLE};
 use super::cell::state;
@@ -76,9 +78,10 @@ attach_budget_bytes), each replace and invalidation as a row of the samples' for
 one line for the phase: open, the index of its open among the record's opens; rows; issued and ended by word;
 refused by cause; history; absent, the acknowledged invalidations of keys the storage held no entry for;
 restarted; evicted, the evictions of the phase's storage; maintained, the calls and their microseconds by
-result; and elapsed_us, null where the phase did not close. An admitted run removes cell-composed of an earlier
-run ahead of the bind. The judge is measure-composed judge over the workload file, the samples and
-cell-composed.
+result; and elapsed_us, null where the phase did not close. The input check refuses an entry at
+cell-samples.tmp or cell-record.tmp in the state directory, which the run's publication of those two files
+would meet, and leaves it as it is. An admitted run removes cell-composed of an earlier run ahead of the bind.
+The judge is measure-composed judge over the workload file, the samples and cell-composed.
 Exit 0, 1 and 2 are the cell's measure command's; a cell-composed that is not published ends the run with exit 1.";
 
 fn usage(why: &str) -> i32 {
@@ -151,6 +154,14 @@ pub(super) fn checked(var: Var<'_>) -> Result<Checked, String> {
         if path.is_some_and(kept) {
             return Err(format!("KESTRIKE_CELL_{name}"));
         }
+    }
+    if let Some(name) = [SAMPLES, RECORD]
+        .into_iter()
+        .find(|name| state::staged(&state, name))
+    {
+        return Err(format!(
+            "KESTRIKE_CELL_STATE: {name}.tmp: the staging name is occupied or unread"
+        ));
     }
     let limit_us = clock_us()
         .and_then(|first| first.checked_add(inputs.limit_s.checked_mul(1_000_000)?))

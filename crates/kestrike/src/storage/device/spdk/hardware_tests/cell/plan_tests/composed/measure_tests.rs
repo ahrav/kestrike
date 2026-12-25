@@ -75,6 +75,58 @@ fn the_input_check_takes_a_composed_file_and_refuses_a_plain_file_a_step_gate_an
     );
 }
 
+/// `checked` treats a dangling link at `cell-record.tmp` as occupied because publication needs that staging name.
+#[test]
+fn the_input_check_refuses_an_entry_at_the_samples_or_the_record_s_staging_name_and_leaves_it() {
+    let scratch = Scratch::new();
+    let whole = composed_inputs(&scratch);
+    let check =
+        || on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into)).map(drop));
+    let state = scratch.path().join("state");
+    std::fs::create_dir(&state).unwrap();
+    let earlier = ["cell-composed", "cell-record", "cell-samples"];
+    for name in earlier {
+        std::fs::write(state.join(name), "an earlier run's\n").unwrap();
+    }
+    assert_eq!(
+        check(),
+        Ok(()),
+        "the control: no staging name holds an entry"
+    );
+
+    let (record, samples) = (
+        state.join("cell-record.tmp"),
+        state.join("cell-samples.tmp"),
+    );
+    std::os::unix::fs::symlink(scratch.path().join("absent"), &record).unwrap();
+    let refused = "KESTRIKE_CELL_STATE: cell-record.tmp: the staging name is occupied or unread";
+    assert_eq!(check(), Err(refused.to_owned()));
+    let link = identity_of(&record);
+    std::fs::write(&samples, "another writer's staging\n").unwrap();
+    let staged = identity_of(&samples);
+    let refused = "KESTRIKE_CELL_STATE: cell-samples.tmp: the staging name is occupied or unread";
+    assert_eq!(check(), Err(refused.to_owned()));
+
+    assert_eq!(
+        (identity_of(&record), identity_of(&samples)),
+        (link, staged)
+    );
+    let kept = std::fs::read_to_string(&samples).unwrap();
+    assert_eq!(kept, "another writer's staging\n");
+    for name in earlier {
+        let kept = std::fs::read_to_string(state.join(name)).unwrap();
+        assert_eq!(kept, "an earlier run's\n", "{name}");
+    }
+    let names = [
+        earlier[0],
+        earlier[1],
+        "cell-record.tmp",
+        earlier[2],
+        "cell-samples.tmp",
+    ];
+    assert_eq!(listed(&state), names);
+}
+
 #[test]
 fn the_composed_file_is_published_under_its_name_with_a_sealed_copy_and_an_earlier_one_is_removed()
 {
