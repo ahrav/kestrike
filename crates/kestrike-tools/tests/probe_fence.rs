@@ -835,11 +835,13 @@ fn queued(reader: &io::PipeReader) -> usize {
 /// its `/proc` record and waits for a line of the case's gate, which the case never writes, and
 /// a SIGTERM reaches the tool while it waits. Where the case reads nothing from the pipe, the
 /// tool ends inside the bound of a wait with status 128 plus the signal's number, nothing on
-/// standard output and no entry in the fences' receipt directory; the stand-in is reaped, and
+/// standard output and no entry in the fences' receipt directory; the stand-in is reaped, the
+/// probe that is refused does not start, and
 /// the pipe holds the filler alone: the tool dropped its line. In the control the case reads
 /// the filler ahead of the signal, and the tool ends with the same status and its one line in
 /// the pipe. A tool whose line goes through a write that retries an interrupted call reaps its
-/// command and does not end in the first row, since its handlers only record the signal.
+/// command and does not end in the first row, since its handlers only record the signal, and a
+/// tool that goes on to its probe behind an identity the signal ended starts it in both rows.
 #[test]
 fn a_signal_ends_the_tool_whose_line_waits_on_a_pipe_that_takes_nothing() {
     adopting();
@@ -903,6 +905,7 @@ fn a_signal_ends_the_tool_whose_line_waits_on_a_pipe_that_takes_nothing() {
         );
         assert_eq!(receipts(&tree.0), NONE, "{row}");
         assert!(waiting.reaped(), "{row}: the identity is reaped");
+        assert_eq!(made(&tree.0), NONE, "{row}: the probe started");
         let held = queued(&reader);
         if read {
             let mut line = vec![0; held];
