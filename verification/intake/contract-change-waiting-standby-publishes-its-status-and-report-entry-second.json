@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-waiting-standby-publishes-its-status-and-report-entry-second",
+  "kind": "contract-change",
+  "changed": "The invariant of waiting-standby-publishes-its-status-and-report-entry. A waiting takeover's status carries the clock reading its attempt's age was sampled at (Status::sampled_us), a republication keeps that reading, and the agent adds the time since it to the age it seals; before, the age left out the time between the sample and the publication. The status link's version is 6, which the transition of agent-orders-a-volume-s-statuses-by-incarnation names.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "waiting-standby-publishes-its-status-and-report-entry",
+    "reason": "host::agent::tests::a_waiting_standby_s_takeover_age_counts_from_the_clock_reading_it_was_sampled_at publishes the status a turn behind its sample and asserts the age from the sample, and host::standby_tests::a_republished_takeover_attempt_carries_its_age_with_the_clock_reading_of_the_role_read holds the reading across republications."
+  }
+}

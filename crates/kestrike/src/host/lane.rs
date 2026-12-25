@@ -42,9 +42,9 @@ use std::thread::{Scope, ScopedJoinHandle};
 use super::gate::HostGate;
 use crate::failover::attachments::{ControlPlane, Unlisted};
 use crate::failover::evidence::Pair;
-use crate::failover::flip::{VolumeMismatch, volume_state};
+use crate::failover::flip::volume_state;
 use crate::failover::reconcile::StandbyGate;
-use crate::failover::records::{Host, ShardRecord, VolumeId, VolumeRecord};
+use crate::failover::records::{Host, ShardRecord, VolumeId, VolumeRecord, VolumeState};
 use crate::failover::retire::{Stale, Target};
 use crate::net::ownership::Shard;
 use crate::storage::checkpoint::{
@@ -385,11 +385,7 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
                 true => Ok(()),
                 false => (client.read::<VolumeRecord>(Key::Volume(read.value().active))).and_then(
                     |volume| {
-                        let (held, owner) = (volume.value(), read.value().owner);
-                        let foreign =
-                            volume_state(read.value(), held) == Err(VolumeMismatch::ForeignShard);
-                        let deposing = held.ended(owner) && held.deposed(owner).is_none();
-                        (!foreign && held.enrolled(target).is_some() && !deposing)
+                        transferable(read.value(), volume.value(), target)
                             .then_some(())
                             .ok_or(StoreError::Stale(Stale::Target))
                     },
@@ -417,6 +413,12 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
         Job::Mark => Done::Marked,
     };
     contain(run).unwrap_or(Done::Panicked)
+}
+
+pub(crate) fn transferable(record: &ShardRecord, held: &VolumeRecord, target: Host) -> bool {
+    let active = volume_state(record, held) == Ok(VolumeState::Active);
+    let mut owned = (held.pairs.iter()).filter(|recorded| recorded.host == record.owner);
+    active && held.enrolled(target).is_some() && owned.any(|recorded| held.preemptable(recorded))
 }
 
 /// [`Job::Publish`] carries the inputs for [`checkpoint::publish`] to the lane thread.
