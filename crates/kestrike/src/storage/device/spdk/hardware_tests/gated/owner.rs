@@ -665,7 +665,8 @@ fn store_code(error: &StoreError) -> String {
 }
 
 /// The code of an exit: the name of its report label behind `Exit::`, with its refusal behind `Exit::Refused` and
-/// its kind behind `Exit::Rerun`, so a record tells one refusal from another and one rerun from another.
+/// its kind behind `Exit::Rerun`, so an ending that this code names tells one refusal from another and one rerun
+/// from another.
 fn exit_code(exit: &Exit) -> String {
     match exit {
         Exit::Refused(refusal) => format!("{} {refusal:?}", ended_code(Ended::Refused)),

@@ -50,9 +50,11 @@ fn a_refused_volume_attach_is_coded_by_its_fault_and_a_held_load_by_its_open_rea
     );
 }
 
-/// The ending of a refused open is coded by its rerun's kind, for each kind of the table the exit's cases keep by
-/// hand, so its record tells one rerun from another. The codes are written by hand, and the match on the kind is
-/// exhaustive, so a kind with no code stops the build.
+/// The ending of a refused open whose code is its exit's is coded by the rerun's kind, for each kind of the table
+/// the exit's cases keep by hand, so that code tells one rerun from another. An ending that another value codes
+/// keeps the kind elsewhere: a fallen bring-up is coded by its open reason and carries the exit's code as its
+/// reason, and a failed record write is coded as a fault. The codes are written by hand, and the match on the
+/// kind is exhaustive, so a kind with no code stops the build.
 #[test]
 fn a_rerun_is_coded_by_its_kind_for_every_kind_of_the_exit_s_table() {
     for kind in RERUNS {

@@ -2756,7 +2756,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             .receive(self.receive, &mut self.scratch, &mut self.meta);
         let got = match received {
             Ok(got) => got,
-            // The burst logic leaves a down or lost link as it is, so a transport it reports closed carries no datagram for the rest of the attach, which the tenure's exit reads. A reported failure took nothing on this call and says nothing of the next one.
+            // A transport that returns `Closed` from a receive carries no datagram again (`DatagramError::Closed`): the burst logic leaves a down or lost link as it is. The tenure's exit reads the flag. A reported failure took nothing on this call and says nothing of the next one.
             Err(DatagramError::Closed) => {
                 self.transport_closed = true;
                 0
