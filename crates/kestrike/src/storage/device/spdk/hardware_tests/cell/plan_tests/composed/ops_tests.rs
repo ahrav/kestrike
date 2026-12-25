@@ -378,3 +378,51 @@ fn a_restarted_fill_that_ends_at_once_and_a_mutation_of_its_key_that_ends_in_the
     assert_eq!(taken(&ended, Op::Invalidate, 1), None);
     assert_eq!(taken(&ended, Op::Fill, 1), Some(Word::Fill));
 }
+
+#[test]
+fn an_invalidation_that_ends_in_error_at_its_start_revokes_no_write_of_its_key() {
+    for (older, word) in [(fill(1, 1), Word::Fill), (fill(1, 2), Word::Replace)] {
+        let ended = |ran: &Looped, word: Word| -> Vec<Outcome> {
+            let of_the_word = (ran.samples.iter()).filter(|(held, _)| *held == word);
+            of_the_word.map(|(_, sample)| sample.outcome).collect()
+        };
+        let rows = [older, row(Op::Invalidate, 1, 1)];
+        let answers: [(u64, &[Answer]); 1] = [(
+            1,
+            &[
+                Answer::Later(2, Outcome::Error),
+                Answer::Now(Outcome::Error),
+            ],
+        )];
+        let ran = looped(&rows, &answers, false);
+        assert_eq!(ran.ran.as_ref().err(), None, "{word:?}");
+        assert_eq!(ended(&ran, word), [Outcome::Error]);
+        assert_eq!(ended(&ran, Word::Invalidate), [Outcome::Error], "{word:?}");
+        assert!(ran.tally.refused.is_empty(), "{:?}", ran.tally.refused);
+
+        let rows = [older, row(Op::Invalidate, 1, 1), row(Op::Invalidate, 1, 1)];
+        let accepted: [(u64, &[Answer]); 1] = [(
+            1,
+            &[
+                Answer::Later(3, Outcome::Error),
+                Answer::Later(1, Outcome::Acked),
+                Answer::Now(Outcome::Error),
+            ],
+        )];
+        let ran = looped(&rows, &accepted, false);
+        assert_eq!(ran.ran.as_ref().err(), None, "{word:?}");
+        assert_eq!(ended(&ran, word), [Outcome::Refused]);
+        assert_eq!(
+            ended(&ran, Word::Invalidate),
+            [Outcome::Acked, Outcome::Error]
+        );
+        let causes: Vec<(&str, u64)> = (ran.tally.refused.iter())
+            .map(|(cause, &times)| (cause.as_str(), times))
+            .collect();
+        assert_eq!(
+            causes,
+            [("revoked", 1)],
+            "{word:?}: the accepted invalidation stays on record behind the one that failed"
+        );
+    }
+}

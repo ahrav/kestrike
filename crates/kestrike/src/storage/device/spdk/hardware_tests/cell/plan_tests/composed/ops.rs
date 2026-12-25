@@ -317,7 +317,7 @@ impl<O: Ops> Ops for Counted<'_, '_, O> {
             absent,
         };
         let started = self.ops.start(id, request);
-        if word == Word::Invalidate && started != Some(Outcome::Refused) {
+        if word == Word::Invalidate && matches!(started, None | Some(Outcome::Acked)) {
             self.invalidated.insert(request.key, self.sequence);
         }
         match started {
