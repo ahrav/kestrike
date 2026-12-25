@@ -16,7 +16,7 @@
 
 use std::cell::Cell;
 use std::ffi::OsString;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -1644,7 +1644,7 @@ fn an_unwritten_line_takes_the_status_of_every_end_but_a_short_start_a_mark_and_
     }
 }
 
-/// The report of a child whose handoffs stand and whose standard output took all it can.
+/// The report of a child whose handoffs stand and whose standard output's handoff refused a line.
 const ARMED: &str = "armed";
 /// The case whose child's standard output is a pipe nobody reads.
 const PIPE_CASE: &str = "run::tests::a_run_whose_standard_output_is_an_unread_pipe_ends_on_its_stop_request_with_its_status";
@@ -1684,33 +1684,72 @@ fn open_line() -> String {
     format!("open volume=vol-0123456789abcdef0 incarnation=1 refused {cause}\n")
 }
 
+/// Fills `pipe` until it takes not one byte more, and leaves it blocking, as it stood.
+fn filled(pipe: &io::PipeWriter) {
+    let fd = pipe.as_raw_fd();
+    // SAFETY: `fd` is the open descriptor of `pipe`, and each call reads or sets its status flags alone.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    assert!(flags >= 0, "the pipe's status flags are read");
+    // SAFETY: as above.
+    let set = unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) };
+    assert_eq!(set, 0, "the pipe refuses a write it cannot take");
+    for bytes in [[b'.'; 4096].as_slice(), b"."] {
+        loop {
+            match { pipe }.write(bytes) {
+                Ok(_) => {}
+                Err(full) if full.kind() == io::ErrorKind::WouldBlock => break,
+                Err(error) => panic!("the pipe's fill: {error}"),
+            }
+        }
+    }
+    // SAFETY: as above.
+    let unset = unsafe { libc::fcntl(fd, libc::F_SETFL, flags) };
+    assert_eq!(
+        unset, 0,
+        "the pipe blocks a write it cannot take, as it stood"
+    );
+}
+
+/// What the handoffs of a child wrote to `said`, the reading end of the pipe that stood as the child's
+/// standard error while they were made: every writing end but the drain thread's is closed, and that
+/// thread closed its own at its end.
+fn heard(mut said: io::PipeReader) -> String {
+    let mut text = String::new();
+    let read = said.read_to_string(&mut text);
+    read.expect("standard error's lines are text");
+    text
+}
+
 /// The run's process side in a child whose standard output is a pipe nobody reads, from the handoffs to the
-/// status: the two handoffs over the process's streams as they stand, the stop guard, open lines until the
-/// full pipe holds the drain thread and every further line is refused, the stop request, and the run's end
-/// over the handoffs. The binary's entry sets the write signals ignored ahead of the word; this child sets
-/// them as that entry does.
+/// status: a pipe the child filled itself, so that it takes not one byte of a line, as its standard output
+/// and a pipe of its own as its standard error while the two handoffs are made over the process's streams;
+/// the stop guard; open lines until the handoff refuses one, which it does once its queue is full behind
+/// the drain thread's first write; the stop request; and the run's end over the handoffs. Standard error
+/// then holds the run's last line and the line that names standard output's tally: one line refused and
+/// none written. The binary's entry sets the write signals ignored ahead of the word; this child sets them
+/// as that entry does.
 fn piped() {
     let (unread, writer) = io::pipe().expect("a pipe");
+    filled(&writer);
+    let (said, saying) = io::pipe().expect("a pipe");
     kestrike::native::ignore_write_signals().expect("the signals' dispositions");
     let lines = {
         let _piped = swapped(writer.as_fd(), io::stdout().as_fd());
+        let _said = swapped(saying.as_fd(), io::stderr().as_fd());
         Lines::standard().expect("the handoffs")
     };
-    drop(writer);
+    drop((writer, saying));
     let stop = LabStop::install().expect("the stop guard");
     let line = open_line();
     assert_eq!(line.len(), 200);
-    let mut refusing = None::<Instant>;
-    loop {
-        let offering = Instant::now();
-        match (&lines.out).write(line.as_bytes()) {
-            Ok(_) => refusing = None,
-            Err(_) if offering - *refusing.get_or_insert(offering) > Duration::from_millis(300) => {
-                break;
-            }
-            Err(_) => std::thread::sleep(Duration::from_millis(1)),
-        }
-    }
+    let offers = 0..1_000;
+    let taken = offers
+        .take_while(|_| (&lines.out).write(line.as_bytes()).is_ok())
+        .count();
+    assert!(
+        (1..1_000).contains(&taken),
+        "the handoff took {taken} lines ahead of its first refusal"
+    );
     child::report(ARMED);
     let bound = Instant::now() + Duration::from_secs(30);
     while !stop.flag().load(Ordering::Acquire) {
@@ -1723,6 +1762,16 @@ fn piped() {
     let ending = Instant::now();
     let status = finished(End::Stopped, "ended stopped: Stopped", lines);
     let within = ending.elapsed().as_secs();
+    let text = heard(said);
+    let unwritten = format!(
+        "kestrike-owner: run: ended stopped: Stopped\nkestrike-owner: run: a line was not written whole: \
+         standard output Tally {{ taken: {taken}, refused: 1, written: 0, failed: 0 }}, standard error \
+         Tally {{ taken: 1, refused: 0, written: "
+    );
+    assert!(
+        text.starts_with(&unwritten) && text.lines().count() == 2,
+        "{text}"
+    );
     child::report(&format!("ended {status} within {within}"));
     drop((stop, unread));
 }
@@ -1757,21 +1806,34 @@ fn file_at_its_limit(tag: &str) -> (PathBuf, std::fs::File, u64) {
     (path, file, size)
 }
 
-/// The run's process side in a child whose standard output is a regular file at its soft size limit: with
-/// the signals ignored the open line's write fails as a write, the handoff counts the line as failed, the
-/// process goes on, the file keeps its size, and the end's status says that a line was not written whole.
+/// The run's process side in a child whose standard output is a regular file at its soft size limit and
+/// whose standard error is a pipe of its own while the handoffs are made: with the signals ignored the open
+/// line's write fails as a write, the handoff counts the line as failed, the process goes on, the file
+/// keeps its size, and the end's status says that a line was not written whole. Standard error holds the
+/// run's last line and the line that names standard output's tally: one line taken, and failed.
 fn limited() {
     let (path, file, size) = file_at_its_limit("run");
+    let (said, saying) = io::pipe().expect("a pipe");
     kestrike::native::ignore_write_signals().expect("the signals' dispositions");
     let lines = {
         let _filed = swapped(file.as_fd(), io::stdout().as_fd());
+        let _said = swapped(saying.as_fd(), io::stderr().as_fd());
         Lines::standard().expect("the handoffs")
     };
+    drop(saying);
     (&lines.out)
         .write_all(open_line().as_bytes())
         .expect("the handoff takes the line");
     let status = finished(End::Stopped, "ended stopped: Stopped", lines);
     assert_eq!(file.metadata().expect("the file's size").len(), size);
+    let text = heard(said);
+    let unwritten = "kestrike-owner: run: ended stopped: Stopped\nkestrike-owner: run: a line was not \
+                     written whole: standard output Tally { taken: 1, refused: 0, written: 0, failed: 1 }, \
+                     standard error Tally { taken: 1, refused: 0, written: ";
+    assert!(
+        text.starts_with(unwritten) && text.lines().count() == 2,
+        "{text}"
+    );
     child::report(&format!("ended {status}"));
     std::fs::remove_file(&path).expect("the case's file is removed");
 }
@@ -1845,8 +1907,10 @@ fn supervised(id: &str, armed: Option<&str>) -> Vec<String> {
 }
 
 /// A run whose standard output is a pipe nobody reads still ends on its stop request: no offer of an open
-/// line waits for the pipe, the lines it cannot take are refused, the end waits for the stuck drain thread no
-/// longer than its bound, and the status is the one for a line that was not written whole ([`piped`]).
+/// line waits for the pipe, the line its handoff cannot take is refused, the end waits for the stuck drain
+/// thread no longer than its bound, the status is the one for a line that was not written whole, and the
+/// run's last line and the line of the tallies stand on standard error ([`piped`]). Handoffs made with the
+/// two streams exchanged, whose last lines go to the pipe nobody reads, fail it there.
 #[test]
 fn a_run_whose_standard_output_is_an_unread_pipe_ends_on_its_stop_request_with_its_status() {
     if child::is_child(PIPE_CASE) {
@@ -1868,7 +1932,9 @@ fn a_run_whose_standard_output_is_an_unread_pipe_ends_on_its_stop_request_with_i
 }
 
 /// A run whose standard output is a regular file at its soft size limit goes on behind the refused write
-/// and ends with the status for a line that was not written whole ([`limited`]).
+/// and ends with the status for a line that was not written whole, and its last line and the line of the
+/// tallies stand on standard error ([`limited`]). Handoffs made with the two streams exchanged, whose open
+/// line then goes to standard error and whose last lines meet the limit, fail it there.
 #[test]
 fn a_run_whose_standard_output_is_a_file_at_its_size_limit_ends_with_the_unwritten_status() {
     if child::is_child(LIMIT_CASE) {
