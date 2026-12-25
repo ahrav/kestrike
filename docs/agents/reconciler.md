@@ -905,8 +905,16 @@ moved behind its survey waits `RowMismatch` and returns its write. A host
 whose own row a statement contradicts takes no new reservation
 (`Zone::opens`): the plan passes over it for another host, a slot already
 reserved on it keeps its host and parks its first record in
-`Plan::mismatched` with no blocker on the shard's row, so each tick reads
-`Alarm(RowMismatch)` on its `RecordAttach` (`Zone::enroll`), a recorded
+`Plan::mismatched`, so each tick reads `Alarm(RowMismatch)` on its
+`RecordAttach` while the shard's row reads `NoEligibleHost`, the blocker
+that the published status carries (`Zone::enroll`). The slot's earlier
+checks stand first: a slot host whose instance the listing shows, or whose
+report's era is below `MIN_ERA`, reads `NoEligibleHost` with no line
+(`Zone::vacant`), and a record that the listing refuses as well reads
+`Alarm(Binding)` with no blocker (`Plan::parked`), since one function
+names the cause in the order in which the record's writer asks
+(`Zone::unlisted`). A slot host that displaces a live named standby keeps
+the held record and its line. A recorded
 slot host whose report comes to contradict its row takes no attach
 request, its `Attach` step reading `Alarm(RowMismatch)`
 (`ZoneLoop::attach`), and the plan

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 34 |
+| Revision | 35 |
 | Status | DRAFT |
 | Outcome | The stall's cause is named and removed by the act its section states, and the loop's own reclamation frees the slot; this runbook has no reclaim command. |
 | Applies to / excludes | A shard whose standby attach is closed by an attach bound, and the three stalls an operator can act on. Excludes a full census ([RB-census](RB-census.md)). |
@@ -345,7 +345,12 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
       of the fence on reads `Alarm(Fence)` beside `Alarm(RowMismatch)`, which raises the fence's
       page. The alarm ends when the report states the row's instance, when the listed instance of
       an ended entry's row detaches, or when the report is older than the fresh window; the reads
-      and the escalation are those of the fourth cause. An `Attach` of a slot's host that reads
+      and the escalation are those of the fourth cause, with one widening: the refusal reads the
+      report of every host of the zone, so read the `instance` of each reporting host of the zone
+      and not of the record's hosts alone, since a report of a host with no entry that states a
+      row's instance contradicts that row as well. While the alarm stands the shard's `Replace`
+      keeps its unit of `replacements_inflight_max`, so at the default of one no other shard's
+      replacement starts. An `Attach` of a slot's host that reads
       `Alarm(RowMismatch)` is a recorded standby whose report came to contradict its row: the
       loop sends no attach request for the row's instance while the report stands. A
       `RecordAttach` of a slot's host
@@ -355,7 +360,9 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
       blocker, and the shard gets no standby while the alarm stands. `Alarm(RowMismatch)` has the
       fourth cause, for the slot host's row or for the row of a live entry that binds no instance.
       A slot whose host's report contradicts its row keeps that host while the alarm stands, so the
-      shard gets no other host.
+      shard gets no other host, and its shard row reads the blocker `NoEligibleHost` beside the
+      alarm, which the published status carries. Where the listing refuses the record as well, the
+      line reads `Alarm(Binding)` and the row no blocker.
       `Alarm(Binding)` is the listing's refusal of the rows, or an entry that binds the slot host's
       instance. One state behind it ends by no loop step: a live entry of the record binds no
       instance, the directory's row for its host names an instance that a gone entry of another host
