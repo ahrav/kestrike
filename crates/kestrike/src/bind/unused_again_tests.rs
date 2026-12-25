@@ -215,7 +215,10 @@ fn a_use_started_between_two_tries_refuses_the_bind_as_in_use() {
             Some(in_use()),
         ),
     ];
-    for (name, start, refusal) in uses {
+    for ((name, start, refusal), second_check) in uses
+        .into_iter()
+        .flat_map(|row| [false, true].map(|second_check| (row.clone(), second_check)))
+    {
         let fixture = Rc::new(Fixture::new(4096));
         assert!(node(&fixture).exists(), "premise: the namespace's node");
         let started = Rc::new(Cell::new(false));
@@ -224,20 +227,23 @@ fn a_use_started_between_two_tries_refuses_the_bind_as_in_use() {
             Rc::clone(&fixture),
             Rc::clone(&started),
         );
-        let steps: [Step; 2] = [
-            (SECOND_READING, Box::new(move || send_uevents(&moved, 1))),
-            (
-                NEXT_TRY,
-                Box::new(move || {
-                    start(&used);
-                    flag.set(true);
-                }),
-            ),
-        ];
-        let left = bound(&fixture, steps.into());
-        assert!(started.get(), "premise: {name} started between two tries");
+        let mut steps: VecDeque<Step> = VecDeque::new();
+        if second_check {
+            steps.push_back(("secondCapture", Box::new(|| ())));
+        }
+        steps.push_back((SECOND_READING, Box::new(move || send_uevents(&moved, 1))));
+        steps.push_back((
+            NEXT_TRY,
+            Box::new(move || {
+                start(&used);
+                flag.set(true);
+            }),
+        ));
+        let left = bound(&fixture, steps);
+        let at = format!("{name}, in the bind's second check: {second_check}");
+        assert!(started.get(), "premise: started between two tries: {at}");
         let expected = refusal.map_or_else(|| granted(1), |refusal| refused(refusal, 1));
-        assert_eq!(left, expected, "{name}");
+        assert_eq!(left, expected, "{at}");
     }
 }
 
