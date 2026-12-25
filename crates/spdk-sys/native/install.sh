@@ -404,9 +404,13 @@ build() (
   applied=$("${TOOL[@]}" apply native "$tree/applied" "$tree/spdk") || exit
   stage=$tree/stage$prefix
   mkdir -p "$stage"
+  # A variable of Make's command line reaches each recipe's environment, and SPDK's `install` runs `pip install`
+  # for its Python package. With `PIP_IGNORE_INSTALLED=1` pip installs that package into the stage and leaves a
+  # distribution `spdk` that the host's Python already holds as it stands; without it pip first removes that
+  # distribution's files, which stand outside the stage, and fails where the build's user cannot remove them.
   (cd "$tree/spdk" && "${TOOL[@]}" cleared -- ./configure "${CONFIGURE[@]}" "--prefix=$prefix" "$@" \
     && "${TOOL[@]}" cleared -- make -j"$(nproc)" "${variables[@]}" \
-    && "${TOOL[@]}" cleared -- make install "DESTDIR=$tree/stage")
+    && "${TOOL[@]}" cleared -- make install "DESTDIR=$tree/stage" PIP_IGNORE_INSTALLED=1)
   (
     # The copy keeps the mode of each staged entry, and under a default ACL of the scratch directory `make
     # install` can stage an entry that its group can write. The read covers the entries below `stage`, the

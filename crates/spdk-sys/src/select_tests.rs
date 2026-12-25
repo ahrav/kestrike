@@ -3947,6 +3947,53 @@ fn the_build_starts_configure_and_make_under_its_kept_variables_whatever_its_cal
     assert_eq!(kept, names);
 }
 
+/// The stand-in `make` exports each variable of its command line to its recipe, as GNU Make does,
+/// and its `install` recipe does what the `pip install` of the pinned SPDK's Python package does
+/// with a distribution `spdk` the host's Python already holds: it removes that distribution's
+/// file unless `PIP_IGNORE_INSTALLED` reads `1`.
+const UNINSTALLING_MAKE: &str = "for word; do case $word in *=*) export \"$word\" ;; esac; done\n\
+    [ \"${1:-}\" != install ] || [ \"${PIP_IGNORE_INSTALLED-}\" = 1 ] || rm -f \"$TMPDIR/words/earlier/bin/spdk-cli\"\n";
+
+/// `make install` writes into the build's stage alone: a file of an earlier install's Python
+/// package, which pip would remove ahead of its own install, stands behind the build, whatever
+/// the caller exports for pip. A caller's `PIP_IGNORE_INSTALLED` reaches no start of the build.
+#[test]
+fn the_build_s_install_leaves_the_python_package_of_an_earlier_install_as_it_stands() {
+    let tree = Tree::new("install-earlier-package");
+    let root = &tree.0;
+    let stub = root.join("stub");
+    std::fs::create_dir(&stub).unwrap();
+    let make = std::format!("{UNINSTALLING_MAKE}{HONORING_MAKE}");
+    build_stubs(&stub, HONORING_CONFIGURE, &make);
+    for (case, exported) in [("unset", None), ("refused", Some(OsStr::new("0")))] {
+        let dir = root.join(case);
+        let program = dir.join("earlier/bin/spdk-cli");
+        std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+        std::fs::write(&program, "").unwrap();
+        let variables: Vec<(&str, &OsStr)> = exported
+            .map(|value| ("PIP_IGNORE_INSTALLED", value))
+            .into_iter()
+            .collect();
+        let start = Start {
+            variables: &variables,
+            ..Start::plain()
+        };
+        let built = built_as(root, &dir, &dir.join("prefix"), None, &start);
+        if unlisted(root, &built.stderr) {
+            return;
+        }
+        assert!(
+            built.prefix.join("lib/libspdk_stub.a").is_file(),
+            "{case}: PREFIX holds no archive: {}",
+            built.stderr
+        );
+        assert!(
+            program.is_file(),
+            "{case}: the install removed the earlier install's program"
+        );
+    }
+}
+
 /// `configure` must receive the `LDFLAGS` value recorded in `build-inputs.txt` even when
 /// `BASH_ENV` sets it as a shell-local variable.
 #[test]

@@ -4617,7 +4617,15 @@ file over the system's and the Python environment's; where the variable is unset
 file, pip reads the user's file, as pip 21.3.1 does. A host that reaches its wheels another way
 than the public index names it in such a file; `PIP_INDEX_URL`, `PIP_FIND_LINKS`, `PIP_NO_INDEX`
 and the proxy variables of the caller do not reach `make`. The variable reaches no archive and no
-header, so `build-inputs.txt` holds no line for it. The launcher and the
+header, so `build-inputs.txt` holds no line for it. `build` gives that `make install` one variable
+more, on its command line: `PIP_IGNORE_INSTALLED=1`, which Make hands to the recipe's environment.
+pip then installs the package into the stage and leaves a distribution `spdk` that the host's
+Python already holds as it stands, the package of an earlier install under a prefix on Python's
+path among them. Without the variable pip first removes that distribution's files, which stand
+outside the stage, and ends the install where the build's user cannot remove them. The caller's
+own `PIP_IGNORE_INSTALLED` reaches no start, and a setting of the pip file does not undo the
+command line's. An install made by hand has no such variable: its `make install` removes the
+package of an earlier install where its user can write that package. The launcher and the
 tool run under the caller's environment without `BASH_ENV`, and `git`, `nproc` and the script's
 own commands under the caller's environment whole. `build` sets its umask to 022.
 `native/header-digest.sh` starts its compiler under `PATH`, `HOME` and `TMPDIR` alone, whoever
