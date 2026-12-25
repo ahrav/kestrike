@@ -1417,6 +1417,66 @@ fn a_steady_get_first_tried_behind_two_ends_that_differ_refuses_the_file() {
     }
 }
 
+/// The closing `compared_bytes` must equal the sum of `compared` across hits, and that sum
+/// must fit in a `u64`.
+///
+/// The rows retain their keys and classes when each body size increases by 2^53 bytes
+/// relative to [`WORKLOAD`]. Each row's `bytes` and each hit's `compared` increase by the
+/// same 2^53 bytes, and the sum passes 2^64 once.
+///
+/// The control adds 2^50 bytes to each body size, which keeps the sum of the hits' `compared`
+/// within a `u64`. [`held`] accepts the control when its closing `compared_bytes` states that
+/// sum. The control isolates overflow as the cause of [`COUNTS`].
+#[test]
+fn hits_whose_compared_bytes_sum_past_64_bits_are_refused_by_the_closing_counts() {
+    let base = driver();
+    let (bodies, large) = (
+        "[8192, 15743, 241011, 8076]",
+        "\"large_object_bytes\": 241011",
+    );
+    assert!(WORKLOAD.contains(bodies) && WORKLOAD.contains(large));
+    let enlarged = |add: u64| {
+        let sizes = [8192, 15743, 241011, 8076].map(|size: u64| (size + add).to_string());
+        let file = WORKLOAD.replace(bodies, &format!("[{}]", sizes.join(", ")));
+        let file = file.replace(large, &format!("\"large_object_bytes\": {}", 241011 + add));
+        let read = Workload::read(file.as_bytes()).expect("a workload");
+        let mut sum = 0u128;
+        let lines = edited(&base, |lines| {
+            lines[0] = lines[0].replace(workload().sha256(), read.sha256());
+            for line in lines.iter_mut().filter(|line| line.starts_with('[')) {
+                *line = with(line, 5, number(line, 5) + add);
+                if line.contains("\"hit\"") {
+                    *line = with(line, 7, number(line, 7) + add);
+                    sum += u128::from(number(line, 7));
+                }
+            }
+        });
+        (read, lines, sum)
+    };
+    let judged = |read: &Workload, lines: &[String], stated: u64| {
+        let last = lines.len() - 1;
+        let line = counted(&lines[last], "compared_bytes", |_| stated);
+        let lines = edited(lines, |lines| lines[last] = line);
+        let driven = driven::read(text(&lines).as_bytes()).expect("the file is in form 2");
+        held(read, &driven)
+    };
+
+    let (read, lines, sum) = enlarged(1 << 53);
+    let wrapped = sum.checked_sub(1 << 64).map(u64::try_from);
+    let Some(Ok(wrapped)) = wrapped else {
+        panic!("the hits' compared bytes sum to {sum}, which does not pass 64 bits once");
+    };
+    // A saturating sum stops at `u64::MAX`, and a wrapping sum gives `wrapped`.
+    for stated in [u64::MAX, wrapped] {
+        let refused = Err(COUNTS.to_owned());
+        assert_eq!(judged(&read, &lines, stated), refused, "{stated}");
+    }
+
+    let (read, lines, sum) = enlarged(1 << 50);
+    let stated = u64::try_from(sum).expect("the control's sum stands in 64 bits");
+    assert_eq!(judged(&read, &lines, stated), Ok(()));
+}
+
 /// Fails unless `judged` refuses the fixture with one steady GET intended a microsecond behind
 /// its tape row's offset, and every other point as the tape gives it, by that row's refusal.
 /// The failure names the count of `MEASURE` lines the judgment printed.
