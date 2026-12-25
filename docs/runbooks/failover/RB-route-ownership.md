@@ -85,8 +85,10 @@ volume's record still lists the pair
   ([RB-attach-slots step K1](RB-attach-slots.md#step-k1-find-the-registering-host)).
 - **Not listed:** an unrecorded pair under an ended attachment key: no recorded pair of a live or detach-marked
   attach carries its key, and its key is that of an entry numbered below the record's `next` that no live attach
-  holds and whose retained entry, when the record still holds one, is an attach, ended or gone entry, so its
-  registrant is a late Register of an ended attach. An unrecorded pair under the number of a retained detach or
+  holds and whose retained entry, when the record still holds one, is an attach, ended or gone entry. Its registrant
+  is a late Register of an ended attach, except under a number whose event the record no longer holds: the fence's
+  mark on a full record removes detach events as well, and no attach ever held a detach event's number. An
+  unrecorded pair under the number of a retained detach or
   force-detach event reads `foreign-registrant`, the label of the row `registrant-foreign`. A counted owner poll
   admits only the unrecorded pairs its own Report lists.
 

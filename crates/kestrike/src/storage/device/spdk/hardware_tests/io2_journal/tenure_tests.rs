@@ -54,7 +54,6 @@ pub(super) fn shape() -> Shape {
         concurrency: 2,
         record: None,
         cpus: None,
-        composition: None,
     }
 }
 
