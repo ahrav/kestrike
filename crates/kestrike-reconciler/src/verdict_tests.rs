@@ -730,56 +730,46 @@ fn the_binary_names_neither_the_state_directory_nor_the_table_in_or_ahead_of_its
     }
 }
 
-/// The arms of the dispatch in `fn main` that hand a configuration's path on with a loader and a function: the
-/// command's variant and the two names, in the order of the source.
-fn dispatched(main: &str) -> Vec<(&str, &str, &str)> {
-    fn arm(line: &str) -> Option<(&str, &str, &str)> {
-        let handed = line.trim().strip_prefix("Command::")?;
-        let (command, handed) = handed.split_once(" { config } => (config, ")?;
-        let (load, function) = handed.strip_suffix("),")?.split_once(", ")?;
-        Some((command, load, function))
-    }
-    let opening =
-        "    let (config, load, serve): (_, Load, fn(&Service) -> u8) = match command {\n";
-    let (_, rest) = main.split_once(opening).expect("the dispatch");
-    let (arms, _) = rest.split_once("\n    };\n").expect("the dispatch's end");
-    arms.lines().filter_map(arm).collect()
-}
+/// The text of `fn main` from its dispatch to its end: the arms, the load of the configuration by the loader the
+/// dispatch bound, and the one call of the function it bound.
+const DISPATCH: &str = r#"    let (config, load, serve): (_, Load, fn(&Service) -> u8) = match command {
+        Command::Check {
+            config,
+            candidate,
+            prior,
+        } => return ExitCode::from(check(&config, &candidate, prior.as_deref())),
+        Command::Init { config } => (config, config::load, init),
+        Command::Run { config } => (config, config::load, run),
+        Command::Verdict { config } => (config, config::load_unguarded, verdict),
+    };
+    let service = match load(&config) {
+        Ok(service) => service,
+        Err(error) => {
+            cli::report(format_args!("{}: {error}", config.display()));
+            return ExitCode::from(cli::EXIT_CONFIG);
+        }
+    };
+    ExitCode::from(serve(&service))"#;
 
-/// The dispatch arm, at the binary: `fn main` hands the `verdict` command to `fn verdict` and to no other
-/// function, with the loader of a command that opens no state directory (`config::load_unguarded`), hands
-/// `fn verdict` no other
-/// command, names the command's variant in that one arm alone, and calls
-/// what the dispatch bound over the loaded configuration as its last statement; and the body of `fn verdict` is
-/// its two statements and no other: it builds the zone's listings and ends in the call of `process::verdict`
-/// over the zone's bounds and the volume listing, so it hands the command on to no other function of the
-/// binary. No case runs `fn verdict`, whose listing calls the provider, so this one reads
-/// the arms and the statements as text. The control plants `fn run` in the arm of the `verdict` command, and
-/// the same reading names it.
+/// The dispatch, at the binary: `fn main` hands the `verdict` command to `fn verdict` and to no other function,
+/// with the loader of a command that opens no state directory (`config::load_unguarded`), and hands `fn verdict`
+/// no other command. The case holds the text of `fn main` from its dispatch to its end whole ([`DISPATCH`]), so
+/// an arm of any shape, a second arm for the command, a name bound again behind the dispatch and a call of
+/// another function ahead of the last statement each fail it, and nothing ahead of the dispatch names
+/// `verdict`, so the name the arm hands on is the function's. The body of `fn verdict` is its two statements and
+/// no other: it builds the zone's listings and ends in the call of `process::verdict` over the zone's bounds and
+/// the volume listing, so it hands the command on to no other function of the binary. No case runs
+/// `fn verdict`, whose listing calls the provider, so this one reads the statements as text.
 #[test]
 fn the_dispatch_hands_the_verdict_command_to_fn_verdict_alone() {
     let main = include_str!("main.rs");
-    let arms = [
-        ("Init", "config::load", "init"),
-        ("Run", "config::load", "run"),
-        ("Verdict", "config::load_unguarded", "verdict"),
-    ];
-    assert_eq!(dispatched(main), arms);
-    assert_eq!(main.matches("Command::Verdict").count(), 1);
-    assert!(body(main, ENTRY).ends_with("\n    ExitCode::from(serve(&service))"));
+    let ahead = body(main, ENTRY).strip_suffix(DISPATCH);
+    let ahead = ahead.expect("fn main ends in the dispatch, the load and the one call");
+    assert!(!ahead.contains("verdict"), "ahead of the dispatch: {ahead}");
     let statements = [
         "    let (_, mut volumes) =",
         "        aws::listings(service).expect(\"config::load accepted the zone's listings\");",
         "    process::verdict(service.bounds(), &mut volumes)",
     ];
     assert_eq!(body(main, COMMAND), statements.join("\n"));
-    let arm = "Command::Verdict { config } => (config, config::load_unguarded, verdict),";
-    let other = "Command::Verdict { config } => (config, config::load_unguarded, run),";
-    let planted = main.replacen(arm, other, 1);
-    let wrong = [
-        arms[0],
-        arms[1],
-        ("Verdict", "config::load_unguarded", "run"),
-    ];
-    assert_eq!(dispatched(&planted), wrong);
 }
