@@ -842,6 +842,18 @@ pub(crate) fn exercise_serial(state: &Path) -> Result<Option<String>, String> {
     mappings_serial(state, exercised)
 }
 
+pub(crate) fn single_reach(state: &Path) -> Result<bool, String> {
+    let mut reach = None;
+    let read = mappings_serial(state, |mappings| {
+        let serial = exercised(mappings)?;
+        let nvme = volume_alone(mappings)?;
+        reach = Some(bind::identity_reach(nvme.kind, nvme.pci));
+        Ok(serial)
+    })?;
+    read.ok_or("the mappings record: none stands")?;
+    Ok(reach.is_some_and(|reach| reach != crate::failover::records::Reach::Shared))
+}
+
 fn parsed(text: &str) -> Result<Mappings, MappingsError> {
     Mappings::parsed(text)
 }
@@ -1693,6 +1705,12 @@ impl Record {
     pub(crate) fn of_another_kind(&self) -> Option<Self> {
         let mut other = self.0.clone();
         other.nvme.as_mut()?.kind = DeviceKind::Nvme;
+        Some(Self(other))
+    }
+
+    pub(crate) fn of_one_host(&self) -> Option<Self> {
+        let mut other = self.0.clone();
+        other.nvme.as_mut()?.kind = DeviceKind::Hdd;
         Some(Self(other))
     }
 

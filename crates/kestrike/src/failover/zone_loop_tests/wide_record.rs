@@ -288,6 +288,7 @@ fn the_loop_leaves_a_shard_of_a_wide_stored_version_alone_and_its_status_reads_s
         assert!(surveys.iter().any(stepped), "{owed:?}");
 
         let (mut cell, version) = cell_of(owed, NARROW_END + 1);
+        cell.fixture.owners_serve = false;
         assert_eq!(version, wide, "{owed:?}");
         let before = commits(&cell);
         let mut parts = Vec::new();

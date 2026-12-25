@@ -1443,7 +1443,7 @@ const FIXTURE_START: &str = concat!(
 );
 
 /// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word` and the `mod` line of their cases' file `binding/forward_tests.rs`; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `run` covers the checkpoint-unit write join, run and run staging, which the start commit's volume lacks; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach and the settled try of the capture mutex, neither of which the start commit's crate holds under the head's name; `record` covers the shard record and the session the cell plans with, which the start form takes from the start commit's store and recovery fixtures; `peak` covers the most slot and suffix reads a warm open held outstanding at once, which the start form reads as `None`.
-const REPLACEMENTS: [(&str, &str, &str); 64] = [
+const REPLACEMENTS: [(&str, &str, &str); 65] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -1823,12 +1823,34 @@ const REPLACEMENTS: [(&str, &str, &str); 64] = [
             "pub(crate) fn exercise_serial(state: &Path) -> Result<Option<String>, String> {\n",
             "    mappings_serial(state, exercised)\n",
             "}\n",
+            "\n",
+            "pub(crate) fn single_reach(state: &Path) -> Result<bool, String> {\n",
+            "    let mut reach = None;\n",
+            "    let read = mappings_serial(state, |mappings| {\n",
+            "        let serial = exercised(mappings)?;\n",
+            "        let nvme = volume_alone(mappings)?;\n",
+            "        reach = Some(bind::identity_reach(nvme.kind, nvme.pci));\n",
+            "        Ok(serial)\n",
+            "    })?;\n",
+            "    read.ok_or(\"the mappings record: none stands\")?;\n",
+            "    Ok(reach.is_some_and(|reach| reach != crate::failover::records::Reach::Shared))\n",
+            "}\n",
         ),
         concat!(
             "\n",
             "/// `exercise_serial` is the read ahead of the exercise's `fill` and `check`. The start form's record holds no kind, so the read is `recorded_serial`.\n",
             "pub(crate) fn exercise_serial(state: &Path) -> Result<Option<String>, String> {\n",
             "    recorded_serial(state)\n",
+            "}\n",
+            "\n",
+            "/// `single_reach` returns `Ok(false)` for every mappings record that `recorded_serial` accepts.\n",
+            "///\n",
+            "/// # Errors\n",
+            "///\n",
+            "/// `single_reach` returns `Err` for a missing mappings record and for a record that `recorded_serial` refuses.\n",
+            "pub(crate) fn single_reach(state: &Path) -> Result<bool, String> {\n",
+            "    recorded_serial(state)?.ok_or(\"the mappings record: none stands\")?;\n",
+            "    Ok(false)\n",
             "}\n",
         ),
     ),
@@ -2270,6 +2292,15 @@ const REPLACEMENTS: [(&str, &str, &str); 64] = [
         concat!(
             "        let mut other = self.0.clone();\n",
             "        other.nvme.as_mut()?.kind = DeviceKind::Nvme;\n",
+            "        Some(Self(other))\n",
+        ),
+        "        None\n",
+    ),
+    (
+        ADAPTER,
+        concat!(
+            "        let mut other = self.0.clone();\n",
+            "        other.nvme.as_mut()?.kind = DeviceKind::Hdd;\n",
             "        Some(Self(other))\n",
         ),
         "        None\n",
