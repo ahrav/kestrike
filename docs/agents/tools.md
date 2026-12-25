@@ -2192,7 +2192,7 @@ The rule reads text, and these pass it. Each stays the reviewer's, as
   path ends in `.py` with
   `source <path> is a Python file, and this check reads Rust sources alone`, and starts nothing
   to read one. An `exec` of the bare name in a script's text,
-  which the `PATH` resolves, and a script's text with no `#!` line are no form of the class on a
+  which the `PATH` resolves, and an `exec` in a text with no `#!` line are no form of the class on a
   program's name, and the second form of a literal's text takes both;
 - in the text of a string literal of a Rust source, or in its code, a start in another way than
   the two forms. A
@@ -2209,7 +2209,9 @@ The rule reads text, and these pass it. Each stays the reviewer's, as
   backslash at a line's end inside it, with another escape than the seven the rule reads
   (`"exec\x20python3"`), or through `concat!`. A script line behind a backslash at a line's end
   that opens the literal: the first form reads a literal whose bytes between its quotes open with
-  `#!`. A literal whose first line opens `#![`, as
+  `#!`. A script line that does not open its literal is no first form, on a later line of the
+  literal as behind other bytes of its first, and is a starting line only where it holds the
+  second form, as `#!/usr/bin/env python3` does. A literal whose first line opens `#![`, as
   `"#![tools]/bin/python3"`, which passes as a file whose first line opens so does: the rule's test
   of a script's first line reads `#![` as the opening of a Rust attribute. A form in a comment: a
   line of a doc comment is a comment line to the reader, though `cargo test` compiles and runs its
