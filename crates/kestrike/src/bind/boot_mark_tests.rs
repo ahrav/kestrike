@@ -137,6 +137,45 @@ fn at_step(
     }
 }
 
+/// Another writer's mark of the running boot: a file that holds [`BOOT`], made at a side name of the state
+/// directory and held open, so that its inode names that one file until the case ends.
+struct Another {
+    side: PathBuf,
+    inode: u64,
+    _held: fs::File,
+}
+
+impl Another {
+    fn new(state: &State) -> Self {
+        let side = state.dir.join("another");
+        fs::write(&side, BOOT).unwrap();
+        let held = fs::File::open(&side).unwrap();
+        let inode = held.metadata().unwrap().ino();
+        Self {
+            side,
+            inode,
+            _held: held,
+        }
+    }
+
+    /// A hook that renames the file onto `to` at the `nth` occurrence of `at`, over whatever stands there, as
+    /// a writer that takes no part in a removal's steps does.
+    fn arriving(
+        &self,
+        at: RecordStep,
+        nth: usize,
+        to: PathBuf,
+    ) -> impl FnMut(RecordStep) + 'static {
+        let side = self.side.clone();
+        at_step(at, nth, move || fs::rename(&side, &to).unwrap())
+    }
+
+    /// The entries of a state directory that holds this file at the mark's name and nothing else.
+    fn alone(&self) -> [(String, u64, Option<Vec<u8>>); 1] {
+        [(MARK.to_owned(), self.inode, Some(BOOT.as_bytes().to_vec()))]
+    }
+}
+
 /// REFUSED-BY-BOOT: a mark is current where it holds the running boot's id byte for byte, stale only where it
 /// and the running boot's id are two well-formed ids, malformed where its own bytes are no id, and unbooted
 /// where it holds an id and the running boot's does not read as one. A judgment that takes every mark of
@@ -458,68 +497,44 @@ fn a_lift_removes_the_file_its_lay_wrote_and_leaves_another_writer_s() {
     assert_eq!(state.entries(), before);
 }
 
-/// REMOVES-ITS-FILE in the window between a removal's look and its rename: another writer takes the laid
-/// mark from the name and lodges its own mark of the running boot there, as the measurement cell's owner
-/// does ahead of its attach. The lift's rename takes that mark aside, its look there reads another file than
-/// the one it laid, and it renames the mark back, syncs the directory and refuses as `Displaced`: the other
-/// writer's mark stands at the mark's name by its inode, no entry stands at the process's name, and the
-/// boot's next admission is refused. An admission's removal of a stale mark holds the same against a writer
-/// that replaces the stale mark behind the admission's read. A removal that unlinks the mark's name behind
-/// its look fails both.
+/// REMOVES-ITS-FILE in the window between a removal's look and its rename: another writer puts its own mark of
+/// the running boot at the name in the place of the laid one, as the measurement cell's owner lodges its mark
+/// ahead of its attach. The lift's rename takes that mark aside, its look there reads another file than
+/// the one it laid, and it renames the mark back, syncs the directory and refuses as `Displaced`: the file
+/// that writer made stands at the mark's name, by the inode it had ahead of the run, no entry stands at the
+/// process's name, and the boot's next admission is refused. An admission's removal of a stale mark holds the
+/// same against a writer that replaces the stale mark behind the admission's read. A removal that unlinks the
+/// mark's name behind its look fails both, and so does a return that puts a copy of the bytes at the name in
+/// the place of the file it took.
 #[test]
 fn a_mark_that_reaches_the_name_behind_a_removal_s_look_is_put_back() {
-    /// At the first rename of the run, replaces the entry at `mark` with a file that holds [`BOOT`].
-    fn lodging(mark: PathBuf) -> impl FnMut(RecordStep) + 'static {
-        let mut lodged = false;
-        move |step| {
-            if step == RecordStep::Rename && !lodged {
-                lodged = true;
-                fs::remove_file(&mark).unwrap();
-                fs::write(&mark, BOOT).unwrap();
-            }
-        }
-    }
     let state = State::new();
 
     let laid = state.lock.lay_boot_mark(BOOT).unwrap();
-    let own = inode(&state.mark());
-    let (answer, reached) = scripted_run(&[], lodging(state.mark()), || {
-        state.lock.lift_boot_mark(laid)
-    });
+    let other = Another::new(&state);
+    let arriving = other.arriving(RecordStep::Rename, 1, state.mark());
+    let (answer, reached) = scripted_run(&[], arriving, || state.lock.lift_boot_mark(laid));
     assert_eq!(told(answer), "Displaced");
     assert_eq!(steps(&reached), RETURN);
-    let stands = state.entries();
     assert_eq!(
-        stands.len(),
-        1,
-        "no entry at the process's name: {stands:?}"
+        state.entries(),
+        other.alone(),
+        "the other writer's file at the mark's name, and no entry at the process's"
     );
-    assert_eq!(
-        (stands[0].0.as_str(), stands[0].2.as_deref()),
-        (MARK, Some(BOOT.as_bytes()))
-    );
-    assert_ne!(stands[0].1, own, "the other writer's file");
     assert_eq!(told(state.lock.admit_boot(Some(BOOT))), "Current");
     fs::remove_file(state.mark()).unwrap();
 
     fs::write(state.mark(), EARLIER).unwrap();
-    let stale = inode(&state.mark());
-    let (answer, reached) = scripted_run(&[], lodging(state.mark()), || {
-        state.lock.admit_boot(Some(BOOT))
-    });
+    let other = Another::new(&state);
+    let arriving = other.arriving(RecordStep::Rename, 1, state.mark());
+    let (answer, reached) = scripted_run(&[], arriving, || state.lock.admit_boot(Some(BOOT)));
     assert_eq!(told(answer), "Displaced");
     assert_eq!(steps(&reached), RETURN);
-    let stands = state.entries();
     assert_eq!(
-        stands.len(),
-        1,
-        "no entry at the process's name: {stands:?}"
+        state.entries(),
+        other.alone(),
+        "the other writer's file at the mark's name, and no entry at the process's"
     );
-    assert_eq!(
-        (stands[0].0.as_str(), stands[0].2.as_deref()),
-        (MARK, Some(BOOT.as_bytes()))
-    );
-    assert_ne!(stands[0].1, stale, "the other writer's file");
     assert_eq!(told(state.lock.admit_boot(Some(BOOT))), "Current");
 }
 
