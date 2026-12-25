@@ -1,6 +1,8 @@
 //! `workload-inputs WORKLOAD` checks each `inputs` row against the checkout: the SHA-256 of the
 //! file at the row's `path` must match the row's `sha256`. The tool reads each file once and
 //! refuses a symbolic link at a component of the row's `path`.
+//! `workload-inputs --commit COMMIT WORKLOAD` reads the workload file and each row's file from
+//! the tree of the commit `COMMIT`.
 
 use std::collections::HashSet;
 use std::ffi::OsString;
