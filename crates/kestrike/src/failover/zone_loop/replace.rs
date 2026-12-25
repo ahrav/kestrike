@@ -937,16 +937,23 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return Ok(None);
         }
         let peers = tick.view.directory.peers();
-        let witness =
-            match (self.reconciler).witness(gate, shard, Target::of(record), spare, &peers, &[]) {
-                Ok(witness) if witness.volume() == volume => witness,
-                Ok(_) => return Ok(None),
-                Err(Unwitnessed::Stale { active }) if active != volume => return Ok(None),
-                Err(Unwitnessed::Refused(
-                    ReconcileError::ForeignVolume | ReconcileError::SingleReach,
-                )) => return Ok(None),
-                Err(refused) => return Err(refused.error()),
-            };
+        let stated = stated(&tick.view.hosts);
+        let witness = match (self.reconciler).witness(
+            gate,
+            shard,
+            Target::of(record),
+            spare,
+            &peers,
+            &stated,
+        ) {
+            Ok(witness) if witness.volume() == volume => witness,
+            Ok(_) => return Ok(None),
+            Err(Unwitnessed::Stale { active }) if active != volume => return Ok(None),
+            Err(Unwitnessed::Refused(
+                ReconcileError::ForeignVolume | ReconcileError::SingleReach,
+            )) => return Ok(None),
+            Err(refused) => return Err(refused.error()),
+        };
         Ok((owed || sights(tick, &witness)).then_some(witness))
     }
 

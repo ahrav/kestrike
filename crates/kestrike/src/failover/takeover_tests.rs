@@ -204,7 +204,7 @@ pub(crate) fn fence_of(store: &Shared, shard: crate::net::ownership::Shard) {
     let bound = held.live(standby).and_then(|seq| held.event(seq)?.instance);
     let shown = [bound.unwrap_or(instance_of(standby)).as_str().to_owned()];
     steps
-        .end_deposed(&gate, &witness, lookup, &peers, &shown, &[])
+        .end_deposed(&gate, &witness, lookup, &peers, &shown, (&[], &[]))
         .unwrap();
     let witness = steps
         .deposition(&gate, shard, target, standby, &[], &[])
@@ -1186,7 +1186,7 @@ fn a_fence_whose_write_back_got_no_reply_holds_the_takeover_until_a_later_write_
         }
         let owner_s = Some(instance_of(shard_record().owner));
         assert_eq!(
-            steps.end_deposed(&gate, &fence, owner_s, &[], &[], &[]),
+            steps.end_deposed(&gate, &fence, owner_s, &[], &[], (&[], &[])),
             Err(ReconcileError::Store(StoreError::Unknown)),
             "commit {commit}"
         );
@@ -1210,7 +1210,7 @@ fn a_fence_whose_write_back_got_no_reply_holds_the_takeover_until_a_later_write_
             .deposition(&gate, shard(), target, c_host(), &[], &[])
             .unwrap();
         steps
-            .end_deposed(&gate, &fence, owner_s, &[], &[], &[])
+            .end_deposed(&gate, &fence, owner_s, &[], &[], (&[], &[]))
             .unwrap();
         assert_eq!(writes(), before + 1, "commit {commit}");
         let fence = steps
@@ -1339,7 +1339,7 @@ fn a_bump_committed_behind_a_mark_with_no_write_back_opens_no_session_and_costs_
             st.schedule(arm);
         }
         let owner_s = Some(instance_of(shard_record().owner));
-        let ended = steps.end_deposed(&gate, &fence, owner_s, &[], &[], &[]);
+        let ended = steps.end_deposed(&gate, &fence, owner_s, &[], &[], (&[], &[]));
         assert_eq!(ended, Err(ReconcileError::Store(StoreError::Unknown)));
         let fence = (steps.deposition(&gate, shard(), target, c_host(), &[], &[])).unwrap();
         let listings = [1, 2].map(|at| Listing { at, instances: &[] });

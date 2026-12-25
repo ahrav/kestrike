@@ -765,3 +765,73 @@ fn a_planned_detach_meets_the_statement_of_a_host_that_went_live_behind_its_surv
     let moved = Some(Verdict::Wait(Reason::Moved));
     assert_eq!(actuated(true), (moved, false));
 }
+
+/// BIND-STATED at the standby's attach request, past the stuck bound. A recorded slot host's report contradicts
+/// its row from the tick behind its record on, so the entry takes no request. It ages as an entry that waits
+/// for none: every tick short of `attach_stuck_us` keeps the entry live on its slot, and the tick at that bound
+/// ends the entry and reserves the slot for another host, which the shard then names its standby. No attach
+/// request goes out for the row's instance. The same holds where every read of the host's report source fails
+/// behind the statement. A loop that reads the entry as waiting for its first request keeps the entry, the slot
+/// and its unit past the bound.
+#[test]
+fn a_recorded_standby_under_a_contradicting_report_ends_at_the_stuck_bound_and_its_slot_moves() {
+    for failing in [false, true] {
+        let mut cell = Cell::new(6, 1);
+        let recorded = |cell: &Cell| {
+            let host = slot(cell, 1).map(|slot| slot.host);
+            host.filter(|&host| cell.volume(1).live(host).is_some())
+        };
+        cell.run_until(40, |cell| recorded(cell).is_some());
+        let candidate = recorded(&cell).expect("a recorded slot host");
+        let own = instance(candidate.get());
+        let stray = run_stray(&mut cell);
+        cell.fixture.stated.insert(candidate.get(), stray);
+        let bound = cell.now_us + cell.bounds.config().attach_stuck_us;
+        cell.tick();
+        if failing {
+            cell.fixture.world.faults.reports.insert(candidate);
+        }
+        while cell.now_us < bound {
+            cell.tick();
+            assert_eq!(
+                recorded(&cell),
+                Some(candidate),
+                "{failing}: at {}",
+                cell.now_us
+            );
+        }
+        cell.tick();
+        assert!(cell.volume(1).live(candidate).is_none(), "{failing}");
+        let moved = slot(&cell, 1).map(|slot| slot.host);
+        assert!(
+            moved.is_some_and(|host| host != candidate),
+            "{failing}: {moved:?}"
+        );
+        cell.run_until(20, |cell| cell.shard(1).standby.is_some());
+        assert_eq!(cell.shard(1).standby, moved, "{failing}");
+        let requested = cell.attach_calls().iter().any(|(_, at)| *at == own);
+        assert!(!requested, "{failing}");
+    }
+}
+
+/// DETACH-AFTER-DROP beside a statement, the gone mark. The owner states the instance that an ended entry of
+/// another host binds, which holds that entry's detach. The instance then leaves the listing. The gone mark
+/// removes no attachment: behind two settled listings that omit the instance the loop writes it under the
+/// standing statement, and sends no detach of the instance. A loop that holds the mark with the detach leaves
+/// the entry ended, with no step and no line, for as long as the statement stands.
+#[test]
+fn an_ended_entry_whose_instance_left_the_listing_takes_its_gone_mark_under_a_statement_of_it() {
+    let (mut cell, _, earlier, own, _) = stated_alone(EventKind::Ended);
+    for _ in 0..3 {
+        cell.tick();
+    }
+    assert!(!detaches(&cell).contains(&own));
+    cell.fixture.world.detach(volume(1), own);
+    let gone = |cell: &Cell| {
+        let held = cell.volume(1);
+        held.latest_entry(earlier).map(|(_, event)| event.kind) == Some(EventKind::Gone)
+    };
+    cell.run_until(80, gone);
+    assert!(gone(&cell));
+    assert!(!detaches(&cell).contains(&own));
+}

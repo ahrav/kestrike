@@ -2239,6 +2239,7 @@ impl<'a> Zone<'a> {
         let (seq, event) = volume.latest(owner)?;
         let (view, peers, stated) = (self.view, &self.peers, &self.stated);
         let shared = || reconcile::owner_shares_instance(volume, owner, peers, stated.last());
+        let shared_by_rows = || reconcile::owner_shares_instance(volume, owner, peers, &[]);
         if let Some((_, instance)) = volume.deposed(owner) {
             let detach = Step::Detach { shard, host: owner };
             return match self.shows(records, instance)? {
@@ -2303,7 +2304,7 @@ impl<'a> Zone<'a> {
                 self.refused.push(Step::End { shard, host: owner });
                 None
             }
-            EventKind::Ended if volume.pinned(owner, seq).is_some() && shared() => {
+            EventKind::Ended if volume.pinned(owner, seq).is_some() && shared_by_rows() => {
                 let detach = Step::Detach { shard, host: owner };
                 self.refused.push(detach);
                 self.unlisted.push(detach);
@@ -2313,6 +2314,12 @@ impl<'a> Zone<'a> {
                 let host = owner;
                 let release = Step::ReleaseAttach { shard, host };
                 match self.shows(records, event.instance?) {
+                    Some(true) if shared() => {
+                        let detach = Step::Detach { shard, host };
+                        self.refused.push(detach);
+                        self.unlisted.push(detach);
+                        None
+                    }
                     Some(true) => Some(Step::Detach { shard, host }),
                     Some(false) if awaits => {
                         if self.stalled.contains(&shard) {
@@ -2381,16 +2388,17 @@ impl<'a> Zone<'a> {
                 }
                 continue;
             }
-            let Some((_, instance)) = detach_ready(volume, host, peers, last) else {
-                let unstated = relist_ready(volume, host, peers, stated, &[])
-                    .or_else(|| detach_ready(volume, host, peers, &[]));
+            let Some((_, instance)) = detach_ready(volume, host, peers, &[]) else {
+                let unstated = relist_ready(volume, host, peers, stated, &[]);
                 if unstated.is_some_and(|(_, instance)| self.shows(records, instance) == Some(true))
                 {
                     held.push(Step::Detach { shard, host });
                 }
                 continue;
             };
+            let stated_hold = detach_ready(volume, host, peers, last).is_none();
             match self.shows(records, instance) {
+                Some(true) if stated_hold => held.push(Step::Detach { shard, host }),
                 Some(true) => steps.push(Step::Detach { shard, host }),
                 Some(false) => steps.push(Step::ReleaseAttach { shard, host }),
                 None => {}

@@ -250,6 +250,10 @@ fn accounted(witness: &Displacement, id: &str) -> bool {
     witness.bound(id).is_some() || witness.contradicted(id)
 }
 
+fn sighted_by(witness: &Displacement, id: &str) -> bool {
+    accounted(witness, id) || witness.stated(id)
+}
+
 pub(super) fn sighted<'a>(tick: &'a Tick<'_>, volume: VolumeId) -> impl Iterator<Item = &'a str> {
     let rows = (tick.view.volumes.as_ref().ok().into_iter().flatten())
         .filter(move |row| row.volume == volume);
@@ -267,7 +271,7 @@ pub(super) fn sighted<'a>(tick: &'a Tick<'_>, volume: VolumeId) -> impl Iterator
 /// `sights` treats an unreadable entry as a sighting because the entry could represent the displaced owner's
 /// relisting.
 pub(super) fn sights(tick: &Tick<'_>, witness: &Displacement) -> bool {
-    let invalidates = |id: &str| InstanceId::new(id).is_none() || accounted(witness, id);
+    let invalidates = |id: &str| InstanceId::new(id).is_none() || sighted_by(witness, id);
     sighted(tick, witness.volume()).any(invalidates)
 }
 
@@ -447,8 +451,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let stated = stated(&tick.view.hosts);
             let last = last_stated(&tick.view.hosts);
             let ended = (self.deposed(gate, &record, &peers, &last)).and_then(|witness| {
-                let ended = (self.reconciler)
-                    .end_deposed(gate, &witness, lookup, &peers, surveyed, &stated);
+                let ended = (self.reconciler).end_deposed(
+                    gate,
+                    &witness,
+                    lookup,
+                    &peers,
+                    surveyed,
+                    (&stated, &last),
+                );
                 ended.map_err(|error| match error {
                     ReconcileError::RowMismatch => self.mismatched(),
                     ReconcileError::RowUnlisted => {
@@ -897,8 +907,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 (requested, budget),
             );
         }
-        let last = last_stated(&tick.view.hosts);
-        let detachable = (self.reconciler).detachable(&record, volume, host, &peers, &last);
+        let detachable = (self.reconciler).detachable(&record, volume, host, &peers, &[]);
         let witness = match detachable {
             Ok(witness) if witness.seq() == seq && witness.instance() == instance => witness,
             Ok(_) => return (Verdict::Wait(Reason::Moved), None),
@@ -1031,8 +1040,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     ) -> (Verdict, Option<Reclaim>) {
         let volume = record.active;
         let stated = stated(&tick.view.hosts);
-        let last = last_stated(&tick.view.hosts);
-        let witness = match self.deposed(gate, record, peers, &last) {
+        let witness = match self.deposed(gate, record, peers, &[]) {
             Ok(witness) => witness,
             Err(Verdict::Wait(reason)) => {
                 let entry = (volume, seq, record.shard);
@@ -1150,7 +1158,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 if ids.iter().any(unbound) {
                     fencing.reach(reached);
                     (fencing.kept, fencing.restarted) = (None, false);
-                    return match ids.iter().any(|id| accounted(witness, id)) {
+                    return match ids.iter().any(|id| sighted_by(witness, id)) {
                         true => Fenced::Mixed,
                         false => Fenced::Stop(Verdict::Alarm(Reason::Foreign)),
                     };
@@ -1190,7 +1198,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if ids().any(|id| readable(id) && !accounted(witness, id)) {
             fencing.reach(reached);
             (fencing.kept, fencing.restarted) = (None, false);
-            return match ids().any(|id| accounted(witness, id)) {
+            return match ids().any(|id| sighted_by(witness, id)) {
                 true => Fenced::Mixed,
                 false => Fenced::Stop(Verdict::Alarm(Reason::Foreign)),
             };
@@ -1363,7 +1371,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 instance: entry.instance,
             })
             .collect();
-        let restaged = (self.reconciler).displacement(gate, shard, target, spare, &peers, &[]);
+        let stated = stated(&tick.view.hosts);
+        let restaged = (self.reconciler).witness(gate, shard, target, spare, &peers, &stated);
         let Ok(witness) = restaged else {
             return;
         };

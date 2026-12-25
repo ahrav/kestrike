@@ -523,7 +523,7 @@ pub struct Displacement {
     spare: (VolumeId, Host),
     entries: Vec<BoundEntry>,
     looked_up: Vec<(Host, u32, InstanceId)>,
-    contradicted: Vec<(InstanceId, bool)>,
+    contradicted: Vec<(InstanceId, bool, Option<InstanceId>)>,
     /// The version of the shard record read this witness was made from, or the version the barrier's write-back
     /// of that record committed ([`Reconciler::bar`]).
     shard_version: Version,
@@ -586,11 +586,18 @@ impl Displacement {
     }
 
     pub fn contradicted(&self, listed: &str) -> bool {
-        (self.contradicted.iter()).any(|(instance, _)| instance.as_str() == listed)
+        (self.contradicted.iter()).any(|(instance, ..)| instance.as_str() == listed)
+    }
+
+    pub fn stated(&self, listed: &str) -> bool {
+        let stated = self.contradicted.iter().filter_map(|&(.., stated)| stated);
+        stated
+            .into_iter()
+            .any(|instance| instance.as_str() == listed)
     }
 
     pub(crate) fn mark_contradicted(&self) -> bool {
-        self.contradicted.iter().any(|&(_, marked)| marked)
+        self.contradicted.iter().any(|&(_, marked, _)| marked)
     }
 }
 
@@ -1653,7 +1660,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         lookup: Option<InstanceId>,
         peers: &[Peer],
         listing: &[String],
-        stated: &[Peer],
+        (stated, last): (&[Peer], &[Peer]),
     ) -> Result<(), ReconcileError> {
         let seq = witness.latest().ok_or(ReconcileError::Conflict)?.seq;
         let (shard, volume, owner) = (witness.shard, witness.volume, witness.owner());
@@ -1663,6 +1670,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             peers,
             listing,
             stated,
+            last,
         };
         (self.end(shard, volume, owner, seq, None, Some(fenced))).map(drop)
     }
@@ -1716,14 +1724,17 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                     let own = event.instance.or(lookup);
                     let (rows, listing) = (fenced.peers, fenced.listing);
                     let listed = |stated| standby_listed(held, standby, own, rows, listing, stated);
-                    if held.enrolled(standby).is_none() || !listed(&[]) {
+                    if held.enrolled(standby).is_none() {
                         return Err(ReconcileError::Stale);
                     }
                     if !listed(fenced.stated) {
-                        return Err(ReconcileError::RowMismatch);
+                        return Err(match listed(&[]) {
+                            true => ReconcileError::RowMismatch,
+                            false => ReconcileError::Stale,
+                        });
                     }
                     // A fenced write requires room in `held` for the fence's mark.
-                    if owner_shares_instance(held, host, fenced.peers, fenced.stated)
+                    if owner_shares_instance(held, host, fenced.peers, fenced.last)
                         || unrecorded(held, fenced.peers, fenced.listing.iter())
                         || !mark_room(held, host, own, fenced.peers, fenced.listing)
                     {
@@ -4121,7 +4132,10 @@ pub(crate) fn misstated(stated: &[Peer], host: Host, instance: InstanceId) -> bo
     stated.iter().any(contradicts)
 }
 
-pub(crate) type LookedUp = (Vec<(Host, u32, InstanceId)>, Vec<(InstanceId, bool)>);
+pub(crate) type LookedUp = (
+    Vec<(Host, u32, InstanceId)>,
+    Vec<(InstanceId, bool, Option<InstanceId>)>,
+);
 
 pub(crate) fn contradicted_rows(held: &VolumeRecord, peers: &[Peer], stated: &[Peer]) -> LookedUp {
     let unbound = |event: &&AttachmentEvent| {
@@ -4131,7 +4145,10 @@ pub(crate) fn contradicted_rows(held: &VolumeRecord, peers: &[Peer], stated: &[P
         .filter_map(|event| Some((event.host, event.seq, row_of(peers, event.host)?)));
     let (refused, looked_up): (Vec<_>, Vec<_>) =
         rows.partition(|&(host, _, row)| misstated(stated, host, row));
-    let marked = |&(host, seq, row): &(Host, u32, InstanceId)| (row, held.live(host) == Some(seq));
+    let marked = |&(host, seq, row): &(Host, u32, InstanceId)| {
+        let own = states(stated, host).filter(|&own| own != row);
+        (row, held.live(host) == Some(seq), own)
+    };
     (looked_up, refused.iter().map(marked).collect())
 }
 
@@ -4372,6 +4389,7 @@ struct FencedEnd<'a> {
     peers: &'a [Peer],
     listing: &'a [String],
     stated: &'a [Peer],
+    last: &'a [Peer],
 }
 
 /// Whether the pair `held` pins to `host`'s entry `seq` carries a key other than [`attachment_key`] of `seq` that
@@ -4485,7 +4503,8 @@ pub(crate) fn standby_listed(
     stated: &[Peer],
 ) -> bool {
     let bound = held.live(standby).and_then(|seq| held.event(seq)?.instance);
-    let looked_up = || states(stated, standby).or_else(|| row_of(peers, standby));
+    let trusted = |row: &InstanceId| !misstated(stated, standby, *row);
+    let looked_up = || states(stated, standby).or_else(|| row_of(peers, standby).filter(trusted));
     let shows = |instance: Option<InstanceId>| {
         instance.is_some_and(|instance| listing.iter().any(|id| id == instance.as_str()))
     };

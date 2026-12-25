@@ -244,7 +244,7 @@ use crate::failover::zone_loop::observe::{
     Observation, ShardRecords, ShardView, ZoneView, active_in, debtor,
 };
 use crate::failover::zone_loop::plan::{
-    Plan, Step, Survey, closed_by_takeover, complete_loss, created, displaced, drained,
+    Plan, Step, Survey, attacher, closed_by_takeover, complete_loss, created, displaced, drained,
     listed_layout, next_generation, peers, pending, stated, unissuable,
 };
 use crate::failover::zone_loop::reclaim::serves;
@@ -717,6 +717,9 @@ fn landed(view: &ZoneView, held: &ShardRecords, made: VolumeId) -> Option<bool> 
 fn row_check(view: &ZoneView, held: &ShardRecords, made: VolumeId) -> Option<Result<(), Mismatch>> {
     let host = created(held, made)?.events.first()?.host;
     let entry = view.directory.host(host)?;
+    if misstated(&stated(&view.hosts), host, entry.instance) {
+        return None;
+    }
     let rows = view.volumes.as_ref().ok()?;
     let row = rows.iter().find(|row| row.volume == made)?;
     Some(check(&row.attachments, &entry.instance, []))
@@ -1512,6 +1515,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let mut waiting = BTreeMap::new();
             let rows = view.volumes.as_ref().ok();
             let census = view.census.as_ref().ok();
+            let stated = stated(&view.hosts);
             let live = |named: Host| {
                 let mut hosts = view.hosts.iter();
                 hosts.any(|seen| seen.entry.host == named && seen.verdict == HostEvidence::Live)
@@ -1553,6 +1557,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                         let listed = view.directory.host(host);
                         listed.is_some_and(|entry| {
                             requestable(volume, held.shard, host, entry.instance).is_ok()
+                                && !misstated(&stated, host, entry.instance)
                         })
                     };
                     let waits = !withheld && own && requested();
@@ -2220,14 +2225,19 @@ fn contradicted(view: &ZoneView, held: &ShardRecords) -> bool {
     let Some(Phase::Created(made)) = pending(held).map(|receipt| receipt.phase) else {
         return false;
     };
+    let (peers, stated) = (view.directory.peers(), stated(&view.hosts));
+    let attaching =
+        attacher(held).and_then(|host| Some((host, view.directory.host(host)?.instance)));
+    if attaching.is_some_and(|(host, row)| misstated(&stated, host, row)) {
+        return true;
+    }
     if !held.record.spare.is_some_and(|(spare, _)| spare == made) {
         return false;
     }
-    let (peers, stated) = (view.directory.peers(), stated(&view.hosts));
     let (_, refused) = contradicted_rows(&held.active, &peers, &stated);
     let listing = view.listing(held.record.active);
     let listed = |instance: InstanceId| {
         listing.is_some_and(|ids| ids.iter().any(|id| id == instance.as_str()))
     };
-    (refused.iter()).any(|&(instance, marked)| marked || listed(instance))
+    (refused.iter()).any(|&(instance, marked, _)| marked || listed(instance))
 }

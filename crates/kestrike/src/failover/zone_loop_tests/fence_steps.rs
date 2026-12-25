@@ -562,8 +562,10 @@ fn a_marked_owners_instance_listed_beside_an_instance_no_entry_binds_is_detached
 /// TAKEOVER-FENCE under a statement's hold. The owner's entry has ended with its pair recorded and the listing
 /// shows its instance when the standby's report states that instance. The plan holds the owner's `Detach`
 /// back, each round names it with `Alarm(Binding)` and sends no detach, and from the round one fence bound
-/// behind the first held round the same round reads `Alarm(Fence)` on the step as well. A plan that holds the
-/// step with no deadline reads `Alarm(Binding)` alone on every round.
+/// behind the first held round the same round reads `Alarm(Fence)` on the step as well. Once the instance has
+/// left the listing, the loop writes the owner's mark under the standing statement, with no detach sent. A plan
+/// that holds the step with no deadline reads `Alarm(Binding)` alone on every round, and a loop that holds the
+/// mark with the detach writes none.
 #[test]
 fn a_held_detach_of_the_ended_owner_reads_the_fence_alarm_from_its_bound_on() {
     use super::actuate::shard;
@@ -596,5 +598,9 @@ fn a_held_detach_of_the_ended_owner_reads_the_fence_alarm_from_its_bound_on() {
     for (at, lines) in &read[due..] {
         assert_eq!(*lines, late, "at {at}");
     }
+    assert_eq!(detach_calls(&fence.cell, owner), 0);
+    let volume = fence.volume;
+    (fence.cell.fixture.world).detach(volume, instance(owner.get()));
+    fence.marked_at();
     assert_eq!(detach_calls(&fence.cell, owner), 0);
 }

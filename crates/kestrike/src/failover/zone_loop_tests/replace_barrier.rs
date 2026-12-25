@@ -2901,18 +2901,41 @@ fn a_refused_loss_fence_keeps_its_alarm_on_a_tick_whose_budgets_are_spent() {
         }
     }
     assert!(refused, "shard 2's fence is refused");
-    super::open_with(&mut cell, &before[0], held, true);
+    let beside_a_create = created_beside(&mut cell, &before);
+    assert_eq!(beside_a_create, Some(MISMATCH));
+}
+
+/// Empties the listing of shard 2's displaced volume, loses shard 1's volume under a released receipt, and returns
+/// the verdict of shard 2's `Replace` step on the tick whose one write and one call shard 1's create takes. That
+/// tick stands short of the bound of shard 2's loss stage and sights no instance, so shard 2's step runs there
+/// by `ZoneLoop::free` alone.
+fn created_beside(cell: &mut Cell, before: &[ShardRecord; 2]) -> Option<Verdict> {
+    use super::super::observe::error;
+    for listed in cell.fixture.world.next_listing(before[1].active).unwrap() {
+        let attached = InstanceId::new(&listed).unwrap();
+        cell.fixture.world.detach(before[1].active, attached);
+    }
+    let held = cell.bounds.config().replacement;
+    super::open_with(cell, &before[0], held, true);
     cell.fixture.world.volume(before[0].active, error());
-    let mut beside_a_create = None;
+    let staged = cell
+        .zone
+        .stage_from(shard(2))
+        .expect("shard 2's loss stage");
+    let limit = staged + cell.bounds.fence_us();
     for _ in 0..400 {
+        let at = cell.now_us;
         let (_, outcomes) = cell.tick();
-        let first = of(&outcomes, 1);
+        let first = replace_of(&outcomes, 1);
         if first.is_some_and(|first| matches!(first.replaced, Some(Replaced::Created(_)))) {
-            beside_a_create = of(&outcomes, 2).map(|second| second.verdict);
-            break;
+            assert!(
+                at < limit,
+                "the create at {at} stands behind the stage's bound {limit}"
+            );
+            return replace_of(&outcomes, 2).map(|second| second.verdict);
         }
     }
-    assert_eq!(beside_a_create, Some(MISMATCH));
+    None
 }
 
 /// An ended entry of `third` that binds no instance, as a record of the older form holds it.
@@ -3026,6 +3049,82 @@ fn the_loss_fence_refuses_a_contradicted_row_that_its_listing_shows_and_passes_o
     assert!(detached.all(|sent| *sent != (lost.active, theirs)));
     let ended = own_events(&record_of(&cell, lost.active), third);
     assert_eq!(ended, [(EventKind::Ended, None)]);
+}
+
+/// SHARD-BARRIER beside a statement. An ended entry binds no instance, and its host's report states another
+/// instance than its row. Two empty listings let the flip reach its shard commit, which is parked. The stated
+/// instance is then listed on the displaced volume: the step writes the barrier, alarms `Foreign` and sends no
+/// detach, and the parked commit fails its condition. A step that bars only for an instance of its witness
+/// leaves the parked flip to commit beside the listed instance.
+#[test]
+fn a_relisting_by_the_instance_that_a_displaced_host_states_bars_a_parked_flip() {
+    let (mut cell, lost) = lost_zone();
+    let third = unrecorded_hosts(&cell, lost.active)[0];
+    unbound_ended(&cell, &lost, third);
+    let stated = instance(99);
+    cell.fixture.stated.insert(third.get(), stated);
+    named(&mut cell);
+    let mut kept = None;
+    for _ in 0..FLIP_TICKS {
+        kept = cell.zone.fence_kept(shard(1));
+        if kept.is_some() {
+            break;
+        }
+        turn(&mut cell);
+    }
+    let kept = kept.expect("the fence keeps a first listing");
+    while cell.now_us < kept + SETTLE_US {
+        turn(&mut cell);
+    }
+    park(&cell, Key::Shard(shard(1)));
+    let parked = turn(&mut cell);
+    assert_eq!(verdict(&parked), Some(Verdict::Wait(Reason::Unknown)));
+    assert_eq!(cell.store().0.borrow().parked().len(), 1);
+    cell.fixture.world.attach(lost.active, stated);
+    let barred = turn(&mut cell);
+    assert_eq!(verdict(&barred), Some(Verdict::Alarm(Reason::Foreign)));
+    assert_eq!(barred.detaches, []);
+    assert_eq!(
+        cell.store().release(),
+        [Written::NotCommitted(Refusal::Condition)],
+        "the parked flip commits behind the stated instance's relisting"
+    );
+    assert!(!flipped(&cell, &lost));
+}
+
+/// ONE-ATTEMPT beside BIND-STATED at the attaching host, at `writes_per_tick = 1` and `calls_per_tick = 1`: on
+/// the tick whose one write and one call shard 1's create takes, shard 2's `Replace` step, whose named spare's
+/// attaching host a report disowns, still reads `Alarm(RowMismatch)`. A loop that holds that step to the tick's
+/// budgets reads `Wait(Budget)` there and reads no listing of the displaced volume.
+#[test]
+fn a_flip_refused_for_its_attaching_host_keeps_its_alarm_on_a_tick_whose_budgets_are_spent() {
+    use super::super::observe::error;
+    let mut config = super::super::config::config_of(8);
+    config.writes_per_tick = 1;
+    config.replacements_inflight_max = 2;
+    let mut cell = Cell::with(4, 2, true, config.validate().unwrap().with_calls(1));
+    cell.run_until(400, Cell::designated);
+    assert!(cell.designated());
+    let before = [cell.shard(1), cell.shard(2)];
+    let held = cell.bounds.config().replacement;
+    super::open_with(&mut cell, &before[1], held, true);
+    cell.fixture.world.volume(before[1].active, error());
+    cell.run_until(400, |cell| cell.shard(2).spare.is_some());
+    let attaching = cell.shard(2).spare.expect("shard 2's named spare").1;
+    (cell.fixture.stated).insert(attaching.get(), instance(99));
+    let of = |outcomes: &[Outcome], number: u32| replace_of(outcomes, number);
+    let mut refused = false;
+    for _ in 0..400 {
+        let (_, outcomes) = cell.tick();
+        refused = of(&outcomes, 2).map(|step| step.verdict) == Some(MISMATCH);
+        if refused {
+            break;
+        }
+    }
+    assert!(refused, "shard 2's flip is refused");
+    let beside_a_create = created_beside(&mut cell, &before);
+    assert_eq!(beside_a_create, Some(MISMATCH));
+    assert_eq!(cell.shard(2).generation, before[1].generation);
 }
 
 #[test]

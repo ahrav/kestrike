@@ -468,3 +468,30 @@ fn detach_count(cell: &Cell) -> usize {
     };
     events.iter().filter(detach).count()
 }
+
+/// VERIFY-BEFORE-NAMING beside BIND-STATED. The attaching host's report contradicts its row while the
+/// replacement lists the instance that the report states. The row's listing check retires nothing: each tick
+/// reads `Alarm(RowMismatch)` and the replacement's record stays short of retired. Once the report states the
+/// row's instance, the same listing is a foreign attachment by the row's check and the loop retires the
+/// replacement. A loop that latches the row's check under the contradicting report retires the replacement on
+/// the first of those ticks.
+#[test]
+fn a_replacement_is_not_retired_by_the_listing_check_of_a_row_that_a_report_contradicts() {
+    let (mut cell, _) = lost_zone();
+    let made = recorded(&mut cell);
+    let attacher = record_of(&cell, made).events[0].host;
+    let stray = instance(99);
+    (cell.fixture.stated).insert(attacher.get(), stray);
+    cell.fixture.world.attach(made, stray);
+    for _ in 0..10 {
+        let (_, outcomes) = cell.tick();
+        let step = replace_of(&outcomes, 1).map(|step| step.verdict);
+        assert_eq!(step, Some(Verdict::Alarm(Reason::RowMismatch)));
+    }
+    assert!(record_of(&cell, made).state < VolumeState::Retired);
+    (cell.fixture.stated).insert(attacher.get(), instance(attacher.get()));
+    cell.run_until(40, |cell| {
+        record_of(cell, made).state >= VolumeState::Retired
+    });
+    assert!(record_of(&cell, made).state >= VolumeState::Retired);
+}
