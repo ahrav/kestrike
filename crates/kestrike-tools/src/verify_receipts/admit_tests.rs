@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 
 use super::{
     Checkout, QUINT_DECLARATION, QuintDeclaration, WORKFLOW, admitted, bounded, limited,
-    quint_shards_uploaded, read_strict, saved_join_only,
+    quint_blocks, quint_shards_uploaded, quint_withheld, read_strict, saved_join_only,
 };
 use crate::heap::{self, refusals};
 use crate::json::{self, Text, Value};
@@ -1208,4 +1208,35 @@ fn the_filter_copies_the_records_the_rule_admits_and_none_it_fails() {
     let lent: &Value = &lent;
     assert_eq!(lent, &passing);
     assert_eq!(asked, 0, "a catalog whose records all pass is lent");
+}
+
+#[test]
+fn the_quint_gates_and_the_withheld_ids_agree_over_the_records_the_shape_rule_admits() {
+    let scratch = Scratch::new("verify-receipts-admit-gates");
+    let declaration = scratch.0.join(QUINT_DECLARATION);
+    fs::create_dir_all(declaration.parent().expect("a directory")).expect("the directory is made");
+    let declared =
+        r#"{"tests": ["unit::held", "unit::open"], "blocked": {"unit::held": "a gate"}}"#;
+    fs::write(&declaration, declared).expect("the declaration is written");
+    let by_control = r#"{"id": "by-control", "property": "p", "transition": "t", "invariant": "i",
+        "job": "quint", "tests": ["unit::open"],
+        "controls": [{"test": "unit::held", "violation": "v"}], "reference": "r"}"#;
+    let lacking = r#"{"id": "lacking", "property": "p", "transition": "t", "invariant": "i",
+        "job": "quint", "tests": ["unit::held"], "controls": []}"#;
+    let catalog = |records: &[&str]| {
+        json::parse(&format!(r#"{{"records": [{}]}}"#, records.join(", "))).expect("a catalog")
+    };
+    let gates = |catalog: &Value| {
+        let blocks = quint_blocks(&scratch.0, catalog, &[]).expect("the gates are read");
+        json::line(&Value::Object(blocks))
+    };
+    let held = r#"{"by-control": {"unit::held": "a gate"}}"#;
+    assert_eq!(gates(&catalog(&[lacking, by_control, r#""a text""#])), held);
+    let admitted = catalog(&[by_control]);
+    assert_eq!(gates(&admitted), held);
+    let withheld = quint_withheld(&scratch.0, &admitted).expect("the ids are read");
+    assert_eq!(
+        withheld.into_iter().collect::<Vec<_>>(),
+        [Text::from("by-control")]
+    );
 }
