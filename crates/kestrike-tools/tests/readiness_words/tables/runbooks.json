@@ -186,7 +186,7 @@
           "`grep -a -m 1 '^kestrike-reconciler: ' <capture> | grep -a -o -E '^kestrike-reconciler: [^:]+: (configuration file:|configuration field|zone configuration refused:|directory file:|status key file:)'`",
           "prints the opening words of the program's first line in the capture where that line opens so, the program's name, the path it was given and one of the five labels, and no other part of the file",
           "One of the first three labels is a refused `{config}`: read the file with no further command",
-          "`head -n 1 <capture> | grep -q '^kestrike-reconciler: the boot clock: '; echo $?`, a failed clock; and `grep -q -x -F 'usage: kestrike-reconciler init --config <file>' <capture>; echo $?`, a refused command line",
+          "each by a 0: `head -n 1 <capture> | grep -q '^kestrike-reconciler: the boot clock: '; echo $?`, a failed clock; and `grep -q -x -F 'usage: kestrike-reconciler init --config <file>' <capture>; echo $?`, a refused command line",
           "Behind an exit 1 alone, a third, `head -n 1 <capture> | grep -q -v '^kestrike-reconciler: '; echo $?`, tells by a 0 a first line that is not the program's, which is `sudo`'s own. Behind an exit 2 that read names nothing",
           "Show the file (`cat <capture>`) only where one of these reads names a line this step reads whole; a capture that none of them names is an unclassified diagnostic and stays unread"],
    "count": {"; echo $?`": 3}},
