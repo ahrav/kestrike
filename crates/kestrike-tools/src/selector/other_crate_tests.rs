@@ -489,6 +489,13 @@ fn a_test_another_crate_lists_is_runnable_by_its_own_target_s_rules() {
 /// holder's test of that id is required by no list. The checkout case compares the two lists
 /// sorted, so the names stand here in any order, each once.
 const LISTED_BY_ANOTHER_CRATE: &[&str] = &[
+    "hardware_run::the_reset_and_kill_packages_credit_only_the_whole_retained_set_under_a_supported_row",
+    "hardware_run::run_files::a_receipt_whose_standard_error_transcript_was_removed_behind_the_run_is_refused",
+    "hardware_run::run_files::a_receipt_whose_exit_event_s_status_was_changed_in_the_observer_s_log_is_refused",
+    "hardware_lane::judge::tests::a_whole_set_credits_with_the_files_of_each_run_beside_its_receipt",
+    "hardware_lane::judge::tests::a_run_file_that_is_gone_or_says_otherwise_leaves_its_receipt_uncredited",
+    "hardware_lane::judge::tests::a_receipt_handed_over_away_from_its_run_directory_is_uncredited",
+    "hardware_lane::judge::tests::each_recorded_case_needs_files_of_its_own",
     "hardware_host::launch::tests::a_mappings_file_at_the_byte_limit_gives_its_facts",
     "hardware_host::launch::tests::a_mappings_file_one_byte_past_the_limit_is_refused",
     "hardware_host::launch::tests::a_reader_that_returns_more_bytes_than_its_descriptor_reported_is_refused",
