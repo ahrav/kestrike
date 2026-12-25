@@ -422,7 +422,7 @@ pub(crate) fn readable(pipe: &PipeReader) -> io::Result<bool> {
 
 pub(crate) fn poll_ms(wait: Duration) -> libc::c_int {
     let whole = wait.as_millis();
-    let part = u128::from(wait.subsec_nanos() % 1_000_000 != 0);
+    let part = u128::from(!wait.subsec_nanos().is_multiple_of(1_000_000));
     libc::c_int::try_from(whole + part).unwrap_or(libc::c_int::MAX)
 }
 
