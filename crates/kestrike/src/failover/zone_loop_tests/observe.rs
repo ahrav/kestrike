@@ -127,9 +127,11 @@ pub(crate) struct Fixture {
     elapsed: u64,
 }
 
-/// What a [`Fixture`] holds by value at one instant: the store's contents, the world, the early entries, its loop
-/// and the watermark of its log. The handles that loops share (the store, the world's log, the early entries)
-/// stay as they are, and [`Fixture::restore`] puts the saved contents back behind them.
+/// What a [`Fixture`] holds by value at one instant: the store's contents, the world, the early entries, its loop,
+/// the watermark and switches of its log, the listing its directory is made from, and what its reports are sealed
+/// from (the headroom, the digests, the suspicions, the writers and the elapsed time). The handles that loops
+/// share (the store, the world's log, the early entries) stay as they are, and [`Fixture::restore`] puts the
+/// saved contents back behind them.
 pub(crate) struct Saved {
     store: SimStore,
     world: super::world::Saved,

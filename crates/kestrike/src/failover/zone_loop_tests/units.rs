@@ -533,7 +533,8 @@ fn trace(scene: &mut Scene) -> Vec<String> {
     lines
 }
 
-/// The trace of `history` run from the scene of [`Scene::new`]: every event from a scene of its own.
+/// The trace of `history` run from the scene of [`Scene::new`], every event from a scene of its own; where an
+/// event breaks U, that break alone.
 fn fresh(history: &[Event]) -> Vec<String> {
     let mut scene = Scene::new();
     for &event in history {
