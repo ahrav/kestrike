@@ -174,7 +174,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 stand(&mut clock);
             }
             let bound_us = match clock.reached {
-                Reached::Enrolled => wait_us,
+                Reached::Enrolled if record.standby.is_some() => wait_us,
                 _ => stuck_us,
             };
             if now_us.saturating_sub(clock.since_us) > bound_us {

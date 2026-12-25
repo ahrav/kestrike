@@ -4550,6 +4550,22 @@ fn a_slot_whose_host_waits_stands_through_a_withheld_designation_and_fails_a_bou
     assert_eq!(left, [vec![], vec![(shard(1), host(12))]]);
 }
 
+#[test]
+fn an_enrolled_slot_host_of_a_shard_that_names_no_standby_fails_at_the_attach_bound() {
+    let enrolled = lineage(&[(host(12), c_pair())]);
+    let mut scene = Scene::new(vec![records(1, OWNER, None, enrolled)]);
+    scene.shards[0].active.volume = volume(1);
+    scene.census = census_of(&[(shard_record(1, OWNER, None), 12)]);
+    let mut cell = super::actuate::Cell::new(6, 1);
+    let (wait_us, stuck_us) = (
+        cell.bounds.standby_silent_us(),
+        cell.bounds.config().attach_stuck_us,
+    );
+    let mut failed = |at_us: u64| cell.zone.slots(&scene.observation(), START + at_us).len();
+    let read = [0, wait_us + 1, stuck_us, stuck_us + 1].map(&mut failed);
+    assert_eq!(read, [0, 0, 0, 1]);
+}
+
 /// MOVE-EXCLUDED, for the capacity end. Shard 1's volume is full and its current census entry names host 12, which
 /// holds no attach of it. With host 12 outside a move the plan ends the third host's attach for host 12's new
 /// attach, also while another host stands under a move. With host 12 under a known move, and with the moves

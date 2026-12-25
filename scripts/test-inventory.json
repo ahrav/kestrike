@@ -2673,6 +2673,7 @@
             "failover::zone_loop::tests::survey::a_full_volume_ends_the_unbound_attach_of_a_successor_that_failed_its_slot",
             "failover::zone_loop::tests::survey::a_slot_whose_host_waits_stands_through_a_withheld_designation_and_fails_a_bound_behind_its_entry",
             "failover::zone_loop::tests::survey::a_successor_that_failed_its_slot_at_the_pair_cap_is_ended_for_a_host_that_can_enroll",
+            "failover::zone_loop::tests::survey::an_enrolled_slot_host_of_a_shard_that_names_no_standby_fails_at_the_attach_bound",
             "failover::zone_loop::tests::units_held::a_shard_whose_standby_s_host_ends_gets_another_beside_four_shards_whose_owner_never_fences",
             "failover::zone_loop::tests::takeover_fence::a_stray_attachment_at_a_paused_owner_s_loss_keeps_the_owner_live_under_the_end_s_foreign_alarm",
             "failover::zone_loop::tests::takeover_fence::the_fence_s_foreign_and_overdue_alarms_give_their_rows_and_a_clean_fence_their_twins",
