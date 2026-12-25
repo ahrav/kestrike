@@ -34,6 +34,7 @@ use crate::host::serve::loop_tests::ROUND_US;
 use crate::host::serve::tests::{Wire, inline, unread};
 use crate::host::serve::{Attachment, Endpoint, Served, bring_up, serve};
 use crate::host::{Exit, HostGate};
+use crate::index::KeyHasher;
 use crate::native::SOURCE_PORTS;
 use crate::net::link::{Faults, LinkEnd, network};
 use crate::net::owner_tests::{Mux, OWNER, PRINCIPALS, entries, sourced_client};
@@ -798,6 +799,14 @@ struct Round<'r, 'm> {
 /// a case's own work.
 const ROUNDS: u64 = 1_400_000;
 
+/// The key pairs of the index's hasher in a tenure of the cases: the first for a fresh tenure, the second for
+/// every other role, so a restart routes the keys it finds on the volume anew, as a start that draws its pair
+/// does.
+const HASH_PAIRS: [(u64, u64); 2] = [
+    (0x6b65_7374_7269_6b65, 0x706c_616e_2d66_7273),
+    (0x6b65_7374_7269_6b65, 0x706c_616e_2d72_7374),
+];
+
 /// One tenure of `role` over `volume`, of an owner that `plan`'s values start: the plan's storage on a heap
 /// platform, its arena, its command table's depth, the work of its storage poll and its caps over that storage,
 /// brought up under the serving gate over a simulated device of `bytes` bytes, with the plan's budget as the
@@ -811,6 +820,9 @@ const ROUNDS: u64 = 1_400_000;
 /// no fill record and neither closes nor reopens the storage. The storage's clock reads the round's time. The
 /// duties take each builder where the plan gives its inputs, as the incarnation's builder does, so a plan with no
 /// capture policy serves with none.
+///
+/// The index's hasher holds a key pair of [`HASH_PAIRS`] in place of a drawn one, so the pool's placement of each
+/// key repeats from run to run. The owner's nonce and the volume's format id stay the host's draws.
 ///
 /// The bring-up and the serve loop both run under the inline flag of the recovery helpers, so the helper pool
 /// starts no thread and each of its jobs, a capture pass's encode among them, runs on the case's thread: the
@@ -830,7 +842,10 @@ fn tenure(
     // The storage's clock reads one sample until the serve loop sets it to each round's time.
     platform.ticks(&[Some(1)]);
     let storage = plan.storage(platform);
-    let storage = storage.expect("the storage initializes");
+    let mut storage = storage.expect("the storage initializes");
+    let (k0, k1) = HASH_PAIRS[usize::from(role != Role::Fresh)];
+    storage.install_hasher(KeyHasher::with_key_pair(k0, k1));
+    let storage = storage;
     let pools = plan.dataplane().arena.validate();
     let mut unbounded = EngineBudget::new(usize::MAX);
     let arena = BufferArena::initialize(
