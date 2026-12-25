@@ -2117,7 +2117,8 @@ impl Ops for Table {
 }
 
 /// The server's hang-up ends the arming. The held fill's asker leaves with the reply queued, the server's
-/// write to it fails, and the whole reply the server writes to the next asker stands no `acked`.
+/// write to it fails, and the whole reply the server writes to the next asker, a probe of another run that
+/// starts no operation, stands no `acked`.
 #[test]
 fn a_server_whose_held_fills_asker_left_stands_no_acked_behind_the_next_reply() {
     let stood = Stood::new();
@@ -2152,7 +2153,8 @@ fn a_server_whose_held_fills_asker_left_stands_no_acked_behind_the_next_reply() 
     server.ended(Outcome::Acked, None, None);
     turns(&mut server, &mut Table(false));
     let mut second = UnixStream::connect(stood.dir().join(SOCKET)).unwrap();
-    sent(&mut second, 0, plan[0]);
+    let probe = request_line(0, "another-run", base.cycle, plan[0]);
+    second.write_all(probe.as_bytes()).unwrap();
     turns(&mut server, &mut Table(true));
     let mut reply = String::new();
     second.set_nonblocking(true).unwrap();
