@@ -457,7 +457,7 @@
   {"case": "the_committed_control_plane_guide_reads_a_null_directory_version_and_an_instance_listing_short_beside_others",
    "document": "docs/runbooks/failover/RB-route-control-plane.md",
    "region": [{"cells": "sources-unread", "cell": 4}],
-   "equals": "[RB-control-plane](RB-control-plane.md); a directory file the loop refused: the procedure step that made the edit restores it under its own approvals ([RB-zone-hold](RB-zone-hold.md#step-1-set-or-clear-the-flag), [RB-handoff](RB-handoff.md#step-5-drain-a-host), [RB-host-replacement](RB-host-replacement.md)), as the last rule of [editing the directory file](README.md#editing-the-directory-file) states. If the restore would write `zone_hold` `false`, first see RB-zone-hold step 1's Rollback for the read and what to write."},
+   "equals": "[RB-control-plane](RB-control-plane.md); a directory file the loop refused: the procedure step that made the edit restores it under its own approvals ([RB-zone-hold](RB-zone-hold.md#step-1-set-or-clear-the-flag), [RB-handoff](RB-handoff.md#step-5-drain-a-host), [RB-host-replacement](RB-host-replacement.md)), as two rules of [editing the directory file](README.md#editing-the-directory-file) state, Expected result for the conditions of a restore and Repair for its content, its version and its commands. If the restore would write `zone_hold` `false`, first see RB-zone-hold step 1's Rollback for the read and what to write."},
   {"case": "the_committed_network_guide_reads_the_count_in_the_part_blocks_the_partition_read_and_ends_at_an_observation",
    "document": "docs/runbooks/failover/RB-route-network.md",
    "region": [{"cells": "self-suspect-zone", "cell": 3}],
