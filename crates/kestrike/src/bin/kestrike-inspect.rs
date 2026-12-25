@@ -2367,8 +2367,9 @@ mod scan_tests {
     /// line it held goes out with no line of a report behind it. The image is two records, and the refused
     /// read is the last read of the second, which stands at no unit's start and has another length than a
     /// unit's first read, so a scan that named its first read, its last whole one or the unit fails the
-    /// words. The first record's line is held at the refused read, the clock being still: a scan that
-    /// dropped what it held behind a failed read fails the output.
+    /// words. The reads the scan asks are the whole scan's reads up to the refused one: a scan that asked
+    /// the refused read again fails them. The first record's line is held at the refused read, the clock
+    /// being still: a scan that dropped what it held behind a failed read fails the output.
     #[test]
     fn a_failed_read_is_named_by_its_own_length_and_offset_and_ends_the_scan() {
         let mut bytes = vec![0; 3 * UNIT];
@@ -2393,6 +2394,22 @@ mod scan_tests {
                 format!("reading {len} bytes at {offset} of"),
                 io::ErrorKind::TimedOut
             ))
+        );
+        let asked = |reads: &[(u64, usize, String)]| -> Vec<(u64, usize)> {
+            reads
+                .iter()
+                .map(|&(offset, len, _)| (offset, len))
+                .collect()
+        };
+        let refused = whole
+            .reads
+            .iter()
+            .position(|read| read.0 == offset)
+            .unwrap();
+        assert_eq!(
+            asked(&ended.reads),
+            asked(&whole.reads[..=refused]),
+            "the whole scan's reads up to the refused one, and no read behind it"
         );
         assert_eq!(
             ended.reads.last(),
