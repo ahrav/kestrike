@@ -33,7 +33,7 @@ use super::record::Record;
 use super::shell::{DRAIN, LEFT, PLANT, Plant, reading};
 use super::{
     Exited, Failed, LABELS, OPEN_NAME, POLICY, Program, RECORD_NAME, Stopped, Supervision,
-    supervise, word,
+    supervise, word, word_of_eight,
 };
 use crate::exact_child;
 use crate::failover::records::VolumeId;
@@ -220,7 +220,7 @@ fn supervised_with(
     let stop = AtomicBool::new(false);
     let mut err = Vec::new();
     let started = Cell::new(0);
-    let words = |incarnation: Incarnation, ended: Option<Ended>| {
+    let words = |incarnation: Incarnation, ended: Option<Ended>, _: bool| {
         ahead(started.get());
         let act = acts[started.get().min(acts.len() - 1)];
         started.set(started.get() + 1);
@@ -658,7 +658,7 @@ fn a_start_that_makes_no_child_is_answered_under_the_label_it_carried() {
             std::os::unix::fs::symlink("/bin/sh", &program).unwrap();
             let stop = AtomicBool::new(false);
             let asked = RefCell::new(Vec::new());
-            let words = |incarnation: Incarnation, ended: Option<Ended>| {
+            let words = |incarnation: Incarnation, ended: Option<Ended>, _: bool| {
                 let mut asked = asked.borrow_mut();
                 asked.push((incarnation.get(), ended));
                 match asked.len() {
@@ -826,7 +826,7 @@ fn a_second_supervisor_of_one_state_directory_is_refused_ahead_of_its_first_chil
                     volume,
                     program: Program {
                         path: Path::new("/bin/sh"),
-                        words: &|_, _| panic!("a refused supervisor starts no child"),
+                        words: &|_, _, _| panic!("a refused supervisor starts no child"),
                         exited: &exited,
                     },
                     policy: policy(),
@@ -1216,7 +1216,8 @@ fn the_table_of_the_labels_words_holds_one_word_for_each_exit_label() {
         Ended::Refused => "refused",
         Ended::Retired => "retired",
         Ended::Fault => "fault",
-        Ended::RoleChanged | Ended::Takeover => "none",
+        Ended::RoleChanged => "role-changed",
+        Ended::Takeover => "takeover",
     };
     let labels = [
         Ended::Stopped,
@@ -1237,7 +1238,19 @@ fn the_table_of_the_labels_words_holds_one_word_for_each_exit_label() {
     let mut words: Vec<&str> = LABELS.iter().map(|(word, _)| *word).collect();
     words.sort_unstable();
     words.dedup();
-    assert_eq!(words.len(), 9, "{words:?}");
+    assert_eq!(words.len(), 11, "{words:?}");
+    let eight = [
+        "none", "stopped", "rerun", "held", "deposed", "retire", "refused", "retired", "fault",
+    ];
+    for label in labels {
+        let read = word_of_eight(Some(label));
+        assert!(eight.contains(&read), "{label:?}: {read}");
+        let same = !matches!(label, Ended::RoleChanged | Ended::Takeover);
+        assert_eq!(read == word(Some(label)), same, "{label:?}");
+    }
+    assert_eq!(word_of_eight(Some(Ended::RoleChanged)), "rerun");
+    assert_eq!(word_of_eight(Some(Ended::Takeover)), "rerun");
+    assert_eq!(word_of_eight(None), "none");
 }
 
 /// The words of the shell's sources that would signal a process otherwise than through its descriptor, or

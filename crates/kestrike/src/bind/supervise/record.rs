@@ -81,7 +81,7 @@ pub const OPEN_NAME: &str = "open";
 
 /// The words of the exit labels, each with the label it names: `none` for a volume with no last end and for
 /// an end that names no label, and the eight labels of the closed set (ONE-SPELLING).
-pub const LABELS: [(&str, Option<Ended>); 9] = [
+pub const LABELS: [(&str, Option<Ended>); 11] = [
     ("none", None),
     ("stopped", Some(Ended::Stopped)),
     ("rerun", Some(Ended::Rerun)),
@@ -91,12 +91,23 @@ pub const LABELS: [(&str, Option<Ended>); 9] = [
     ("refused", Some(Ended::Refused)),
     ("retired", Some(Ended::Retired)),
     ("fault", Some(Ended::Fault)),
+    ("role-changed", Some(Ended::RoleChanged)),
+    ("takeover", Some(Ended::Takeover)),
 ];
 
 /// The word of [`LABELS`] that names `label`.
 pub fn word(label: Option<Ended>) -> &'static str {
     let listed = LABELS.iter().find(|(_, named)| *named == label);
     listed.map_or("none", |(word, _)| word)
+}
+
+/// The word a child reads for `label` where its table holds `none` and the first eight labels of [`LABELS`]:
+/// `rerun` for `role-changed` and for `takeover`, and the label's own word for every other label.
+pub fn word_of_eight(label: Option<Ended>) -> &'static str {
+    match label {
+        Some(Ended::RoleChanged | Ended::Takeover) => word(Some(Ended::Rerun)),
+        label => word(label),
+    }
 }
 
 /// How a wait through a child's descriptor read its end.

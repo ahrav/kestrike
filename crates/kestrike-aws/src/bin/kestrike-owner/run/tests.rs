@@ -24,7 +24,7 @@ const USAGE: &str = concat!(
     "usage: kestrike-owner run --config FILE --incarnation N --ended LABEL\n",
     "  N      the incarnation the starter assigns this run, a whole number above zero\n",
     "  LABEL  the label of the volume's last end: none, stopped, rerun, held, deposed, retire, refused, ",
-    "retired, fault\n",
+    "retired, fault, role-changed, takeover\n",
     "exit status:\n",
     "  1  the start ended short behind an accepted configuration, ahead of every open\n",
     "  2  the command line, the configuration or the key file is refused",
@@ -32,7 +32,7 @@ const USAGE: &str = concat!(
 
 /// The words of `--ended`, each with the label it names, written out: `none` and the eight labels of the
 /// closed set.
-const PAIRS: [(&str, Option<Label>); 9] = [
+const PAIRS: [(&str, Option<Label>); 11] = [
     ("none", None),
     ("stopped", Some(Label::Stopped)),
     ("rerun", Some(Label::Rerun)),
@@ -42,6 +42,8 @@ const PAIRS: [(&str, Option<Label>); 9] = [
     ("refused", Some(Label::Refused)),
     ("retired", Some(Label::Retired)),
     ("fault", Some(Label::Fault)),
+    ("role-changed", Some(Label::RoleChanged)),
+    ("takeover", Some(Label::Takeover)),
 ];
 
 /// The usage text and the statuses are one table: the text is exact, the statuses are 1 and 2 in the table's

@@ -24,7 +24,7 @@ mod shell;
 #[cfg(test)]
 mod tests;
 
-pub use record::{LABELS, OPEN_NAME, RECORD_NAME, Waited, word};
+pub use record::{LABELS, OPEN_NAME, RECORD_NAME, Waited, word, word_of_eight};
 pub use shell::{
     Exited, Failed, POLICY, Program, RUN_BEHIND_US, START_US, Stopped, Supervision, supervise,
 };
