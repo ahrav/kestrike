@@ -12,8 +12,11 @@
 //!    the key file its `keys` line names is loaded, for that configuration's own clients and PUT grant, and
 //!    then every value of the start that has a constructor of its own is built from the configuration
 //!    (`Plan::of`: the wire's ports and client addresses, the storage's sizing, the arena's pools, the capture
-//!    policy), with the storage and the endpoint's caps the plan gives over it. A refusal of any ends the run
-//!    with status 2 and the refusal, ahead of the owner lock and of the first device, store or port.
+//!    policy), with the storage and the endpoint's caps the plan gives over it. A refusal of the
+//!    configuration, of the key file, of the plan or of the caps ends the run with status 2 and the refusal.
+//!    A sample of the thread's CPUs that fails, ahead of the plan, and a storage the host does not
+//!    initialize end it with status 1. Each stands ahead of the owner lock and of the first device, store or
+//!    port.
 //! 3. The two handoffs in front of the process's streams are made and the stop guard is installed, which
 //!    stands until the run's last line is drained. The start then binds its thread to the owner's CPU,
 //!    which it sampled once beside the recovery CPUs, and takes the state directory's owner lock. An end
