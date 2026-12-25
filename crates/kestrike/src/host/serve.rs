@@ -534,7 +534,7 @@ pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     let closed = |owner: &mut Owner<'_, 'a, '_, P, D, T>| {
         record && !turned.is_some_and(|now| owner.record_window_open(now))
     };
-    let ended = over(owner);
+    let ended = matches!(owner.authority_state(), State::Withdrawn | State::Closed);
     if !ended && owner.readiness() == Readiness::Loaded {
         // A loaded record-basis owner can reach `Live` only while its record window is open.
         if closed(owner) {
@@ -1125,6 +1125,11 @@ fn record_line<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
 /// - an owner that an earlier unwound turn poisoned reruns ([`Rerun::Poisoned`]);
 /// - a volume that lost its device, as a `ControllerEvent` leaves it at its next refused submit, reruns
 ///   ([`Rerun::ControllerEvent`]);
+/// - an owner whose own receive returned its transport closed reruns ([`Rerun::PortClosed`]). The row stands
+///   behind the two above, so a turn that shows a closed transport beside a poisoned owner or a lost device ends
+///   as that row's rerun. It stands ahead of every row below of a withdrawn or closed authority. An owner whose
+///   admission is closed makes no receive ([`Owner::transport_closed`]), so a tenure whose owner closed before
+///   its port did takes those rows: a planned transfer of an earlier turn ends by its own;
 /// - a volume whose metadata ended `MetadataFailed` reruns under a standing authority ([`Rerun::Metadata`]);
 /// - a planned transfer the owner's driver has outstanding ([`Handoff::Outstanding`]) keeps the withdrawn tenure
 ///   polling with no exit, and an acknowledged one ([`Handoff::Committed`]) ends it [`Exit::Stopped`], ahead of the
@@ -1162,6 +1167,9 @@ pub fn ended<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     }
     if owner.lost() {
         return Some(Exit::Rerun(Rerun::ControllerEvent));
+    }
+    if owner.transport_closed() {
+        return Some(Exit::Rerun(Rerun::PortClosed));
     }
     match owner.authority_state() {
         State::PreBoundary | State::Recovering | State::Serving => {

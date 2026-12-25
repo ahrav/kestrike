@@ -86,7 +86,7 @@ fn insert(slot: usize, start: u64) -> Record {
 }
 
 /// A REPLACE whose new entry names 2115 extents: a record that spans five blocks from an empty block.
-pub(super) fn widest() -> Record {
+pub(crate) fn widest() -> Record {
     Record::Replace {
         old: identity_of(&wide(0, 0, 1)),
         cause: Cause::Evict,
@@ -1908,6 +1908,12 @@ fn a_log_whose_suffix_starts_below_its_floor_is_placed_with_admission_closed() {
                 "{case}: retry"
             );
             assert!(log.is_open(), "{case}: retry");
+            assert_eq!(log.recorded(), at_floor, "{case}: retry");
+            assert_eq!(
+                (log.head(), log.durable(), log.append(0, &insert(0, 0))),
+                (floor, floor, Ok(position(floor, 0))),
+                "{case}: retry"
+            );
         }
     }
 }
