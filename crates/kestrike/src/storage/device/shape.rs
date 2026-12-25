@@ -67,8 +67,8 @@ impl AttachShape {
     /// - `buffer_bytes` matches [`EXTENT_CHARGE_LIMIT`] (256 KiB), so one buffer holds a whole extent and one table
     ///   command of at most 256 KiB reads or writes it.
     /// - `read_ops`, 40: one read operation record for each live read. An owner admits a GET only while its live
-    ///   GET records, the draining ones among them, number fewer than the reads its volume backs, so 32 records
-    ///   serve a client's 32 GETs in flight and 8 serve the records that drain while its next GETs arrive. Nothing
+    ///   GET records, the draining ones among them, number fewer than the reads its volume backs, so the count of
+    ///   40 admits a client's 32 GETs in flight and 8 GET records that drain while its next GETs arrive. Nothing
     ///   holds the draining records to 8: a GET that finds 40 GET records live is refused for request pressure.
     /// - `read_commands`, 32: each single-extent read needs one table slot, so 32 reads hold a command at once and a read past them holds its read operation and waits for a slot. [`Volume::write_room`](crate::storage::Volume::write_room) counts lent read slots toward fill-write capacity: 37 table slots at the most on an idle volume that lends its read share under a driver of two reservation commands, with no read live and no metadata cell claimed.
     /// - `read_ahead`, 0: a read's one command carries its whole extent.
