@@ -17,6 +17,12 @@ fn shell(script: &str) -> Command {
 /// Runs `command` as [`run`] does with captured stderr, and returns the
 /// outcome with the ID of the child the call spawned. The ID comes from
 /// the spawn, so it names that child however early the call stops it.
+///
+/// # Panics
+///
+/// When the call spawned no child: the runner refused it ahead of the
+/// spawn, or the spawn failed. A failure behind the spawn, such as
+/// [`Failure::Deadline`], is returned with the child's ID.
 fn run_child(command: Command, deadline: Option<Duration>) -> (Result<Ran, Failure>, u32) {
     let mut spawned = None;
     let start = |command: crate::sys::Passed| {
