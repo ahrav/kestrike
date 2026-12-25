@@ -337,8 +337,9 @@ fn negative_control_an_admission_that_compares_no_shard_admits_another_shard_s_r
 }
 
 /// The control of the case above: a request is admitted by the record it was issued over, and the same holder's
-/// request over the second shard's record is served by that shard's flip and by its spare retirement, on the
-/// same table. So the case above is refused for the issuing shard and for nothing else of its table.
+/// request over the second shard's record is served by that shard's flip and by its spare retirement, each on a
+/// fresh table that holds what the tables of the rows above hold. So the case above is refused for the issuing
+/// shard and for nothing else of its table.
 #[test]
 fn a_request_is_admitted_and_served_by_the_shard_whose_record_it_was_issued_over() {
     for shard in [issuing(), other()] {
