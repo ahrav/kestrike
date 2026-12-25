@@ -1936,17 +1936,15 @@ fn a_shard_ends_detaches_and_releases_its_own_candidate_s_entry_on_a_volume_whos
         entry_steps(&seen, candidate)
     );
     let first = (seen.iter()).find(|(_, outcome)| host_of(&outcome.step) == Some(candidate));
+    let end = Step::End {
+        shard: shard(1),
+        host: candidate,
+        fenced: false,
+    };
     assert_eq!(
-        first.map(|(at, outcome)| (*at, outcome.step)),
-        Some((
-            named_us,
-            Step::End {
-                shard: shard(1),
-                host: candidate,
-                fenced: false
-            }
-        )),
-        "the end stands in the plan of the first survey that shows the name"
+        first.map(|(at, outcome)| (*at, outcome.step, outcome.verdict, outcome.reclaim)),
+        Some((named_us, end, Verdict::Advance, Some(Reclaim::Ended))),
+        "the end runs and ends the entry at the first survey that shows the name"
     );
     assert!(gone(&cell, 1, candidate));
     assert_eq!(detach_requests(&cell, 1, candidate), 1);
