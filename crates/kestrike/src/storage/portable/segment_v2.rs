@@ -494,7 +494,8 @@ impl Host for LinuxHost {
     }
 
     fn host_time(&mut self) -> bool {
-        host_time_in(Path::new("/proc"))
+        let host = crate::bind::Host::system();
+        host.shows_time_entry() && host_time_in(&host.proc) && host.shows_time_entry()
     }
 
     fn marker_device(&self) -> bool {

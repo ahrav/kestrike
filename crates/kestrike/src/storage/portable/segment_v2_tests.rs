@@ -1835,3 +1835,74 @@ fn identity_bytes() -> [u8; 48] {
     ]);
     bytes
 }
+
+const WITHHELD_UNDER_THE_COVER: i32 = 40;
+const NO_READER: i32 = 41;
+const NOT_SHOWN_AHEAD: i32 = 42;
+const NOT_SHOWN_IN_THE_NAMESPACE: i32 = 43;
+const ANOTHER_NAMESPACE_BEHIND: i32 = 44;
+const SHOWN_UNDER_THE_COVER: i32 = 45;
+const GIVEN_UNDER_THE_COVER: i32 = 46;
+
+fn witness_under_a_mount_over_the_time_entry() -> i32 {
+    use super::clock::PhysicalClock;
+    use super::segment_v2::SegmentV2;
+    use crate::bind::configfs_pin_tests::{mount_code, own_user_namespace};
+    let reader = || {
+        SegmentV2::from_files(
+            None,
+            Some(marker_file(MARKER)),
+            ClockScale::UtcSmeared,
+            3,
+            100_000_000,
+        )
+        .map(|reader| reader.identified(identity()).marker_as_device())
+    };
+    let host = crate::bind::Host::system();
+    let initial = super::super::os::in_host_time(&host.proc).ok();
+    let Ok(mut ahead) = reader() else {
+        return NO_READER;
+    };
+    if !host.shows_time_entry() || Some(ahead.boot_witness().is_some()) != initial {
+        return NOT_SHOWN_AHEAD;
+    }
+    if let Err(refused) = own_user_namespace(libc::CLONE_NEWNS) {
+        return refused;
+    }
+    if !host.shows_time_entry() {
+        return NOT_SHOWN_IN_THE_NAMESPACE;
+    }
+    let entries = host.proc.join(std::process::id().to_string()).join("ns");
+    if let Err(code) = mount_code(&entries, &entries, c"", libc::MS_BIND) {
+        return code;
+    }
+    if super::super::os::in_host_time(&host.proc).ok() != initial {
+        return ANOTHER_NAMESPACE_BEHIND;
+    }
+    let Ok(mut behind) = reader() else {
+        return NO_READER;
+    };
+    match (host.shows_time_entry(), behind.boot_witness()) {
+        (false, None) => WITHHELD_UNDER_THE_COVER,
+        (true, _) => SHOWN_UNDER_THE_COVER,
+        (false, Some(_)) => GIVEN_UNDER_THE_COVER,
+    }
+}
+
+#[test]
+fn the_production_reader_gives_no_witness_while_a_mount_covers_its_time_namespace_entry() {
+    crate::bind::fixture::run_body(
+        "storage::portable::segment_v2_tests::the_production_reader_gives_no_witness_while_a_mount_covers_its_time_namespace_entry",
+        std::time::Duration::from_secs(60),
+        || {
+            let code = crate::bind::configfs_pin_tests::in_a_copy(
+                witness_under_a_mount_over_the_time_entry,
+            );
+            assert_eq!(
+                code, WITHHELD_UNDER_THE_COVER,
+                "a copy in a mount namespace of its own binds its namespace directory over itself: \
+                 the entry names the same namespace and the reader gives no witness"
+            );
+        },
+    );
+}

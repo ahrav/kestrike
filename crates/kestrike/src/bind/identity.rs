@@ -2383,6 +2383,14 @@ impl Host {
         Ok(directory.join(name))
     }
 
+    pub(crate) fn shows_time_entry(&self) -> bool {
+        let shown = || -> io::Result<PathBuf> {
+            let text = self.mount_table()?;
+            self.shown_link(&Mounts::of(&text, self)?, &self.proc.join("self/ns/time"))
+        };
+        shown().is_ok()
+    }
+
     /// As [`shown`](Self::shown), by the mount table read now, for a read
     /// outside a check that holds one.
     ///
