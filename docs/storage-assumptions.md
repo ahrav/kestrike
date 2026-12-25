@@ -6,7 +6,7 @@ and the deployment assumption. A row restates what its cited places say and deci
 promise that the places do not make. Eight rows are the exception, DETACH-RELEASE, DETACHED-STATUS,
 FENCE-EXCLUSION, UNWRITTEN-BYTES, ROW-PER-CONTROLLER, RECORD-FORMAT, ONE-PREFIX and REGISTRATION-END, which the
 next seven paragraphs describe. The cited places were read at commit
-`7c2f3f1bf6561d3f9e77c91aa49d49240accab92`, for the device kind `ebs`. One change adds this record,
+`252a45c39c2b848a56ea502e1038a3b0fbca1f37`, for the device kind `ebs`. One change adds this record,
 `docs/durability-guarantees.md` and the section of decisions that names them, so a citation of one of the three
 resolves in the tree that holds the citing text, and every other place resolves at the commit above.
 `bash scripts/tool.sh record-places pinned` holds each quotation of this record and of
@@ -65,9 +65,9 @@ than twice the reader's configured suspend-bracket limit. The repository establi
 claim that rests on EXPIRY-CLOCK rests on them.
 One more premise has no row of its own and stands inside the row CLOCK-PROVIDER: the clock that the host agent
 hands the arbiter. A claim cites it by those words.
-The same row names, with no quotation, the places that state how the reader admits a writer on AArch64: those
-places stand in the tree that holds the row, behind the commit the other places were read at, and the tool
-`record-places` reads no word of them.
+The same row states how the reader admits a writer on AArch64. It quotes two of the places that state it and
+names three more with no quotation: those three stand in the tree of the commit the other places were read
+at, and the tool `record-places` reads no word of them.
 Further premises have no row of their own and stand inside the same row, in its cell on who establishes it:
 that the reader's two paths name the daemon's segment and the host's hypervisor clock device, that on x86-64
 the daemon executable's writer stores in the order that the trusted reading rests on, that on AArch64 the
