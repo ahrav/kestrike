@@ -5107,8 +5107,10 @@ fn a_reset_over_a_store_with_no_shard_record_refuses_a_plan_that_removes_a_stagi
 /// with the conversion's own file at the displaced name. The next open converts the watermark, the
 /// conversion refuses over the entry, and both opens refuse the store for that entry alone. The reset's
 /// order removes the entry ahead of the local records, so the reset refuses the plan with nothing removed
-/// and names the displaced name. Its line tells a move of the entry out of the store directory, to a place
-/// the reset does not empty: with the entry moved so, the reset completes, and the moved file holds the
+/// and names the displaced name. Its line tells a rename of the entry to an unused name on the store's file
+/// system, outside the store directory and in a place the reset does not empty, and a sync of both
+/// directories ahead of the retry: with the entry renamed so and both directories synced, the reset
+/// completes, and the renamed file holds the
 /// bytes that stood at the displaced name. Beside a watermark of the format this build writes, which no open
 /// converts, the same entry refuses no plan: the reset completes, and the next run is a first run. Where the
 /// look's load of that watermark fails at the lookup of the log's user, the look reads no format and refuses
@@ -5119,7 +5121,11 @@ fn a_reset_over_a_store_with_no_shard_record_refuses_a_plan_that_removes_the_ent
     use crate::storage::store::OWNER_ERRNO;
 
     let displaced = "the displaced name \"watermark.displaced\" of its watermark";
-    let out = "move that entry out of the store directory, to a place this reset does not empty,";
+    let out = "with no owner started over the store, and only where the watermark is the file the store's \
+               owner last wrote and holds every mark that owner raised, rename that entry to an unused name \
+               on the store's file system, outside the store directory and in a place this reset does not \
+               empty, sync the store directory and the directory of the new name, and run the reset again; \
+               where that is not shown, keep both files";
     let converted = Watermark::default().encode().unwrap();
     let own = converted.clone();
     let interrupted = move |state: &Path, store: &Path| {
@@ -5132,6 +5138,12 @@ fn a_reset_over_a_store_with_no_shard_record_refuses_a_plan_that_removes_the_ent
     };
     let aside = state("reset-plan-displaced-aside");
     let saved = aside.join("watermark.displaced");
+    let renamed = |planted: &Path| {
+        fs::rename(planted, &saved).unwrap();
+        for directory in [planted.parent().unwrap(), &aside] {
+            fs::File::open(directory).unwrap().sync_all().unwrap();
+        }
+    };
     plan_refused_then(
         "reset-plan-displaced",
         interrupted,
@@ -5140,12 +5152,12 @@ fn a_reset_over_a_store_with_no_shard_record_refuses_a_plan_that_removes_the_ent
             "the displaced name \"watermark.displaced\" holds an entry",
             true,
         ),
-        |planted| fs::rename(planted, &saved).unwrap(),
+        renamed,
     );
     assert_eq!(
         fs::read(&saved).ok().as_ref(),
         Some(&converted),
-        "the entry moved out of the store directory, behind the reset"
+        "the entry renamed out of the store directory, behind the reset"
     );
     remove(&aside);
     let (state, mut lock) = shardless("reset-plan-displaced-unconverted");
@@ -5157,9 +5169,13 @@ fn a_reset_over_a_store_with_no_shard_record_refuses_a_plan_that_removes_the_ent
     let (ended, removal) = reset_stopped_behind_its_first_removal(&mut lock);
     assert_eq!(OWNER_ERRNO.take(), None, "the look's load ran the lookup");
     let ended = ended.unwrap_err();
-    assert!(
-        ended.contains(displaced) && ended.contains("so nothing is removed") && ended.contains(out),
-        "{ended}"
+    assert!(ended.contains(displaced), "{ended}");
+    assert_eq!(
+        ended
+            .split_once("so nothing is removed: ")
+            .map(|(_, step)| step),
+        Some(out),
+        "the step behind the refusal"
     );
     assert!(!removal, "the refused plan reached no removal");
     assert_eq!([names(&store), names(&state)], stood, "every entry stands");
@@ -5402,7 +5418,7 @@ fn a_reset_s_look_behind_a_watermark_of_an_unread_version_leaves_an_entry_at_the
             && line.contains("the writing build's to judge")
             && line.contains("so nothing is removed")
             && line.contains("run the binary that wrote the watermark")
-            && !line.contains("move that entry out of the store directory")
+            && !line.contains("rename that entry")
     });
     let stands = (inodes(), [contents(&store), contents(&state)]) == stood;
     drop(lock);
