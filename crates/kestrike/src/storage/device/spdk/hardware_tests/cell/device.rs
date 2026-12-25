@@ -12,7 +12,7 @@ use super::binding::{
     Host, OwnerLock, Recorded, admitted_volume, attach, private_state_dir, quiet,
 };
 use super::cap::Capped;
-use super::measure::Untenured;
+use super::measure::{Untenured, hugepages_pooled};
 use super::owner::{
     CellRig, Cpus, Cut, ENGINE_BUDGET, MARKED, RECORDS_REFUSED, Refused, STATE_REFUSED, Shape,
     condemned_at_draw, condemned_at_named_draw, drawn_behind_held_zero, drawn_behind_zero,
@@ -302,13 +302,18 @@ pub(crate) fn started(
     initialized(cpus, Environment::initialize)
 }
 
-/// `pooled` is where an environment's start is held behind the host's hugepage counts. Here it reads no count and is `start`.
+/// `pooled` holds `start`, an environment's start, behind the host's hugepage counts where `early` is set, which is custody on a host with no IOMMU behind the volume: the environment starts only where [`hugepages_pooled`] holds, and a count it refuses is the start's refusal by its line, with no environment and no mark written. Where `early` is clear it reads nothing and is `start`.
 pub(crate) fn pooled<E>(
-    _: &Host,
-    _: bool,
+    host: &Host,
+    early: bool,
     start: impl FnOnce(&Recorded) -> Result<E, Refused>,
 ) -> impl FnOnce(&Recorded) -> Result<E, Refused> {
-    start
+    move |nvme| {
+        if early {
+            hugepages_pooled(host).map_err(Refused::new)?;
+        }
+        start(nvme)
+    }
 }
 
 pub(crate) fn initialized<E, F>(

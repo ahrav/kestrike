@@ -48,7 +48,7 @@ pub(crate) const NODE_POLL: Duration = Duration::from_micros(NODE_POLL_US);
 const FILE_BYTES: u64 = 1 << 20;
 const ATTRIBUTE_BYTES: usize = 4096;
 pub(crate) const UNSTOPPED: &str = "cell-unstopped";
-const BOOT_BYTES: usize = 256;
+pub(crate) const BOOT_BYTES: usize = 256;
 const LOAD_BYTES: usize = 256;
 #[cfg(test)]
 pub(crate) const SHIPPED_INSTALL_RUN: usize = 1 << 20;
@@ -302,6 +302,57 @@ fn stale_mark(state: &Path, boot: &str) -> Result<bool, String> {
 /// `marked` preserves the stop mark. When a mark exists, `marked` returns an error if the stored ID matches `boot` or either ID is malformed.
 pub(crate) fn marked(state: &Path, boot: &str) -> Result<(), String> {
     stale_mark(state, boot).map(drop)
+}
+
+/// Whether the stop mark holds the well-formed `boot`: the mark that a killed owner of this boot leaves, and that an unproven stop of this boot writes. [`marked`] refuses it, and the read of the mark ahead of an environment, [`binding::quiet`], lifts it behind its proof alone. A mark that cannot be read is no mark of this boot here, and `marked` answers for it.
+pub(crate) fn marked_now(state: &Path, boot: &str) -> bool {
+    let held = state::read_bounded(state, UNSTOPPED, BOOT_BYTES);
+    well_formed(boot.as_bytes()) && held.is_ok_and(|held| held.as_deref() == Some(boot.as_bytes()))
+}
+
+/// The host's overcommit setting for hugepages, under its proc.
+const OVERCOMMIT: &str = "sys/vm/nr_overcommit_hugepages";
+/// The directory of the host's hugepage sizes, under its sys, and the two counts of a size that stand outside its reserved pool.
+const HUGEPAGE_SIZES: &str = "kernel/mm/hugepages";
+const OUTSIDE_POOL: [&str; 2] = ["nr_overcommit_hugepages", "surplus_hugepages"];
+
+/// `hugepages_pooled` returns `Ok` where every hugepage of the host stands in a reserved pool: the overcommit setting reads 0, and each size's overcommit and surplus counts read 0. An owner with no IOMMU behind its volume starts only on such a host: a killed owner's hugepages then return to a pool and to no other use, which bounds what its controller can still write between the kill and the close of its device file to memory that one later owner maps. A count above 0, a count that cannot be read and a host that lists no size are refused, each by its name.
+pub(crate) fn hugepages_pooled(host: &Host) -> Result<(), String> {
+    let (sys, proc) = (host.sys(), host.proc());
+    let refused = |name: &dyn std::fmt::Display, read: Option<u64>| match read {
+        Some(0) => Ok(()),
+        Some(count) => Err(format!("hugepages: {name} reads {count}, above 0")),
+        None => Err(format!("hugepages: {name} cannot be read as a count")),
+    };
+    let setting = shown(
+        proc,
+        libc::PROC_SUPER_MAGIC,
+        &proc.join(OVERCOMMIT),
+        ATTRIBUTE_BYTES,
+    );
+    let setting = setting.and_then(|bytes| String::from_utf8(bytes).ok());
+    refused(
+        &OVERCOMMIT,
+        setting.and_then(|text| text.trim().parse().ok()),
+    )?;
+    let sizes = sys.join(HUGEPAGE_SIZES);
+    let listed = shown_directory(sys, &sizes).and_then(|()| fs::read_dir(&sizes));
+    let mut names: Vec<_> = match listed.and_then(Iterator::collect::<io::Result<Vec<_>>>) {
+        Ok(entries) => entries.iter().map(fs::DirEntry::file_name).collect(),
+        Err(_) => return Err(format!("hugepages: {HUGEPAGE_SIZES} cannot be listed")),
+    };
+    names.sort();
+    if names.is_empty() {
+        return Err(format!("hugepages: {HUGEPAGE_SIZES} lists no size"));
+    }
+    for size in names {
+        for count in OUTSIDE_POOL {
+            let read = shown_attribute(sys, &sizes.join(&size).join(count));
+            let named = format!("{}/{count}", size.to_string_lossy());
+            refused(&named, read.and_then(|text| text.parse().ok()))?;
+        }
+    }
+    Ok(())
 }
 
 pub(crate) trait Reads {
