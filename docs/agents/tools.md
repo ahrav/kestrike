@@ -414,6 +414,11 @@ A fork copies the page tables of the process's resident memory, so a start behin
 costs time in proportion to what the process holds resident. The case
 `a_freed_block_leaves_the_mmap_threshold_and_a_fork_returns_freed_chunks` checks both settings in a
 process of its own, since its readings count the whole process's allocator and resident memory.
+On Linux the stand-in writer of `crates/kestrike-tools/tests/stand_in/` carries no hook: its
+working directory is the staging directory's descriptor under `/proc/self/fd`, which needs procfs
+at `/proc`. The standard library then starts the writer through `posix_spawn` where the C library
+gives that call a working directory, as a dynamically linked glibc from 2.29 does, and forks
+elsewhere; on both paths the writer enters the directory the stage holds open.
 
 A unit test file runs in the library's test executable, a second executable beside `tools`. On Linux
 outside Miri, each process of that executable, a role that a case starts again included, arranges
@@ -464,7 +469,10 @@ of its own through the C library.
 
 A child that the standard library starts through `posix_spawn`, a
 process that left its starter's group and a child of a process that forked and ran on without `exec`
-are outside the arrangement. So is a start inside `crate::restart::exempt`: use it for a child that
+are outside the arrangement. The stand-in writer of `crates/kestrike-tools/tests/stand_in/`, which
+this executable builds too, is such a child on Linux where the standard library starts it through
+`posix_spawn`; the writer's own limit of 10 seconds, behind which its starter stops and reaps it,
+is then its one bound. So is a start inside `crate::restart::exempt`: use it for a child that
 must outlive the process that starts it, and for a child whose own parent-death setting the case
 observes. The cases of `restart::watcher::tests` that end a role and require its stand-ins' end need
 Linux 6.9. Three cases of the failure line need Linux 6.4, where a pipe takes a write with
@@ -493,6 +501,16 @@ The guest binder cases use the tracked `crates/kestrike-tools/tests/guest_binder
 case makes; some cases also ask `git` about the checkout itself and write no tracked file there, as
 `crates/kestrike-tools/src/hook_tests.rs`, `crates/kestrike-tools/src/rust_tokens_tests.rs` and
 `crates/kestrike-tools/tests/mutants_diff/functions.rs` list its tracked files.
+In the `tools` executable, a fixture's own Git that commits, merges or fetches in a scratch tree
+starts through `unmaintained` of `crates/kestrike-tools/tests/git_support.rs`, which turns Git's
+automatic maintenance off for that command. With maintenance on, such a command can start a
+detached maintenance process; a test executable that a fixture has made a child subreaper adopts
+it, and no case waits for it. These starts stay as they are: the fixtures of `pre_push_checks`,
+which turn maintenance off in the repository's own configuration and read that setting back; a
+commit that runs the hook under test, as in `agent_hooks.rs`; the Git that a tool, a workflow step
+or a stand-in script under test starts itself; and a file that the library's test executable
+also builds, which cannot name the helper and spells the option itself, as
+`crates/kestrike-tools/tests/verify_receipts_replay/runner.rs` does.
 No tool of the crate sends Python text to an interpreter, and none starts one: the tool
 `measurement-frame` and the three tools that run its check take declarations from Rust sources
 alone. The anchor
