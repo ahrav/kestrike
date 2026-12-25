@@ -5058,7 +5058,11 @@ fn a_start_removes_a_whole_or_empty_staged_record_and_then_publishes_its_records
 /// A start leaves a record's displaced name alone. A whole record of the start's user with one link stands
 /// under `ready.displaced` and under `end.displaced`, the names an exchanging write of those records would
 /// leave a displaced entry under, in a state directory that holds no staged record. The start is admitted, so
-/// its sweep keeps no entry and it is refused for none, and each file keeps its bytes and its inode.
+/// its sweep keeps no entry and it is refused for none; behind the admission it runs, and publishes its ready
+/// and its end beside the two files, so neither write is denied for the entry at its record's displaced name
+/// or consumes it. Behind the admission and again behind the run, each file holds its bytes, and its name
+/// links the file laid there, with its one name: the case holds a descriptor of each across the start, so
+/// no later file can take the inode it compares.
 #[test]
 fn a_start_leaves_a_whole_file_at_a_record_s_displaced_name_and_is_admitted_beside_it() {
     let [(_, ready), (_, end)] = published_records();
@@ -5067,21 +5071,58 @@ fn a_start_leaves_a_whole_file_at_a_record_s_displaced_name_and_is_admitted_besi
         .write(&client.bound.join("mappings"))
         .unwrap();
     let entries = [("ready.displaced", ready), ("end.displaced", end)];
-    let stood = entries.each_ref().map(|(name, bytes)| {
-        staged_record(&client.state.join(name), bytes);
-        std::fs::metadata(client.state.join(name)).unwrap().ino()
-    });
-    let admitted = super::hosted::admitted(&client.start, Duration::ZERO).map(drop);
-    let left = entries.each_ref().map(|(name, bytes)| {
+    let laid = entries.each_ref().map(|(name, bytes)| {
         let path = client.state.join(name);
-        let held = std::fs::read(&path).ok().map(|held| &held == bytes);
-        (held, std::fs::metadata(&path).ok().map(|meta| meta.ino()))
+        staged_record(&path, bytes);
+        std::fs::File::open(path).unwrap()
     });
-    assert_eq!(admitted, Ok(()), "the start is admitted");
+    let left = || {
+        std::array::from_fn::<_, 2, _>(|at| {
+            let (name, bytes) = &entries[at];
+            let path = client.state.join(name);
+            let kept = std::fs::read(&path).ok().map(|kept| &kept == bytes);
+            (kept, crate::bind::fixture::laid(&path, &laid[at]))
+        })
+    };
+    let stood = [(Some(true), Some((true, 1))); 2];
+    let admitted = super::hosted::admitted(&client.start, Duration::ZERO);
+    let behind_admission = left();
+    let (locks, refused) = match admitted {
+        Ok((locks, _, _)) => (Some(locks), Ok(())),
+        Err(refused) => (None, Err(refused)),
+    };
+    assert_eq!(refused, Ok(()), "the start is admitted");
     assert_eq!(
-        left,
-        stood.map(|inode| (Some(true), Some(inode))),
-        "each displaced name's file: its bytes and its inode"
+        behind_admission, stood,
+        "behind the admission, each displaced name's file: its bytes, and whether its name links the file \
+         laid there with its one name"
+    );
+    let counts = no_share(free(10), free(6), free(10));
+    let shown = run_in(
+        client.kind,
+        &client.start,
+        &held(&client.state),
+        (None, None),
+        &counts,
+        true,
+    );
+    drop(locks);
+    let published = ["ready", "end"].map(|name| {
+        let path = client.state.join(name);
+        let text = std::fs::read_to_string(path).ok();
+        text.map(|text| text.contains(&format!("run={RUN}\n")))
+    });
+    assert_eq!(
+        (shown.ok, shown.reported, published),
+        (true, true, [Some(true); 2]),
+        "the start behind the admission: it ran, it reported, and its ready and its end hold its run: {:?}",
+        shown.said
+    );
+    assert_eq!(
+        left(),
+        stood,
+        "behind the start's ready and end, each displaced name's file: its bytes, and whether its name \
+         links the file laid there with its one name"
     );
 }
 
