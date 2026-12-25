@@ -413,8 +413,12 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
 
 pub(crate) fn transferable(record: &ShardRecord, held: &VolumeRecord, target: Host) -> bool {
     let active = volume_state(record, held) == Ok(VolumeState::Active);
+    let unmodified = held.modification.is_none();
     let mut owned = (held.pairs.iter()).filter(|recorded| recorded.host == record.owner);
-    active && held.enrolled(target).is_some() && owned.any(|recorded| held.preemptable(recorded))
+    active
+        && unmodified
+        && held.enrolled(target).is_some()
+        && owned.any(|recorded| held.preemptable(recorded))
 }
 
 pub(crate) fn admits_transfer<S: Store, L: WatermarkLog>(

@@ -24,10 +24,11 @@ use crate::storage::store::{Client, Key, Outcome as Written, Outgoing, Read, Ref
 use crate::storage::{LineagePreempt, Session};
 
 use super::super::super::super::actuate::{
-    After, Cell, Faults, Hook, Site, plant_record, reconciler_client, shard, stored,
+    After, Cell, Faults, Hook, Site, plant_record, plant_stored, reconciler_client, shard, stored,
 };
 use super::super::super::super::directory::instance;
 use super::super::super::super::observe::{error, in_use, unvalued};
+use super::super::super::super::spend::foreign_instance;
 use super::super::super::super::takeover_detach::{
     Table, invalidate, lists, local_of, restart_of, take_over,
 };
@@ -36,10 +37,11 @@ use super::super::super::super::takeover_fence::{FRESH_US, free_host, marked, no
 use super::super::super::super::takeover_set::attach;
 use super::super::super::super::world::{DetachFault, Event, ListingHook, World};
 use super::super::super::{Lost, flipped, lost_zone, named, peer, receipt, record_of};
-use super::super::count_reads;
+use super::super::{count_reads, same_volume_takeover};
 use super::{
-    Marking, Released, SETTLE_US, TICK_US, before_nth_read, latch_hold, mark_due, nominated_survey,
-    parked_mark, parked_peer_flip, takeover_marks, turn, verdict,
+    Marking, Released, SETTLE_US, TICK_US, before_nth_read, flip_tick, latch_hold, mark_due,
+    nominated_survey, parked_mark, parked_peer_flip, relisted_step_reads, takeover_marks, turn,
+    verdict,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -259,10 +261,10 @@ fn a_loop_that_stops_at_any_effect_of_its_barrier_leaves_a_shard_the_next_loop_r
         Site::Detach,
     ];
     assert_eq!(sites[..5], written, "the barrier's order: {sites:?}");
-    for at in 0..written.len() {
+    for (at, site) in written.iter().enumerate() {
         for commit in [false, true] {
             for healthy in [false, true] {
-                let case = format!("{:?} commit {commit} healthy {healthy}", written[at]);
+                let case = format!("{site:?} commit {commit} healthy {healthy}");
                 let (mut cell, lost, standby) = barrier_due();
                 let from = cell.faults.borrow().effects();
                 cell.faults.borrow_mut().at = Some((from + at, Arm::Timeout { commit }));
@@ -297,6 +299,18 @@ fn abandons(store: Shared) -> Peer {
         let retired = peer.retire_spare(shard(1), &request.unwrap()).unwrap();
         let next = peer.abandon(&gate, shard(1), &observed, &retired, 0);
         assert_eq!(next.unwrap().value().attempt, observed.attempt + 1);
+    })
+}
+
+fn rejects(store: Shared) -> Peer {
+    Box::new(move || {
+        let mut peer = Reconciler::new(reconciler_client(&store));
+        let record: ShardRecord = stored(&store, Key::Shard(shard(1)));
+        let (spare, target) = (record.spare.unwrap().0, Target::of(&record));
+        let request = Retirement::new(spare, Role::Spare, target, Trigger::VolumeState);
+        peer.retire_spare(shard(1), &request.unwrap()).unwrap();
+        let left: Receipt = stored(&store, Key::Replacement(shard(1)));
+        assert_eq!(left.phase, Phase::Created(spare));
     })
 }
 
@@ -335,9 +349,12 @@ fn sent_behind(place: Place) -> bool {
 }
 
 #[test]
-fn an_abandon_at_each_place_leaves_no_successor_a_detach_can_still_reach() {
-    for place in PLACES {
-        let (mut cell, lost, standby, from) = stepped(place, abandons);
+fn an_abandon_or_a_rejection_at_each_place_leaves_no_successor_a_detach_can_still_reach() {
+    let ends: [fn(Shared) -> Peer; 2] = [abandons, rejects];
+    let pairs = PLACES.iter().flat_map(|place| [(*place, 1), (*place, 0)]);
+    for (place, end) in pairs {
+        let (mut cell, lost, standby, from) = stepped(place, ends[end]);
+        assert_eq!(attempt(&cell), if end == 0 { 2 } else { 1 }, "{place:?}");
         assert_eq!(cell.shard(1).spare, None, "{place:?}");
         let sent = detached_since(&cell, from);
         assert_eq!(!sent.is_empty(), sent_behind(place), "{place:?} {sent:?}");
@@ -1119,18 +1136,49 @@ fn a_planned_transfer_and_a_loss_attempt_commit_in_one_order_whichever_writes_fi
 
 #[test]
 fn a_late_detach_behind_an_abandon_finds_the_named_standby_out_of_every_takeover() {
+    late_detach(|cell, _| {
+        abandons(cell.store().clone())();
+        let next = receipt(cell, 1).unwrap();
+        let opened = (next.attempt, next.phase, next.fence);
+        assert_eq!(opened, (2, Phase::Open, None));
+    });
+}
+
+#[test]
+fn a_late_detach_behind_a_rejected_replacement_finds_the_named_standby_out_of_every_takeover() {
+    late_detach(|cell, spare| {
+        cell.fixture.world.attach(spare, foreign_instance());
+        let step = turn(cell);
+        assert_eq!(verdict(&step), Some(Verdict::Alarm(Reason::Foreign)));
+        let left = receipt(cell, 1).unwrap();
+        assert_eq!((left.attempt, left.phase), (1, Phase::Created(spare)));
+    });
+}
+
+#[test]
+fn a_rejection_between_a_survey_s_shard_and_receipt_reads_leaves_the_lost_standby_a_successor() {
+    late_detach(|cell, _| {
+        let rejected = rejects(cell.store().clone());
+        cell.faults.borrow_mut().before = Some((Key::Replacement(shard(1)), rejected));
+        let survey = cell.survey();
+        assert!(cell.faults.borrow().before.is_none(), "the rejection ran");
+        let view = survey.observation().zone.as_ref().unwrap();
+        let own = view.shards.iter().find(|held| held.shard == shard(1));
+        let read = own.unwrap().records.as_ref().unwrap().as_ref().unwrap();
+        assert!(read.record.spare.is_some(), "the shard record ahead of it");
+        cell.now_us += TICK_US;
+    });
+}
+
+fn late_detach(ends: impl FnOnce(&mut Cell, VolumeId)) {
     let (mut cell, lost, standby) = barrier_due();
     let lingers = vec![DetachFault::Lingers; 2];
     cell.fixture.world.faults.detach.extend(lingers);
     let from = cell.fixture.world.events().len();
     turn(&mut cell);
     assert!(detached_since(&cell, from).contains(&(lost.active, standby)));
-    abandons(cell.store().clone())();
-    let next = receipt(&cell, 1).unwrap();
-    assert_eq!(
-        (next.attempt, next.phase, next.fence),
-        (2, Phase::Open, None)
-    );
+    let spare = cell.shard(1).spare.unwrap().0;
+    ends(&mut cell, spare);
     assert_eq!(cell.shard(1).spare, None);
     cell.fixture.world.volume(lost.active, in_use());
     let owner = instance(lost.owner.get());
@@ -1154,7 +1202,65 @@ fn a_late_detach_behind_an_abandon_finds_the_named_standby_out_of_every_takeover
 }
 
 #[test]
-fn the_barrier_s_end_refuses_a_witness_that_read_the_owner_s_mark_and_the_recheck_a_live_entry() {
+fn a_step_whose_clock_fails_to_read_leaves_no_fence_mark_that_a_restarted_loop_waits_on() {
+    let (mut cell, lost, standby) = barrier_due();
+    let clock = cell.fixture.world.clock.clone();
+    let reading = clock.take();
+    let step = turn(&mut cell);
+    assert_eq!(step.detaches, []);
+    assert_eq!(verdict(&step), Some(Verdict::Wait(Reason::Moved)));
+    assert_eq!(receipt(&cell, 1).unwrap().fence, None);
+    assert!(cell.volume(1).live(standby).is_some(), "no end");
+    clock.set(reading);
+    cell.restart();
+    let owner = instance(lost.owner.get());
+    cell.fixture.world.detach(lost.active, owner);
+    let mut rounds = 0..ROUNDS;
+    loop {
+        assert!(rounds.next().is_some(), "the awaited flip holds the fence");
+        cell.fixture.world.volume(lost.active, unvalued());
+        if round(&mut cell) == Some(standby) {
+            break;
+        }
+    }
+    assert!(lists(&cell, lost.active, standby));
+}
+
+#[test]
+fn a_takeover_that_serves_and_drops_the_former_pair_inside_the_last_check_takes_no_detach() {
+    let displaced = |cell: &Cell| Key::Volume(cell.shard(1).active);
+    let reads = relisted_step_reads(displaced);
+    let (mut cell, lost) = flip_tick();
+    let owner = instance(lost.owner.get());
+    cell.fixture.world.attach(lost.active, owner);
+    let successor = cell.shard(1).standby.unwrap();
+    let (store, former) = (cell.store().clone(), lost.owner);
+    let takes_over = same_volume_takeover(store.clone());
+    let served: Peer = Box::new(move || {
+        plant_stored(&store, lost.active, |held| {
+            let at = held.live(former).unwrap();
+            let entry = held.events.iter_mut().find(|entry| entry.seq == at);
+            let entry = entry.unwrap();
+            (entry.kind, entry.instance) = (EventKind::Ended, Some(instance(former.get())));
+            held.push(EventKind::Detach, former, ERA).unwrap();
+            assert!(held.deposed(former).is_some());
+        });
+        takes_over();
+        plant_stored(&store, lost.active, |held| {
+            held.pairs.retain(|pair| pair.host != former);
+            assert!(held.deposed(former).is_none(), "the pair is dropped");
+        });
+    });
+    before_nth_read(&cell.faults, displaced(&cell), reads - 1, served);
+    let step = turn(&mut cell);
+    assert!(cell.faults.borrow().before.is_none(), "the takeover ran");
+    assert_eq!(cell.shard(1).owner, successor);
+    assert_eq!(step.detaches, [], "a detach behind the takeover");
+}
+
+#[test]
+fn the_barrier_s_end_refuses_a_witness_that_read_the_owner_s_mark_and_the_last_check_a_moved_record()
+ {
     let gate = StandbyGate::qualified();
     let (cell, lost, standby) = barrier_due();
     let bound = instance(standby.get());
@@ -1165,16 +1271,14 @@ fn the_barrier_s_end_refuses_a_witness_that_read_the_owner_s_mark_and_the_rechec
         read.unwrap()
     };
     let barred = peer(&cell).bar(&gate, &witness(&cell)).unwrap();
-    let live = peer(&cell).barred_stands(&gate, &barred, bound);
-    assert_eq!(
-        live,
-        Err(ReconcileError::Conflict),
-        "the standby's live entry"
-    );
-    let owned = peer(&cell).barred_stands(&gate, &barred, instance(lost.owner.get()));
-    assert_eq!(owned, Ok(()), "the owner's entry stays live");
+    let owned = peer(&cell).end_named(&gate, &barred, &[instance(lost.owner.get())]);
+    assert_eq!(owned, Ok(barred.clone()), "the owner's entry stays live");
     let ended = peer(&cell).end_named(&gate, &barred, &[bound]).unwrap();
-    assert_eq!(peer(&cell).barred_stands(&gate, &ended, bound), Ok(()));
+    assert_eq!(peer(&cell).barred_stands(&gate, &ended), Ok(()));
+    let moved = Err(ReconcileError::Conflict);
+    assert_eq!(peer(&cell).barred_stands(&gate, &barred), moved);
+    plant_record(&cell, lost.active, |_| {});
+    assert_eq!(peer(&cell).barred_stands(&gate, &ended), moved);
     let (cell, lost, standby) = barrier_due();
     takeover_marks(&cell, &lost);
     let marked = peer(&cell).bar(&gate, &witness(&cell)).unwrap();

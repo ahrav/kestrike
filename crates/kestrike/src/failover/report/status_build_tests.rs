@@ -100,6 +100,7 @@ fn reported(number: u64, entries: Vec<VolumeEntry>) -> HostReport {
 /// the record's tenure.
 fn records(number: u32, active: VolumeRecord, entries: Vec<(Host, VolumeEntry)>) -> ShardRecords {
     ShardRecords {
+        receipt_version: None,
         record: ShardRecord {
             shard: shard(number),
             owner: host(11),

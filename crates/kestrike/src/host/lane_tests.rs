@@ -1304,6 +1304,31 @@ fn a_transfer_whose_enrollment_read_fails_or_finds_no_pair_on_the_active_volume_
 }
 
 #[test]
+fn a_transfer_over_a_volume_with_a_recorded_modification_writes_nothing() {
+    use crate::failover::records::Modification;
+    use crate::failover::retire::Stale;
+    use crate::failover::takeover::tests::{c_host, shard_record, with_c};
+    let rows = [
+        (None, None),
+        (Some(Modification::InProgress), Some(Stale::Target)),
+        (Some(Modification::Completed), Some(Stale::Target)),
+    ];
+    for (modification, stale) in rows {
+        let held = VolumeRecord {
+            modification,
+            ..with_c()
+        };
+        assert!(held.enrolled(c_host()).is_some());
+        let shared = crate::failover::restart::tests::store(shard_record(), held);
+        let (transferred, keys, _) = transfer_on_lane(&shared, None);
+        let refused = transferred.map(drop).err();
+        assert_eq!(refused, stale.map(StoreError::Stale), "{modification:?}");
+        let wrote = keys.iter().any(|(write, _)| *write);
+        assert_eq!(wrote, stale.is_none(), "{modification:?}: {keys:?}");
+    }
+}
+
+#[test]
 fn a_transfer_refuses_an_owner_behind_a_detach_or_a_force_detach_with_no_mark() {
     use crate::failover::records::{ERA, EventKind};
     use crate::failover::retire::Stale;

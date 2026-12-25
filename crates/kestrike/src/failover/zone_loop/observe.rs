@@ -75,7 +75,7 @@ use crate::failover::zone_loop::sources::{
     InstanceSource, ListedVolume, ReportSource, Unreachable, VolumeSource,
 };
 use crate::net::ownership::{ActivatedEpoch, Shard};
-use crate::storage::store::{Key, Read, Store, StoreError, WatermarkLog};
+use crate::storage::store::{Key, Read, Store, StoreError, Version, WatermarkLog};
 
 /// The failure that kept an observation from using a source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -136,6 +136,7 @@ pub struct ShardRecords {
     /// The record of the spare the shard record names.
     pub spare: Option<VolumeRecord>,
     pub receipt: Option<Receipt>,
+    pub receipt_version: Option<Version>,
     pub replacement: Option<VolumeRecord>,
     /// Zone hosts report entries for this shard. Ordinary entries identify the host's session on the active volume at
     /// the tenure `(g, 2E)` of the shard record read in the same tick.
@@ -802,7 +803,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         };
         let active = self.volume(record.active)?;
         let spare = record.spare.map(|(id, _)| self.volume(id)).transpose()?;
-        let receipt = present(self.reconciler.read::<Receipt>(Key::Replacement(shard)))?;
+        let (receipt_version, receipt) =
+            match self.reconciler.read::<Receipt>(Key::Replacement(shard)) {
+                Ok(read) => (Some(read.version()), Some(read.into_value())),
+                Err(StoreError::Absent) => (None, None),
+                Err(error) => return Err(Source::Store(error)),
+            };
         let named = |id: &VolumeId| {
             *id == record.active || record.spare.is_some_and(|(spare, _)| spare == *id)
         };
@@ -838,6 +844,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             active,
             spare,
             receipt,
+            receipt_version,
             replacement,
             entries,
             held,

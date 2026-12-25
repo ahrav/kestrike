@@ -68,7 +68,7 @@ use crate::failover::zone_loop::plan::{
 };
 use crate::failover::zone_loop::sources::{Attacher, DetachReply, ListedVolume, Witness};
 use crate::net::ownership::Shard;
-use crate::storage::store::{Key, Store, StoreError, WatermarkLog};
+use crate::storage::store::{Key, Store, StoreError, Version, WatermarkLog};
 
 /// The first qualifying listing that omits an ended entry's bound instance: the entry's shard, the listing's survey
 /// time, the bound instance, and every identifier the listing returned.
@@ -231,7 +231,7 @@ pub(crate) type Unfenced = BTreeMap<Shard, VolumeId>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Attempted {
-    attempt: (Request, u32),
+    receipt: Option<Version>,
     fence: AttemptFence,
 }
 
@@ -240,6 +240,12 @@ enum AttemptFence {
     Unnamed,
     Awaits,
     Over(u64),
+}
+
+impl Attempted {
+    fn moved(self, receipt: Option<Version>) -> bool {
+        self.receipt != receipt || self.fence == AttemptFence::Awaits
+    }
 }
 
 pub(crate) type Attempts = BTreeMap<Shard, Attempted>;
@@ -360,49 +366,32 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
 
     pub(super) fn keep_attempts(&mut self, view: &ZoneView, now_us: u64) {
         let tick_us = self.bounds.config().tick_us;
-        let gap = self.survey.last_us.map(|last| now_us.saturating_sub(last));
-        let stood_still = gap.is_some_and(|gap| gap >= tick_us.saturating_mul(2));
         let listed = |shard: &Shard| view.shards.iter().any(|held| held.shard == *shard);
         self.attempts.retain(|shard, _| listed(shard));
         for held in &view.shards {
-            let Ok(records) = &held.records else {
+            let Ok(Some(records)) = &held.records else {
                 continue;
             };
-            let read = records
-                .as_ref()
-                .and_then(|held| Some((held, pending(held)?)));
-            let Some((records, receipt)) = read else {
-                self.attempts.remove(&held.shard);
-                continue;
-            };
-            let attempt = (receipt.request, receipt.attempt);
-            let last = self.attempts.get(&held.shard);
-            let same = last.is_some_and(|last| last.attempt == attempt);
-            let passed = receipt.attempt > 1 || receipt.phase.volume().is_some();
-            let fence = match last.map(|last| last.fence) {
+            let receipt = records.receipt_version;
+            let passed = pending(records)
+                .is_some_and(|receipt| receipt.attempt > 1 || receipt.phase.volume().is_some());
+            let fence = match self.attempts.get(&held.shard) {
                 _ if flip_awaits(records) => AttemptFence::Awaits,
-                Some(AttemptFence::Awaits) => AttemptFence::Over(now_us),
-                _ if passed && (!same || stood_still) => AttemptFence::Over(now_us),
-                Some(fence) => fence,
+                Some(last) if passed && last.moved(receipt) => AttemptFence::Over(now_us),
+                Some(last) => last.fence,
                 None => AttemptFence::Unnamed,
             };
             self.attempts
-                .insert(held.shard, Attempted { attempt, fence });
+                .insert(held.shard, Attempted { receipt, fence });
+            if fence != AttemptFence::Over(now_us) {
+                continue;
+            }
             let volume = records.record.active;
-            match fence {
-                AttemptFence::Awaits => {
-                    let own = |(at, _): &(VolumeId, u32)| *at == volume;
-                    (self.clean).retain(|entry, kept| !own(entry) || kept.attempt.is_some());
-                }
-                AttemptFence::Over(at) if at == now_us => {
-                    let ended = |event: &&AttachmentEvent| event.kind == EventKind::Ended;
-                    for entry in records.active.events.iter().filter(ended) {
-                        self.clean.remove(&(volume, entry.seq));
-                        let requested = self.request(volume, entry.seq, held.shard, now_us);
-                        requested.returned_us = Some(now_us.saturating_add(tick_us));
-                    }
-                }
-                AttemptFence::Over(_) | AttemptFence::Unnamed => {}
+            let ended = |event: &&AttachmentEvent| event.kind == EventKind::Ended;
+            for entry in records.active.events.iter().filter(ended) {
+                self.clean.remove(&(volume, entry.seq));
+                let requested = self.request(volume, entry.seq, held.shard, now_us);
+                requested.returned_us = Some(now_us.saturating_add(tick_us));
             }
         }
     }

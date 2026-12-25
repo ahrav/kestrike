@@ -2547,7 +2547,7 @@ impl<'a> Zone<'a> {
         };
         let headroom = report.host.headroom;
         let unattached = records.active.live(view.entry.host).is_none();
-        let exempt = Some(records.record.shard).filter(|_| unattached);
+        let exempt = unattached.then_some(records.record.shard);
         let owed = (self
             .census
             .pending(exempt, report, |held| active_in(self.ordered, held)))
@@ -3615,7 +3615,7 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Memory {
     started_us: Option<u64>,
-    pub(super) last_us: Option<u64>,
+    last_us: Option<u64>,
     tick: u64,
     /// The identity the loop issued its last survey under, until [`Memory::revoke`] withdraws it.
     issued: Option<Arc<()>>,

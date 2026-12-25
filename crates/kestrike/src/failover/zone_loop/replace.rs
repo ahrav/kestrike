@@ -1462,14 +1462,15 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 timing,
             } => (first, second, timing),
             Fenced::Listed { due, overdue, idle } => {
+                let barred_us = effects.read_us();
                 let bound = |id: &InstanceId| witness.bound(id.as_str()).is_some();
                 let mut batch: Vec<InstanceId> = due.into_iter().filter(bound).collect();
+                let unclocked = barred_us.is_none() && !batch.is_empty();
                 let spent = batch.len() > budget.calls_left();
-                batch.truncate(budget.calls_left());
+                batch.truncate(if unclocked { 0 } else { budget.calls_left() });
                 let mark = (!batch.is_empty() && crate::failover::loss::marks_written())
                     .then(|| self.fence_mark(tick, shard))
                     .flatten();
-                let barred_us = effects.read_us();
                 witness = match self.bar(gate, tick, &witness, overdue, mark) {
                     Ok(barred) => barred,
                     Err(verdict) => {
@@ -1493,12 +1494,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     }
                 }
                 let tick_us = self.bounds.config().tick_us;
-                let (mut replied, mut moved, mut aged) = (None, None, false);
+                let (mut replied, mut moved, mut aged) = (None, None, unclocked);
                 for instance in batch {
                     let Some(bound) = witness.bound(instance.as_str()) else {
                         continue;
                     };
-                    if let Err(error) = (self.reconciler).barred_stands(gate, &witness, instance) {
+                    if let Err(error) = self.reconciler.barred_stands(gate, &witness) {
                         moved = Some(error);
                         break;
                     }

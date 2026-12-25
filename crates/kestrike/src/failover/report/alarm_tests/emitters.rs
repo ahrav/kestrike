@@ -843,6 +843,7 @@ mod survey {
     /// Shard 1's records owned by host 11 with `change` applied, on the restart fixture's volume.
     pub(super) fn records(change: impl FnOnce(&mut ShardRecords)) -> ShardRecords {
         let mut records = ShardRecords {
+            receipt_version: None,
             record: ShardRecord {
                 shard: Shard::new(1).unwrap(),
                 owner: host(11),

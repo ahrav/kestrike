@@ -171,6 +171,7 @@ fn unattached(number: u32, owner: u64, standby: Option<u64>, active: VolumeRecor
     let record = shard_record(number, owner, standby);
     ShardRecords {
         record,
+        receipt_version: None,
         active,
         spare: None,
         receipt: None,

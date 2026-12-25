@@ -2129,18 +2129,11 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         &mut self,
         _gate: &StandbyGate,
         witness: &Displacement,
-        named: InstanceId,
     ) -> Result<(), ReconcileError> {
         self.versions_stand(witness)?;
         let displaced = (self.client).read::<VolumeRecord>(Key::Volume(witness.volume))?;
-        let (held, owner) = (displaced.value(), witness.target.owner);
-        let binds = |entry: &AttachmentEvent| witness.instance_of(entry) == Some(named);
-        let mut attaches = held.live_attaches().filter(|&(_, host)| host != owner);
-        let live = attaches.any(|(seq, _)| held.event(seq).is_some_and(binds));
-        match held.deposed(owner).is_some() || live {
-            true => Err(ReconcileError::Conflict),
-            false => Ok(()),
-        }
+        let same = displaced.version() == witness.displaced_version;
+        same.then_some(()).ok_or(ReconcileError::Conflict)
     }
 
     fn versions_stand(&mut self, witness: &Displacement) -> Result<(), ReconcileError> {
