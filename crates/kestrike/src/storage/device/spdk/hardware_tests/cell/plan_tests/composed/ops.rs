@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use super::cell::binding::membership;
 use super::cell::ops::{Class, Local, Op, Ops, Outcome, Request, TRIES, budget, key_bytes};
@@ -102,7 +102,8 @@ struct Flight {
     id: u64,
     request: Request,
     word: Word,
-    sequence: u64,
+    /// `invalidated` records whether the phase has accepted an invalidation of `request.key` since the current attempt began.
+    invalidated: bool,
     absent: bool,
 }
 
@@ -118,8 +119,6 @@ pub(super) struct Counted<'c, 's, O> {
     flights: Vec<Flight>,
     again: Vec<u64>,
     early: Vec<(u64, Outcome, Word, u64)>,
-    invalidated: HashMap<u64, u64>,
-    sequence: u64,
     evicted: u64,
     unread: bool,
     cut_us: u64,
@@ -149,8 +148,6 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
             flights: Vec::new(),
             again: Vec::new(),
             early: Vec::new(),
-            invalidated: HashMap::new(),
-            sequence: 0,
             evicted: storage.maintain_totals().evicted,
             unread: false,
             cut_us,
@@ -245,10 +242,7 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
     fn handed(&mut self, flight: Flight, outcome: Outcome, started: bool) -> Option<Outcome> {
         let Flight { request, word, .. } = flight;
         let fill = matches!(word, Word::Fill | Word::Replace);
-        let invalidated = self.invalidated.get(&request.key);
-        let revoked = fill
-            && outcome == Outcome::Error
-            && invalidated.is_some_and(|&at| at > flight.sequence);
+        let revoked = fill && outcome == Outcome::Error && flight.invalidated;
         let outcome = match revoked {
             true => Outcome::Refused,
             false => outcome,
@@ -320,8 +314,7 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
             }
             let mut flight = self.flights.swap_remove(held);
             let (word, key) = (flight.word, flight.request.key);
-            self.sequence += 1;
-            flight.sequence = self.sequence;
+            flight.invalidated = false;
             self.tally.restarted = self.tally.restarted.saturating_add(1);
             match self.ops.start(id, flight.request) {
                 None => self.flights.push(flight),
@@ -352,17 +345,19 @@ impl<O: Reporting> Ops for Counted<'_, '_, O> {
         let issued = &mut self.tally.issued[word as usize];
         *issued = issued.saturating_add(1);
         let absent = word == Word::Invalidate && self.absent(request.key);
-        self.sequence += 1;
         let flight = Flight {
             id,
             request,
             word,
-            sequence: self.sequence,
+            invalidated: false,
             absent,
         };
         let started = self.ops.start(id, request);
         if word == Word::Invalidate && matches!(started, None | Some(Outcome::Acked)) {
-            self.invalidated.insert(request.key, self.sequence);
+            let of_the_key = |held: &&mut Flight| held.request.key == request.key;
+            for held in self.flights.iter_mut().filter(of_the_key) {
+                held.invalidated = true;
+            }
         }
         match started {
             None => {
