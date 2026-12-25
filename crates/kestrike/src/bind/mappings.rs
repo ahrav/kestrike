@@ -1209,10 +1209,11 @@ impl Mappings {
         Self::kept(path, bytes, true, None)
     }
 
-    /// Replaces the file at `path` with `bytes` as [`write_private`](Self::write_private) does, for a caller that
-    /// replaces the file it read at `path`, `read`, as one whose bytes are a conversion of what it read. The
-    /// write replaces that file and no other (REPLACES-READ): a file that another writer put at `path` behind
-    /// the read stands there when the write returns, with its inode and its bytes, and the write refuses.
+    /// Replaces the entry `name` of the held directory `directory` with `bytes` as
+    /// [`write_private`](Self::write_private) does, for a caller that replaces the file it read under that
+    /// name, `read`, as one whose bytes are a conversion of what it read. The write replaces that file and no
+    /// other (REPLACES-READ): a file that another writer put under the name behind the read stands there when
+    /// the write returns, with its inode and its bytes, and the write refuses.
     ///
     /// The write takes the steps of `write_private` through the staging file's link and the look at the
     /// staging name. Then, in the directory it holds:
