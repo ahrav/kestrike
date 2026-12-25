@@ -15,12 +15,17 @@
 //!   entry with the file it locked once, as its last lookup.
 //! - LOCK-FILE: the `bind.lock` file is its directory's owner's, with mode
 //!   `0o600`, so no other user can open it and hold the lock against the
-//!   directory's owner. `acquire` opens the lock entry and makes none.
+//!   directory's owner. `acquire` makes no entry where one stands: it
+//!   pins that entry without following a link, reads the entry's type on
+//!   the pin, refuses a link and every other entry that is no regular
+//!   file with no open for data, and opens a regular file for writing
+//!   alone through the pin, by the pin's `/proc/thread-self/fd` path, so
+//!   with procfs mounted at `/proc`.
 //!   Where none stands, a caller that is the directory's owner makes the
 //!   file, with that mode and by a create that fails where an entry
 //!   stands by then; any other caller is refused with nothing made, so
 //!   root leaves no file of its own in another user's directory. Ahead of
-//!   that open it refuses, with [`OverflowUserRefusal`], a directory
+//!   that pin it refuses, with [`OverflowUserRefusal`], a directory
 //!   whose owner reads as the kernel's overflow user ID: every user the
 //!   caller's user namespace leaves unmapped reads as that ID, so a lock
 //!   file that reads it too shows no owner of the directory. On the
@@ -60,7 +65,10 @@
 //! opens the lock entry through the descriptor's `/proc/thread-self/fd`
 //! path, which resolves the descriptor's number in the calling thread's
 //! descriptor table and binds the lookup to the checked directory when
-//! procfs is mounted at `/proc`.
+//! procfs is mounted at `/proc`. An entry that stands there is pinned and
+//! opened as the owner lock's is, for writing alone behind the pin's read
+//! of its type, and an absent one is made by a create that fails where an
+//! entry stands by then.
 //! The kernel reports both user IDs in the caller's user namespace, and
 //! every user that namespace leaves unmapped reads as the kernel's overflow
 //! user ID, so `acquire` refuses an expected owner equal to that ID. The
@@ -134,7 +142,10 @@
 //!   `ip` that holds another. The kernel frees the lock when the last
 //!   descriptor of that open file closes. The acquisition holds the directory
 //!   to the device locks' checks and opens its entry through the checked
-//!   descriptor, as [`DeviceLock::acquire`] does, so two holders share
+//!   descriptor, as [`DeviceLock::acquire`] does: an entry that stands is
+//!   pinned, its type is read on the pin and a regular file is opened for
+//!   writing alone through the pin, and an absent entry is made by a
+//!   create that fails where an entry stands by then. So two holders share
 //!   one lock only where they share the device lock directory.
 
 use std::ffi::OsStr;
@@ -150,7 +161,7 @@ use std::time::Duration;
 use kept_threads::{Kept, forget_payload};
 
 use super::behind_open::Opened;
-use super::held_directory::HeldDirectory;
+use super::held_directory::{HeldDirectory, opened_path, reopened_write_only};
 use super::mappings::{
     Family, KeptStaging, MAPPINGS_NAME, Mappings, MappingsError, canonical_bdf, sweep,
 };
@@ -212,18 +223,58 @@ pub(crate) const LOCK_NAME: &str = "bind.lock";
 /// LOCK-FILE: the mode of an owner lock's file.
 const LOCK_MODE: u32 = 0o600;
 
-/// The flags an owner lock's entry is opened with: the open follows no final link and waits on no FIFO.
+/// The flags of the create that makes a lock's file: the open is for writing alone, follows no final link and
+/// waits on no FIFO.
 const LOCK_FLAGS: libc::c_int = libc::O_WRONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK;
 
-/// Opens the lock entry at `path`, making it with `mode` where none stands. The open follows no final link and waits on no FIFO.
+/// The flags a lock entry that stands is pinned with: the pin follows no final link and opens nothing of the
+/// entry, so the entry's type is read ahead of any open for data.
+const LOCK_PIN: libc::c_int = libc::O_PATH | libc::O_NOFOLLOW;
+
+/// Opens for writing alone the lock entry `pinned` pins, where the pin reads a regular file. The type is read
+/// on the pin: an open for data shows a FIFO's reader a writer and can act on a device, and the refusal behind
+/// such an open takes neither back. `name` names the entry in the error of [`reopened_write_only`].
+///
+/// # Errors
+///
+/// The error of the pin's metadata read; `ELOOP` for a symbolic link, as an open that follows no final link
+/// returns; `PermissionDenied` for every other entry that is no regular file; and the error of
+/// [`reopened_write_only`] for a regular file.
+fn standing(name: &OsStr, pinned: &File) -> io::Result<File> {
+    let kind = pinned.metadata()?.file_type();
+    if kind.is_symlink() {
+        return Err(io::Error::from_raw_os_error(libc::ELOOP));
+    }
+    if !kind.is_file() {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    #[cfg(test)]
+    super::replay_control::act_ahead_of("lockEntryOpened");
+    reopened_write_only(name, pinned)
+}
+
+/// Opens the entry of the device lock directory at `path` and attempts no lock. An entry that stands is pinned
+/// and opened as [`standing`] opens it. An absent entry is made with `mode` by an exclusive create, and an entry
+/// that stands by then is pinned in its turn. The pins and the create go through the held directory's bounded
+/// open.
 fn lock_entry(path: &Path, mode: u32) -> io::Result<File> {
-    OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(mode)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
+    let name = path.file_name().unwrap_or(path.as_os_str());
+    let pin = || opened_path(path, LOCK_PIN, 0);
+    let file = match pin() {
+        Err(absent) if absent.kind() == io::ErrorKind::NotFound => {
+            #[cfg(test)]
+            super::replay_control::act_ahead_of("deviceLockMade");
+            let create = LOCK_FLAGS | libc::O_CREAT | libc::O_EXCL;
+            match opened_path(path, create, mode) {
+                Err(stands) if stands.kind() == io::ErrorKind::AlreadyExists => {
+                    standing(name, &pin()?)?
+                }
+                made => made?,
+            }
+        }
+        pinned => standing(name, &pinned?)?,
+    };
+    Ok(file)
 }
 
 /// Holds an opened lock entry to a regular file.
@@ -344,15 +395,21 @@ impl OwnerLock {
     ///   link on a `nosymfollow` mount.
     /// - `PermissionDenied` where the held directory's own descriptor reads a file system type that
     ///   `local_fs::local` refuses, or where that read fails, ahead of any `bind.lock` entry.
-    /// - `WouldBlock` while another holder has the lock, `PermissionDenied` for an opened non-regular lock
-    ///   entry such as a FIFO with a reader, and the entry's open error otherwise; a FIFO without a reader
-    ///   fails the open with `ENXIO`. Ahead of the lock's attempt: the error of the entry's metadata read, then,
+    /// - For an entry that stands, the error of its pin, which follows no final link, then the error of the
+    ///   pin's metadata read; then, read on the pin with no open for data, `ELOOP` for a symbolic link and
+    ///   `PermissionDenied` for every other entry that is no regular file, a FIFO with or without a reader
+    ///   among them; then the error of a regular file's open for writing through the pin: `Other` where the
+    ///   pin's `/proc/thread-self/fd` path names no entry, `Interrupted` where `EINTR` ends the open and
+    ///   each of its retries, and `InvalidData` that carries the held directory's `Misplaced::Unread` where
+    ///   the opened file is another than the pin's or stands on another mount, or where a read of either's
+    ///   identity fails, or of either's mount with another error than `Unsupported`.
+    ///   Then the error of the entry's metadata read, then,
     ///   for an opened lock file, `PermissionDenied` that carries [`LockOwnerRefusal`] where its owner is
     ///   another user than the opened directory's, then the `statx` error of its mount's read or of the
     ///   directory's and `Unsupported` where the kernel reports no mount ID, then `PermissionDenied`
     ///   where it has another count of names than one or stands on another mount than the directory,
     ///   then the error of the mode's change where its mode is not `0o600` and the caller may not
-    ///   change it.
+    ///   change it. Then `WouldBlock` while another holder has the lock.
     /// - The error of the locked file's metadata read, then `PermissionDenied` where the mode it reads
     ///   holds a group or other permission bit behind that change, as on a file system that takes a
     ///   change of mode without an error and does not make it.
@@ -418,12 +475,13 @@ impl OwnerLock {
                 ),
             ));
         }
-        // LOCK-FILE: the open makes no file. A file is made only where none stands, by a caller that is the directory's owner.
-        let file = match directory.entry(OsStr::new(LOCK_NAME), LOCK_FLAGS, 0) {
+        // LOCK-FILE: the pin makes no file. A file is made only where none stands, by a caller that is the directory's owner.
+        let name = OsStr::new(LOCK_NAME);
+        let file = match directory.entry(name, LOCK_PIN, 0) {
             Err(absent) if absent.kind() == io::ErrorKind::NotFound => {
                 Self::made(&directory, owner)?
             }
-            opened => opened?,
+            pinned => standing(name, &pinned?)?,
         };
         // LOCK-FILE: the owner is read from the descriptor the lock is taken on, ahead of the lock.
         let found = file.metadata()?;
@@ -463,15 +521,15 @@ impl OwnerLock {
         })
     }
 
-    /// LOCK-FILE: makes the lock file of `directory`, where the caller's open found no entry, for a caller that
+    /// LOCK-FILE: makes the lock file of `directory`, where the caller's pin found no entry, for a caller that
     /// is `owner`, the user the directory's lock file is held to. The create fails where an entry stands by
-    /// then, and the entry another acquisition made in between is opened as it stands.
+    /// then, and the entry another acquisition made in between is pinned and opened as [`standing`] opens it.
     ///
     /// # Errors
     ///
     /// The error of the read of `/proc/thread-self`, whose owner is the calling thread's effective user;
     /// `PermissionDenied`, with no file made, for a caller that is another user than `owner`; the create's
-    /// error; and, for an entry that stood at the create, the error of its open.
+    /// error; and, for an entry that stood at the create, the error of its pin and the errors of [`standing`].
     fn made(directory: &HeldDirectory, owner: u32) -> io::Result<File> {
         let caller = fs::metadata("/proc/thread-self")?.uid();
         if caller != owner {
@@ -482,9 +540,11 @@ impl OwnerLock {
         }
         let name = OsStr::new(LOCK_NAME);
         let create = LOCK_FLAGS | libc::O_CREAT | libc::O_EXCL;
+        #[cfg(test)]
+        super::replay_control::act_ahead_of("ownerLockMade");
         match directory.entry(name, create, LOCK_MODE) {
             Err(stands) if stands.kind() == io::ErrorKind::AlreadyExists => {
-                directory.entry(name, LOCK_FLAGS, 0)
+                standing(name, &directory.entry(name, LOCK_PIN, 0)?)
             }
             made => made,
         }
@@ -709,9 +769,15 @@ impl DeviceLock {
     /// - `PermissionDenied`, before any lock entry is opened or made, when the descriptor's metadata shows a
     ///   non-directory, any group or other permission bit, or an owner other than the owner of `/proc/thread-self`.
     ///   The owner refusal's message names `dir`, its owner and the expected owner.
-    /// - `WouldBlock` while another holder has the lock. `PermissionDenied` for an opened non-regular lock entry
-    ///   such as a FIFO with a reader, `ENXIO` for a FIFO without a reader and `ELOOP` for a symlink lock entry;
-    ///   other open and locking errors propagate.
+    /// - For a lock entry that stands, read on a pin of the entry with no open for data: `ELOOP` for a symlink
+    ///   lock entry and `PermissionDenied` for every other entry that is no regular file, such as a FIFO with or
+    ///   without a reader. Then the errors of a regular file's open for writing through the pin: `Other` where
+    ///   the pin's `/proc/thread-self/fd` path names no entry, and `InvalidData` that carries the held
+    ///   directory's `Misplaced::Unread` where the opened file is another than the pin's or stands on another
+    ///   mount, or where a read of either's identity fails, or of either's mount with another error than
+    ///   `Unsupported`. `Interrupted` where `EINTR` ends a pin, the create or that open and each of its retries.
+    ///   Other pin, open and create errors propagate. Then `WouldBlock` while another holder has the lock;
+    ///   other locking errors propagate.
     pub fn acquire(dir: &Path, bdf: &str) -> io::Result<Self> {
         let owner = fs::metadata("/proc/thread-self")?.uid();
         Self::acquire_for_owner(dir, bdf, owner)
@@ -747,17 +813,18 @@ impl DeviceLock {
 
 /// Opens the entry `name` of the device lock directory `dir` for a caller whose effective user is `owner`. It opens
 /// `dir`, making it where the first open fails, holds the opened directory to the checks of [`DeviceLock::acquire`],
-/// and opens the entry through that descriptor's `/proc/thread-self/fd` path, making it with mode `0o600` where none
-/// stands. Each lock of the directory takes its lock on the file this returns, so each opens its entry in the checked
-/// directory.
+/// and opens the entry through that descriptor's `/proc/thread-self/fd` path: an entry that stands is pinned, its
+/// type is read on the pin and a regular file is opened for writing alone through the pin, and an absent entry is
+/// made with mode `0o600` by a create that fails where an entry stands by then. Each lock of the directory takes its
+/// lock on the file this returns, so each opens its entry in the checked directory.
 ///
 /// `name` is one path component that is neither `.` nor `..`, as both callers give it: a canonical PCI address with
 /// `.lock`, and [`ROUTE_STEP_LOCK`]. The function joins `name` behind the descriptor's path and judges none of it.
 ///
 /// # Errors
 ///
-/// Those [`DeviceLock::acquire`] lists from the read of `/proc/sys/kernel/overflowuid` to the entry's open, in that
-/// order.
+/// Those [`DeviceLock::acquire`] lists from the read of `/proc/sys/kernel/overflowuid` to the errors of the entry's
+/// pin, open and create, in that order.
 fn lock_directory_entry(dir: &Path, name: &str, owner: u32) -> io::Result<File> {
     if owner == overflow_uid()? {
         return Err(OverflowUserRefusal::error(
@@ -822,8 +889,10 @@ impl RouteStepLock {
     /// file and that has not exited.
     ///
     /// `acquire_within` opens its entry, [`ROUTE_STEP_LOCK`], as [`DeviceLock::acquire`] opens a device's: in a
-    /// directory held to that function's checks, with the owner of `/proc/thread-self` as the expected owner, made
-    /// where it is missing, and through the checked directory's `/proc/thread-self/fd` path. The caller's duties
+    /// directory held to that function's checks, with the owner of `/proc/thread-self` as the expected owner, and
+    /// through the checked directory's `/proc/thread-self/fd` path. An entry that stands is pinned, its type is read
+    /// on the pin and a regular file is opened for writing alone through the pin; a missing entry is made by a
+    /// create that fails where an entry stands by then. The caller's duties
     /// toward `dir`, the directories above it and the lock entry are the ones `DeviceLock::acquire` states, and one
     /// more: no file is mounted at the entry. A file mounted there can be a device lock's, and the request would
     /// wait on it.
