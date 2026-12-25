@@ -2,8 +2,8 @@
 //!
 //! Each end of a `run` has one status, and the usage text lists them from the same table, so the status a
 //! starter reads and the text an operator reads cannot differ. The table holds the ends this build's word
-//! reaches and no other. An open, in the table's words, is an open of a start: of the owner lock, a device,
-//! a store or a port. The reads of the configuration and of the key file, which judge the start, are none.
+//! reaches and no other. A run that keeps its process has no end and no status, and the usage text says so
+//! in one line behind the table's.
 //!
 //! One end of an invocation of `run` stands outside the table, since it is no end of the word: where the
 //! binary's entry cannot set a write signal's action it tries no word and ends with status 1 (`answered` in
@@ -15,8 +15,10 @@ use kestrike::failover::report::Ended as Label;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub(crate) enum End {
-    /// The start ended short behind an accepted command line, configuration, key file and plan, ahead of
-    /// every open.
+    /// The start ended short behind an accepted command line, configuration and key file, with no device left
+    /// in reach of memory: ahead of its plan on a thread that is permitted no second CPU, at its thread's
+    /// bind, its stop guard or the owner lock, at the mark's lay, at the mappings, at a bring-up that was
+    /// refused with nothing in reach, or behind a dataplane that came up and was released.
     Failed = 1,
     /// The command line, the configuration, the key file or a value the start is planned from is refused.
     Refused = 2,
@@ -30,7 +32,8 @@ pub(crate) const ENDS: [(End, u8, &str); 3] = [
     (
         End::Failed,
         End::Failed.status(),
-        "the start ended short behind an accepted configuration, ahead of every open",
+        "the start ended short behind an accepted configuration and key file, with no device left in reach \
+         of memory: the run's line says where",
     ),
     (
         End::Refused,
