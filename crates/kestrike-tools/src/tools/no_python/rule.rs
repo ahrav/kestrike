@@ -1337,6 +1337,49 @@ pub fn findings(path: &[u8], held: Option<&[u8]>) -> Result<Vec<Finding>, Spent>
 /// [`bounded`] charges twice [`ALLOCATION`] per finding because `Finding::Starts` owns two buffers.
 const ALLOCATION: usize = 32;
 
+/// `interpreted` tells whether the Rust source `held` opens with an interpreter line as the
+/// compiler tells one: behind a byte order mark or none the source opens with `#!`, and the
+/// first byte behind that `#!` which is neither Rust's white space nor part of a comment that
+/// is no doc comment is no `[`, which would open an inner attribute. The compiler reads past
+/// the line's end for that byte, and so does this function. A line comment is a doc comment
+/// where it opens with `//!`, or with `///` and no fourth `/`; a block comment is one where it
+/// opens with `/*!`, or with `/**` and neither a third `*` nor a `/` behind it. A block comment
+/// holds the comments nested in it, and one that never closes runs to the source's end.
+fn interpreted(held: &[u8]) -> bool {
+    let mark = 3 * usize::from(held.starts_with(b"\xef\xbb\xbf"));
+    let Some(mut rest) = held[mark..].strip_prefix(b"#!") else {
+        return false;
+    };
+    loop {
+        rest = match rest {
+            [b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r', behind @ ..] => behind,
+            [b'/', b'/', b'!', ..] | [b'/', b'*', b'!', ..] => return true,
+            [b'/', b'/', b'/', behind @ ..] if behind.first() != Some(&b'/') => return true,
+            [b'/', b'*', b'*', behind @ ..] if !matches!(behind.first(), Some(b'*' | b'/')) => {
+                return true;
+            }
+            [b'/', b'/', ..] => {
+                let end = rest.iter().position(|&byte| byte == b'\n');
+                &rest[end.unwrap_or(rest.len())..]
+            }
+            [b'/', b'*', ..] => {
+                let (mut depth, mut end) = (1_usize, 2);
+                while depth > 0 && end < rest.len() {
+                    let (opens, closes) = (
+                        rest[end..].starts_with(b"/*"),
+                        rest[end..].starts_with(b"*/"),
+                    );
+                    depth = depth + usize::from(opens) - usize::from(closes);
+                    end += if opens || closes { 2 } else { 1 };
+                }
+                &rest[end..]
+            }
+            _ if blank(rest) > 0 => &rest[blank(rest)..],
+            _ => return rest.first() != Some(&b'['),
+        };
+    }
+}
+
 /// `bounded` returns the findings of the entry at `path` and charges each finding to `room`.
 /// When `held` is `None`, only `Finding::Named` and `Finding::Shell` can match.
 /// A charge is the size of a `Finding`, twice [`ALLOCATION`], and the bytes the finding copies.
@@ -1347,7 +1390,8 @@ const ALLOCATION: usize = 32;
 /// allocator refuses the reservation: such a finding takes its place and its copies ahead of
 /// its charge. It returns
 /// [`Spent::Scratch`] for a Rust source whose pieces or lists [`launches`] or [`invokes`] does
-/// not hold.
+/// not hold. Of a Rust source that opens with an interpreter line, by [`interpreted`], both
+/// read the bytes behind that line, and the check of a file's first line reads the line.
 /// On failure, `room` retains only the deductions for earlier findings.
 pub fn bounded(path: &[u8], held: Option<&[u8]>, room: &mut u64) -> Result<Vec<Finding>, Spent> {
     let record = u64::try_from(size_of::<Finding>() + 2 * ALLOCATION).ok();
@@ -1399,6 +1443,14 @@ pub fn bounded(path: &[u8], held: Option<&[u8]>, room: &mut u64) -> Result<Vec<F
         }
     }
     if source(path) {
+        // The compiler reads no token of an interpreter line that opens a source, where a
+        // quote or the opening of a comment would take the code below it, so both readings
+        // are handed the bytes behind that line. Their lines stay lines of the source.
+        let held = if interpreted(held) {
+            &held[first.len()..]
+        } else {
+            held
+        };
         let launched = launches(held, SCRATCH).ok_or(Spent::Scratch)?;
         for line in &launched {
             lined(&mut found, line, Finding::Launches)?;

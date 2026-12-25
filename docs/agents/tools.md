@@ -2109,6 +2109,14 @@ one list it reads is the rule's own source file in the tree it judges. A tree fa
   A form of the two is read in a string literal's text alone: code outside a literal holds none,
   and neither does a comment.
 
+  Where a Rust source opens with an interpreter line as the compiler tells one, the rule reads
+  the bytes behind that line by the item above and by the two forms, since the compiler reads no
+  token of the line: a quote or the opening of a comment on it takes no code below it. A source
+  opens with one where, behind a byte order mark or none, it opens with `#!` and the first byte
+  behind that `#!` which is neither white space nor part of a comment that is no doc comment is
+  no `[`. With a `[` there the line opens an inner attribute and is cut with its source. The
+  second item reads the line itself, as it reads each file's first line.
+
 The rule reads a Rust source by a reader of its own in `rule.rs`, which finds the comments, the char
 literals and the string literals of the text: the build script compiles the rule with the standard
 library alone, as [Where the rule runs](#where-the-rule-runs) states, so the crate's reader of Rust

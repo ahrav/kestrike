@@ -2822,3 +2822,56 @@ fn a_rust_source_is_read_by_no_whole_word_scan() {
         [launching(path, start), starting(path, text)]
     );
 }
+
+/// The compiler reads no token of an interpreter line that opens a Rust source, and neither
+/// reading of the rule cuts that line. Each header of the first table opens a block comment or
+/// a string literal for a reader that cuts it as Rust code, which then takes the lines below
+/// for the bytes of that comment or literal and finds neither start; the last header holds a
+/// doc comment ahead of its `[`, which is a token and no white space, so the line is an
+/// interpreter line. A header that names a Python interpreter is the fault of a file's first
+/// line, as before, beside the starts below it. `#!` opens an inner attribute where the first
+/// byte behind it that is neither white space nor part of a comment that is no doc comment is
+/// `[`: such a line is cut with its source, so the form in an attribute's literal is found,
+/// and so is a constant whose name stands on that line and whose value stands on the next. A
+/// test of the line's first word alone takes the second attribute for an interpreter line and
+/// passes the constant.
+#[test]
+fn a_source_s_interpreter_line_is_cut_by_neither_reading_and_hides_no_start_below_it() {
+    let path = "tools/run.rs";
+    let start = r##"    Command::new("python3");"##;
+    let text = r##"    plant("exec python3");"##;
+    let read = |held: &str| findings(path.as_bytes(), Some(held.as_bytes()));
+    let body = format!("fn run() {{\n{start}\n{text}\n}}\n");
+    for header in [
+        "#!/usr/bin/env -S cargo /* script",
+        "#!/usr/bin/env run \"",
+        "\u{feff}#!/usr/bin/env run /* \"",
+        "#!/** tool */ [run] \"",
+    ] {
+        assert_eq!(
+            read(&format!("{header}\n{body}")),
+            [launching(path, start), starting(path, text)],
+            "{header}"
+        );
+    }
+    assert_eq!(
+        read(&format!("#!/usr/bin/env python3 /*\n{body}")),
+        [
+            Finding::Interpreter(path.as_bytes().to_vec()),
+            launching(path, start),
+            starting(path, text)
+        ]
+    );
+    let attribute = r##"#![doc = "exec python3"]"##;
+    assert_eq!(
+        read(&format!("{attribute}\nfn run() {{}}\n")),
+        [starting(path, attribute)]
+    );
+    let value = r##"    "/usr/bin/python3";"##;
+    assert_eq!(
+        read(&format!(
+            "#! /* c */ [doc = \"x\"] const START: &str =\n{value}\n"
+        )),
+        [launching(path, value)]
+    );
+}
