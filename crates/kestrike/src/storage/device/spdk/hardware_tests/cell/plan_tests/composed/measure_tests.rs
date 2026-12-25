@@ -219,6 +219,39 @@ fn a_failed_publication_removes_its_own_file_and_leaves_one_that_took_the_compos
 }
 
 #[test]
+fn a_retirement_that_finds_no_composed_file_syncs_the_directory_and_leaves_a_file_that_arrives() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let (named, side) = (dir.join(COMPOSED), dir.join("side"));
+    std::fs::write(&side, "another writer's lines\n").unwrap();
+    let theirs = identity_of(&side);
+    let mut arrived = false;
+    let arrive = {
+        let named = named.clone();
+        move |_: RecordStep| {
+            if !arrived {
+                arrived = true;
+                std::fs::rename(&side, &named).unwrap();
+            }
+        }
+    };
+    let (retired_ahead, reached) = scripted(vec![], Box::new(arrive), || retired(dir));
+    let synced = (RecordStep::DirectorySync, None);
+    assert!(reached.contains(&synced), "{reached:?}");
+    let kept = std::fs::read_to_string(&named).ok();
+    assert_eq!(kept.as_deref(), Some("another writer's lines\n"));
+    assert_eq!(identity_of(&named), theirs, "by its inode");
+    assert_eq!(retired_ahead, Ok(()));
+    assert_eq!(listed(dir), [COMPOSED]);
+
+    let scratch = Scratch::new();
+    let unsynced = vec![(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
+    let (refused, _) = scripted(unsynced, Box::new(|_| {}), || retired(scratch.path()));
+    let refused = refused.unwrap_err();
+    assert!(refused.starts_with("cell-composed: "), "{refused}");
+}
+
+#[test]
 fn a_reuse_that_cannot_retire_the_composed_file_hands_its_binding_back_and_ends_1_with_a_record() {
     let _quiet = binding::spawn_quiet();
     let bound = Bound::on("nvme");
