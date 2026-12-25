@@ -59,6 +59,9 @@ use crate::storage::{
 };
 
 const REPORT_PERIOD_US: u64 = 100_000;
+/// The record view's period and, by the default of [`Periods::new`], the suffix step's. The log refuses a record that
+/// would pass the certified end by more than the 64 blocks of [`BOUNDS`], and a step alone moves that end. A fill can
+/// take a block of its own, so the tenure acknowledges at most 1,280 fills a second, and the owner refuses the rest.
 const VIEW_US: u64 = 50_000;
 /// The duties list no attachments here; the period and its deadline fill `Periods`.
 const LISTING_US: u64 = 1_000_000;

@@ -59,8 +59,9 @@ impl<'a> Adapter<'a, Sim<'a>> for Doubled {
 /// case ends at `WAIT` with none seen. The pool stays empty, so each pass publishes a cut with no entry.
 ///
 /// The first serving turn arms the scripted store's refusal of a write on this thread, the owner's. A lane that ran
-/// its jobs here would take it at the open's Confirm. It stands armed at the tenure's end, so every store write of
-/// the serving tenure, each Publish among them, ran on another thread: the lane's, which alone holds the client.
+/// its jobs here would take that refusal at the open's Confirm. The refusal stands armed at the tenure's end, so every
+/// store write of the serving tenure, each Publish among them, ran on another thread: the lane's, which alone holds
+/// the client.
 #[test]
 fn the_duties_own_passes_name_new_checkpoints_of_the_tenure_by_publishes_off_the_owner_s_thread() {
     const WAIT: Duration = Duration::from_secs(30);
