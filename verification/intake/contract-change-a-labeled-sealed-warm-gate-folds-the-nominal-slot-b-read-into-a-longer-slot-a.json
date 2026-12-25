@@ -1,5 +1,5 @@
 {
-  "id": "contract-change-a-labeled-sealed-warm-gate-reads-each-root-block-once",
+  "id": "contract-change-a-labeled-sealed-warm-gate-folds-the-nominal-slot-b-read-into-a-longer-slot-a",
   "kind": "contract-change",
   "changed": "The item Volume::apply_metadata of crates/kestrike/src/storage/volume/metadata.rs, which one row of verification/models/links.json cites for tla/Recovery.tla: the action PersistFence. Its arm for the terminal of a root probe's read decodes slot A's nominal block once where a warm bootstrap under a label other than shared decoded it twice, keeps the fold that a longer slot A header begins beside the area block of that layout's slot B, and folds the block the nominal slot B read returned into that fold where both nominal slots decode invalid, so the bootstrap issues no second read of area block 1. The arms for a written root, a failed root write, a suffix block write, a slot read and a checkpoint-unit command keep their bytes. The row records the item's new digest. No invariant of verification/obligations.json, no rule text and no model changes.",
   "property_action": {

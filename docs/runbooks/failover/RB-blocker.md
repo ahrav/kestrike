@@ -1459,7 +1459,7 @@ The code tells a volume of another format from a damaged one by the root pair:
   or command can meet a loss that the confirming read's pick did not. The attach writes nothing.
   On a shard of single reach, where both slots read invalid, the warm attach reads slot A on at the longer unit
   its header records, where it records one, over the bytes the cold attach reads. Slot B's nominal read returned
-  that unit's second block, so the further pieces start at byte 8192, each block is read once, and a unit of
+  that unit's second block, so the further pieces start at byte 8192, byte 4096 is read once, and a unit of
   8192 bytes takes no further piece. Where slot A so read is a whole root, one
   probe goes to slot B at that layout's offset and the gate decides the pair again; where the header records no
   longer unit, or slot A so read decodes invalid, the attach reads each slot B candidate of the cold attach's scan.
