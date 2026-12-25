@@ -218,7 +218,7 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
   - `entries.withdrawal` `force-detach`, `attachment`, `modification`, `restart-check`, `exhausted`: the cause the
     label names. Nothing in the product sets the modification mark of a volume record: provisioning writes it
     absent (`provision_naming` in `failover/reconcile.rs`), each later write keeps it as read, and outside test
-    code the record's codec alone names its two values (`failover/records.rs`), so `modification` shows a
+    code the record's codec alone constructs its two values (`failover/records.rs`), so `modification` shows a
     record that a writer outside the product marked.
   - `entries.metadata` `foreign-format` while `entries.serving` reads a state other than `withdrawn` or `closed`, on a
     shard of shared reach: the

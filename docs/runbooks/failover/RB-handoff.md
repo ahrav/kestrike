@@ -327,10 +327,9 @@
   other withdrawal cause this owner submitted no transfer write. That says nothing of where the shard record
   stands: `flipped`, `newer-fence` and `later-tenure` mean the withdrawal observed a later tenure of the shard
   (`Cause::shows_successor`), and a retirement cause (`report`, `force-detach`, `attachment`, `modification`,
-  `restart-check`, `exhausted`) requests the flip (`Cause::requests_flip`). Nothing in the product sets the
-  modification mark of a volume record, so the cause `modification` shows a record that a writer outside the
-  product marked. Read the shard record and follow that
-  cause's runbook.
+  `restart-check`, `exhausted`) requests the flip (`Cause::requests_flip`). Read the shard record and follow that
+  cause's runbook. Nothing in the product sets the modification mark of a volume record, so the cause
+  `modification` shows a record that a writer outside the product marked.
 - **Timeout:** `{handoff_deadline}` while the status reads `received` or `draining`: a deadline that passes there
   resumes the owner in place, `resumed-deadline` (`Planned::draining` in `failover/planned/machine.rs`). From
   `withdrawn` on the deadline bounds nothing, and a passed deadline is no signal there (`Planned::status`,

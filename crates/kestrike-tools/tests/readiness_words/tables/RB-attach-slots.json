@@ -688,7 +688,7 @@
   {"case": "each_committed_runbook_that_names_a_volume_s_modification_says_that_nothing_in_the_product_sets_the_mark",
    "document": "docs/runbooks/failover/RB-retirement.md",
    "region": [{"step": "2", "field": "Action"}],
-   "in": ["Nothing in the product sets the modification mark of a volume record: provisioning writes it absent (`provision_naming` in `failover/reconcile.rs`), each later write keeps it as read, and outside test code the record's codec alone names its two values (`failover/records.rs`), so `modification` shows a record that a writer outside the product marked."]},
+   "in": ["Nothing in the product sets the modification mark of a volume record: provisioning writes it absent (`provision_naming` in `failover/reconcile.rs`), each later write keeps it as read, and outside test code the record's codec alone constructs its two values (`failover/records.rs`), so `modification` shows a record that a writer outside the product marked."]},
   {"case": "each_committed_runbook_that_names_a_volume_s_modification_says_that_nothing_in_the_product_sets_the_mark",
    "document": "docs/runbooks/failover/RB-handoff.md",
    "region": [{"step": "3", "field": "Expected invariant"}],
