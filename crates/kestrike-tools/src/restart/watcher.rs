@@ -27,12 +27,15 @@
 //! `fork` on threads outside [`exempt`]. Group signaling covers descendants that remain in a
 //! registered child's group.
 //!
-//! Ahead of a `fork`, the process [`arrange`] ran in asks the system allocator to return free
-//! memory to the system, at most one claim of a trim in `TRIM_EVERY` (`trim`, on glibc).
+//! Ahead of a start through `Start::of`, the process [`arrange`] ran in asks the system allocator
+//! to return free memory to the system, at most one claim of a trim in `TRIM_EVERY`
+//! (`trim_ahead_of_a_start`, on glibc).
 
 use std::cell::Cell;
 use std::io;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
+#[cfg(target_env = "gnu")]
+use std::sync::atomic::AtomicU64;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
@@ -167,15 +170,9 @@ extern "C" fn arrange() {
         SPARE.store(spare, Ordering::SeqCst);
         GROUPS.store(answer == GROUPED, Ordering::SeqCst);
     }
-    // SAFETY: `forked` calls async-signal-safe functions, reads atomics and reads one
-    // thread-local cell. `entering` runs on the thread that calls `fork`, ahead of the stdio and
-    // allocator locks that the C library's `fork` takes behind it in a process of more than one
-    // thread. It writes one atomic and, in `trim`, waits on a one-time initializer, writes one
-    // more atomic and takes the allocator's locks. So no signal handler of this process may
-    // call the C library's `fork`: on a thread it interrupted inside that initializer or inside
-    // the allocator, `entering` would wait for what the thread itself holds. [`exempt`] does
-    // not lift this, since `EXEMPT` is read in the child alone. Both handlers stay registered
-    // for the life of the process.
+    // SAFETY: both handlers call async-signal-safe functions. `entering` writes one atomic, and
+    // `forked` reads atomics and one thread-local cell. They stay registered for the life of the
+    // process.
     let registered = unsafe { libc::pthread_atfork(Some(entering), None, Some(forked)) };
     HANDLED.store(registered == 0, Ordering::SeqCst);
 }
@@ -364,73 +361,89 @@ fn answered(socket: &OwnedFd, wait: libc::c_int) -> Option<u8> {
 
 extern "C" fn entering() {
     // SAFETY: `getpid` takes no operand and reads no memory of the caller.
-    let own = unsafe { libc::getpid() };
-    FORKER.store(own, Ordering::SeqCst);
-    #[cfg(target_env = "gnu")]
-    if own == OWNER.load(Ordering::SeqCst) {
-        trim();
-    }
+    FORKER.store(unsafe { libc::getpid() }, Ordering::SeqCst);
 }
 
-/// The least time from one claim of a trim to the next in one process. A claim stands ahead of
-/// its call of `malloc_trim`, so two calls lie closer where the first waits ahead of its call.
+/// The least time from one claim of a trim to the next in one process, and from the call that
+/// starts a process's clock to its first claim. A claim stands ahead of its call of
+/// `malloc_trim`, so two calls lie closer where the first waits ahead of its call.
 #[cfg(target_env = "gnu")]
 const TRIM_EVERY: Duration = Duration::from_secs(2);
 
-/// `trim` asks the system allocator to return free memory to the system (`malloc_trim`) where
-/// [`TRIM_EVERY`] has passed since the process's last claim of a trim or, for the first, since
-/// its first call. [`entering`] calls it on the thread that is about to fork, in the process
-/// [`arrange`] ran in. A trim returns the free pages inside the arenas and the free top of the
-/// main arena. The free tops of the other arenas stay, and a trim can return nothing.
+/// `trim_ahead_of_a_start` asks the system allocator to return free memory to the system
+/// (`malloc_trim`) where [`claim_where_due`] finds a claim due. `Start::of` calls it on the
+/// thread that is about to start a process, in normal context: no fork handler, `pre_exec`
+/// hook or function of `.init_array` calls it, since it waits on a one-time initializer and
+/// takes the allocator's locks. A trim returns the free pages inside the arenas and the free
+/// top of the main arena. The free tops of the other arenas stay, and a trim can return
+/// nothing.
 ///
 /// A `fork` copies page tables for the anonymous memory the process holds resident, and the
 /// forks of one process run one behind another, so a start through `fork` waits for the forks
 /// ahead of it for as long as that memory makes each of them. In the library's whole test run
 /// most of it is memory the cases have freed and the allocator keeps.
 ///
-/// When a process trims:
-///
-/// - Not until [`TRIM_EVERY`] has passed since its first call of `trim`, which its first `fork`
-///   that runs [`entering`] makes: the watcher's start in [`arrange`] comes ahead of the
-///   handlers' registration and starts no clock. A trim then runs at a later such `fork`, at
-///   no set time.
-/// - Never, where the process never forks through the C library.
-///
-/// What the library's whole test run showed of a trim, as observations of that run:
-///
-/// - The peak of the resident size stood as it was: at that peak the memory was in use.
-/// - The starts of the run's first minutes, while the process held little, waited as before
-///   for the number of forks ahead of them.
-///
 /// What a trim costs:
 ///
 /// - A thread that touches again a page a trim returned pays its page fault.
-/// - The trim runs ahead of its thread's `fork`, so that start waits for it, and a thread that
-///   needs an arena's lock waits while the trim walks that arena. Where the C library holds its
-///   lock on the fork handlers across a prepare handler, a `fork` of another thread waits for
-///   the trim. Where it frees that lock around the handler, that `fork` runs on beside the trim
-///   and takes longer there.
+/// - The trim runs ahead of its thread's start, so that start waits for it, and a thread that
+///   needs an arena's lock waits while the trim walks that arena.
 #[cfg(target_env = "gnu")]
-fn trim() {
+pub(super) fn trim_ahead_of_a_start() {
     use std::sync::LazyLock;
-    use std::sync::atomic::AtomicU64;
 
-    /// The first call's time, from which `TRIMMED` counts.
+    /// The time of the first call that reads the clock.
     static BEGAN: LazyLock<Instant> = LazyLock::new(Instant::now);
-    /// The milliseconds from `BEGAN` to the last claim of a trim, 0 until the first.
-    static TRIMMED: AtomicU64 = AtomicU64::new(0);
-    let now = u64::try_from(BEGAN.elapsed().as_millis()).unwrap_or(u64::MAX);
-    let last = TRIMMED.load(Ordering::SeqCst);
-    let due = u128::from(now.saturating_sub(last)) >= TRIM_EVERY.as_millis();
-    if due
-        && TRIMMED
-            .compare_exchange(last, now, Ordering::SeqCst, Ordering::SeqCst)
-            .is_ok()
-    {
+    /// The process's schedule of claims, in the milliseconds [`claim_where_due`] is given.
+    static CLAIMED: AtomicU64 = AtomicU64::new(0);
+    // SAFETY: `getpid` takes no operand and reads no memory of the caller.
+    let own = unsafe { libc::getpid() };
+    let ids = [
+        OWNER.load(Ordering::SeqCst),
+        FORKER.load(Ordering::SeqCst),
+        own,
+    ];
+    let now = || u64::try_from(BEGAN.elapsed().as_millis()).map_or(u64::MAX, |at| at.max(1));
+    claim_where_due(HANDLED.load(Ordering::SeqCst), ids, &CLAIMED, now, || {
         // SAFETY: `malloc_trim` takes one integer and moves no block that a caller holds. It
-        // takes the allocator's locks: the SAFETY sentence at the handlers' registration in
-        // `arrange` states what that asks of the process.
+        // takes the allocator's locks, which this thread holds none of in normal context.
         unsafe { libc::malloc_trim(0) };
+    });
+}
+
+/// `claim_where_due` calls `trim` where the process may trim and a claim is due at `now()`, a
+/// time in milliseconds that is 1 or more and never falls.
+///
+/// The process may trim where its fork handlers are registered (`handled`) and `ids`, the ids
+/// of the process [`arrange`] ran in, of the process that last entered `fork` and of this
+/// process, are one id: the process is the one [`arrange`] ran in and has entered `fork`
+/// through the C library. A forked child that starts a process differs in the third, and a
+/// process that never forked in the second. `claim_where_due` calls `now` for no other process.
+///
+/// `claimed` holds one schedule for the process: 0, then the time of the call that started the
+/// clock, then the time of the last claim. The first call that reads the clock stores its time
+/// and claims nothing. A later call claims where [`TRIM_EVERY`] has passed since the stored
+/// time, and one compare-and-exchange gives each claim to one of the threads that find it due.
+#[cfg(target_env = "gnu")]
+fn claim_where_due(
+    handled: bool,
+    [owner, forker, own]: [libc::pid_t; 3],
+    claimed: &AtomicU64,
+    now: impl FnOnce() -> u64,
+    trim: impl FnOnce(),
+) {
+    if !handled || own != owner || forker != owner {
+        return;
+    }
+    let now = now();
+    let last = claimed.load(Ordering::SeqCst);
+    let due = last != 0 && u128::from(now.saturating_sub(last)) >= TRIM_EVERY.as_millis();
+    let moved = (last == 0 || due)
+        && claimed
+            .compare_exchange(last, now, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok();
+    if moved && due {
+        trim();
     }
 }
 
