@@ -343,7 +343,8 @@ fn stated(mut file: &File, status: ExitStatus) -> io::Result<()> {
 
 /// A `call` that outlasts `bound` keeps its thread until it returns or the process exits. If
 /// `within` times out before receiving the result, the worker drops the result on its own thread.
-/// `within` takes its deadline and each reading of the time left from `kernel.now`.
+/// `within` takes its deadline and each reading of the time left from `kernel.now`, and reads the
+/// deadline ahead of the worker's start.
 ///
 /// # Errors
 ///
@@ -353,11 +354,11 @@ fn within<T: Send + 'static>(
     bound: Duration,
     call: impl FnOnce() -> io::Result<T> + Send + 'static,
 ) -> io::Result<T> {
+    let cutoff = (kernel.now)().checked_add(bound);
     let (handed, taken) = mpsc::sync_channel(0);
     thread::Builder::new().spawn(move || {
         let _ = handed.send(call());
     })?;
-    let cutoff = (kernel.now)().checked_add(bound);
     let pause = unbroken(kernel);
     let waited = polled_on(kernel.now, cutoff, POLL, &|| false, &pause, || {
         Ok(returned(&taken))

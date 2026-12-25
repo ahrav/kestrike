@@ -309,8 +309,9 @@ fn git_revision(top: &Path) -> Result<Text, Fault> {
 /// # Errors
 ///
 /// `imported` returns the crash `unreadable <path>: <reason>` if metadata lookup, UTF-8
-/// decoding or JSON parsing fails. A symbolic link or a [`hit_gate::read_file`] refusal produces
-/// a `Refusal` fault.
+/// decoding or JSON parsing fails, and where the parser's allocator refuses a reservation,
+/// with the reason `<count> more bytes do not fit in memory`. A symbolic link or a
+/// [`hit_gate::read_file`] refusal produces a `Refusal` fault.
 fn imported(path: &OsStr) -> Result<Value, Fault> {
     let shown = Text::from_os(path);
     let unreadable =
@@ -331,7 +332,8 @@ fn imported(path: &OsStr) -> Result<Value, Fault> {
     )
     .map_err(refusal)?;
     let text = std::str::from_utf8(&bytes).map_err(|error| unreadable(decoded(&bytes, error)))?;
-    json::parse(text).map_err(|error| unreadable(error.to_string()))
+    let parsed = json::try_parse(text).map_err(|unfit| unreadable(unfit.to_string()))?;
+    parsed.map_err(|error| unreadable(error.to_string()))
 }
 
 type Asked = (String, Text, Option<Text>, PathBuf, Option<OsString>, bool);

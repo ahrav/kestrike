@@ -43,7 +43,9 @@ pub(crate) use token::started_again;
 #[cfg(target_os = "linux")]
 pub(crate) use traced::{trace_me, try_trace_me};
 #[cfg(all(target_os = "linux", not(miri)))]
-pub(crate) use watcher::{exempt, inherited_death_signal};
+pub(crate) use watcher::{
+    exempt, fork_handlers_registered, inherited_death_signal, watcher_answered,
+};
 
 /// Linux builds outside Miri use `watcher::exempt` to exempt the calling thread from the fork
 /// handler for the duration of `start`.
@@ -55,6 +57,16 @@ pub(crate) fn exempt<T>(start: impl FnOnce() -> T) -> T {
 #[cfg(all(target_os = "linux", miri))]
 pub(crate) fn inherited_death_signal() -> libc::c_int {
     -1
+}
+
+#[cfg(all(target_os = "linux", miri))]
+pub(crate) fn watcher_answered() -> bool {
+    false
+}
+
+#[cfg(all(target_os = "linux", miri))]
+pub(crate) fn fork_handlers_registered() -> bool {
+    false
 }
 
 /// # Panics
@@ -96,7 +108,12 @@ impl Start {
         }
     }
 
+    /// On Linux with glibc, outside Miri, `of` first asks the allocator to return free memory to
+    /// the system where a claim of a trim is due (`watcher::trim_ahead_of_a_start`): a start that
+    /// goes through `fork` copies page tables for the memory the process holds resident.
     pub(crate) fn of(command: &mut Command, variable: &str) -> Self {
+        #[cfg(all(target_os = "linux", not(miri), target_env = "gnu"))]
+        watcher::trim_ahead_of_a_start();
         let start = Self::new(variable);
         command.env(variable, start.place());
         start

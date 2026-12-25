@@ -640,3 +640,89 @@ fn a_failed_second_run_is_reported_in_its_blocks_under_an_inherited_nocapture() 
         &["RUST_TEST_NOCAPTURE=1"],
     );
 }
+
+const CREDITABLE: &str = r#"{"credited": true, "cases": {}, "verdict": "credited", "seeds": 1, "runs": 5, "campaign": {"seeds": 1}, "parsers": {"record": {}, "wire": {}}}"#;
+
+fn summary_records() -> Vec<(String, String)> {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/rust-lane.sh");
+    let script =
+        fs::read_to_string(&script).unwrap_or_else(|error| panic!("{}: {error}", script.display()));
+    let (_, behind) = script
+        .split_once("\nSUMMARY_RECORD=(\n")
+        .expect("the lane script opens the list SUMMARY_RECORD");
+    let (rows, _) = behind
+        .split_once("\n)\n")
+        .expect("the lane script closes the list SUMMARY_RECORD");
+    rows.lines()
+        .map(|row| {
+            let (lane, file) = row
+                .strip_prefix("  ")
+                .and_then(|row| row.split_once(':'))
+                .unwrap_or_else(|| panic!("the row {row:?} is no lane, colon and file"));
+            (lane.to_owned(), file.to_owned())
+        })
+        .collect()
+}
+
+/// `heading` returns the first line of the summary of `lane` over an evidence directory that holds
+/// [`CREDITABLE`] at `held` alone. The host supplies stand-ins for `git`, the inventory, and
+/// `cargo`.
+fn heading(lane: &str, held: &str) -> String {
+    let scratch = Scratch::new("summary-record");
+    let evidence = scratch.0.join("evidence");
+    fs::create_dir(&evidence).expect("the evidence directory is made");
+    fs::write(evidence.join(held), CREDITABLE).expect("the record is written");
+    let started = |words: &[&OsStr]| {
+        let stdout = if words[0] == "bash" {
+            r#"{"qualified": {"fuzz": {"rows": []}, "fuzz-smoke": {"rows": []}}}"#
+        } else {
+            "0123456789abcdef0123456789abcdef01234567\n"
+        };
+        Ok(Ran {
+            code: 0,
+            stdout: stdout.to_owned(),
+            stderr: String::new(),
+        })
+    };
+    let host = Host {
+        top: &scratch.0,
+        env: &|name| (name == "STABLE").then(|| OsString::from("stable")),
+        run: &started,
+    };
+    let words = ["report", lane, "evidence", "pr"].map(OsString::from);
+    let printed = match answer(&words, &host) {
+        Ok(printed) => printed,
+        Err(stop) => stop.stdout,
+    };
+    printed.lines().next().unwrap_or_default().to_owned()
+}
+
+/// A credited heading ends with `credited` for a checker lane or a lane the selection judges, and
+/// `passed` for a fuzz lane.
+#[test]
+fn each_lane_of_the_script_s_record_list_is_credited_from_its_listed_file_and_from_no_other() {
+    let rows = summary_records();
+    let mut files: Vec<&str> = rows.iter().map(|(_, file)| file.as_str()).collect();
+    files.sort_unstable();
+    files.dedup();
+    assert!(files.len() > 1, "{files:?}");
+    let mut read = Vec::new();
+    let mut listed = Vec::new();
+    for (lane, file) in &rows {
+        for held in &files {
+            let heading = heading(lane, held);
+            let credited = heading.ends_with(": credited")
+                || heading.ends_with(": selection credited")
+                || heading.ends_with(": passed");
+            assert!(
+                credited || heading.ends_with(": red"),
+                "{lane} over {held}: {heading}"
+            );
+            read.push((lane.as_str(), *held, credited));
+            listed.push((lane.as_str(), *held, held == file));
+        }
+        let named = lane == "workspace" || !heading(lane, file).contains("Workspace suite");
+        assert!(named, "the summary holds no title for the lane {lane}");
+    }
+    assert_eq!(read, listed);
+}
