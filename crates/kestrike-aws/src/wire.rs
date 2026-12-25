@@ -12,6 +12,7 @@
 use std::error;
 use std::fmt;
 use std::io;
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -21,7 +22,7 @@ use ureq::http::{Response, StatusCode, Version, header};
 use ureq::tls::{RootCerts, TlsConfig};
 
 use crate::config::MAX_DEADLINE;
-use crate::dial::{Dial, Lookup, unsent_step};
+use crate::dial::{Dial, Lookup, Shared, unsent_step};
 
 /// `IDLE_AGE` bounds the age at which a send still reuses an idle
 /// connection.
@@ -166,6 +167,7 @@ pub trait Wire {
 pub struct Https {
     agent: Agent,
     scheme: &'static str,
+    lookup: Arc<Lookup>,
 }
 
 impl Https {
@@ -194,9 +196,11 @@ impl Https {
             .max_idle_connections_per_host(IDLE_CONNECTIONS)
             .max_idle_age(IDLE_AGE)
             .build();
+        let lookup = Arc::new(lookup);
         Self {
-            agent: Agent::with_parts(config, Dial::default(), lookup),
+            agent: Agent::with_parts(config, Dial::default(), Shared(Arc::clone(&lookup))),
             scheme: if https { "https" } else { "http" },
+            lookup,
         }
     }
 }
@@ -273,6 +277,9 @@ impl Wire for Https {
         let Some((first, rest)) = requests.split_first() else {
             return Vec::new();
         };
+        if let Err(unresolved) = self.resolved(requests, deadline) {
+            return requests.iter().map(|_| Err(unresolved)).collect();
+        }
         thread::scope(|scope| {
             let started: Vec<_> = rest
                 .iter()
@@ -281,21 +288,43 @@ impl Wire for Https {
                 })
                 .collect();
             let mut results = vec![self.send(first, deadline)];
-            results.extend(started.into_iter().map(|thread| {
-                let lost = |at, kind| Lost {
-                    at,
-                    step: None,
-                    kind,
-                };
-                match thread {
-                    Ok(sender) => sender
-                        .join()
-                        .unwrap_or(Err(lost(LostAt::Exchange, io::ErrorKind::Other))),
-                    Err(error) => Err(lost(LostAt::Connect, error.kind())),
-                }
-            }));
+            results.extend(started.into_iter().map(joined));
             results
         })
+    }
+}
+
+impl Https {
+    fn resolved(&self, requests: &[Request<'_>], deadline: Instant) -> Result<(), Lost> {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if requests.len() < 2 || left.is_zero() || left > MAX_DEADLINE {
+            return Ok(());
+        }
+        let mut hosts: Vec<&str> = requests.iter().map(|request| request.host).collect();
+        hosts.sort_unstable();
+        hosts.dedup();
+        for host in hosts {
+            if let Ok(uri) = format!("{}://{host}/", self.scheme).parse() {
+                self.lookup.kept_for(&uri, left).map_err(lost)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn joined(
+    started: io::Result<thread::ScopedJoinHandle<'_, Result<Reply, Lost>>>,
+) -> Result<Reply, Lost> {
+    let lost = |at, kind| Lost {
+        at,
+        step: None,
+        kind,
+    };
+    match started {
+        Ok(sender) => sender
+            .join()
+            .unwrap_or(Err(lost(LostAt::Exchange, io::ErrorKind::Other))),
+        Err(error) => Err(lost(LostAt::Connect, error.kind())),
     }
 }
 

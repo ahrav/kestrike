@@ -1377,3 +1377,112 @@ fn the_requests_of_one_call_are_out_together_and_keep_their_positions() {
         );
     }
 }
+
+static CALL_LOOKUPS: AtomicUsize = AtomicUsize::new(0);
+static CALL_SERVER: OnceLock<SocketAddr> = OnceLock::new();
+
+fn call_lookup(_: &str) -> io::Result<Vec<SocketAddr>> {
+    CALL_LOOKUPS.fetch_add(1, Ordering::SeqCst);
+    thread::sleep(Duration::from_millis(50));
+    Ok(vec![*CALL_SERVER.get().expect("the server's address")])
+}
+
+fn numbered(host: &str, count: usize) -> Vec<Vec<(String, String)>> {
+    (0..count)
+        .map(|nth| {
+            vec![
+                ("host".to_owned(), host.to_owned()),
+                ("x-nth".to_owned(), nth.to_string()),
+            ]
+        })
+        .collect()
+}
+
+fn requests<'r>(host: &'r str, headers: &'r [Vec<(String, String)>]) -> Vec<Request<'r>> {
+    headers
+        .iter()
+        .map(|headers| Request {
+            host,
+            headers,
+            body: b"{}",
+            body_cap: CAP,
+        })
+        .collect()
+}
+
+fn echo() -> crate::loopback::Server {
+    serve(|head| {
+        let nth = crate::loopback::header(head, "x-nth").unwrap_or("none");
+        let reply = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{nth}",
+            nth.len()
+        );
+        Answer::Keep(reply.into_bytes())
+    })
+}
+
+#[test]
+fn one_lookup_serves_the_sixteen_requests_of_a_call() {
+    let server = echo();
+    CALL_SERVER.set(server.address).unwrap();
+    let host = "call.invalid:80";
+    let headers = numbered(host, 16);
+    let requests = requests(host, &headers);
+    let wire = Https::resolving(call_lookup);
+    for round in 1..=2 {
+        let replies = wire.send_all(&requests, Instant::now() + Duration::from_secs(5));
+        let bodies: Vec<Vec<u8>> = replies
+            .into_iter()
+            .map(|reply| reply.map(|reply| reply.body).unwrap_or_default())
+            .collect();
+        let numbers: Vec<Vec<u8>> = (0..16).map(|nth| nth.to_string().into_bytes()).collect();
+        assert_eq!(bodies, numbers, "call {round}");
+        assert_eq!(CALL_LOOKUPS.load(Ordering::SeqCst), 1, "call {round}");
+        assert_eq!(server.served.requests(), 16 * round);
+    }
+}
+
+#[test]
+fn a_request_whose_thread_cannot_start_reads_as_not_sent() {
+    use kept_threads::starts::without_room_for_a_stack;
+    let name = "wire::tests::a_request_whose_thread_cannot_start_reads_as_not_sent";
+    if !kept_threads::child::enters(name, Duration::from_secs(60)) {
+        return;
+    }
+    let server = echo();
+    let host = server.host();
+    let headers = numbered(&host, 3);
+    let requests = requests(&host, &headers);
+    let wire = Https::plain();
+    let warm = wire.send(&requests[0], Instant::now() + Duration::from_secs(5));
+    assert_eq!(warm.map(|reply| reply.body), Ok(b"0".to_vec()));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let sent = without_room_for_a_stack(|| wire.send_all(&requests, deadline));
+    let unsent = Err(Lost {
+        at: LostAt::Connect,
+        step: None,
+        kind: io::ErrorKind::WouldBlock,
+    });
+    let bodies: Vec<_> = sent
+        .into_iter()
+        .map(|reply| reply.map(|reply| reply.body))
+        .collect();
+    assert_eq!(bodies, [Ok(b"0".to_vec()), unsent.clone(), unsent]);
+    assert_eq!(server.served.requests(), 2);
+}
+
+#[test]
+fn a_call_whose_deadline_has_passed_opens_no_connection() {
+    let server = echo();
+    let host = server.host();
+    let headers = numbered(&host, 3);
+    let requests = requests(&host, &headers);
+    let sent = Https::plain().send_all(&requests, Instant::now());
+    let late = Lost {
+        at: LostAt::Connect,
+        step: None,
+        kind: io::ErrorKind::TimedOut,
+    };
+    assert_eq!(sent, vec![Err(late); 3]);
+    assert_eq!(server.served.connections(), 0);
+}

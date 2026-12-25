@@ -33,7 +33,7 @@ use crate::loopback::{
     Answer, CAP, Counting, Credentials, Expect, Manual, Resend, Scripted, Server, faults, metadata,
     origin, reply, serve, service, settled, silent, warmed,
 };
-use crate::wire::{Https, Lost, Reply, Request, Wire};
+use crate::wire::{Https, Lost, LostAt, Reply, Request, Wire};
 
 const NAME: &str = "kestrike-store";
 const NONCE: [u8; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
@@ -2119,4 +2119,46 @@ fn a_batch_reaches_the_wire_in_groups_of_at_most_sixteen() {
     assert_eq!(read, stored);
     assert_eq!(*groups.lock().unwrap(), [16, 4, 16, 4]);
     assert_eq!(fake.requests().len(), sent + 20, "one request for each key");
+}
+
+struct Unsending(FakeTable);
+
+impl Wire for Unsending {
+    fn send(&self, request: &Request<'_>, deadline: Instant) -> Result<Reply, Lost> {
+        self.0.send(request, deadline)
+    }
+
+    fn send_all(&self, requests: &[Request<'_>], deadline: Instant) -> Vec<Result<Reply, Lost>> {
+        let unsent = Lost {
+            at: LostAt::Connect,
+            step: None,
+            kind: std::io::ErrorKind::WouldBlock,
+        };
+        let sent = requests.iter().enumerate().map(|(at, request)| match at {
+            1 => Err(unsent),
+            _ => self.0.send(request, deadline),
+        });
+        sent.collect()
+    }
+}
+
+#[test]
+fn a_write_of_a_call_that_was_not_sent_reads_unsent_beside_the_commits_of_the_others() {
+    let fake = FakeTable::new();
+    let mut table = Table::open(
+        store_client(Unsending(fake.clone()), "fake", DEADLINE),
+        NAME,
+    )
+    .unwrap();
+    let create = Write::Create(vec![7]);
+    let writes: Vec<(String, &Write)> =
+        (0..3).map(|at| (format!("page#7#{at}"), &create)).collect();
+    let written = table.write_all(&writes);
+    assert_eq!(
+        written,
+        [Ok(Version::FIRST), Err(Fault::Unsent), Ok(Version::FIRST)]
+    );
+    let commits = fake.commits();
+    let keys: Vec<&str> = commits.iter().map(|commit| commit.key.as_str()).collect();
+    assert_eq!(keys, ["page#7#0", "page#7#2"]);
 }
