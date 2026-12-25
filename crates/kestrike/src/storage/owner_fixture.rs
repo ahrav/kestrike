@@ -1108,7 +1108,7 @@ pub(crate) fn hardware_storage_on(
     hardware_storage_sized(payload_bytes, body_cap, metadata_cap, (8, 8))
 }
 
-/// [`hardware_storage_on`] of room `keys`: its index shard holds `keys` visible keys, and its volume one object slot more, which the watermarks keep free. `keys` is the most visible keys it can hold, an upper bound: it holds up to `keys` objects that are each published once, where the payload holds their bytes, a bucket chain of its index that is full through its one overflow bucket can refuse a new key below that count, and it refuses a further fill at that count.
+/// [`hardware_storage_on`] of room `keys`: its index shard holds `keys` visible keys, and its volume one object slot more, which the watermarks keep free. `keys` is the most visible keys it can hold, an upper bound: it holds up to `keys` objects that are each published once, where the payload holds their bytes, in a room above 28 a bucket chain of its index that is full through its one overflow bucket, at 14 keys a bucket, can refuse a new key below that count, and it refuses a further fill at that count.
 ///
 /// # Panics
 ///

@@ -34,8 +34,10 @@
 //! storage can hold, an upper bound: a storage of room `N` holds up to `N`
 //! objects that are each published once, the owner's four records among
 //! them, where the volume's 64 MiB of payload and its watermarks hold their
-//! bytes, and a full bucket chain of its index can refuse a new key below
-//! `N`; the start refuses a word that is no count or is below four. At `N`
+//! bytes, and in a room above 28 a bucket chain of its index that is full
+//! through its one overflow bucket, at 14 keys a bucket, can refuse a new
+//! key below `N`; the start refuses a word that is no count or is below
+//! four. At `N`
 //! objects every further fill is refused, a put of a held key among them,
 //! and maintenance evicts nothing to admit one, so a run that puts a held
 //! key again counts that put as one more object. Without the word the
@@ -150,7 +152,7 @@ const RAW: usize = 64 << 20;
 const BODY_CAP: usize = 512 << 10;
 /// The engine budget of the volume attach in the owner's start.
 const ATTACH_BUDGET: usize = 1 << 24;
-/// The client's silence after its first round, during which the owner drains while no frame arrives and its payload pool takes buffers back, by the device's reclamation or by the transport's own release of a chain the device did not take.
+/// The client's silence after its first round, during which the owner drains while no datagram is delivered to it and its payload pool takes descriptors back, by the device's reclamation or by the transport's own release of one the device did not take.
 const QUIET: Duration = Duration::from_secs(2);
 /// How long the client keeps fetching for the owner's close to meet GETs in flight.
 const TAIL: Duration = Duration::from_secs(900);
@@ -423,9 +425,10 @@ fn the_owner_s_storage_with_its_room_set_holds_the_twelfth_key() {
 /// it publishes every record through the volume, writes the PUT a granted
 /// client sends to the volume, and serves them until its
 /// time passes, requiring, when it serves one client, that some request
-/// drained while no frame arrived and a buffer came back to the payload
-/// pool, by the device's reclamation or by the transport's own release of a
-/// chain the device did not take. It then closes once a request is
+/// drained while no datagram was delivered to the owner and a descriptor
+/// went back to the payload pool, by the device's reclamation or by the
+/// transport's own release of one the device did not take. It then closes
+/// once a request is
 /// live, meeting requests whose reads or device references are in flight,
 /// quiesces the controller to its stop, proves the
 /// controller's and the port's stops before undoing the registration,
@@ -1550,13 +1553,16 @@ fn stopped(gone: &mut [bool; 2], served: &[u32; 2], at: usize, cycle: usize, why
 }
 
 /// Counts the owner's quiet drains: runs of polls that begin at a poll that
-/// received a frame and left requests live, receive no frame after, read a
+/// received a frame and left requests live or, where no run stands, at a
+/// frameless poll that finds requests live, receive no frame after, read a
 /// return at one of their frameless polls, and end at the first poll
-/// that leaves no request live. A return is the flag the caller hands
-/// [`QuietDrains::observe`]. On the pair it is a rise of the payload pool's
-/// count of returns, by the device's reclamation or by the transport's own
-/// release of a chain the device did not take. In memory it is a fall of the
-/// references the link holds.
+/// that leaves no request live. A frame is a datagram the transport
+/// delivered to the owner at that poll, and a return is the flag the caller
+/// hands [`QuietDrains::observe`]. On the pair it is a rise of the payload
+/// pool's count of returns: a descriptor went back to the pool, by the
+/// device's reclamation or by the transport's own release of one the device
+/// did not take, a segment of a chain or the descriptor of a build that
+/// failed. In memory it is a fall of the references the link holds.
 #[derive(Default)]
 struct QuietDrains {
     /// When the current run began, and whether a return was read at one of its frameless polls.

@@ -1439,10 +1439,12 @@ fn the_pinger_times_every_part_and_both_ends_send_each_exchange_s_datagrams() {
                 "{} leaves a slot free from {freed}, ahead of its second's end at {cutoff}",
                 part.name
             );
-            // The loop starts no row behind its second: a turn starts a row only where its first clock read
-            // stands below the second's end, and the first turn behind an end at or past the second's end reads
-            // its clock at or past it. So no row starts behind the earliest end that stands at or past the
-            // second's end. A loop that goes on starting for some milliseconds more starts rows behind it.
+            // A turn starts rows only where its first clock read stands below the second's end; a row's own
+            // start is a later read of that turn and can stand at or past it. The first turn behind an end at
+            // or past the second's end reads its clock at or past it and starts nothing, so no row starts
+            // behind the earliest such end. That catches a loop that starts for a turn more only where such an
+            // end stands ahead of its late rows; the case of a part's first turn below and at its span's end
+            // holds the admission itself.
             if let Some(&late) = ends.iter().find(|&&end| end >= cutoff) {
                 for (n, row) in part.rows.iter().enumerate() {
                     assert!(
@@ -1494,6 +1496,38 @@ fn the_pinger_times_every_part_and_both_ends_send_each_exchange_s_datagrams() {
             sorted(answered),
             "the responder's datagrams"
         );
+    }
+}
+
+/// A rate part starts exchanges on a turn whose first clock read stands below its span's end, and none on a
+/// turn whose first read stands at it. The clock reads 1,000 microseconds further at each read, so a part's
+/// first turn reads 1,000 microseconds behind the part's begin: over a span of 1,001 microseconds that turn
+/// starts the part's depth of exchanges, and over a span of 1,000 it starts none and the pinger sends
+/// nothing. Every later turn reads past either span, so the rows are the first turn's alone. Hits and fills
+/// take their own ways through a turn, so each runs at a depth of 1 and of 2.
+#[test]
+fn a_rate_part_starts_exchanges_on_a_turn_below_its_span_s_end_and_none_on_a_turn_at_it() {
+    for fill in [false, true] {
+        for depth in [1, 2] {
+            for (span_us, rows) in [(1001, depth), (1000, 0)] {
+                let ((mut near, far), probes) = ends();
+                let far = RefCell::new(far);
+                let clock = stepped(|_| far.borrow_mut().answer());
+                let mut pinger = Pinger::new(&mut near, vec![241_059], storage(4));
+                pinger.closed(&[row(0, 0, 0)], fill, depth, span_us, &clock);
+                let started = pinger.rows.len();
+                assert_eq!(
+                    started, rows,
+                    "fill {fill} at depth {depth} over {span_us} microseconds"
+                );
+                let sent = probes[0].sent.borrow().len();
+                assert_eq!(
+                    sent == 0,
+                    rows == 0,
+                    "fill {fill} at depth {depth} over {span_us} microseconds: {sent} datagrams sent"
+                );
+            }
+        }
     }
 }
 
@@ -3049,8 +3083,8 @@ fn a_raw_wire_teardown_accepts_payload_refusals_up_to_the_exhausted_count_and_no
 /// its port ahead of the readiness line, so no ask meets an end without one; the pinger checks its samples path,
 /// admits its inputs and draws its word ahead of the bring-up, creates the samples file under its second name
 /// behind the port's start, hands its run the read of its port, writes its run's refusal ahead of the body's
-/// end, writes its last line only inside the closure it hands the verdict, and gives the file its final name
-/// behind the verdict, as its last step.
+/// end, names its last line once, in the statement of the closure it hands the verdict, and gives the file
+/// its final name behind the verdict, as its last step.
 #[test]
 fn each_hardware_case_keeps_the_order_of_its_body() {
     let text = include_str!("raw_wire.rs");
@@ -3122,6 +3156,10 @@ fn each_hardware_case_keeps_the_order_of_its_body() {
             "concluded(ended, &second, samples)",
         ],
     );
+    // The closure's statement stands in its place, and the last line's text stands nowhere else in the body:
+    // a second write of it, ahead of the port's hand-back or behind it, is a second place.
+    let named = client.matches("observe: raw-wire samples written").count();
+    assert_eq!(named, 1, "the pinger's body names its last line once");
 }
 
 /// The environment value that makes a child case of this file the child of the case behind it: `ready` for
@@ -3677,7 +3715,7 @@ fn a_second_copy_of_a_live_request_starts_no_run_again_behind_ended_pingers_late
     pinger.receive(&clock);
     assert_eq!((pinger.live, pinger.end.slots[0].awaited), (1, 26));
     // Two ended pingers' late requests, each a hit of two datagrams: each takes the slot. The second pinger's
-    // two further requests then take it in turn, ahead of the first copy of the live request.
+    // two further requests then take it in turn, ahead of the second copy of the live request.
     for (word, sequence) in [(ENDED[0], 9), (ENDED[1], 4), (ENDED[1], 5), (ENDED[1], 6)] {
         worded(&mut *pinger.end, word, sequence);
         far.answer();

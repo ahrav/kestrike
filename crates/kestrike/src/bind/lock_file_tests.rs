@@ -26,9 +26,9 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use super::binder::BindError;
-use super::fixture::{Live, StandInOverflow, euid, temp_base};
+use super::fixture::{Live, ReplayScratch, StandInOverflow, euid, not_run, temp_base};
 use super::held_directory::HeldDirectory;
-use super::lock::{LockOwnerRefusal, OverflowUserRefusal, OwnerLock};
+use super::lock::{LockOwnerRefusal, OverflowUserRefusal, OwnerLock, overflow_uid};
 
 fn scratch(name: &str) -> PathBuf {
     crate::scratch::own_dir(&temp_base(), &format!("lock-file-{name}"), 0o700)
@@ -112,59 +112,79 @@ fn a_caller_that_is_not_the_directory_s_owner_leaves_no_lock_file_behind_its_ref
 }
 
 /// `acquire` holds its caller to the owner it reads from the directory it opened, and not to the caller's own
-/// user: in another user's directory that holds no `bind.lock`, an acquisition through `acquire` itself is
-/// refused with `PermissionDenied` and the text that names that user and the caller, carries no refusal of a
-/// file's owner, and makes no file. An acquisition that took its caller's effective user for the directory's
-/// owner would attempt the create: a plain user's then ends with the kernel's own text, and root's makes a
-/// lock file of its own and takes it.
+/// user: in another user's directory that the caller may search and that holds no `bind.lock`, an acquisition
+/// through `acquire` itself is refused with `PermissionDenied` and the text that names that user and the
+/// caller, carries no refusal of a file's owner, and makes no file. An acquisition that took its caller's
+/// effective user for the directory's owner would attempt the create: a plain user's then ends with the
+/// kernel's own text, and root's makes a lock file of its own and takes it.
 ///
 /// A plain user takes the nearest directory, from the scratch base upward, that root owns and that neither
-/// its group nor others can write, on a file system the lock admits and with no `bind.lock`, and removes
-/// nothing there; the owner it expects is the one `std::fs::metadata` reads of that directory. Root makes a
-/// scratch directory and gives it to the next user ID, the owner it then expects, and also stands a lock file
-/// of its own there: the acquisition that opens it is refused with `LockOwnerRefusal`, whose `directory` is
-/// that user. A host that has no such directory, or on which root may give none away, fails the case at its
-/// premise.
+/// its group nor others can write, on a file system the lock admits and with no `bind.lock`, and makes and
+/// removes nothing there; the owner it expects is the one `std::fs::metadata` reads of that directory.
+///
+/// Root keeps a scratch directory of its own at mode `0o700` from its making to its removal and gives away
+/// a child of it alone, so no user without root's capabilities reaches the path root acquires and creates
+/// through, and none can turn those calls onto another entry. The child's new owner is the first of users 1
+/// and 2 that is not the kernel's overflow ID, the owner root then expects, and its mode is `0o777`, set
+/// ahead of the change of owner, so a root without the override capabilities still searches and writes it.
+/// Behind the first acquisition root also stands a lock file of its own there, by a create that follows no
+/// link and takes no entry that stands: the acquisition that opens it is refused with `LockOwnerRefusal`,
+/// whose `directory` is that user.
+///
+/// A host that cannot stage the case runs no body of it: one with no such directory at or above the scratch
+/// base, and one on which root's change of owner is refused for a missing privilege or an unmapped user. The
+/// case then returns through `not_run`, and that pass shows nothing of `acquire`.
 #[test]
 fn an_acquisition_in_another_user_s_directory_is_held_to_the_owner_read_from_that_directory() {
     let caller = euid();
-    // The directory of another user, that user, and whether the directory is this case's own scratch.
-    let (dir, owner, own) = if caller == 0 {
-        let (dir, other) = (scratch("given"), caller.wrapping_add(1));
-        let given = std::os::unix::fs::chown(&dir, Some(other), None);
-        if given.is_err() {
-            let _ = fs::remove_dir_all(&dir);
+    // The directory of another user, that user, and for root the directory of its own that holds the given one.
+    let (dir, owner, outer) = if caller == 0 {
+        let overflow = overflow_uid().expect("premise: the kernel's overflow user ID reads");
+        let other = [1, 2].into_iter().find(|&user| user != overflow);
+        let other = other.expect("one of two users is not the overflow user");
+        let outer = ReplayScratch::create(&temp_base(), "lock-file-given");
+        let dir = outer.path().join("given");
+        fs::create_dir(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o777)).unwrap();
+        if let Err(refused) = std::os::unix::fs::chown(&dir, Some(other), None) {
+            drop(outer);
+            let limit = matches!(refused.raw_os_error(), Some(libc::EPERM | libc::EINVAL));
+            assert!(
+                limit,
+                "root gives a directory of its own to user {other}: {refused}"
+            );
+            return not_run(&format!(
+                "root gives no directory to user {other} here: {refused}"
+            ));
         }
-        given.expect("premise: root gives its scratch directory to the next user ID");
-        (dir, other, true)
+        (dir, other, Some(outer))
     } else {
         let base = temp_base();
-        let closed = |dir: &&Path| {
+        let borrowed = |dir: &&Path| {
             fs::metadata(dir).is_ok_and(|found| found.uid() == 0 && found.mode() & 0o022 == 0)
+                && HeldDirectory::open(dir).is_ok_and(|held| held.is_local())
+                && fs::symlink_metadata(dir.join("bind.lock"))
+                    .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
         };
-        let dir = base.ancestors().find(closed).expect(
-            "premise: at or above the scratch base stands a directory of root's that neither its group nor \
-             others can write",
-        );
-        let local = HeldDirectory::open(dir).is_ok_and(|held| held.is_local());
-        assert!(local, "premise: the lock admits the file system of {dir:?}");
-        let entry = fs::symlink_metadata(dir.join("bind.lock")).map(|_| ());
-        let absent = entry.err().map(|error| error.kind());
-        let none = Some(io::ErrorKind::NotFound);
-        assert_eq!(absent, none, "premise: {dir:?} holds no bind.lock");
-        (dir.to_owned(), fs::metadata(dir).unwrap().uid(), false)
+        let Some(dir) = base.ancestors().find(borrowed) else {
+            return not_run(
+                "no directory of root's that neither its group nor others can write, on a file system the \
+                 lock admits and with no bind.lock, stands at or above the scratch base",
+            );
+        };
+        (dir.to_owned(), fs::metadata(dir).unwrap().uid(), None)
     };
     let _live = Live::enter();
     let entry = dir.join("bind.lock");
     let refused = OwnerLock::acquire(&dir).map(drop);
     let left = fs::symlink_metadata(&entry).map(|_| ());
-    let stands = own.then(|| {
-        fs::write(&entry, b"").unwrap();
-        OwnerLock::acquire(&dir).map(drop)
+    // Root's own lock file, by a create that follows no link and takes no entry that stands, and the
+    // acquisition that opens it.
+    let stands = outer.is_some().then(|| {
+        let stood = fs::File::create_new(&entry).map(drop);
+        (stood, OwnerLock::acquire(&dir).map(drop))
     });
-    if own {
-        let _ = fs::remove_dir_all(&dir);
-    }
+    drop(outer);
     let kind = refused.as_ref().err().map(io::Error::kind);
     assert_eq!(kind, Some(io::ErrorKind::PermissionDenied), "{refused:?}");
     let of_file = refused.as_ref().err().and_then(LockOwnerRefusal::of);
@@ -177,7 +197,8 @@ fn an_acquisition_in_another_user_s_directory_is_held_to_the_owner_read_from_tha
     let left = left.err().map(|error| error.kind());
     let none = Some(io::ErrorKind::NotFound);
     assert_eq!(left, none, "the refused call made no lock file");
-    if let Some(stands) = stands {
+    if let Some((stood, stands)) = stands {
+        stood.expect("premise: root stands a lock file of its own in the directory it gave away");
         let refusal = stands.as_ref().err().and_then(LockOwnerRefusal::of);
         let expected = LockOwnerRefusal {
             owner: caller,
