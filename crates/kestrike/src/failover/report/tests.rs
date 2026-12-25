@@ -5304,6 +5304,13 @@ fn a_held_unknown_bump_entry_decodes_only_in_the_held_restart_s_shape() {
     assert!(held.held_restart());
     assert_eq!(VolumeEntry::decode(&entry_bytes(&held)), Ok(held));
     let operation = ExitOperation::new([7; 16]).unwrap();
+    let of_kind = |kind| VolumeEntry {
+        recovery: Recovery {
+            kind: Some(kind),
+            ..held.recovery
+        },
+        ..held
+    };
     let departures = [
         (
             "served",
@@ -5343,6 +5350,9 @@ fn a_held_unknown_bump_entry_decodes_only_in_the_held_restart_s_shape() {
                 ..held
             },
         ),
+        ("kind takeover", of_kind(RecoveryKind::Takeover)),
+        ("kind fresh", of_kind(RecoveryKind::Fresh)),
+        ("kind lineage at check bump", of_kind(RecoveryKind::Lineage)),
     ];
     let untenured = VolumeEntry {
         tenure: None,

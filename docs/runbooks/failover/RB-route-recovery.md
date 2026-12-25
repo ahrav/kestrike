@@ -203,9 +203,9 @@ the volume without formatting it. The shard counts in `shard-blocked` while the 
 entry that reads `unsupported` in phase `recovering` or `withdrawn` classes the shard `recovering` or `withdrawn`
 where the owner's entry decides the class, and `shard-blocked` does not count it there; `metadata-unsupported`
 tickets the entry whatever class the shard reads, a class `blocked` that a hold or a survey state gives included;
-open RB-blocker at step 1 the same way. An entry that reads `unsupported` in phase `starting`, `standby` or
-`closing` classes the shard the same way, and of the rows only `shard-recovering` can count it: it opens RB-blocker at
-step 1 as well.
+open RB-blocker at step 1 the same way. An entry that reads `unsupported` in phase `starting` or `standby`
+classes the shard the same way, and only `shard-recovering` can count it; in phase `closing` it fires no row.
+Both open RB-blocker at step 1.
 
 An entry that reads `entries.metadata` `foreign-format` holds a volume whose whole root another root encoding
 version wrote, with no valid root of this build's version beside it. Every attach probes both root slots before any

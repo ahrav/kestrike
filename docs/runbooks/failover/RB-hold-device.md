@@ -53,8 +53,8 @@ the device acceptance record, so no hold stands on that record's refusal.
   `recover.rs`). The host agent seals that entry from its latch through the next incarnation's `Starting` status,
   for at most the restart grace (the host agent's HELD-RESTART-LATCH), so a fault that stands across reruns keeps
   one entry in every report and fires `hold-device` once, and again behind each refused run longer than that
-  grace. The entry moves no health bit: the bit reads false from the next incarnation's
-  `Starting` status, or once the ended process is silent past the restart grace.
+  grace. The entry moves no health bit: where the record names a standby on another host, the bit reads false
+  from the next incarnation's `Starting` status, or once the ended process is silent past the restart grace.
 - **Target proof:** the alarm's series (host, shard, volume) and the shard record naming that host owner of that
   active volume ([reading a store record](README.md#reading-a-store-record)). For the blocker: the shard of the row,
   the owner host and active volume its shard record names, and each host that holds. The planner raises the blocker

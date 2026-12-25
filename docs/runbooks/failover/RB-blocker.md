@@ -587,8 +587,8 @@ are the only signal: follow [RB-route-telemetry](RB-route-telemetry.md) from the
 Alarm `suffix-only` (slug `RB-suffix-only`). The shard record names suffixes and no checkpoint. The restart
 refuses before any write with no flip and no recovery hint; every restart and takeover of the record refuses the
 same way, and the shard stays unavailable until an operator rewrites the record or its volume is replaced
-(`Check::SuffixOnly`, `failover/restart.rs`). The row cannot fire yet: the restart parks and publishes
-nothing behind its `Starting` status, so no report holds step X1's entry.
+(`Check::SuffixOnly`, `failover/restart.rs`). The owner's restart cannot fire the row yet: it parks, publishing
+nothing behind its `Starting` status, so it reports no X1 entry.
 
 ### Step X1: Confirm the record
 

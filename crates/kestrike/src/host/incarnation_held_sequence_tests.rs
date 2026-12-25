@@ -9,7 +9,6 @@ struct Sealed {
     at_us: u64,
     host: HostState,
     entries: Vec<VolumeEntry>,
-    healthy: bool,
 }
 
 impl Sealed {
@@ -65,8 +64,8 @@ impl Watcher {
         };
         let out = self.agent.turn(self.now, inputs);
         assert!(out.refused.is_empty(), "{:?}", out.refused);
-        let healthy = self.agent.healthy(self.now);
-        if !healthy {
+        assert!(out.seal_refused.is_none(), "{:?}", out.seal_refused);
+        if !self.agent.healthy(self.now) {
             self.unhealthy_at.get_or_insert(self.now);
         }
         if let Some(report) = out.report {
@@ -75,7 +74,6 @@ impl Watcher {
                 at_us: self.now,
                 host: report.host,
                 entries: report.entries.clone(),
-                healthy,
             });
         }
     }
