@@ -2353,8 +2353,11 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     ///
     /// - `held` holds no pair of the host, on its latest entry or on an earlier one, and the host's latest entry
     ///   binds an instance. A standby's attach that holds its enrolled pair, and an owner's once the owner
-    ///   enrolled, are refused here, whatever the two reads below return: the step's write stands on the version of
-    ///   `held`, and these reads stand on none. A pair that an earlier entry of the host still pins is refused as
+    ///   enrolled, are refused here, whatever the two reads below return: the write of a step that changes the
+    ///   entry, the end of a live entry and the gone mark, stands on the version of `held`, and these reads stand
+    ///   on none. The end of an entry that reads ended writes the shard record back alone, and the two witnesses
+    ///   of a detach are reads, so no write holds a test of theirs. A pair that an earlier entry of the host still
+    ///   pins is refused as
     ///   well: the detach of the later entry's instance would leave that pair recorded. An entry that binds no
     ///   instance has no exit: its end would bind the instance of the directory's row for the host, and the exit
     ///   holds no evidence of its own for that row. An owner's or a standby's attach that binds its instance and
