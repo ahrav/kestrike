@@ -29,12 +29,12 @@ use crate::failover::takeover::tests::{c_host, c_pair, designate, stored_c, take
 use crate::host::recover::{Role, role};
 use crate::storage::activation::RECORD_LEN;
 use crate::storage::gate_fixture::encode_report;
-use crate::storage::store::sim::{MemLog, Shared};
+use crate::storage::store::sim::{Arm, MemLog, Shared};
 use crate::storage::store::{
     Client, FileLog, Item, Key, Outcome, Refusal, Store, StoreError, Unavailable, Watermark,
     WatermarkLog, Write,
 };
-use crate::storage::store_tests::{client, fresh_directory, shard};
+use crate::storage::store_tests::{client, shard};
 use crate::storage::{DeviceStatus, Fenced, LineagePreempt, SelfPreempt};
 
 struct Exited;
@@ -90,8 +90,6 @@ fn guarded<T>(run: impl FnOnce() -> T) -> Option<T> {
 
 type Plant = Box<dyn FnOnce()>;
 
-type Kept = Rc<RefCell<Option<Write>>>;
-
 enum Answer {
     Refuse(Refusal),
     Unknown,
@@ -102,6 +100,7 @@ enum Answer {
     Retry(Refusal),
     Moved,
     Late,
+    Misreport,
 }
 
 struct Wire {
@@ -112,7 +111,6 @@ struct Wire {
     retry: Option<Refusal>,
     plants: Vec<(usize, Plant)>,
     on_read: Option<Plant>,
-    kept: Kept,
     shard_writes: usize,
 }
 
@@ -161,9 +159,12 @@ impl Store for Wire {
                         self.retry = Some(refusal);
                     }
                     Some(Answer::Moved) => raw(&self.inner, |record| record.encode()),
-                    Some(Answer::Late) => {
-                        self.kept.replace(Some(write.clone()));
-                        return Outcome::Unknown;
+                    Some(Answer::Late) => self.inner.schedule(Arm::Hold),
+                    Some(Answer::Misreport) => {
+                        let Write::Exact { expect, .. } = write else {
+                            panic!("the Confirm is an exact-version write");
+                        };
+                        return Outcome::Committed(*expect);
                     }
                     None => {}
                 }
@@ -468,7 +469,6 @@ struct World {
     store: Shared,
     disk: Disk,
     log: MemLog,
-    kept: Kept,
 }
 
 #[derive(Debug)]
@@ -524,11 +524,11 @@ impl Start {
         }
     }
 
-    fn planting(self, at: usize, plant: Plant) -> Self {
-        Self {
-            plants: vec![(at, plant)],
-            ..self
-        }
+    fn planting(mut self, at: usize, plant: Plant) -> Self {
+        let free = self.plants.iter().all(|(taken, _)| *taken != at);
+        assert!(free, "two plants at shard write {at}");
+        self.plants.push((at, plant));
+        self
     }
 }
 
@@ -545,7 +545,6 @@ impl World {
             store,
             disk: Disk::default(),
             log: MemLog::default(),
-            kept: Kept::default(),
         }
     }
 
@@ -565,7 +564,6 @@ impl World {
             retry: None,
             plants: start.plants,
             on_read: start.on_read,
-            kept: self.kept.clone(),
             shard_writes: 0,
         };
         let mut client = match Client::open(wire, log) {
@@ -628,8 +626,7 @@ impl World {
     }
 
     fn land(&self) -> Outcome {
-        let write = self.kept.take().expect("a Confirm the wire kept");
-        Store::write(&mut self.store.clone(), &Key::Shard(shard()), &write)
+        landed(&self.store)
     }
 
     fn commits(&self) -> usize {
@@ -664,7 +661,11 @@ impl World {
 }
 
 fn new_shard() -> Shared {
-    store(shard_record(0), volume_record())
+    let created = ShardRecord {
+        spare: None,
+        ..shard_record(0)
+    };
+    store(created, volume_record())
 }
 
 fn flipped_shard() -> Shared {
@@ -835,6 +836,13 @@ fn flipping_rows() -> Vec<(&'static str, Start, Judge, bool, usize)> {
             |check| matches!(check, Check::Write(Failed(Some(_)))),
             true,
             1,
+        ),
+        (
+            "a Confirm the store acknowledges at the version its condition names",
+            Start::confirming(Answer::Misreport),
+            |check| matches!(check, Check::Confirm(StoreError::Regression(_))),
+            true,
+            2,
         ),
         (
             "a Confirm whose reread does not decode",
@@ -1027,63 +1035,118 @@ fn labels(refused: &Refused) -> (RecoveryCheck, RecoveryNext, Option<StoreClass>
     (part.check.unwrap(), part.next.unwrap(), part.store)
 }
 
-fn unrecorded_rows(log: &MemLog) -> Vec<(&'static str, Start, StoreError, StoreClass, usize)> {
-    let failing = || -> Plant {
-        let fail = log.fail.clone();
-        Box::new(move || fail.set(true))
+fn failing(log: &MemLog) -> Plant {
+    let fail = log.fail.clone();
+    Box::new(move || fail.set(true))
+}
+
+fn moving(store: &Shared) -> Plant {
+    let store = store.clone();
+    Box::new(move || raw(&store, |record| record.encode()))
+}
+
+fn landed(store: &Shared) -> Outcome {
+    let mut released = store.release();
+    assert_eq!(released.len(), 1, "one parked Confirm");
+    released.remove(0)
+}
+
+fn refused_confirm(world: &mut World, start: Start, error: StoreError, name: &str) -> Ran {
+    let first = world.start(start);
+    let End::Fresh(refused) = &first.end else {
+        panic!("{name}: {:?}", first.end);
     };
+    assert_eq!(
+        (refused.check.clone(), refused.flip),
+        (Check::Confirm(error), None),
+        "{name}"
+    );
+    assert_eq!(
+        (world.marked(), world.local(), world.attempts()),
+        (false, Ok(local_record()), 1),
+        "{name}"
+    );
+    first
+}
+
+fn restarted(world: &World, ran: &Ran, name: &str) {
+    assert!(matches!(ran.end, End::Restarted), "{name}: {:?}", ran.end);
+    assert_eq!((world.attempts(), world.marked()), (2, false), "{name}");
+}
+
+type Unrecorded = (
+    &'static str,
+    fn(&World) -> Start,
+    (StoreError, StoreClass),
+    usize,
+    usize,
+);
+
+fn unrecorded_rows() -> Vec<Unrecorded> {
     let refused = |refusal| (StoreError::Refused(refusal), StoreClass::Refused);
-    let (denied, rejected) = (refused(Refusal::Denied), refused(Refusal::Rejected));
     let unlogged = (StoreError::Log, StoreClass::Log);
-    let moved = || Start::confirming(Answer::Moved);
     vec![
         (
             "a Confirm the store denies",
-            Start::confirming(Answer::Refuse(Refusal::Denied)),
-            denied.0,
-            denied.1,
+            |_| Start::confirming(Answer::Refuse(Refusal::Denied)),
+            refused(Refusal::Denied),
             2,
+            1,
         ),
         (
             "a Confirm the store rejects",
-            Start::confirming(Answer::Refuse(Refusal::Rejected)),
-            rejected.0,
-            rejected.1,
+            |_| Start::confirming(Answer::Refuse(Refusal::Rejected)),
+            refused(Refusal::Rejected),
             2,
+            1,
         ),
         (
             "a Confirm that commits with its watermark unrecorded",
-            Start::default().planting(2, failing()),
-            unlogged.0,
-            unlogged.1,
+            |world| Start::default().planting(2, failing(&world.log)),
+            unlogged,
+            2,
             2,
         ),
         (
             "a Confirm whose write behind the reread the store denies",
-            Start::confirming(Answer::Retry(Refusal::Denied)),
-            denied.0,
-            denied.1,
+            |_| Start::confirming(Answer::Retry(Refusal::Denied)),
+            refused(Refusal::Denied),
             3,
+            2,
         ),
         (
             "a Confirm whose write behind the reread the store rejects",
-            Start::confirming(Answer::Retry(Refusal::Rejected)),
-            rejected.0,
-            rejected.1,
+            |_| Start::confirming(Answer::Retry(Refusal::Rejected)),
+            refused(Refusal::Rejected),
+            3,
+            2,
+        ),
+        (
+            "a Confirm whose write behind the reread was not sent",
+            |_| Start::confirming(Answer::Retry(Refusal::Unsent)),
+            refused(Refusal::Unsent),
+            3,
+            2,
+        ),
+        (
+            "a Confirm whose write behind the reread loses its version condition",
+            |world| Start::confirming(Answer::Moved).planting(3, moving(&world.store)),
+            refused(Refusal::Condition),
+            3,
             3,
         ),
         (
             "a Confirm whose write behind the reread commits with its watermark unrecorded",
-            moved().planting(3, failing()),
-            unlogged.0,
-            unlogged.1,
+            |world| Start::confirming(Answer::Moved).planting(3, failing(&world.log)),
+            unlogged,
+            3,
             3,
         ),
         (
             "a Confirm whose reread raises a watermark the log does not record",
-            moved().planting(2, failing()),
-            unlogged.0,
-            unlogged.1,
+            |world| Start::confirming(Answer::Moved).planting(2, failing(&world.log)),
+            unlogged,
+            2,
             2,
         ),
     ]
@@ -1093,20 +1156,15 @@ fn unrecorded_rows(log: &MemLog) -> Vec<(&'static str, Start, StoreError, StoreC
 fn a_confirm_the_store_refused_or_the_log_left_unrecorded_requests_nothing_keeps_no_marker_and_the_restart_completes_at_e_2()
  {
     for (kind, shard_of) in ORIGINS {
-        let rows = unrecorded_rows(&MemLog::default()).len();
-        for row in 0..rows {
-            let mut world = World::over(shard_of());
-            let (row, start, error, class, writes) = unrecorded_rows(&world.log).remove(row);
+        for (row, start, (error, class), writes, commits) in unrecorded_rows() {
             let name = format!("{kind}, {row}");
-            let first = world.start(start);
+            let mut world = World::over(shard_of());
+            let (created, bumped) = (world.commits(), bumped_target(&world.store));
+            let start = start(&world);
+            let first = refused_confirm(&mut world, start, error, &name);
             let End::Fresh(refused) = &first.end else {
                 panic!("{name}: {:?}", first.end);
             };
-            assert_eq!(
-                (refused.check.clone(), refused.flip),
-                (Check::Confirm(error), None),
-                "{name}"
-            );
             assert_eq!(
                 refused.retirement(holder().volume),
                 None,
@@ -1127,45 +1185,45 @@ fn a_confirm_the_store_refused_or_the_log_left_unrecorded_requests_nothing_keeps
                 "{name}: the run ends at the refused write with no retention"
             );
             assert_eq!(
-                (world.marked(), world.local(), world.attempts()),
-                (false, Ok(local_record()), 1),
-                "{name}"
+                (world.commits(), own_target(&world.store)),
+                (created + commits, bumped),
+                "{name}: the commits the store holds behind the run, under the bumped tenure"
             );
             if error == StoreError::Log {
-                let fail = world.log.fail.clone();
-                let breaking = Start {
-                    on_read: Some(Box::new(move || fail.set(true))),
-                    ..Start::default()
-                };
-                for start in [Start::default(), breaking] {
-                    let opens = start.on_read.is_some();
-                    world.log.fail.set(!opens);
-                    let broken = world.start(start);
-                    let refused = match broken.end {
-                        End::Unopened(_) => !opens,
-                        End::Unread(StoreError::Log) => opens,
-                        _ => false,
-                    };
-                    assert!(
-                        refused,
-                        "{name}, the log reloads: {opens}: {:?}",
-                        broken.end
-                    );
+                let unchanged = |world: &World, broken: &Ran, stage: &str| {
                     assert_eq!(
                         (broken.trace.len(), world.marked(), world.attempts()),
                         (0, false, 1),
-                        "{name}: a start over the log that still fails selects no sequence and writes nothing"
+                        "{name}, {stage}: the start selects no sequence and writes nothing"
                     );
-                }
+                };
+                let unopened = world.start(Start::default());
+                assert!(
+                    matches!(unopened.end, End::Unopened(_)),
+                    "{name}, the log fails its reload: {:?}",
+                    unopened.end
+                );
+                unchanged(&world, &unopened, "the log fails its reload");
+                world.log.fail.set(false);
+                let unread = world.start(Start {
+                    on_read: Some(failing(&world.log)),
+                    ..Start::default()
+                });
+                assert!(
+                    matches!(unread.end, End::Unread(StoreError::Log)),
+                    "{name}, the log fails the role read's raise: {:?}",
+                    unread.end
+                );
+                unchanged(&world, &unread, "the log fails the role read's raise");
                 world.log.fail.set(false);
             }
             let second = world.start(Start::default());
-            assert!(
-                matches!(second.end, End::Restarted),
-                "{name}: {:?}",
-                second.end
+            restarted(&world, &second, &name);
+            assert_eq!(
+                world.commits(),
+                created + commits + 1,
+                "{name}: the restart's bump is the one commit behind the first start's"
             );
-            assert_eq!((world.attempts(), world.marked()), (2, false), "{name}");
         }
     }
 }
@@ -1174,23 +1232,17 @@ fn a_confirm_the_store_refused_or_the_log_left_unrecorded_requests_nothing_keeps
 fn a_store_refusal_that_outlasts_the_confirm_holds_each_restart_at_its_bump_and_the_restart_completes_once_it_ends()
  {
     for refusal in [Refusal::Denied, Refusal::Rejected] {
+        let name = format!("{refusal:?}");
         let mut world = World::over(new_shard());
-        let first = world.start(Start::confirming(Answer::Refuse(refusal)));
-        let End::Fresh(refused) = &first.end else {
-            panic!("{refusal:?}: {:?}", first.end);
-        };
-        assert_eq!(
-            (refused.check.clone(), refused.flip),
-            (Check::Confirm(StoreError::Refused(refusal)), None),
-            "{refusal:?}"
-        );
+        let start = Start::confirming(Answer::Refuse(refusal));
+        refused_confirm(&mut world, start, StoreError::Refused(refusal), &name);
         for round in 0..3 {
             let again = world.start(Start {
                 bump: Some(refusal),
                 ..Start::default()
             });
             let End::Restart(held) = &again.end else {
-                panic!("{refusal:?}, round {round}: {:?}", again.end);
+                panic!("{name}, round {round}: {:?}", again.end);
             };
             assert_eq!(
                 (
@@ -1203,43 +1255,17 @@ fn a_store_refusal_that_outlasts_the_confirm_holds_each_restart_at_its_bump_and_
                     None,
                     Some(1)
                 ),
-                "{refusal:?}, round {round}: the restart's bump meets the refusal and holds"
+                "{name}, round {round}: the restart's bump meets the refusal and holds"
             );
             assert_eq!(
                 (world.marked(), world.local(), world.attempts()),
                 (false, Ok(local_record()), 1),
-                "{refusal:?}, round {round}"
+                "{name}, round {round}"
             );
         }
         let opened = world.start(Start::default());
-        assert!(
-            matches!(opened.end, End::Restarted),
-            "{refusal:?}: {:?}",
-            opened.end
-        );
-        assert_eq!(
-            (world.attempts(), world.marked()),
-            (2, false),
-            "{refusal:?}"
-        );
+        restarted(&world, &opened, &name);
     }
-}
-
-fn unknown_confirm(world: &mut World, start: Start, error: StoreError, name: &str) {
-    let first = world.start(start);
-    let End::Fresh(refused) = &first.end else {
-        panic!("{name}: {:?}", first.end);
-    };
-    assert_eq!(
-        (refused.check.clone(), refused.flip),
-        (Check::Confirm(error), None),
-        "{name}"
-    );
-    assert_eq!(
-        (world.marked(), world.local(), world.attempts()),
-        (false, Ok(local_record()), 1),
-        "{name}"
-    );
 }
 
 fn superseded(world: &World, name: &str) {
@@ -1257,17 +1283,13 @@ fn superseded(world: &World, name: &str) {
 }
 
 #[test]
-fn a_confirm_that_landed_unseen_or_lands_late_leaves_one_owner_under_a_bump_of_its_own() {
-    let _unfenced = takeover::tests::Unfenced::set();
-    let created = World::over(new_shard()).commits();
-
+fn a_confirm_that_landed_unseen_is_followed_by_one_owner_under_a_bump_of_its_own() {
     for competing in [false, true] {
         let name = format!("landed unseen, competing owner: {competing}");
         let mut world = World::over(new_shard());
-        let bumped = bumped_target(&world.store);
-        let fail = world.log.fail.clone();
-        let unseen = Start::default().planting(2, Box::new(move || fail.set(true)));
-        unknown_confirm(&mut world, unseen, StoreError::Log, &name);
+        let (created, bumped) = (world.commits(), bumped_target(&world.store));
+        let unseen = Start::default().planting(2, failing(&world.log));
+        refused_confirm(&mut world, unseen, StoreError::Log, &name);
         assert_eq!(
             (world.commits(), own_target(&world.store)),
             (created + 2, bumped),
@@ -1275,62 +1297,45 @@ fn a_confirm_that_landed_unseen_or_lands_late_leaves_one_owner_under_a_bump_of_i
         );
         world.log.fail.set(false);
         if competing {
+            let _unfenced = takeover::tests::Unfenced::set();
             standby_takes_over_and_names_the_first_owner(&mut world);
             superseded(&world, &name);
         } else {
             let second = world.start(Start::default());
-            assert!(
-                matches!(second.end, End::Restarted),
-                "{name}: {:?}",
-                second.end
-            );
-            assert_eq!(
-                (world.attempts(), world.commits()),
-                (2, created + 3),
-                "{name}"
-            );
+            restarted(&world, &second, &name);
+            assert_eq!(world.commits(), created + 3, "{name}");
         }
     }
+}
 
-    let late = |world: &mut World, name: &str| {
-        unknown_confirm(
-            world,
-            Start::confirming(Answer::Late),
-            StoreError::Unknown,
-            name,
-        );
+#[test]
+fn a_confirm_that_lands_late_commits_ahead_of_the_next_bump_or_loses_its_condition_behind_it() {
+    let late = |name: &str| {
+        let mut world = World::over(new_shard());
+        let created = world.commits();
+        let start = Start::confirming(Answer::Late);
+        refused_confirm(&mut world, start, StoreError::Unknown, name);
         assert_eq!(
             world.commits(),
             created + 1,
             "{name}: the Confirm is in flight"
         );
+        (world, created)
     };
     let lost = Outcome::NotCommitted(Refusal::Condition);
 
     let name = "late, ahead of the restart";
-    let mut world = World::over(new_shard());
-    late(&mut world, name);
+    let (mut world, created) = late(name);
     assert!(matches!(world.land(), Outcome::Committed(_)), "{name}");
     let second = world.start(Start::default());
-    assert!(
-        matches!(second.end, End::Restarted),
-        "{name}: {:?}",
-        second.end
-    );
-    assert_eq!(
-        (world.attempts(), world.commits()),
-        (2, created + 3),
-        "{name}"
-    );
+    restarted(&world, &second, name);
+    assert_eq!(world.commits(), created + 3, "{name}");
 
     let name = "late, between the restart's read and its bump";
-    let mut world = World::over(new_shard());
-    late(&mut world, name);
-    let (store, kept) = (world.store.clone(), world.kept.clone());
+    let (mut world, created) = late(name);
+    let store = world.store.clone();
     let landing: Plant = Box::new(move || {
-        let write = kept.take().expect("a Confirm the wire kept");
-        let landed = Store::write(&mut store.clone(), &Key::Shard(shard()), &write);
-        assert!(matches!(landed, Outcome::Committed(_)));
+        assert!(matches!(landed(&store), Outcome::Committed(_)));
     });
     let second = world.start(Start::default().planting(1, landing));
     let End::Restart(raced) = &second.end else {
@@ -1346,45 +1351,30 @@ fn a_confirm_that_landed_unseen_or_lands_late_leaves_one_owner_under_a_bump_of_i
     );
     assert_eq!((world.attempts(), world.marked()), (1, false), "{name}");
     let third = world.start(Start::default());
-    assert!(
-        matches!(third.end, End::Restarted),
-        "{name}: {:?}",
-        third.end
-    );
-    assert_eq!(
-        (world.attempts(), world.commits()),
-        (2, created + 3),
-        "{name}"
-    );
+    restarted(&world, &third, name);
+    assert_eq!(world.commits(), created + 3, "{name}");
 
     let name = "late, behind the restart";
-    let mut world = World::over(new_shard());
-    late(&mut world, name);
+    let (mut world, created) = late(name);
     let second = world.start(Start::default());
-    assert!(
-        matches!(second.end, End::Restarted),
-        "{name}: {:?}",
-        second.end
-    );
-    let restarted = shard_now(&world.store);
+    restarted(&world, &second, name);
+    let bumped = shard_now(&world.store);
     assert_eq!(world.land(), lost, "{name}");
     assert_eq!(
         (shard_now(&world.store), world.commits()),
-        (restarted, created + 2),
+        (bumped, created + 2),
         "{name}: the record stays as the restart's bump wrote it"
     );
-    assert_eq!(restarted.attempts, 2, "{name}");
 
+    let _unfenced = takeover::tests::Unfenced::set();
     let name = "late, ahead of a competing owner";
-    let mut world = World::over(new_shard());
-    late(&mut world, name);
+    let (mut world, _) = late(name);
     assert!(matches!(world.land(), Outcome::Committed(_)), "{name}");
     standby_takes_over_and_names_the_first_owner(&mut world);
     superseded(&world, name);
 
     let name = "late, behind a competing owner";
-    let mut world = World::over(new_shard());
-    late(&mut world, name);
+    let (mut world, _) = late(name);
     standby_takes_over_and_names_the_first_owner(&mut world);
     let taken = shard_now(&world.store);
     assert_eq!(world.land(), lost, "{name}");
@@ -1398,8 +1388,8 @@ fn a_confirm_the_production_watermark_log_fails_to_record_restarts_behind_a_reop
     for mended in [true, false] {
         let mut world = World::over(new_shard());
         let created = world.commits();
-        let path = fresh_directory("confirm-refusal-mark").join("mark");
-        let twin = path.with_file_name("twin");
+        let path = world.setup.state.join("watermark");
+        let twin = world.setup.state.join("watermark-twin");
         let log = || FileLog::new(path.clone()).unwrap();
         log().record(&Watermark::default()).unwrap();
         let (from, to) = (path.clone(), twin.clone());
@@ -1426,8 +1416,7 @@ fn a_confirm_the_production_watermark_log_fails_to_record_restarts_behind_a_reop
         if mended {
             std::fs::remove_file(&twin).unwrap();
             let second = world.start_over(Start::default(), log());
-            assert!(matches!(second.end, End::Restarted), "{:?}", second.end);
-            assert_eq!((world.attempts(), world.marked()), (2, false));
+            restarted(&world, &second, "behind a reopen");
             continue;
         }
         for _ in 0..2 {
@@ -1582,7 +1571,6 @@ fn first_owner_takes_over(world: &mut World) -> (Result<(), takeover::Refused>, 
         retry: None,
         plants: Vec::new(),
         on_read: None,
-        kept: world.kept.clone(),
         shard_writes: 0,
     };
     let mut client = Client::open(wire, world.log.clone()).unwrap();
