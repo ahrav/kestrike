@@ -1,5 +1,7 @@
 //! Failure intake of a fuzz root: each distinct failure becomes one
-//! directory and one line, and a repeat raises its key's count.
+//! directory and one line. A repeat raises its key's count, except where
+//! [`Stored::replays`] returns `false` for the stored failure: that
+//! repeat keeps its files, and the count stays.
 //!
 //! A base is the directory intake files under: the fuzz root, or its
 //! `control/` for the planted control. `failures/ID/` holds the first
@@ -1673,9 +1675,11 @@ impl Filing {
 
 impl Session<'_> {
     /// Files `failure` of run `origin` under `base`. A known key gains one
-    /// count. A new key is rerun in `pen` when one is given and an input
-    /// exists, then stored. A new key past [`KEYS`] keys is filed under
-    /// [`OTHER`]: the first is stored as a new key is and stops the run,
+    /// count, except where [`Stored::replays`] returns `false`: the count
+    /// and the repeat's files then stay. A new key is rerun in `pen` when
+    /// one is given and an input exists, then stored. A new key past
+    /// [`KEYS`] keys is filed under [`OTHER`]: the first is stored as a
+    /// new key is and stops the run,
     /// and a later one is counted with its files left in place. The
     /// record lock orders key selection, publication, and counting for
     /// each failure. Staging and rerunning a new key take place outside
