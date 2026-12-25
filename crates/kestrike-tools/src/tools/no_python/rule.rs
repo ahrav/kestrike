@@ -1948,4 +1948,28 @@ mod tests {
             (Err(Spent::Room), 0)
         );
     }
+
+    /// The copy of a finding's line stands behind a reservation that can fail, and a line
+    /// whose copy the memory grants is a finding whatever its length. The file is one starting
+    /// line of 4,104 bytes. Under a limit of one byte less than the line the copy is the one
+    /// request of the thread that the limit refuses: the entry ends with the cause of a spent
+    /// room, and the room holds what it held. With no limit the same entry gives the line, and
+    /// the room holds its charge: the size of a finding, 32 bytes for the allocator's record
+    /// of each of its two buffers, and the bytes of the path and of the line. A reading that
+    /// copies the line by an allocation that aborts ends the test executable at the refused
+    /// request.
+    #[test]
+    fn a_refused_copy_of_a_line_is_a_spent_room_and_a_granted_one_is_the_line_s_finding() {
+        let path = b"scripts/run";
+        let line = [b"python3 ".as_slice(), &[b'x'; 4096]].concat();
+        let mut room = u64::MAX;
+        let refused = limited(line.len() - 1, || bounded(path, Some(&line), &mut room));
+        assert_eq!((refused, room), (Err(Spent::Room), u64::MAX));
+        let granted = bounded(path, Some(&line), &mut room);
+        let charge = (size_of::<Finding>() + 2 * 32 + path.len() + line.len()) as u64;
+        assert_eq!(
+            (granted, u64::MAX - room),
+            (Ok(vec![Finding::Starts(path.to_vec(), line)]), charge)
+        );
+    }
 }

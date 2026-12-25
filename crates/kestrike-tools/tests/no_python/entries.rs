@@ -1985,16 +1985,27 @@ fn a_first_parent_whose_rust_source_passes_a_limit_keeps_no_commit_from_its_verd
 /// A finding of a line copies the line, which can be as long as the bound on one file allows.
 /// Where the memory for the copy is refused the tool ends with no verdict in one line, the
 /// sentence of a tree whose findings pass their bound, and where it is granted with the line's
-/// fault. The file here is one starting line of 64 MiB, and the tool runs under a limit on its
-/// address space that rises by 16 MiB a run from 120 MiB, so some limits hold the file and
-/// refuse its copy, whatever the process takes beside the two. A reader that copies a line
-/// through an allocation that aborts on a refusal ends such a run by a signal.
+/// fault. The file here is one starting line of 64 MiB. Under no limit the tool ends with
+/// that line's fault, written by hand: the line's first 4,096 bytes and the count of the
+/// 67,104,776 it leaves out. The tool then runs under a limit on its address space that rises
+/// by 16 MiB a run from 120 MiB, so some limits hold the file and refuse its copy, whatever
+/// the process takes beside the two. A reader that copies a line through an allocation that
+/// aborts on a refusal ends such a run by a signal, and one that refuses a line for its length
+/// gives no fault under no limit.
 #[test]
 fn a_line_whose_copy_the_memory_refuses_has_no_verdict_in_one_line() {
     let repo = passing("no-python-long-line");
     repo.git(&["config", "core.bigFileThreshold", "1m"]);
     let line = format!("python3 {}", "x".repeat(64 << 20));
     added(&repo, "scripts/long", &line);
+    let fault = format!(
+        "scripts/long: the line starts a Python interpreter: python3 {} [67104776 more bytes]",
+        "x".repeat(4_088)
+    );
+    assert_eq!(
+        read(tool(&repo, &["--staged"], "")),
+        (Some(1), String::new(), lines("the index", &[&fault]))
+    );
     let refusal = format!(
         "{NAME}: the findings of the tree take more than the {} bytes the rule holds\n",
         kestrike_tools::tools::no_python::FOUND
