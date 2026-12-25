@@ -5722,6 +5722,40 @@ fn a_renewed_tenure_whose_warm_load_ended_refused_halts_the_load() {
 }
 
 #[test]
+fn a_renewed_tenure_that_reports_a_read_defect_halts_the_load() {
+    let mut world = solo();
+    let mut gate = gate();
+    let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    let action = first.admitted[0];
+    world.later(20);
+    world.entry(1).read_defects = Some(3);
+    assert_eq!(
+        grade(&action, &world.observation(), &bounds()),
+        Grade::Inconclusive,
+        "a read defect of the tenure before the restart"
+    );
+    let before = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(before.state, State::Verifying);
+    world.complete(&action);
+    world.entry(1).read_defects = Some(0);
+    assert_eq!(
+        grade(&action, &world.observation(), &bounds()),
+        Grade::Healthy { full: true }
+    );
+    world.entry(1).read_defects = Some(1);
+    assert_eq!(
+        grade(&action, &world.observation(), &bounds()),
+        Grade::Unhealthy(Reason::LoadDamage)
+    );
+    let halted = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        (halted.state, halted.reason),
+        (State::Halted, Some(Reason::LoadDamage))
+    );
+    assert!(gate.unreleased().any(|held| held.id == action.id));
+}
+
+#[test]
 fn a_rebuild_refuses_rows_that_leave_more_unverified_actions_than_one_per_zone_host() {
     let world = World::new();
     let row = |at: usize| Action {
