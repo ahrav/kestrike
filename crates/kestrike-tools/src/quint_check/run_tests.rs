@@ -492,15 +492,26 @@ fn a_signal_recorded_before_the_call_starts_no_child() {
 fn a_signal_recorded_during_the_start_stops_the_group_of_a_leader_that_exits_at_once() {
     let interrupt = Interrupt::new();
     let script = "sleep 60 & echo $! > pids; exit 0";
-    let written = Cell::new(None);
-    let run = ran(script, (LONG, SHORT), &interrupt, &mut |_, directory| {
-        written.set(Some(lines_within(&directory.join("pids"), 1, LONG)));
-        interrupt.record(libc::SIGINT);
-    });
-    let written = written.take();
+    let (written, left) = (Cell::new(None), Cell::new(None));
+    let run = ran(
+        script,
+        (LONG, SHORT),
+        &interrupt,
+        &mut |child, directory| {
+            written.set(Some(lines_within(&directory.join("pids"), 1, LONG)));
+            let leader = process::leader_left_within(child.id(), LONG, POLL, &|| false);
+            left.set(Some(leader));
+            interrupt.record(libc::SIGINT);
+        },
+    );
+    let (written, left) = (written.take(), left.take());
     assert!(
         matches!(written, Some(Ok(true))),
         "the leader writes its child's ID: {written:?}"
+    );
+    assert!(
+        matches!(left, Some(Ok(Leader::Exited))),
+        "the leader exits ahead of the record: {left:?}"
     );
     assert_eq!(run.ended, Ok(Bounded::Stopped(libc::SIGINT)));
     assert!(run.pids().into_iter().all(gone));
