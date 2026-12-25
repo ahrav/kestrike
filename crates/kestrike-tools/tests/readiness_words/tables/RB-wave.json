@@ -138,6 +138,7 @@
           "from its basic evidence to its full evidence",
           "`Gate::verified`",
           "`Gate::color_done`",
+          "an omitted entry at the record's tenure above the action's attempt grades `load-damage` under either clock",
           "An `Abandon` releases an unreleased action only"]},
   {"case": "a_committed_wave_runbook_states_which_restarts_halt_the_gate_and_what_an_abandon_releases",
    "document": "docs/runbooks/failover/RB-wave.md",

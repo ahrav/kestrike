@@ -626,6 +626,11 @@ impl ReadRecord<'_> {
             .is_some_and(|sequence| self.expected.position.index + 1 < sequence.count)
     }
 
+    /// Whether the current command carries the read's whole record: the read names one direct extent, and the command starts at the record's first byte and reaches `end`.
+    pub(super) fn whole(&self) -> bool {
+        self.sequence.is_none() && self.command.offset == 0 && !self.command.leaves(self.end)
+    }
+
     /// Whether a tick has work for the operation: bytes to verify, an outcome to deliver, a granted command to submit, or, once the volume `closed`, a next command to end `Quiesced`; a record whose submit unwound waits for the proven stop.
     pub(super) fn has_work(&self, closed: bool) -> bool {
         !matches!(self.place(closed), Place::Outside)

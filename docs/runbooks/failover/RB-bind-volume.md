@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 49 |
+| Revision | 51 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals, and a release, whose procedure this runbook does not hold. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its reads, its move and its sync alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. |
@@ -1506,8 +1506,19 @@ What the read does not see:
     and a host with a start in every window never does.
   - `kestrike-bind: identity: unverifiable what=processes-listing` and
     `kestrike-bind: identity: unverifiable what=rings-listing`: every listing of the process table the reading
-    allows found a process no earlier one listed, or, for the descriptors, followed a fall of the last task ID;
-    run step 2 and this step again once the starts have stopped.
+    allows found a process no earlier one listed, or, for the descriptors, followed a fall of the last task ID.
+    The tool asks these two causes again by itself: where a reading ended so and no reading of the check found
+    the volume in use, it waits 10 seconds (`LISTING_PAUSE` in `bind/identity.rs`) and makes the whole check again
+    from its first reading, over a fresh mount table. A check is made four times in all at the most for each of a
+    bind's two checks (`UNUSED_TRIES`), whatever mix of these two causes and of the device event of the item on
+    `what=loops` below ended its tries, so three waits at the most stand inside one check. A check whose reading
+    ended on a listing makes its other readings: where they find a use it ends as
+    `kestrike-bind: identity: in-use device=`, and where one of them has no answer for another cause it ends on
+    that cause's line, each with no check made again. So one of these two lines stands behind four whole checks
+    of which the last ended on a listing, and the `asked again` lines ahead of it (the item on `what=loops`) name
+    the cause that ended each earlier check: the host still started a process inside every listing of a reading,
+    the check had no answer, the controller is still on `nvme`, and no later step follows it. Run step 2 and this
+    step again once the starts have stopped.
   - `kestrike-bind: identity: unverifiable what=processes-threads` and
     `kestrike-bind: identity: unverifiable what=rings-threads`: a process started or ended threads through every
     listing of its threads the reading allows; run step 2 and this step again.
@@ -1556,13 +1567,30 @@ What the read does not see:
   - Under each of these labels, where the refusal stays, escalate to `{escalation_owner}` with the output.
   - `kestrike-bind: identity: unverifiable what=loops` behind a bind whose readings waited: the host may have
     sent a device event between the check's two readings of the loop devices, which stand ahead of the three
-    readings of the processes and behind them. The tool prints the same line with no event where a read of the
-    loop devices failed: the host's count of device events was unreadable or moved across every pass over the
-    loop devices, the listing of block devices or a loop device's backing file was unreadable or stood under a
-    mount, or a loop device's backing path read as deleted or named no file that can back one. Under each cause
-    the line is a refusal: the check had no answer, the controller is still on `nvme`, and no later step follows
-    it. Run step 2 and this step again, and where the refusal stays escalate to `{escalation_owner}` with the
-    output.
+    readings of the processes and behind them. The tool asks that cause again by itself, as it asks the two
+    listing causes of the item above: where the count of device events differs between the two readings and no
+    reading found the volume in use, it makes the whole check again from its first reading, over a fresh mount
+    table and with no pause, through four whole checks in all for each of a bind's two checks (`UNUSED_TRIES` in
+    `bind/identity.rs`), a bound that the three causes share. A check whose two loop readings read two counts
+    and that found a use ends as `kestrike-bind: identity: in-use device=`, with no check made again; where a
+    target's or a gadget's listing names another node than the volume's, such a check ends as `what=targets` or
+    `what=gadgets` ahead of the use of an NVMe target passthrough or of an open character node, with no check
+    made again either. Behind the bind, ahead of
+    a refusal's line and beside `bound`, the tool prints
+    `kestrike-bind: identity: asked again what=<cause> count=<n>` on standard error once for each check it made
+    again, where `<cause>` is `loops`, `rings-listing` or `processes-listing`, the cause that ended the check
+    before it, and `<n>` counts them through both of the bind's checks, six at the most; the lines decide
+    nothing, and `bound` or the refusal's line with the exit status decides.
+    This line behind three or more `asked again` lines can mean that one of the three causes ended each of four
+    whole checks and that the count moved in the last of them, as where the host still sends device events behind
+    a boot. The tool prints the same line with no
+    check made again for it where a read of the loop devices failed: the host's count of device
+    events was unreadable or moved across every pass over the loop devices, the listing of block devices or a
+    loop device's backing file was unreadable or stood under a mount, a loop device's backing path read as
+    deleted or named no file that can back one, or the kernel's record of a loop device was unreadable or named
+    another node than that path. Under each cause the line is a refusal: the check had no
+    answer, the controller is still on `nvme`, and no later step follows it. Run step 2 and this step again,
+    and where the refusal stays escalate to `{escalation_owner}` with the output.
   - The tool has printed no line by `{bind_wait}`: it can still be waiting in a reading, with its locks held, and
     can still move the controller. `{bind_wait}` is the point at which a bind that has printed no line is escalated,
     and no proof that the tool has ended. Each of the second check's three readings of the processes waits for a
@@ -1573,9 +1601,17 @@ What the read does not see:
     make, took about 10 microseconds for each process and 4.7 for each open descriptor, and the walk's pass about 40
     for each process. So on a host that holds many open descriptors the passes outweigh the waits, and by the fit of
     those rows a check whose three readings each run to their last window takes 122 s on 400 processes with 8,800
-    descriptors, 307 s on 1,000 with 70,000 and 522 s on 2,000 with 140,000. A site sets `{bind_wait}` at or above
-    that fit for the largest table of its hosts, since a shorter wait escalates a bind that can still answer; the
-    fit is no run, and the longest refusal timed took 232.7 s. `ls -d /proc/[0-9]* | wc -l` prints the host's count
+    descriptors, 307 s on 1,000 with 70,000 and 522 s on 2,000 with 140,000. The tool makes that check again
+    where a device event fell between its two loop readings or a reading of the processes ended on a listing,
+    through four whole checks in all, and it waits 10 seconds ahead of each check that follows a listing, three
+    waits at the most (the items on the two listing labels and on `what=loops` above). So the fit of the second
+    check's closing windows, where each of its four checks runs to its last window, is four times those times,
+    488 s, 1,228 s and 2,088 s, and with its three waits 518 s, 1,258 s and 2,118 s. The first check, which makes
+    no closing pass and can be made four times with three waits of its own as well, 30 s, the rounds of each
+    reading and the bind's other steps come on top, and no run timed them. A site sets `{bind_wait}` at or above
+    the fit of four checks and three waits for the largest table of its
+    hosts, since a shorter wait escalates a bind that can still answer; the fit is no run, no run timed a check
+    made again, and the longest refusal timed took 232.7 s. `ls -d /proc/[0-9]* | wc -l` prints the host's count
     of processes, and the first number of `cat /proc/sys/fs/file-nr` its count of open files, which is a lower bound
     on the descriptors a ring pass reads, since processes can share an open file. Leave it running, signal no
     process, start no new bind and no release, keep the services stopped, take the Timeout's read and escalate to

@@ -701,6 +701,30 @@ fn outstanding(report: &VolumeReport) -> u64 {
     report.reads_submitted + report.writes_submitted + report.metadata_submitted - ended(report)
 }
 
+#[test]
+fn a_status_counts_a_following_read_in_io_from_its_end_on() {
+    let out = VolumeReport {
+        reads_submitted: 1,
+        reads_done: 1,
+        following_sent: 1,
+        ..VolumeReport::default()
+    };
+    assert_eq!(
+        super::status::ended_commands(&out),
+        1,
+        "an idle owner with one following read out: the GET's read alone ended"
+    );
+    let ended = VolumeReport {
+        following_ended: 1,
+        ..out
+    };
+    assert_eq!(
+        super::status::ended_commands(&ended),
+        2,
+        "behind the following read's end, one completed device command more"
+    );
+}
+
 /// Whether nothing entered or left the table and the request census between two statuses: no command was
 /// accepted, none ended, and no request came or was answered.
 fn still(earlier: &Turned, later: &Turned) -> bool {

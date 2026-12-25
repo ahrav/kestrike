@@ -1434,8 +1434,8 @@ impl Replay<'_> {
             }
         })?;
         let mut run = Running::new(op, "end", s, h);
-        self.serve(&mut run, Key::Shard(shard_of(s)), None)?;
         self.serve(&mut run, Key::Volume(self.active(s)?), None)?;
+        self.serve(&mut run, Key::Shard(shard_of(s)), None)?;
         self.ending = Some(run);
         Ok(())
     }
@@ -1510,6 +1510,7 @@ impl Replay<'_> {
                         settle: 1,
                     },
                     &[],
+                    || Err(crate::failover::attachments::Unlisted),
                 )
                 .map_err(|error| format!("release_attach {error:?}"))?;
         }

@@ -117,7 +117,16 @@ fn mark_with(
     timing: Settle,
 ) -> Result<(), ReconcileError> {
     let listings = rows.map(|(at, instances)| Listing { at, instances });
-    steps.mark_deposed(&StandbyGate::qualified(), witness, peers, &listings, timing)
+    let newest = rows.into_iter().max_by_key(|(at, _)| *at).unwrap().1;
+    let newest = || Ok(newest.to_vec());
+    steps.mark_deposed(
+        &StandbyGate::qualified(),
+        witness,
+        peers,
+        &listings,
+        timing,
+        newest,
+    )
 }
 
 fn marked(store: &Shared) -> bool {
@@ -814,7 +823,7 @@ fn three_listings_write_no_mark() {
     let (store, mut steps, witness) = ended();
     let gate = StandbyGate::qualified();
     let listings = [15, 20, 25].map(|at| Listing { at, instances: &[] });
-    let wrote = steps.mark_deposed(&gate, &witness, &[], &listings, SETTLE);
+    let wrote = steps.mark_deposed(&gate, &witness, &[], &listings, SETTLE, || Ok(Vec::new()));
     assert_eq!(
         (wrote, marked(&store)),
         (Err(ReconcileError::Conflict), false)
