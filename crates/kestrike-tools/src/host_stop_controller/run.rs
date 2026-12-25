@@ -29,7 +29,7 @@ use crate::host_stop::{
     DETAIL_MAX, Departure, Files, Links, LockError, Number, ProbeError, Run, SKEW_SECONDS,
     STEPS_LINE, Seam, USER_SHUTDOWN, USER_STOP, build_roles, check_run, encoded, gd2_of, in_memory,
     kept_outside, lock, package_placed, posix_seconds, probe, read_bytes, read_json, read_operator,
-    read_snapshot, steps_tail, sync_directory,
+    read_snapshot, stands, steps_tail, sync_directory,
 };
 use crate::json::{Object, Value};
 use crate::plants::files::strerror;
@@ -307,11 +307,21 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
             )));
         }
         let injection = beside(&root, "injection");
-        if self.cx.files.lstat(&injection).is_ok() {
-            return Err(Halt::refused(text!(
-                Text::from_os(injection.as_os_str()),
-                " exists: a run's marks are written once",
-            )));
+        match stands(self.cx.files, &injection) {
+            Ok(false) => {}
+            Ok(true) => {
+                return Err(Halt::refused(text!(
+                    Text::from_os(injection.as_os_str()),
+                    " exists: a run's marks are written once",
+                )));
+            }
+            Err(error) => {
+                return Err(Halt::refused(text!(
+                    Text::from_os(injection.as_os_str()),
+                    " cannot be looked up, so whether a run's marks stand there is unknown: ",
+                    &strerror(&error),
+                )));
+            }
         }
         let inputs = [
             (self.operator.path(), "the operator file"),

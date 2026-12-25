@@ -62,7 +62,8 @@ The snapshot directory, written by the store's reader:
      guardrail texts; GD-2 texts other than those the judge and this controller were written from, or restoration
      steps that are empty or have no UTF-8 form; a GD-2 prerequisite that holds the catalog's mark of one not met
      (`TBD` of `crates/kestrike-tools/src/gameday/constants.rs`); an evidence directory that is unnamed, missing, a
-     link, holds an entry `injection`, takes no unnamed file it can link, stands on tmpfs or ramfs, which keep their
+     link, holds an entry `injection` or fails the lookup of that name, which leaves unknown whether a run's marks
+     stand there, takes no unnamed file it can link, stands on tmpfs or ramfs, which keep their
      files in memory and lose the run's marks at a restart of the host, has a file system whose type `fstatfs` cannot
      read, or whose `package.json` is no regular file
      of the `--package` bytes; an operator file, a snapshot or a `--package` path that lies inside the evidence
