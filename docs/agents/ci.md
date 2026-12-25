@@ -7010,7 +7010,7 @@ records with `"outcome": "timeout"`, without a class:
   `verification/barriers/expected.json` declares for a sufficient DMB in the
   site's linked function extent. Where a site's declaration states a count
   as `least`, the scan requires that many sufficient DMB words in the extent;
-  for every other site it counts no barriers. It checks no barrier's
+  for every other site it requires one. It checks no barrier's
   placement: the scan reads an extent's words in address order and the set of
   its call targets, and follows no branch. A count therefore passes where one
   arm of the compiled code holds that many barriers and another arm holds
