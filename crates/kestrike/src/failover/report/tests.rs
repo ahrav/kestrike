@@ -3277,99 +3277,52 @@ fn no_production_source_outside_the_status_module_reads_a_status() {
     }
 }
 
-/// The schema gate: the contract's sealed schema-2 report refuses with `Schema { found: 2 }` before the key lookup,
-/// and the reader keeps the state it had.
+/// The schema gate over one sealed report of an earlier schema, the contract's refusal `schema-N`. Each case hands in
+/// its schema, the first six bytes its fixture was recorded with and the fixture's length, the tag's 32 bytes among
+/// them. The fixture carries a true tag under the fixture's report key, so the schema field alone refuses it. The
+/// reader refuses it with `Schema { found: N }` before the key lookup and keeps the writer host's boot list and its
+/// one seen report.
+fn a_sealed_report_of_an_earlier_schema_refuses(schema: u16, opening: &[u8; 6], len: usize) {
+    let contract = contract();
+    let refusal = &contract["refusals"][format!("schema-{schema}")];
+    assert_eq!(refusal["error"], format!("schema {schema}"));
+    let bytes = unhex(refusal["bytes"].as_str().unwrap());
+    assert_eq!((&bytes[..6], bytes.len()), (&opening[..], len));
+    let (body, tag) = bytes.split_at(bytes.len() - TAG_LEN);
+    assert_eq!(hmac(&ReportKey::derive(&KEY).0, &[DOMAIN, body]), tag);
+    let (state, entries) = owner_serving();
+    let mut reader = Reader::default();
+    reader.accept(&sealed(1, &state, &entries), key_of).unwrap();
+    let kept = boots(&reader, host(WRITER_HOST)).to_vec();
+    let calls = Cell::new(0);
+    let refused = reader.accept(&bytes, |host| {
+        calls.set(calls.get() + 1);
+        key_of(host)
+    });
+    assert_eq!(
+        (refused, calls.get()),
+        (Err(ReportError::Schema { found: schema }), 0)
+    );
+    assert_eq!(boots(&reader, host(WRITER_HOST)), kept);
+    assert_eq!(reader.seen.len(), 1);
+}
+
+/// The contract's sealed schema-2 report, of one entry: a 48-byte header, a 156-byte host part and a 189-byte entry.
 #[test]
 fn a_sealed_schema_2_report_refuses_by_schema() {
-    let contract = contract();
-    let refusal = &contract["refusals"]["schema-2"];
-    assert_eq!(refusal["error"], "schema 2");
-    let bytes = unhex(refusal["bytes"].as_str().unwrap());
-    // The fixture is a sealed schema-2 report of one entry: a 48-byte header, a 156-byte host part and a 189-byte
-    // entry, tagged under the fixture's report key.
-    assert_eq!(
-        (&bytes[..6], bytes.len()),
-        (&b"HRPT\0\x02"[..], 48 + 156 + 189 + 32)
-    );
-    let (body, tag) = bytes.split_at(bytes.len() - TAG_LEN);
-    assert_eq!(hmac(&ReportKey::derive(&KEY).0, &[DOMAIN, body]), tag);
-    let (state, entries) = owner_serving();
-    let mut reader = Reader::default();
-    reader.accept(&sealed(1, &state, &entries), key_of).unwrap();
-    let kept = boots(&reader, host(WRITER_HOST)).to_vec();
-    let calls = Cell::new(0);
-    let refused = reader.accept(&bytes, |host| {
-        calls.set(calls.get() + 1);
-        key_of(host)
-    });
-    assert_eq!(
-        (refused, calls.get()),
-        (Err(ReportError::Schema { found: 2 }), 0)
-    );
-    assert_eq!(boots(&reader, host(WRITER_HOST)), kept);
-    assert_eq!(reader.seen.len(), 1);
+    a_sealed_report_of_an_earlier_schema_refuses(2, b"HRPT\0\x02", 48 + 156 + 189 + 32);
 }
 
-/// The reader rejects the contract's sealed schema-3 report with `Schema { found: 3 }` before the key lookup, and keeps
-/// the writer host's boot list and `reader.seen.len()` unchanged.
+/// The contract's sealed schema-3 report, of one entry: a 226-byte host part and a 509-byte entry.
 #[test]
 fn a_sealed_schema_3_report_refuses_by_schema() {
-    let contract = contract();
-    let refusal = &contract["refusals"]["schema-3"];
-    assert_eq!(refusal["error"], "schema 3");
-    let bytes = unhex(refusal["bytes"].as_str().unwrap());
-    assert_eq!(
-        (&bytes[..6], bytes.len()),
-        (&b"HRPT\0\x03"[..], 48 + 226 + 509 + 32)
-    );
-    let (body, tag) = bytes.split_at(bytes.len() - TAG_LEN);
-    assert_eq!(hmac(&ReportKey::derive(&KEY).0, &[DOMAIN, body]), tag);
-    let (state, entries) = owner_serving();
-    let mut reader = Reader::default();
-    reader.accept(&sealed(1, &state, &entries), key_of).unwrap();
-    let kept = boots(&reader, host(WRITER_HOST)).to_vec();
-    let calls = Cell::new(0);
-    let refused = reader.accept(&bytes, |host| {
-        calls.set(calls.get() + 1);
-        key_of(host)
-    });
-    assert_eq!(
-        (refused, calls.get()),
-        (Err(ReportError::Schema { found: 3 }), 0)
-    );
-    assert_eq!(boots(&reader, host(WRITER_HOST)), kept);
-    assert_eq!(reader.seen.len(), 1);
+    a_sealed_report_of_an_earlier_schema_refuses(3, b"HRPT\0\x03", 48 + 226 + 509 + 32);
 }
 
-/// The reader rejects the contract's sealed schema-4 report with `Schema { found: 4 }` before the key lookup, and keeps
-/// the writer host's boot list and `reader.seen.len()` unchanged.
+/// The contract's sealed schema-4 report, of the schema-3 lengths.
 #[test]
 fn a_sealed_schema_4_report_refuses_by_schema() {
-    let contract = contract();
-    let refusal = &contract["refusals"]["schema-4"];
-    assert_eq!(refusal["error"], "schema 4");
-    let bytes = unhex(refusal["bytes"].as_str().unwrap());
-    assert_eq!(
-        (&bytes[..6], bytes.len()),
-        (&b"HRPT\0\x04"[..], 48 + 226 + 509 + 32)
-    );
-    let (body, tag) = bytes.split_at(bytes.len() - TAG_LEN);
-    assert_eq!(hmac(&ReportKey::derive(&KEY).0, &[DOMAIN, body]), tag);
-    let (state, entries) = owner_serving();
-    let mut reader = Reader::default();
-    reader.accept(&sealed(1, &state, &entries), key_of).unwrap();
-    let kept = boots(&reader, host(WRITER_HOST)).to_vec();
-    let calls = Cell::new(0);
-    let refused = reader.accept(&bytes, |host| {
-        calls.set(calls.get() + 1);
-        key_of(host)
-    });
-    assert_eq!(
-        (refused, calls.get()),
-        (Err(ReportError::Schema { found: 4 }), 0)
-    );
-    assert_eq!(boots(&reader, host(WRITER_HOST)), kept);
-    assert_eq!(reader.seen.len(), 1);
+    a_sealed_report_of_an_earlier_schema_refuses(4, b"HRPT\0\x04", 48 + 226 + 509 + 32);
 }
 
 /// Setting `spent` on a serving entry changes only bit 5 of the flags byte. Without a serving state the encoder and
@@ -3488,66 +3441,17 @@ fn the_side_list_flag_reads_bit_6_beside_an_abandoned_count_and_bit_7_refuses() 
     );
 }
 
-/// The reader rejects the contract's sealed schema-5 report with `Schema { found: 5 }` before the key lookup, and keeps
-/// the writer host's boot list and `reader.seen.len()` unchanged.
+/// The contract's sealed schema-5 report, of the schema-3 lengths.
 #[test]
 fn a_sealed_schema_5_report_refuses_by_schema() {
-    let contract = contract();
-    let refusal = &contract["refusals"]["schema-5"];
-    assert_eq!(refusal["error"], "schema 5");
-    let bytes = unhex(refusal["bytes"].as_str().unwrap());
-    assert_eq!(
-        (&bytes[..6], bytes.len()),
-        (&b"HRPT\0\x05"[..], 48 + 226 + 509 + TAG_LEN)
-    );
-    let (body, tag) = bytes.split_at(bytes.len() - TAG_LEN);
-    assert_eq!(hmac(&ReportKey::derive(&KEY).0, &[DOMAIN, body]), tag);
-    let (state, entries) = owner_serving();
-    let mut reader = Reader::default();
-    reader.accept(&sealed(1, &state, &entries), key_of).unwrap();
-    let kept = boots(&reader, host(WRITER_HOST)).to_vec();
-    let calls = Cell::new(0);
-    let refused = reader.accept(&bytes, |host| {
-        calls.set(calls.get() + 1);
-        key_of(host)
-    });
-    assert_eq!(
-        (refused, calls.get()),
-        (Err(ReportError::Schema { found: 5 }), 0)
-    );
-    assert_eq!(boots(&reader, host(WRITER_HOST)), kept);
-    assert_eq!(reader.seen.len(), 1);
+    a_sealed_report_of_an_earlier_schema_refuses(5, b"HRPT\0\x05", 48 + 226 + 509 + 32);
 }
 
-/// The reader rejects the contract's sealed schema-6 report with `Schema { found: 6 }` before the key lookup, and keeps
-/// the writer host's boot list and `reader.seen.len()` unchanged.
+/// The contract's sealed schema-6 report, of the schema-3 lengths: the last schema with no check label for a
+/// changed size.
 #[test]
 fn a_sealed_schema_6_report_refuses_by_schema() {
-    let contract = contract();
-    let refusal = &contract["refusals"]["schema-6"];
-    assert_eq!(refusal["error"], "schema 6");
-    let bytes = unhex(refusal["bytes"].as_str().unwrap());
-    assert_eq!(
-        (&bytes[..6], bytes.len()),
-        (&b"HRPT\0\x06"[..], 48 + 226 + 509 + TAG_LEN)
-    );
-    let (body, tag) = bytes.split_at(bytes.len() - TAG_LEN);
-    assert_eq!(hmac(&ReportKey::derive(&KEY).0, &[DOMAIN, body]), tag);
-    let (state, entries) = owner_serving();
-    let mut reader = Reader::default();
-    reader.accept(&sealed(1, &state, &entries), key_of).unwrap();
-    let kept = boots(&reader, host(WRITER_HOST)).to_vec();
-    let calls = Cell::new(0);
-    let refused = reader.accept(&bytes, |host| {
-        calls.set(calls.get() + 1);
-        key_of(host)
-    });
-    assert_eq!(
-        (refused, calls.get()),
-        (Err(ReportError::Schema { found: 6 }), 0)
-    );
-    assert_eq!(boots(&reader, host(WRITER_HOST)), kept);
-    assert_eq!(reader.seen.len(), 1);
+    a_sealed_report_of_an_earlier_schema_refuses(6, b"HRPT\0\x06", 48 + 226 + 509 + 32);
 }
 
 /// The four classes with the label the contract view gives each and the bits each sets among bits 3, 4 and 7 of the
