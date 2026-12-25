@@ -375,6 +375,7 @@ fn a_word_of_the_image_scan_given_twice_is_refused() {
 /// lines to its end leaves the file empty.
 #[test]
 fn a_stopped_scan_has_written_the_lines_it_found() {
+    use std::os::fd::AsRawFd;
     use std::os::unix::process::ExitStatusExt;
     let dir = scratch("stopped");
     let image = dir.join("sparse.img");
@@ -400,7 +401,12 @@ fn a_stopped_scan_has_written_the_lines_it_found() {
             .unwrap()
             .contains("\nrecord at 0 ")
     };
+    let hole = fs::File::open(&image).unwrap();
     while !found() && child.try_wait().unwrap().is_none() && Instant::now() < deadline {
+        // The scan's reads of the hole fill the page cache with zeroed pages, gibibytes a second on a file
+        // system that keeps them; each look drops them.
+        // SAFETY: `hole` is an open descriptor for the call's duration, and the advice takes no pointer.
+        unsafe { libc::posix_fadvise(hole.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
         std::thread::sleep(Duration::from_millis(20));
     }
     let _ = child.kill();
@@ -536,29 +542,6 @@ fn a_report_or_a_diagnostic_that_cannot_be_written_exits_2() {
         Some(2),
         "a report and its diagnostic that /dev/full refuses: {both:?}"
     );
-
-    let many = dir.join("many.img");
-    fs::write(&many, golden().repeat(64)).unwrap();
-    let whole = scan(&many);
-    let lines = String::from_utf8_lossy(&whole.stdout);
-    let ahead = lines.find("\nscanned ").expect("a summary line");
-    assert!(
-        ahead > 8192,
-        "premise: the record lines of 64 records pass the writer's 8,192-byte buffer: {ahead}"
-    );
-    let sink = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
-        .env_clear()
-        .args(["--image".as_ref(), many.as_os_str()])
-        .stdout(full())
-        .output()
-        .unwrap();
-    let stderr = String::from_utf8_lossy(&sink.stderr);
-    assert_eq!(
-        status(&sink),
-        Some(2),
-        "a record line that /dev/full refuses: {stderr}"
-    );
-    assert!(stderr.contains(": writing the report of "), "{stderr}");
     assert_eq!(fs::read(&image).unwrap(), golden());
     let _ = fs::remove_dir_all(&dir);
 }
@@ -613,6 +596,29 @@ fn a_report_at_the_file_size_limit_exits_2_and_not_by_the_limit_s_signal() {
         assert_eq!(status(&refused), Some(2), "{name}: {refused:?}");
         assert_eq!(fs::read(&report).unwrap(), b"", "{name}");
     }
+
+    // A write that fails behind the image's line: a limit of eight blocks takes that line, which the scan
+    // writes ahead of its first read, and not the record lines of 64 records.
+    let many = dir.join("many.img");
+    fs::write(&many, golden().repeat(64)).unwrap();
+    let whole = scan(&many).stdout.len();
+    assert!(
+        whole > 8192,
+        "premise: the report of 64 records passes eight blocks of 1,024 bytes: {whole}"
+    );
+    let words: [&OsStr; 3] = [words[0], "--image".as_ref(), many.as_os_str()];
+    let created = fs::File::create(&report).unwrap();
+    let output = limited("ulimit -f 8; exec \"$@\"", &words, created);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(status(&output), Some(2), "{output:?}");
+    assert!(stderr.contains(": writing the report of "), "{stderr}");
+    let held = fs::read(&report).unwrap();
+    let first = format!("image {many:?} ({} bytes)\n", 64 * UNIT);
+    assert!(
+        held.starts_with(first.as_bytes()) && held.len() > first.len() && held.len() < whole,
+        "the image's line and a part of the record lines stand: {} of {whole} bytes",
+        held.len()
+    );
     assert_eq!(fs::read(&image).unwrap(), golden());
     let _ = fs::remove_dir_all(&dir);
 }
