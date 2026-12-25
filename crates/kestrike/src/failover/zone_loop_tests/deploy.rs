@@ -6240,6 +6240,22 @@ fn a_reopen_over_a_latched_halt_abandons_a_restart_that_the_rebuild_s_log_leaves
     let cancel = cancel_identity(restart.id);
     assert_eq!(requests.len(), sent + 1);
     assert_eq!(requests[sent].operation, cancel);
+    let own = Kind::Transfer {
+        target: restart.host,
+    };
+    assert_eq!(
+        (requests[sent].kind, requests[sent].deadline_us),
+        (own, NonZeroU32::MIN)
+    );
+    let (shard, generation, attempts) = restart.shard;
+    assert_eq!(
+        (requests[sent].owner, requests[sent].shard),
+        (restart.host, shard)
+    );
+    assert_eq!(
+        (requests[sent].generation, requests[sent].attempts),
+        (generation, attempts)
+    );
 }
 
 /// The phase stands open under a host cap of two and no spacing when a restart's progress bound latches a halt

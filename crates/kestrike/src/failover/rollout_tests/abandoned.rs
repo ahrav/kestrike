@@ -56,6 +56,10 @@ fn another_operation_resumed(world: &mut World, action: &Action) {
     resumed_in_place(world, action, operation(0x55));
 }
 
+fn operation_draining(world: &mut World, action: &Action) {
+    world.entry(action.shard.0.get()).exit = exit(action.id, ExitStatus::Draining);
+}
+
 fn record_unread(world: &mut World, action: &Action) {
     world.unread.push(action.shard.0);
 }
@@ -105,13 +109,14 @@ fn an_abandoned_action_stays_in_the_flight_until_a_tick_reads_an_end_of_its_requ
 
 #[test]
 fn a_reading_short_of_an_end_keeps_an_abandoned_action_in_the_flight() {
-    let short: [(&str, Written); 6] = [
+    let short: [(&str, Written); 7] = [
         ("the cancel request received", cancel_received),
         ("a resume in a stale report", resumed_in_a_stale_report),
         ("a resume at another tenure", resumed_at_another_tenure),
         ("another operation resumed", another_operation_resumed),
         ("the record unread", record_unread),
         ("the host missing from the view", host_missing_from_the_view),
+        ("the abandoned operation draining", operation_draining),
     ];
     for (name, write) in short {
         let (mut gate, mut world, action) = abandoned_handoff();
@@ -286,4 +291,22 @@ fn an_exit_at_another_tenure_than_a_row_s_own_is_no_exit_of_that_row_or_of_its_c
     assert_eq!(flying(&gate, &mut world).1, 0);
     cancel_received(&mut world, &handoff);
     assert_eq!(flying(&gate, &mut world).1, 1);
+}
+
+#[test]
+fn a_successor_holds_no_slot_for_an_abandoned_action_whose_end_its_predecessor_read() {
+    let (mut gate, mut world, action) = abandoned_handoff();
+    cancel_resumed(&mut world, &action);
+    world.later(20);
+    let read = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(read.abandoned, []);
+    world.entry(1).exit = None;
+    let mut successor = Gate::new(bounds());
+    let rebuilt = successor.rebuild([], [], gate.handover(), world.now_us);
+    assert_eq!(rebuilt, Ok(()));
+    assert_eq!(successor.handover().abandoned(), [action]);
+    world.later(20);
+    let first = tick(&mut successor, &mut world, Vec::new());
+    assert_eq!(first.abandoned, []);
+    assert_eq!(flying(&successor, &mut world), (vec![], 0));
 }

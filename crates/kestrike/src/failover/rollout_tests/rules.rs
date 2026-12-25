@@ -106,7 +106,7 @@ fn an_abandoned_transfer_explains_no_later_owner_change() {
     assert_eq!(admitted_pairs(&first), [(1, 1)]);
     world.later(1);
     let id = operation(7);
-    resumed_in_place(&mut world, &first.admitted[0], id);
+    resumed_in_place(&mut world, &first.admitted[0], cancel_identity(id));
     let commands = vec![Command::Abandon { id }, handoff(&world, 2, 8)];
     let second = tick(&mut gate, &mut world, commands);
     assert_eq!(admitted_pairs(&second), [(2, 2)]);
