@@ -386,3 +386,32 @@ fn a_request_is_admitted_and_served_by_the_shard_whose_record_it_was_issued_over
         "the retirement clears the spare and retires its record"
     );
 }
+
+/// A recovering request across both shards. `Retirement::recovering` is admitted at its `(g, owner, E)` and at
+/// `E + 1`, the record that a bump leaves when it commits behind the request. That allowance is the issuing
+/// shard's alone: one recovering request of the first shard is admitted by that shard's record at `E` and at
+/// `E + 1`, and is refused the stale target by the second shard's record at both, each record equal to the
+/// first shard's in every field but the shard.
+#[test]
+fn a_recovering_request_is_admitted_at_e_and_at_e_plus_one_by_its_issuing_shard_alone() {
+    let issued = record_of(issuing());
+    let trigger = active_request(&issued).trigger().clone();
+    let request = Retirement::recovering(issuing(), issued.active, Target::of(&issued), trigger);
+    let request = request.unwrap();
+    for bumps in [0, 1] {
+        let at = |shard: Shard| ShardRecord {
+            attempts: issued.attempts + bumps,
+            ..record_of(shard)
+        };
+        assert_eq!(
+            request.admit(&at(issuing())),
+            Ok(Admitted::Flip),
+            "the issuing shard at E + {bumps}"
+        );
+        assert_eq!(
+            request.admit(&at(other())),
+            Err(Stale::Target),
+            "the other shard at E + {bumps}"
+        );
+    }
+}

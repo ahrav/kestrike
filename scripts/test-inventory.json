@@ -884,6 +884,7 @@
             "failover::record_tests::negative_control_a_decode_that_skips_the_crc_refuses_a_torn_sector_by_field",
             "failover::request_shard_tests::a_request_is_admitted_and_served_by_the_shard_whose_record_it_was_issued_over",
             "failover::request_shard_tests::a_request_issued_for_one_shard_is_refused_by_every_step_of_another_before_any_write",
+            "failover::request_shard_tests::a_recovering_request_is_admitted_at_e_and_at_e_plus_one_by_its_issuing_shard_alone",
             "failover::request_shard_tests::negative_control_an_admission_that_compares_no_shard_admits_another_shard_s_request",
             "failover::records::reach_tests::a_corrupted_format_4_record_refuses_or_re_encodes_its_bytes",
             "failover::records::reach_tests::a_format_4_record_encodes_its_golden_bytes",
