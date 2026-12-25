@@ -29,6 +29,38 @@ const POLL: f64 = 0.05;
 /// The recorded cases of a receipt that holds no `cases`.
 static NO_CASES: Value = Value::Array(Vec::new());
 
+/// The names of the two events a case that releases its binding prints, each with the digest of a
+/// mappings record's bytes as its detail: the record the case selected its device from, and the
+/// record its successful release consumed under the owner lock.
+const RELEASED_RECORDS: [&str; 2] = ["mappings-selected", "mappings-released"];
+
+/// Whether `entry` holds the evidence of a release of the record whose digest is `digest`: for each
+/// name of [`RELEASED_RECORDS`], exactly one `observed` event of that name whose `case` equals `id`,
+/// with a `detail` equal to `digest`. An `observed` that is no array holds no event.
+fn released_record(entry: &Object, id: &Value, digest: &Value) -> bool {
+    let events: &[Value] = match entry.get("observed") {
+        Some(Value::Array(events)) => events,
+        _ => &[],
+    };
+    RELEASED_RECORDS.iter().all(|name| {
+        let mut named = events.iter().filter_map(|event| match event {
+            Value::Object(event)
+                if matches!(event.get("name"), Some(Value::String(held)) if *held == *name)
+                    && event.get("case").is_some_and(|case| equal(case, id)) =>
+            {
+                Some(event)
+            }
+            _ => None,
+        });
+        match (named.next(), named.next()) {
+            (Some(event), None) => event
+                .get("detail")
+                .is_some_and(|detail| equal(detail, digest)),
+            _ => false,
+        }
+    })
+}
+
 /// The function checks `section` against `platforms`, `profile` and `role` and reports defects in this
 /// order. The caller has found `profile`, `role` and `section` to be objects. The function checks
 /// `platforms` and each member on access. The caller passes values that nest within
@@ -52,8 +84,10 @@ static NO_CASES: Value = Value::Array(Vec::new());
 ///   `path` reading as null and so equal to a null head of `command`; `inputs`
 ///   other than an object of strings; declared inputs the recorded `inputs` lack; the
 ///   [`declared_inputs_differ`] of the role's `env`; recorded inputs that neither the case nor the
-///   role's `env` declares, sorted; where the case's `inputs` holds a name of [`PATH_INPUTS`], no
-///   [`mappings_identity`] and then the [`function_gap`] of the row; where it holds `CHANNEL[0]`, no
+///   role's `env` declares, sorted; where the case's `inputs` or the role's `env` holds a name of
+///   [`PATH_INPUTS`], no [`mappings_identity`] or, where that identity holds, a `mappings_after`
+///   that is absent or other than the recorded `mappings.sha256`, but for the one null stated
+///   below, and then the [`function_gap`] of the row; where the case's `inputs` holds `CHANNEL[0]`, no
 ///   [`acknowledged_exchange`]; where the role's `after` is truthy, a falsy `ack`; a present `stop`;
 ///   a present `device_stop`, the lane's word that the stop of the case's device functions is
 ///   unproven, whatever its value;
@@ -66,7 +100,35 @@ static NO_CASES: Value = Value::Array(Vec::new());
 ///
 /// The missing and undeclared inputs iterate the case's `inputs`, by key, item or code point. The
 /// tests for a name of [`PATH_INPUTS`] and for `CHANNEL[0]` are membership in `inputs` as it stands: a
-/// key of an object, an equal item of an array, or a substring of a string.
+/// key of an object, an equal item of an array, or a substring of a string. A name of [`PATH_INPUTS`]
+/// is named as well where it is a key of the role's `env`: the lane gives a case the names of its
+/// role's `env` beside its own and takes the case's mappings file from them, so a path input selects
+/// that file whichever of the two declares it.
+///
+/// The lane reads a case's mappings file by its path ahead of the case, for `mappings`, and again
+/// behind it, for `mappings_after`: the digest it then finds, or null where it reads no digest, be it
+/// that no file stands there or that the read fails. A role that follows another waits for that
+/// role's readiness between the first read and the case's start, and a release and a bind inside
+/// that wait leave another file at the same path, on which the case then runs. So a
+/// `mappings_after` other than the recorded `mappings.sha256` is the defect, and so is an absent
+/// one: a receipt with no second read shows nothing of the file at the case's end.
+///
+/// One null is no defect. A case that names `KESTRIKE_RELEASE_STATE_DIR` and no `KESTRIKE_MAPPINGS`
+/// is taken as one that releases the binding of that directory, and a release that succeeds has
+/// unlinked the file. The null passes only with the case's own evidence of that release, which the
+/// lane records from the case's `observe: ` lines: among the entry's `observed`, exactly one event
+/// named `mappings-selected` and one named `mappings-released` whose `case` is the case's `id`,
+/// each with a `detail` equal to the recorded `mappings.sha256`. The case prints the first with the
+/// digest of the record it selected its device from and the second with the digest of the record
+/// its successful release consumed under the owner lock, so the two show that the case ran on, and
+/// released, the record the lane read ahead of it. A null with an event missing, repeated, of
+/// another case or of another digest is the defect.
+///
+/// The rule compares two reads by path and holds no more than they show. It finds a file that
+/// differs at the lane's second read. A file replaced and put back between the two reads passes it,
+/// and neither read is the case's own, so equal digests do not show which file a case that names
+/// `KESTRIKE_MAPPINGS` read. A null does not show that the file is gone, since a read that fails
+/// leaves it too.
 ///
 /// A case's duration limit is its `deadline` plus the poll of 0.05 plus [`OBSERVER_SECONDS`], plus its
 /// `grace` in a role that holds `kill`, summed in that order as doubles. A recorded `seconds` that is a
@@ -314,7 +376,8 @@ impl Context<'_> {
     ) -> Result<(), Text> {
         // `case_arguments` also requires `id`, so reading `id` here preserves the missing-field
         // failure.
-        let id = str_of(member(case, "the declared case", "id")?);
+        let declared_id = member(case, "the declared case", "id")?;
+        let id = str_of(declared_id);
         let mut say = |sentence: Text| defects.push(text!(id, " ", sentence));
         let read = |key: &str| keyed(Some(entry), key);
         let command = read("command");
@@ -394,13 +457,28 @@ impl Context<'_> {
             ));
         }
         let holds = |name: &str| shape::contains(names, name).map_err(|fault| shaped(at, &fault));
-        let names_path = PATH_INPUTS
-            .iter()
-            .try_fold(false, |found, input| Ok::<_, Text>(found || holds(input)?))?;
-        if names_path && !mappings_identity(entry)? {
+        let pinned = |name: &str| matches!(self.role.get("env"), Some(Value::Object(env)) if env.get(name).is_some());
+        let selects = |name: &str| Ok::<_, Text>(holds(name)? || pinned(name));
+        let [mappings, state_directory] = PATH_INPUTS;
+        let names_mappings = selects(mappings)?;
+        let names_path = names_mappings || selects(state_directory)?;
+        let identified = names_path && mappings_identity(entry)?;
+        if names_path && !identified {
             say(text!(
                 "records no mappings identity for the mappings file its inputs name"
             ));
+        }
+        if identified {
+            let before = keyed(shape::object(read("mappings")).ok(), "sha256");
+            let after = read("mappings_after");
+            let released = !names_mappings
+                && matches!(entry.get("mappings_after"), Some(Value::Null))
+                && released_record(entry, declared_id, before);
+            if !released && !equal(after, before) {
+                say(text!(
+                    "names a mappings file that has another digest at the case's end than before it, or none"
+                ));
+            }
         }
         if names_path && let Some(gap) = function_gap(self.name, self.row, entry)? {
             say(gap);
