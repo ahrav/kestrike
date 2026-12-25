@@ -2266,46 +2266,75 @@ mod scan_tests {
         }
     }
 
-    /// A scan that stops at any of its reads has written what the rule says. Each read moves the clock one
-    /// second. At each read inside the first stride the output holds the image's line alone, written ahead of
-    /// the first read, and from the first read past the stride on it holds the record's line as well: a scan
-    /// that kept its lines to its end fails there, and one that wrote each line when it had it fails inside
-    /// the first stride. With the clock still, no read finds the record's line written, and the whole output
-    /// is the same. Each scan takes four readings of its clock, at the three strides and at the root slots'
-    /// read behind them: a scan that read its clock at every read takes one for each read.
+    /// A scan that stops at any of its reads has written what the rule says. The image is a record at offset 0,
+    /// a second record at the first stride and zeros to four strides, and each read moves the clock one second.
+    /// At each read inside the first stride the output holds the image's line alone, written ahead of the first
+    /// read. From the first read at the stride on it holds the first record's line as well, and from the first
+    /// read at the second stride on the second record's: a scan that kept its lines to its end fails at the
+    /// first stride, one that wrote each line when it had it fails inside the first stride and inside the
+    /// second, and one that wrote at its first due reading alone fails at the second stride. With the clock
+    /// still, no read finds a record's line written, and the whole output is the same. Each scan takes four
+    /// readings of its clock, at the three strides and at the root slots' read behind them: a scan that read
+    /// its clock at every read takes one for each read.
     #[test]
     fn a_scan_has_written_at_each_read_the_lines_it_held_one_hold_and_one_stride_before() {
-        let bytes = record_and_zeros();
-        let record = |written: &str| {
+        let mut bytes = record_and_zeros();
+        let stride = CLOCK_STRIDE as usize;
+        bytes[stride..stride + BODY.len()].copy_from_slice(BODY);
+        // Whether `written` is the image's line and the lines of the first `records` records, in order.
+        let holds = |written: &str, records: usize| {
             let lines: Vec<&str> = written.lines().collect();
-            lines.len() == 2 && lines[0] == "image" && lines[1].starts_with("record at 0 ")
+            let found = ["record at 0 ", "record at 65536 "];
+            lines.len() == 1 + records
+                && lines[0] == "image"
+                && lines[1..]
+                    .iter()
+                    .zip(found)
+                    .all(|(line, record)| line.starts_with(record))
         };
 
         let moving = scan(&bytes, Duration::from_secs(1), None, usize::MAX);
         assert_eq!(moving.ended, Ok(()));
-        let stride = moving
-            .reads
-            .iter()
-            .position(|(offset, ..)| *offset >= CLOCK_STRIDE)
-            .expect("a read past the first stride");
+        let at = |from: u64| {
+            moving
+                .reads
+                .iter()
+                .position(|(offset, ..)| *offset >= from)
+                .expect("a read at the stride")
+        };
+        let (first, second) = (at(CLOCK_STRIDE), at(2 * CLOCK_STRIDE));
         assert!(
-            stride > 1,
-            "premise: the record's reads stand ahead of the first stride"
+            first > 1 && second > first + 1,
+            "premise: each record's reads stand ahead of the stride behind it"
         );
-        for (offset, _, held) in &moving.reads[..stride] {
+        for (offset, _, held) in &moving.reads[..first] {
             assert_eq!(
                 held, "image\n",
                 "at the read at {offset}, inside the first stride"
             );
         }
-        for (offset, _, held) in &moving.reads[stride..] {
+        for (offset, _, held) in &moving.reads[first..second] {
             assert!(
-                record(held),
-                "at the read at {offset}, a second and a stride on: {held}"
+                holds(held, 1),
+                "at the read at {offset}, a second and a stride on, inside the second stride: {held}"
+            );
+        }
+        for (offset, _, held) in &moving.reads[second..] {
+            assert!(
+                holds(held, 2),
+                "at the read at {offset}, from the second stride on: {held}"
             );
         }
         assert!(
-            moving.written.starts_with("image\nrecord at 0 "),
+            holds(
+                &moving
+                    .written
+                    .lines()
+                    .take(3)
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                2
+            ),
             "{}",
             moving.written
         );
@@ -2313,7 +2342,7 @@ mod scan_tests {
             moving
                 .written
                 .lines()
-                .nth(2)
+                .nth(3)
                 .is_some_and(|line| line.starts_with("scanned [0, 262144) ")),
             "{}",
             moving.written
