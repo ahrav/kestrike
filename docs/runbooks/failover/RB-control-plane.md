@@ -598,7 +598,8 @@
   `it belongs to a user other than root and this process's user` or
   `its group or others may write it`, the run ended at that check, ahead of the one that reads the other
   permissions: an account that is neither root nor `{reconciler_user}` owned the key file at the run, or its
-  group or others could write it, and the line shows nothing of who could read it. The report to
+  mode granted its group or others a permission to write it, and the line shows nothing of who could read
+  it. The report to
   `{escalation_security}` and `{key_custodian}` is owed for every such line, each of the three, on the
   directory file and on the status key file, as a file
   that may have been readable, whatever owner and mode the reading shows now; it goes beside the routing of

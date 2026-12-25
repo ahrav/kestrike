@@ -153,6 +153,7 @@
               {"before": "By that routing, every line of those two files other than the first of the three"}],
    "order": ["it does not show that the run, or any other process, read the file",
              "Where the line reads `it belongs to a user other than root and this process's user` or `its group or others may write it`, the run ended at that check",
+             "or its mode granted its group or others a permission to write it, and the line shows nothing of who could read it",
              "The report to `{escalation_security}` and `{key_custodian}` is owed for every such line, each of the three, on the directory file and on the status key file",
              "whatever owner and mode the reading shows now"]},
   {"case": "a_committed_control_plane_runbook_owes_the_exposure_report_under_each_line_on_a_key_file_s_owner_and_permissions",
