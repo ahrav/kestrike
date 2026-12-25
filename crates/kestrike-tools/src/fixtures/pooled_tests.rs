@@ -1437,9 +1437,6 @@ fn a_start_that_stays_out(name: &str, start: &str, planted: bool) {
     );
 }
 
-/// The case holds a child of another thread ahead of its program for the reap limit of the cut.
-/// Such a child holds each start through `fork` of its process whose child's end of the socket
-/// pair it inherited, so the case runs in a process of its own.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_start_that_stays_out_is_reported_and_starts_no_job_once_released() {
@@ -1485,6 +1482,9 @@ fn negative_control_a_role_whose_last_assertion_fails_fails_the_case_that_starte
     }
 }
 
+/// The case holds a child of another thread ahead of its program for the reap limit of the cut.
+/// Such a child holds each start through `fork` of its process whose child's end of the socket
+/// pair it inherited, so the case runs in a process of its own.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_start_that_stays_out_starts_no_job_beside_a_child_that_holds_the_writers_descriptors() {
