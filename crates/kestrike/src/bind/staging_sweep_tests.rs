@@ -930,3 +930,48 @@ fn the_sweep_leaves_a_whole_file_at_a_record_s_displaced_name_and_reports_nothin
         assert_eq!(reached, removal, "{sweep}: one unlink, the staging file's");
     }
 }
+
+/// The owner lock's `acquire` does nothing of its own at a record's displaced name. A whole mappings record
+/// of the caller's user with one link stands under `mappings.displaced`, the name an exchanging write of
+/// that record would leave a displaced entry under, in a directory that holds no staged entry. `acquire`
+/// returns the lock with an empty sweep report, as it does in a directory that holds no such file, and the
+/// file keeps its bytes and its inode.
+#[test]
+fn the_owner_lock_s_acquire_leaves_a_whole_file_at_a_record_s_displaced_name_and_ends_as_without_it()
+ {
+    let _live = super::fixture::Live::enter();
+    let whole = mappings_bytes();
+    let [beside, plain] = ["displaced-acquire", "displaced-acquire-control"].map(scratch);
+    let displaced = beside.join("mappings.displaced");
+    private(&displaced, &whole);
+    let stood = fs::metadata(&displaced).unwrap().ino();
+    let acquired = |dir: &Path| {
+        let kept = OwnerLock::acquire(dir).map(|mut lock| reports(&lock.take_kept()));
+        (kept.map_err(|error| error.kind()), listed(dir))
+    };
+    let (ended, control) = (acquired(&beside), acquired(&plain));
+    let left = (
+        fs::read(&displaced).ok().map(|held| held == whole),
+        fs::metadata(&displaced).ok().map(|meta| meta.ino()),
+    );
+    for dir in [beside, plain] {
+        fs::remove_dir_all(dir).unwrap();
+    }
+    let free = |names: &[&str]| {
+        let names: Vec<String> = names.iter().map(ToString::to_string).collect();
+        (Ok(Vec::<String>::new()), names)
+    };
+    assert_eq!(
+        left,
+        (Some(true), Some(stood)),
+        "the displaced name's file: its bytes and its inode"
+    );
+    assert_eq!(
+        (ended, control),
+        (
+            free(&["bind.lock", "mappings.displaced"]),
+            free(&["bind.lock"])
+        ),
+        "(beside the file, without it): the sweep's report and the directory's names"
+    );
+}
