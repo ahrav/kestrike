@@ -9363,6 +9363,15 @@ fn a_start_passes_over_a_candidate_whose_directory_instance_an_entry_binds() {
     };
     assert_eq!(reserves(&scene(OWNER).plan()), [(1, 12)], "control");
     assert_eq!(reserves(&scene(12).plan()), [(1, 16)]);
+    let ended = |bound: u64| {
+        let mut scene = scene(OWNER);
+        let active = &mut scene.shards[0].active;
+        pinned_ended(active, 223);
+        active.events.last_mut().unwrap().instance = Some(instance(bound));
+        reserves(&scene.plan())
+    };
+    assert_eq!(ended(223), [(1, 12)], "control");
+    assert_eq!(ended(12), [(1, 16)], "an ended entry binds the instance");
 }
 
 #[test]

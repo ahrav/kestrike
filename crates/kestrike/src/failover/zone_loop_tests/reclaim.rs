@@ -6738,50 +6738,64 @@ fn the_record_writers_under_a_lowered_pair_cap_reach_it() {
 
 #[test]
 fn a_first_record_reads_the_listing_a_step_of_its_tick_read_behind_the_survey() {
-    let mut cell = Cell::new(6, 2);
-    let unlanded = [AttachFault::Unlanded; 64];
-    cell.fixture.world.faults.attach.extend(unlanded);
-    let stray = run_stray(&mut cell);
-    cell.fixture.world.attach(volume(2), stray);
-    let attaching = |step: &Step| matches!(*step, Step::Attach { shard: of, .. } if of == shard(1));
-    let recording =
-        |step: &Step| matches!(*step, Step::RecordAttach { shard: of, .. } if of == shard(2));
-    cell.planned(attaching);
-    assert!(parked(&cell.survey(), 2));
-    let owner = cell.shard(2).owner;
-    let taken: Vec<Host> = [1, 2]
-        .iter()
-        .flat_map(|&n| hosts_of(&cell.volume(n)))
-        .collect();
-    let third = (1..=6).map(host).find(|at| !taken.contains(at)).unwrap();
-    cell.fixture.world.detach(volume(2), stray);
-    plant_volume(&cell, 2, |held| {
-        held.events.push(AttachmentEvent {
-            seq: held.next,
-            kind: EventKind::Ended,
-            host: third,
-            era: ERA,
-            instance: Some(instance(third.get())),
+    for garbled in [false, true] {
+        let mut cell = Cell::new(6, 2);
+        let unlanded = [AttachFault::Unlanded; 64];
+        cell.fixture.world.faults.attach.extend(unlanded);
+        let stray = run_stray(&mut cell);
+        cell.fixture.world.attach(volume(2), stray);
+        let attaching =
+            |step: &Step| matches!(*step, Step::Attach { shard: of, .. } if of == shard(1));
+        let recording =
+            |step: &Step| matches!(*step, Step::RecordAttach { shard: of, .. } if of == shard(2));
+        cell.planned(attaching);
+        assert!(parked(&cell.survey(), 2));
+        let owner = cell.shard(2).owner;
+        let taken: Vec<Host> = [1, 2]
+            .iter()
+            .flat_map(|&n| hosts_of(&cell.volume(n)))
+            .collect();
+        let third = (1..=6).map(host).find(|at| !taken.contains(at)).unwrap();
+        cell.fixture.world.detach(volume(2), stray);
+        plant_volume(&cell, 2, |held| {
+            held.events.push(AttachmentEvent {
+                seq: held.next,
+                kind: EventKind::Ended,
+                host: third,
+                era: ERA,
+                instance: Some(instance(third.get())),
+            });
+            held.next += 1;
         });
-        held.next += 1;
-    });
-    cell.fixture.world.attach(volume(2), instance(third.get()));
-    let survey = cell.survey();
-    let steps = &survey.plan().steps;
-    let detaching = |step: &Step| matches!(*step, Step::Detach { shard: of, .. } if of == shard(2));
-    let found = |wanted: &dyn Fn(&Step) -> bool| steps.iter().position(wanted);
-    assert!(found(&attaching) < found(&recording), "{steps:?}");
-    assert!(
-        found(&attaching).is_some() && found(&detaching).is_some(),
-        "{steps:?}"
-    );
-    cell.fixture.world.attach(volume(2), stray);
-    let before = cell.volume(2);
-    let outcomes = cell.actuate(&survey);
-    let waits = Verdict::Wait(Reason::RowUnlisted);
-    assert_eq!(recorded(&outcomes, 2), [waits], "{outcomes:?}");
-    assert_eq!(cell.volume(2), before);
-    assert_eq!(bound(&cell, 2, owner), None);
+        cell.fixture.world.attach(volume(2), instance(third.get()));
+        let survey = cell.survey();
+        let steps = &survey.plan().steps;
+        let detaching =
+            |step: &Step| matches!(*step, Step::Detach { shard: of, .. } if of == shard(2));
+        let found = |wanted: &dyn Fn(&Step) -> bool| steps.iter().position(wanted);
+        assert!(found(&attaching) < found(&recording), "{steps:?}");
+        assert!(
+            found(&attaching).is_some() && found(&detaching).is_some(),
+            "{steps:?}"
+        );
+        let waits = match garbled {
+            false => {
+                cell.fixture.world.attach(volume(2), stray);
+                Verdict::Wait(Reason::RowUnlisted)
+            }
+            true => {
+                let mut rows = cell.fixture.world.volumes.iter_mut();
+                let row = rows.find(|row| row.volume == volume(2)).unwrap();
+                row.attachments.push("no instance".to_owned());
+                Verdict::Wait(Reason::Unlisted)
+            }
+        };
+        let before = cell.volume(2);
+        let outcomes = cell.actuate(&survey);
+        assert_eq!(recorded(&outcomes, 2), [waits], "{outcomes:?}");
+        assert_eq!(cell.volume(2), before);
+        assert_eq!(bound(&cell, 2, owner), None);
+    }
 }
 
 #[test]

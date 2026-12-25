@@ -2225,7 +2225,8 @@ impl<'a> Zone<'a> {
             freed.active.pairs.retain(|held| !pinned(held));
         }
         let surveyed = self.view.listing(record.active);
-        let released = detach_ready(&freed.active, host, &self.peers).filter(|&(at, _)| at == seq);
+        let ended = &freed.active;
+        let released = detach_ready(ended, host, &self.peers).filter(|&(at, _)| at == seq);
         let detached = released.zip(surveyed).map(|((_, left), ids)| {
             let entry = freed
                 .active
@@ -2237,11 +2238,13 @@ impl<'a> Zone<'a> {
             ids.iter().filter(stays).cloned().collect::<Vec<String>>()
         });
         let listing = detached.as_deref().or(surveyed);
+        let copy = &freed.active;
+        let owner = record.owner;
         let admits = |host: Host| {
             let row = self.view.directory.host(host);
             row.zip(listing).is_some_and(|(row, listing)| {
-                let fill = self.fill(&freed.active, listing);
-                !self.parks(&fill, &freed.active, record.owner, row, listing)
+                let fill = self.fill(copy, listing);
+                !self.parks(&fill, copy, owner, row, listing)
             })
         };
         let failed = |host| self.slot_failed(records, host);
