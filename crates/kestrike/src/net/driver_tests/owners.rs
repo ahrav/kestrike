@@ -720,6 +720,7 @@ fn an_invalidate_whose_first_endpoint_spent_its_request_numbers_is_sent_by_the_n
         });
         scene.driver.client_mut().seed_invalidate_request(u64::MAX);
         let (before, now) = (scene.driver.record_of(0), scene.now());
+        assert!(before.up(), "premise: the first endpoint's record reads up");
         let asked = Request::Invalidate { low: 1, high: 1 };
         let id = scene.submit(key(100), asked, &[], 400_000);
         scene.round();

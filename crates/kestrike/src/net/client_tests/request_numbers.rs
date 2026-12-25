@@ -8,13 +8,19 @@ use crate::net::client::PutRefused;
 /// The key every invalidate of these cases names.
 const NAMED: [u8; 32] = [7; 32];
 
-/// The final offer and the calls behind it. The offer that takes `u64::MAX` is one send call and returns that number where the transport takes its frame, and `RequestPressure` where the transport takes none, `taken` saying which. Either way the number is used: the next call, with the transport ready, is refused `RequestNumbersSpent` and reaches no send call, and a call whose interval is reversed still reads `Interval`, the last of the refusals that stand ahead of the count. The session's send sequence stands one draw behind the final offer's, so no refused call took one. A later session leaves the count where it stood: the first invalidate under it is refused alike, with no send call.
+/// The final offer and the calls behind it. The offer that takes `u64::MAX` is one send call and returns that number where the transport takes its frame, and `RequestPressure` where the transport takes none, `taken` saying which. Either way the number is used: the next call, with the transport ready, is refused `RequestNumbersSpent` and reaches no send call. The one INVALIDATE on the link is the frame the transport took, with `u64::MAX` as its request field under the final offer's send sequence. The refusals that stand come ahead of the count, the first and the last of them read here: a client at the count's last value with no session reads `NoSession`, and a call whose interval is reversed reads `Interval`. The session's send sequence stands one draw behind the final offer's, so no refused call took one. A later session leaves the count where it stood: the first invalidate under it is refused alike, with no send call.
 fn the_last_request_number_is_used_once(taken: bool) {
     let (pool, releases) = (receive_pool(), releases());
     let (client_end, mut owner_end, net) = network(64, 8384, 41, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![]);
     let (transport, limits) = Throttled::new(client_end);
     let mut client = client(&pool, &releases, transport);
+    client.seed_invalidate_request(u64::MAX);
+    assert_eq!(
+        client.invalidate(NAMED, 3, 5),
+        Err(PutRefused::NoSession),
+        "a client with no session reads so whatever its count"
+    );
     client.session(0);
     let turn = drive(
         &mut client,
@@ -39,7 +45,7 @@ fn the_last_request_number_is_used_once(taken: bool) {
     } else {
         Err(PutRefused::RequestPressure)
     };
-    assert_eq!(last, used, "the final offer carries the last number");
+    assert_eq!(last, used, "the final offer's result");
     assert_eq!(calls(), offered + 1, "the final offer is one send call");
 
     let spent = Err(PutRefused::RequestNumbersSpent);
@@ -51,6 +57,15 @@ fn the_last_request_number_is_used_once(taken: bool) {
         "the refusals that stand come ahead of the count"
     );
     assert_eq!(calls(), offered + 1, "a refused call reaches no send call");
+    // What stands on the link toward the owner: the frame the transport took, and none where it took none.
+    let mut in_flight = sent_frames(&net);
+    in_flight.retain(|frame| frame.0 == Kind::Invalidate);
+    let carried = [(Kind::Invalidate, u64::MAX, drawn + 1)];
+    assert_eq!(
+        in_flight,
+        carried[..usize::from(taken)],
+        "the one INVALIDATE carries the last number under the final offer's send sequence"
+    );
     assert_eq!(
         client.sessions_mut().take_sequence(PeerId(0)),
         Ok(drawn + 2),

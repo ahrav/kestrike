@@ -479,7 +479,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
                                     Offered::Waits => break true,
                                     Offered::Refused(shown) => Some(shown),
                                     // Spent request numbers show the policy nothing: the invalidate walks on as past any refusal with nothing sent, and the endpoint's session stands.
-                                    Offered::Spent => None,
+                                    Offered::NumbersSpent => None,
                                 }
                             };
                             if let Some(shown) = shown {
@@ -623,7 +623,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         &self.clients[0]
     }
 
-    /// The engine client of endpoint 0, for a test that spends its session's send sequence.
+    /// The engine client of endpoint 0, for a test that sets its session's send sequence or the request field of its last INVALIDATE.
     #[cfg(test)]
     pub(super) fn client_mut(&mut self) -> &mut Client<'m, Port<'m, D>> {
         &mut self.clients[0]

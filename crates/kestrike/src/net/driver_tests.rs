@@ -2284,7 +2284,7 @@ fn an_operation_waits_for_engine_room_and_ends_owner_unavailable_where_admission
     );
 }
 
-/// An invalidate whose client has spent its request numbers ends `OwnerUnavailable` in the turn that offers it, once and unsent, and the client goes on serving. The request field of the client's last INVALIDATE stands at `u64::MAX` under an active session, and the owner takes no turn, so what the driver sends stands on the link. An invalidate and a get are submitted together. The turn behind them writes the invalidate's one terminal, never admitted and decided by no endpoint, at its own time, and admits the get; the link carried no datagram in it, and the session policy's record, the session's epoch, the engine's state and the HELLOs sent stand as they stood, since the refusal is no sign of a lost or silent owner and opens nothing. The next turn sends the get's frame, and no INVALIDATE stands toward the owner. The owner then answers the get, and no result is counted late.
+/// An invalidate whose client has spent its request numbers ends `OwnerUnavailable` in the turn that offers it, once and unsent, and the client goes on serving. The request field of the client's last INVALIDATE stands at `u64::MAX` under an active session, and the owner takes no turn, so what the driver sends stands on the link. An invalidate and a get are submitted together. The turn behind them writes the invalidate's one terminal, never admitted and decided by no endpoint, at its own time, and admits the get; the link carried no datagram in it, and the session policy's record, the session's epoch, the engine's state and the HELLOs sent stand as they stood, since the refusal is no sign of a lost or silent owner and opens nothing. The next turn sends the get's frame, no INVALIDATE stands toward the owner, and the record, the session and the HELLOs still stand as they stood, so no opening followed. The owner then answers the get, and no result is counted late.
 #[test]
 fn an_invalidate_whose_client_spent_its_request_numbers_ends_owner_unavailable_once() {
     scene(0x5BE, |mut scene| {
@@ -2297,6 +2297,7 @@ fn an_invalidate_whose_client_spent_its_request_numbers_ends_owner_unavailable_o
             (scene.driver.record(), session, scene.hellos.len())
         };
         let (before, carried) = (stood(&scene), scene.net.borrow().carried());
+        assert!(before.0.up(), "premise: the policy's record reads up");
         let now = scene.now();
         let asked = Request::Invalidate { low: 0, high: 9 };
         let invalidate = scene.submit(key(1), asked, &[], 40_000);
@@ -2330,6 +2331,7 @@ fn an_invalidate_whose_client_spent_its_request_numbers_ends_owner_unavailable_o
             toward_owner.contains(&Kind::Get) && !toward_owner.contains(&Kind::Invalidate),
             "the get's frame stands toward the owner and no INVALIDATE: {toward_owner:?}"
         );
+        assert_eq!(stood(&scene), before, "no opening followed the refusal");
         scene.silent = false;
         let terminal = scene.end(get, 100);
         assert_eq!(

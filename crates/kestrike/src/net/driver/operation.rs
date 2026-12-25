@@ -817,7 +817,7 @@ impl Operation {
                 .map(|id| Engine::Put { id, supplied: 0 })
                 .map_err(refused),
             Request::Invalidate { low, high } => match client.invalidate(self.key, low, high) {
-                Err(PutRefused::RequestNumbersSpent) => return Offered::Spent,
+                Err(PutRefused::RequestNumbersSpent) => return Offered::NumbersSpent,
                 offered => offered
                     .map(|request| Engine::Invalidate { request })
                     .map_err(refused),
@@ -845,5 +845,5 @@ pub(super) enum Offered {
     /// The engine refused it unsent, for no session or no route, which the session policy is shown.
     Refused(Signal),
     /// The engine refused an invalidate unsent because its client has spent its request numbers. The session policy is shown nothing: the session stands, and no opening restores the numbers.
-    Spent,
+    NumbersSpent,
 }
