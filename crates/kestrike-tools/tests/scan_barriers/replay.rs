@@ -218,7 +218,7 @@ pub(super) fn repository(case: &Path, top: &Path) {
         ][..],
     ] {
         let mut command = Command::new("/usr/bin/git");
-        command
+        crate::git_support::unmaintained(&mut command)
             .arg("-C")
             .arg(top)
             .args(words)
