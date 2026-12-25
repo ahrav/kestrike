@@ -123,7 +123,8 @@
 //!   approved modules on aarch64, whose mmap sets the guest mapping's
 //!   memory type.
 //! - Each owner is one state directory, named by `--state-dir`, holding its
-//!   [`OwnerLock`] and its mappings file; one owner per volume and N owners
+//!   [`OwnerLock`], its mappings file and, while one stands, the mark of the
+//!   boot ([`BOOT_MARK_NAME`]); one owner per volume and N owners
 //!   per host use N directories. Binding, release and the owner's run
 //!   serialize on their directory's lock, which the owner holds for its whole
 //!   run, so a second owner binds and releases its own devices while the
@@ -271,6 +272,9 @@ mod behind_open_tests;
 mod binder;
 #[cfg(test)]
 mod binder_tests;
+mod boot_mark;
+#[cfg(test)]
+mod boot_mark_tests;
 #[cfg(test)]
 mod capture_closing_tests;
 #[cfg(test)]
@@ -472,6 +476,7 @@ pub use binder::{
     private_state_dir, shell_word,
 };
 pub(crate) use binder::{Trusted, VFIO, private_canonical_outside_proc};
+pub use boot_mark::{BOOT_MARK_NAME, BootMark, BootMarkRefusal, MarkedBoot};
 pub(crate) use eni::ENA_PCI;
 pub use eni::{Eni, EniClass, EniClasses, EniError, NetState, is_eni_id};
 pub use held_directory::reaches_held;
