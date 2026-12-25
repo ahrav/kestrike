@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-no-holder-park-publishes-its-parked-status-fresh-request-carries-its-entry",
+  "kind": "contract-change",
+  "changed": "Two clauses of the invariant of no-holder-park-publishes-its-parked-status, on the parks beside the no-holder park; every other word of the invariant stands as it was, and the no-holder park, its status, its page and the fleet's rule on it are unchanged. First, \"another shard's name on the volume record, read at the role read or behind it, and a fresh request to retire, publish their entryless parked status\" reads \"another shard's name on the volume record, read at the role read or behind it, publishes its entryless parked status, and a fresh request to retire publishes the parked status of its request, which carries that request's entry and its target (a-incarnation-ends-through-one-exit)\". Second, \"no status of any of these parks carries a flip request or a target\" reads \"no status of any of these parks carries a flip request, none but the fresh request's carries a target\". The row of only_a_restart_refused_for_want_of_a_holder_parks_on_a_status_that_carries_its_refusal for a fresh acquisition whose connect refuses expects the parked status of that request in each of the park's four periods, compared whole with one written out on the report cases' fixture, where it expected an entryless parked status; the case counts the statuses that carry a target, four for that row and none for each other, where it asserted that none carried one, and still asserts that no status of the ten parks carries a flip flag and that hold-no-holder fires for the no-holder park alone.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "no-holder-park-publishes-its-parked-status"
+  }
+}

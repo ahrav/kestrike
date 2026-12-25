@@ -245,6 +245,9 @@ enum Publishes {
     StartingAlone,
     EntrylessParked(Label),
     UnheldParked,
+    /// The parked status of a fresh acquisition's request to retire, which carries the request's entry and its
+    /// target.
+    RequestParked,
 }
 
 fn names_another_shard(store: &Shared) {
@@ -348,7 +351,7 @@ type ParkRow = (
 
 #[test]
 fn only_a_restart_refused_for_want_of_a_holder_parks_on_a_status_that_carries_its_refusal() {
-    use Publishes::{EntrylessParked, StartingAlone, UnheldParked};
+    use Publishes::{EntrylessParked, RequestParked, StartingAlone, UnheldParked};
     let plain: Customize = |_, drive| drive;
     let refused_connect: Customize = |_, drive| Drive {
         refused: Some(SpdkAttachError::Connect),
@@ -431,7 +434,7 @@ fn only_a_restart_refused_for_want_of_a_holder_parks_on_a_status_that_carries_it
             World::fresh,
             refused_connect,
             "Retire(",
-            EntrylessParked(Label::Retire),
+            RequestParked,
         ),
     ];
     let (shard, holder) = (inputs().shard(), *inputs().holder());
@@ -462,6 +465,7 @@ fn only_a_restart_refused_for_want_of_a_holder_parks_on_a_status_that_carries_it
             StartingAlone => vec![vec![starting], vec![], vec![], vec![]],
             EntrylessParked(label) => vec![vec![entryless(label)]; 4],
             UnheldParked => vec![vec![unheld_parked(&holder, run(2))]; 4],
+            RequestParked => vec![vec![refused_connect_request(&world.store)]; 4],
         };
         let took: Vec<Vec<Status>> = (turns.borrow().iter())
             .map(|turn| turn.took.clone())
@@ -473,13 +477,12 @@ fn only_a_restart_refused_for_want_of_a_holder_parks_on_a_status_that_carries_it
         let carries = publishes == UnheldParked;
         assert_eq!(checked.iter().any(unheld), carries, "{name}");
         assert_eq!(pages, carries, "{name}: the page fires for this park alone");
-        let asks = |status: &Status| {
-            status.target.is_some() || status.entry.is_some_and(|entry| entry.flip)
-        };
-        assert!(
-            !took.concat().iter().any(asks),
-            "{name}: a flip or a target"
-        );
+        let took = took.concat();
+        let flips = |status: &Status| status.entry.is_some_and(|entry| entry.flip);
+        assert!(!took.iter().any(flips), "{name}: a flip request");
+        let targets = took.iter().filter(|status| status.target.is_some());
+        let requests = if publishes == RequestParked { 4 } else { 0 };
+        assert_eq!(targets.count(), requests, "{name}: a target");
         if !carries {
             continue;
         }

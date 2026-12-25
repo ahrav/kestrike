@@ -34,7 +34,8 @@
 //!   hands over where its setup returns (`setup_fault_status`), and a hold short of `Live`
 //!   over a root of an unsupported version, which `ended_short` hands over (`unsupported_status`). A hand-over
 //!   that failed on every try comes back in [`Unbrought::unpublished`]. Every other end of a bring-up publishes
-//!   nothing.
+//!   nothing. A request to retire is among them: `ended_short` builds its parked status from the owner in
+//!   custody and returns it in [`Unbrought::requested`], for the park to publish (REQUEST-PARK in `recover`).
 //! - DECIDE-BEFORE-HAND-OVER: before it builds a held load's final status, [`bring_up`] takes the cold fallback's
 //!   verdict ([`fallback::verdict`](super::fallback::verdict)) from the owner in its custody and returns it in
 //!   [`Unbrought::verdict`]. [`fall_back`](super::fallback::fall_back) moves a retained final status to
@@ -71,7 +72,8 @@ use super::fallback::{Decided, Verdict, verdict};
 use super::gate::HostGate;
 use super::link::{Run, Status, StatusCell};
 use super::recover::{
-    Role, Tenure, hand_over, held_load_status, setup_fault_status, survey, unsupported_status,
+    Role, Tenure, hand_over, held_load_status, setup_fault_status, short_request_status, survey,
+    unsupported_status,
 };
 use super::renewal::Renewal;
 use crate::entropy::{EntropyError, nonce_from, os_entropy};
@@ -167,6 +169,10 @@ pub struct Unbrought<'s, 'a, 'm, P: Platform, D: Disk, T> {
     /// it keeps the fault it ended with here, as [`cause::Cause::Exit`], beside its exit [`Rerun::Unwound`]. A refused facade issue, registration, owner start or coverage install reaches the result
     /// as the text of its [`Exit::Fault`] alone, and an end short of `Live` is named by the exit and the custody.
     pub cause: Option<cause::Cause>,
+    /// The parked status of a bring-up that ended with a request to retire (REQUEST-PARK in
+    /// [`recover`](mod@super::recover)), built from the owner in custody and published by nothing here: the park
+    /// behind this end publishes it, where the end's settling keeps the exit. `None` for every other end.
+    pub requested: Option<Status>,
     /// The final status [`bring_up`] retains under a verdict of [`Verdict::Drop`] until
     /// [`fall_back`](super::fallback::fall_back) settles it.
     withheld: Option<Box<Status>>,
@@ -392,7 +398,10 @@ where
 /// [`Unbrought::unpublished`] (HELD-LOAD). A hold with no refused load over a root of an unsupported version
 /// builds its final status at `at` and hands it over the same way, under the phase the duties' publication
 /// states for the owner's authority state (EARLY-END); the fallback's verdict drops no checkpoint behind such a
-/// root. If the verdict unwinds, `ended_short` returns
+/// root. A request to retire hands nothing over: `ended_short` builds its parked status, dated at `at`, from the
+/// tenure, the authority and the metadata outcome the owner in custody reads, and returns it in
+/// [`Unbrought::requested`] (REQUEST-PARK in [`recover`](mod@super::recover)). If the verdict unwinds,
+/// `ended_short` returns
 /// `Exit::Rerun(Rerun::Unwound)` in [`Unbrought::exit`] before building the final status.
 ///
 /// [`bring_up`] calls `ended_short` after its loop. A caller that drives [`turn_up`] directly calls `ended_short`
@@ -414,6 +423,7 @@ where
         custody: Custody::Owner(Box::new(owner)),
         unpublished: None,
         cause: None,
+        requested: None,
         withheld: None,
         verdict: None,
     };
@@ -448,6 +458,22 @@ where
         let risen = (owner.authority_state(), owner.volume_metadata_outcome());
         unsupported_status(key, &unbrought.exit, risen, held.recovery, at)
     });
+    // A request to retire states what the owner in custody reads of its tenure and of its authority, through
+    // readings that take no clock sample, before the caller's settling releases that owner.
+    unbrought.requested = match (&unbrought.exit, &unbrought.custody) {
+        (Exit::Retire(_), Custody::Owner(owner)) => {
+            let session = owner.tenure();
+            let risen = (
+                (session.generation(), session.epoch()),
+                owner.authority_state(),
+                owner.authority_flip(),
+                owner.authority_withdrawal(),
+            );
+            let observed = (risen, owner.volume_metadata_outcome());
+            short_request_status(key, &unbrought.exit, observed, held.recovery, at)
+        }
+        _ => None,
+    };
     if falls_back {
         unbrought.withheld = last.map(Box::new);
     } else {
@@ -793,6 +819,7 @@ where
             custody,
             unpublished: None,
             cause: None,
+            requested: None,
             withheld: None,
             verdict: None,
         })
@@ -905,6 +932,7 @@ where
             custody: Custody::Owner(Box::new(owner)),
             unpublished: None,
             cause: None,
+            requested: None,
             withheld: None,
             verdict: None,
         }));

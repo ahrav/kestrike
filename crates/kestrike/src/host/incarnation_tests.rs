@@ -26,7 +26,8 @@ use crate::failover::records::{
     VolumeRecord, VolumeState,
 };
 use crate::failover::report::{
-    Ended as Label, Phase, Reader, RecoveryKind, RecoveryStatus, VolumeEntry,
+    Ended as Label, Metadata, Phase, Reader, Recovery as Part, RecoveryCheck, RecoveryKind,
+    RecoveryNext, RecoveryOutcome, RecoveryStatus, StoreClass, VolumeEntry,
 };
 use crate::failover::restart;
 use crate::failover::restart::tests::{own, shard_now};
@@ -2768,10 +2769,22 @@ fn control_a_held_bring_up_with_no_fall_back_fails_the_pairing_rule() {
 /// of a release that unwound is the phase's own to report. A bring-up held on a refused warm load is settled
 /// here with the pick of its teardown's last shutdown unwinding: the settled bring-up ends [`Rerun::Unwound`]
 /// with what the unwind left and no transport, and keeps the load's refusal as its cause and the outcome of its
-/// one fallback.
+/// one fallback. A bring-up over a root another build formatted ends with a request to retire and the parked
+/// status of that request; settled under the same unwind it ends [`Rerun::Unwound`] too, which does not park,
+/// and hands back no parked status.
 #[test]
 fn settle_ends_unwound_where_the_last_driver_call_of_its_release_unwinds() {
-    let (world, link, gate) = (World::warm(true), Link::default(), HostGate::qualified());
+    let foreign = World::warm(false);
+    earlier_format(foreign.media.as_ref().expect("the warm volume's media"));
+    settled_unwound(World::warm(true), false);
+    settled_unwound(foreign, true);
+}
+
+/// A restart's bring-up over `world` that ends short, settled with the pick of its teardown's last shutdown
+/// unwinding. `requests` is whether the bring-up ended with the parked status of a request to retire; a
+/// bring-up that did not is one held on a refused warm load.
+fn settled_unwound(world: World, requests: bool) {
+    let (link, gate) = (Link::default(), HostGate::qualified());
     let (disk, control) = world.driver();
     let (arena, steps) = (arena_with(16, 9), Ticking::default());
     let mut status = RecoveryStatus::NO_ATTEMPT;
@@ -2802,8 +2815,10 @@ fn settle_ends_unwound_where_the_last_driver_call_of_its_release_unwinds() {
             handover,
         );
         let Err(unbrought) = brought else {
-            panic!("the damaged suffix loaded");
+            panic!("the bring-up reached Live");
         };
+        let requested = unbrought.requested.is_some();
+        assert_eq!(requested, requests, "premise: the bring-up's request");
         // The release's first reading is the teardown's first: its close quiesces with one pick, and the pick
         // of the last shutdown's release unwinds.
         let mut armed = false;
@@ -2825,10 +2840,14 @@ fn settle_ends_unwound_where_the_last_driver_call_of_its_release_unwinds() {
         )
     });
     assert_eq!(settled.exit, Exit::Rerun(Rerun::Unwound));
+    assert_eq!(settled.requested, None, "an exit that does not park");
     assert!(
         matches!(settled.held, Held::Unwound(None)),
         "the owner held the transport, and the unwind dropped it"
     );
+    if requests {
+        return;
+    }
     assert!(
         matches!(settled.fallback, Fell::Back(Fallback::Dropped(_))),
         "{:?}",
@@ -4350,10 +4369,11 @@ fn a_retired_role_hands_its_transport_to_the_stop_ahead_of_its_park() {
 }
 
 /// A fresh acquisition that ends with a request to retire served no tenure and still publishes: its park
-/// publishes a parked status with the exit's label and no entry. The connect refuses here, so the acquisition
-/// retires behind its bump with no disk in custody, and its transport goes alone to the caller's stop.
+/// publishes a parked status with the exit's label and the entry of its request. The connect refuses here, so
+/// the acquisition retires behind its bump with no disk in custody, and its transport goes alone to the caller's
+/// stop.
 #[test]
-fn a_fresh_acquisition_s_request_to_retire_parks_on_a_parked_status_with_its_label_and_no_entry() {
+fn a_fresh_acquisition_s_request_to_retire_parks_on_a_parked_status_with_its_label_and_its_entry() {
     let (world, link) = (World::fresh(), Link::default());
     let drive = Drive {
         refused: Some(SpdkAttachError::Connect),
@@ -4365,11 +4385,7 @@ fn a_fresh_acquisition_s_request_to_retire_parks_on_a_parked_status_with_its_lab
     assert_eq!(ran.custody, Some(Handed::Transport));
     assert_eq!(ending.left, Some(Exit::Stopped));
     let parked = link.status.take().expect("the parked status");
-    assert_eq!(
-        (parked.phase, parked.ended),
-        (Phase::Parked, Some(Label::from(&ending.exit)))
-    );
-    assert!(parked.entry.is_none());
+    assert_eq!(parked, refused_connect_request(&world.store));
     assert!(ending.unpublished.is_none());
 }
 
@@ -4377,14 +4393,15 @@ fn a_fresh_acquisition_s_request_to_retire_parks_on_a_parked_status_with_its_lab
 /// park waits in the restart role, since its tenure was acquired and the record names the host owner behind
 /// the bump. The warm volume holds an earlier build's format here, so the attach refuses it and the bring-up
 /// ends with the request: the fallback and the caller's stop follow, the park publishes a parked status with
-/// the exit's label and no entry, and its role reads, which name the host for a restart, keep it until the
-/// stop request.
+/// the exit's label and the entry of the bring-up's tenure, and its role reads, which name the host for a
+/// restart, keep it until the stop request.
 #[test]
-fn a_bring_up_short_of_live_that_asks_to_retire_parks_in_the_restart_role_on_a_status_with_no_entry()
- {
+fn a_bring_up_short_of_live_that_asks_to_retire_parks_in_the_restart_role_on_its_tenure_s_entry() {
     let (world, link) = (World::warm(false), Link::default());
     earlier_format(world.media.as_ref().expect("the warm volume's media"));
     let ran = incarnation(&world, &link, Drive::plain());
+    let record = shard_now(&world.store);
+    let entry = foreign_format_entry(&ran, &record);
     let ending = ran.ending.expect("a restart role runs its sequence");
     assert!(matches!(ending.exit, Exit::Retire(_)), "{:?}", ending.exit);
     assert!(
@@ -4402,11 +4419,7 @@ fn a_bring_up_short_of_live_that_asks_to_retire_parks_in_the_restart_role_on_a_s
         "the park's role reads name the host for a restart and keep it to its stop request"
     );
     let parked = link.status.take().expect("the parked status");
-    assert_eq!(
-        (parked.phase, parked.ended),
-        (Phase::Parked, Some(Label::from(&ending.exit)))
-    );
-    assert!(parked.entry.is_none());
+    assert_eq!(parked, requested(Target::of(&record), entry));
     assert!(ending.unpublished.is_none());
 }
 
@@ -4420,6 +4433,73 @@ fn requested(target: Target, entry: VolumeEntry) -> Status {
         ended: Some(Label::Retire),
         ..Status::idle(fixed.shard(), entry.volume, run(2), Phase::Parked)
     }
+}
+
+/// The entry of a fresh acquisition's request to retire, written out on the report cases' own fixture: the role
+/// `owner`, the phase `parked`, the label `retire` and the recovery part of the refusal, kind `fresh`, outcome
+/// `refused`, `check`, the next step `flip`, `store`, one attempt, and the 100 microseconds from the turn clock's
+/// first reading, which dates the start, to its second, which dates the status. It names no tenure and no
+/// serving state and holds no flip flag.
+fn fresh_request_entry(check: RecoveryCheck, store: Option<StoreClass>) -> VolumeEntry {
+    let refused = Part {
+        kind: Some(RecoveryKind::Fresh),
+        outcome: Some(RecoveryOutcome::Refused),
+        check: Some(check),
+        next: Some(RecoveryNext::Flip),
+        store,
+        attempts: Some(1),
+        age_us: Some(100),
+    };
+    let entry = VolumeEntry {
+        recovery: refused,
+        ..early_end::early(Phase::Parked, Label::Retire)
+    };
+    assert!(
+        entry.tenure.is_none() && entry.serving.is_none() && !entry.flip,
+        "premise: the entry written out names no tenure, no serving state and no flip"
+    );
+    entry
+}
+
+/// The parked status of a fresh acquisition whose connect refused, over `store` behind that incarnation: the
+/// request names the `(g, owner, E)` the record holds behind the acquisition's bump, and its entry reads the
+/// check `host-id`, which carries no store class.
+fn refused_connect_request(store: &Shared) -> Status {
+    let target = Target::of(&shard_now(store));
+    requested(target, fresh_request_entry(RecoveryCheck::HostId, None))
+}
+
+/// The entry of the request of a bring-up over the warm volume of an earlier format, behind the incarnation
+/// `ran` under `record`, written out on the report cases' own fixture: the role `owner`, the tenure's `(g, 2E)`,
+/// the serving state `recovering` of the authority that stood at the refusal, no flip flag and no withdrawal,
+/// metadata `foreign-format`, the phase `parked`, the label `retire`, and the recovery part of the restart that
+/// acquired the tenure, dated from the turn clock's first reading to the rise's last one at 100 microseconds a
+/// reading.
+fn foreign_format_entry(ran: &Ran, record: &ShardRecord) -> VolumeEntry {
+    // The count of the turn clock's readings up to the point where the driver took the short bring-up.
+    let rise = ran.order.iter().take_while(|&&point| point != "short");
+    let rose = rise.filter(|&&point| point == "clock").count() as u64;
+    assert!(rose > 1, "premise: the rise read the turn clock");
+    let epoch = ActivatedEpoch::new(2 * record.attempts).expect("the tenure's epoch");
+    let completed = Part {
+        kind: Some(RecoveryKind::Restart),
+        outcome: Some(RecoveryOutcome::Completed),
+        attempts: Some(1),
+        age_us: Some((rose - 1) * 100),
+        ..Part::UNAVAILABLE
+    };
+    let entry = VolumeEntry {
+        tenure: Some((record.generation, epoch)),
+        serving: Some(State::Recovering),
+        metadata: Some(Metadata::ForeignFormat),
+        recovery: completed,
+        ..early_end::early(Phase::Parked, Label::Retire)
+    };
+    assert!(
+        !entry.flip && entry.withdrawal.is_none(),
+        "premise: the entry written out holds no flip flag and no withdrawal"
+    );
+    entry
 }
 
 /// A fresh acquisition that ends with a request to retire parks on a status that carries the request's entry, and
@@ -4436,9 +4516,6 @@ fn requested(target: Target, entry: VolumeEntry) -> Status {
 /// `unknown-recovery-write` fires beside it.
 #[test]
 fn a_fresh_request_parks_on_an_entry_a_report_seals() {
-    use crate::failover::report::{
-        Recovery as Part, RecoveryCheck, RecoveryNext, RecoveryOutcome, StoreClass,
-    };
     let parked_row = ("retirement-parked-fresh".to_owned(), "ticket", 1);
     let unknown_row = ("unknown-recovery-write".to_owned(), "page", 1);
     let rows = [
@@ -4482,23 +4559,7 @@ fn a_fresh_request_parks_on_an_entry_a_report_seals() {
         assert_eq!(ending.exit, Exit::Retire(target), "{name}");
         assert_eq!(ending.left, Some(Exit::Stopped), "{name}");
         assert!(ending.unpublished.is_none(), "{name}: the cell took it");
-        let refused = Part {
-            kind: Some(RecoveryKind::Fresh),
-            outcome: Some(RecoveryOutcome::Refused),
-            check: Some(check),
-            next: Some(RecoveryNext::Flip),
-            store,
-            attempts: Some(1),
-            age_us: Some(100),
-        };
-        let entry = VolumeEntry {
-            recovery: refused,
-            ..early_end::early(Phase::Parked, Label::Retire)
-        };
-        assert!(
-            entry.tenure.is_none() && entry.serving.is_none() && !entry.flip,
-            "{name}: premise: the entry written out names no tenure, no serving state and no flip"
-        );
+        let entry = fresh_request_entry(check, store);
         let parked = requested(target, entry);
         let turns_read = turns.borrow();
         assert_eq!(turns_read.len(), 8, "{name}");
@@ -4527,7 +4588,6 @@ fn a_fresh_request_parks_on_an_entry_a_report_seals() {
 /// and its metadata.
 #[test]
 fn a_bring_up_s_request_parks_on_its_own_tenure_s_entry() {
-    use crate::failover::report::{Metadata, Recovery as Part, RecoveryOutcome};
     let world = World::warm(false);
     earlier_format(world.media.as_ref().expect("the warm volume's media"));
     let link: &'static Link = Box::leak(Box::default());
@@ -4611,7 +4671,6 @@ enum Answer {
 /// that refuses it, and one that unwinds, leave the park and the cell as they are and the request in the end.
 #[test]
 fn a_restart_s_request_is_handed_over_and_publishes_nothing() {
-    use crate::failover::report::{RecoveryCheck, RecoveryNext};
     for answer in [Answer::Takes, Answer::Refuses, Answer::Unwinds] {
         let world = unheld_park::unrecorded_registrant();
         let link: &'static Link = Box::leak(Box::default());
@@ -5926,13 +5985,13 @@ fn started_under<R: HoldSource + HoldRecords>(
     }
 }
 
-/// An end that hands no final status over reads the turn clock at its start alone: the reading that dates a final
-/// status is taken for an end that hands one over, and for no other. A fresh acquisition whose connect refuses
-/// ends with a request to retire and one reading. A restart whose connect refuses ends held ahead of its bump,
-/// with no status to hand over, and takes one reading too: a clock that fails at a second one has nothing to
-/// date there.
+/// An end that builds no status reads the turn clock at its start alone: the reading that dates a status is
+/// taken for an end that builds one, and for no other. A restart whose connect refuses ends held ahead of its
+/// bump, with no status to hand over, and takes one reading: a clock that fails at a second one has nothing to
+/// date there. A fresh acquisition whose connect refuses ends with a request to retire, whose parked status the
+/// second reading dates.
 #[test]
-fn an_end_with_no_held_status_reads_the_turn_clock_at_its_start_alone() {
+fn an_end_that_builds_no_status_reads_the_turn_clock_at_its_start_alone() {
     let world = World::fresh();
     let fresh = started(
         world.store.clone(),
@@ -5940,7 +5999,7 @@ fn an_end_with_no_held_status_reads_the_turn_clock_at_its_start_alone() {
         SpdkAttachError::Connect,
     );
     assert!(matches!(fresh.exit, Exit::Retire(_)), "{:?}", fresh.exit);
-    assert_eq!((fresh.reads, fresh.connects), (1, 1));
+    assert_eq!((fresh.reads, fresh.connects), (2, 1));
 
     let world = World::warm(false);
     let held = started(
@@ -8497,10 +8556,7 @@ fn a_park_on_a_request_to_retire_stays_through_another_shard_s_name_and_its_leav
     let ran = incarnation(&world, &link, drive);
     let ending = ran.ending.expect("a fresh role runs its sequence");
     assert!(matches!(ending.exit, Exit::Retire(_)), "{:?}", ending.exit);
-    let retire = Status {
-        ended: Some(Label::Retire),
-        ..Status::idle(shard, holder.volume, run(2), Phase::Parked)
-    };
+    let retire = refused_connect_request(&world.store);
     let named_in = |call: usize| if call == 0 { Some(another) } else { original };
     let expected: Vec<_> = (0..4).map(|call| (Some(retire), named_in(call))).collect();
     assert_eq!(
