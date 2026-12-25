@@ -756,6 +756,12 @@ impl DeviceAcceptance {
     }
 }
 
+pub(crate) fn hdd_on_ebs(facts: &AttachFacts) -> bool {
+    let model = crate::bind::ControllerIdentity::EBS.model;
+    facts.read_share == ReadShare::Kept
+        && (facts.identify.decoded()).is_ok_and(|identify| identify.model == model)
+}
+
 /// `instance` and `boot` identify the mappings file the attach read.
 #[derive(Debug, Clone, Copy)]
 pub struct Provenance<'r> {

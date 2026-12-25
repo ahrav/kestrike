@@ -11,6 +11,10 @@
 //! difference between the library's result and the script's, and `library` holds the library's result
 //! where the difference fixes it. A catalog fixture holds of each record the members the script read,
 //! and `completed` gives each one the other members of the catalog's shape rule.
+//!
+//! The recording predates the situation names of the `fleet-scenarios` row, so a case reads an
+//! inventory fixture, with its edits, as `head_inventory` writes it, and a declaration is the script's with
+//! that row in the same form.
 
 use std::fs::DirBuilder;
 use std::io::Write;
@@ -25,6 +29,7 @@ use crate::json::{self, Integer, Object, Value};
 use crate::paths::tests::Scratch;
 use crate::python;
 use crate::red_green::tree::blob_id;
+use crate::selector::fleet_scenarios::tests::head_inventory;
 use crate::selector::{Error, Registry, TOOL_FAILURE, load_registry};
 use crate::text::Text;
 
@@ -49,6 +54,7 @@ const RECORD: &str = "the library refuses the catalog at a record that breaks th
 const KEYED: &str = "the library refuses the catalog at the first key of a records map and at the first code point of a records string, where the script reads no record from either";
 const NONMAP: &str =
     "cited_tests returns no test for a record that is no map, where the script raises";
+const NAMES: &str = "the library asks the situation names of each scenario, where the script asks one count of situations";
 
 const FILES: [&str; 3] = ["inventory", "registry", "catalog"];
 
@@ -266,7 +272,9 @@ fn completed(mut catalog: Value) -> Value {
     catalog
 }
 
-fn input(kind: &str, given: &Value) -> Value {
+/// `recorded_input` is a row's input of `kind` in the recording's form: its value, or its fixture
+/// with its edits.
+fn recorded_input(kind: &str, given: &Value) -> Value {
     match member(given, "value") {
         Some(value) => value.clone(),
         None => {
@@ -277,6 +285,17 @@ fn input(kind: &str, given: &Value) -> Value {
                 edited
             }
         }
+    }
+}
+
+/// `input` is a row's input of `kind` as a case reads it: an inventory with its `fleet-scenarios`
+/// rows as the head's rules read them ([`head_inventory`]), and every other input as recorded.
+fn input(kind: &str, given: &Value) -> Value {
+    let recorded = recorded_input(kind, given);
+    if kind == "inventory" {
+        head_inventory(recorded)
+    } else {
+        recorded
     }
 }
 
@@ -319,7 +338,6 @@ fn content(kind: &str, given: &Value) -> Vec<u8> {
     }
     let whole = member(given, "edits").is_some_and(|edits| array(edits).is_empty());
     match (kind, member(given, "base").map(str_of)) {
-        ("inventory", Some("committed")) if whole => committed_inventory().as_bytes().to_vec(),
         ("registry", Some("committed")) if whole => committed_registry().as_bytes().to_vec(),
         _ => json::line(&input(kind, given)).into_bytes(),
     }
@@ -416,18 +434,19 @@ fn relocated(form: &Value, paths: &[PathBuf]) -> Value {
     })
 }
 
-/// `declared_agrees` asserts that `found` is `inventory` with the edits of `declared`, over the edits
-/// of the fixture `declared` names where it names one, and that the JSON line of `found` has the
-/// recorded length and digest.
-fn declared_agrees(name: &str, declared: &Value, inventory: &Value, found: &Value) {
+/// `declared_agrees` asserts that `found` is the script's declaration with its `fleet-scenarios` rows
+/// as the head's rules read them ([`head_inventory`]), and that the JSON line of the script's declaration has
+/// the recorded length and digest. The script's declaration is `recorded`, the inventory in the
+/// recording's form, with the edits of `declared`, over the edits of the fixture `declared` names
+/// where it names one.
+fn declared_agrees(name: &str, declared: &Value, recorded: &Value, found: &Value) {
     let over = match member(declared, "over") {
-        Some(over) => applied(inventory, fixture(str_of(over))),
-        None => inventory.clone(),
+        Some(over) => applied(recorded, fixture(str_of(over))),
+        None => recorded.clone(),
     };
-    let (ours, theirs) = (
-        json::line(found),
-        json::line(&applied(&over, at(declared, "edits"))),
-    );
+    let script = applied(&over, at(declared, "edits"));
+    let recorded = json::line(&script);
+    let (ours, theirs) = (json::line(found), json::line(&head_inventory(script)));
     let differs = ours.bytes().zip(theirs.bytes()).position(|(a, b)| a != b);
     let differs = differs.or((ours.len() != theirs.len()).then(|| ours.len().min(theirs.len())));
     if let Some(differs) = differs {
@@ -438,8 +457,12 @@ fn declared_agrees(name: &str, declared: &Value, inventory: &Value, found: &Valu
         let (ours, theirs) = (shown(&ours), shown(&theirs));
         panic!("the row {name} at byte {differs}: {ours:?} for {theirs:?}");
     }
-    assert_eq!(ours.len(), index(at(declared, "bytes")), "the row {name}");
-    let digest = python::hexdigest(ours.as_bytes());
+    assert_eq!(
+        recorded.len(),
+        index(at(declared, "bytes")),
+        "the row {name}"
+    );
+    let digest = python::hexdigest(recorded.as_bytes());
     assert_eq!(digest, str_of(at(declared, "sha256")), "the row {name}");
 }
 
@@ -501,7 +524,10 @@ fn agrees(row: &Value, found: &Value, inventory: Option<&Value>, paths: &[PathBu
             );
             assert!(raised(row).is_some(), "the row {name}");
         }
-        Some(stated @ (BOUND | GRAMMAR | SURROGATE | COUNT | SHAPE | NONMAP | RECORD | KEYED)) => {
+        Some(
+            stated
+            @ (BOUND | GRAMMAR | SURROGATE | COUNT | SHAPE | NONMAP | RECORD | KEYED | NAMES),
+        ) => {
             let library = member(row, "library").map(|library| relocated(library, paths));
             let library =
                 library.unwrap_or_else(|| panic!("the row {name} holds the library's result"));
@@ -531,12 +557,13 @@ fn check_agrees(row: &Value) {
 
 fn declare_agrees(row: &Value) {
     let scratch = Scratch::new("selector-inventory");
-    let inventory = input("inventory", at(row, "inventory"));
+    let recorded = recorded_input("inventory", at(row, "inventory"));
+    let inventory = head_inventory(recorded.clone());
     let registry = registry_of(at(row, "registry"), &scratch);
     let catalog = input("catalog", at(row, "catalog"));
     let declared = declare(&inventory, &registry, &catalog);
     let found = form(declared, |declared| one("declared", declared));
-    agrees(row, &found, Some(&inventory), &[]);
+    agrees(row, &found, Some(&recorded), &[]);
 }
 
 struct Loaded {
@@ -561,12 +588,16 @@ fn load(row: &Value) -> Loaded {
 
 fn load_agrees(row: &Value) -> Loaded {
     let loaded = load(row);
-    let inventory = loaded.result.as_ref().ok().map(|_| {
+    let given = at(row, "inventory");
+    let recorded = loaded.result.as_ref().ok().map(|_| {
+        if member(given, "base").is_some() {
+            return recorded_input("inventory", given);
+        }
         let text = crate::selector::read(&loaded.paths[0]).expect("the inventory reads");
         parsed(&text)
     });
     let found = form(loaded.result.clone(), |declared| one("declared", declared));
-    agrees(row, &found, inventory.as_ref(), &loaded.paths);
+    agrees(row, &found, recorded.as_ref(), &loaded.paths);
     loaded
 }
 
@@ -832,6 +863,76 @@ fn a_test_row_needs_a_witness_or_unique_members_with_an_expression_of_one_group(
 #[test]
 fn the_fleet_scenarios_row_s_tables_hold_exactly_the_scenarios_its_members_name() {
     assert_eq!(checks("table"), 73);
+}
+
+/// The checkout's inventory keeps the rule, and the same inventory with a count, a number, an empty
+/// name or a name outside `[a-z0-9-]` in the place of a scenario's situation names, or with none,
+/// breaks it.
+#[test]
+fn a_fleet_scenarios_row_without_its_situation_names_fails_the_schema_rule() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/test-inventory.json");
+    let text = std::fs::read_to_string(&path).expect("the checkout's inventory reads");
+    let inventory = json::parse(&text).expect("the checkout's inventory is JSON");
+    assert_eq!(check_inventory(&inventory), Ok(None));
+    let scenarios = Value::String(Text::from("fleet-scenarios"));
+    let rows = array(at(at(at(&inventory, "qualified"), "long-run"), "rows"));
+    let place = rows
+        .iter()
+        .position(|row| member(row, "id") == Some(&scenarios));
+    let place = Integer::from(place.expect("the lane holds the row") as u64);
+    let named = |names: &[&str]| {
+        Value::Array(
+            names
+                .iter()
+                .map(|name| Value::String(Text::from(*name)))
+                .collect(),
+        )
+    };
+    let count = |count: u64| Value::Integer(Integer::from(count));
+    let holders: [&[Value]; 2] = [
+        &[Value::String(Text::from("judged")), count(1)],
+        &[
+            Value::String(Text::from("hostile")),
+            Value::String(Text::from("foreign")),
+        ],
+    ];
+    let needs = "row fleet-scenarios needs a judged table of unique scenarios and the hostile outcomes, verdicts and situation names of other scenarios, the two holding exactly the scenarios its members name";
+    for holder in holders {
+        let mut path: Vec<Value> = ["qualified", "long-run", "rows"]
+            .map(|key| Value::String(Text::from(key)))
+            .to_vec();
+        path.push(Value::Integer(place.clone()));
+        path.extend(holder.iter().cloned());
+        let changes: [Option<Value>; 6] = [
+            None,
+            Some(count(2)),
+            Some(Value::Array(vec![count(2)])),
+            Some(named(&[""])),
+            Some(named(&["Census"])),
+            Some(named(&["census at cap"])),
+        ];
+        for change in changes {
+            let mut edited = inventory.clone();
+            edit_in(&mut edited, &path, &|holder| {
+                let Value::Object(holder) = holder else {
+                    panic!("a group or an entry, not {holder:?}");
+                };
+                *holder = match &change {
+                    Some(situations) => {
+                        let mut held = holder.clone();
+                        held.insert("situations", situations.clone());
+                        held
+                    }
+                    None => without(holder, &Text::from("situations")),
+                };
+            });
+            assert_eq!(
+                check_inventory(&edited),
+                Ok(Some(Text::from(needs))),
+                "{holder:?} with {change:?}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -1146,12 +1247,17 @@ fn a_text_nested_past_the_bound_is_a_fault_of_a_load() {
         let sentence = format!("the {kind} {path} nests past 256 levels");
         assert_eq!(fault_of(loaded.result), sentence, "{name}");
     }
-    for name in [
-        "an inventory nested 256 levels",
-        "a catalog nested 256 levels",
-    ] {
-        assert!(load(row("load_inventory", name)).result.is_ok(), "{name}");
-    }
+    assert!(
+        load(row("load_inventory", "a catalog nested 256 levels"))
+            .result
+            .is_ok()
+    );
+    // The recorded inventory text holds one count of situations for a group, so its load reads the 256
+    // levels and ends at the schema rule.
+    let read = load(row("load_inventory", "an inventory nested 256 levels"));
+    let refused = form(read.result, |declared| one("declared", declared));
+    let needs = "the two holding exactly the scenarios its members name";
+    assert!(reason_of(&refused).ends_with(&Text::from(needs)));
 }
 
 #[test]
@@ -1177,6 +1283,7 @@ fn each_stated_row_names_one_of_the_stated_differences() {
         NONMAP,
         RECORD,
         KEYED,
+        NAMES,
     ];
     let mut count = 0;
     for function in [
@@ -1190,7 +1297,7 @@ fn each_stated_row_names_one_of_the_stated_differences() {
             count += 1;
         }
     }
-    assert_eq!(count, 70);
+    assert_eq!(count, 70 + 79);
 }
 
 /// The checkout's own inventory, registry and catalog load, so each lane's tool has a declared

@@ -872,3 +872,61 @@ fn the_sweep_keeps_a_staging_file_whose_read_open_fails_and_reports_the_open() {
     assert_eq!(left, mappings_bytes());
     assert_eq!(reached, [], "no unlink and no directory sync");
 }
+
+/// A family of the record `record` whose proof accepts every file, so its sweep removes each whole file of
+/// the owner that it takes for a staging entry of `record`.
+const ACCEPTED: super::mappings::Family<'static> = super::mappings::Family {
+    names: &|name| name == b"record",
+    bound: 64,
+    whole: &|_, _| Ok(true),
+};
+
+/// A record's displaced name is no staging name. A whole file of the owner with one link stands under each
+/// spelling of `record.displaced` that the staging match would fold, behind a sweep of the record's family
+/// whose proof accepts every file, through `sweep_at` and through `swept`: the sweep reports no entry and
+/// makes one unlink, that of the same bytes under `record.tmp`, which it removes.
+#[test]
+fn the_sweep_leaves_a_whole_file_at_a_record_s_displaced_name_and_reports_nothing() {
+    use std::os::fd::AsFd;
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let displaced = [
+        "record.displaced",
+        "record.DISPLACED",
+        "record.displaced.",
+        "record.dis\u{ad}placed",
+    ];
+    for sweep in ["sweep_at", "swept"] {
+        let dir = scratch("displaced");
+        for name in displaced {
+            private(&dir.join(name), b"a whole record");
+        }
+        private(&dir.join("record.tmp"), b"a whole record");
+        SCRIPT.set(Some(Script {
+            outcomes: Vec::new(),
+            reached: Vec::new(),
+            observe: Box::new(|_| {}),
+        }));
+        let kept = match sweep {
+            "sweep_at" => {
+                let opened = fs::File::open(&dir).unwrap();
+                super::mappings::sweep_at(opened.as_fd(), &[ACCEPTED])
+            }
+            _ => swept(&HeldDirectory::open(&dir).unwrap(), owner, &[ACCEPTED]),
+        };
+        let reached = SCRIPT.take().unwrap().reached;
+        let names = listed(&dir);
+        let left = displaced.map(|name| fs::read(dir.join(name)).unwrap());
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(reports(&kept), [""; 0], "{sweep}: no entry is reported");
+        let mut stands = displaced.to_vec();
+        stands.sort_unstable();
+        assert_eq!(names, stands, "{sweep}: the staging file alone is removed");
+        assert_eq!(left, [b"a whole record"; 4], "{sweep}");
+        let removal = [
+            (RecordStep::Unlink, None),
+            (RecordStep::DirectoryOpen, None),
+            (RecordStep::DirectorySync, None),
+        ];
+        assert_eq!(reached, removal, "{sweep}: one unlink, the staging file's");
+    }
+}
