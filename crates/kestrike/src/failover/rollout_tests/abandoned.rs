@@ -310,3 +310,27 @@ fn a_successor_holds_no_slot_for_an_abandoned_action_whose_end_its_predecessor_r
     assert_eq!(first.abandoned, []);
     assert_eq!(flying(&successor, &mut world), (vec![], 0));
 }
+
+#[test]
+fn a_host_move_of_an_abandoned_transfer_s_target_is_refused_busy_until_the_end_is_read() {
+    let mut world = World::new();
+    world.records.remove(&shard(3));
+    let mut gate = gate_with(2, 1);
+    let command = handoff(&world, 1, 7);
+    let action = tick(&mut gate, &mut world, vec![command]).admitted[0];
+    assert_eq!(action.kind, ActionKind::Transfer { target: host(3) });
+    world.later(20);
+    let abandon = Command::Abandon { id: action.id };
+    tick(&mut gate, &mut world, vec![abandon]);
+    let moved = Command::HostMove {
+        host: host(3),
+        id: MoveId::new([7; 16]),
+    };
+    world.later(20);
+    let held = tick(&mut gate, &mut world, vec![moved.clone()]);
+    assert_eq!(held.decisions, [Decision::Refused(Reason::Busy)]);
+    cancel_resumed(&mut world, &action);
+    world.later(20);
+    let freed = tick(&mut gate, &mut world, vec![moved]);
+    assert_eq!(freed.decisions, [Decision::Accepted]);
+}
