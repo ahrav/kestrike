@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-attach-reclaim-thirteenth",
+  "kind": "contract-change",
+  "changed": "The invariant of zone-loop-attach-reclaim counts a takeover attempt refused at the fence check (RecoveryCheck::Unfenced) alone as the standby's nomination, the refusal the standby's wait publishes while the fence's mark is absent once every other check ahead of the compare-and-swap has passed, bound to the shard, the predecessor, its attachment and the standby's current boot, as nominates in failover/zone_loop/plan.rs reads it; a takeover attempt in Running, a stale refusal and one of an earlier boot nominate nothing. Every other clause of the nomination, the end, the detach, the mark and their settle times are as before.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-attach-reclaim",
+    "reason": "The invariant states the change in \"refused at the fence check (RecoveryCheck::Unfenced), the refusal the standby's wait publishes while the fence's mark is absent once every other check ahead of the compare-and-swap has passed (an attempt left in Running nominates nothing), the refusal bound to the shard, the predecessor, its attachment and the standby's current boot, so that a stale refusal or one of an earlier boot nominates nothing\". failover::zone_loop::tests::takeover_fence::the_status_a_standby_s_wait_publishes_nominates_at_the_fence_refusal builds the standby's entry through host::recover::standing from the wait's RecoveryStatus and asserts that no attempt, a Stale refusal and a takeover attempt left in Running keep the owner live, and that an Unfenced refusal ends the owner's attach; failover::zone_loop::tests::takeover_fence::a_kept_earlier_boot_s_return_behind_a_measured_nomination_plans_no_end_until_a_measured_advance asserts that a report of a kept earlier boot plans no End until the live boot's measured advance."
+  }
+}

@@ -242,6 +242,9 @@ fn materialized(tree: &BTreeMap<String, Entry>, root: &Path) {
                 .mode(0o700)
                 .create(&path)
                 .unwrap_or_else(|error| panic!("{name}: {error}")),
+            Entry::File(mode, bytes) if mode & 0o111 != 0 => {
+                crate::stand_in::executable_mode(&path, replaced(bytes, b"{root}", actual), *mode);
+            }
             Entry::File(_, bytes) => fs::write(&path, replaced(bytes, b"{root}", actual))
                 .unwrap_or_else(|error| panic!("{name}: {error}")),
             Entry::Link(target) => symlink(
