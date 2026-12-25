@@ -1,0 +1,240 @@
+//! `Composed::read` parses the text of a `cell-composed` file: one run line, then for each phase its rows and its phase line.
+
+use crate::measure::reader::{self, Value};
+use crate::measure::samples::{PHASES, PhaseName};
+use crate::measure::sha256;
+
+pub const FORM: u64 = 1;
+pub const WORDS: [&str; 4] = ["get", "fill", "invalidate", "replace"];
+const OUTCOMES: [&str; 6] = ["hit", "miss", "acked", "refused", "error", "mismatched"];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Run {
+    pub run: String,
+    pub kind: String,
+    pub seed: u64,
+    pub workload_sha256: String,
+    pub retired_units: u64,
+    pub reserve_units: u64,
+    pub low_units: u64,
+    pub attach_budget_bytes: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Row {
+    pub start_us: u64,
+    pub end_us: u64,
+    pub replace: bool,
+    pub key: u64,
+    pub outcome: String,
+}
+
+/// `issued` and `ended` are indexed by [`WORDS`]; `ended` sums a word's six outcomes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Phase {
+    pub name: PhaseName,
+    pub open: u64,
+    pub rows: Vec<Row>,
+    pub issued: [u64; 4],
+    pub ended: [u64; 4],
+    pub history: u64,
+    pub absent: u64,
+    pub evicted: u64,
+    pub maintain_us: u64,
+    pub elapsed_us: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Composed {
+    pub run: Run,
+    pub phases: Vec<Phase>,
+}
+
+fn exactly<'v, const N: usize>(value: &'v Value, keys: [&str; N]) -> Option<[&'v Value; N]> {
+    let Value::Object(members) = value else {
+        return None;
+    };
+    if members.len() != N {
+        return None;
+    }
+    let mut found = [&Value::Null; N];
+    for (at, key) in keys.iter().enumerate() {
+        found[at] = &members.iter().find(|(name, _)| name == key)?.1;
+    }
+    Some(found)
+}
+
+fn number(value: &Value) -> Option<u64> {
+    match value {
+        Value::Integer(number) => Some(*number),
+        _ => None,
+    }
+}
+
+fn text(value: &Value) -> Option<&str> {
+    match value {
+        Value::Text(text) => Some(text),
+        _ => None,
+    }
+}
+
+fn counts<const N: usize>(value: &Value, keys: [&str; N]) -> Option<[u64; N]> {
+    let found = exactly(value, keys)?;
+    let mut read = [0; N];
+    for (at, value) in found.iter().enumerate() {
+        read[at] = number(value)?;
+    }
+    Some(read)
+}
+
+fn run(value: &Value) -> Option<Run> {
+    let [form, run, kind, seed, digest, retired, reserve, low, budget] = exactly(
+        value,
+        [
+            "form",
+            "run",
+            "kind",
+            "seed",
+            "workload_sha256",
+            "retired_units",
+            "reserve_units",
+            "low_units",
+            "attach_budget_bytes",
+        ],
+    )?;
+    let digest = text(digest).filter(|digest| sha256::is_hex(digest))?;
+    (number(form)? == FORM).then_some(())?;
+    Some(Run {
+        run: text(run)?.to_owned(),
+        kind: text(kind)?.to_owned(),
+        seed: number(seed)?,
+        workload_sha256: digest.to_owned(),
+        retired_units: number(retired)?,
+        reserve_units: number(reserve)?,
+        low_units: number(low)?,
+        attach_budget_bytes: number(budget)?,
+    })
+}
+
+fn row(items: &[Value]) -> Option<Row> {
+    let [intended, start, end, word, key, bytes, outcome] = items else {
+        return None;
+    };
+    let (intended_us, start_us, end_us) = (number(intended)?, number(start)?, number(end)?);
+    let replace = match text(word)? {
+        "replace" => true,
+        "invalidate" => false,
+        _ => return None,
+    };
+    let outcome = text(outcome).filter(|word| ["acked", "refused", "error"].contains(word))?;
+    number(bytes)?;
+    (intended_us <= start_us && start_us <= end_us).then_some(Row {
+        start_us,
+        end_us,
+        replace,
+        key: number(key)?,
+        outcome: outcome.to_owned(),
+    })
+}
+
+fn phase(value: &Value, rows: Vec<Row>) -> Option<Phase> {
+    let keys = [
+        "phase",
+        "open",
+        "rows",
+        "issued",
+        "ended",
+        "refused",
+        "history",
+        "absent",
+        "restarted",
+        "evicted",
+        "maintained",
+        "elapsed_us",
+    ];
+    let [
+        name,
+        open,
+        count,
+        issued,
+        ended,
+        refused,
+        history,
+        absent,
+        restarted,
+        evicted,
+        maintained,
+        elapsed,
+    ] = exactly(value, keys)?;
+    let name = text(name)?;
+    let name = *PHASES.iter().find(|phase| phase.word() == name)?;
+    (number(count)? == rows.len() as u64).then_some(())?;
+    let by_word = exactly(ended, WORDS)?;
+    let mut sums = [0u64; 4];
+    for (at, outcomes) in by_word.iter().enumerate() {
+        let counted = counts(outcomes, OUTCOMES)?;
+        sums[at] = (counted.iter()).try_fold(0u64, |sum, &count| sum.checked_add(count))?;
+    }
+    let Value::Object(causes) = refused else {
+        return None;
+    };
+    (causes.iter()).try_for_each(|(_, times)| number(times).map(drop))?;
+    let Value::Object(results) = maintained else {
+        return None;
+    };
+    let mut maintain_us = 0u64;
+    for (_, result) in results {
+        let [_, us] = counts(result, ["calls", "us"])?;
+        maintain_us = maintain_us.checked_add(us)?;
+    }
+    number(restarted)?;
+    let elapsed_us = match elapsed {
+        Value::Null => None,
+        value => Some(number(value)?),
+    };
+    Some(Phase {
+        name,
+        open: number(open)?,
+        rows,
+        issued: counts(issued, WORDS)?,
+        ended: sums,
+        history: number(history)?,
+        absent: number(absent)?,
+        evicted: number(evicted)?,
+        maintain_us,
+        elapsed_us,
+    })
+}
+
+impl Composed {
+    /// `read` reports a malformed line `n` as `line n`. Phases follow [`PHASES`] order, and the file ends with a line feed after the final phase line.
+    pub fn read(bytes: &[u8]) -> Result<Composed, String> {
+        let mut lines = bytes.split_inclusive(|&byte| byte == b'\n');
+        let refuse = |number: usize| format!("line {number}");
+        let value = |line: &[u8], number: usize| {
+            let body = line.strip_suffix(b"\n").ok_or_else(|| refuse(number))?;
+            reader::parse(body).map_err(|_| refuse(number))
+        };
+        let first = lines.next().ok_or_else(|| refuse(1))?;
+        let run = run(&value(first, 1)?).ok_or_else(|| refuse(1))?;
+        let (mut phases, mut rows) = (Vec::new(), Vec::new());
+        for (at, line) in lines.enumerate() {
+            let number = at + 2;
+            match value(line, number)? {
+                Value::Array(items) => rows.push(row(&items).ok_or_else(|| refuse(number))?),
+                read => {
+                    let read = phase(&read, std::mem::take(&mut rows));
+                    let read = read.ok_or_else(|| refuse(number))?;
+                    if PHASES.get(phases.len()) != Some(&read.name) {
+                        return Err(format!("line {number}: the phase stands out of its order"));
+                    }
+                    phases.push(read);
+                }
+            }
+        }
+        match rows.is_empty() {
+            true => Ok(Composed { run, phases }),
+            false => Err("a row stands behind the last phase line".to_owned()),
+        }
+    }
+}

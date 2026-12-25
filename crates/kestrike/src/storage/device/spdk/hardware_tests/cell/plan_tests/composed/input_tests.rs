@@ -1,5 +1,6 @@
 use super::cell::inputs::Workload;
 use super::cell::ops::Op;
+use super::cell::tools::sha256_of;
 use super::input::{Composed, MEMBER, Member, split};
 use super::tape::Taped;
 use crate::storage::layout::ObjectGeometry;
@@ -252,4 +253,44 @@ fn the_tape_reads_both_words_in_the_open_section_alone_and_in_their_written_form
         counted.contains("section open declares 18 rows"),
         "{counted}"
     );
+}
+
+#[test]
+fn the_split_takes_and_refuses_each_file_of_the_members_fixtures_as_their_list_states() {
+    let members = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/storage/device/spdk/hardware_tests/cell/plan_tests/composed/fixtures/members");
+    let read = |name: &str| {
+        std::fs::read(members.join(name)).unwrap_or_else(|error| panic!("{name}: {error}"))
+    };
+    let list = String::from_utf8(read("expected.txt")).unwrap();
+    let mut listed = Vec::new();
+    for line in list.lines() {
+        let words: Vec<&str> = line.split(' ').collect();
+        listed.push(words[0].to_owned());
+        let split = split(&read(words[0]));
+        match words[1..] {
+            ["refused"] => assert!(split.is_err(), "{line}"),
+            ["taken", digest, retired, invalidate, replace, budget] => {
+                let split = split.unwrap_or_else(|refused| panic!("{line}: {refused}"));
+                assert_eq!(sha256_of(split.plain.as_bytes()), digest, "{line}");
+                let share = |share: (u64, u64)| format!("{}/{}", share.0, share.1);
+                let member = split.member;
+                let stated = [
+                    member.retired_units.to_string(),
+                    share(member.invalidate_share),
+                    share(member.replace_share),
+                    member.attach_budget.to_string(),
+                ];
+                assert_eq!(stated, [retired, invalidate, replace, budget], "{line}");
+            }
+            _ => panic!("{line}"),
+        }
+    }
+    let mut files: Vec<String> = (std::fs::read_dir(&members).unwrap())
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.ends_with(".json"))
+        .collect();
+    files.sort();
+    assert_eq!(listed, files, "the list names each file once, in order");
+    assert!(listed.len() >= 16);
 }

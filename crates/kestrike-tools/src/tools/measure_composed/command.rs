@@ -1,0 +1,260 @@
+//! `run` returns 0 after writing the full output, 1 for a file read error, file rejection, or seed outside the workload's seeds, 2 for a usage error or unsupported platform, and 3 for an error duplicating or writing to standard output.
+
+use std::ffi::OsString;
+use std::fs::File;
+use std::io::{self, Write};
+use std::os::fd::AsFd;
+use std::path::{Path, PathBuf};
+
+use super::NAME;
+use super::member::{Split, split};
+use super::tape::{self, Refusal};
+use super::third::{Composed, Row};
+use crate::measure::judge;
+use crate::measure::samples::{Op, PhaseName, Samples};
+use crate::measure::targets::Targets;
+use crate::measure::workload::Workload;
+use crate::measure::{input, sha256};
+
+const FILE_MAX_BYTES: u64 = 1 << 20;
+const SAMPLES_MAX_BYTES: u64 = 1 << 33;
+const COMPOSED_MAX_BYTES: u64 = 1 << 31;
+const RECOVERED: &str = "first-recovered-hit";
+
+pub const USAGE: &str = "usage: measure-composed tape --workload FILE --seed N
+       measure-composed judge --workload FILE --samples FILE --composed FILE [--targets FILE]
+FILE of --workload is a composed workload file: a workload file as measure-tape reads it whose last member is
+composition, an object of exactly retired_units (1 to 4294967295), invalidate_share and replace_share (each a
+decimal from 0 to below 1 in 0 to 9 digits, the two summing to at most 1) and attach_budget_bytes (a power of
+two from 268435456 to 4294967296). The member's text runs from the comma ahead of its key through its closing
+brace. A file with the member at another place, with two or with none is refused.
+tape prints the tape of measure-tape for the file with that text cut, under a header that names the SHA-256
+of the whole file. Each row of the open section that is a get of a loaded key draws stream 5 at its index
+against the two shares: it becomes an invalidate at version 1 with the first share's chance and a replace at
+version index + 2 with the second's.
+judge reads the samples file cell-samples and the file cell-composed of one run of the cell's composed
+measure. It refuses files that name another digest than the workload file's SHA-256, another kind, run or
+seed than each other, another retired_units or attach_budget_bytes than the member's, a composed file with
+fewer than five closed phases, and a phase whose gets and fills count otherwise than the samples file's. It
+then prints the MEASURE lines of measure-judge samples for the samples file. Where the restart phase holds an
+acknowledged replace that ends inside the restart's span, it prints no first-recovered-hit line and says so
+on standard error.
+A workload or targets file is read up to 1 MiB, a samples file up to 8 GiB and a composed file up to 2 GiB.
+Exit 0 once the text is written whole. Exit 1 for a file refused or unread and for a seed outside the file's
+seeds, with standard output empty. Exit 2 for a usage fault or a target other than 64-bit Linux on x86-64 or
+aarch64. Exit 3 where a write to standard output or its duplication returns an error.";
+
+#[derive(Debug, PartialEq, Eq)]
+enum Word {
+    Tape {
+        workload: PathBuf,
+        seed: Option<u64>,
+    },
+    Judge {
+        workload: PathBuf,
+        samples: PathBuf,
+        composed: PathBuf,
+        targets: Option<PathBuf>,
+    },
+}
+
+fn arguments(args: &[OsString]) -> Result<Word, String> {
+    let path = |flag: &str, value: Option<&OsString>| {
+        let missing = format!("{flag} is missing");
+        value.map(PathBuf::from).ok_or(missing)
+    };
+    match args.split_first() {
+        Some((word, rest)) if word == "tape" => {
+            let [workload, seed] = input::flags(rest, ["--workload", "--seed"])?;
+            let seed = seed.ok_or("--seed is missing")?;
+            let digits = seed
+                .to_str()
+                .filter(|text| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit()))
+                .ok_or(format!("the seed {seed:?} is no integer"))?;
+            Ok(Word::Tape {
+                workload: path("--workload", workload)?,
+                seed: digits.parse().ok(),
+            })
+        }
+        Some((word, rest)) if word == "judge" => {
+            let names = ["--workload", "--samples", "--composed", "--targets"];
+            let [workload, samples, composed, targets] = input::flags(rest, names)?;
+            Ok(Word::Judge {
+                workload: path("--workload", workload)?,
+                samples: path("--samples", samples)?,
+                composed: path("--composed", composed)?,
+                targets: targets.map(PathBuf::from),
+            })
+        }
+        Some((word, _)) => Err(format!("unknown word {word:?}")),
+        None => Err("the word is missing".to_owned()),
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Judged {
+    pub lines: String,
+    pub notes: Vec<String>,
+}
+
+pub fn judged(
+    workload: &[u8],
+    samples: &[u8],
+    composed: &[u8],
+    targets: Option<&[u8]>,
+) -> Result<Judged, String> {
+    let Split { plain, member } = split(workload).map_err(|why| format!("the workload: {why}"))?;
+    let digest = sha256::hex(workload);
+    let read = Workload::read(plain.as_bytes()).map_err(|why| format!("the workload: {why}"))?;
+    let third = Composed::read(composed).map_err(|why| format!("the composed file: {why}"))?;
+    let run = &third.run;
+    let stated = |what: &str| Err(format!("the composed file {what}"));
+    if run.workload_sha256 != digest {
+        return stated("names another workload file's digest");
+    }
+    if run.kind != read.kind() || !read.seeds().contains(&run.seed) {
+        return stated("names another kind, or a seed that is none of the workload's");
+    }
+    let composition = (run.retired_units, run.attach_budget_bytes);
+    if composition != (member.retired_units, member.attach_budget_bytes) {
+        return stated("states another retired_units or attach_budget_bytes than the workload's");
+    }
+    if third.phases.len() != 5 || third.phases.iter().any(|phase| phase.elapsed_us.is_none()) {
+        return stated("holds fewer than five closed phases");
+    }
+    let named = format!("\"workload_sha256\":\"{digest}\"");
+    let end = samples.iter().position(|&byte| byte == b'\n');
+    let header = end.and_then(|end| std::str::from_utf8(&samples[..end]).ok());
+    let header = header.filter(|line| line.matches(&named).count() == 1);
+    let Some(header) = header else {
+        return Err("the samples file names another workload file's digest".to_owned());
+    };
+    let plain_named = format!("\"workload_sha256\":\"{}\"", read.sha256());
+    let mut restated = header.replace(&named, &plain_named).into_bytes();
+    restated.extend_from_slice(&samples[header.len()..]);
+    let sampled = Samples::read(&restated).map_err(|why| format!("the samples file: {why}"))?;
+    drop(restated);
+    let head = sampled.header();
+    if (head.run(), head.kind(), head.seed()) != (run.run.as_str(), run.kind.as_str(), run.seed) {
+        let two = "the samples file and the composed file name two runs, kinds or seeds";
+        return Err(two.to_owned());
+    }
+    for phase in &third.phases {
+        let held = sampled.phase(phase.name);
+        let rows = held.map_or(&[][..], |phase| phase.rows());
+        let count = |op: Op| rows.iter().filter(|row| row.op() == op).count() as u64;
+        let mutations = phase.ended[2].checked_add(phase.ended[3]);
+        let agrees = [count(Op::Get), count(Op::Fill)] == [phase.ended[0], phase.ended[1]]
+            && mutations == Some(phase.rows.len() as u64);
+        if !agrees {
+            let word = phase.name.word();
+            return stated(&format!(
+                "counts the rows of phase {word} otherwise than the files hold them"
+            ));
+        }
+    }
+    let verdict =
+        judge::judge(&read, &sampled).map_err(|why| format!("the samples file: {why}"))?;
+    let verdict = match targets {
+        Some(targets) => {
+            let targets = Targets::read(targets, read.kind());
+            let targets = targets.map_err(|why| format!("the targets file: {why}"))?;
+            let selected = verdict.select(&targets);
+            selected.map_err(|why| format!("the targets file: {why}"))?
+        }
+        None => verdict,
+    };
+    let mut notes = verdict.notes().to_vec();
+    let restart = (third.phases.iter()).find(|phase| phase.name == PhaseName::Restart);
+    let command = sampled
+        .phase(PhaseName::Restart)
+        .and_then(|phase| phase.command_us());
+    let span_us = u128::from(read.restart_span_s()) * 1_000_000;
+    let span_end = command.map_or(0, |command| u128::from(command) + span_us);
+    let acked =
+        |row: &&Row| row.replace && row.outcome == "acked" && u128::from(row.end_us) <= span_end;
+    let replaced = restart.map_or(0, |phase| phase.rows.iter().filter(acked).count());
+    let left_out = format!("\"target\": \"{}.{RECOVERED}\"", read.kind());
+    let kept = |line: &&str| replaced == 0 || !line.contains(&left_out);
+    let text = verdict.text();
+    let lines: String = text.split_inclusive('\n').filter(kept).collect();
+    if replaced > 0 {
+        notes.push(format!(
+            "\"{}.{RECOVERED}\": left out; the restart acknowledged {replaced} replaces inside its span, so a hit of it may read a replaced object",
+            read.kind()
+        ));
+    }
+    Ok(Judged { lines, notes })
+}
+
+fn printed(text: &[u8]) -> io::Result<()> {
+    let out = io::stdout().as_fd().try_clone_to_owned()?;
+    File::from(out).write_all(text)
+}
+
+fn taped(workload: &Path, bytes: &[u8], seed: Option<u64>) -> Result<Vec<u8>, String> {
+    let mut text = Vec::new();
+    let seed = seed.ok_or(Refusal::Seed);
+    match seed.and_then(|seed| tape::write(bytes, seed, &mut text)) {
+        Ok(()) => Ok(text),
+        Err(Refusal::File(reason)) => Err(format!("{workload:?}: {reason}")),
+        Err(Refusal::Seed) => Err("the seed is none of the workload file's seeds".to_owned()),
+        Err(Refusal::Form(line)) => Err(format!("line {line} of the inner tape has another form")),
+        Err(Refusal::Write(error)) => Err(format!("the tape is not written whole: {error}")),
+    }
+}
+
+pub fn run(_top: &Path, args: &[OsString]) -> u8 {
+    let mut err = io::stderr();
+    let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
+    let word = match input::admit(os, arch, args, arguments) {
+        Ok(word) => word,
+        Err(reason) => {
+            let _ = writeln!(err, "{NAME}: {reason}\n{USAGE}");
+            return 2;
+        }
+    };
+    let read = |path: &Path, limit: u64| {
+        input::file(path, limit).map_err(|reason| format!("{path:?}: {reason}"))
+    };
+    let text = match &word {
+        Word::Tape { workload, seed } => {
+            read(workload, FILE_MAX_BYTES).and_then(|bytes| taped(workload, &bytes, *seed))
+        }
+        Word::Judge {
+            workload,
+            samples,
+            composed,
+            targets,
+        } => (|| {
+            let workload = read(workload, FILE_MAX_BYTES)?;
+            let composed = read(composed, COMPOSED_MAX_BYTES)?;
+            let targets = targets.as_deref().map(|path| read(path, FILE_MAX_BYTES));
+            let targets = targets.transpose()?;
+            let samples = read(samples, SAMPLES_MAX_BYTES)?;
+            let judged = judged(&workload, &samples, &composed, targets.as_deref())?;
+            for note in &judged.notes {
+                let _ = writeln!(err, "{NAME}: {note}");
+            }
+            Ok(judged.lines.into_bytes())
+        })(),
+    };
+    let text = match text {
+        Ok(text) => text,
+        Err(reason) => {
+            let _ = writeln!(err, "{NAME}: {reason}");
+            return 1;
+        }
+    };
+    match printed(&text) {
+        Ok(()) => 0,
+        Err(error) => {
+            let _ = writeln!(err, "{NAME}: the text is not written whole: {error}");
+            3
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "command_tests.rs"]
+mod tests;

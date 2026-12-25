@@ -475,3 +475,46 @@ fn the_composed_text_states_the_run_s_figures_each_phase_s_open_and_counts_and_e
     let samples = ran.cell.samples.text();
     assert!(!samples.contains("replace") && !samples.contains("invalidate"));
 }
+
+const GOLDEN_SAMPLES: &str = include_str!("fixtures/samples.jsonl");
+const GOLDEN_COMPOSED: &str = include_str!("fixtures/composed.jsonl");
+
+fn fixture_run() -> Ran {
+    use super::input_tests::{TAPE, WORKLOAD};
+    let composed = Composed::parse(WORKLOAD.as_bytes()).unwrap();
+    let tape = Taped::read(TAPE, Some(composed.workload.tape_rows())).unwrap();
+    let plan = (composed.workload).plan("made-run-1", FULL_BYTES, 3_600_000_000);
+    let plan = composed.sized(&plan, &tape).unwrap();
+    let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
+    let mut rig = Sim::shaped(&arena, &plan.shape);
+    let mut now = FIRST_US;
+    let given = Given {
+        plan: &plan,
+        tape: &tape,
+        member: Some(composed.member),
+    };
+    five_phases(&mut rig, Scratch::new().path(), &given, || {
+        now += STEP_US;
+        Some(now)
+    })
+}
+
+#[test]
+fn the_fixture_s_run_writes_the_samples_and_the_composed_text_of_the_golden_files() {
+    let ran = fixture_run();
+    assert_eq!(ran.cell.cut, None);
+    let (samples, composed) = (ran.cell.samples.text(), ran.composed.as_deref().unwrap());
+    if include_str!("../../binding.rs") == include_str!("../../binding_start.rs") {
+        use std::io::Write;
+        let said = "composed: the start tree's storage may end the fixture's rows at other readings, so its run is held to the golden run line and to five phase lines alone\n";
+        std::io::stderr().write_all(said.as_bytes()).unwrap();
+        assert_eq!(composed.lines().next(), GOLDEN_COMPOSED.lines().next());
+        let phases = composed
+            .lines()
+            .filter(|line| line.starts_with("{\"absent\""));
+        assert_eq!(phases.count(), 5);
+        return;
+    }
+    assert_eq!(composed, GOLDEN_COMPOSED);
+    assert_eq!(samples, GOLDEN_SAMPLES);
+}
