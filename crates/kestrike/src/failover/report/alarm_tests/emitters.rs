@@ -883,6 +883,7 @@ mod survey {
             phase: Phase::Open,
             held,
             released: false,
+            fence: None,
         }
     }
 }
@@ -1529,10 +1530,10 @@ fn the_status_builder_gives_the_owner_ended_and_held_fresh_rows() {
 /// so a gate halted past its progress bound reads `halted` and a verifying gate the clean value.
 #[test]
 fn the_status_builder_gives_the_wave_halted_row() {
-    use crate::failover::rollout::{Reading, Reason, State};
+    use crate::failover::rollout::{GateReading, Reason, State};
     let gate = |state, reason| {
         let mut status = survey::zone(Some(0));
-        status.gate = Some(Reading {
+        status.gate = Some(GateReading {
             state,
             reason,
             hold_alarm: false,
@@ -1571,10 +1572,10 @@ fn the_status_builder_gives_the_wave_halted_row() {
 
 #[test]
 fn the_status_builder_gives_the_wave_held_row() {
-    use crate::failover::rollout::{Reading, Reason, State};
+    use crate::failover::rollout::{GateReading, Reason, State};
     let alarm = |hold_alarm| {
         let mut status = survey::zone(Some(0));
-        status.gate = Some(Reading {
+        status.gate = Some(GateReading {
             state: State::Held,
             reason: Some(Reason::Authorization),
             hold_alarm,

@@ -245,8 +245,9 @@ pub(crate) fn registrant_ended() -> Twin<Option<Registrants>> {
 pub(crate) fn retention_damage() -> Twin<Option<Retention>> {
     let intact = Retention {
         first_damage: None,
-        installed: 12,
-        omitted: 0,
+        installed: Some(12),
+        omitted: Some(0),
+        expired: None,
         held_units: 48,
         failed_units: 0,
         unread_units: 0,
@@ -259,7 +260,7 @@ pub(crate) fn retention_damage() -> Twin<Option<Retention>> {
     };
     let damaged = Retention {
         first_damage: Some(Damage::Content),
-        installed: 11,
+        installed: Some(11),
         failed_units: 1,
         ..intact
     };

@@ -1097,11 +1097,12 @@ fn the_successor_of_a_tenure_that_used_the_last_lsn_and_rolled_or_transferred_se
     use crate::host::recover_tests::Identity;
     let c = crate::failover::takeover::tests::c_host();
     let end = LSN_LIMIT + 1;
+    let margin = super::step_tests::wide().margin;
     let rows = [
-        (Trigger::Handoff, 4, 7, true),
-        (Trigger::Handoff, 5, 9, false),
-        (Trigger::Transfer, 4, 7, true),
-        (Trigger::Transfer, 5, 9, false),
+        (Trigger::Handoff, margin + 1, 16, true),
+        (Trigger::Handoff, margin + 2, 7, false),
+        (Trigger::Transfer, margin + 1, 16, true),
+        (Trigger::Transfer, margin + 2, 7, false),
     ];
     for (trigger, left, seed, cut_at_the_end) in rows {
         let case = format!("{trigger:?} with {left} LSNs left, seed {seed}");

@@ -542,7 +542,7 @@ fn a_schema_5_reader_refuses_the_hold_alarm_by_schema_and_a_schema_6_reader_read
     let calls = std::cell::Cell::new(0);
     let five = crate::failover::report::authenticated(
         &bytes,
-        (b"RSTS", 5, b"ebs-recon-status"),
+        (b"RSTS", (5, 5), b"ebs-recon-status"),
         |_| Ok(()),
         |host| {
             calls.set(calls.get() + 1);
@@ -1524,6 +1524,7 @@ fn the_gate_state_seals_only_beside_a_reason_it_can_carry() {
         R::Moved,
         R::Inventory,
         R::Incompatible,
+        R::Receipts,
     ];
     let halts = [
         R::Digest,
@@ -1550,7 +1551,7 @@ fn the_gate_state_seals_only_beside_a_reason_it_can_carry() {
     published.extend(beside(State::Verifying, &waits));
     published.extend(beside(State::Held, &holds));
     published.extend(beside(State::Halted, &halts));
-    assert_eq!(published.len(), 38, "the pairs a gate tick publishes");
+    assert_eq!(published.len(), 39, "the pairs a gate tick publishes");
     let states = std::iter::once(None).chain(State::ALL.map(Some));
     let mut sealed = 0;
     for state in states {
@@ -1569,5 +1570,5 @@ fn the_gate_state_seals_only_beside_a_reason_it_can_carry() {
             }
         }
     }
-    assert_eq!(sealed, 39, "the 38 pairs and the closed phase");
+    assert_eq!(sealed, 40, "the 39 pairs and the closed phase");
 }

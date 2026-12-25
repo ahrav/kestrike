@@ -1,7 +1,7 @@
 use super::rules::{gate_with, handoff, pairs as admitted_of};
 use super::*;
 
-fn read(gate: &Gate, world: &mut World, outcome: &TickOutcome) -> Reading {
+fn read(gate: &Gate, world: &mut World, outcome: &TickOutcome) -> GateReading {
     let pair = (outcome.state, outcome.reason);
     gate.reading(pair, outcome.hold_alarm, Some(&world.observation()))
 }
@@ -15,6 +15,7 @@ fn hosted(partition: u32, color: Color) -> Hosted {
         fresh: true,
         reported: true,
         recovery: Gauge::known(0, 1),
+        schema: crate::failover::report::SCHEMA,
     }
 }
 
@@ -84,7 +85,7 @@ fn an_abandoned_restart_that_its_owner_then_runs_leaves_the_flight_one_host_shor
         attempts: tenure.attempts,
         exiting,
     };
-    let wave = |state, reason, abandoned: Vec<Abandoned>, on_target| Reading {
+    let wave = |state, reason, abandoned: Vec<Abandoned>, on_target| GateReading {
         state,
         reason,
         hold_alarm: false,
@@ -125,7 +126,7 @@ fn an_abandoned_restart_that_its_owner_then_runs_leaves_the_flight_one_host_shor
     let mut blind = gate.clone();
     let pass = blind.unobserved(world.now_us);
     let unread = blind.reading((pass.state, pass.reason), pass.hold_alarm, None);
-    let unknown = Reading {
+    let unknown = GateReading {
         release: Some(Installed {
             on_target: None,
             ..installed(0, true).unwrap()
@@ -264,7 +265,7 @@ fn back_to_old() -> Command {
     }
 }
 
-fn answered((gate, world): &(Gate, World), commands: Vec<Command>) -> (Vec<Decision>, Reading) {
+fn answered((gate, world): &(Gate, World), commands: Vec<Command>) -> (Vec<Decision>, GateReading) {
     let (mut gate, mut world) = (gate.clone(), world.clone());
     let outcome = tick(&mut gate, &mut world, commands);
     let reading = read(&gate, &mut world, &outcome);
@@ -275,7 +276,7 @@ fn answered((gate, world): &(Gate, World), commands: Vec<Command>) -> (Vec<Decis
 fn one_published_pair_answers_one_command_two_ways() {
     let id = MoveId::new([1; 16]);
     let ended = Command::HostMoved { host: host(5), id };
-    type Field = fn(&Reading) -> usize;
+    type Field = fn(&GateReading) -> usize;
     type Standing = (Gate, World);
     type Row = (Standing, Standing, Command, Reason, Reason, Field);
     let rows: [Row; 3] = [
@@ -307,7 +308,7 @@ fn one_published_pair_answers_one_command_two_ways() {
     for (refusing, accepting, command, published, refusal, field) in rows {
         let (_, first) = answered(&refusing, Vec::new());
         let (_, second) = answered(&accepting, Vec::new());
-        let pair = |reading: &Reading| (reading.state, reading.reason);
+        let pair = |reading: &GateReading| (reading.state, reading.reason);
         assert_eq!(pair(&first), pair(&second), "{published:?}");
         assert_eq!(first.reason, Some(published));
         assert_eq!(
@@ -328,7 +329,7 @@ fn a_gate_ahead_of_its_rebuild_publishes_the_halt_it_carries() {
         after_canary(|world| world.records.get_mut(&shard(2)).unwrap().owner = host(4));
     let (_, latched) = answered(&(halted.clone(), world.clone()), Vec::new());
     let read_of =
-        |reading: &Reading| (reading.state, reading.reason, reading.halt, reading.rebuilt);
+        |reading: &GateReading| (reading.state, reading.reason, reading.halt, reading.rebuilt);
     let takeover = Some(Reason::Takeover);
     assert_eq!(read_of(&latched), (State::Halted, takeover, takeover, true));
     let mut kept = Gate::succeeding(bounds(), &halted);

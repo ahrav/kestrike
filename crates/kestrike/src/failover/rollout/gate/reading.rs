@@ -1,10 +1,10 @@
 //! Zone status uses the gate's post-tick reading.
 //!
 //! - READ-BEHIND: a caller takes [`Gate::reading`] after a tick and before the next change of the gate, with that
-//!   tick's outcome and view, so every field of a [`Reading`] belongs to one tick.
+//!   tick's outcome and view, so every field of a [`GateReading`] belongs to one tick.
 //! - UNREAD-IS-UNKNOWN: [`Installed::on_target`] is `None` when the tick formed no view. [`Abandoned::exiting`] is
 //!   `None` when the tick holds no fresh report of the operation's host. An abandoned operation stays eligible for
-//!   [`Reading::abandoned`] until a view shows its shard's record at a later tenure.
+//!   [`GateReading::abandoned`] until a view shows its shard's record at a later tenure.
 
 use super::{Action, Gate, Observation, Progress, Reason, State};
 use crate::failover::records::Host;
@@ -13,7 +13,7 @@ use crate::failover::rollout::grade::{active, admitted_entries, target};
 use crate::failover::zone_loop::directory::Color;
 use crate::net::ownership::{Shard, ShardGeneration};
 
-/// The most operations [`Reading::abandoned`] lists.
+/// The most operations [`GateReading::abandoned`] lists.
 pub const ABANDONED_MAX: usize = 32;
 
 /// An operation that an `Abandon` released and that can still run: `host` accepts a copy of its request while the
@@ -49,7 +49,7 @@ pub struct Installed {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Reading {
+pub struct GateReading {
     pub state: State,
     pub reason: Option<Reason>,
     /// True when a hold has stood for the hold-alarm bound at this tick.
@@ -76,7 +76,7 @@ impl Gate {
         (state, reason): (State, Option<Reason>),
         hold_alarm: bool,
         view: Option<&Observation<'_>>,
-    ) -> Reading {
+    ) -> GateReading {
         let runs = |action: &Action| {
             let (shard, generation, attempts) = action.shard;
             let record = view.and_then(|view| view.shard(shard)?.record);
@@ -125,7 +125,7 @@ impl Gate {
                 done: started.done.clone(),
             }
         });
-        Reading {
+        GateReading {
             state,
             reason,
             hold_alarm,
@@ -170,7 +170,8 @@ pub fn published(state: State, reason: Option<Reason>) -> bool {
         | R::Hosts
         | R::Resumed
         | R::Moved
-        | R::Inventory => &[State::Held],
+        | R::Inventory
+        | R::Receipts => &[State::Held],
         R::Digest
         | R::RestartRefused
         | R::Takeover
@@ -180,7 +181,7 @@ pub fn published(state: State, reason: Option<Reason>) -> bool {
         | R::ReplacementHeld
         | R::ProgressUnverified
         | R::ResumedTwice => &[State::Halted],
-        R::Order | R::Unknown | R::Halted | R::Receipts | R::HostMove | R::Owns => &[],
+        R::Order | R::Unknown | R::Halted | R::HostMove | R::Owns => &[],
     };
     beside.contains(&state)
 }
