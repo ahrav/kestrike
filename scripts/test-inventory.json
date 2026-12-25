@@ -3077,23 +3077,30 @@
             "host::duties::step_tests::a_step_over_a_read_the_set_does_not_hold_returns_no_signal_and_sets_no_latch",
             "host::duties::step_tests::a_step_that_sampled_no_signal_adopts_its_read_and_reads_its_signal_unavailable",
             "host::duties::step_tests::a_warm_publish_that_commits_with_a_lost_reply_settles_the_set_before_another_pass",
+            "host::duties::step_tests::power_cut_tests::a_cold_cut_behind_a_fill_and_its_invalidate_passes_where_its_restart_serves_nothing",
             "host::duties::step_tests::power_cut_tests::a_cut_at_every_round_keeps_each_acknowledged_covered_invalidate",
             "host::duties::step_tests::power_cut_tests::a_cut_at_every_round_of_a_tenure_of_two_unit_bodies_restarts_on_a_durable_prefix_of_the_ledger",
             "host::duties::step_tests::power_cut_tests::a_cut_at_every_round_of_a_warm_restart_and_of_a_cold_open_leaves_a_volume_that_opens",
             "host::duties::step_tests::power_cut_tests::a_cut_at_every_round_of_a_warm_tenure_restarts_on_a_durable_prefix_of_the_ledger",
+            "host::duties::step_tests::power_cut_tests::a_cut_at_every_round_of_an_attached_reach_tenure_over_an_atomic_area_restarts_on_a_durable_prefix_of_the_ledger",
+            "host::duties::step_tests::power_cut_tests::a_cut_at_every_round_of_an_instance_reach_tenure_over_a_sealed_area_restarts_on_a_durable_prefix_of_the_ledger",
             "host::duties::step_tests::power_cut_tests::a_cut_at_every_round_over_a_sealed_metadata_area_restarts_on_a_durable_prefix_of_the_ledger",
             "host::duties::step_tests::power_cut_tests::a_cut_at_every_round_taken_over_by_the_standby_serves_a_durable_prefix_of_the_ledger",
             "host::duties::step_tests::power_cut_tests::a_cut_at_every_round_under_store_faults_restarts_on_a_durable_prefix_of_the_ledger",
             "host::duties::step_tests::power_cut_tests::a_cut_before_a_cold_tenure_s_first_named_checkpoint_restarts_cold_and_a_later_cut_on_a_durable_prefix",
             "host::duties::step_tests::power_cut_tests::a_cut_between_the_two_blocks_of_a_record_restarts_on_a_prefix_that_ends_ahead_of_the_record",
+            "host::duties::step_tests::power_cut_tests::a_cut_of_a_covered_sweep_counts_each_cover_whose_page_was_acknowledged_while_a_later_cover_is_held",
             "host::duties::step_tests::power_cut_tests::a_delayed_drop_that_lands_on_the_restart_s_first_read_is_judged_by_the_record_the_restart_read",
             "host::duties::step_tests::power_cut_tests::a_displaced_owner_s_restart_behind_a_takeover_behind_each_cut_ends_deposed_and_writes_nothing",
+            "host::duties::step_tests::power_cut_tests::a_key_under_an_unacknowledged_cover_restarts_missing_or_at_the_value_of_the_served_prefix",
             "host::duties::step_tests::power_cut_tests::a_restart_over_an_earlier_tenure_s_image_under_a_later_record_drops_and_opens_cold",
             "host::duties::step_tests::power_cut_tests::a_restart_over_an_older_image_under_a_newer_record_serves_a_certified_prefix_or_drops_and_opens_cold",
+            "host::duties::step_tests::power_cut_tests::a_tenure_s_format_is_held_to_the_label_its_record_held_ahead_of_the_acquisition",
             "host::duties::step_tests::power_cut_tests::chains_of_cut_tenures_restart_on_a_durable_prefix_of_each_ledger",
             "host::duties::step_tests::power_cut_tests::control_a_bring_up_that_ends_short_of_live_ahead_of_a_cut_fails_the_open_sweep",
             "host::duties::step_tests::power_cut_tests::control_a_capture_that_lost_a_waiting_write_s_submit_fails_each_sweep_that_reads_it",
             "host::duties::step_tests::power_cut_tests::control_a_capture_that_overflowed_fails_the_sweep_at_its_first_cut",
+            "host::duties::step_tests::power_cut_tests::control_a_cut_record_read_as_pending_fails_the_label_premise_of_the_instance_reach_sweep",
             "host::duties::step_tests::power_cut_tests::control_a_fallback_that_keeps_the_checkpoint_on_the_first_refusal_fails_each_stale_row_behind_it",
             "host::duties::step_tests::power_cut_tests::control_a_landed_block_that_serves_no_longer_prefix_than_its_kept_draw_fails_its_pairing",
             "host::duties::step_tests::power_cut_tests::control_a_lost_durable_delta_block_fails_the_warm_sweep",
@@ -3102,13 +3109,33 @@
             "host::duties::step_tests::power_cut_tests::control_a_replay_that_drops_every_insert_fails_the_older_image_sweep",
             "host::duties::step_tests::power_cut_tests::control_a_replay_that_drops_every_insert_fails_the_warm_sweep_at_every_cut",
             "host::duties::step_tests::power_cut_tests::control_a_replay_that_drops_intact_inserts_fails_the_warm_sweep",
+            "host::duties::step_tests::power_cut_tests::control_a_replay_that_excludes_nothing_fails_the_prefix_of_the_attached_reach_sweep",
             "host::duties::step_tests::power_cut_tests::control_a_replay_that_excludes_nothing_fails_the_warm_sweep",
+            "host::duties::step_tests::power_cut_tests::control_a_replay_that_excludes_nothing_serves_an_invalidated_version_behind_a_cut_of_the_instance_reach_sweep",
             "host::duties::step_tests::power_cut_tests::control_a_reservation_table_changed_with_no_command_is_marked_as_the_table_s_change",
+            "host::duties::step_tests::power_cut_tests::control_a_restart_handed_neither_the_warm_source_nor_the_named_read_fails_the_path_of_the_instance_reach_sweep",
+            "host::duties::step_tests::power_cut_tests::control_a_restart_handed_no_record_read_fails_the_path_of_the_instance_reach_cold_sweep_at_every_cut",
+            "host::duties::step_tests::power_cut_tests::control_a_restart_handed_no_enrolled_read_fails_the_instance_reach_sweep_at_every_cut",
             "host::duties::step_tests::power_cut_tests::control_a_restart_that_accepts_another_owner_s_record_fails_the_displaced_owner_s_sweep_at_every_cut",
             "host::duties::step_tests::power_cut_tests::control_a_tenure_that_ends_deposed_one_round_ahead_of_its_drawn_cut_fails_the_chain",
             "host::duties::step_tests::power_cut_tests::control_a_write_behind_the_last_round_s_sample_fails_the_quiet_restart",
             "host::duties::step_tests::power_cut_tests::control_coverage_pages_rolled_back_behind_a_cut_fail_the_covered_sweep",
+            "host::duties::step_tests::power_cut_tests::control_coverage_pages_rolled_back_behind_a_cut_fail_the_instance_reach_covered_sweep",
             "host::duties::step_tests::power_cut_tests::control_flipped_payload_bytes_fail_the_warm_sweep_at_every_cut",
+            "host::duties::step_tests::power_cut_tests::replacement_tests::a_replacement_on_attached_reach_deposes_the_old_owner_and_refuses_the_old_device",
+            "host::duties::step_tests::power_cut_tests::replacement_tests::a_replacement_on_instance_reach_deposes_the_old_owner_and_refuses_the_old_device",
+            "host::duties::step_tests::power_cut_tests::replacement_tests::control_a_record_that_names_the_old_device_s_label_serves_that_device_at_the_new_generation",
+            "host::duties::step_tests::power_cut_tests::replacement_tests::control_an_old_owner_of_attached_reach_that_names_every_record_answers_a_get_behind_the_read_that_showed_its_successor",
+            "host::duties::step_tests::power_cut_tests::replacement_tests::control_an_old_owner_that_names_every_record_answers_a_get_behind_the_read_that_showed_its_successor",
+            "host::duties::step_tests::power_cut_tests::replacement_tests::control_coverage_pages_rolled_back_ahead_of_the_successor_admit_a_fill_the_old_generation_invalidated",
+            "host::duties::step_tests::power_cut_tests::replacement_tests::control_a_get_that_hands_bytes_and_ends_incomplete_behind_the_read_that_showed_the_successor_is_marked",
+            "host::duties::step_tests::power_cut_tests::replacement_tests::control_a_record_rewritten_to_the_other_reach_ahead_of_the_successor_s_open_fails_the_kind_s_premise",
+            "host::duties::step_tests::power_cut_tests::replacement_tests::control_a_tenure_whose_shutdown_keeps_its_owner_fails_the_history",
+            "host::duties::step_tests::power_cut_tests::replacement_tests::control_an_acknowledging_tenure_stopped_ahead_of_its_workload_fails_the_history",
+            "host::duties::step_tests::power_cut_tests::replacement_tests::control_an_old_device_refused_as_another_device_through_another_exit_than_held_is_marked",
+            "host::duties::step_tests::power_cut_tests::replacement_tests::control_an_old_owner_that_names_every_record_acknowledges_a_fill_behind_the_read_that_showed_its_successor",
+            "host::duties::step_tests::power_cut_tests::replacement_tests::control_an_old_owner_whose_record_reads_answer_the_old_record_is_shown_its_successor_by_no_read",
+            "host::duties::step_tests::power_cut_tests::replacement_tests::control_coverage_pages_rolled_back_ahead_of_the_successor_admit_a_covered_fill_in_its_first_live_tenure",
             "host::duties::step_tests::power_cut_tests::the_grown_sweep_reaches_no_state_the_hole_skipping_or_the_span_blind_replay_changes",
             "host::duties::step_tests::two_seeded_restart_cycles_load_the_published_cut_plus_the_suffix",
             "host::duties::tests::a_warm_tenures_wire_purge_draws_no_invalidated_and_its_wire_put_is_refused_until_its_open_ends",
@@ -10702,6 +10729,122 @@
           ],
           "witnesses": [
             "^handoff: 16 seeds of 8 planned exits; transfers [1-9][0-9]*; restarts [1-9][0-9]*; fills [1-9][0-9]*; removals [1-9][0-9]*; checks 1728$"
+          ]
+        },
+        {
+          "id": "single-reach-cuts",
+          "kind": "campaign",
+          "tests": [
+            "single_reach::seeded_cuts_of_an_instance_reach_tenure_restart_on_a_durable_prefix"
+          ],
+          "member": "^single-reach cuts: (seed [0-9]+): every restart served a durable prefix; plain [1-9][0-9]* cuts, [1-9][0-9]* short of the ledger and [1-9][0-9]* over a durable floor; two-unit [1-9][0-9]* cuts, [1-9][0-9]* that changed payload bytes under a waiting two-unit write; covered [1-9][0-9]* cuts, [1-9][0-9]* behind an acknowledged cover; cold [1-9][0-9]* cuts, [1-9][0-9]* ahead of the first named checkpoint and [1-9][0-9]* behind it over a served object; chain [1-9][0-9]* cuts, [0-9]+ over a ledger; identity [0-9a-f]{16}$",
+          "members": [
+            "seed 1",
+            "seed 2",
+            "seed 3",
+            "seed 4",
+            "seed 5",
+            "seed 6",
+            "seed 7",
+            "seed 8",
+            "seed 9",
+            "seed 10",
+            "seed 11",
+            "seed 12",
+            "seed 13",
+            "seed 14",
+            "seed 15",
+            "seed 16"
+          ],
+          "witnesses": [
+            "^single-reach cuts: 16 seeds; [1-9][0-9]* cuts, [1-9][0-9]* chained cuts over a ledger, each restart on a durable prefix of its ledger$"
+          ]
+        },
+        {
+          "id": "single-reach-replacements",
+          "kind": "campaign",
+          "tests": [
+            "single_reach::seeded_replacements_depose_the_old_owner_and_refuse_the_old_device"
+          ],
+          "member": "^single-reach replacements: (seed [0-9]+): generation [0-9]+ superseded with its owner running; the old owner answered [0-9]+ GETs ahead of the read that showed its successor and [0-9]+ where no read showed it, acknowledged [0-9]+ late fills, held [0-9]+ late covers and sent [0-9]+ record writes, and ended Deposed behind (?:a renewal read|a view|a refused page write); generation [0-9]+ opened with no entry, refused [0-9]+ fills behind covers of generation [0-9]+ and served [1-9][0-9]* objects behind a restart; the old holder's restart ended Retired; the old device under the new name (?:ahead of the successor's enrollment|behind the successor's tenure) ended OtherDevice; identity [0-9a-f]{16}$",
+          "members": [
+            "seed 1",
+            "seed 2",
+            "seed 3",
+            "seed 4",
+            "seed 5",
+            "seed 6",
+            "seed 7",
+            "seed 8",
+            "seed 9",
+            "seed 10",
+            "seed 11",
+            "seed 12",
+            "seed 13",
+            "seed 14",
+            "seed 15",
+            "seed 16"
+          ],
+          "witnesses": [
+            "^single-reach replacements: 16 seeds; old owners answered [1-9][0-9]* GETs ahead of the read that showed the successor and [1-9][0-9]* where no read showed it, acknowledged [1-9][0-9]* late fills and sent [1-9][0-9]* record writes; successors refused [1-9][0-9]* fills behind covers of the old generation, in [1-9][0-9]* seeds one acknowledged behind the successor write; old owners ended behind a renewal read [1-9][0-9]*, a view [1-9][0-9]* and a refused page write [1-9][0-9]*; the old device was refused ahead of the successor's enrollment [1-9][0-9]* and behind its tenure [1-9][0-9]*$"
+          ]
+        },
+        {
+          "id": "single-reach-cuts-attached",
+          "kind": "campaign",
+          "tests": [
+            "single_reach::seeded_cuts_of_an_attached_reach_tenure_restart_on_a_durable_prefix"
+          ],
+          "member": "^single-reach cuts: (Attached seed [0-9]+): every restart served a durable prefix; plain [1-9][0-9]* cuts, [1-9][0-9]* short of the ledger and [1-9][0-9]* over a durable floor; two-unit [1-9][0-9]* cuts, [1-9][0-9]* that changed payload bytes under a waiting two-unit write; covered [1-9][0-9]* cuts, [1-9][0-9]* behind an acknowledged cover; cold [1-9][0-9]* cuts, [1-9][0-9]* ahead of the first named checkpoint and [1-9][0-9]* behind it over a served object; chain [1-9][0-9]* cuts, [0-9]+ over a ledger; identity [0-9a-f]{16}$",
+          "members": [
+            "Attached seed 1",
+            "Attached seed 2",
+            "Attached seed 3",
+            "Attached seed 4",
+            "Attached seed 5",
+            "Attached seed 6",
+            "Attached seed 7",
+            "Attached seed 8",
+            "Attached seed 9",
+            "Attached seed 10",
+            "Attached seed 11",
+            "Attached seed 12",
+            "Attached seed 13",
+            "Attached seed 14",
+            "Attached seed 15",
+            "Attached seed 16"
+          ],
+          "witnesses": [
+            "^single-reach cuts: Attached 16 seeds; [1-9][0-9]* cuts, [1-9][0-9]* chained cuts over a ledger, each restart on a durable prefix of its ledger$"
+          ]
+        },
+        {
+          "id": "single-reach-replacements-attached",
+          "kind": "campaign",
+          "tests": [
+            "single_reach::seeded_replacements_on_attached_reach_depose_the_old_owner_and_refuse_the_old_device"
+          ],
+          "member": "^single-reach replacements: (Attached seed [0-9]+): generation [0-9]+ superseded with its owner running; the old owner answered [0-9]+ GETs ahead of the read that showed its successor and [0-9]+ where no read showed it, acknowledged [0-9]+ late fills, held [0-9]+ late covers and sent [0-9]+ record writes, and ended Deposed behind (?:a renewal read|a view|a refused page write); generation [0-9]+ opened with no entry, refused [0-9]+ fills behind covers of generation [0-9]+ and served [1-9][0-9]* objects behind a restart; the old holder's restart ended Retired; the old device under the new name (?:ahead of the successor's enrollment|behind the successor's tenure) ended OtherDevice; identity [0-9a-f]{16}$",
+          "members": [
+            "Attached seed 1",
+            "Attached seed 2",
+            "Attached seed 3",
+            "Attached seed 4",
+            "Attached seed 5",
+            "Attached seed 6",
+            "Attached seed 7",
+            "Attached seed 8",
+            "Attached seed 9",
+            "Attached seed 10",
+            "Attached seed 11",
+            "Attached seed 12",
+            "Attached seed 13",
+            "Attached seed 14",
+            "Attached seed 15",
+            "Attached seed 16"
+          ],
+          "witnesses": [
+            "^single-reach replacements: Attached 16 seeds; old owners answered [1-9][0-9]* GETs ahead of the read that showed the successor and [1-9][0-9]* where no read showed it, acknowledged [1-9][0-9]* late fills and sent [1-9][0-9]* record writes; successors refused [1-9][0-9]* fills behind covers of the old generation, in [1-9][0-9]* seeds one acknowledged behind the successor write; old owners ended behind a renewal read [1-9][0-9]*, a view [1-9][0-9]* and a refused page write [1-9][0-9]*; the old device was refused ahead of the successor's enrollment [1-9][0-9]* and behind its tenure [1-9][0-9]*$"
           ]
         },
         {
