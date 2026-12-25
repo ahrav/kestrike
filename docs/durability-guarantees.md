@@ -245,7 +245,8 @@ beside them, only a build under the lab cfg, which no manifest, Cargo configurat
   "Datagrams reorder, so the owner answers the same-session INVALIDATE for an entry with the highest session sequence; a wire asker also takes a local row's slot.").
   A full reply ring refuses the INVALIDATED. At the commit this record cites the ring then dropped the answer
   and counted the drop (`crates/kestrike/src/net/serve.rs`, `queue_reply`:
-  "a full ring, or a peer outside the core, drops it and counts the drop"). The owner has since come to keep an
+  "a full ring, or a peer outside the core, drops it and counts the drop"). The owner has since come to keep,
+  while the asker's session is its peer's active one, an
   INVALIDATED that its asker's full reply ring refuses: it offers the answer again behind each poll's send
   until a ring takes it, and it drops the answer unsent, with each INVALIDATED a ring took and has not sent,
   where it retires the asker's peer, at a replaced session, at a withdrawn or closed authority and at its
