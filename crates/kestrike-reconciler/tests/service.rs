@@ -587,13 +587,17 @@ mod init {
             .unwrap();
         let until = Instant::now() + Duration::from_secs(20);
         let recorded = || fs::metadata(state.join("watermark")).is_ok_and(|meta| meta.len() > 0);
-        while !recorded() && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(10));
+        let directory = fs::File::open(&state).unwrap();
+        let mut free = false;
+        while !free && Instant::now() < until {
+            free = recorded() && directory.try_lock().is_ok();
+            if !free {
+                std::thread::sleep(Duration::from_millis(10));
+            }
         }
         let recorded = recorded();
-        let directory = fs::File::open(&state).unwrap();
-        let free = directory.try_lock().is_ok();
         let waits = child.try_wait().unwrap().is_none();
+        drop(directory);
         let mut filler = Vec::new();
         let drained = std::thread::spawn(move || reader.read_to_end(&mut filler).map(|_| filler));
         let output = child.wait_with_output().unwrap();
