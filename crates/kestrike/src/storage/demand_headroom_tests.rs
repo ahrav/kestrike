@@ -1,0 +1,154 @@
+//! The headroom stage under a demand window, through `Storage`: the stage evicts for whole extents of the largest size the traffic asked for lately, where with no window it evicts for whole charges of the largest extent the configuration admits.
+//!
+//! The fixture is a volume of 32 units whose largest admitted object charges 8 units, a clean reserve of one unit and a unit watermark of 9, the least the configuration admits: the reserve and the largest object. Thirty-one one-unit objects fill it beside the reserve; they lie in address order from unit 0, the order SIEVE's hand reaches them in, and unit 31 is free.
+//! With no window the stage reads short until two whole charges of 8 units are free. With a window whose reservations all named one unit, every free unit counts, and the stage evicts eight objects. A claim of three units then prices the stock at three units, and the stage evicts until whole extents of three units cover the watermark.
+
+use super::budget::WorkBudget;
+use super::config::StorageConfig;
+use super::lookup_tests::{key, publish};
+use super::maintain::DomainReport;
+use super::owner::Storage;
+use super::placement::PlacementConfig;
+use super::publish_tests::{PAGE, index_config, storage_config};
+use super::test_platform::TestPlatform;
+use super::volume::VolumeWatermarks;
+use super::{IO_UNIT, Maintained};
+use crate::index::IndexConfig;
+
+/// Units of the volume.
+const UNITS: usize = 32;
+/// Slots: one for each unit and spare ones, so no slot watermark binds.
+const SLOTS: usize = 40;
+/// The unit watermark: the reserve and the largest object's charge.
+const LOW: u64 = 9;
+/// The full-extent charge the body cap gives: seven units of body behind the header.
+const CHARGE: u64 = 8;
+
+fn storage() -> Storage<TestPlatform> {
+    let limits = vec![SLOTS];
+    let fills = vec![2usize];
+    let index = IndexConfig {
+        fills: &fills,
+        ..index_config(&limits, (1, 1), 1)
+    };
+    let mut volume = crate::storage::test_volume(UNITS * IO_UNIT, SLOTS);
+    volume.maintenance = Some(VolumeWatermarks {
+        low_units: LOW,
+        min_free_slots: 1,
+        retired_units: u64::MAX,
+    });
+    let config = StorageConfig {
+        lease_limit: 64,
+        body_cap: 7 * IO_UNIT + 100,
+        volume,
+        ..storage_config(SLOTS)
+    };
+    let validated = config.validate().unwrap();
+    let index = index.validate(&validated).unwrap();
+    let placement = PlacementConfig { control_home: 0 };
+    let storage =
+        Storage::initialize_indexed(&validated, index, &placement, TestPlatform::heap(PAGE))
+            .unwrap();
+    storage.platform.ticks(&[Some(1)]);
+    storage
+}
+
+/// Publishes one-unit objects under keys 1 to 31, which leaves the reserve's unit free.
+fn fill(storage: &Storage<TestPlatform>) {
+    for n in 1..UNITS as u8 {
+        publish(storage, key(n), u64::MAX, &[n; 100]);
+    }
+    let domain = storage.domain_report().unwrap();
+    assert_eq!(
+        (domain.free_units, domain.placeable_units, domain.members),
+        (1, 0, UNITS - 1),
+        "premise: thirty-one one-unit objects leave one unit free"
+    );
+}
+
+/// Calls `maintain` until a call reports no more work, and returns the domain it leaves.
+fn settle(storage: &Storage<TestPlatform>) -> DomainReport {
+    for _ in 0..400 {
+        let report = match storage.maintain(&mut WorkBudget::new(1 << 16)) {
+            Ok(Maintained::Open(report)) => report,
+            other => panic!("expected an open report, got {other:?}"),
+        };
+        if !report.more_work {
+            let domain = storage.domain_report().unwrap();
+            assert_eq!(
+                (domain.in_flight, domain.in_flight_units),
+                (0, 0),
+                "premise: a settled volume holds no eviction in flight"
+            );
+            return domain;
+        }
+    }
+    panic!("maintenance reported more work for 400 calls");
+}
+
+/// The fixture's premise and the control: an empty volume holds four charges of 8 units, and with no window the stage evicts until two whole charges are free, sixteen objects or more for a watermark of 9.
+#[test]
+fn with_no_window_headroom_evicts_until_whole_charges_adjoin() {
+    let storage = storage();
+    let empty = storage.domain_report().unwrap();
+    assert_eq!(
+        (empty.placeable_units, empty.stock_units, empty.demand_units),
+        (4 * CHARGE, 4 * CHARGE, CHARGE),
+        "premise: the body cap gives a full-extent charge of 8 units"
+    );
+    fill(&storage);
+    let settled = settle(&storage);
+    let evicted = storage.maintain_totals().evicted;
+    assert!(
+        evicted >= 2 * CHARGE,
+        "{evicted} evictions cannot free two charges of {CHARGE} units"
+    );
+    assert!(settled.placeable_units >= 2 * CHARGE);
+    assert_eq!(
+        (settled.stock_units, settled.demand_units),
+        (settled.placeable_units, CHARGE),
+        "with no window the stock is the placeable count at the full charge"
+    );
+}
+
+/// Under a window whose reservations all named one unit the stage evicts eight objects, the units the watermark lacks, where the control evicts sixteen; a claim of three units then raises the demanded charge, and the stage evicts until three whole extents of three units are free.
+#[test]
+fn under_a_window_headroom_evicts_for_the_extent_the_traffic_asked_for() {
+    let storage = storage();
+    assert!(storage.set_demand_window(64));
+    fill(&storage);
+    let settled = settle(&storage);
+    assert_eq!(storage.maintain_totals().evicted, 8);
+    // Units 0 to 7 and unit 31 are free.
+    assert_eq!(
+        (
+            settled.free_units,
+            settled.placeable_units,
+            settled.stock_units,
+            settled.demand_units
+        ),
+        (LOW, CHARGE, LOW, 1),
+        "every free unit counts at a demanded charge of one unit"
+    );
+
+    // The claim takes units 0 to 2 and leaves units 3 to 7 and unit 31 free.
+    publish(&storage, key(100), u64::MAX, &[7; 2 * IO_UNIT + 100]);
+    let raised = storage.domain_report().unwrap();
+    assert_eq!(
+        (raised.free_units, raised.stock_units, raised.demand_units),
+        (6, 3, 3),
+        "the claim of three units prices the stock at three units"
+    );
+    let settled = settle(&storage);
+    // Units 8 to 11 return in the hand's order: units 3 to 11 hold three extents of three units and one charge of 8.
+    assert_eq!(storage.maintain_totals().evicted, 8 + 4);
+    assert_eq!(
+        (
+            settled.free_units,
+            settled.placeable_units,
+            settled.stock_units,
+            settled.demand_units
+        ),
+        (10, CHARGE, 9, 3)
+    );
+}

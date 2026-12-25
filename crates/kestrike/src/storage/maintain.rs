@@ -109,6 +109,22 @@
 //! flight beyond that bound. Maintenance never claims a reservation:
 //! reservation outcomes are unchanged.
 //!
+//! Demand. [`Storage::set_demand_window`] sets a window of `W` reservations,
+//! zero until it is called. With `W` positive and no unit in escrow, the
+//! headroom predicate reads `stock_units` where it reads `placeable_units`:
+//! the larger of the placeable units and the free units in whole extents of
+//! the demanded charge, the largest extent a reservation of the current
+//! window or of the one before it named (the `extent::demand` module). A
+//! free run shorter than `c` then counts once it holds an extent as large
+//! as any the traffic asked for lately, and a volume never reads shorter
+//! than it does with no window. A claim larger than the demanded charge can
+//! be refused `PayloadFull` while the predicate reads satisfied; that claim
+//! raises the demanded charge for its window and the next, and a headroom
+//! step inside them evicts for it, so a window shorter than the
+//! reservations between two steps can forget the claim unserved. With an
+//! escrow the predicate reads the placeable units, since a builder places
+//! whole charges. With `W` zero the two counts are equal.
+//!
 //! Removal identities use two inline entries. The stage loop runs each
 //! stage at most once; Expiry and Headroom each select at most one victim.
 //! Successful commits append the copied fingerprint and allocation identity
@@ -308,6 +324,15 @@ pub struct DomainReport {
     /// multiple of that charge, so this is at most `free_units`, and a run
     /// shorter than the charge counts zero.
     pub placeable_units: u64,
+    /// The stock the headroom predicate reads, read in the same hold: the
+    /// placeable units with no demand window, and otherwise the larger of
+    /// them and the free units in whole extents of `demand_units`, which are
+    /// at most the sum of each maximal free run's largest multiple of it.
+    pub stock_units: u64,
+    /// The demanded charge: the largest extent a reservation of the current
+    /// demand window or of the one before it named, at most the full-extent
+    /// charge, and that charge with no window.
+    pub demand_units: u64,
     /// The clean reserve `R`, which every claim leaves free.
     pub reserve_units: u64,
     /// Units above the clean reserve and the escrow of units promised to
@@ -355,10 +380,16 @@ impl DomainReport {
     /// most `c - 1` per builder or victim; a larger escrow overstates it by
     /// the escrow less the placeable units as well. A placement or a
     /// coalescing return can also move the placeable units the other way,
-    /// so the read can understate them.
+    /// so the read can understate them. With no unit in escrow the read
+    /// takes `stock_units` for the placeable units, which a demand window
+    /// prices at the demanded charge.
     fn units_short(&self) -> bool {
-        self.placeable_units.saturating_sub(self.escrow_units) + self.in_flight_units
-            < self.low_units
+        let stock = if self.escrow_units == 0 {
+            self.stock_units
+        } else {
+            self.placeable_units
+        };
+        stock.saturating_sub(self.escrow_units) + self.in_flight_units < self.low_units
     }
 
     /// The volume is short of free slots, counting in-flight evictions.
@@ -504,6 +535,10 @@ impl MaintainReport {
 
 /// An open call's report, or the close service's once admission closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "both reports travel by value and stay `Copy`; boxing the open report would allocate in every maintenance call"
+)]
 pub enum Maintained {
     Open(MaintainReport),
     Closed(ClosingReport),
@@ -732,6 +767,23 @@ impl<P: Platform> Storage<P> {
         let report = self.read_domain(&mut access.tables(), marks);
         access.release();
         Some(report)
+    }
+
+    /// Sets the demand window of the volume's allocator to `reservations`
+    /// reservations and empties it, under the pool gate; zero ends the
+    /// window. Returns false, with nothing set, for an owner that is not
+    /// live or a poisoned gate.
+    pub fn set_demand_window(&self, reservations: u32) -> bool {
+        let Some(live) = self.live_pool() else {
+            return false;
+        };
+        let Some(access) = live.lock() else {
+            return false;
+        };
+        let mut access = access.poison_on_unwind();
+        access.tables().extents().set_demand_window(reservations);
+        access.release();
+        true
     }
 
     /// Fill tables a clean run must cover before the storage reports no more
@@ -1098,6 +1150,7 @@ impl<P: Platform> Storage<P> {
         let domain = *tables.domain;
         let free_units = tables.free_units();
         let placeable_units = tables.placeable_units();
+        let (stock_units, demand_units) = tables.stock_units();
         let reserve_units = self.pool.image.reserve_units;
         // One escrow sample prices both fields, so a gate-free refund
         // between two reads cannot leave them disagreeing.
@@ -1105,6 +1158,8 @@ impl<P: Platform> Storage<P> {
         DomainReport {
             free_units,
             placeable_units,
+            stock_units,
+            demand_units,
             reserve_units,
             claimable_units: super::reserve::claimable(free_units, reserve_units, escrow_units),
             escrow_units,

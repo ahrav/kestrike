@@ -13,6 +13,7 @@
 //!   A reservation preflights the limit its caller passes, refuses `NoFit` before any change when its search's visits exceed the limit, and debits its visits capped at the limit; a return counts its visits and debits nothing; a release or a service call charges the count to its caller's budget, and a reservation rollback returns uncharged within the bound the reservation preflighted.
 //! - Placeable count: the root holds the full-extent charge `c`, fixed at initialization and kept by a restore, and the sum over the maximal free runs of each run's largest multiple of `c`, at most the free units.
 //!   A reservation of `n` units from the low end of a run of `L` units changes it by `f(L - n) - f(L)`, a return joining `low..start` and `end..high` by `f(high - low) - f(start - low) - f(high - end)`, and a bulk fill sets it to the sum of `f` over the runs it frees, with `f(L) = L - L mod c`; each update takes maximal free-run lengths from the bitmap, from an index entry that names one, or from the runs a bulk fill marks, so the count is the same whichever runs the index drops.
+//! - Census and demand: the root holds the count of the maximal free runs by length and their stock at the demanded charge, the largest extent a reservation of the demand window named, as the `demand` module states; with no window that charge is `c` and the stock is the placeable count.
 //! - Ledger conservation: [`RawPartition`] transitions keep metadata fixed; metadata, free, reserved, resident, retired, and waste sum to the volume's raw bytes after every call.
 //! - Fixed tables: the allocator borrows its root record, its space words and its index nodes ([`index_table_nodes`] for the slot count) from the caller, initializes them in place and keeps their sizes fixed; every call runs without heap allocation.
 //! - Every refusal leaves the bitmap, the summaries, the index, the placeable count and the ledger unchanged; a `NoFit` or `Ledger` refusal debits its search's visits capped at the limit, and a `Length` or `BudgetExhausted` refusal debits nothing.
@@ -28,6 +29,9 @@ mod bitmap;
 mod bitmap_tests;
 #[cfg(test)]
 mod chunk_split_tests;
+mod demand;
+#[cfg(test)]
+mod demand_tests;
 #[cfg(test)]
 mod free_runs;
 mod index;

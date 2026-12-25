@@ -666,6 +666,8 @@ mod control;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod coverage;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod demand_headroom_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod departed_attempt_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod departed_record_tests;

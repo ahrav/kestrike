@@ -721,6 +721,13 @@ impl Tables<'_> {
         self.extents().placeable()
     }
 
+    /// Free units in whole extents of the demanded charge, as [`ExtentAllocator::stock`] bounds them, and that charge; with no demand window, the placeable units and the full-extent charge.
+    #[inline(always)]
+    pub(crate) fn stock_units(&mut self) -> (u64, u64) {
+        let extents = self.extents();
+        (extents.stock(), extents.demanded())
+    }
+
     /// Marks `slot`, whose state the caller just moved to `Retired`.
     #[inline(always)]
     pub(crate) fn mark_retired(&mut self, slot: usize) {

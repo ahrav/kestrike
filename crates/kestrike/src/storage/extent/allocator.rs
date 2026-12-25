@@ -9,6 +9,7 @@ use super::super::ledger::LedgerOverflow;
 use super::bitmap::{
     CHUNK, CHUNK_WORDS, Change, FANOUT, LEVEL_LIMIT, edge_chunk, levels, space_base,
 };
+use super::demand::{Census, Demand};
 use super::index::{
     Found, IndexHeads, MAX_HEIGHT, NONE, RunNode, SATURATED, Step, TREES, index_height,
     index_nodes, key_run, run_key, tree_of,
@@ -37,6 +38,10 @@ pub(crate) struct ExtentRoot {
     pub(super) charge: u64,
     /// `placeable` sums [`plan::placeable`]`(len, charge)` over the maximal free runs, where `len` is each run's length; the sum is at most the free units.
     pub(super) placeable: u64,
+    /// The maximal free runs by length, as the `demand` module's census invariant states.
+    pub(super) census: Census,
+    /// The demand window, which [`ExtentAllocator::set_demand_window`] sets and a restore keeps.
+    pub(super) demand: Demand,
 }
 
 /// The refusal an allocator constructor reports for its volume size, full-extent charge, index capacity, tables or held extents.
@@ -274,6 +279,8 @@ impl<'t> ExtentAllocator<'t> {
             edge: edge_chunk(payload_units),
             charge,
             placeable: 0,
+            census: Census::default(),
+            demand: Demand::default(),
         };
         let mut allocator = Self::attach(root, space, nodes);
         allocator.index_init(capacity);
@@ -289,16 +296,20 @@ impl<'t> ExtentAllocator<'t> {
         counts: &[u64; TREES],
         placeable: u64,
     ) {
-        let (mut filling, mut open, mut sum) = (self.fill_plan(counts), None, 0);
+        let (mut filling, mut open, mut sum, mut long) = (self.fill_plan(counts), None, 0, 0);
         for (start, len) in runs {
             self.summarize_run(&mut open, start, len);
             self.fill_run(&mut filling, start, len);
+            if len >= TREES as u64 {
+                long += len;
+            }
             if cfg!(debug_assertions) {
                 sum += plan::placeable(len, self.root.charge);
             }
         }
         debug_assert_eq!(placeable, sum, "the caller's sum matches the runs");
         self.root.placeable = placeable;
+        self.root.census = Census::of(counts, long, self.demanded());
         self.summarize_end(open);
         self.fill_end(&filling);
         self.debug_check_placeable();
@@ -381,14 +392,22 @@ impl<'t> ExtentAllocator<'t> {
         Ok(allocator)
     }
 
-    /// `restore_runs` runs [`restored_runs`](Self::restored_runs) over tables a prior [`init`](Self::init) sized, keeping their payload units, metadata units, index capacity and charge, each read before the blank state overwrites the root; it returns true when the runs and totals are valid and the root's charge is positive.
+    /// `restore_runs` runs [`restored_runs`](Self::restored_runs) over tables a prior [`init`](Self::init) sized, keeping their payload units, metadata units, index capacity, charge and demand window, each read before the blank state overwrites the root; it returns true when the runs and totals are valid and the root's charge is positive.
     pub(crate) fn restore_runs(
         (root, space, nodes): (&'t mut ExtentRoot, &'t mut [u64], &'t mut [RunNode]),
         held: impl Iterator<Item = (u64, u64)> + Clone,
         totals: (usize, usize),
     ) -> bool {
         let shape = Self::shape_of(root);
-        Self::restored_runs(shape, (root, space, nodes), held, totals).is_ok()
+        let demand = root.demand;
+        match Self::restored_runs(shape, (root, space, nodes), held, totals) {
+            Ok(mut allocator) => {
+                allocator.root.demand = demand;
+                allocator.reprice();
+                true
+            }
+            Err(_) => false,
+        }
     }
 
     /// The payload units, metadata units, index capacity and charge a prior [`init`](Self::init) set on `root`.
@@ -456,6 +475,7 @@ impl<'t> ExtentAllocator<'t> {
     /// An indexed fit takes as many of the `count` extents as its run holds; a first-fit fallback takes one.
     /// A `tail` of `(units, payload)` adds one extent right after them when the call takes all `count`, the selected run is the tail's own best fit in the index, and the run's remainder holds the tail.
     /// The caller passes a `limit` that covers the search, the tail's index lookup and the updates for the whole span requested.
+    /// The call counts `units` in the demand window once its length checks and its preflight pass, whether it then places an extent or refuses.
     /// [`reserve`](Self::reserve) inlines this call with `count` fixed at one.
     ///
     /// # Errors
@@ -485,6 +505,7 @@ impl<'t> ExtentAllocator<'t> {
         }
         budget.preflight(limit)?;
         self.work = 0;
+        self.note_demand(units);
         let reserved = self.place(units, count, payload, tail, limit);
         budget
             .debit_n(WorkKind::Visit, plan::charged(self.work, limit))
@@ -556,6 +577,7 @@ impl<'t> ExtentAllocator<'t> {
                     self.split_placeable(len, rest_len);
                 } else {
                     self.root.placeable -= plan::placeable(len, self.root.charge);
+                    self.root.census.remove(len);
                 }
                 start
             }
@@ -620,6 +642,8 @@ impl<'t> ExtentAllocator<'t> {
         let c = self.root.charge;
         self.root.placeable =
             self.root.placeable - plan::placeable(len, c) + plan::placeable(rest, c);
+        self.root.census.remove(len);
+        self.root.census.add(rest);
     }
 
     /// Debug builds check that the placeable count is at most the ledger's whole free units after `fill` and after a reservation or return updates `root.ledger`.
@@ -697,6 +721,7 @@ impl<'t> ExtentAllocator<'t> {
         if low == start && high == end {
             self.offer_at(start, len, own);
             self.root.placeable += plan::placeable(len, c);
+            self.root.census.add(len);
         } else {
             self.unindex(low, start - low);
             self.unindex(end, high - end);
@@ -704,6 +729,9 @@ impl<'t> ExtentAllocator<'t> {
             self.root.placeable = self.root.placeable + plan::placeable(high - low, c)
                 - plan::placeable(start - low, c)
                 - plan::placeable(high - end, c);
+            self.root.census.remove(start - low);
+            self.root.census.remove(high - end);
+            self.root.census.add(high - low);
         }
         self.root.ledger = ledger;
         self.debug_check_placeable();
@@ -852,6 +880,7 @@ impl ExtentAllocator<'_> {
             );
         }
         self.summaries_check(&free);
+        self.census_check(&free);
         self.index_check();
         let indexed = self.indexed_runs();
         if self.root.drops == 0 {
