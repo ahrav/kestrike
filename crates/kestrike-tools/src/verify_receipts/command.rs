@@ -44,9 +44,10 @@ static CONTRACT_CASE: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^CONTRAC
 static PEAK_MIB: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^LIBRARY_PEAK_MIB=(\d+)$"));
 static TREE_MIB: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^LIBRARY_TREE_PEAK_MIB=(\d+)$"));
 static PROCESSES: LazyLock<Regex> =
-    LazyLock::new(|| compiled(r"(?m)^UNIT_TEST_PROCESSES=\(([^()]+)\)$"));
+    LazyLock::new(|| compiled(r"(?m)^UNIT_TEST_PROCESSES=\(([^()]*)\)$"));
 static QUOTED: LazyLock<Regex> = LazyLock::new(|| compiled(r"'([^']+)'"));
-static LISTED: LazyLock<Regex> = LazyLock::new(|| compiled(r"^\s*'[^']+'(?:\s+'[^']+')*\s*$"));
+static LISTED: LazyLock<Regex> =
+    LazyLock::new(|| compiled(r"^[ \t\n]*(?:'[^'\r]+'(?:[ \t\n]+'[^'\r]+')*[ \t\n]*)?$"));
 const SETTINGS: [&str; 4] = [
     "CONTRACT_CASE",
     "LIBRARY_PEAK_MIB",
@@ -55,24 +56,21 @@ const SETTINGS: [&str; 4] = [
 ];
 
 fn assigned(script: &str, name: &str) -> usize {
-    let words = ["export", "readonly", "declare", "local", "typeset"];
+    let assigns = |line: &str, at: usize| {
+        let part = |c: char| c == '_' || c == '$' || c.is_ascii_alphanumeric();
+        let behind = &line[at + name.len()..];
+        let element = behind.starts_with('[')
+            && !behind.starts_with("[@]")
+            && !behind.starts_with("[*]")
+            && (behind.contains("]=") || behind.contains("]+="));
+        let whole = behind.starts_with('=') || behind.starts_with("+=");
+        !line[..at].ends_with(part) && (element || whole)
+    };
     script
         .lines()
-        .filter(|line| {
-            let mut rest = line.trim_start_matches([' ', '\t']);
-            while let Some(behind) = words.iter().find_map(|word| rest.strip_prefix(word)) {
-                let Some(next) = behind.strip_prefix([' ', '\t']) else {
-                    break;
-                };
-                rest = next.trim_start_matches([' ', '\t']);
-                while let Some(option) = rest.strip_prefix('-') {
-                    let end = option.find([' ', '\t']).unwrap_or(option.len());
-                    rest = option[end..].trim_start_matches([' ', '\t']);
-                }
-            }
-            rest.strip_prefix(name)
-                .is_some_and(|behind| behind.starts_with('=') || behind.starts_with("+="))
-        })
+        .map(|line| line.trim_start_matches([' ', '\t']))
+        .filter(|line| !line.starts_with('#'))
+        .filter(|line| line.match_indices(name).any(|(at, _)| assigns(line, at)))
         .count()
 }
 
@@ -88,12 +86,11 @@ struct Bounds {
 
 fn bounds(top: &Path) -> Result<Bounds, Fault> {
     let path = spelled(&top.join(LANE_SCRIPT));
-    let script = read_committed(&path, READ_LIMIT)
-        .and_then(|bytes| {
-            String::from_utf8(bytes)
-                .map_err(|error| Fault::new("UnicodeDecodeError", error.to_string()))
-        })
-        .map(crate::text::newlines)?;
+    let read = read_committed(&path, READ_LIMIT).and_then(|bytes| {
+        String::from_utf8(bytes)
+            .map_err(|error| Fault::new("UnicodeDecodeError", error.to_string()))
+    })?;
+    let script = read.as_str();
     let missing = |name: &str| {
         Fault::new(
             "AttributeError",
@@ -101,7 +98,7 @@ fn bounds(top: &Path) -> Result<Bounds, Fault> {
         )
     };
     for name in SETTINGS {
-        let lines = assigned(&script, name);
+        let lines = assigned(script, name);
         if lines > 1 {
             return Err(Fault::new(
                 "AttributeError",
@@ -110,27 +107,27 @@ fn bounds(top: &Path) -> Result<Bounds, Fault> {
         }
     }
     let contract_case = CONTRACT_CASE
-        .captures(&script)
+        .captures(script)
         .ok_or_else(|| missing("CONTRACT_CASE"))?[1]
         .to_owned();
     let peak = PEAK_MIB
-        .captures(&script)
+        .captures(script)
         .ok_or_else(|| missing("LIBRARY_PEAK_MIB"))?;
     let peak_mib = python::decimal(&peak[1]).map_err(|reason| Fault::new("ValueError", reason))?;
     let tree_mib = TREE_MIB
-        .captures(&script)
+        .captures(script)
         .map(|tree| python::decimal(&tree[1]))
         .transpose()
         .map_err(|reason| Fault::new("ValueError", reason))?;
     let listed = PROCESSES
-        .captures(&script)
+        .captures(script)
         .ok_or_else(|| missing("UNIT_TEST_PROCESSES"))?;
     if !LISTED.is_match(&listed[1]) {
         return Err(Fault::new(
             "ValueError",
             format!(
                 "{LANE_SCRIPT} lists UNIT_TEST_PROCESSES in another form than patterns in single \
-                 quotes parted by white space"
+                 quotes parted by spaces, tabs or line feeds"
             ),
         ));
     }
@@ -143,7 +140,7 @@ fn bounds(top: &Path) -> Result<Bounds, Fault> {
         peak_mib,
         tree_mib,
         processes,
-        script,
+        script: crate::text::newlines(read),
     })
 }
 
@@ -569,10 +566,22 @@ fn credited(
         }
     }
     let evidence_files = lane_evidence(raw, run.job, &profile_files)?;
-    let bounds = bounds(top)?;
-    let processes: Vec<&OsStr> = bounds.processes.iter().map(OsString::as_os_str).collect();
-    let script = bounds.script.clone();
-    let gap = move |evidence: &Path, inputs: &Value| unheld_gap(&script, evidence, inputs);
+    let bounds = (word == "workspace").then(|| bounds(top)).transpose()?;
+    let (processes, gap): (Vec<&OsStr>, _);
+    let workspace = match &bounds {
+        Some(bounds) => {
+            processes = bounds.processes.iter().map(OsString::as_os_str).collect();
+            gap = |evidence: &Path, inputs: &Value| unheld_gap(&bounds.script, evidence, inputs);
+            Some(Workspace {
+                contract_case: &bounds.contract_case,
+                processes: &processes,
+                peak_mib: &bounds.peak_mib,
+                tree_mib: bounds.tree_mib.as_ref(),
+                unheld_gap: &gap,
+            })
+        }
+        None => None,
+    };
     let lane = Lane {
         job: run.job,
         module: run.module,
@@ -584,13 +593,7 @@ fn credited(
         cfg: lane_cfg(word, &checkout.qualified),
         qualified: &checkout.qualified,
         fuzz: &checkout.fuzz,
-        workspace: Workspace {
-            contract_case: &bounds.contract_case,
-            processes: &processes,
-            peak_mib: &bounds.peak_mib,
-            tree_mib: bounds.tree_mib.as_ref(),
-            unheld_gap: &gap,
-        },
+        workspace,
     };
     let (records, refusals) = credit(
         &checkout.catalog,

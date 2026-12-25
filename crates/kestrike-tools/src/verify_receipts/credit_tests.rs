@@ -237,13 +237,13 @@ fn judge(
         },
         qualified: &texts(&["campaigns", "search"]),
         fuzz: &texts(&["fuzz"]),
-        workspace: Workspace {
+        workspace: Some(Workspace {
             contract_case: "contract::case",
             processes: &[OsStr::new("lib-[0-9a-f]+")],
             peak_mib: &Integer::from(4096u64),
             tree_mib: Some(&Integer::from(11264u64)),
             unheld_gap: &unheld_gap,
-        },
+        }),
     };
     let catalog = parsed(CATALOG);
     let mut answers = Declared::new(PROFILES, &[]);
@@ -805,8 +805,12 @@ fn a_quint_lane_is_a_fault_where_the_blocked_mapping_names_an_undeclared_case() 
 fn a_completed_workspace_receipt_needs_its_contract_line_its_peak_and_its_unheld_run() {
     let world = World::new("credit-workspace");
     let asked = Cell::new(0);
+    let ran = "     Running unittests src/lib.rs (target/debug/deps/lib-0a)\n";
+    fs::write(world.evidence().join("run.txt"), ran).unwrap();
+    let log = format!(r#""{}""#, python::hexdigest(ran.as_bytes()));
     let workspace = |edits: Edits<'_>, unheld: Option<&str>| {
-        let receipt = planted(honest("workspace", "null", r#""ordinary""#), edits);
+        let edits = [&[("inputs:run.txt", log.as_str())], edits].concat();
+        let receipt = planted(honest("workspace", "null", r#""ordinary""#), &edits);
         judge(&world, ("workspace", None), &receipt, unheld, &asked)
             .unwrap()
             .1
@@ -858,6 +862,31 @@ fn a_completed_workspace_receipt_needs_its_contract_line_its_peak_and_its_unheld
     );
     unbound.extend(one("missing-result", gap));
     assert_eq!(workspace(&[], None), unbound);
+
+    let other = rebind("peak-rss.txt", &PEAK.replace("lib-0a", "lib-0b"));
+    assert_eq!(
+        workspace(&[("inputs:peak-rss.txt", &other)], None),
+        one(
+            "missing-result",
+            &format!(
+                "{gap}: peak-rss.txt holds a row of lib-0b, which no Running line of the run names"
+            )
+        )
+    );
+    rebind("peak-rss.txt", PEAK);
+    assert_eq!(workspace(&[], None), []);
+    let unnamed = honest("workspace", "null", r#""ordinary""#);
+    assert_eq!(
+        judge(&world, ("workspace", None), &unnamed, None, &asked)
+            .unwrap()
+            .1,
+        one(
+            "missing-result",
+            &format!(
+                "{gap}: the receipt binds no run.txt that names the executables the run started"
+            )
+        )
+    );
 }
 
 #[test]

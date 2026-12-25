@@ -24,14 +24,14 @@ use kestrike::storage::store::{
 };
 use serde_json::{Value, json};
 
-use super::{OpenError, Table};
+use super::{CallFaults, Faults, OpenError, Table};
 use crate::DYNAMODB;
 use crate::client::Stage;
 use crate::config::Config;
 use crate::fake_table::{FakeTable, ITEM_BYTES, Plant, TABLE_ID};
 use crate::loopback::{
-    Answer, CAP, Counting, Credentials, Expect, Manual, Resend, Scripted, Server, faults, metadata,
-    origin, reply, serve, service, settled, silent, warmed,
+    Answer, CAP, Counting, Credentials, Expect, Manual, Resend, Scripted, Server, faults, greet,
+    metadata, origin, refused, reply, serve, service, settled, silent, warmed,
 };
 use crate::wire::{Https, Lost, Reply, Request, Wire};
 
@@ -68,6 +68,7 @@ fn table_at<W: Wire>(wire: W, host: &str, deadline: Duration) -> Table<W, Manual
         namespace: Namespace::new([0x5a; 16]).unwrap(),
         nonce: NONCE,
         writes: 0,
+        faults: Faults::default(),
     }
 }
 
@@ -1737,6 +1738,77 @@ fn every_scripted_fault_sends_at_most_one_request_and_maps_to_its_fault() {
     }
 }
 
+fn late_lookup(_: &str) -> std::io::Result<Vec<std::net::SocketAddr>> {
+    thread::sleep(Duration::from_millis(600));
+    Err(std::io::ErrorKind::NotFound.into())
+}
+
+/// The 600 ms sleep makes the 300 ms call deadline expire during the
+/// lookup, before `late_lookup` returns `NotFound`.
+#[test]
+fn a_call_lost_at_each_step_ahead_of_the_request_reads_unsent_and_the_count_names_the_step() {
+    let deadline = Duration::from_millis(300);
+    let plain_reply = greet(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+    let reset = serve(|_| Answer::Reset(Vec::new()));
+    type Case = (fn() -> Https, String, &'static str, Fault);
+    let cases: [Case; 4] = [
+        (
+            || Https::resolving(late_lookup),
+            "store.invalid:443".to_owned(),
+            "stage: Connect, step: lookup, kind: TimedOut",
+            Fault::Unsent,
+        ),
+        (
+            Https::plain,
+            refused().to_string(),
+            "stage: Connect, step: connect, kind: ConnectionRefused",
+            Fault::Unsent,
+        ),
+        (
+            Https::new,
+            plain_reply.host(),
+            "stage: Connect, step: handshake, kind: InvalidData",
+            Fault::Unsent,
+        ),
+        (
+            Https::plain,
+            reset.host(),
+            "stage: Exchange, kind: ConnectionReset",
+            Fault::Transport,
+        ),
+    ];
+    for (wire, host, named, class) in cases {
+        let mut table = table_at(wire(), &host, deadline);
+        let faults = table.faults();
+        assert_eq!(table.get("shard#7"), Err(class.clone()), "{named}");
+        let written = table.write("shard#7", &Write::Create(Vec::new()));
+        assert_eq!(written, Err(class), "{named}");
+        let counted = faults.take().unwrap();
+        assert_eq!(counted.count, 2, "{named}");
+        let text = counted.to_string();
+        let head = format!(
+            "store calls that ended before a complete reply: 2; the first: Fault {{ action: \"GetItem\", {named}, elapsed: "
+        );
+        assert!(text.starts_with(&head), "{text}");
+        assert_eq!(faults.take(), None, "{named}");
+    }
+}
+
+#[test]
+fn a_coded_reply_and_an_answered_read_count_no_call_fault() {
+    let fake = FakeTable::new();
+    let mut table = opened(&fake);
+    let faults = table.faults();
+    fake.plant(Plant::Reply {
+        apply: false,
+        status: 500,
+        body: r#"{"__type":"com.amazonaws.dynamodb.v20120810#InternalServerError"}"#.into(),
+    });
+    assert_eq!(table.get("shard#7"), Err(Fault::Transport));
+    assert_eq!(table.get("shard#7"), Ok(None));
+    assert_eq!(faults.take(), None::<CallFaults>);
+}
+
 /// A `Stage::Connect` fault ends the call before the service receives `PutItem`.
 /// A `Stage::Exchange` fault stays `Unknown` (UNKNOWN-MAY-COMMIT).
 #[test]
@@ -1806,6 +1878,7 @@ fn a_put_item_whose_credential_refresh_fails_reads_not_sent_with_no_send() {
             namespace: Namespace::new([0x5a; 16]).unwrap(),
             nonce: NONCE,
             writes: 0,
+            faults: Faults::default(),
         };
         (table, sends)
     };

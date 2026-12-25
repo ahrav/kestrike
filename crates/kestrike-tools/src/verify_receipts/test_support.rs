@@ -142,7 +142,7 @@ pub(super) fn padded(document: &str) -> String {
 /// `FIFO_WAIT` bounds a case's wait for the outcome of a read whose path holds a FIFO.
 const FIFO_WAIT: Duration = Duration::from_secs(20);
 
-pub(super) fn fifo_at(path: &Path) {
+pub(crate) fn fifo_at(path: &Path) {
     let name = CString::new(path.as_os_str().as_bytes()).expect("the path holds no NUL");
     // SAFETY: `name` is a NUL-terminated path that lives for the call.
     assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
@@ -150,7 +150,7 @@ pub(super) fn fifo_at(path: &Path) {
 
 /// `unwaited` runs `read` on a worker thread and panics if the worker fails to send the result
 /// of `read` within [`FIFO_WAIT`].
-pub(super) fn unwaited<T: Send + 'static>(
+pub(crate) fn unwaited<T: Send + 'static>(
     fifo: &Path,
     read: impl FnOnce() -> T + Send + 'static,
 ) -> T {

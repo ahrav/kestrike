@@ -20,7 +20,7 @@ use super::envelope::{
 };
 use super::evidence::{opened, read_once};
 use super::fault::Fault;
-use super::peak::peak_gap;
+use super::peak::{peak_gap, run_gap};
 use super::shared::{QUOTED, READ_LIMIT, cut, cut_note, line_cut, pin_lines};
 use super::values::{items, key, member, members, said};
 use super::workspace::{contract_passed, raw_gaps};
@@ -33,6 +33,7 @@ use crate::{python, tla_check};
 const QUINT_JOIN: [&str; 3] = ["report.json", "pins.txt", "quint-shards.json"];
 
 const UNBOUND_CONSOLE: &str = "run.txt is missing or differs from the digest the receipt binds";
+const UNREAD_BOUNDS: &str = "the workspace lane is credited with no bounds of scripts/rust-lane.sh";
 
 /// `CheckerAnswers` supplies a checker judge's answers to [`credit`]. Each method returns a
 /// [`Fault`] where the judge refuses or a source it needs cannot be read, and `credit` returns
@@ -91,7 +92,8 @@ pub struct Lane<'a> {
     pub qualified: &'a [Text],
     /// The inventory's qualified fuzz lanes.
     pub fuzz: &'a [Text],
-    pub workspace: Workspace<'a>,
+    /// The bounds of the workspace lane, which `credit` reads for that job alone.
+    pub workspace: Option<Workspace<'a>>,
 }
 
 /// One refusal of [`credit`]: its code, the record it names or null, and its reason, a text or
@@ -746,26 +748,30 @@ pub fn credit<'a>(
         refusals.refuse("zero-executions", "the receipt counts no executions");
     }
     let executed = Executed::of(held)?;
-    let workspace = job == "workspace" && completed;
-    let Workspace {
-        contract_case,
-        processes,
-        peak_mib,
-        tree_mib,
-        unheld_gap,
-    } = lane.workspace;
-    if workspace && !contract_passed(lane.evidence, &inputs, contract_case)? {
+    let workspace = match lane.workspace {
+        _ if job != "workspace" => None,
+        Some(bounds) => completed.then_some(bounds),
+        None => return Err(Fault::new("AttributeError", UNREAD_BOUNDS)),
+    };
+    if let Some(Workspace { contract_case, .. }) = workspace
+        && !contract_passed(lane.evidence, &inputs, contract_case)?
+    {
         let reason = text!(
             "the protocol contract case ",
-            *contract_case,
+            contract_case,
             " has no passing line in the contract.txt the receipt binds"
         );
         refusals.refuse("missing-result", reason);
     }
-    if workspace
-        && let Some(reason) = peak_gap(lane.evidence, &inputs, processes, peak_mib, tree_mib)?
-    {
-        refusals.refuse("missing-result", reason);
+    if let Some(bounds) = workspace {
+        let (peak_mib, tree_mib) = (bounds.peak_mib, bounds.tree_mib);
+        let gap = match peak_gap(lane.evidence, &inputs, bounds.processes, peak_mib, tree_mib)? {
+            None => run_gap(lane.evidence, &inputs, bounds.processes)?,
+            gap => gap,
+        };
+        if let Some(reason) = gap {
+            refusals.refuse("missing-result", reason);
+        }
     }
     if job == "qemu" {
         let ids = namespace_ids(inventory)?;
@@ -797,7 +803,9 @@ pub fn credit<'a>(
             refusals.refuse("missing-result", reason);
         }
     }
-    if workspace && let Some(reason) = unheld_gap(lane.evidence, &inputs)? {
+    if let Some(bounds) = workspace
+        && let Some(reason) = (bounds.unheld_gap)(lane.evidence, &inputs)?
+    {
         refusals.refuse("missing-result", reason);
     }
     for record in &records {
