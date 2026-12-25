@@ -10,7 +10,7 @@ use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{OpenOptionsExt, symlink};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
@@ -768,25 +768,6 @@ fn a_signal_to_the_tool_ends_the_command_it_started_and_leaves_no_receipt() {
     }
 }
 
-/// `one_slot` is a pipe of one buffer slot that holds its capacity in filler bytes, with that
-/// count: a pipe with no room, which takes no write and reports no room until its reader takes
-/// bytes.
-fn one_slot() -> (io::PipeReader, io::PipeWriter, usize) {
-    let (reader, mut writer) = io::pipe().expect("the pipe is made");
-    // SAFETY: `sysconf` takes an integer, and `fcntl` with `F_SETPIPE_SZ` the open descriptor of
-    // `writer` and an integer. Neither touches memory of the caller.
-    let size = unsafe {
-        let page = libc::c_int::try_from(libc::sysconf(libc::_SC_PAGESIZE)).expect("a page size");
-        libc::fcntl(writer.as_raw_fd(), libc::F_SETPIPE_SZ, page)
-    };
-    assert!(size > 0, "{}", io::Error::last_os_error());
-    let size = usize::try_from(size).expect("a pipe size");
-    writer
-        .write_all(&vec![b'.'; size])
-        .expect("the pipe takes its size in bytes");
-    (reader, writer, size)
-}
-
 /// `queued` is the count of bytes that wait in the pipe of `reader`.
 fn queued(reader: &io::PipeReader) -> usize {
     let mut count: libc::c_int = 0;
@@ -798,7 +779,7 @@ fn queued(reader: &io::PipeReader) -> usize {
 }
 
 /// A signal ends the tool also where its line waits on a stream that takes nothing. The tool's
-/// standard error is a pipe of one slot that the case filled. The identity stand-in publishes
+/// standard error is a pipe that the case filled. The identity stand-in publishes
 /// its `/proc` record and waits for a line of the case's gate, which the case never writes, and
 /// a SIGTERM reaches the tool while it waits. Where the case reads nothing from the pipe, the
 /// tool ends inside the bound of a wait with status 128 plus the signal's number, nothing on
@@ -818,7 +799,16 @@ fn a_signal_ends_the_tool_whose_line_waits_on_a_pipe_that_takes_nothing() {
         stand_in(&tree.0, "gated.sh", ANSWER);
         earlier(&tree.0);
         let mark = tree.0.join("gated.record");
-        let (mut reader, writer, size) = one_slot();
+        let (mut reader, writer) = io::pipe().expect("the pipe is made");
+        // A second open of the writing end, which does not block, fills the pipe until it takes
+        // no further byte, so the end the tool takes blocks and finds no room.
+        let filler = OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(format!("/proc/self/fd/{}", writer.as_raw_fd()))
+            .expect("the pipe's writing end opens again");
+        let size = crate::pre_push_checks::push::filled(&filler);
+        drop(filler);
         let mut command = Command::new(BINARY);
         command
             .arg(&tree.0)
