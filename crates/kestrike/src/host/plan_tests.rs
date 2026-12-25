@@ -56,7 +56,7 @@ use crate::storage::volume_fixture::{MEDIA, arena_with, attached, facts_for};
 use crate::storage::warm_sim::object_key;
 use crate::storage::{
     BufferArena, CacheVersion, CapturePolicy, CpuSet, Disk, EngineBudget, IO_UNIT, LoadLimits,
-    PoolKind, ReservationLimits, Storage,
+    PoolKind, ReservationLimits, Storage, VolumeWatermarks,
 };
 
 /// The lab configuration of the plan's cases, built by the constructors the owner binary's loader calls: the
@@ -1179,14 +1179,17 @@ fn a_put_is_admitted_beside_one_retired_object_of_the_largest_charge() {
 }
 
 /// The plan's caps are refused over a storage that answers no maintenance watermarks, and over one whose
-/// watermarks are not those of the plan's storage configuration: here the storage of a second plan, of the same
-/// keys and a smaller largest object.
+/// watermarks are not those of the plan's storage configuration: the storage of a second plan, of the same
+/// keys and a smaller largest object, in which two marks differ, and two storages that differ in one mark
+/// each, so a comparison of one mark alone passes a row.
 ///
 /// The marks of the six-key sizing, by hand: an object of 16 KiB with its 64 bytes of metadata charges five
 /// units, so the allowance of two charges is 10 units, and the structural floor is the reserve's one unit,
 /// two charges for the cap's two PUTs and the allowance, 21. The storage's twelve slots less its six keys,
 /// and two more, are 8. An object of 8,128 bytes charges three units, so the second plan's allowance is 6 units
-/// and its floor 13, over the same slots.
+/// and its floor 13, over the same slots. Seven keys of 16 KiB hold the six keys' units and a free-slot floor of
+/// 9, fourteen slots less seven and two more. Four keys of 16 KiB hold a floor of 6, eight slots less four and
+/// two more, and the watched fixture's storage takes those marks with an allowance of 15 in place of 10.
 #[test]
 fn the_caps_are_refused_over_a_storage_whose_watermarks_are_not_the_plans() {
     let plan = planned(&six_keys()).expect("the configuration plans");
@@ -1196,18 +1199,42 @@ fn the_caps_are_refused_over_a_storage_whose_watermarks_are_not_the_plans() {
     let storage = plan.storage(TestPlatform::heap(4096));
     let storage = storage.expect("the storage initializes");
     assert!(plan.owner(&storage).is_ok());
-    let smaller = Config {
-        object_bytes: 8_128,
-        ..six_keys()
+    let sized = |keys_max, object_bytes| {
+        let config = Config {
+            keys_max,
+            object_bytes,
+            ..six_keys()
+        };
+        let plan = planned(&config).expect("the configuration plans");
+        let storage = plan.storage(TestPlatform::heap(4096));
+        let storage = storage.expect("the storage initializes");
+        assert!(plan.owner(&storage).is_ok());
+        (plan, storage)
     };
-    let smaller = planned(&smaller).expect("the configuration plans");
-    let other = smaller.storage(TestPlatform::heap(4096));
-    let other = other.expect("the storage initializes");
-    assert!(smaller.owner(&other).is_ok());
+    let (_, smaller) = sized(6, 8_128);
     let words = "the storage holds other maintenance watermarks than the plan's: \
         Some(VolumeWatermarks { low_units: 13, min_free_slots: 8, retired_units: 6 }) against \
         Some(VolumeWatermarks { low_units: 21, min_free_slots: 8, retired_units: 10 })";
-    assert_eq!(plan.owner(&other), Err(words.to_owned()));
+    assert_eq!(plan.owner(&smaller), Err(words.to_owned()));
+    // The free-slot floor alone differs.
+    let (_, seven) = sized(7, 16 << 10);
+    let words = "the storage holds other maintenance watermarks than the plan's: \
+        Some(VolumeWatermarks { low_units: 21, min_free_slots: 9, retired_units: 10 }) against \
+        Some(VolumeWatermarks { low_units: 21, min_free_slots: 8, retired_units: 10 })";
+    assert_eq!(plan.owner(&seven), Err(words.to_owned()));
+    // The retired allowance alone differs.
+    let (four, _) = sized(4, 16 << 10);
+    let allowance = storage_watched(|_| {
+        Some(VolumeWatermarks {
+            low_units: 21,
+            min_free_slots: 6,
+            retired_units: 15,
+        })
+    });
+    let words = "the storage holds other maintenance watermarks than the plan's: \
+        Some(VolumeWatermarks { low_units: 21, min_free_slots: 6, retired_units: 15 }) against \
+        Some(VolumeWatermarks { low_units: 21, min_free_slots: 6, retired_units: 10 })";
+    assert_eq!(four.owner(&allowance), Err(words.to_owned()));
 }
 
 /// One round of a GET of `key`: the request goes out, its fragments are taken as they arrive, and the outcome
