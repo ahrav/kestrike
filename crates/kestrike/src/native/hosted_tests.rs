@@ -4789,6 +4789,8 @@ fn an_admitted_start_runs_its_stages_while_the_stream_of_its_sweep_s_lines_takes
 
 #[test]
 fn a_refused_start_gives_both_locks_back_ahead_of_the_lines_of_its_sweeps() {
+    // A child another case forks while a lock's file is open here would hold the lock until it executes.
+    let _live = Live::enter();
     let user = std::fs::metadata("/proc/thread-self").unwrap().uid();
     let client = Client::new("serve", false);
     staged_record(&client.state.join("authority.tmp"), b"");
