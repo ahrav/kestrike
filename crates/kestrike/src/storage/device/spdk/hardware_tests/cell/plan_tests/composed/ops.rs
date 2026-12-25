@@ -2,10 +2,11 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 
 use super::cell::binding::membership;
-use super::cell::ops::{Class, Op, Ops, Outcome, Request, TRIES, budget, key_bytes};
+use super::cell::ops::{Class, Local, Op, Ops, Outcome, Request, TRIES, budget, key_bytes};
 use super::cell::owner::variant;
 use crate::index::ShardIndex;
 use crate::storage::test_platform::TestPlatform;
+use crate::storage::warm_cycle::Rig;
 use crate::storage::{
     CacheVersion, Decision, LookupError, MaintainError, Maintained, Registration, Storage,
 };
@@ -73,6 +74,17 @@ pub(super) struct Tally {
     pub(super) absent: u64,
     pub(super) restarted: u64,
     pub(super) maintained: BTreeMap<&'static str, (u64, u64)>,
+    pub(super) writes_failed: u64,
+}
+
+pub(super) trait Reporting: Ops {
+    fn writes_failed(&self) -> u64;
+}
+
+impl<'a, R: Rig<'a>> Reporting for Local<'_, '_, 'a, R> {
+    fn writes_failed(&self) -> u64 {
+        self.report().writes_failed
+    }
 }
 
 /// `Ended` holds the word and key of each ended operation in the order in which [`Counted`] hands the outcomes to the timed loop, from `start` or from `settle`.
@@ -112,10 +124,11 @@ pub(super) struct Counted<'c, 's, O> {
     unread: bool,
     cut_us: u64,
     stopped: bool,
+    failed: u64,
     pub(super) tally: Tally,
 }
 
-impl<'c, 's, O: Ops> Counted<'c, 's, O> {
+impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
     pub(super) fn over(
         ops: O,
         (storage, classes, cut_us): (&'s Storage<TestPlatform>, &'c [Class], u64),
@@ -124,6 +137,7 @@ impl<'c, 's, O: Ops> Counted<'c, 's, O> {
         retry: bool,
     ) -> Option<Self> {
         Some(Self {
+            failed: ops.writes_failed(),
             ops,
             storage,
             probe: storage.register().ok()?,
@@ -321,7 +335,7 @@ impl<'c, 's, O: Ops> Counted<'c, 's, O> {
     }
 }
 
-impl<O: Ops> Ops for Counted<'_, '_, O> {
+impl<O: Reporting> Ops for Counted<'_, '_, O> {
     fn prepare(&mut self, request: Request) {
         self.called();
         if !self.stopped {
@@ -369,6 +383,8 @@ impl<O: Ops> Ops for Counted<'_, '_, O> {
         self.called();
         if !self.stopped {
             self.ops.poll();
+            let failed = self.ops.writes_failed();
+            self.tally.writes_failed = failed.saturating_sub(self.failed);
         }
     }
 

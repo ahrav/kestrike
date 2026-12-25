@@ -3,13 +3,17 @@ use std::collections::{HashMap, VecDeque};
 use std::num::NonZeroUsize;
 use std::rc::Rc;
 
-use super::cell::ops::{Class, Op, Ops, Outcome, Request};
-use super::cell::owner::{Cut, ENGINE_BUDGET};
-use super::cell::owner_tests::shape;
+use super::cell::ops::{Class, Local, Op, Ops, Outcome, Request};
+use super::cell::owner::{Cut, ENGINE_BUDGET, Storages, open, stop};
+use super::cell::owner_tests::{Scratch, shape};
+use super::cell::sim::Sim;
 use super::cell::timed::{Bounds, Ends, Mode, Row, Sample, counted};
-use super::ops::{Counted, Ended, Word, taken};
+use super::ops::{Counted, Ended, Reporting, Word, taken};
 use super::rig::substitute;
 use super::rig_tests::member;
+use crate::storage::DeviceStatus;
+use crate::storage::device::sim::{Fault, Stage};
+use crate::storage::test_platform::TestPlatform;
 
 #[derive(Clone, Copy)]
 enum Answer {
@@ -66,6 +70,12 @@ impl Ops for Scripted {
         let due = |&(id, left, outcome): &(u64, u32, Outcome)| (left == 0).then_some((id, outcome));
         ended.extend(self.flights.iter().filter_map(due));
         self.flights.retain(|&(_, left, _)| left > 0);
+    }
+}
+
+impl Reporting for Scripted {
+    fn writes_failed(&self) -> u64 {
+        0
     }
 }
 
@@ -541,4 +551,119 @@ fn a_reading_of_the_wrapper_s_clock_that_fails_or_reaches_the_cut_ends_its_calls
             }
         }
     }
+}
+
+#[derive(Clone, Copy)]
+enum Step {
+    Start(Request),
+    Turn,
+    Hold,
+    Release { fail: bool },
+    Drain,
+}
+
+struct Phase {
+    ended: Vec<(u64, Outcome)>,
+    tally: super::ops::Tally,
+    volume_writes_failed: u64,
+}
+
+fn volume(phases: &[&[Step]]) -> Vec<Phase> {
+    let (shape, scratch) = (shape(), Scratch::new());
+    let arena = shape.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape.bytes);
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()));
+    let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    let storage = tenure.volume().storage();
+    let control = rig.control().expect("the simulated device").clone();
+    let mut now = 0u64;
+    let mut clock = || {
+        now += 1;
+        Some(now)
+    };
+    let mut ran = Vec::new();
+    for steps in phases {
+        let local = Local::new(&mut rig, &mut tenure, 6, &shape.classes).expect("a reader");
+        let words = Ended::default();
+        let of = (storage, shape.classes.as_slice(), u64::MAX);
+        let mut ops = Counted::over(local, of, &mut clock, &words, false).unwrap();
+        let (mut ended, mut held, mut ids) = (Vec::new(), Vec::new(), 0u64);
+        for &step in *steps {
+            match step {
+                Step::Start(request) => {
+                    ops.prepare(request);
+                    ended.extend(ops.start(ids, request).map(|outcome| (ids, outcome)));
+                    ids += 1;
+                }
+                Step::Turn => ops.step(&mut ended),
+                Step::Hold => {
+                    held = control.ready(Stage::Execute);
+                    held.iter().for_each(|&token| control.hold(token));
+                }
+                Step::Release { fail } => {
+                    if fail {
+                        control.fault(held[0], Fault::Status(DeviceStatus::Kernel(-5)));
+                    }
+                    held.drain(..).for_each(|token| control.release(token));
+                }
+                Step::Drain => {
+                    for _ in 0..65536 {
+                        if ops.ops.in_flight() == 0 {
+                            break;
+                        }
+                        ops.step(&mut ended);
+                    }
+                    assert_eq!(ops.ops.in_flight(), 0, "{ended:?}");
+                }
+            }
+        }
+        ran.push(Phase {
+            ended,
+            tally: ops.tally.clone(),
+            volume_writes_failed: ops.ops.report().writes_failed,
+        });
+    }
+    stop(&mut rig, tenure).unwrap();
+    ran
+}
+
+fn causes(tally: &super::ops::Tally) -> Vec<(&str, u64)> {
+    (tally.refused.iter())
+        .map(|(cause, &times)| (cause.as_str(), times))
+        .collect()
+}
+
+#[test]
+fn a_phase_counts_the_write_commands_that_failed_in_it_beside_a_fill_reported_as_revoked() {
+    let request = |op: Op, key: u64| Request {
+        op,
+        key,
+        version: 1,
+        class: 0,
+    };
+    let revoked = |key: u64, fail: bool| {
+        [
+            Step::Start(request(Op::Fill, key)),
+            Step::Turn,
+            Step::Hold,
+            Step::Start(request(Op::Invalidate, key)),
+            Step::Release { fail },
+            Step::Drain,
+        ]
+    };
+    let ran = volume(&[&revoked(0, true), &revoked(2, false)]);
+    for (phase, failed) in ran.iter().zip([1, 0]) {
+        let mut ended = phase.ended.clone();
+        ended.sort_unstable_by_key(|&(id, _)| id);
+        assert_eq!(ended, [(0, Outcome::Refused), (1, Outcome::Acked)]);
+        assert_eq!(causes(&phase.tally), [("revoked", 1)], "{failed}");
+        assert_eq!(phase.tally.writes_failed, failed);
+    }
+    let lifetime = ran.iter().map(|phase| phase.volume_writes_failed);
+    assert_eq!(
+        lifetime.collect::<Vec<_>>(),
+        [1, 1],
+        "the second phase reads the first one's failed command in the volume's count"
+    );
 }
