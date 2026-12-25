@@ -311,10 +311,12 @@ fn a_report_that_standard_output_refuses_exits_2_and_names_the_write() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// The image scan reads one image over one range. A second `--image` or `--range` ends 2 with the sentence the
-/// clock probe has for a word given twice, and no scan runs. In each command line the last value alone gives a
-/// scan that exits 0 and the first alone a run that does not, so a program that keeps either value fails the
-/// status, the sentence or the empty report.
+/// The image scan reads one image over one range. A second `--image` or `--range` whose value the scan reads
+/// ends 2 with the sentence the clock probe has for a word given twice, and no scan runs. In each of the first
+/// two command lines the last value alone gives a scan that exits 0 and the first alone a run that does not,
+/// so a program that keeps either value fails the status, the sentence or the empty report. In the last two
+/// the word is given twice with one value, which alone gives a scan that exits 0: a program that takes a
+/// second value equal to the first fails them.
 #[test]
 fn a_word_of_the_image_scan_given_twice_is_refused() {
     let dir = scratch("twice");
@@ -335,7 +337,7 @@ fn a_word_of_the_image_scan_given_twice_is_refused() {
         [Some(1), Some(0)],
         "premise: the first range alone exits 1 and the last alone 0"
     );
-    let lines: [(&str, Vec<&OsStr>); 2] = [
+    let lines: [(&str, Vec<&OsStr>); 4] = [
         (
             "--image",
             vec!["--image".as_ref(), missing, "--image".as_ref(), image],
@@ -347,6 +349,21 @@ fn a_word_of_the_image_scan_given_twice_is_refused() {
                 image,
                 "--range".as_ref(),
                 "0:1024".as_ref(),
+                "--range".as_ref(),
+                "0:4096".as_ref(),
+            ],
+        ),
+        (
+            "--image",
+            vec!["--image".as_ref(), image, "--image".as_ref(), image],
+        ),
+        (
+            "--range",
+            vec![
+                "--image".as_ref(),
+                image,
+                "--range".as_ref(),
+                "0:4096".as_ref(),
                 "--range".as_ref(),
                 "0:4096".as_ref(),
             ],
