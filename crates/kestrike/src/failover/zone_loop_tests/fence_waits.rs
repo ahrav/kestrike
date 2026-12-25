@@ -764,8 +764,6 @@ fn a_kept_listing_of_another_attempt_starts_the_mark_s_pair_again() {
     for moved in ["the target", "the standby"] {
         let mut case = Case::new(false, true);
         let owner = case.host;
-        let second = free_host(&case.cell, &[]);
-        attach(&mut case.cell, second);
         let seq = case.cell.volume(1).latest_entry(owner).unwrap().0;
         let entry = (volume(1), seq);
         run(&mut case.cell, Some(case.standby), TICKS, |cell| {
@@ -773,6 +771,8 @@ fn a_kept_listing_of_another_attempt_starts_the_mark_s_pair_again() {
         });
         assert!(case.cell.zone.clean.contains_key(&entry), "{moved}");
         assert!(!case.cell.volume(1).fenced(owner), "{moved}");
+        let second = free_host(&case.cell, &[]);
+        attach(&mut case.cell, second);
         super::takeover_fence::plant_shard(&case.cell, |record: &mut ShardRecord| match moved {
             "the target" => record.attempts += 1,
             _ => record.standby = Some(second),
