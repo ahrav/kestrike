@@ -24,7 +24,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use super::super::authority_tests::{stand_in_roots, states};
+use super::super::authority_tests::{private, stand_in_roots, states};
 use super::super::descriptor;
 use super::super::fixture::make_fifo;
 use super::super::mappings::STAGING_SUFFIX;
@@ -96,17 +96,6 @@ pub(super) struct Began {
     pub(super) incarnation: u64,
     pub(super) label: String,
     pub(super) pid: u32,
-}
-
-/// Writes `bytes` to a new file at `path` that its owner alone reads and writes.
-pub(super) fn private(path: &Path, bytes: &[u8]) {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut file = (fs::OpenOptions::new().write(true).create_new(true))
-        .mode(0o600)
-        .open(path)
-        .unwrap();
-    file.write_all(bytes).unwrap();
 }
 
 impl Stage {
@@ -247,7 +236,7 @@ pub(super) fn supervised(
 
 /// [`supervised`], with `ahead` called on the shell's thread each time the shell asks for a start's words,
 /// which is ahead of that start's launch, with the count of the starts before it.
-fn supervised_with(
+pub(super) fn supervised_with(
     stage: &Stage,
     acts: &[&str],
     ahead: &dyn Fn(usize),

@@ -3,15 +3,18 @@
 //! start. Each case runs in a fresh process of the test executable, as the shell's other cases do, so no
 //! other case's fork holds a copy of a lock's descriptor while this one takes or tries the lock.
 
+use std::cell::Cell;
 use std::fs;
 use std::path::Path;
 
 use super::super::OwnerLock;
 use super::super::authority::ASSIGNMENT_READS;
+use super::super::authority_tests::private;
+use super::super::mappings_tests;
 use super::Stopped;
 use super::read::{KEPT, Refused, keyed};
 use super::shell::{PLANT, Plant};
-use super::tests::{CHILD_DEADLINE, Stage, private, supervised, until};
+use super::tests::{CHILD_DEADLINE, Stage, supervised, supervised_with, until};
 use crate::exact_child;
 use crate::failover::assignment::Assignment;
 use crate::failover::assignment_tests::{HOST_KEY, sample, verified};
@@ -105,9 +108,9 @@ type Fault<'a> = &'a dyn Fn(&Path) -> Option<OwnerLock>;
 /// The faults of a state directory, each with the class the read refuses it as and that class's word: a lock
 /// another holder has, an absent and a short host key, an absent assignment, another key than the one the
 /// assignment was signed under, a changed byte of the assignment's tag, a signed assignment of another
-/// volume than the mappings record binds, an absent mappings record, and a directory its group and others
-/// can read.
-fn faults() -> [(&'static str, Fault<'static>, Refused, &'static str); 9] {
+/// volume than the mappings record binds, an absent mappings record, a mappings record that binds a network
+/// interface and no volume, and a directory its group and others can read.
+fn faults() -> [(&'static str, Fault<'static>, Refused, &'static str); 10] {
     [
         (
             "a lock another holder has",
@@ -183,6 +186,18 @@ fn faults() -> [(&'static str, Fault<'static>, Refused, &'static str); 9] {
             "volume",
         ),
         (
+            "a mappings record that binds no volume",
+            &|state| {
+                let mut interface = mappings_tests::sample(None);
+                interface.nvme = None;
+                interface.eni = Some(mappings_tests::eni(1));
+                interface.write(&state.join("mappings")).unwrap();
+                None
+            },
+            Refused::Volume,
+            "volume",
+        ),
+        (
             "a state directory its group and others can read",
             &|state| {
                 use std::os::unix::fs::PermissionsExt;
@@ -196,8 +211,9 @@ fn faults() -> [(&'static str, Fault<'static>, Refused, &'static str); 9] {
 }
 
 /// Each fault of a state directory refuses the read as its class, whose text is that class's word, and the
-/// read leaves the directory's entries as the fault left them. A read that returned a key beside a refused
-/// step, or that named another step than the one that refused, fails its row.
+/// read leaves the directory's entries as the fault left them and, once the fault's own holder is gone, the
+/// owner lock free. A read that returned a key beside a refused step, that named another step than the one
+/// that refused, or that kept its guard behind a refusal fails its row.
 #[test]
 fn each_fault_of_the_state_directory_refuses_the_read_as_its_class() {
     exact_child::run(
@@ -212,16 +228,18 @@ fn each_fault_of_the_state_directory_refuses_the_read_as_its_class() {
                 assert_eq!(class.to_string(), word, "{row}");
                 assert_eq!(entries(&stage.state), stood, "{row}");
                 drop(held);
+                assert_eq!(free_behind_the_read(&stage.state), Ok(()), "{row}");
             }
         },
     );
 }
 
 /// A refused read changes nothing of a supervision but one line: for a wrong key, a changed tag, an absent
-/// key, an absent assignment and a held lock, the shell says `agent none:` with the refusal's class, starts
-/// its child, forwards the stop and ends as asked, with a start and an end in its record and no report file
-/// in the state directory. A shell that ended on the refusal would start no child, and one that said
-/// nothing would leave its operator no word of it.
+/// key, an absent assignment and a held lock, the shell says `agent none:` with the refusal's class once,
+/// starts its child, restarts behind that child's end, forwards the stop and ends as asked, with the two
+/// starts and the two ends in its record and no report file in the state directory. A shell that ended on
+/// the refusal would start no child, one that read again at the restart would say the line twice, and one
+/// that said nothing would leave its operator no word of it.
 #[test]
 fn a_refused_read_is_said_in_one_line_and_the_child_is_supervised_as_any_other() {
     exact_child::run(
@@ -243,8 +261,8 @@ fn a_refused_read_is_said_in_one_line_and_the_child_is_supervised_as_any_other()
                     .expect("a row of the faults");
                 let stage = Stage::new("read-said");
                 let held = fault(&stage.state);
-                let (ended, said) = supervised(&stage, &["serve"], |stage| {
-                    until("the start", || stage.starts().first().cloned());
+                let (ended, said) = supervised(&stage, &["exit-1", "serve"], |stage| {
+                    until("the second start", || stage.starts().get(1).cloned());
                 });
                 drop(held);
                 assert!(matches!(ended, Ok(Stopped::Requested)), "{row}: {ended:?}");
@@ -253,13 +271,21 @@ fn a_refused_read_is_said_in_one_line_and_the_child_is_supervised_as_any_other()
                     format!("kestrike-owner: supervise: agent none: {word}\n"),
                     "{row}"
                 );
-                assert_eq!(stage.starts().len(), 1, "{row}");
+                assert_eq!(stage.starts().len(), 2, "{row}");
                 let record = stage.record();
-                let [start, end] = &record[..] else {
-                    panic!("{row}: two lines: {record:#?}");
+                let [first, ended_first, second, ended_second] = &record[..] else {
+                    panic!("{row}: four lines: {record:#?}");
                 };
-                assert!(start.starts_with("start "), "{row}: {start}");
-                assert!(end.ends_with(" exit=0 label=stopped"), "{row}: {end}");
+                assert!(first.starts_with("start "), "{row}: {first}");
+                assert!(
+                    ended_first.ends_with(" exit=1 label=none"),
+                    "{row}: {ended_first}"
+                );
+                assert!(second.starts_with("start "), "{row}: {second}");
+                assert!(
+                    ended_second.ends_with(" exit=0 label=stopped"),
+                    "{row}: {ended_second}"
+                );
                 assert!(
                     !entries(&stage.state).iter().any(|name| name == "report"),
                     "{row}: a report file stands behind a refused read"
@@ -270,15 +296,23 @@ fn a_refused_read_is_said_in_one_line_and_the_child_is_supervised_as_any_other()
 }
 
 /// The history of a restart under the owner lock: the first child takes the owner lock at its start and
-/// exits, and the second takes it at its start and serves until the stop. Returns what the shell said and the
-/// count of the reads of the assignment file the supervision made.
-fn restarted_under_the_lock(stage: &Stage) -> (String, usize) {
+/// exits, and the second takes it at its start and serves until the stop. Returns what the shell said, the
+/// count of the reads of the assignment file the supervision made, and that count as it stood when the
+/// shell asked for its first start's words, which is ahead of that start's launch.
+fn restarted_under_the_lock(stage: &Stage) -> (String, usize, Option<usize>) {
     let reads = ASSIGNMENT_READS.get();
-    let (ended, said) = supervised(stage, &["lock:exit-1", "lock:serve"], |stage| {
+    let at_first = Cell::new(None);
+    let ahead = |starts: usize| {
+        if starts == 0 {
+            at_first.set(Some(ASSIGNMENT_READS.get() - reads));
+        }
+    };
+    let acts = ["lock:exit-1", "lock:serve"];
+    let (ended, said) = supervised_with(stage, &acts, &ahead, |stage| {
         until("the second start", || stage.starts().get(1).cloned());
     });
     assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
-    (said, ASSIGNMENT_READS.get() - reads)
+    (said, ASSIGNMENT_READS.get() - reads, at_first.get())
 }
 
 /// The judge of GUARD-ENDS-AHEAD over a supervision: each child the stage started held the owner lock at its
@@ -298,8 +332,9 @@ fn each_child_took_the_owner_lock(stage: &Stage) -> Result<(), String> {
 }
 
 /// A child that takes the owner lock at its start succeeds, at the first start and at the restart, and the
-/// restart repeats nothing of the read: the supervision reads the assignment file once, and says nothing. A
-/// shell that read again at each start would count two reads.
+/// restart repeats nothing of the read: the supervision has read the assignment file once when it asks for
+/// its first start's words, and once at its end, and says nothing. A shell that read behind its first
+/// launch would count none at that start, and one that read again at each start would count two.
 #[test]
 fn a_child_takes_the_owner_lock_at_each_start_and_a_restart_repeats_no_read() {
     exact_child::run(
@@ -307,11 +342,11 @@ fn a_child_takes_the_owner_lock_at_each_start_and_a_restart_repeats_no_read() {
         CHILD_DEADLINE,
         || {
             let stage = Stage::new("read-lock");
-            let (said, reads) = restarted_under_the_lock(&stage);
+            let (said, reads, at_first) = restarted_under_the_lock(&stage);
             assert_eq!(said, "");
             assert_eq!(stage.starts().len(), 2);
             assert_eq!(each_child_took_the_owner_lock(&stage), Ok(()));
-            assert_eq!(reads, 1);
+            assert_eq!((at_first, reads), (Some(1), 1));
         },
     );
 }
@@ -326,7 +361,7 @@ fn control_a_shell_that_keeps_the_guard_across_a_start_fails_each_child_took_the
         || {
             let stage = Stage::new("read-guard");
             PLANT.set(Some(Plant::KeepsTheGuard));
-            let (said, _) = restarted_under_the_lock(&stage);
+            let (said, ..) = restarted_under_the_lock(&stage);
             PLANT.set(None);
             drop(KEPT.take());
             assert_eq!(said, "");
