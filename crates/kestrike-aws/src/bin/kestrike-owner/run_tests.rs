@@ -8,9 +8,9 @@ use std::io::{self, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use kept_threads::child::{self, ExactChild};
+use kept_threads::child::{self, Launch, Launched};
 use kestrike::bind::OwnerLock;
 use kestrike::failover::report::Ended as Label;
 use kestrike::host::link::Incarnation;
@@ -323,49 +323,25 @@ fn unprotected() {
         crate::answered(&words(&["run"]))
     };
     assert_eq!(file.metadata().expect("the file's size").len(), size);
-    child::report(&format!("answered {status:?}"));
+    assert_eq!(status, Some(2), "the status of a refused command line");
     std::fs::remove_file(&path).expect("the case's file is removed");
 }
 
-/// Starts this case's child and returns its reports once it has ended inside its deadline, which runs from
-/// the child's start.
-fn supervised(id: &str) -> Vec<String> {
-    let (started, deadline) = {
-        let _alone = spawning();
-        (
-            ExactChild::spawn(id, &[]),
-            Instant::now() + Duration::from_secs(60),
-        )
-    };
-    let child = started.unwrap_or_else(|error| panic!("spawn {id}: {error}"));
-    let outcome = child.finish(deadline);
-    assert!(
-        child::credited(id, &outcome),
-        "{id} in a fresh child: {outcome:?}"
-    );
-    match outcome {
-        child::Outcome::Completed { reports } => reports,
-        _ => Vec::new(),
-    }
+/// Starts a child of this target while no case holds an owner lock.
+fn alone(launch: &mut Launch) -> io::Result<Launched> {
+    let _alone = spawning();
+    launch.spawn()
 }
 
 /// A lab word answered in a process that set no signal's action, with its standard error a regular file at
 /// its soft size limit, ends with the word's own status and on no signal: the binary sets the write signals
 /// ignored ahead of its lab line and of all three lab words, so the write of the lab line and the write of
-/// `run`'s usage each fail as a write ([`unprotected`]). A child the signal ended reports nothing and fails
-/// the case, and so ends a child whose answer writes the lab line ahead of the signals' setting. The child
-/// answers `run` through the binary's entry: an entry that hands the word to no module answers nothing, and
-/// the case fails on the status it reports.
+/// `run`'s usage each fail as a write ([`unprotected`]). A child the signal ended is credited with nothing and
+/// fails the case, and so ends a child whose answer writes the lab line ahead of the signals' setting. The
+/// child answers `run` through the binary's entry: an entry that hands the word to no module answers nothing,
+/// and the child fails on the status it requires. The child's deadline runs from its start.
 #[test]
 fn a_lab_word_answered_under_a_file_size_limit_ends_with_its_status_and_not_on_a_signal() {
-    if child::is_child(UNPROTECTED_CASE) {
-        child::report(&child::entered(UNPROTECTED_CASE));
-        unprotected();
-        return;
-    }
-    let reports = supervised(UNPROTECTED_CASE);
-    assert!(
-        reports.iter().any(|said| said == "answered Some(2)"),
-        "{reports:?}"
-    );
+    let deadline = Duration::from_secs(60);
+    child::run_through(alone, UNPROTECTED_CASE, deadline, unprotected);
 }
