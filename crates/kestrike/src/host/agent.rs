@@ -328,8 +328,10 @@ pub struct Agent {
     sequence: u64,
     beat_at: u64,
     kept: Vec<Kept>,
-    /// Device commands and answered requests the host's processes completed since this agent started, summed
-    /// from each status's increase over the last one of the same incarnation and tenure.
+    /// The host's progress totals: payload and metadata device commands that ended at its processes, done or
+    /// failed, and requests those processes answered, as their statuses count them. Each total sums each accepted
+    /// status's increase over the last one of the same incarnation and tenure, and the first status of an
+    /// incarnation and tenure adds its whole count, what ended before this agent started among it.
     progress: (u64, u64),
     /// One baseline per volume whose process reported to this agent, replaced by a later incarnation or tenure of
     /// the volume and kept while the agent runs.
