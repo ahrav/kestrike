@@ -473,13 +473,7 @@ fn run_scene(
             process.script.seen.set(scene.seen);
             process.script.unwritable.set(scene.unwritable);
             process.script.physical.set(scene.physical);
-            if let Some(table) = &scene.table {
-                let mounts = process.host_root().join("proc/thread-self/mountinfo");
-                match table {
-                    Some(table) => std::fs::write(mounts, table).unwrap(),
-                    None => std::fs::remove_file(mounts).unwrap(),
-                }
-            }
+            process.script.table.replace(scene.table.clone());
             scene.keep(process);
             Hooks::default()
         }

@@ -268,6 +268,8 @@ pub(super) struct Script {
     pub(super) unwritable: Cell<bool>,
     /// Whether the scripted host stands in the physical-address posture, where a case sets it: no IOMMU, with a physical address for every page. The registration's stage then expects the policy that admits that posture.
     pub(super) physical: Cell<bool>,
+    /// The mount table the scripted claim writes over its own, where a case sets one: `Some(None)` removes the table.
+    pub(super) table: RefCell<Option<Option<String>>>,
     log: RefCell<Vec<Step>>,
     /// The stages the caller's stage was told are reached, in order.
     reached: RefCell<Vec<Stage>>,
@@ -983,6 +985,13 @@ impl Stages<TestPlatform> for Scripted {
             let driver = self.script.driver.get().unwrap_or(VFIO);
             bound(&self.host.0, &eni.eni.bdf, driver);
         }
+        if let Some(table) = self.script.table.take() {
+            let mounts = self.host.1.join("proc/thread-self/mountinfo");
+            match table {
+                Some(table) => std::fs::write(mounts, table).unwrap(),
+                None => std::fs::remove_file(mounts).unwrap(),
+            }
+        }
         // A removal that fails leaves the function as it stood, and the case then reads another end than the one it scripts.
         if self.script.unopenable.get() {
             let _ = std::fs::remove_file(self.pci.0.join("config"));
@@ -1231,10 +1240,6 @@ impl Process {
     /// unmapped by a release nor freed by the platform's drop.
     fn mapped(&self) -> usize {
         self.memory.as_ref().expect("a start ran").live()
-    }
-
-    pub(super) fn host_root(&self) -> &std::path::Path {
-        &self.stages.host.1
     }
 
     /// Whether the process's one environment is reserved or spent.
