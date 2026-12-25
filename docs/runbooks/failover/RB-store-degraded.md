@@ -398,10 +398,18 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
   that holds the link's directory, and read `systemctl is-enabled kestrike-reconciler` once more, which
   prints `disabled`. A disabled unit still starts where a person starts it or another unit names it in
   `Wants=` or `Requires=`, and a run started outside the unit is not the unit's.
-  So read the other start paths: `systemctl list-dependencies --reverse kestrike-reconciler`, which
-  prints the unit alone where no loaded unit pulls it in, and
-  `grep -rl kestrike-reconciler /etc/systemd/system /run/systemd/system /usr/lib/systemd/system`, which
-  prints the unit's own file alone where no unit file names it, loaded or not. Behind that, on every unit of
+  So read the other start paths. `systemctl list-dependencies --reverse kestrike-reconciler` prints the
+  unit alone where no loaded unit pulls it in, and shows no timer, path or socket.
+  `systemctl show -p TriggeredBy -p OnFailureOf -p OnSuccessOf kestrike-reconciler` prints three empty values
+  where no loaded unit triggers it. Over the directories the service manager reads,
+  `units=$(systemctl show -p UnitPath --value)`,
+  `find $units \( -name '*kestrike-reconciler*' -o -lname '*kestrike-reconciler*' \)` prints the unit's own
+  file and its drop-in directory alone where no other unit has its name and no link names it, and
+  `grep -rls kestrike-reconciler $units` prints the unit's own file and its drop-ins alone where no unit
+  file names it, loaded or not. A directory of that list for which the `find` prints
+  `No such file or directory` is absent and counts as read; one for which it prints another error was not
+  read, and the start paths then count as not read. These reads cover no cron job, no script, no person
+  who runs `systemctl start` and no unit installed behind them. Behind that, on every unit of
   the target, whatever `is-enabled` read, `sudo systemctl stop kestrike-reconciler`. The stop alone holds a
   unit until the next boot of its host, which starts an enabled unit (`WantedBy=multi-user.target` in the
   unit file). Read both values back, `systemctl is-enabled kestrike-reconciler` and
@@ -435,8 +443,8 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
   lock was not taken inside the Timeout; for a unit whose `disable` is not shown written out, because its
   `sync` failed or a read behind it did not print `disabled`, where a boot of that host ahead of the reopen
   step cannot be ruled out; for a unit whose `hold` or `held` line is not shown written, because its `printf`
-  or its `sync` failed in each try or the name no longer named the locked file; for a unit that another unit can start, because the listing or the `grep` prints
-  a second unit, or whose start paths were not read; and for a host whose processes list a run of the
+  or its `sync` failed in each try or the name no longer named the locked file; for a unit that another unit can start, because a read of the start paths prints
+  a second unit, a trigger or a link, or whose start paths were not read; and for a host whose processes list a run of the
   program behind the stop, or were not listed.
 - **Retry or reconcile:** a run that lost its shell takes the unit's lock again and reads the file. Its
   `hold` line with no `held` line: make the disable and the stop of the Action and write the `held` line.
@@ -490,7 +498,7 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
   run the journal shows admitted on `{store_table}`, and the three fields with their read time. Take the
   status ahead of the disable, which drops the exit status and the `InvocationID` of a stopped unit. A copy of each
   host's `{hold_file}` behind each line this run wrote, with each `Removed` line, the exit of each `sync`,
-  the two listings of the start paths and the listing of the host's processes, and each escalation. The file
+  the four reads of the start paths and the listing of the host's processes, and each escalation. The file
   on the host is the record that gates: a reader with no shell
   on that host reads the copy and takes a hold as standing until the copy carries its `end` line.
 
