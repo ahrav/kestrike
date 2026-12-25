@@ -481,9 +481,10 @@ fn a_command_that_cannot_start_and_an_identity_that_fails_each_end_with_no_recei
 /// the fence; where it ends one code point later the probe was not refused, and a judgment on
 /// the whole output would write a receipt whose kept output lacks the text. The filler holds
 /// two bytes a code point, so a cut at 4,000 bytes keeps none of the text in either run. The
-/// stand-in writes more behind the expected text, and the receipt of the first run holds none
-/// of it: a tool that judges the first 4,000 code points and stores the whole output writes it
-/// there.
+/// stand-in writes more behind the expected text, and the output that the receipt of the first
+/// run stores ends with the expected text: a tool that judges the first 4,000 code points and
+/// stores more, the whole output or a few code points past the cut, stores what stands behind
+/// that text.
 #[test]
 fn a_refusal_is_read_from_the_output_a_receipt_keeps() {
     let fits = 4000 - EXPECT.len();
@@ -497,7 +498,11 @@ fn a_refusal_is_read_from_the_output_a_receipt_keeps() {
     assert_eq!(probed(&tree.0, FENCE).status.code(), Some(0));
     assert_eq!(judged(&tree.0, FENCE), NONE);
     let stored = kept(&tree.0, PLACE).expect("the receipt reads");
-    assert!(!stored.contains("beyond"), "{stored}");
+    let output = stored
+        .lines()
+        .find(|line| line.starts_with("  \"output\": "));
+    let output = output.expect("the receipt holds the probe's output");
+    assert!(output.ends_with(&format!("{EXPECT}\",")), "{output}");
     written(fits + 1);
     let row = "a refusal that ends behind the kept output";
     ended(&probed(&tree.0, FENCE), &tree.0, 1, row);
