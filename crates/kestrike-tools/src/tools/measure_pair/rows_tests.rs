@@ -196,9 +196,12 @@ fn each_latency_line_stands_on_the_requests_of_its_row_by_the_tape_s_role() {
     nearest_rank_held(&ended.out, &latency_rows(&rows)[..4]);
 }
 
-/// The sample limit applies to the latency samples that contribute to a row's percentile.
-/// A tally at the latency sample limit passes even when its other outcomes outnumber its
-/// latency samples. The sample limit rejects a tally with one excess latency sample.
+/// A tally that counts more latencies than the limit of one measure refuses the file, whether
+/// or not the bound on other outcomes would leave its rows out. With five latencies beside
+/// seven requests that ended otherwise, of the twelve the rows expect, a limit of four gives
+/// the refusal by the count and no note, and a limit of five the two rows' notes and no
+/// refusal. The three counts differ, so a limit held to the requests that ended otherwise or
+/// to the requests the rows expect refuses the tally under the limit of five.
 #[test]
 fn a_tally_past_the_sample_limit_is_refused_where_the_bound_would_leave_its_rows_out() {
     let tally = || Tally {

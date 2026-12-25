@@ -300,7 +300,8 @@ const SATURATION_ROW: &str = "[2000,2000,2050,\"get\",0,8192,\"hit\",8240,2000,0
 /// ended as `acked` and a fill that ended as a miss, an owner or a
 /// `zero_unix_us` that is no whole number, a `compared` beside another outcome than a hit, a GET
 /// in `load`, a fill in `saturation`, a phase out of order or closed before it begins, a row past
-/// its phase's end, a line behind the closing line, a line longer than its bound, a line with a
+/// its phase's end, a row between two phases, a row behind the third phase's end, a second
+/// opening line over an open phase, a line behind the closing line, a line longer than its bound, a line with a
 /// blank ahead of its value or a carriage return behind it, line 1 among them, a member over
 /// the form's in the header, in a phase line and in the closing line, a closing line ahead of
 /// the third phase's end, inside an open phase and behind two closed ones, a `failed` line

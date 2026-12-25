@@ -875,7 +875,8 @@ fn a_point_that_reads_no_tape_row_is_refused_ahead_of_the_tape() {
 /// The files the schedule takes beside the fixture, each with exit 0 and the lines of its rows:
 /// the seven, or six beside the one note of the row its point leaves out, the fills' latency
 /// row for a steady GET with no acknowledged fill and `hit-throughput` for a saturation miss,
-/// one request of its record size's. The files: the file
+/// one request of its record size's. Each file's printed targets and its notes are compared
+/// as whole lists, so a line or a note over fails the case. The files: the file
 /// made for the workload's second seed, held through every phase; a steady GET that was
 /// refused where the fixture's missed, with no fill behind it; a miss whose fill ended in an
 /// error; a saturation GET that missed, which gets no fill; a saturation GET started a
